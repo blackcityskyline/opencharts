@@ -1,5 +1,5 @@
 import { createContext, useContext } from "react";
-import type { IndicatorType } from "../lib/indicators.ts";
+import type { IndicatorType } from "../lib/indicator-plugins/registry.ts";
 import type { CreateJournalEntryInput, UpdateJournalEntryInput } from "../services/api/journal.ts";
 import type {
   useCandles,
