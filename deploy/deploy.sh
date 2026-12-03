@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# Pull the source repo, then fast-forward the prebuilt `deploy` branch and
-# restart the static container. CI builds dist/; this host never runs npm.
+# Pull the source repo, mirror the prebuilt `deploy` branch and restart the
+# static container. CI builds dist/; this host never runs npm.
 set -euo pipefail
 
 SRC="${SRC:-$HOME/opencharts}"
 SITE="${SITE:-$HOME/opencharts-site}"
 
-git -C "$SRC" pull --ff-only
-git -C "$SITE" fetch --depth 1 origin deploy
+# History is rewritten on our side (upstream merges, force-pushed CI), so a
+# fast-forward pull is not reliable: mirror the remote branch instead.
+git -C "$SRC" fetch origin main
+git -C "$SRC" reset --hard origin/main
+git -C "$SITE" fetch origin deploy
 git -C "$SITE" reset --hard origin/deploy
 
 cd "$SRC/deploy"
