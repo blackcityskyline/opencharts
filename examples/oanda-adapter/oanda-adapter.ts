@@ -23,8 +23,8 @@ import type { Candle, Symbol } from "../../src/services/schemas.ts";
 const REST = "https://api-fxpractice.oanda.com";
 const STREAM = "https://stream-fxpractice.oanda.com";
 
-const TOKEN = import.meta.env.VITE_OANDA_TOKEN as string | undefined;
-const ACCOUNT = import.meta.env.VITE_OANDA_ACCOUNT_ID as string | undefined;
+const TOKEN_ENV = "VITE_OANDA_TOKEN";
+const ACCOUNT_ENV = "VITE_OANDA_ACCOUNT_ID";
 
 const DEFAULT_SYMBOLS = ["EURUSD", "GBPUSD", "USDJPY", "USDCHF", "AUDUSD", "USDCAD", "NZDUSD"];
 
@@ -124,12 +124,16 @@ export function oandaInstrumentToSymbol(i: OandaInstrument): Symbol {
 // ── market data ───────────────────────────────────────────
 
 function creds(): { token: string; account: string } {
-  if (!TOKEN || !ACCOUNT) {
+  // Read at call time, not at import: the module is imported by tests that stub
+  // the environment, and an import-time snapshot would pin `undefined`.
+  const token = import.meta.env.VITE_OANDA_TOKEN as string | undefined;
+  const account = import.meta.env.VITE_OANDA_ACCOUNT_ID as string | undefined;
+  if (!token || !account) {
     throw new Error(
-      "OANDA: set VITE_OANDA_TOKEN and VITE_OANDA_ACCOUNT_ID in .env.local (practice host).",
+      `OANDA: set ${TOKEN_ENV} and ${ACCOUNT_ENV} in .env.local (practice host).`,
     );
   }
-  return { token: TOKEN, account: ACCOUNT };
+  return { token, account };
 }
 
 async function rest<T>(path: string): Promise<T> {
