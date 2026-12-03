@@ -27,7 +27,7 @@ vi.mock("lightweight-charts", async (importOriginal) => {
   };
 });
 
-function fakeChart() {
+function fakeChart({ height = 400 }: { height?: number } = {}) {
   const panes: Array<{
     getHeight: () => number;
     setHeight: ReturnType<typeof vi.fn>;
@@ -69,7 +69,7 @@ function fakeChart() {
       panes.splice(index, 1);
     }),
     panes: vi.fn(() => panes),
-    chartElement: vi.fn(() => ({ clientHeight: 400 })),
+    chartElement: vi.fn(() => ({ clientHeight: height })),
     removeSeries: vi.fn(),
   };
   const candles = { createPriceLine: vi.fn(), removePriceLine: vi.fn() };
@@ -121,6 +121,24 @@ describe("indicator renderer", () => {
     // Heights are ratios, not pixels: the price pane takes the remainder.
     expect(chart.panes()[1]!.setStretchFactor).toHaveBeenCalledWith(140);
     expect(chart.panes()[0]!.setStretchFactor).toHaveBeenCalledWith(232);
+  });
+
+  it("shrinks below panes on a short chart instead of the candles", () => {
+    const fake = fakeChart({ height: 300 });
+    const chartRef = { current: fake.chart as unknown as IChartApi };
+    const candleRef = { current: fake.candles as unknown as ISeriesApi<"Candlestick"> };
+    renderHook(() =>
+      useIndicators(chartRef, candleRef, walk, [
+        createInstance("TT_310")!,
+        createInstance("TT_RSI_DIV")!,
+      ], true, 0),
+    );
+    const heights = fake.chart.panes().slice(1).map((p) =>
+      Math.round(p.setStretchFactor.mock.calls[0]![0] as number),
+    );
+    expect(heights).toEqual([83, 83]);
+    // 300 - 28 axis - 165 budget, so the candles keep more than a third.
+    expect(fake.chart.panes()[0]!.setStretchFactor).toHaveBeenCalledWith(107);
   });
 
   it("gives each `below` instance its own pane", () => {

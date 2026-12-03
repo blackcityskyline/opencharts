@@ -246,9 +246,15 @@ export function useIndicators(
       (i) => paneHeightsRef.current.get(i.uid) ?? DEFAULT_PANE_HEIGHT,
     );
     const sumBelow = belowHeights.reduce((a, b) => a + b, 0);
-    const mainHeight = Math.max(80, chartHeight - 28 - sumBelow);
+    // Below panes may not eat the chart: on a short window three oscillators
+    // would leave the candles a sliver. Shrink them together past the budget.
+    const budget = chartHeight * 0.55;
+    const scale = sumBelow > budget ? budget / sumBelow : 1;
+    const mainHeight = Math.max(80, chartHeight - 28 - sumBelow * scale);
     chart.panes()[0]?.setStretchFactor(mainHeight);
-    belowHeights.forEach((height, i) => chart.panes()[i + 1]?.setStretchFactor(height));
+    belowHeights.forEach((height, i) =>
+      chart.panes()[i + 1]?.setStretchFactor(height * scale),
+    );
 
     // Overlay markers share the candle series, so they need one plugin.
     const candleSeries = candleSeriesRef.current;
