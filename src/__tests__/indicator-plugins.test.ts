@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ema } from "../lib/indicators.ts";
+import { ema, rsi, sma } from "../lib/indicators.ts";
 import type { CandleData } from "../lib/indicators.ts";
 import { INDICATOR_PLUGINS, INDICATOR_REGISTRY, findIndicator } from "../lib/indicator-plugins/registry.ts";
 import { detectFractals } from "../lib/indicator-plugins/trading-tools.ts";
@@ -143,5 +143,42 @@ describe("fractals: detection and ST -> IT -> LT promotion", () => {
     const markers = plugin.compute(fromSeries(points), plugin.defaultParams, ctx).markers!;
     expect(markers.map((m) => m.color)).toEqual(["#ffa500"]);
     expect(markers[0]!.position).toBe("aboveBar");
+  });
+});
+
+describe("tt2 ports", () => {
+  it("3/10 oscillator is the spread of the two SMAs with a zero level", () => {
+    const candles = walk(120);
+    const plugin = findIndicator("TT_310")!;
+    const out = plugin.compute(candles, plugin.defaultParams, ctx);
+
+    const fast = new Map(sma(candles, 3).map((p) => [p.time, p.value]));
+    const slow = new Map(sma(candles, 10).map((p) => [p.time, p.value]));
+    const line = out.series!.find((s) => s.key === "line")!;
+    for (const point of line.points) {
+      expect(point.value).toBeCloseTo(fast.get(point.time)! - slow.get(point.time)!, 10);
+    }
+    expect(out.levels).toEqual([{ price: 0, color: "#888", lineStyle: "solid" }]);
+  });
+
+  it("RSI + divergence plots the reference RSI and keeps markers on real bars", () => {
+    const candles = walk(300);
+    const plugin = findIndicator("TT_RSI_DIV")!;
+    const out = plugin.compute(candles, plugin.defaultParams, ctx);
+
+    const rsiSeries = out.series!.find((s) => s.key === "rsi")!;
+    expect(rsiSeries.points).toEqual(rsi(candles, 14));
+
+    const times = new Set(candles.map((c) => c.time));
+    for (const marker of out.markers ?? []) {
+      expect(times.has(marker.time)).toBe(true);
+      expect(["aboveBar", "belowBar"]).toContain(marker.position);
+    }
+  });
+
+  it("draws no divergence markers when both toggles are off", () => {
+    const plugin = findIndicator("TT_RSI_DIV")!;
+    const out = plugin.compute(walk(300), { ...plugin.defaultParams, showRegular: 0, showHidden: 0 }, ctx);
+    expect(out.markers ?? []).toEqual([]);
   });
 });

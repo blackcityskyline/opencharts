@@ -1,6 +1,6 @@
 import type { CandleData, IndicatorPoint } from "../indicators.ts";
-import { atr, ema, sma } from "../indicators.ts";
-import type { IndicatorPlugin, MarkerSpec } from "./types.ts";
+import { atr, ema, rsi, sma } from "../indicators.ts";
+import type { IndicatorPlugin, MarkerSpec, SeriesSpec } from "./types.ts";
 
 /**
  * Ports of the "Trading Tools [bobbyfischer]" Pine v6 indicator.
@@ -253,8 +253,202 @@ const TT_FRACTALS: IndicatorPlugin = {
   },
 };
 
+/** Simple moving average over a raw series, keeping the original times. */
+function smaOf(values: number[], period: number, times: number[]): IndicatorPoint[] {
+  const out: IndicatorPoint[] = [];
+  if (period < 1 || values.length < period) return out;
+  let sum = 0;
+  for (let i = 0; i < period; i++) sum += values[i]!;
+  out.push({ time: times[period - 1]!, value: sum / period });
+  for (let i = period; i < values.length; i++) {
+    sum += values[i]! - values[i - period]!;
+    out.push({ time: times[i]!, value: sum / period });
+  }
+  return out;
+}
+
+// ── 3/10 oscillator (tt2.pine § 3/10 Settings) ──────────────
+//
+// Linda Raschke's 3/10: the spread of two SMAs, its 16-bar signal, and the
+// histogram of the two. All three share one pane and a zero line.
+
+const TT_310: IndicatorPlugin = {
+  id: "TT_310",
+  label: "TT: 3/10 Oscillator",
+  pane: "below",
+  color: "#2e7d32",
+  defaultParams: { fast: 3, slow: 10, signal: 16 },
+  compute: (candles, p) => {
+    const fast = sma(candles, p.fast ?? 3);
+    const slow = sma(candles, p.slow ?? 10);
+    const slowByTime = new Map(slow.map((s) => [s.time, s.value]));
+    const line: IndicatorPoint[] = [];
+    for (const f of fast) {
+      const s = slowByTime.get(f.time);
+      if (s !== undefined) line.push({ time: f.time, value: f.value - s });
+    }
+
+    const signal = smaOf(
+      line.map((l) => l.value),
+      p.signal ?? 16,
+      line.map((l) => l.time),
+    );
+
+    return {
+      series: [
+        {
+          key: "histogram",
+          kind: "histogram",
+          points: line,
+          scale: "tt310",
+          colorFor: (v) => (v >= 0 ? "#2e7d3280" : "#c6282880"),
+        },
+        { key: "line", kind: "line", points: line, scale: "tt310", color: "#008000", lineWidth: 1 },
+        { key: "signal", kind: "line", points: signal, scale: "tt310", color: "#c62828", lineWidth: 2 },
+      ],
+      levels: [{ price: 0, color: "#888", lineStyle: "solid" }],
+    };
+  },
+};
+
+// ── RSI with divergence (tt2.pine / rsi2) ───────────────────
+//
+// RSI 30/70 plus the classic pivot-based divergence markers. A pivot is
+// confirmed only `lookback` bars after the fact, which is why every marker is
+// placed on the pivot bar, not on the bar where it was detected.
+
+interface RsiPivot {
+  index: number;
+  rsi: number;
+  price: number;
+  at: number; // confirmation bar index
+}
+
+function rsiPivots(
+  rsiAt: (number | null)[],
+  candles: CandleData[],
+  lookback: number,
+  kind: "low" | "high",
+): RsiPivot[] {
+  const out: RsiPivot[] = [];
+  for (let i = lookback; i + lookback < rsiAt.length; i++) {
+    const v = rsiAt[i];
+    if (v == null) continue;
+    let extreme = true;
+    for (let k = 1; k <= lookback; k++) {
+      const l = rsiAt[i - k];
+      const r = rsiAt[i + k];
+      if (l == null || r == null) {
+        extreme = false;
+        break;
+      }
+      if (kind === "low" ? l <= v || r <= v : l >= v || r >= v) {
+        extreme = false;
+        break;
+      }
+    }
+    if (!extreme) continue;
+    out.push({
+      index: i,
+      rsi: v,
+      price: kind === "low" ? candles[i]!.low : candles[i]!.high,
+      at: i + lookback,
+    });
+  }
+  return out;
+}
+
+const TT_RSI_DIV: IndicatorPlugin = {
+  id: "TT_RSI_DIV",
+  label: "TT: RSI + divergence",
+  pane: "below",
+  color: "#7e57c2",
+  // maType: 0 None, 1 SMA, 2 EMA. Divergence lookback/tolerance are fixed at
+  // the Pine defaults (5/5, 5..60 bars) since the terminal has no param editor.
+  defaultParams: { period: 14, maType: 1, maLength: 14, showRegular: 1, showHidden: 0 },
+  compute: (candles, p) => {
+    const period = p.period ?? 14;
+    const points = rsi(candles, period);
+    const at = new Map(points.map((pt) => [pt.time, pt.value]));
+    const rsiAt: (number | null)[] = candles.map((c) => at.get(c.time) ?? null);
+
+    const series: SeriesSpec[] = [
+      {
+        key: "rsi",
+        kind: "line" as const,
+        points,
+        scale: "ttrsi",
+        color: "#7e57c2",
+        lineWidth: 1,
+        levels: [
+          { price: 70, color: "#787b86", lineStyle: "dashed" as const },
+          { price: 50, color: "#787b8650", lineStyle: "dashed" as const },
+          { price: 30, color: "#787b86", lineStyle: "dashed" as const },
+        ],
+      },
+    ];
+
+    const maType = p.maType ?? 1;
+    if (maType !== 0) {
+      const present = points;
+      const smooth = maType === 2
+        ? emaOf(present.map((m) => m.value), p.maLength ?? 14, present.map((m) => m.time))
+        : smaOf(present.map((m) => m.value), p.maLength ?? 14, present.map((m) => m.time));
+      series.push({
+        key: "smoothing",
+        kind: "line" as const,
+        points: smooth,
+        scale: "ttrsi",
+        color: "#d4c200",
+        lineWidth: 1,
+      });
+    }
+
+    const markers: MarkerSpec[] = [];
+    if (p.showRegular || p.showHidden) {
+      const lb = 5;
+      const lows = rsiPivots(rsiAt, candles, lb, "low");
+      const highs = rsiPivots(rsiAt, candles, lb, "high");
+      const inRange = (a: RsiPivot, b: RsiPivot) => {
+        const bars = a.at - b.at;
+        return bars >= 5 && bars <= 60;
+      };
+      const mark = (pivot: RsiPivot, position: MarkerSpec["position"], color: string, text: string) =>
+        markers.push({ time: candles[pivot.index]!.time, position, shape: position === "belowBar" ? "arrowUp" : "arrowDown", color, text });
+
+      for (let i = 1; i < lows.length; i++) {
+        const cur = lows[i]!;
+        const prev = lows[i - 1]!;
+        if (!inRange(cur, prev)) continue;
+        const priceLL = cur.price < prev.price;
+        const priceHL = cur.price > prev.price;
+        const oscHL = cur.rsi > prev.rsi;
+        const oscLL = cur.rsi < prev.rsi;
+        if (p.showRegular && priceLL && oscHL) mark(cur, "belowBar", "#4caf50", "Bull");
+        if (p.showHidden && priceHL && oscLL) mark(cur, "belowBar", "#4caf5080", "H Bull");
+      }
+      for (let i = 1; i < highs.length; i++) {
+        const cur = highs[i]!;
+        const prev = highs[i - 1]!;
+        if (!inRange(cur, prev)) continue;
+        const priceHH = cur.price > prev.price;
+        const priceLH = cur.price < prev.price;
+        const oscLH = cur.rsi < prev.rsi;
+        const oscHH = cur.rsi > prev.rsi;
+        if (p.showRegular && priceHH && oscLH) mark(cur, "aboveBar", "#f44336", "Bear");
+        if (p.showHidden && priceLH && oscHH) mark(cur, "aboveBar", "#f4433680", "H Bear");
+      }
+      markers.sort((a, b) => a.time - b.time);
+    }
+
+    return { series, markers };
+  },
+};
+
 export const TRADING_TOOLS_INDICATORS = [
   TT_EMA,
   TT_KC,
   TT_FRACTALS,
+  TT_310,
+  TT_RSI_DIV,
 ] as const satisfies readonly IndicatorPlugin[];

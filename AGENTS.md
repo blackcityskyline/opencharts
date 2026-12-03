@@ -78,10 +78,14 @@ union type, the toolbar menu and the chart pick it up. Rules:
   pattern (implement `ISeriesPrimitive` on top of `PluginBase`).
 
 Ported from the user's Pine sources (`~/dev/me/tradingtools/tt.pine`, `tt2.pine`):
-`TT_EMA` (ohlc4 EMA set), `TT_KC` (Keltner channels) and `TT_FRACTALS` (pivot
-detection with ST → IT → LT promotion) in `trading-tools.ts`. Each port keeps
-the Pine defaults and math; `src/__tests__/indicator-plugins.test.ts` pins the
-algorithm, `indicator-render.test.tsx` pins the wiring.
+`TT_EMA` (ohlc4 EMA set), `TT_KC` (Keltner channels), `TT_FRACTALS` (pivot
+detection with ST → IT → LT promotion), `TT_310` (3/10 oscillator) and
+`TT_RSI_DIV` (RSI with regular/hidden divergence markers) in
+`trading-tools.ts`. Each port keeps the Pine maths and defaults;
+`src/__tests__/indicator-plugins.test.ts` pins the algorithms,
+`indicator-render.test.tsx` pins the wiring. Still unported, because they need
+chart primitives rather than series: Sessions, DWMY opens, PDWM high/low,
+day-of-week labels, VP-OB, no-gap candles and the watermark.
 
 ## Rules that are not obvious
 
