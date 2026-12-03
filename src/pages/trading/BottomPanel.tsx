@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, type ReactNode } from "react";
 import { BookOpen, Clock, Globe, History, Newspaper, TrendingUp } from "lucide-react";
 import { useAuthStore } from "../../services/store.tsx";
 import { useTradingStore } from "../../services/store.tsx";
@@ -61,6 +61,8 @@ export interface BottomPanelProps {
   onDeleteJournal: (id: string) => void;
   height?: number;
   isFeedConnected?: boolean;
+  /** Tool row (chart actions + side-panel toggles) shown at the end of the tab bar. */
+  toolbar?: ReactNode;
 }
 
 export function BottomPanel({
@@ -80,6 +82,7 @@ export function BottomPanel({
   onDeleteJournal,
   height = 220,
   isFeedConnected = true,
+  toolbar,
 }: BottomPanelProps) {
   const isDemo = useAuthStore((s) => s.isDemo);
   const cancelOrder = useCancelOrder();
@@ -213,10 +216,12 @@ export function BottomPanel({
   return (
     <div
       className="border-t border-border flex flex-col shrink-0 bg-card max-h-[150px] md:max-h-none"
-      style={{ height }}
+      // The header never shrinks away: dragging past it folds only the body.
+      style={{ height, minHeight: 28 }}
     >
-      {/* Tab bar */}
-      <div className="flex items-center gap-0.5 px-2 py-1 border-b border-border bg-secondary text-xs overflow-x-auto no-scrollbar">
+      {/* Tab bar — tabs scroll, the tool row stays put on the right */}
+      <div className="flex h-7 items-center border-b border-border bg-card text-xs shrink-0">
+        <div className="flex h-full items-center gap-0.5 px-2 flex-1 min-w-0 overflow-x-auto no-scrollbar">
         {visibleTabs.map((t) => (
           <button
             key={t.key}
@@ -263,10 +268,17 @@ export function BottomPanel({
               {activeAccount.label || accountId?.slice(0, 8)}
             </span>
           )}
+        </div>
+
+        {toolbar && (
+          <div className="hidden md:flex h-full items-center shrink-0 pl-1 pr-0.5 border-l border-border/60">
+            {toolbar}
+          </div>
+        )}
       </div>
 
       {/* Content */}
-      <div className="flex-1 overflow-auto">
+      <div className="flex-1 min-h-0 overflow-auto">
         {tab === "positions" && (
           <PositionsTable
             positions={openPositions}

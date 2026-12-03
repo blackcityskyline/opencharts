@@ -9,7 +9,7 @@ import { useTradingStore } from "../services/store.tsx";
 import { useTerminal } from "../terminal/use-terminal.ts";
 import { BottomPanel } from "./trading/BottomPanel.tsx";
 import { ChartPanel } from "./trading/ChartPanel.tsx";
-import { ChartToolbar } from "./trading/ChartToolbar.tsx";
+import { ChartToolbar, ChartToolbarTools, type ChartToolbarProps } from "./trading/ChartToolbar.tsx";
 import { REPLAY_ENABLED } from "./trading/constants.ts";
 import { DOMPanel } from "./trading/DOMPanel.tsx";
 import { MarketClosedBanner } from "./trading/MarketClosedBanner.tsx";
@@ -26,6 +26,9 @@ import { WatchlistPanel } from "./trading/WatchlistPanel.tsx";
  * arrangement compose the panels from `src/terminal/panels.tsx` instead of
  * modifying this file.
  */
+
+/** Height of the bottom panel's tab/tool row — the panel folds down to it. */
+const MIN_BOTTOM_PANEL_HEIGHT = 28;
 
 export function TradingPage() {
   // Shared terminal state lives in <TerminalProvider>; this component is the
@@ -104,9 +107,11 @@ export function TradingPage() {
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
 
   // ── Vertical resize: chart vs bottom panel ──
+  // The panel may be dragged all the way down: only its tab/tool row stays.
   const [bottomPanelHeight, setBottomPanelHeight] = useState(() => {
     const saved = safeStorage.getItem("bottomPanelHeight");
-    return saved ? parseInt(saved, 10) : 220;
+    const parsed = saved ? parseInt(saved, 10) : Number.NaN;
+    return Number.isFinite(parsed) ? Math.max(MIN_BOTTOM_PANEL_HEIGHT, parsed) : 220;
   });
   const resizingRef = useRef(false);
   const resizeStartY = useRef(0);
@@ -124,7 +129,10 @@ export function TradingPage() {
         if (!resizingRef.current) return;
         const y = "touches" in ev ? ev.touches[0]!.clientY : (ev as MouseEvent).clientY;
         const delta = resizeStartY.current - y;
-        const newH = Math.max(100, Math.min(600, resizeStartH.current + delta));
+        const newH = Math.max(
+          MIN_BOTTOM_PANEL_HEIGHT,
+          Math.min(600, resizeStartH.current + delta),
+        );
         setBottomPanelHeight(newH);
       };
       const onUp = () => {
@@ -148,9 +156,45 @@ export function TradingPage() {
 
   const ticks = useTradingStore((s) => s.ticks);
 
+  // One prop bag feeds both toolbar rows so the two never drift apart.
+  const toolbarProps: ChartToolbarProps = {
+    selectedSymbol,
+    symbols,
+    onSymbolChange: setSelectedSymbol,
+    timeframe,
+    onTimeframeChange: handleTimeframeChange,
+    activeIndicators,
+    onToggleIndicator: toggleIndicator,
+    onRemoveIndicator: removeIndicator,
+    onUpdateIndicatorParams: updateIndicatorParams,
+    showIndicatorMenu,
+    onToggleIndicatorMenu: () => setShowIndicatorMenu((v) => !v),
+    drawingTool,
+    onDrawingTool: setDrawingTool,
+    drawings,
+    onClearDrawings: clearDrawings,
+    rightPanel,
+    onRightPanel: setRightPanel,
+    showRightPanel,
+    onToggleRightPanel: () => setShowRightPanel((v) => !v),
+    tick,
+    symbolInfo,
+    isReplaying,
+    replayAccountId: activeAccountId,
+    activePlugins,
+    onTogglePlugin: handleTogglePlugin,
+    onSetIndicators: setIndicators,
+    onSetPlugins: handleSetPlugins,
+    magnetMode: chartPrefs.magnetMode,
+    onCycleMagnet: cycleMagnetMode,
+    stayInDrawingMode: chartPrefs.stayInDrawingMode,
+    onToggleStayInDrawingMode: () =>
+      updateChartPreferences({ stayInDrawingMode: !chartPrefs.stayInDrawingMode }),
+  };
+
   return (
 
-    <div className="flex flex-col h-full overflow-hidden">
+    <div className="flex flex-col h-full overflow-hidden bg-background">
       {/* ── Mobile Account Bar (small screens only) ────── */}
       <div className="md:hidden">
         <MobileAccountBar
@@ -162,41 +206,7 @@ export function TradingPage() {
       </div>
 
       {/* ── Top Toolbar ──────────────────────────────────── */}
-      <ChartToolbar
-        selectedSymbol={selectedSymbol}
-        symbols={symbols}
-        onSymbolChange={setSelectedSymbol}
-        timeframe={timeframe}
-        onTimeframeChange={handleTimeframeChange}
-        activeIndicators={activeIndicators}
-        onToggleIndicator={toggleIndicator}
-        onRemoveIndicator={removeIndicator}
-        onUpdateIndicatorParams={updateIndicatorParams}
-        showIndicatorMenu={showIndicatorMenu}
-        onToggleIndicatorMenu={() => setShowIndicatorMenu((v) => !v)}
-        drawingTool={drawingTool}
-        onDrawingTool={setDrawingTool}
-        drawings={drawings}
-        onClearDrawings={clearDrawings}
-        rightPanel={rightPanel}
-        onRightPanel={setRightPanel}
-        showRightPanel={showRightPanel}
-        onToggleRightPanel={() => setShowRightPanel((v) => !v)}
-        tick={tick}
-        symbolInfo={symbolInfo}
-        isReplaying={isReplaying}
-        replayAccountId={activeAccountId}
-        activePlugins={activePlugins}
-        onTogglePlugin={handleTogglePlugin}
-        onSetIndicators={setIndicators}
-        onSetPlugins={handleSetPlugins}
-        magnetMode={chartPrefs.magnetMode}
-        onCycleMagnet={cycleMagnetMode}
-        stayInDrawingMode={chartPrefs.stayInDrawingMode}
-        onToggleStayInDrawingMode={() =>
-          updateChartPreferences({ stayInDrawingMode: !chartPrefs.stayInDrawingMode })
-        }
-      />
+      <ChartToolbar {...toolbarProps} />
 
       <MarketClosedBanner symbolInfo={symbolInfo} />
 
@@ -251,9 +261,9 @@ export function TradingPage() {
           <div
             onMouseDown={handleResizeStart}
             onTouchStart={handleResizeStart}
-            className="hidden md:flex h-1.5 cursor-row-resize items-center justify-center hover:bg-primary/20 active:bg-primary/30 transition-colors group border-t border-border bg-secondary/40 touch-none"
+            className="hidden md:flex h-1.5 -my-[3px] z-10 cursor-row-resize items-center justify-center group touch-none"
           >
-            <div className="w-8 h-0.5 rounded-full bg-border group-hover:bg-primary/50 transition-colors" />
+            <div className="w-10 h-[2px] rounded-full bg-border/40 group-hover:bg-primary/60 transition-colors" />
           </div>
 
           {/* Bottom Panel (Positions / Orders / Journal / Calendar / News) */}
@@ -269,6 +279,7 @@ export function TradingPage() {
             onSelectOrderSymbol={setSelectedSymbol}
             height={bottomPanelHeight}
             isFeedConnected={isFeedConnected}
+            toolbar={<ChartToolbarTools {...toolbarProps} />}
             journalEntries={journalEntries}
             journalLoading={journalLoading}
             onCreateJournal={createJournal}
@@ -279,7 +290,7 @@ export function TradingPage() {
 
         {/* Right Panel */}
         {showRightPanel && (
-          <div className="hidden md:flex w-full md:w-[280px] xl:w-[320px] border-t md:border-t-0 md:border-l border-border flex-col bg-card overflow-hidden shrink-0 md:max-h-none">
+          <div className="hidden md:flex w-full md:w-[280px] xl:w-[320px] border-t md:border-t-0 md:border-l border-border/60 flex-col bg-card overflow-hidden shrink-0 md:max-h-none">
             {rightPanel === "order" && (
               <OrderPanel
                 symbol={selectedSymbol}

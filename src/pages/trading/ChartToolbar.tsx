@@ -17,7 +17,8 @@ import {
   Layers3,
   type LucideIcon,
   Magnet,
-  Maximize2,
+  PanelRightClose,
+  PanelRightOpen,
   Minus,
   MoveUpRight,
   MoveVertical,
@@ -116,32 +117,10 @@ export function ChartToolbar({
   onSymbolChange,
   timeframe,
   onTimeframeChange,
-  activeIndicators,
-  onToggleIndicator,
-  onRemoveIndicator,
-  onUpdateIndicatorParams,
-  showIndicatorMenu,
-  onToggleIndicatorMenu,
-  drawingTool,
-  onDrawingTool,
-  drawings,
-  onClearDrawings,
-  rightPanel,
-  onRightPanel,
-  showRightPanel,
-  onToggleRightPanel,
   tick,
   symbolInfo,
   isReplaying = false,
   replayAccountId,
-  activePlugins = [],
-  onTogglePlugin,
-  onSetIndicators,
-  onSetPlugins,
-  magnetMode = "none",
-  onCycleMagnet,
-  stayInDrawingMode = false,
-  onToggleStayInDrawingMode,
 }: ChartToolbarProps) {
   const [showSymbolSearch, setShowSymbolSearch] = useState(false);
   const [symbolFilter, setSymbolFilter] = useState("");
@@ -160,7 +139,7 @@ export function ChartToolbar({
     : "--";
 
   return (
-    <div className="flex items-center gap-1 px-2 py-1 border-b border-border bg-card text-xs shrink-0 overflow-x-auto md:overflow-visible flex-nowrap md:flex-wrap no-scrollbar">
+    <div className="flex items-center gap-1 px-2 py-1 border-b border-border bg-card text-xs shrink-0 overflow-x-auto md:overflow-visible flex-nowrap no-scrollbar">
       {/* Symbol Selector — TradingView style */}
       <div className="relative shrink-0">
         <button
@@ -318,6 +297,40 @@ export function ChartToolbar({
       {/* Session replay controls — disabled until the feature is QA'd */}
       {REPLAY_ENABLED && replayAccountId != null && <ReplayHUD accountId={replayAccountId} />}
 
+    </div>
+  );
+}
+
+/**
+ * The second row of the old toolbar, moved under the chart next to the bottom
+ * panel tabs. Menus open upward, so the row works from the bottom edge.
+ */
+export function ChartToolbarTools({
+  activeIndicators,
+  onToggleIndicator,
+  onRemoveIndicator,
+  onUpdateIndicatorParams,
+  showIndicatorMenu,
+  onToggleIndicatorMenu,
+  drawingTool,
+  onDrawingTool,
+  drawings,
+  onClearDrawings,
+  rightPanel,
+  onRightPanel,
+  showRightPanel,
+  onToggleRightPanel,
+  activePlugins = [],
+  onTogglePlugin,
+  onSetIndicators,
+  onSetPlugins,
+  magnetMode = "none",
+  onCycleMagnet,
+  stayInDrawingMode = false,
+  onToggleStayInDrawingMode,
+}: ChartToolbarProps) {
+  return (
+    <div className="flex items-center gap-0.5">
       {/* Chart layout templates (save/load/autosave) */}
       {onSetIndicators && onSetPlugins && (
         <ChartTemplatesMenu
@@ -325,107 +338,106 @@ export function ChartToolbar({
           onSetIndicators={onSetIndicators}
           activePlugins={activePlugins}
           onSetPlugins={onSetPlugins}
+          placement="up"
         />
       )}
 
-      <div className="h-4 border-l border-border mx-1 hidden md:block" />
+      <div className="h-4 border-l border-border mx-1" />
 
       {/* Indicators */}
-      {
-        <div className="relative hidden md:block">
-          <button
-            onClick={onToggleIndicatorMenu}
-            className={cn(
-              "flex items-center gap-1 px-2 py-1 rounded text-xs",
-              activeIndicators.length > 0
-                ? "bg-primary/20 text-primary"
-                : "hover:bg-secondary text-muted-foreground",
-            )}
-          >
-            <BarChart3 className="h-3 w-3" />
-            Indicators
-            {activeIndicators.length > 0 && (
-              <span className="bg-primary text-primary-foreground rounded-full px-1 text-[9px]">
-                {activeIndicators.length}
-              </span>
-            )}
-          </button>
-
-          {showIndicatorMenu && (
-            <IndicatorMenu
-              instances={activeIndicators}
-              onToggle={onToggleIndicator}
-              onRemove={onRemoveIndicator}
-              onUpdateParams={onUpdateIndicatorParams}
-            />
+      <div className="relative">
+        <button
+          onClick={onToggleIndicatorMenu}
+          className={cn(
+            "flex items-center gap-1 px-2 py-1 rounded text-xs",
+            activeIndicators.length > 0
+              ? "bg-primary/20 text-primary"
+              : "hover:bg-secondary text-muted-foreground",
           )}
-        </div>
-      }
-
-      {/* Drawing Tools — pencil icon with dropdown */}
-      {
-        <div className="hidden md:flex items-center gap-0.5">
-          <DrawingToolsDropdown
-            drawingTool={drawingTool}
-            onDrawingTool={onDrawingTool}
-            drawings={drawings}
-            onClearDrawings={onClearDrawings}
-            magnetMode={magnetMode}
-            onCycleMagnet={onCycleMagnet}
-            stayInDrawingMode={stayInDrawingMode}
-            onToggleStayInDrawingMode={onToggleStayInDrawingMode}
-          />
-          {onTogglePlugin && (
-            <PluginsDropdown activePlugins={activePlugins} onTogglePlugin={onTogglePlugin} />
+        >
+          <BarChart3 className="h-3 w-3" />
+          Indicators
+          {activeIndicators.length > 0 && (
+            <span className="bg-primary text-primary-foreground rounded-full px-1 text-[9px]">
+              {activeIndicators.length}
+            </span>
           )}
-        </div>
-      }
+        </button>
 
-      <div className="flex-1 hidden md:block" />
-
-      {/* Right Panel Toggles */}
-      <div className="hidden md:flex items-center gap-0.5">
-        <ToolButton
-          icon={ArrowUpDown}
-          tooltip="Order Panel"
-          active={showRightPanel && rightPanel === "order"}
-          onClick={() => onRightPanel("order")}
-        />
-        <ToolButton
-          icon={Layers}
-          tooltip="Depth of Market"
-          active={showRightPanel && rightPanel === "dom"}
-          onClick={() => onRightPanel("dom")}
-        />
-        <ToolButton
-          icon={BarChart3}
-          tooltip="Watchlist"
-          active={showRightPanel && rightPanel === "watchlist"}
-          onClick={() => onRightPanel("watchlist")}
-        />
-        {/* The news panel is sample data; a live broker must not show it. */}
-        {!isHyperliquidMode() && (
-          <ToolButton
-            icon={Newspaper}
-            tooltip="News"
-            active={showRightPanel && rightPanel === "news"}
-            onClick={() => onRightPanel("news")}
+        {showIndicatorMenu && (
+          <IndicatorMenu
+            instances={activeIndicators}
+            onToggle={onToggleIndicator}
+            onRemove={onRemoveIndicator}
+            onUpdateParams={onUpdateIndicatorParams}
+            placement="up"
           />
         )}
-        <ToolButton
-          icon={Star}
-          tooltip="TradingView Analysis"
-          active={showRightPanel && rightPanel === "tv-analysis"}
-          onClick={() => onRightPanel("tv-analysis")}
-        />
-        <div className="h-4 border-l border-border mx-1" />
-        <button
-          onClick={onToggleRightPanel}
-          className="px-1.5 py-1 rounded hover:bg-secondary text-muted-foreground"
-        >
-          <Maximize2 className="h-3 w-3" />
-        </button>
       </div>
+
+      {/* Drawing Tools — pencil icon with dropdown */}
+      <DrawingToolsDropdown
+        drawingTool={drawingTool}
+        onDrawingTool={onDrawingTool}
+        drawings={drawings}
+        onClearDrawings={onClearDrawings}
+        magnetMode={magnetMode}
+        onCycleMagnet={onCycleMagnet}
+        stayInDrawingMode={stayInDrawingMode}
+        onToggleStayInDrawingMode={onToggleStayInDrawingMode}
+        placement="up"
+      />
+      {onTogglePlugin && (
+        <PluginsDropdown
+          activePlugins={activePlugins}
+          onTogglePlugin={onTogglePlugin}
+          placement="up"
+        />
+      )}
+
+      <div className="h-4 border-l border-border mx-1" />
+
+      {/* Right Panel Toggles */}
+      <ToolButton
+        icon={ArrowUpDown}
+        tooltip="Order Panel"
+        active={showRightPanel && rightPanel === "order"}
+        onClick={() => onRightPanel("order")}
+      />
+      <ToolButton
+        icon={Layers}
+        tooltip="Depth of Market"
+        active={showRightPanel && rightPanel === "dom"}
+        onClick={() => onRightPanel("dom")}
+      />
+      <ToolButton
+        icon={BarChart3}
+        tooltip="Watchlist"
+        active={showRightPanel && rightPanel === "watchlist"}
+        onClick={() => onRightPanel("watchlist")}
+      />
+      {/* The news panel is sample data; a live broker must not show it. */}
+      {!isHyperliquidMode() && (
+        <ToolButton
+          icon={Newspaper}
+          tooltip="News"
+          active={showRightPanel && rightPanel === "news"}
+          onClick={() => onRightPanel("news")}
+        />
+      )}
+      <ToolButton
+        icon={Star}
+        tooltip="TradingView Analysis"
+        active={showRightPanel && rightPanel === "tv-analysis"}
+        onClick={() => onRightPanel("tv-analysis")}
+      />
+      <div className="h-4 border-l border-border mx-1" />
+      <ToolButton
+        icon={showRightPanel ? PanelRightClose : PanelRightOpen}
+        tooltip={showRightPanel ? "Hide side panel" : "Show side panel"}
+        active={false}
+        onClick={onToggleRightPanel}
+      />
     </div>
   );
 }
@@ -467,9 +479,11 @@ const CHART_PLUGIN_ITEMS = [
 function PluginsDropdown({
   activePlugins,
   onTogglePlugin,
+  placement = "down",
 }: {
   activePlugins: string[];
   onTogglePlugin: (id: string) => void;
+  placement?: "down" | "up";
 }) {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -506,7 +520,12 @@ function PluginsDropdown({
       </button>
 
       {open && (
-        <div className="absolute top-full left-0 z-50 mt-1 bg-card border border-border rounded-lg shadow-xl py-1 min-w-[190px]">
+        <div
+          className={cn(
+            "absolute left-0 z-50 bg-card border border-border rounded-lg shadow-xl py-1 min-w-[190px]",
+            placement === "up" ? "bottom-full mb-1" : "top-full mt-1",
+          )}
+        >
           {CHART_PLUGIN_ITEMS.map(({ id, icon: Icon, label }) => {
             const isOn = activePlugins.includes(id);
             return (
@@ -586,6 +605,7 @@ function DrawingToolsDropdown({
   onCycleMagnet,
   stayInDrawingMode,
   onToggleStayInDrawingMode,
+  placement = "down",
 }: {
   drawingTool: DrawingTool;
   onDrawingTool: (t: DrawingTool) => void;
@@ -595,6 +615,7 @@ function DrawingToolsDropdown({
   onCycleMagnet?: () => void;
   stayInDrawingMode: boolean;
   onToggleStayInDrawingMode?: () => void;
+  placement?: "down" | "up";
 }) {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -636,7 +657,12 @@ function DrawingToolsDropdown({
       </button>
 
       {open && (
-        <div className="absolute top-full left-0 z-50 mt-1 bg-card border border-border rounded-lg shadow-xl py-1 min-w-[190px]">
+        <div
+          className={cn(
+            "absolute left-0 z-50 bg-card border border-border rounded-lg shadow-xl py-1 min-w-[190px]",
+            placement === "up" ? "bottom-full mb-1" : "top-full mt-1",
+          )}
+        >
           {DRAWING_TOOLS.map(({ tool, icon: Icon, label, shortcut }) => (
             <button
               key={tool}

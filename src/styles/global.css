@@ -5,41 +5,42 @@
 @layer base {
   /* Deep dark trading theme — inspired by E8 Markets aesthetic */
   :root {
-    --background: 220 20% 4.5%;
+    /* Surface matches the chart's own `#0b0e14`: panels and candles are one plate. */
+    --background: 220 29% 6%;
     --foreground: 210 20% 88%;
-    --card: 220 18% 7%;
+    --card: 220 29% 6%;
     --card-foreground: 210 20% 88%;
     --primary: 168 80% 48%;
     --primary-foreground: 220 20% 4.5%;
-    --secondary: 220 16% 11%;
+    --secondary: 220 20% 10%;
     --secondary-foreground: 210 20% 88%;
-    --muted: 220 14% 15%;
+    --muted: 220 16% 14%;
     --muted-foreground: 215 12% 48%;
     --accent: 168 80% 48%;
     --accent-foreground: 220 20% 4.5%;
     --destructive: 0 72% 56%;
     --destructive-foreground: 210 40% 98%;
-    --border: 220 14% 14%;
-    --input: 220 16% 11%;
+    --border: 220 18% 14%;
+    --input: 220 20% 10%;
     --ring: 168 80% 48%;
     --radius: 0.5rem;
     --success: 160 84% 44%;
     --warning: 38 92% 50%;
     --buy: 160 84% 44%;
     --sell: 0 72% 56%;
-    --panel-header: 220 16% 9%;
+    --panel-header: 220 24% 8%;
     --glow: 168 80% 48%;
   }
 
   /* Light theme */
   .light {
-    --background: 0 0% 98%;
+    --background: 0 0% 100%;
     --foreground: 222.2 84% 4.9%;
     --card: 0 0% 100%;
     --card-foreground: 222.2 84% 4.9%;
     --primary: 168 80% 38%;
     --primary-foreground: 0 0% 100%;
-    --secondary: 210 40% 96%;
+    --secondary: 210 25% 96.5%;
     --secondary-foreground: 222.2 84% 4.9%;
     --muted: 210 40% 93%;
     --muted-foreground: 215 16% 47%;
@@ -55,7 +56,7 @@
     --warning: 38 92% 45%;
     --buy: 160 84% 35%;
     --sell: 0 72% 51%;
-    --panel-header: 210 40% 96%;
+    --panel-header: 210 25% 97.5%;
     --glow: 168 80% 38%;
   }
 
