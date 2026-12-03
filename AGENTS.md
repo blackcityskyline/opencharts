@@ -32,6 +32,7 @@ it throws at runtime when it first fetches.
 | `src/adapterChoice.ts`, `src/Root.tsx` | `VITE_ADAPTER=oanda` branch; adapter is lazy-loaded so the demo bundle stays small |
 | `src/hyperliquid/compliance/csp.ts` | CSP builder; OANDA origins must stay in `connect-src` or the browser blocks every request |
 | `src/services/store.tsx` (`loadSymbols`) | Falls back to a real instrument when the persisted symbol is absent from the feed |
+| `src/lib/indicator-plugins/` | Indicator plugin contract, the eight upstream indicators, and the ported Trading Tools modules |
 | `deploy/` | nginx config, compose file, `deploy.sh`, operations notes |
 | `.github/workflows/deploy.yml` | Builds `dist/`, force-pushes it to the `deploy` branch |
 | `src/__tests__/oanda-adapter.test.ts` | Guards symbol mapping, timestamp truncation and candle paging |
@@ -39,6 +40,48 @@ it throws at runtime when it first fetches.
 `docs/ARCHITECTURE.md` describes the adapter contract (`src/adapter/types.ts`) and how an
 adapter plugs in. Do not patch the terminal to special-case OANDA; put behaviour in the
 adapter or behind the adapter contract.
+
+## Indicators are plugins
+
+`src/lib/indicator-plugins/` replaces upstream's hard-coded switch. A plugin is
+data plus one pure function; the renderer (`src/pages/trading/useIndicators.ts`)
+knows nothing about any particular indicator.
+
+```ts
+const MY_INDICATOR = {
+  id: "MY_INDICATOR",          // persisted in chart templates — never rename
+  label: "My Indicator",
+  pane: "overlay",             // "overlay" (price scale) | "below" (own scale)
+  color: "#2196f3",            // menu dot + primary series
+  defaultParams: { length: 20 },
+  compute(candles, params, ctx) {
+    return {
+      series: [{ key: "line", kind: "line", points, scale: "right", color: "#2196f3" }],
+      // optional: levels (horizontal price lines), markers (arrows on the bars)
+    };
+  },
+};
+```
+
+Append it to `INDICATOR_PLUGINS` in `registry.ts`. That is the whole change: the
+union type, the toolbar menu and the chart pick it up. Rules:
+
+- `compute` is pure and runs on every candle change — keep it linear; no I/O, no
+  state, no caching. Params arrive as numbers (`1`/`0` for booleans).
+- Points carry `time` in **seconds**, oldest first, and only for bars that have
+  a value (no `NaN` padding).
+- A `below` pane uses its own `scale` id; overlays use `"right"`.
+- Markers are drawn on the candle series and replaced wholesale each render, so
+  a plugin that returns none leaves the chart clean.
+- Table/box/segment drawing (Sessions, VP-OB, DWMY opens) needs a chart
+  primitive, not a series — see `src/lib/chart-plugins/bands-indicator/` for the
+  pattern (implement `ISeriesPrimitive` on top of `PluginBase`).
+
+Ported from the user's Pine sources (`~/dev/me/tradingtools/tt.pine`, `tt2.pine`):
+`TT_EMA` (ohlc4 EMA set), `TT_KC` (Keltner channels) and `TT_FRACTALS` (pivot
+detection with ST → IT → LT promotion) in `trading-tools.ts`. Each port keeps
+the Pine defaults and math; `src/__tests__/indicator-plugins.test.ts` pins the
+algorithm, `indicator-render.test.tsx` pins the wiring.
 
 ## Rules that are not obvious
 
