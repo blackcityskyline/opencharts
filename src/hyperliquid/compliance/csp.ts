@@ -26,6 +26,18 @@ export const HL_CONNECT_ORIGINS: readonly string[] = [
   "https://sepolia-rollup.arbitrum.io",
 ];
 
+/**
+ * OANDA v20 market-data hosts used by examples/oanda-adapter. Always allowed:
+ * the terminal talks to them straight from the browser, and a missing origin
+ * fails silently at runtime (the browser only logs a CSP violation).
+ */
+export const OANDA_CONNECT_ORIGINS: readonly string[] = [
+  "https://api-fxpractice.oanda.com",
+  "https://stream-fxpractice.oanda.com",
+  "https://api-fxtrade.oanda.com",
+  "https://stream-fxtrade.oanda.com",
+];
+
 export interface CspOptions {
   /** Extra connect-src origins (already origin-only, e.g. "https://geo.example.com"). */
   extraConnect?: readonly string[];
@@ -62,7 +74,12 @@ export function extraConnectFromEnv(env: Record<string, string | undefined>): st
 }
 
 export function buildCsp(opts: CspOptions = {}): string {
-  const connect = ["'self'", ...HL_CONNECT_ORIGINS, ...(opts.extraConnect ?? [])];
+  const connect = [
+    "'self'",
+    ...HL_CONNECT_ORIGINS,
+    ...OANDA_CONNECT_ORIGINS,
+    ...(opts.extraConnect ?? []),
+  ];
   const tv = opts.allowTradingView === true;
   const directives: string[] = [
     "default-src 'self'",

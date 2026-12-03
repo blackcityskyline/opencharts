@@ -71,7 +71,10 @@ export function priceTickSize(price: number | undefined, szDecimals: number): nu
     price !== undefined && price > 0
       ? allowedPriceDecimals(price, szDecimals)
       : Math.max(0, HL_MAX_PERP_DECIMALS - szDecimals);
-  return 10 ** -decimals;
+  // Parse the decimal instead of computing `10 ** -decimals`: older V8 builds
+  // return 0.00009999999999999999 for 10 ** -4, which fails exact comparisons
+  // and makes tick sizes drift from the literal every other module uses.
+  return Number(`1e-${decimals}`);
 }
 
 /** Round `price` to the nearest multiple of `tick` (float-noise free). */
