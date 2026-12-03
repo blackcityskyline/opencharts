@@ -95,7 +95,7 @@
   input,
   select,
   textarea {
-    @apply bg-input text-foreground border border-border rounded-md px-2.5 py-1.5 outline-none transition-colors duration-150;
+    @apply bg-transparent text-foreground border border-border rounded-md px-2.5 py-1.5 outline-none transition-colors duration-150;
     font: inherit;
   }
   input:focus,

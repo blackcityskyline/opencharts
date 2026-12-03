@@ -201,7 +201,7 @@ function GenericOrderPanel({
 
   return (
     <div className="flex flex-col h-full" data-testid="order-form">
-      <div className="flex items-center justify-between px-3 py-2 border-b border-border bg-secondary">
+      <div className="flex items-center justify-between px-3 py-2 border-b border-border/60 bg-card">
         <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
           New Order
         </h3>
@@ -406,7 +406,7 @@ function GenericOrderPanel({
             riskPct > 5 ? "text-destructive" : riskPct > 2 ? "text-warning" : "text-buy";
 
           return (
-            <div className="bg-secondary/50 rounded p-2 text-[10px] space-y-1 border border-border/50">
+            <div className="rounded p-2 text-[10px] space-y-1 border border-border/50">
               <div className="flex items-center gap-1 mb-1">
                 <AlertTriangle className={cn("h-3 w-3", riskColor)} />
                 <span className="font-semibold text-[10px] uppercase tracking-wider text-muted-foreground">
@@ -456,7 +456,7 @@ function GenericOrderPanel({
 
         {/* Margin info */}
         {symbolInfo && tick && (
-          <div className="bg-secondary rounded p-2 text-[10px] space-y-1">
+          <div className="rounded p-2 text-[10px] space-y-1 border border-border/60">
             <div className="flex justify-between">
               <span className="text-muted-foreground">Contract Size</span>
               <span>{symbolInfo.contractSize?.toLocaleString()}</span>
