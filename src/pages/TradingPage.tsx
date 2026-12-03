@@ -263,7 +263,7 @@ export function TradingPage() {
             onTouchStart={handleResizeStart}
             className="hidden md:flex h-1.5 -my-[3px] z-10 cursor-row-resize items-center justify-center group touch-none"
           >
-            <div className="w-10 h-[2px] rounded-full bg-border/40 group-hover:bg-primary/60 transition-colors" />
+            <div className="w-10 h-[2px] rounded-full bg-transparent group-hover:bg-primary/60 transition-colors" />
           </div>
 
           {/* Bottom Panel (Positions / Orders / Journal / Calendar / News) */}
@@ -290,7 +290,7 @@ export function TradingPage() {
 
         {/* Right Panel */}
         {showRightPanel && (
-          <div className="hidden md:flex w-full md:w-[280px] xl:w-[320px] border-t md:border-t-0 md:border-l border-border/60 flex-col bg-card overflow-hidden shrink-0 md:max-h-none">
+          <div className="hidden md:flex w-full md:w-[280px] xl:w-[320px] border-t md:border-t-0 flex-col bg-card overflow-hidden shrink-0 md:max-h-none">
             {rightPanel === "order" && (
               <OrderPanel
                 symbol={selectedSymbol}
