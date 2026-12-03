@@ -675,6 +675,14 @@ VITE_ADAPTER=binance npm run dev
 It is the same terminal in the screenshot above, with nothing patched — only a
 different adapter installed.
 
+[`examples/oanda-adapter/`](examples/oanda-adapter/) does the same for OANDA's
+v20 FX API (this fork's default): REST candles, a pricing stream, real broker
+bid/ask and spreads, paper fills.
+
+```bash
+VITE_ADAPTER=oanda npm run dev
+```
+
 ## Hyperliquid broker
 
 OpenCharts can run as a non-custodial front end for [Hyperliquid](https://hyperliquid.xyz) perpetuals,

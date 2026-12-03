@@ -1,0 +1,118 @@
+# AGENTS.md
+
+Fork of [dylanpersonguy/OpenCharts](https://github.com/dylanpersonguy/OpenCharts) (MIT) that
+runs a private, self-hosted FX terminal against a live **OANDA v20 practice** feed.
+Read `CONTRIBUTING.md` and `docs/ARCHITECTURE.md` first: they are upstream's, they are
+accurate, and this file only adds what the fork changes.
+
+## Commands
+
+```bash
+npm install
+npm run dev                      # Vite, port 5173
+npm run typecheck                # tsc --noEmit, strict
+npm run lint                     # CI runs this with --max-warnings=0
+npm run test                     # Vitest, 42 files
+npm run build && npm run check:size
+```
+
+The gate is all four, in that order, plus `check:size`. A build that prints
+`[100%]` is not a passing build; read the tail of the output. Bundle budget is
+1250 KB raw / 380 KB gzip and `scripts/check-bundle-size.mjs` enforces it — do not
+raise it without a reason written in the same commit.
+
+`build` needs the OANDA env (see below). Without it the OANDA module still compiles,
+it throws at runtime when it first fetches.
+
+## Layout of the fork's own code
+
+| Path | What |
+|---|---|
+| `examples/oanda-adapter/oanda-adapter.ts` | The whole feed: REST candles/instruments, streaming prices, paper-trading composition |
+| `src/adapterChoice.ts`, `src/Root.tsx` | `VITE_ADAPTER=oanda` branch; adapter is lazy-loaded so the demo bundle stays small |
+| `src/hyperliquid/compliance/csp.ts` | CSP builder; OANDA origins must stay in `connect-src` or the browser blocks every request |
+| `src/services/store.tsx` (`loadSymbols`) | Falls back to a real instrument when the persisted symbol is absent from the feed |
+| `deploy/` | nginx config, compose file, `deploy.sh`, operations notes |
+| `.github/workflows/deploy.yml` | Builds `dist/`, force-pushes it to the `deploy` branch |
+| `src/__tests__/oanda-adapter.test.ts` | Guards symbol mapping, timestamp truncation and candle paging |
+
+`docs/ARCHITECTURE.md` describes the adapter contract (`src/adapter/types.ts`) and how an
+adapter plugs in. Do not patch the terminal to special-case OANDA; put behaviour in the
+adapter or behind the adapter contract.
+
+## Rules that are not obvious
+
+- **Candle paging.** OANDA rejects `from` + `to` together when the window holds more bars
+  than `count` ("Maximum value for 'count' exceeded"). The chart pages backwards, so the
+  adapter sends `to` + `count` and trims to `[fromMs, toMs)` itself. Never send both bounds.
+  `src/__tests__/oanda-adapter.test.ts` fails if you do.
+- **Timestamps are seconds.** OANDA returns RFC3339 with nanoseconds; `Date.parse`
+  ignores all but three digits, so strip them (`toEpochSeconds`) or the chart renders
+  bars tens of thousands of years in the future.
+- **Instrument names.** OANDA uses `EUR_USD`. Symbols that do not follow the 6-letter rule
+  (`XAU_USD`, `US30_USD`, `NAS100_USD`) need an entry in the adapter's `NON_FX` map.
+  `VITE_OANDA_SYMBOLS` therefore takes the underscore form for those.
+- **`getSymbols()` returns FX only** (type `CURRENCY`). A saved `BTCUSD` default is not in
+  that list; the store's fallback handles it. Keep that fallback.
+- **CSP is generated.** `public/_headers` and `dist/_headers` come from `buildHeadersFile()`
+  in `src/hyperliquid/compliance/csp.ts`; a unit test compares them byte for byte. Edit the
+  builder and regenerate, never the generated file. A missing origin fails silently in the
+  browser console only.
+- **Tick size.** Do not compute `10 ** -decimals` for price increments: Node 20 in CI yields
+  `0.00009999999999999999` for `10 ** -4`. `priceTickSize()` parses `1e-4` instead.
+- **Environment is read at call time**, not captured in module constants, so tests can stub it
+  (`vi.stubEnv`). Keep new config reads inside the function that uses them.
+- **Vitest only collects `src/**/*.test.{ts,tsx}`.** Tests for `examples/**` live in
+  `src/__tests__/` and import from `../../examples/...`. Do not widen `include`.
+- Comments and identifiers in English, matching upstream. No new dependencies for something
+  a few lines can do. Prettier/ESLint are the style, not opinion.
+
+## Secrets
+
+`VITE_*` values are baked into the public JS bundle. The OANDA token is a **practice** token
+by design; a live token must never be put here.
+
+- Never commit `.env.local` or a token. `.env.example` holds empty placeholders only.
+- CI reads `OANDA_TOKEN` and `OANDA_ACCOUNT_ID` from repo Actions secrets.
+- Rotate with `gh secret set OANDA_TOKEN --body '…'` (repo `blackcityskyline/opencharts`),
+  then `gh workflow run deploy`.
+- `gh` picks the wrong repo here when run inside the checkout (two remotes): always pass
+  `-R blackcityskyline/opencharts`.
+
+## Deploy
+
+Topology: `main` is source, CI publishes `dist/` to the orphan `deploy` branch, the server
+mirrors both and serves the files with a static nginx container. The server never runs npm —
+it is a 1.6 GB AMD E1 box that also hosts Nextcloud (deliberately stopped) and Aurum.
+
+```bash
+# on 192.168.1.10 (black, password auth)
+~/opencharts/deploy/deploy.sh
+```
+
+- Site: <http://192.168.1.10:3001>, container `opencharts-web` (`nginx:1.27-alpine`), port 3001.
+- `~/opencharts` = `main`, `~/opencharts-site` = `deploy`. `deploy.sh` mirrors both branches
+  with `reset --hard`; history is rewritten by upstream merges and CI force-pushes, so pull
+  would fail on any second deploy.
+- Do not stop or restart `aurum-*`, `navidrome`, or Nextcloud. Nextcloud is stopped on
+  purpose (`unless-stopped`, so it stays down), and is restarted only on request:
+  `docker compose -f ~/black/docker/nextcloud/docker-compose.yml start`.
+
+Verify a deploy with the browser, not curl: `curl` returns 200 for an empty shell. The
+browser console must show no CSP or CORS errors, and the header must show a live bid/ask.
+
+## Upstream
+
+`main` sits on top of upstream history; `upstream` is a configured remote.
+
+```bash
+git fetch upstream main
+git merge upstream/main          # expect conflicts only in the patched files
+git push origin main             # CI rebuilds and republishes `deploy`
+```
+
+Conflicts land in: `src/Root.tsx`, `src/adapterChoice.ts`,
+`src/hyperliquid/compliance/csp.ts`, `src/services/store.tsx`, `src/hyperliquid/symbols.ts`,
+`vite-env.d.ts`, `.env.example`, `public/_headers`, and the `deploy/` directory.
+Regenerate generated files; never hand-merge `dist/` or `public/_headers`.
+Upstream's "Deploy demo" workflow is disabled — it needs their Cloudflare secrets.
