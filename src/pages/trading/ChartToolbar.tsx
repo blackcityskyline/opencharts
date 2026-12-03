@@ -522,8 +522,8 @@ function PluginsDropdown({
       {open && (
         <div
           className={cn(
-            "absolute left-0 z-50 bg-card border border-border rounded-lg shadow-xl py-1 min-w-[190px]",
-            placement === "up" ? "bottom-full mb-1" : "top-full mt-1",
+            "absolute left-0 z-50 overflow-y-auto bg-card border border-border rounded-lg shadow-xl py-1 min-w-[190px]",
+            placement === "up" ? "bottom-full mb-1 max-h-[60vh]" : "top-full mt-1",
           )}
         >
           {CHART_PLUGIN_ITEMS.map(({ id, icon: Icon, label }) => {
@@ -659,8 +659,8 @@ function DrawingToolsDropdown({
       {open && (
         <div
           className={cn(
-            "absolute left-0 z-50 bg-card border border-border rounded-lg shadow-xl py-1 min-w-[190px]",
-            placement === "up" ? "bottom-full mb-1" : "top-full mt-1",
+            "absolute left-0 z-50 overflow-y-auto bg-card border border-border rounded-lg shadow-xl py-1 min-w-[190px]",
+            placement === "up" ? "bottom-full mb-1 max-h-[60vh]" : "top-full mt-1",
           )}
         >
           {DRAWING_TOOLS.map(({ tool, icon: Icon, label, shortcut }) => (

@@ -318,8 +318,8 @@ export function ChartTemplatesMenu({
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
           <div
             className={cn(
-              "absolute right-0 z-50 w-60 rounded-lg border border-border bg-card/95 py-1 shadow-2xl backdrop-blur-xl",
-              placement === "up" ? "bottom-full mb-1" : "top-full mt-1",
+              "absolute right-0 z-50 w-60 overflow-y-auto rounded-lg border border-border bg-card/95 py-1 shadow-2xl backdrop-blur-xl",
+              placement === "up" ? "bottom-full mb-1 max-h-[60vh]" : "top-full mt-1",
             )}
           >
             <div className="px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">

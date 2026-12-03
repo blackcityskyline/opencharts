@@ -122,8 +122,11 @@ export function IndicatorMenu({
   return (
     <div
       className={cn(
-        "absolute z-50 w-72 max-h-[70vh] overflow-y-auto bg-card border border-border rounded-lg shadow-xl p-2 space-y-0.5",
-        placement === "up" ? "bottom-full right-0 mb-1" : "top-full left-0 mt-1",
+        "absolute z-50 w-72 overflow-y-auto bg-card border border-border rounded-lg shadow-xl p-2 space-y-0.5",
+        // Upward menus must fit the space above the bottom bar.
+        placement === "up"
+          ? "bottom-full right-0 mb-1 max-h-[60vh]"
+          : "top-full left-0 mt-1 max-h-[70vh]",
       )}
     >
       <p className="px-2 pb-1 text-[10px] uppercase tracking-wide text-muted-foreground">Add</p>
