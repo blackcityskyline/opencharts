@@ -12,10 +12,23 @@ import { defaultsFor, type IndicatorInstance } from "./types.ts";
  * keys are ignored.
  */
 
+type PaneSide = "below" | "above";
+
+/** A pane plugin defaults to the side its contract names; an instance may move. */
+function paneSide(plugin: ReturnType<typeof findIndicator>, raw: unknown): PaneSide | undefined {
+  if (!plugin || plugin.pane === "overlay") return undefined;
+  if (raw === "above" || raw === "below") return raw;
+  return plugin.pane === "above" ? "above" : "below";
+}
+
 export function sanitizeInstance(raw: unknown): IndicatorInstance | null {
   if (typeof raw === "string") raw = { type: raw };
   if (!raw || typeof raw !== "object") return null;
-  const { type, params: saved } = raw as { type?: unknown; params?: unknown };
+  const { type, params: saved, pane } = raw as {
+    type?: unknown;
+    params?: unknown;
+    pane?: unknown;
+  };
   if (typeof type !== "string") return null;
   const plugin = findIndicator(type);
   if (!plugin) return null;
@@ -26,7 +39,8 @@ export function sanitizeInstance(raw: unknown): IndicatorInstance | null {
       if (typeof value === "number" && Number.isFinite(value)) params[spec.key] = value;
     }
   }
-  return { uid: uid(), type: plugin.id, params };
+  const side = paneSide(plugin, pane);
+  return { uid: uid(), type: plugin.id, params, ...(side ? { pane: side } : {}) };
 }
 
 export function createInstance(type: string): IndicatorInstance | null {
@@ -55,6 +69,15 @@ export function updateInstanceParams(
   return list.map((i) => (i.uid === uid ? { ...i, params: { ...i.params, ...patch } } : i));
 }
 
+/** Move a pane instance above or below the price pane. */
+export function updateInstancePane(
+  list: IndicatorInstance[],
+  uid: string,
+  pane: PaneSide,
+): IndicatorInstance[] {
+  return list.map((i) => (i.uid === uid ? { ...i, pane } : i));
+}
+
 /** Drop every instance whose plugin is gone (after a registry change). */
 export function sanitizeInstances(raw: unknown): IndicatorInstance[] {
   if (!Array.isArray(raw)) return [];
@@ -63,10 +86,15 @@ export function sanitizeInstances(raw: unknown): IndicatorInstance[] {
     .filter((i): i is IndicatorInstance => i !== null);
 }
 
-/** Chart-template shape: type + params, no uids. */
+/** Chart-template shape: type + params + pane side, no uids. */
 export function serializeInstances(list: IndicatorInstance[]): Array<{
   type: string;
   params: Record<string, number>;
+  pane?: PaneSide;
 }> {
-  return list.map((i) => ({ type: i.type, params: i.params }));
+  return list.map((i) => ({
+    type: i.type,
+    params: i.params,
+    ...(i.pane ? { pane: i.pane } : {}),
+  }));
 }

@@ -19,6 +19,7 @@ export interface IndicatorMenuProps {
   onToggle: (type: IndicatorType) => void;
   onRemove: (uid: string) => void;
   onUpdateParams: (uid: string, patch: Record<string, number>) => void;
+  onUpdatePane: (uid: string, pane: "above" | "below") => void;
   /** Which way the menu opens; the bottom tool row opens upward. */
   placement?: "down" | "up";
 }
@@ -115,6 +116,7 @@ export function IndicatorMenu({
   onToggle,
   onRemove,
   onUpdateParams,
+  onUpdatePane,
   placement = "down",
 }: IndicatorMenuProps) {
   const [openSettings, setOpenSettings] = useState<string | null>(null);
@@ -168,6 +170,17 @@ export function IndicatorMenu({
                     style={{ backgroundColor: config.color }}
                   />
                   <span className="flex-1 truncate text-sm">{config.label}</span>
+                  {config.pane !== "overlay" && (
+                    <button
+                      title={`Move ${instance.pane === "above" ? "below" : "above"} the chart`}
+                      onClick={() =>
+                        onUpdatePane(instance.uid, instance.pane === "above" ? "below" : "above")
+                      }
+                      className="px-1 rounded text-[10px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+                    >
+                      {instance.pane ?? config.pane}
+                    </button>
+                  )}
                   <button
                     title="Settings"
                     onClick={() => setOpenSettings(open ? null : instance.uid)}

@@ -74,6 +74,7 @@ export interface ChartToolbarProps {
   onToggleIndicator: (type: IndicatorType) => void;
   onRemoveIndicator: (uid: string) => void;
   onUpdateIndicatorParams: (uid: string, patch: Record<string, number>) => void;
+  onUpdateIndicatorPane: (uid: string, pane: "above" | "below") => void;
   showIndicatorMenu: boolean;
   onToggleIndicatorMenu: () => void;
   drawingTool: DrawingTool;
@@ -312,6 +313,7 @@ export function ChartToolbarTools({
   onToggleIndicator,
   onRemoveIndicator,
   onUpdateIndicatorParams,
+  onUpdateIndicatorPane,
   showIndicatorMenu,
   onToggleIndicatorMenu,
   drawingTool,
@@ -372,6 +374,7 @@ export function ChartToolbarTools({
             onToggle={onToggleIndicator}
             onRemove={onRemoveIndicator}
             onUpdateParams={onUpdateIndicatorParams}
+            onUpdatePane={onUpdateIndicatorPane}
             placement="up"
           />
         )}

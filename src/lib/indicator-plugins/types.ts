@@ -11,7 +11,7 @@ import type { CandleData, IndicatorPoint } from "../indicators.ts";
  * `compute` must be pure and cheap: it runs on every chart data change.
  */
 
-export type IndicatorPane = "overlay" | "below";
+export type IndicatorPane = "overlay" | "below" | "above";
 
 export type LineStyleName = "solid" | "dotted" | "dashed";
 
@@ -101,6 +101,8 @@ export interface IndicatorInstance {
   uid: string;
   type: string;
   params: Record<string, number>;
+  /** A pane plugin can sit above the price pane instead of under it. */
+  pane?: "below" | "above";
 }
 
 export function defaultsFor(plugin: IndicatorPlugin): Record<string, number> {

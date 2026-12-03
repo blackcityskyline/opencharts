@@ -2,7 +2,11 @@ import { useEffect, useRef } from "react";
 import type {
   CandlestickData,
   IChartApi,
+  IPaneApi,
+  IPanePrimitive,
   IPriceLine,
+  IPrimitivePaneRenderer,
+  IPrimitivePaneView,
   ISeriesApi,
   ISeriesMarkersPluginApi,
   SeriesMarker,
@@ -14,6 +18,7 @@ import {
   LineSeries,
   LineStyle,
 } from "lightweight-charts";
+import type { CanvasRenderingTarget2D } from "fancy-canvas";
 import type { CandleData, IndicatorPoint } from "../../lib/indicators.ts";
 import { findIndicator } from "../../lib/indicator-plugins/registry.ts";
 import type {
@@ -28,14 +33,16 @@ import { CHART_COLORS } from "./constants.ts";
 /**
  * Renders the placed indicators.
  *
- * Overlays live on the price pane; every `below` instance gets its own pane
- * under the chart, so oscillators never cover the candles. The renderer asks a
+ * Overlays live on the price pane; a pane instance gets its own pane above or
+ * below the chart, so oscillators never cover the candles. The renderer asks a
  * plugin for series/levels/markers and knows nothing about the indicator.
  *
  * Two effects: one reconciles panes and series when the instance list or its
  * settings change, one pushes new data on every candle. Rebuilding on every
  * tick would reshuffle panes and lose the user's pane heights.
  */
+
+type Placement = "overlay" | "below" | "above";
 
 const LINE_STYLES: Record<LineStyleName, LineStyle> = {
   solid: LineStyle.Solid,
@@ -44,6 +51,35 @@ const LINE_STYLES: Record<LineStyleName, LineStyle> = {
 };
 
 const DEFAULT_PANE_HEIGHT = 140;
+
+/**
+ * The indicator's name in the top-left corner of its own pane.
+ *
+ * A series title only reaches the last-value label on the price scale, and that
+ * label is hidden for indicators, so the name is painted on the pane canvas
+ * instead. Attached to the pane, so it follows a drag or a move above the chart.
+ */
+class PaneTitle implements IPanePrimitive {
+  private readonly views: readonly IPrimitivePaneView[];
+
+  constructor(text: string, color: string) {
+    const renderer: IPrimitivePaneRenderer = {
+      draw: (target: CanvasRenderingTarget2D) => {
+        target.useMediaCoordinateSpace(({ context }) => {
+          context.font = "500 11px ui-sans-serif, system-ui, sans-serif";
+          context.textBaseline = "top";
+          context.fillStyle = color;
+          context.fillText(text, 8, 6);
+        });
+      },
+    };
+    this.views = [{ renderer: () => renderer }];
+  }
+
+  paneViews(): readonly IPrimitivePaneView[] {
+    return this.views;
+  }
+}
 
 type AnySeries = ISeriesApi<"Line"> | ISeriesApi<"Histogram">;
 
@@ -56,15 +92,18 @@ interface RenderedSeries {
 interface RenderedInstance {
   uid: string;
   paneIndex: number;
-  below: boolean;
+  pane: IPaneApi<Time> | null;
+  placement: Placement;
   series: RenderedSeries[];
-  /** Markers of a `below` plugin ride its own series; overlays share the candles. */
+  /** Markers of a pane plugin ride its own series; overlays share the candles. */
   markers: ISeriesMarkersPluginApi<Time> | null;
 }
 
 /** Structure signature: rebuild panes only when this changes, not per tick. */
 function structureKey(instances: IndicatorInstance[]): string {
-  return instances.map((i) => `${i.uid}:${i.type}:${JSON.stringify(i.params)}`).join("|");
+  return instances
+    .map((i) => `${i.uid}:${i.type}:${i.pane ?? ""}:${JSON.stringify(i.params)}`)
+    .join("|");
 }
 
 function addSpecSeries(
@@ -186,8 +225,8 @@ export function useIndicators(
     // Read pane heights before tearing anything down, so a settings edit does
     // not reset a pane the user dragged to a different size.
     for (const rendered of renderedRef.current) {
-      if (!rendered.below) continue;
-      const height = chart.panes()[rendered.paneIndex]?.getHeight();
+      if (rendered.placement === "overlay") continue;
+      const height = rendered.pane?.getHeight();
       if (height && height > 0) paneHeightsRef.current.set(rendered.uid, height);
     }
 
@@ -202,9 +241,15 @@ export function useIndicators(
     }
     renderedRef.current = [];
 
-    // Only our panes: index 0 is the price pane.
-    for (let i = chart.panes().length - 1; i >= 1; i--) {
-      chart.removePane(i);
+    // Remove our panes but keep the one that owns the candles: pane instances
+    // may sit above it now, so its index is not assumed to be 0.
+    const candleSeries = candleSeriesRef.current;
+    const pricePane =
+      (candleSeries
+        ? chart.panes().find((pane) => pane.getSeries().includes(candleSeries))
+        : undefined) ?? chart.panes()[0];
+    for (let i = chart.panes().length - 1; i >= 0; i--) {
+      if (chart.panes()[i] !== pricePane) chart.removePane(i);
     }
 
     const next: RenderedInstance[] = [];
@@ -212,52 +257,68 @@ export function useIndicators(
       const plugin = findIndicator(instance.type);
       if (!plugin) continue;
 
-      let paneIndex = 0;
-      if (plugin.pane === "below") {
-        paneIndex = chart.addPane(true).paneIndex();
-      }
+      const placement: Placement =
+        plugin.pane === "overlay"
+          ? "overlay"
+          : (instance.pane ?? (plugin.pane === "above" ? "above" : "below"));
+      const pane = placement === "overlay" ? null : chart.addPane(true);
+      const paneIndex = pane?.paneIndex() ?? 0;
 
       const output = plugin.compute(candles, instance.params, ctx);
-      // The first series names the pane in its legend, TradingView-style.
       const series: RenderedSeries[] = (output.series ?? []).map((spec, i) => ({
         key: spec.key,
         api: addSpecSeries(chart, spec, paneIndex, i === 0 ? plugin.label : undefined),
         levels: [],
       }));
 
+      // The name sits in the pane's own top-left corner, not the price scale.
+      pane?.attachPrimitive(new PaneTitle(plugin.label, colors.text));
+
       const entry: RenderedInstance = {
         uid: instance.uid,
         paneIndex,
-        below: plugin.pane === "below",
+        pane,
+        placement,
         series,
         markers: null,
       };
 
-      if (entry.below && series[0]) {
+      if (entry.placement !== "overlay" && series[0]) {
         entry.markers = createSeriesMarkers(series[0].api, []);
       }
       next.push(entry);
     }
 
+    // Panes are only ever appended to the bottom. Lift the `above` ones to the
+    // top in instance order; every earlier move leaves the placed ones alone.
+    next
+      .filter((entry) => entry.placement === "above")
+      .forEach((entry, index) => entry.pane?.moveTo(index));
+
+    // Moving a pane changes its index; read every final index back once.
+    for (const entry of next) {
+      if (entry.pane) entry.paneIndex = entry.pane.paneIndex();
+    }
+
     // Distribute heights as stretch ratios. `setHeight` reads the *previous*
     // layout heights, so calling it once per pane squeezes the earlier panes;
     // ratios are absolute and survive the model not having been laid out yet.
-    const belowHeights = instances.map(
-      (i) => paneHeightsRef.current.get(i.uid) ?? DEFAULT_PANE_HEIGHT,
+    const paneEntries = next.filter((entry) => entry.pane !== null);
+    const paneHeights = paneEntries.map(
+      (entry) => paneHeightsRef.current.get(entry.uid) ?? DEFAULT_PANE_HEIGHT,
     );
-    const sumBelow = belowHeights.reduce((a, b) => a + b, 0);
-    // Below panes may not eat the chart: on a short window three oscillators
-    // would leave the candles a sliver. Shrink them together past the budget.
+    const sumPanes = paneHeights.reduce((a, b) => a + b, 0);
+    // Pane indicators may not eat the chart: on a short window three
+    // oscillators would leave the candles a sliver. Shrink them past a budget.
     const budget = chartHeight * 0.55;
-    const scale = sumBelow > budget ? budget / sumBelow : 1;
-    const mainHeight = Math.max(80, chartHeight - 28 - sumBelow * scale);
-    chart.panes()[0]?.setStretchFactor(mainHeight);
-    belowHeights.forEach((height, i) =>
-      chart.panes()[i + 1]?.setStretchFactor(height * scale),
+    const scale = sumPanes > budget ? budget / sumPanes : 1;
+    const mainHeight = Math.max(80, chartHeight - 28 - sumPanes * scale);
+    pricePane?.setStretchFactor(mainHeight);
+    paneEntries.forEach((entry, i) =>
+      entry.pane?.setStretchFactor(paneHeights[i]! * scale),
     );
 
     // Overlay markers share the candle series, so they need one plugin.
-    const candleSeries = candleSeriesRef.current;
     if (candleSeries && markersOwnerRef.current !== candleSeries) {
       markersOwnerRef.current = candleSeries;
       overlayMarkersRef.current = createSeriesMarkers(candleSeries, []);
@@ -287,7 +348,7 @@ export function useIndicators(
       const anchor = rendered.series[0];
 
       // Output levels sit on the instance's first series: its pane's price
-      // scale for a `below` plugin, the price pane for an overlay.
+      // scale for a pane plugin, the price pane for an overlay.
       for (const spec of specs) {
         const target = rendered.series.find((s) => s.key === spec.key);
         if (!target) continue;
@@ -306,7 +367,7 @@ export function useIndicators(
         size: m.size,
       }));
 
-      if (rendered.below) rendered.markers?.setMarkers(markers);
+      if (rendered.placement !== "overlay") rendered.markers?.setMarkers(markers);
       else overlayMarkers.push(...markers);
     }
 

@@ -8,6 +8,7 @@ import {
   removeInstance,
   sanitizeInstance,
   sanitizeInstances,
+  serializeInstances,
   toggleInstance,
   updateInstanceParams,
 } from "../lib/indicator-plugins/instances.ts";
@@ -268,6 +269,16 @@ describe("indicator instances", () => {
     const list = sanitizeInstances(["EMA", "GONE", { type: "RSI", params: { period: 7 } }]);
     expect(list.map((i) => i.type)).toEqual(["EMA", "RSI"]);
     expect(list[1]!.params.period).toBe(7);
+  });
+
+  it("keeps an explicit pane side and survives a round trip", () => {
+    const above = sanitizeInstance({ type: "TT_310", pane: "above" })!;
+    expect(above.pane).toBe("above");
+    // A pane-less plugin never gets a side, whatever the template says.
+    expect(sanitizeInstance({ type: "EMA", pane: "above" })!.pane).toBeUndefined();
+    // Garbage falls back to the side the plugin declares.
+    expect(sanitizeInstance({ type: "TT_310", pane: "sideways" })!.pane).toBe("below");
+    expect(serializeInstances([above])[0]!.pane).toBe("above");
   });
 
   it("survives garbage instead of throwing", () => {

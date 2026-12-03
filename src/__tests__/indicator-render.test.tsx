@@ -28,11 +28,37 @@ vi.mock("lightweight-charts", async (importOriginal) => {
 });
 
 function fakeChart({ height = 400 }: { height?: number } = {}) {
+  const candles = { createPriceLine: vi.fn(), removePriceLine: vi.fn() };
+
   const panes: Array<{
     getHeight: () => number;
     setHeight: ReturnType<typeof vi.fn>;
     setStretchFactor: ReturnType<typeof vi.fn>;
-  }> = [{ getHeight: () => 400, setHeight: vi.fn(), setStretchFactor: vi.fn() }];
+    getSeries: () => unknown[];
+    attachPrimitive: ReturnType<typeof vi.fn>;
+    paneIndex: () => number;
+    moveTo: (index: number) => void;
+  }> = [];
+
+  const makePane = (owner?: unknown) => {
+    const pane = {
+      getHeight: () => (panes[0] === pane ? height : 140),
+      setHeight: vi.fn(),
+      setStretchFactor: vi.fn(),
+      getSeries: () => (owner ? [owner] : []),
+      attachPrimitive: vi.fn(),
+      paneIndex: () => panes.indexOf(pane),
+      moveTo: (index: number) => {
+        const from = panes.indexOf(pane);
+        if (from < 0) return;
+        panes.splice(from, 1);
+        panes.splice(index, 0, pane);
+      },
+    };
+    panes.push(pane);
+    return pane;
+  };
+  makePane(candles);
 
   const created: Array<{
     definition: unknown;
@@ -54,17 +80,7 @@ function fakeChart({ height = 400 }: { height?: number } = {}) {
       created.push(api);
       return api;
     }),
-    addPane: vi.fn(() => {
-      const index = panes.length;
-      const pane = {
-        getHeight: () => 140,
-        setHeight: vi.fn(),
-        setStretchFactor: vi.fn(),
-        paneIndex: () => index,
-      };
-      panes.push(pane);
-      return pane;
-    }),
+    addPane: vi.fn(() => makePane()),
     removePane: vi.fn((index: number) => {
       panes.splice(index, 1);
     }),
@@ -72,8 +88,7 @@ function fakeChart({ height = 400 }: { height?: number } = {}) {
     chartElement: vi.fn(() => ({ clientHeight: height })),
     removeSeries: vi.fn(),
   };
-  const candles = { createPriceLine: vi.fn(), removePriceLine: vi.fn() };
-  return { chart, candles, created };
+  return { chart, candles, panes, created };
 }
 
 /** A walk long enough for every default period, with visible swing structure. */
@@ -123,8 +138,39 @@ describe("indicator renderer", () => {
     expect(chart.panes()[0]!.setStretchFactor).toHaveBeenCalledWith(232);
   });
 
-  it("shrinks below panes on a short chart instead of the candles", () => {
-    const fake = fakeChart({ height: 300 });
+  it("lifts an `above` indicator over the price pane", () => {
+    const instance = createInstance("TT_310")!;
+    const { chart, panes } = mount([{ ...instance, pane: "above" }]);
+    expect(chart.addPane).toHaveBeenCalledTimes(1);
+    // The oscillator is pane 0 now and the candles follow it.
+    expect(panes[0]!.getSeries()).toEqual([]);
+    expect(panes[1]!.getSeries()).toHaveLength(1);
+    expect(panes[0]!.setStretchFactor).toHaveBeenCalledWith(140);
+    expect(panes[1]!.setStretchFactor).toHaveBeenCalledWith(232);
+  });
+
+  it("paints the indicator name inside its own pane", () => {
+    const { panes } = mount([createInstance("RSI")!]);
+    const primitive = panes[1]!.attachPrimitive.mock.calls[0]![0] as {
+      paneViews: () => Array<{ renderer: () => { draw: (t: unknown) => void } }>;
+    };
+    const drawn: Array<{ text: string; x: number; y: number }> = [];
+    const target = {
+      useMediaCoordinateSpace: (cb: (scope: unknown) => void) =>
+        cb({
+          context: {
+            font: "",
+            textBaseline: "",
+            fillStyle: "",
+            fillText: (text: string, x: number, y: number) => drawn.push({ text, x, y }),
+          },
+        }),
+    };
+    primitive.paneViews()[0]!.renderer().draw(target);
+    expect(drawn).toEqual([{ text: "Relative Strength Index", x: 8, y: 6 }]);
+  });
+
+  it("shrinks below panes on a short chart instead of the candles", () => {    const fake = fakeChart({ height: 300 });
     const chartRef = { current: fake.chart as unknown as IChartApi };
     const candleRef = { current: fake.candles as unknown as ISeriesApi<"Candlestick"> };
     renderHook(() =>

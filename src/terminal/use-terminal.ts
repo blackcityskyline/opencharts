@@ -60,6 +60,7 @@ export interface TerminalContextValue {
   toggleIndicator: (type: IndicatorType) => void;
   removeIndicator: (uid: string) => void;
   updateIndicatorParams: (uid: string, patch: Record<string, number>) => void;
+  updateIndicatorPane: (uid: string, pane: "above" | "below") => void;
   setIndicators: (instances: IndicatorInstance[]) => void;
   clearIndicators: () => void;
   activePlugins: string[];

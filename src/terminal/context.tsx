@@ -25,6 +25,7 @@ import {
   sanitizeInstances,
   serializeInstances,
   toggleInstance,
+  updateInstancePane,
   updateInstanceParams,
 } from "../lib/indicator-plugins/instances.ts";
 import type { IndicatorInstance } from "../lib/indicator-plugins/types.ts";
@@ -162,6 +163,9 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
     },
     [],
   );
+  const updateIndicatorPane = useCallback((uid: string, pane: "above" | "below") => {
+    setActiveIndicators((prev) => updateInstancePane(prev, uid, pane));
+  }, []);
   const setIndicators = useCallback((instances: IndicatorInstance[]) => {
     setActiveIndicators(sanitizeInstances(instances));
   }, []);
@@ -479,6 +483,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
     toggleIndicator,
     removeIndicator,
     updateIndicatorParams,
+    updateIndicatorPane,
     setIndicators,
     clearIndicators,
     activePlugins,
