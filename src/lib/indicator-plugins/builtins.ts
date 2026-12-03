@@ -21,7 +21,7 @@ const SMA: IndicatorPlugin = {
   label: "Simple Moving Average",
   pane: "overlay",
   color: "#f0b90b",
-  defaultParams: { period: 20 },
+  params: [{ key: "period", label: "Period", kind: "number", default: 20, min: 1, max: 500, step: 1 }],
   compute: (candles, p) => ({
     series: [
       {
@@ -41,7 +41,7 @@ const EMA: IndicatorPlugin = {
   label: "Exponential Moving Average",
   pane: "overlay",
   color: "#e377c2",
-  defaultParams: { period: 20 },
+  params: [{ key: "period", label: "Period", kind: "number", default: 20, min: 1, max: 500, step: 1 }],
   compute: (candles, p) => ({
     series: [
       {
@@ -61,7 +61,7 @@ const RSI: IndicatorPlugin = {
   label: "Relative Strength Index",
   pane: "below",
   color: "#8884d8",
-  defaultParams: { period: 14 },
+  params: [{ key: "period", label: "Period", kind: "number", default: 14, min: 2, max: 500, step: 1 }],
   compute: (candles, p) => ({
     series: [
       {
@@ -85,7 +85,11 @@ const MACD: IndicatorPlugin = {
   label: "MACD",
   pane: "below",
   color: "#2196f3",
-  defaultParams: { fast: 12, slow: 26, signal: 9 },
+  params: [
+    { key: "fast", label: "Fast", kind: "number", default: 12, min: 1, max: 200, step: 1 },
+    { key: "slow", label: "Slow", kind: "number", default: 26, min: 2, max: 400, step: 1 },
+    { key: "signal", label: "Signal", kind: "number", default: 9, min: 1, max: 200, step: 1 },
+  ],
   compute: (candles, p, ctx) => {
     const data = macd(candles, p.fast ?? 12, p.slow ?? 26, p.signal ?? 9);
     return {
@@ -123,7 +127,10 @@ const BOLL: IndicatorPlugin = {
   label: "Bollinger Bands",
   pane: "overlay",
   color: "#26a69a",
-  defaultParams: { period: 20, stdDev: 2 },
+  params: [
+    { key: "period", label: "Period", kind: "number", default: 20, min: 2, max: 500, step: 1 },
+    { key: "stdDev", label: "Std dev", kind: "number", default: 2, min: 0.1, max: 10, step: 0.1 },
+  ],
   compute: (candles, p) => {
     const data = bollingerBands(candles, p.period ?? 20, p.stdDev ?? 2);
     const faint = BOLL.color + "80";
@@ -163,7 +170,7 @@ const ATR: IndicatorPlugin = {
   label: "Average True Range",
   pane: "below",
   color: "#ff7043",
-  defaultParams: { period: 14 },
+  params: [{ key: "period", label: "Period", kind: "number", default: 14, min: 1, max: 500, step: 1 }],
   compute: (candles, p) => ({
     series: [
       {
@@ -183,7 +190,10 @@ const STOCH: IndicatorPlugin = {
   label: "Stochastic Oscillator",
   pane: "below",
   color: "#ab47bc",
-  defaultParams: { kPeriod: 14, dPeriod: 3 },
+  params: [
+    { key: "kPeriod", label: "%K length", kind: "number", default: 14, min: 1, max: 200, step: 1 },
+    { key: "dPeriod", label: "%D smoothing", kind: "number", default: 3, min: 1, max: 100, step: 1 },
+  ],
   compute: (candles, p) => {
     const data = stochastic(candles, p.kPeriod ?? 14, p.dPeriod ?? 3);
     return {
@@ -214,7 +224,7 @@ const VWAP: IndicatorPlugin = {
   label: "Volume Weighted Avg Price",
   pane: "overlay",
   color: "#42a5f5",
-  defaultParams: {},
+  params: [],
   compute: (candles) => ({
     series: [
       {

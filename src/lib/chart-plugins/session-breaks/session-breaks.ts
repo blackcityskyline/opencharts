@@ -1,9 +1,9 @@
 import type { CanvasRenderingTarget2D } from "fancy-canvas";
 import type {
   DataChangedScope,
-  ISeriesPrimitivePaneRenderer,
-  ISeriesPrimitivePaneView,
-  SeriesPrimitivePaneViewZOrder,
+  IPrimitivePaneRenderer,
+  IPrimitivePaneView,
+  PrimitivePaneViewZOrder,
   Time,
 } from "lightweight-charts";
 import { PluginBase } from "../plugin-base";
@@ -39,7 +39,7 @@ const defaultOptions: SessionBreaksOptions = {
 
 const RTH_OPEN_MINUTES = 9 * 60 + 30; // 09:30 New York
 
-class SessionBreaksPaneRenderer implements ISeriesPrimitivePaneRenderer {
+class SessionBreaksPaneRenderer implements IPrimitivePaneRenderer {
   private readonly _xs: number[];
   private readonly _options: SessionBreaksOptions;
 
@@ -67,7 +67,7 @@ class SessionBreaksPaneRenderer implements ISeriesPrimitivePaneRenderer {
   }
 }
 
-class SessionBreaksPaneView implements ISeriesPrimitivePaneView {
+class SessionBreaksPaneView implements IPrimitivePaneView {
   private readonly _source: SessionBreaks;
   private _xs: number[] = [];
 
@@ -85,11 +85,11 @@ class SessionBreaksPaneView implements ISeriesPrimitivePaneView {
     this._xs = xs;
   }
 
-  renderer(): ISeriesPrimitivePaneRenderer {
+  renderer(): IPrimitivePaneRenderer {
     return new SessionBreaksPaneRenderer(this._xs, this._source.options());
   }
 
-  zOrder(): SeriesPrimitivePaneViewZOrder {
+  zOrder(): PrimitivePaneViewZOrder {
     return "bottom"; // behind candles, like TradingView session breaks
   }
 }
@@ -132,7 +132,7 @@ export class SessionBreaks extends PluginBase {
     for (const view of this._paneViews) view.update();
   }
 
-  paneViews(): readonly ISeriesPrimitivePaneView[] {
+  paneViews(): readonly IPrimitivePaneView[] {
     return this._paneViews;
   }
 

@@ -37,7 +37,8 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { INDICATOR_REGISTRY, type IndicatorType } from "../../lib/indicator-plugins/registry.ts";
+import type { IndicatorType } from "../../lib/indicator-plugins/registry.ts";
+import type { IndicatorInstance } from "../../lib/indicator-plugins/types.ts";
 import { cn, formatNumber } from "../../lib/utils.ts";
 import {
   type DrawingLine,
@@ -48,6 +49,7 @@ import {
   type Timeframe,
 } from "./constants.ts";
 import { ChartTemplatesMenu } from "./ChartTemplatesMenu.tsx";
+import { IndicatorMenu } from "./IndicatorMenu.tsx";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
 import { ReplayHUD } from "./ReplayHUD.tsx";
 import { getPipDigits } from "./utils.ts";
@@ -67,8 +69,10 @@ export interface ChartToolbarProps {
   onSymbolChange: (s: string) => void;
   timeframe: Timeframe;
   onTimeframeChange: (tf: Timeframe) => void;
-  activeIndicators: IndicatorType[];
+  activeIndicators: IndicatorInstance[];
   onToggleIndicator: (type: IndicatorType) => void;
+  onRemoveIndicator: (uid: string) => void;
+  onUpdateIndicatorParams: (uid: string, patch: Record<string, number>) => void;
   showIndicatorMenu: boolean;
   onToggleIndicatorMenu: () => void;
   drawingTool: DrawingTool;
@@ -97,7 +101,7 @@ export interface ChartToolbarProps {
   activePlugins?: string[];
   onTogglePlugin?: (id: string) => void;
   /** Replace the full indicator list (template load). Enables the templates menu. */
-  onSetIndicators?: (indicators: IndicatorType[]) => void;
+  onSetIndicators?: (indicators: IndicatorInstance[]) => void;
   /** Replace the full plugin list (template load). Enables the templates menu. */
   onSetPlugins?: (ids: string[]) => void;
   magnetMode?: MagnetMode;
@@ -114,6 +118,8 @@ export function ChartToolbar({
   onTimeframeChange,
   activeIndicators,
   onToggleIndicator,
+  onRemoveIndicator,
+  onUpdateIndicatorParams,
   showIndicatorMenu,
   onToggleIndicatorMenu,
   drawingTool,
@@ -346,25 +352,12 @@ export function ChartToolbar({
           </button>
 
           {showIndicatorMenu && (
-            <div className="absolute top-full left-0 z-50 mt-1 w-64 bg-card border border-border rounded-lg shadow-xl p-2 space-y-0.5">
-              {INDICATOR_REGISTRY.map((ind) => (
-                <button
-                  key={ind.type}
-                  onClick={() => onToggleIndicator(ind.type)}
-                  className={cn(
-                    "w-full flex items-center gap-2 px-2 py-1.5 rounded text-sm hover:bg-secondary text-left",
-                    activeIndicators.includes(ind.type) && "bg-secondary",
-                  )}
-                >
-                  <span
-                    className="w-2 h-2 rounded-full shrink-0"
-                    style={{ backgroundColor: ind.color }}
-                  />
-                  <span className="flex-1">{ind.label}</span>
-                  <span className="text-[10px] text-muted-foreground">{ind.pane}</span>
-                </button>
-              ))}
-            </div>
+            <IndicatorMenu
+              instances={activeIndicators}
+              onToggle={onToggleIndicator}
+              onRemove={onRemoveIndicator}
+              onUpdateParams={onUpdateIndicatorParams}
+            />
           )}
         </div>
       }

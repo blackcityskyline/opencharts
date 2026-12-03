@@ -5,7 +5,10 @@ export interface ChartTemplateContent {
   version: 1;
   /** Snapshot of the TEMPLATE_PREF_KEYS subset of ChartPreferences. */
   prefs: Record<string, string | boolean>;
+  /** Indicator types only — kept so older templates still load. */
   indicators: string[];
+  /** Indicator types with their settings; preferred when present. */
+  indicatorSet?: Array<{ type: string; params: Record<string, number> }>;
   plugins: string[];
 }
 

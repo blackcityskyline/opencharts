@@ -1,8 +1,8 @@
 import type { CanvasRenderingTarget2D } from "fancy-canvas";
 import type {
   ISeriesPrimitiveAxisView,
-  ISeriesPrimitivePaneRenderer,
-  ISeriesPrimitivePaneView,
+  IPrimitivePaneRenderer,
+  IPrimitivePaneView,
 } from "lightweight-charts";
 import type { DrawingLine } from "../../../pages/trading/constants";
 import { PluginBase } from "../plugin-base";
@@ -10,7 +10,7 @@ import { renderEntry } from "./renderers";
 import { makeResolveCtx, resolveEntry } from "./resolve";
 import type { DrawCtxInfo, EntryState, ResolvedEntry } from "./types";
 
-class DrawingsPaneRenderer implements ISeriesPrimitivePaneRenderer {
+class DrawingsPaneRenderer implements IPrimitivePaneRenderer {
   private readonly _entries: ResolvedEntry[];
   private readonly _info: DrawCtxInfo;
 
@@ -26,7 +26,7 @@ class DrawingsPaneRenderer implements ISeriesPrimitivePaneRenderer {
   }
 }
 
-class DrawingsPaneView implements ISeriesPrimitivePaneView {
+class DrawingsPaneView implements IPrimitivePaneView {
   private readonly _source: DrawingsPrimitive;
   private _entries: ResolvedEntry[] = [];
 
@@ -38,7 +38,7 @@ class DrawingsPaneView implements ISeriesPrimitivePaneView {
     this._entries = this._source.resolveEntries();
   }
 
-  renderer(): ISeriesPrimitivePaneRenderer {
+  renderer(): IPrimitivePaneRenderer {
     return new DrawingsPaneRenderer(this._entries, this._source.drawInfo());
   }
 }
@@ -167,7 +167,7 @@ export class DrawingsPrimitive extends PluginBase {
     for (const v of this._axisViews) v.update();
   }
 
-  paneViews(): readonly ISeriesPrimitivePaneView[] {
+  paneViews(): readonly IPrimitivePaneView[] {
     return this._paneViews;
   }
 

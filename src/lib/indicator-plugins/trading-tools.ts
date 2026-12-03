@@ -40,7 +40,14 @@ const TT_EMA: IndicatorPlugin = {
   label: "TT: EMA set (ohlc4)",
   pane: "overlay",
   color: "#2195f3",
-  defaultParams: { length1: 20, length2: 50, length3: 200, show1: 1, show2: 0, show3: 0 },
+  params: [
+    { key: "length1", label: "EMA 1", kind: "number", default: 20, min: 1, max: 1000, step: 1 },
+    { key: "length2", label: "EMA 2", kind: "number", default: 50, min: 1, max: 1000, step: 1 },
+    { key: "length3", label: "EMA 3", kind: "number", default: 200, min: 1, max: 1000, step: 1 },
+    { key: "show1", label: "Show EMA 1", kind: "boolean", default: 1 },
+    { key: "show2", label: "Show EMA 2", kind: "boolean", default: 0 },
+    { key: "show3", label: "Show EMA 3", kind: "boolean", default: 0 },
+  ],
   compute: (candles, p) => {
     const src = ohlc4(candles);
     const times = candles.map((c) => c.time);
@@ -67,9 +74,26 @@ const TT_EMA: IndicatorPlugin = {
 // ── Keltner Channels (tt.pine § Keltner Channels) ───────────
 //
 // Pine offers three band ranges: ATR (Wilder), TR (raw true range, no
-// smoothing) and Range (RMA of high-low). Our `atr()` covers the first.
+// smoothing) and Range (RMA of high-low). Our `atr()` covers the first; the
+// other two are built here.
 
-function trueRange(candles: CandleData[], smoothWith?: number): IndicatorPoint[] {
+/** Wilder's RMA, seeded with the simple mean, as Pine's `ta.rma`. */
+function rmaPoints(values: number[], period: number, times: number[]): IndicatorPoint[] {
+  if (period < 1 || values.length < period) return [];
+  const out: IndicatorPoint[] = [];
+  let sum = 0;
+  for (let i = 0; i < period; i++) sum += values[i]!;
+  let prev = sum / period;
+  out.push({ time: times[period - 1]!, value: prev });
+  for (let i = period; i < values.length; i++) {
+    prev = (prev * (period - 1) + values[i]!) / period;
+    out.push({ time: times[i]!, value: prev });
+  }
+  return out;
+}
+
+/** Pine's `ta.tr(true)`: max distance from the previous close, no smoothing. */
+function trueRange(candles: CandleData[]): IndicatorPoint[] {
   const out: IndicatorPoint[] = [];
   for (let i = 1; i < candles.length; i++) {
     const c = candles[i]!;
@@ -79,21 +103,7 @@ function trueRange(candles: CandleData[], smoothWith?: number): IndicatorPoint[]
       value: Math.max(c.high - c.low, Math.abs(c.high - prev.close), Math.abs(c.low - prev.close)),
     });
   }
-  if (smoothWith == null || smoothWith < 1) return out;
-
-  // Wilder's RMA, seeded with the simple mean, as Pine's ta.rma.
-  const period = smoothWith;
-  if (out.length < period) return [];
-  const smoothed: IndicatorPoint[] = [];
-  let sum = 0;
-  for (let i = 0; i < period; i++) sum += out[i]!.value;
-  let prev = sum / period;
-  smoothed.push({ time: out[period - 1]!.time, value: prev });
-  for (let i = period; i < out.length; i++) {
-    prev = (prev * (period - 1) + out[i]!.value) / period;
-    smoothed.push({ time: out[i]!.time, value: prev });
-  }
-  return smoothed;
+  return out;
 }
 
 const TT_KC: IndicatorPlugin = {
@@ -101,13 +111,45 @@ const TT_KC: IndicatorPlugin = {
   label: "TT: Keltner Channels",
   pane: "overlay",
   color: "#2962ff",
-  // maType: 0 EMA, 1 SMA. bandStyle: 0 ATR, 1 TR, 2 Range.
-  defaultParams: { length: 20, mult: 2, atrLength: 20, maType: 0, bandStyle: 0 },
+  params: [
+    { key: "length", label: "Length", kind: "number", default: 20, min: 1, max: 500, step: 1 },
+    { key: "mult", label: "Multiplier", kind: "number", default: 2, min: 0.1, max: 20, step: 0.1 },
+    { key: "atrLength", label: "ATR length", kind: "number", default: 20, min: 1, max: 500, step: 1 },
+    {
+      key: "maType",
+      label: "MA type",
+      kind: "select",
+      default: 0,
+      options: [
+        { value: 0, label: "EMA" },
+        { value: 1, label: "SMA" },
+      ],
+    },
+    {
+      key: "bandStyle",
+      label: "Band range",
+      kind: "select",
+      default: 0,
+      options: [
+        { value: 0, label: "ATR" },
+        { value: 1, label: "TR" },
+        { value: 2, label: "Range" },
+      ],
+    },
+  ],
   compute: (candles, p) => {
     const length = p.length ?? 20;
     const mult = p.mult ?? 2;
     const basis = (p.maType ?? 0) === 0 ? ema(candles, length) : sma(candles, length);
-    const range = (p.bandStyle ?? 0) === 0 ? atr(candles, p.atrLength ?? 20) : trueRange(candles, length);
+    // Pine: ATR = ta.atr (Wilder), TR = ta.tr(true) unsmoothed, Range = ta.rma(high-low).
+    const bandStyle = p.bandStyle ?? 0;
+    const times = candles.map((c) => c.time);
+    const range =
+      bandStyle === 0
+        ? atr(candles, p.atrLength ?? 20)
+        : bandStyle === 1
+          ? trueRange(candles)
+          : rmaPoints(candles.map((c) => c.high - c.low), length, times);
     const rangeByTime = new Map(range.map((r) => [r.time, r.value]));
     const upper: IndicatorPoint[] = [];
     const middle: IndicatorPoint[] = [];
@@ -225,8 +267,23 @@ const TT_FRACTALS: IndicatorPlugin = {
   label: "TT: Fractals (ST/IT/LT)",
   pane: "overlay",
   color: "#ffa500",
-  // showShortTerm defaults off in Pine: short-term fires on almost every swing.
-  defaultParams: { periods: 2, bars: 3, showShortTerm: 0, showIntermediate: 1, showLongTerm: 1 },
+  params: [
+    { key: "periods", label: "Periods", kind: "number", default: 2, min: 2, max: 20, step: 1 },
+    {
+      key: "bars",
+      label: "Fractal bars",
+      kind: "select",
+      default: 3,
+      options: [
+        { value: 3, label: "3" },
+        { value: 5, label: "5" },
+      ],
+    },
+    // Short-term defaults off in Pine: it fires on almost every swing.
+    { key: "showShortTerm", label: "Short term", kind: "boolean", default: 0 },
+    { key: "showIntermediate", label: "Intermediate term", kind: "boolean", default: 1 },
+    { key: "showLongTerm", label: "Long term", kind: "boolean", default: 1 },
+  ],
   compute: (candles, p) => {
     const { shortTerm, intermediate, longTerm } = detectFractals(
       candles,
@@ -277,7 +334,11 @@ const TT_310: IndicatorPlugin = {
   label: "TT: 3/10 Oscillator",
   pane: "below",
   color: "#2e7d32",
-  defaultParams: { fast: 3, slow: 10, signal: 16 },
+  params: [
+    { key: "fast", label: "Fast", kind: "number", default: 3, min: 1, max: 100, step: 1 },
+    { key: "slow", label: "Slow", kind: "number", default: 10, min: 1, max: 200, step: 1 },
+    { key: "signal", label: "Signal", kind: "number", default: 16, min: 1, max: 200, step: 1 },
+  ],
   compute: (candles, p) => {
     const fast = sma(candles, p.fast ?? 3);
     const slow = sma(candles, p.slow ?? 10);
@@ -363,9 +424,24 @@ const TT_RSI_DIV: IndicatorPlugin = {
   label: "TT: RSI + divergence",
   pane: "below",
   color: "#7e57c2",
-  // maType: 0 None, 1 SMA, 2 EMA. Divergence lookback/tolerance are fixed at
-  // the Pine defaults (5/5, 5..60 bars) since the terminal has no param editor.
-  defaultParams: { period: 14, maType: 1, maLength: 14, showRegular: 1, showHidden: 0 },
+  // Divergence lookback/tolerance stay at the Pine defaults (5/5, 5..60 bars).
+  params: [
+    { key: "period", label: "RSI length", kind: "number", default: 14, min: 2, max: 200, step: 1 },
+    {
+      key: "maType",
+      label: "Smoothing",
+      kind: "select",
+      default: 1,
+      options: [
+        { value: 0, label: "None" },
+        { value: 1, label: "SMA" },
+        { value: 2, label: "EMA" },
+      ],
+    },
+    { key: "maLength", label: "Smoothing length", kind: "number", default: 14, min: 2, max: 200, step: 1 },
+    { key: "showRegular", label: "Regular divergence", kind: "boolean", default: 1 },
+    { key: "showHidden", label: "Hidden divergence", kind: "boolean", default: 0 },
+  ],
   compute: (candles, p) => {
     const period = p.period ?? 14;
     const points = rsi(candles, period);

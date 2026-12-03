@@ -12,7 +12,7 @@ npm install
 npm run dev                      # Vite, port 5173
 npm run typecheck                # tsc --noEmit, strict
 npm run lint                     # CI runs this with --max-warnings=0
-npm run test                     # Vitest, 42 files
+npm run test                     # Vitest, all suites
 npm run build && npm run check:size
 ```
 
@@ -51,9 +51,11 @@ knows nothing about any particular indicator.
 const MY_INDICATOR = {
   id: "MY_INDICATOR",          // persisted in chart templates — never rename
   label: "My Indicator",
-  pane: "overlay",             // "overlay" (price scale) | "below" (own scale)
+  pane: "overlay",             // "overlay" | "below" (own pane under the chart)
   color: "#2196f3",            // menu dot + primary series
-  defaultParams: { length: 20 },
+  params: [
+    { key: "length", label: "Length", kind: "number", default: 20, min: 1, max: 500 },
+  ],
   compute(candles, params, ctx) {
     return {
       series: [{ key: "line", kind: "line", points, scale: "right", color: "#2196f3" }],
@@ -64,15 +66,27 @@ const MY_INDICATOR = {
 ```
 
 Append it to `INDICATOR_PLUGINS` in `registry.ts`. That is the whole change: the
-union type, the toolbar menu and the chart pick it up. Rules:
+union type, the toolbar menu, the settings form and the chart pick it up. Rules:
 
 - `compute` is pure and runs on every candle change — keep it linear; no I/O, no
   state, no caching. Params arrive as numbers (`1`/`0` for booleans).
+- `params` is the settings contract: the toolbar renders one control per entry
+  (`number`, `boolean`, `select`), and `defaultParams` is derived from it. A
+  plugin's defaults live in exactly one place.
 - Points carry `time` in **seconds**, oldest first, and only for bars that have
   a value (no `NaN` padding).
-- A `below` pane uses its own `scale` id; overlays use `"right"`.
-- Markers are drawn on the candle series and replaced wholesale each render, so
-  a plugin that returns none leaves the chart clean.
+- `overlay` series use `scale: "right"` and share the price pane. A `below`
+  plugin gets its own pane and price scale; several series of one plugin share
+  that pane, so they must use one `scale` id.
+- One *instance* (id + params) per placed indicator, not one per type: the same
+  plugin can be on the chart twice with different settings. Instances persist in
+  `localStorage["oc_indicators"]`; templates store `indicatorSet` (type + params)
+  and still read the legacy `indicators: string[]` field.
+- The renderer reconciles panes and series only when the instance list or its
+  params change, and pushes data on every tick; rebuilding per tick would
+  reshuffle panes and discard the user's pane heights.
+- Markers are drawn on the candle series for overlays and on the plugin's own
+  first series for a `below` plugin, replaced wholesale each render.
 - Table/box/segment drawing (Sessions, VP-OB, DWMY opens) needs a chart
   primitive, not a series — see `src/lib/chart-plugins/bands-indicator/` for the
   pattern (implement `ISeriesPrimitive` on top of `PluginBase`).
@@ -107,6 +121,14 @@ day-of-week labels, VP-OB, no-gap candles and the watermark.
   browser console only.
 - **Tick size.** Do not compute `10 ** -decimals` for price increments: Node 20 in CI yields
   `0.00009999999999999999` for `10 ** -4`. `priceTickSize()` parses `1e-4` instead.
+- **lightweight-charts is v5.** Series are created with `chart.addSeries(LineSeries, options, paneIndex)`;
+  markers are a plugin (`createSeriesMarkers(series, markers).setMarkers(...)`), the data watermark is
+  `createTextWatermark(chart.panes()[0], options)`, and primitive types are `IPrimitivePane*`. The old
+  `addLineSeries` / `series.setMarkers` / `top-level watermark` APIs do not exist. Panes must be created
+  with `chart.addPane(true)` and sized with `setStretchFactor` (ratios); `setHeight` reads the previous
+  layout and squeezes earlier panes.
+- **Pane layout happens in the draw loop.** A background/throttled tab does not composite, so panes stay
+  invisible until a paint; verify in a visible window (or force a paint), not by DOM probe alone.
 - **Environment is read at call time**, not captured in module constants, so tests can stub it
   (`vi.stubEnv`). Keep new config reads inside the function that uses them.
 - **Vitest only collects `src/**/*.test.{ts,tsx}`.** Tests for `examples/**` live in

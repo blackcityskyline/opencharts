@@ -2,14 +2,20 @@ import { useQueryClient } from "@tanstack/react-query";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
 import {
   type CandlestickData,
+  CandlestickSeries,
   ColorType,
   CrosshairMode,
   createChart,
+  createSeriesMarkers,
+  createTextWatermark,
+  HistogramSeries,
   type HistogramData,
   type IChartApi,
   type IPriceLine,
   type ISeriesApi,
+  type ISeriesMarkersPluginApi,
   type ISeriesPrimitive,
+  type ITextWatermarkPluginApi,
   LineStyle,
   type LogicalRange,
   type SeriesMarker,
@@ -38,7 +44,7 @@ import { CrosshairHighlightPrimitive } from "../../lib/chart-plugins/highlight-b
 import { SessionBreaks } from "../../lib/chart-plugins/session-breaks/session-breaks.ts";
 import { SessionHighlighting } from "../../lib/chart-plugins/session-highlighting/session-highlighting.ts";
 import { TooltipPrimitive } from "../../lib/chart-plugins/tooltip/tooltip.ts";
-import type { IndicatorType } from "../../lib/indicator-plugins/registry.ts";
+import type { IndicatorInstance } from "../../lib/indicator-plugins/types.ts";
 import { cn } from "../../lib/utils.ts";
 import { api } from "../../services/api.ts";
 import { queryKeys } from "../../services/queries.ts";
@@ -209,7 +215,7 @@ export interface ChartPanelProps {
   selectedSymbol: string;
   timeframe: Timeframe;
   isDark: boolean;
-  activeIndicators: IndicatorType[];
+  activeIndicators: IndicatorInstance[];
   drawingTool: DrawingTool;
   drawings: DrawingLine[];
   onAddDrawing: (d: DrawingLine) => void;
@@ -1134,6 +1140,8 @@ export function ChartPanel({
     emptyWindows: 0,
   });
   const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
+  const watermarkRef = useRef<ITextWatermarkPluginApi<Time> | null>(null);
+  const replayMarkersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const priceLineRef = useRef<IPriceLine[]>([]);
   const drawingManagerRef = useRef<DrawingToolsManager | null>(null);
   // Current timeframe mirrored in a ref so the persistent chart's history
@@ -1418,26 +1426,24 @@ export function ChartPanel({
     [onAddDrawing, pipDigits, timeframe, selectedSymbol],
   );
 
-  useIndicators(chartRef, candleSeriesRef, chartData, activeIndicators, isDark);
+  useIndicators(chartRef, candleSeriesRef, chartData, activeIndicators, isDark, chartEpoch);
 
   // ── Replay trade event markers ─────────────────────────────
   useEffect(() => {
     const series = candleSeriesRef.current;
     if (!series) return;
-    if (!replayTradeEvents || replayTradeEvents.length === 0) {
-      series.setMarkers([]);
-      return;
-    }
+    // v5: markers are a series plugin created once, then updated in place.
+    replayMarkersRef.current ??= createSeriesMarkers(series, []);
     const markers: SeriesMarker<Time>[] = [];
-    for (const ev of replayTradeEvents) {
+    for (const ev of replayTradeEvents ?? []) {
       const marker = buildReplayMarker(ev, timeframe);
       if (marker) markers.push(marker);
     }
     // lightweight-charts requires markers sorted by time ascending
     markers.sort((a, b) => (a.time as number) - (b.time as number));
-    series.setMarkers(markers);
+    replayMarkersRef.current.setMarkers(markers);
     return () => {
-      series.setMarkers([]);
+      replayMarkersRef.current?.setMarkers([]);
     };
   }, [replayTradeEvents, timeframe]);
 
@@ -1513,14 +1519,6 @@ export function ChartPanel({
         fixRightEdge: false,
         borderVisible: true,
       },
-      watermark: {
-        visible: true,
-        text: selectedSymbol,
-        fontSize: 56,
-        color: colors.watermark,
-        horzAlign: "center",
-        vertAlign: "center",
-      },
       handleScroll: {
         mouseWheel: true,
         pressedMouseMove: true,
@@ -1537,7 +1535,14 @@ export function ChartPanel({
 
     chartRef.current = chart;
 
-    const candleSeries = chart.addCandlestickSeries({
+    // v5 moved the watermark out of the chart options into a pane plugin.
+    watermarkRef.current = createTextWatermark(chart.panes()[0]!, {
+      horzAlign: "center",
+      vertAlign: "center",
+      lines: [{ text: selectedSymbol, color: colors.watermark, fontSize: 56 }],
+    });
+
+    const candleSeries = chart.addSeries(CandlestickSeries, {
       upColor: colors.up,
       downColor: colors.down,
       borderUpColor: colors.up,
@@ -1564,7 +1569,7 @@ export function ChartPanel({
     candleSeriesRef.current = candleSeries;
 
     // Volume histogram at the bottom of the chart
-    const volumeSeries = chart.addHistogramSeries({
+    const volumeSeries = chart.addSeries(HistogramSeries, {
       priceFormat: { type: "volume" },
       priceScaleId: "volume",
     });
@@ -1675,6 +1680,8 @@ export function ChartPanel({
       chartRef.current = null;
       candleSeriesRef.current = null;
       volumeSeriesRef.current = null;
+      replayMarkersRef.current = null;
+      watermarkRef.current = null;
       bidLineRef.current = null;
       askLineRef.current = null;
       midLineRef.current = null;
@@ -1710,15 +1717,11 @@ export function ChartPanel({
 
   // Update watermark text when symbol changes (visibility comes from settings)
   useEffect(() => {
-    chartRef.current?.applyOptions({
-      watermark: {
-        visible: chartPrefs.showWatermark,
-        text: selectedSymbol,
-        fontSize: 56,
-        color: colors.watermark,
-        horzAlign: "center",
-        vertAlign: "center",
-      },
+    watermarkRef.current?.applyOptions({
+      visible: chartPrefs.showWatermark,
+      horzAlign: "center",
+      vertAlign: "center",
+      lines: [{ text: selectedSymbol, color: colors.watermark, fontSize: 56 }],
     });
   }, [selectedSymbol, colors.watermark, chartPrefs.showWatermark, chartEpoch]);
 

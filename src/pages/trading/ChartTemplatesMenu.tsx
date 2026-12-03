@@ -7,7 +7,8 @@ import {
   updateChartPreferences,
   useChartPreferences,
 } from "../../hooks/useChartPreferences.ts";
-import type { IndicatorType } from "../../lib/indicator-plugins/registry.ts";
+import { sanitizeInstances, serializeInstances } from "../../lib/indicator-plugins/instances.ts";
+import type { IndicatorInstance } from "../../lib/indicator-plugins/types.ts";
 import { cn } from "../../lib/utils.ts";
 import {
   type ChartTemplate,
@@ -25,22 +26,29 @@ import { toast } from "../../services/toast.ts";
 const AUTOSAVE_DEBOUNCE_MS = 1_500;
 
 export interface ChartTemplatesMenuProps {
-  activeIndicators: IndicatorType[];
-  onSetIndicators: (indicators: IndicatorType[]) => void;
+  activeIndicators: IndicatorInstance[];
+  onSetIndicators: (indicators: IndicatorInstance[]) => void;
   activePlugins: string[];
   onSetPlugins: (ids: string[]) => void;
 }
 
 function snapshotContent(
   prefs: ChartPreferences,
-  indicators: IndicatorType[],
+  indicators: IndicatorInstance[],
   plugins: string[],
 ): ChartTemplateContent {
   const snapshot: Record<string, string | boolean> = {};
   for (const key of TEMPLATE_PREF_KEYS) {
     snapshot[key] = prefs[key];
   }
-  return { version: 1, prefs: snapshot, indicators, plugins };
+  return {
+    version: 1,
+    prefs: snapshot,
+    // `indicators` stays for templates written before settings existed.
+    indicators: indicators.map((i) => i.type),
+    indicatorSet: serializeInstances(indicators),
+    plugins,
+  };
 }
 
 function contentToPrefsPatch(content: ChartTemplateContent): Partial<ChartPreferences> {
@@ -265,7 +273,8 @@ export function ChartTemplatesMenu(props: ChartTemplatesMenuProps) {
     const c = t.panels[0];
     if (!c) return;
     updateChartPreferences({ ...contentToPrefsPatch(c), activeChartTemplate: t.name });
-    onSetIndicators((c.indicators ?? []) as IndicatorType[]);
+    const saved = c.indicatorSet ?? c.indicators ?? [];
+    onSetIndicators(sanitizeInstances(saved));
     onSetPlugins(c.plugins ?? []);
     setOpen(false);
     toast.info("Templates", `Loaded "${t.name}"`);

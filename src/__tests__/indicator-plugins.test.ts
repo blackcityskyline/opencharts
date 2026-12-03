@@ -3,7 +3,15 @@ import { ema, rsi, sma } from "../lib/indicators.ts";
 import type { CandleData } from "../lib/indicators.ts";
 import { INDICATOR_PLUGINS, INDICATOR_REGISTRY, findIndicator } from "../lib/indicator-plugins/registry.ts";
 import { detectFractals } from "../lib/indicator-plugins/trading-tools.ts";
-import type { IndicatorContext } from "../lib/indicator-plugins/types.ts";
+import {
+  createInstance,
+  removeInstance,
+  sanitizeInstance,
+  sanitizeInstances,
+  toggleInstance,
+  updateInstanceParams,
+} from "../lib/indicator-plugins/instances.ts";
+import { defaultsFor, type IndicatorContext } from "../lib/indicator-plugins/types.ts";
 
 const ctx: IndicatorContext = {
   isDark: true,
@@ -53,7 +61,7 @@ describe("indicator plugin registry", () => {
 
   it.each(INDICATOR_PLUGINS.map((p) => p.id))("%s computes finite, ordered series", (id) => {
     const plugin = findIndicator(id)!;
-    const output = plugin.compute(walk(), plugin.defaultParams, ctx);
+    const output = plugin.compute(walk(), defaultsFor(plugin), ctx);
 
     const points = (output.series ?? []).flatMap((s) => s.points);
     for (const p of points) {
@@ -75,14 +83,14 @@ describe("ports keep the original maths", () => {
   it("EMA plugin matches the reference EMA", () => {
     const candles = walk(120);
     const plugin = findIndicator("EMA")!;
-    const series = plugin.compute(candles, plugin.defaultParams, ctx).series![0]!;
+    const series = plugin.compute(candles, defaultsFor(plugin), ctx).series![0]!;
     expect(series.points).toEqual(ema(candles, 20));
   });
 
   it("TT EMA set uses ohlc4 and the Pine defaults (only the first line)", () => {
     const candles = walk(300);
     const plugin = findIndicator("TT_EMA")!;
-    const series = plugin.compute(candles, plugin.defaultParams, ctx).series!;
+    const series = plugin.compute(candles, defaultsFor(plugin), ctx).series!;
     expect(series).toHaveLength(1);
     expect(series[0]!.key).toBe("ema1");
     expect(series[0]!.points).toHaveLength(candles.length - 19);
@@ -96,7 +104,7 @@ describe("ports keep the original maths", () => {
   it("Keltner brackets its basis symmetrically", () => {
     const candles = walk(200);
     const plugin = findIndicator("TT_KC")!;
-    const [upper, basis, lower] = plugin.compute(candles, plugin.defaultParams, ctx).series!;
+    const [upper, basis, lower] = plugin.compute(candles, defaultsFor(plugin), ctx).series!;
     expect(basis!.points.length).toBeGreaterThan(0);
     for (let i = 0; i < basis!.points.length; i++) {
       const b = basis!.points[i]!.value;
@@ -140,7 +148,7 @@ describe("fractals: detection and ST -> IT -> LT promotion", () => {
 
   it("renders arrows only for the tiers the defaults enable", () => {
     const plugin = findIndicator("TT_FRACTALS")!;
-    const markers = plugin.compute(fromSeries(points), plugin.defaultParams, ctx).markers!;
+    const markers = plugin.compute(fromSeries(points), defaultsFor(plugin), ctx).markers!;
     expect(markers.map((m) => m.color)).toEqual(["#ffa500"]);
     expect(markers[0]!.position).toBe("aboveBar");
   });
@@ -150,7 +158,7 @@ describe("tt2 ports", () => {
   it("3/10 oscillator is the spread of the two SMAs with a zero level", () => {
     const candles = walk(120);
     const plugin = findIndicator("TT_310")!;
-    const out = plugin.compute(candles, plugin.defaultParams, ctx);
+    const out = plugin.compute(candles, defaultsFor(plugin), ctx);
 
     const fast = new Map(sma(candles, 3).map((p) => [p.time, p.value]));
     const slow = new Map(sma(candles, 10).map((p) => [p.time, p.value]));
@@ -164,7 +172,7 @@ describe("tt2 ports", () => {
   it("RSI + divergence plots the reference RSI and keeps markers on real bars", () => {
     const candles = walk(300);
     const plugin = findIndicator("TT_RSI_DIV")!;
-    const out = plugin.compute(candles, plugin.defaultParams, ctx);
+    const out = plugin.compute(candles, defaultsFor(plugin), ctx);
 
     const rsiSeries = out.series!.find((s) => s.key === "rsi")!;
     expect(rsiSeries.points).toEqual(rsi(candles, 14));
@@ -178,7 +186,78 @@ describe("tt2 ports", () => {
 
   it("draws no divergence markers when both toggles are off", () => {
     const plugin = findIndicator("TT_RSI_DIV")!;
-    const out = plugin.compute(walk(300), { ...plugin.defaultParams, showRegular: 0, showHidden: 0 }, ctx);
+    const out = plugin.compute(walk(300), { ...defaultsFor(plugin), showRegular: 0, showHidden: 0 }, ctx);
     expect(out.markers ?? []).toEqual([]);
+  });
+});
+
+describe("indicator settings", () => {
+  it.each(INDICATOR_PLUGINS.map((p) => p.id))("%s describes every parameter", (id) => {
+    const plugin = findIndicator(id)!;
+    const defaults = defaultsFor(plugin);
+    expect(Object.keys(defaults).sort()).toEqual(plugin.params.map((p) => p.key).sort());
+
+    for (const spec of plugin.params) {
+      expect(Number.isFinite(spec.default)).toBe(true);
+      if (spec.kind === "select") {
+        expect(spec.options?.some((o) => o.value === spec.default)).toBe(true);
+      }
+      if (spec.min !== undefined) expect(spec.default).toBeGreaterThanOrEqual(spec.min);
+      if (spec.max !== undefined) expect(spec.default).toBeLessThanOrEqual(spec.max);
+    }
+  });
+
+  it("gives the registry the same defaults as the plugin", () => {
+    for (const config of INDICATOR_REGISTRY) {
+      expect(config.defaultParams).toEqual(defaultsFor(findIndicator(config.type)!));
+    }
+  });
+});
+
+describe("indicator instances", () => {
+  it("creates an instance with the plugin defaults", () => {
+    const instance = createInstance("TT_KC")!;
+    expect(instance.type).toBe("TT_KC");
+    expect(instance.params).toEqual(defaultsFor(findIndicator("TT_KC")!));
+    expect(instance.uid).toBeTruthy();
+  });
+
+  it("toggles one instance per type", () => {
+    const added = toggleInstance([], "EMA");
+    expect(added).toHaveLength(1);
+    expect(toggleInstance(added, "EMA")).toEqual([]);
+  });
+
+  it("keeps two instances of the same plugin independent", () => {
+    const a = createInstance("EMA")!;
+    const b = createInstance("EMA")!;
+    const list = updateInstanceParams([a, b], a.uid, { period: 50 });
+    expect(list.find((i) => i.uid === a.uid)!.params.period).toBe(50);
+    expect(list.find((i) => i.uid === b.uid)!.params.period).toBe(20);
+    expect(removeInstance(list, a.uid)).toHaveLength(1);
+  });
+
+  it("merges saved params over the defaults and drops unknown keys", () => {
+    const instance = sanitizeInstance({
+      type: "EMA",
+      params: { period: 99, bogus: 1, other: "x" },
+    })!;
+    expect(instance.params).toEqual({ period: 99 });
+  });
+
+  it("falls back to defaults when a saved value is not a number", () => {
+    const instance = sanitizeInstance({ type: "EMA", params: { period: "99" } })!;
+    expect(instance.params.period).toBe(20);
+  });
+
+  it("drops instances whose plugin no longer exists, and reads legacy type lists", () => {
+    const list = sanitizeInstances(["EMA", "GONE", { type: "RSI", params: { period: 7 } }]);
+    expect(list.map((i) => i.type)).toEqual(["EMA", "RSI"]);
+    expect(list[1]!.params.period).toBe(7);
+  });
+
+  it("survives garbage instead of throwing", () => {
+    expect(sanitizeInstances(null)).toEqual([]);
+    expect(sanitizeInstances([null, 42, {}, "NOPE"])).toEqual([]);
   });
 });

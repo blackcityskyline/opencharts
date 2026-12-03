@@ -3,11 +3,10 @@ import type { CandleData, IndicatorPoint } from "../indicators.ts";
 /**
  * The indicator plugin contract.
  *
- * Upstream OpenCharts hard-codes eight indicators behind a switch in
- * `useIndicators`. This is the extension point instead: a plugin is data
- * (id, pane, defaults) plus one pure `compute`, and the renderer knows nothing
- * about any particular indicator. Adding one means writing a `compute` and
- * appending it to `INDICATOR_PLUGINS` — no union, no switch, no chart code.
+ * A plugin is data (id, pane, settings) plus one pure `compute`, and the
+ * renderer knows nothing about any particular indicator. Adding one means
+ * writing a `compute`, describing its settings, and appending it to
+ * `INDICATOR_PLUGINS` — no union, no switch, no chart code.
  *
  * `compute` must be pure and cheap: it runs on every chart data change.
  */
@@ -16,9 +15,23 @@ export type IndicatorPane = "overlay" | "below";
 
 export type LineStyleName = "solid" | "dotted" | "dashed";
 
+/** One editing control in the indicator's settings panel. */
+export interface ParamSpec {
+  key: string;
+  label: string;
+  kind: "number" | "boolean" | "select";
+  /** Numbers only. Booleans are stored as 1/0 so params stay `number`. */
+  default: number;
+  min?: number;
+  max?: number;
+  step?: number;
+  /** Selects only; the default must be one of the values. */
+  options?: Array<{ value: number; label: string }>;
+}
+
 /** One line or histogram the renderer creates on the chart. */
 export interface SeriesSpec {
-  /** Stable within a plugin; the renderer removes stale series by key. */
+  /** Stable within a plugin; the renderer matches series by key. */
   key: string;
   kind: "line" | "histogram";
   points: IndicatorPoint[];
@@ -70,10 +83,26 @@ export interface IndicatorPlugin {
   pane: IndicatorPane;
   /** Colour of the menu dot and the primary series. */
   color: string;
-  defaultParams: Record<string, number>;
+  /** Editable settings, in display order. */
+  params: ParamSpec[];
   compute(
     candles: CandleData[],
     params: Record<string, number>,
     ctx: IndicatorContext,
   ): IndicatorOutput;
+}
+
+/**
+ * One placed indicator: the same plugin can sit on the chart twice with
+ * different settings, so the instance — not the type — owns the params.
+ */
+export interface IndicatorInstance {
+  /** Stable for the lifetime of the instance; the renderer keys series by it. */
+  uid: string;
+  type: string;
+  params: Record<string, number>;
+}
+
+export function defaultsFor(plugin: IndicatorPlugin): Record<string, number> {
+  return Object.fromEntries(plugin.params.map((p) => [p.key, p.default]));
 }

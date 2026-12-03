@@ -2,7 +2,6 @@ import { useCallback, useRef, useState } from "react";
 import { MobileAccountBar, MobileTradingPanel } from "../components/MobileTradingPanel.tsx";
 import { NewsFeed as MarketNewsFeed } from "../components/TradingPowerFeatures.tsx";
 import { TradingViewTechnicalAnalysis } from "../components/TradingViewWidgets.tsx";
-import type { IndicatorType } from "../lib/indicator-plugins/registry.ts";
 import { safeStorage } from "../lib/safe-storage.ts";
 import type { PlaceOrderInput } from "../services/schemas.ts";
 import { updateChartPreferences } from "../hooks/useChartPreferences.ts";
@@ -50,6 +49,9 @@ export function TradingPage() {
     chartPrefs,
     activeIndicators,
     toggleIndicator,
+    removeIndicator,
+    updateIndicatorParams,
+    setIndicators,
     clearIndicators: handleClearIndicators,
     activePlugins,
     togglePlugin: handleTogglePlugin,
@@ -144,15 +146,6 @@ export function TradingPage() {
     [bottomPanelHeight],
   );
 
-  // Loading a chart template swaps the whole indicator list; the toolbar's
-  // own menu toggles one at a time.
-  const setIndicators = useCallback(
-    (next: IndicatorType[]) => {
-      for (const type of next) if (!activeIndicators.includes(type)) toggleIndicator(type);
-      for (const type of activeIndicators) if (!next.includes(type)) toggleIndicator(type);
-    },
-    [activeIndicators, toggleIndicator],
-  );
   const ticks = useTradingStore((s) => s.ticks);
 
   return (
@@ -177,6 +170,8 @@ export function TradingPage() {
         onTimeframeChange={handleTimeframeChange}
         activeIndicators={activeIndicators}
         onToggleIndicator={toggleIndicator}
+        onRemoveIndicator={removeIndicator}
+        onUpdateIndicatorParams={updateIndicatorParams}
         showIndicatorMenu={showIndicatorMenu}
         onToggleIndicatorMenu={() => setShowIndicatorMenu((v) => !v)}
         drawingTool={drawingTool}

@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
 import type { IndicatorType } from "../lib/indicator-plugins/registry.ts";
+import type { IndicatorInstance } from "../lib/indicator-plugins/types.ts";
 import type { CreateJournalEntryInput, UpdateJournalEntryInput } from "../services/api/journal.ts";
 import type {
   useCandles,
@@ -54,8 +55,12 @@ export interface TerminalContextValue {
 
   // Chart configuration
   chartPrefs: ReturnType<typeof useChartPreferences>;
-  activeIndicators: IndicatorType[];
+  /** Placed indicators, with their own settings. */
+  activeIndicators: IndicatorInstance[];
   toggleIndicator: (type: IndicatorType) => void;
+  removeIndicator: (uid: string) => void;
+  updateIndicatorParams: (uid: string, patch: Record<string, number>) => void;
+  setIndicators: (instances: IndicatorInstance[]) => void;
   clearIndicators: () => void;
   activePlugins: string[];
   togglePlugin: (id: string) => void;

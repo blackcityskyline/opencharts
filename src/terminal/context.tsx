@@ -20,6 +20,14 @@ import {
 import { useTradeSound } from "../hooks/useTradeSound.ts";
 import { safeStorage } from "../lib/safe-storage.ts";
 import type { IndicatorType } from "../lib/indicator-plugins/registry.ts";
+import {
+  removeInstance,
+  sanitizeInstances,
+  serializeInstances,
+  toggleInstance,
+  updateInstanceParams,
+} from "../lib/indicator-plugins/instances.ts";
+import type { IndicatorInstance } from "../lib/indicator-plugins/types.ts";
 import type { CreateJournalEntryInput, UpdateJournalEntryInput } from "../services/api/journal.ts";
 import { api } from "../services/api.ts";
 import {
@@ -38,6 +46,9 @@ import {
 import type { Order, PlaceOrderInput, Position, Symbol } from "../services/schemas.ts";
 import { useTradingStore } from "../services/store.tsx";
 import { toast } from "../services/toast.ts";
+
+/** Placed indicators survive reloads; templates are the named alternative. */
+const INDICATORS_KEY = "oc_indicators";
 import {
   type DrawingTool,
   type MagnetMode,
@@ -128,11 +139,31 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
 
   // ── Chart configuration
   const chartPrefs = useChartPreferences();
-  const [activeIndicators, setActiveIndicators] = useState<IndicatorType[]>([]);
+  const [activeIndicators, setActiveIndicators] = useState<IndicatorInstance[]>(() => {
+    try {
+      return sanitizeInstances(JSON.parse(safeStorage.getItem(INDICATORS_KEY) ?? "[]"));
+    } catch {
+      return [];
+    }
+  });
+  useEffect(() => {
+    safeStorage.setItem(INDICATORS_KEY, JSON.stringify(serializeInstances(activeIndicators)));
+  }, [activeIndicators]);
+
   const toggleIndicator = useCallback((type: IndicatorType) => {
-    setActiveIndicators((prev) =>
-      prev.includes(type) ? prev.filter((t) => t !== type) : [...prev, type],
-    );
+    setActiveIndicators((prev) => toggleInstance(prev, type));
+  }, []);
+  const removeIndicator = useCallback((uid: string) => {
+    setActiveIndicators((prev) => removeInstance(prev, uid));
+  }, []);
+  const updateIndicatorParams = useCallback(
+    (uid: string, patch: Record<string, number>) => {
+      setActiveIndicators((prev) => updateInstanceParams(prev, uid, patch));
+    },
+    [],
+  );
+  const setIndicators = useCallback((instances: IndicatorInstance[]) => {
+    setActiveIndicators(sanitizeInstances(instances));
   }, []);
   const clearIndicators = useCallback(() => setActiveIndicators([]), []);
 
@@ -446,6 +477,9 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
     chartPrefs,
     activeIndicators,
     toggleIndicator,
+    removeIndicator,
+    updateIndicatorParams,
+    setIndicators,
     clearIndicators,
     activePlugins,
     togglePlugin,

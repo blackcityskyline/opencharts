@@ -1,91 +1,167 @@
 import { renderHook } from "@testing-library/react";
-import type { IChartApi, ISeriesApi, CandlestickData, Time } from "lightweight-charts";
-import { describe, expect, it, vi } from "vitest";
+import type { CandlestickData, IChartApi, ISeriesApi, Time } from "lightweight-charts";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createInstance } from "../lib/indicator-plugins/instances.ts";
+import type { IndicatorInstance } from "../lib/indicator-plugins/types.ts";
 import { useIndicators } from "../pages/trading/useIndicators.ts";
-import type { IndicatorType } from "../lib/indicator-plugins/registry.ts";
 
 /**
  * The renderer is the one place every indicator passes through, so it is worth
- * a check of its own: plugins must reach the chart (series, markers) and a
- * removed plugin must take its series and markers with it.
+ * a check of its own: plugins must reach the right pane, a removed plugin must
+ * take its series and pane with it, and markers must land on the series that
+ * owns them.
  */
 
+/** Captured marker plugins, one per `createSeriesMarkers` call. */
+const markerApis: Array<{ series: unknown; setMarkers: ReturnType<typeof vi.fn> }> = [];
+
+vi.mock("lightweight-charts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("lightweight-charts")>();
+  return {
+    ...actual,
+    createSeriesMarkers: vi.fn((series: unknown) => {
+      const api = { series, setMarkers: vi.fn() };
+      markerApis.push(api);
+      return api;
+    }),
+  };
+});
+
 function fakeChart() {
-  const lineSeries: ReturnType<typeof makeSeries>[] = [];
-  const histogramSeries: ReturnType<typeof makeSeries>[] = [];
+  const panes: Array<{
+    getHeight: () => number;
+    setHeight: ReturnType<typeof vi.fn>;
+    setStretchFactor: ReturnType<typeof vi.fn>;
+  }> = [{ getHeight: () => 400, setHeight: vi.fn(), setStretchFactor: vi.fn() }];
+
+  const created: Array<{
+    definition: unknown;
+    paneIndex: number;
+    setData: ReturnType<typeof vi.fn>;
+    createPriceLine: ReturnType<typeof vi.fn>;
+    removePriceLine: ReturnType<typeof vi.fn>;
+  }> = [];
+
   const chart = {
-    addLineSeries: vi.fn(() => {
-      const s = makeSeries();
-      lineSeries.push(s);
-      return s;
+    addSeries: vi.fn((definition: unknown, _options: unknown, paneIndex = 0) => {
+      const api = {
+        definition,
+        paneIndex,
+        setData: vi.fn(),
+        createPriceLine: vi.fn(),
+        removePriceLine: vi.fn(),
+      };
+      created.push(api);
+      return api;
     }),
-    addHistogramSeries: vi.fn(() => {
-      const s = makeSeries();
-      histogramSeries.push(s);
-      return s;
+    addPane: vi.fn(() => {
+      const index = panes.length;
+      const pane = {
+        getHeight: () => 140,
+        setHeight: vi.fn(),
+        setStretchFactor: vi.fn(),
+        paneIndex: () => index,
+      };
+      panes.push(pane);
+      return pane;
     }),
+    removePane: vi.fn((index: number) => {
+      panes.splice(index, 1);
+    }),
+    panes: vi.fn(() => panes),
+    chartElement: vi.fn(() => ({ clientHeight: 400 })),
     removeSeries: vi.fn(),
   };
-  const candles = { createPriceLine: vi.fn(), setMarkers: vi.fn() };
-  return { chart, candles, lineSeries, histogramSeries };
+  const candles = { createPriceLine: vi.fn(), removePriceLine: vi.fn() };
+  return { chart, candles, created };
 }
 
-function makeSeries() {
-  return { setData: vi.fn(), createPriceLine: vi.fn() };
-}
-
-/** Zigzag with one confirmed intermediate-term fractal (see the plugin suite). */
-const zigzag: CandlestickData<Time>[] = [5, 8, 10, 8, 9, 12, 9, 8, 11, 8, 6, 5]
-  .map((high, i) => ({
+/** A walk long enough for every default period, with visible swing structure. */
+const walk: CandlestickData<Time>[] = Array.from({ length: 200 }, (_, i) => {
+  const high = 100 + Math.sin(i / 3) * 5 + (i % 7) / 10;
+  return {
     time: (1_700_000_000 + i * 60) as Time,
-    open: high,
+    open: high - 1,
     high,
-    low: high - 3,
-    close: high,
-  }))
-  .map((c) => c as CandlestickData<Time>);
+    low: high - 2,
+    close: high - 1,
+  };
+});
 
-function mount(ids: IndicatorType[]) {
+function mount(instances: IndicatorInstance[]) {
   const fake = fakeChart();
   const chartRef = { current: fake.chart as unknown as IChartApi };
   const candleRef = { current: fake.candles as unknown as ISeriesApi<"Candlestick"> };
   const hook = renderHook(
-    ({ active }: { active: IndicatorType[] }) =>
-      useIndicators(chartRef, candleRef, zigzag, active, true),
-    { initialProps: { active: ids } },
+    ({ active }: { active: IndicatorInstance[] }) =>
+      useIndicators(chartRef, candleRef, walk, active, true, 0),
+    { initialProps: { active: instances } },
   );
   return { ...fake, ...hook };
 }
 
+beforeEach(() => {
+  markerApis.length = 0;
+});
+
 describe("indicator renderer", () => {
-  it("creates the series a plugin asks for", () => {
-    const { lineSeries, candles } = mount(["TT_KC"]);
-    expect(lineSeries).toHaveLength(3);
-    expect(lineSeries[0]!.setData).toHaveBeenCalled();
-    // No markers from a channel indicator, and stale ones are cleared.
-    expect(candles.setMarkers).toHaveBeenCalledWith([]);
+  it("draws an overlay on the price pane without adding a pane", () => {
+    const { chart, created } = mount([createInstance("TT_EMA")!]);
+    expect(chart.addPane).not.toHaveBeenCalled();
+    expect(created).toHaveLength(1);
+    expect(created[0]!.paneIndex).toBe(0);
+    expect(created[0]!.setData).toHaveBeenCalled();
   });
 
-  it("hands plugin markers to the candle series", () => {
-    const { candles } = mount(["TT_FRACTALS"]);
-    const markers = candles.setMarkers.mock.calls.at(-1)?.[0] as { shape: string }[];
+  it("puts a `below` indicator in its own sized pane", () => {
+    const { chart, created } = mount([createInstance("TT_310")!]);
+    expect(chart.addPane).toHaveBeenCalledTimes(1);
+    expect(created.length).toBeGreaterThan(0);
+    expect(created.every((s) => s.paneIndex === 1)).toBe(true);
+    // Heights are ratios, not pixels: the price pane takes the remainder.
+    expect(chart.panes()[1]!.setStretchFactor).toHaveBeenCalledWith(140);
+    expect(chart.panes()[0]!.setStretchFactor).toHaveBeenCalledWith(232);
+  });
+
+  it("gives each `below` instance its own pane", () => {
+    const { chart, created } = mount([
+      createInstance("TT_310")!,
+      createInstance("TT_RSI_DIV")!,
+    ]);
+    expect(chart.addPane).toHaveBeenCalledTimes(2);
+    const panes = new Set(created.map((s) => s.paneIndex));
+    expect(panes).toEqual(new Set([1, 2]));
+  });
+
+  it("hands overlay markers to the candle series", () => {
+    const { candles } = mount([createInstance("TT_FRACTALS")!]);
+    const api = markerApis.find((a) => a.series === candles);
+    expect(api).toBeDefined();
+    const markers = api!.setMarkers.mock.calls.at(-1)?.[0] as { shape: string }[];
     expect(markers.length).toBeGreaterThan(0);
-    expect(markers[0]!.shape).toBe("arrowDown");
+    expect(["arrowDown", "arrowUp"]).toContain(markers[0]!.shape);
   });
 
-  it("removes the previous plugin's series when it is toggled off", () => {
-    const { chart, candles, rerender } = mount(["TT_KC"]);
-    const created = chart.addLineSeries.mock.results.length;
-    expect(created).toBe(3);
+  it("keeps a pane indicator's markers inside its own pane", () => {
+    const { created } = mount([createInstance("TT_RSI_DIV")!]);
+    const api = markerApis.find((a) => a.series === created[0]);
+    expect(api).toBeDefined();
+    expect(api!.setMarkers).toHaveBeenCalled();
+  });
 
-    rerender({ active: ["TT_FRACTALS"] });
-    expect(chart.removeSeries).toHaveBeenCalledTimes(3);
-    expect(candles.setMarkers.mock.calls.at(-1)?.[0]).not.toHaveLength(0);
+  it("removes the series and the pane when an indicator is toggled off", () => {
+    const { chart, rerender } = mount([createInstance("TT_310")!]);
+    const seriesCount = chart.addSeries.mock.calls.length;
+    expect(seriesCount).toBeGreaterThan(0);
+
+    rerender({ active: [] });
+    expect(chart.removeSeries).toHaveBeenCalledTimes(seriesCount);
+    expect(chart.removePane).toHaveBeenCalledWith(1);
   });
 
   it("ignores an id that no plugin claims, instead of throwing", () => {
-    const { lineSeries, candles } = mount(["NOPE" as IndicatorType]);
-    expect(lineSeries).toHaveLength(0);
-    expect(candles.setMarkers).toHaveBeenCalledWith([]);
+    const { chart, created } = mount([{ uid: "x", type: "NOPE", params: {} }]);
+    expect(created).toHaveLength(0);
+    expect(chart.addPane).not.toHaveBeenCalled();
   });
 });
