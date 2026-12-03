@@ -113,8 +113,10 @@ day-of-week labels, VP-OB, no-gap candles and the watermark.
 - **Instrument names.** OANDA uses `EUR_USD`. Symbols that do not follow the 6-letter rule
   (`XAU_USD`, `US30_USD`, `NAS100_USD`) need an entry in the adapter's `NON_FX` map.
   `VITE_OANDA_SYMBOLS` therefore takes the underscore form for those.
-- **`getSymbols()` returns FX only** (type `CURRENCY`). A saved `BTCUSD` default is not in
-  that list; the store's fallback handles it. Keep that fallback.
+- **`getSymbols()` returns the whole tradable universe** — FX, metals, indices, commodities
+  and bonds — grouped by `instrumentCategory()` and sorted FX first. `VITE_OANDA_SYMBOLS`
+  (or the `createOandaMarketData(symbols)` argument) still pins an explicit list. A saved
+  `BTCUSD` default is not in that universe; the store's fallback handles it. Keep that fallback.
 - **CSP is generated.** `public/_headers` and `dist/_headers` come from `buildHeadersFile()`
   in `src/hyperliquid/compliance/csp.ts`; a unit test compares them byte for byte. Edit the
   builder and regenerate, never the generated file. A missing origin fails silently in the

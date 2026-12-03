@@ -26,13 +26,18 @@ const STREAM = "https://stream-fxpractice.oanda.com";
 const TOKEN_ENV = "VITE_OANDA_TOKEN";
 const ACCOUNT_ENV = "VITE_OANDA_ACCOUNT_ID";
 
-const DEFAULT_SYMBOLS = ["EURUSD", "GBPUSD", "USDJPY", "USDCHF", "AUDUSD", "USDCAD", "NZDUSD"];
-
-const WANTED: string[] =
-  (import.meta.env.VITE_OANDA_SYMBOLS as string | undefined)
-    ?.split(",")
-    .map((s) => s.trim().toUpperCase())
-    .filter(Boolean) ?? DEFAULT_SYMBOLS;
+/**
+ * Optional explicit symbol list (`VITE_OANDA_SYMBOLS=AAPL,US30USD`). When it is
+ * absent the adapter offers every instrument the account can trade and streams
+ * all of them, so the terminal shows the whole OANDA universe and not just the
+ * majors.
+ */
+const ENV_SYMBOLS: string[] | undefined = (import.meta.env.VITE_OANDA_SYMBOLS as
+  | string
+  | undefined)
+  ?.split(",")
+  .map((s) => s.trim().toUpperCase())
+  .filter(Boolean);
 
 /** Symbols that do not follow the 6-letter FX pair rule. */
 const NON_FX: Record<string, string> = {
@@ -99,6 +104,26 @@ interface OandaInstrument {
   marginRate: number;
 }
 
+const CFD_CATEGORY: Array<[RegExp, string]> = [
+  [/^(XPD|XPT)/, "METALS"],
+  [/^(USB|DE10YB|UK10YB)/, "BONDS"],
+  [/^(BCO|WTICO|NATGAS|WHEAT|CORN|SOYBN|SUGAR|XCU)/, "COMMODITIES"],
+];
+
+/** Market group shown in the symbol search and the watchlist. */
+export function instrumentCategory(i: Pick<OandaInstrument, "name" | "type">): string {
+  if (i.type === "CURRENCY") return "FOREX";
+  if (i.type === "METAL") return "METALS";
+  const name = i.name.toUpperCase();
+  for (const [pattern, category] of CFD_CATEGORY) {
+    if (pattern.test(name)) return category;
+  }
+  return "INDICES";
+}
+
+/** FOREX first, then the other groups alphabetically. */
+const CATEGORY_ORDER = ["FOREX", "INDICES", "METALS", "COMMODITIES", "BONDS"];
+
 export function oandaInstrumentToSymbol(i: OandaInstrument): Symbol {
   const tick = 10 ** i.displayPrecision;
   const marginRate = i.marginRate || 0.05;
@@ -106,7 +131,7 @@ export function oandaInstrumentToSymbol(i: OandaInstrument): Symbol {
     id: fromInstrument(i.name),
     name: fromInstrument(i.name),
     displayName: i.displayName,
-    category: "FOREX",
+    category: instrumentCategory(i),
     contractSize: 1,
     tickSize: tick,
     tickValue: tick,
@@ -143,8 +168,23 @@ async function rest<T>(path: string): Promise<T> {
   return (await res.json()) as T;
 }
 
-export function createOandaMarketData(symbols: string[] = WANTED): MarketDataSource {
-  const names = symbols.map(fromInstrument);
+export function createOandaMarketData(symbols?: string[]): MarketDataSource {
+  // An explicit list (argument or env) pins the feed; otherwise every tradable
+  // instrument of the account is offered and streamed.
+  const pinned = (symbols ?? ENV_SYMBOLS)?.map(fromInstrument);
+  let instruments: OandaInstrument[] | null = null;
+
+  const loadInstruments = async (): Promise<OandaInstrument[]> => {
+    if (instruments) return instruments;
+    const data = await rest<{ instruments: OandaInstrument[] }>(
+      `/v3/accounts/${creds().account}/instruments`,
+    );
+    instruments = data.instruments;
+    return instruments;
+  };
+
+  const streamNames = async (): Promise<string[]> =>
+    pinned ?? (await loadInstruments()).map((i) => i.name);
   const handlers = new Set<(e: MarketEvent) => void>();
   const stateListeners = new Set<(s: ConnectionState) => void>();
 
@@ -209,6 +249,7 @@ export function createOandaMarketData(symbols: string[] = WANTED): MarketDataSou
     const ctrl = new AbortController();
     abort = ctrl;
     try {
+      const names = await streamNames();
       const qs = new URLSearchParams({ instruments: names.map(toInstrument).join(",") });
       const res = await fetch(`${STREAM}/v3/accounts/${account}/pricing/stream?${qs}`, {
         headers: { Authorization: `Bearer ${token}` },
@@ -245,14 +286,23 @@ export function createOandaMarketData(symbols: string[] = WANTED): MarketDataSou
 
   return {
     getSymbols: async () => {
-      const data = await rest<{ instruments: OandaInstrument[] }>(
-        `/v3/accounts/${creds().account}/instruments`,
-      );
-      const byName = new Map(data.instruments.map((i) => [fromInstrument(i.name), i]));
-      return names
-        .map((n) => byName.get(n))
-        .filter((i): i is OandaInstrument => i != null && i.type === "CURRENCY")
-        .map(oandaInstrumentToSymbol);
+      const all = await loadInstruments();
+      if (pinned) {
+        const byName = new Map(all.map((i) => [fromInstrument(i.name), i]));
+        return pinned
+          .map((n) => byName.get(n))
+          .filter((i): i is OandaInstrument => i != null)
+          .map(oandaInstrumentToSymbol);
+      }
+      return all
+        .map(oandaInstrumentToSymbol)
+        .sort((a, b) => {
+          const rank = (c: string) => {
+            const i = CATEGORY_ORDER.indexOf(c);
+            return i === -1 ? CATEGORY_ORDER.length : i;
+          };
+          return rank(a.category ?? "") - rank(b.category ?? "") || a.name.localeCompare(b.name);
+        });
     },
 
     getCandles: async (request: CandleRequest): Promise<Candle[]> => {

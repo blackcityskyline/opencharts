@@ -21,7 +21,7 @@ at one — the token ends up in the browser bundle.
 
 | Contract | How |
 | --- | --- |
-| `getSymbols()` | `GET /v3/accounts/:id/instruments`, filtered to `type === "CURRENCY"` |
+| `getSymbols()` | `GET /v3/accounts/:id/instruments` — every tradable instrument, grouped FX / indices / metals / commodities / bonds |
 | `getCandles()` | `GET /v3/instruments/:name/candles`, `price=M`; `to` + `count`, then trimmed to `[fromMs, toMs)` |
 | `getQuote()` | `GET /v3/accounts/:id/pricing` |
 | `subscribe()` | `GET /v3/accounts/:id/pricing/stream` as server-sent JSON lines |

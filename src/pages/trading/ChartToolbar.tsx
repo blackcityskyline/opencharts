@@ -125,10 +125,12 @@ export function ChartToolbar({
   const [showSymbolSearch, setShowSymbolSearch] = useState(false);
   const [symbolFilter, setSymbolFilter] = useState("");
 
+  const needle = symbolFilter.toLowerCase();
   const filteredSymbols = symbols.filter(
     (s) =>
-      s.name.toLowerCase().includes(symbolFilter.toLowerCase()) ||
-      (s.category || "").toLowerCase().includes(symbolFilter.toLowerCase()),
+      s.name.toLowerCase().includes(needle) ||
+      (s.displayName ?? "").toLowerCase().includes(needle) ||
+      (s.category || "").toLowerCase().includes(needle),
   );
 
   // Spread in pips/points: (ask - bid) / pipSize. Previously this multiplied

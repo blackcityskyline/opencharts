@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createOandaMarketData,
   fromInstrument,
+  instrumentCategory,
   oandaCandleToCandle,
   toEpochSeconds,
   toInstrument,
@@ -118,5 +119,79 @@ describe("getCandles paging", () => {
     const md = createOandaMarketData(["EURUSD"]);
     expect(await md.getCandles({ symbol: "EURUSD", timeframe: "3m" })).toEqual([]);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("instrument universe", () => {
+  const instruments = [
+    {
+      name: "EUR_USD",
+      type: "CURRENCY",
+      displayName: "EUR/USD",
+      displayPrecision: 5,
+      marginRate: 0.02,
+    },
+    {
+      name: "XAU_USD",
+      type: "METAL",
+      displayName: "Gold/USD",
+      displayPrecision: 3,
+      marginRate: 0.05,
+    },
+    {
+      name: "NAS100_USD",
+      type: "CFD",
+      displayName: "US Nas 100",
+      displayPrecision: 1,
+      marginRate: 0.05,
+    },
+    {
+      name: "BCO_USD",
+      type: "CFD",
+      displayName: "Brent Crude Oil",
+      displayPrecision: 3,
+      marginRate: 0.1,
+    },
+  ];
+
+  beforeEach(() => {
+    vi.stubEnv("VITE_OANDA_TOKEN", "test-token");
+    vi.stubEnv("VITE_OANDA_ACCOUNT_ID", "101-000-0000000-001");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ instruments }), { status: 200 }),
+      ),
+    );
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  it("groups FX, metals, indices and commodities", () => {
+    expect(instrumentCategory({ name: "EUR_USD", type: "CURRENCY" })).toBe("FOREX");
+    expect(instrumentCategory({ name: "XAU_USD", type: "METAL" })).toBe("METALS");
+    expect(instrumentCategory({ name: "NAS100_USD", type: "CFD" })).toBe("INDICES");
+    expect(instrumentCategory({ name: "USB10Y_USD", type: "CFD" })).toBe("BONDS");
+    expect(instrumentCategory({ name: "BCO_USD", type: "CFD" })).toBe("COMMODITIES");
+  });
+
+  it("offers every instrument the account can trade, FX first", async () => {
+    const md = createOandaMarketData();
+    const symbols = await md.getSymbols();
+    expect(symbols.map((s) => s.name)).toEqual(["EURUSD", "NAS100USD", "XAUUSD", "BCOUSD"]);
+    expect(symbols.map((s) => s.category)).toEqual([
+      "FOREX",
+      "INDICES",
+      "METALS",
+      "COMMODITIES",
+    ]);
+  });
+
+  it("still honours an explicit symbol list", async () => {
+    const md = createOandaMarketData(["EURUSD"]);
+    expect((await md.getSymbols()).map((s) => s.name)).toEqual(["EURUSD"]);
   });
 });
