@@ -1471,9 +1471,25 @@ export function ChartPanel({
 
     const minMove = getMinMove(pipDigits);
 
+    // Paint the same plate the panels use. An explicit chart background wins;
+    // otherwise read the resolved app surface, so a browser-level recolor
+    // (forced dark, an extension) cannot leave the canvas a different color.
+    const themeBackground = isDark ? CHART_COLORS.dark.background : CHART_COLORS.light.background;
+    const appRoot = document.querySelector<HTMLElement>(".opencharts");
+    const appBackground = appRoot ? getComputedStyle(appRoot).backgroundColor : "";
+    const chartBackground =
+      colors.background.toLowerCase() !== themeBackground.toLowerCase() ||
+      !appBackground ||
+      appBackground === "rgba(0, 0, 0, 0)"
+        ? colors.background
+        : appBackground;
+
     const chart = createChart(containerRef.current, {
       layout: {
-        background: { type: ColorType.Solid, color: colors.background },
+        background: {
+          type: ColorType.Solid,
+          color: chartBackground,
+        },
         textColor: colors.text,
         fontFamily: "'JetBrains Mono', 'SF Mono', 'Fira Code', 'Cascadia Code', monospace",
         fontSize: 11,

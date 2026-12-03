@@ -30,6 +30,35 @@ function _symbolNameDecimals(symbolName?: string): number {
   return 5;
 }
 
+/**
+ * Convert a `#rgb`/`#rrggbb` color to the bare `H S% L%` triplet the theme
+ * custom properties expect (`hsl(var(--card))`). `null` for anything else, so
+ * callers can keep the theme default.
+ */
+export function hexToHslTriplet(hex: string): string | null {
+  const raw = hex.trim().replace(/^#/, "");
+  const full = raw.length === 3 ? raw.split("").map((c) => c + c).join("") : raw;
+  if (!/^[0-9a-f]{6}$/i.test(full)) return null;
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(full.slice(i, i + 2), 16) / 255) as [
+    number,
+    number,
+    number,
+  ];
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  const d = max - min;
+  if (d === 0) return `0 0% ${round1(l * 100)}%`;
+  const s = d / (1 - Math.abs(2 * l - 1));
+  const sector = max === r ? ((g - b) / d + 6) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  const h = (sector * 60 + 360) % 360;
+  return `${Math.round(h)} ${round1(s * 100)}% ${round1(l * 100)}%`;
+}
+
+function round1(n: number): number {
+  return Math.round(n * 10) / 10;
+}
+
 /** Get the minMove for lightweight-charts priceFormat from pip digits */
 export function getMinMove(pipDigits: number): number {
   return Number((1 / Math.pow(10, pipDigits)).toFixed(pipDigits + 1));

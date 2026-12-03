@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { MobileAccountBar, MobileTradingPanel } from "../components/MobileTradingPanel.tsx";
 import { NewsFeed as MarketNewsFeed } from "../components/TradingPowerFeatures.tsx";
 import { TradingViewTechnicalAnalysis } from "../components/TradingViewWidgets.tsx";
@@ -10,12 +10,13 @@ import { useTerminal } from "../terminal/use-terminal.ts";
 import { BottomPanel } from "./trading/BottomPanel.tsx";
 import { ChartPanel } from "./trading/ChartPanel.tsx";
 import { ChartToolbar, ChartToolbarTools, type ChartToolbarProps } from "./trading/ChartToolbar.tsx";
-import { REPLAY_ENABLED } from "./trading/constants.ts";
+import { CHART_COLORS, REPLAY_ENABLED } from "./trading/constants.ts";
 import { DOMPanel } from "./trading/DOMPanel.tsx";
 import { MarketClosedBanner } from "./trading/MarketClosedBanner.tsx";
 import { OrderPanel } from "./trading/OrderPanel.tsx";
 import { ReplayScrubber } from "./trading/ReplayScrubber.tsx";
 import { WatchlistPanel } from "./trading/WatchlistPanel.tsx";
+import { hexToHslTriplet } from "./trading/utils.ts";
 
 /**
  * The default terminal layout.
@@ -94,6 +95,20 @@ export function TradingPage() {
     updateJournal,
     deleteJournal,
   } = useTerminal();
+
+  // The chart owns the surface color. A background picked in Chart Settings
+  // (or restored from a template) must repaint the panels too, otherwise the
+  // terminal shows two plates. Mirror it onto the theme properties panels use.
+  const chartBackground =
+    chartPrefs.colorBackground ||
+    (isDark ? CHART_COLORS.dark.background : CHART_COLORS.light.background);
+  useEffect(() => {
+    const root = document.querySelector<HTMLElement>(".opencharts");
+    const hsl = hexToHslTriplet(chartBackground);
+    if (!root || !hsl) return;
+    root.style.setProperty("--background", hsl);
+    root.style.setProperty("--card", hsl);
+  }, [chartBackground]);
 
   // ── Layout state ──
   const [showIndicatorMenu, setShowIndicatorMenu] = useState(false);
