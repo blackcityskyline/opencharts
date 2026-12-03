@@ -40,3 +40,19 @@ That is acceptable for a practice account only.
 
 `VITE_ADAPTER=oanda` is set in the workflow. For demo data, drop that line and
 rebuild. Default FX watchlist is `VITE_OANDA_SYMBOLS` (see the adapter).
+
+## Pulling upstream
+
+`main` sits on top of upstream history, so upstream commits merge in normally:
+
+```bash
+git fetch upstream main
+git merge upstream/main     # or: git rebase upstream/main
+git push origin main        # CI rebuilds and republishes `deploy`
+```
+
+Expect conflicts only in the files this repo patches: `src/Root.tsx`,
+`src/adapterChoice.ts`, `src/hyperliquid/compliance/csp.ts`,
+`src/services/store.tsx`, `vite-env.d.ts`, `.env.example`, `public/_headers`.
+`public/_headers` and `dist/` are generated — regenerate rather than hand-merge
+(`public/_headers` from `buildHeadersFile()`).
