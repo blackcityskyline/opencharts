@@ -1,3 +1,4 @@
+import { uid } from "../uid.ts";
 import { findIndicator } from "./registry.ts";
 import { defaultsFor, type IndicatorInstance } from "./types.ts";
 
@@ -25,7 +26,7 @@ export function sanitizeInstance(raw: unknown): IndicatorInstance | null {
       if (typeof value === "number" && Number.isFinite(value)) params[spec.key] = value;
     }
   }
-  return { uid: crypto.randomUUID(), type: plugin.id, params };
+  return { uid: uid(), type: plugin.id, params };
 }
 
 export function createInstance(type: string): IndicatorInstance | null {

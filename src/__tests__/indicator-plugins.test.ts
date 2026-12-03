@@ -215,6 +215,20 @@ describe("indicator settings", () => {
 });
 
 describe("indicator instances", () => {
+  it("gives every instance a distinct id on plain-HTTP hosting", () => {
+    const real = globalThis.crypto.randomUUID;
+    // LAN hosting is not a secure context, so randomUUID is absent there.
+    globalThis.crypto.randomUUID = undefined as unknown as typeof real;
+    try {
+      const ids = new Set(
+        Array.from({ length: 50 }, () => createInstance("EMA")!.uid),
+      );
+      expect(ids.size).toBe(50);
+    } finally {
+      globalThis.crypto.randomUUID = real;
+    }
+  });
+
   it("creates an instance with the plugin defaults", () => {
     const instance = createInstance("TT_KC")!;
     expect(instance.type).toBe("TT_KC");
