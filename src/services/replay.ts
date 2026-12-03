@@ -151,8 +151,10 @@ export async function start(
 ): Promise<{ speed: number; seed: null }> {
   const payload = await getSession(sessionDate, symbol, accountId);
   const buffer = payload.tickBuffer;
+  // Always leave at least one bar after the cursor; on a session with fewer
+  // bars than the warmup the chart would otherwise start on its last bar.
   const first =
-    buffer.length > 0 ? (buffer[Math.min(WARMUP_BARS, buffer.length - 1)]?.t ?? null) : null;
+    buffer.length > 0 ? (buffer[Math.max(0, Math.min(WARMUP_BARS, buffer.length - 2))]?.t ?? null) : null;
 
   session = { id: uid(), status: "PLAYING", speed, cursorTimestamp: first, sessionDate };
   emit("started", { speed, ...(first != null ? { cursorTimestamp: first } : {}) });
