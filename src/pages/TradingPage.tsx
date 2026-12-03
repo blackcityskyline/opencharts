@@ -305,7 +305,7 @@ export function TradingPage() {
 
         {/* Right Panel */}
         {showRightPanel && (
-          <div className="hidden md:flex w-full md:w-[280px] xl:w-[320px] border-t md:border-t-0 flex-col bg-card overflow-hidden shrink-0 md:max-h-none">
+          <div className="hidden md:flex w-full md:w-[280px] xl:w-[320px] border-t md:border-t-0 md:border-l border-border/40 flex-col bg-card overflow-hidden shrink-0 md:max-h-none">
             {rightPanel === "order" && (
               <OrderPanel
                 symbol={selectedSymbol}

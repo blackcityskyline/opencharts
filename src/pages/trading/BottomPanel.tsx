@@ -215,7 +215,7 @@ export function BottomPanel({
 
   return (
     <div
-      className="flex flex-col shrink-0 bg-card max-h-[150px] md:max-h-none"
+      className="border-t border-border/40 flex flex-col shrink-0 bg-card max-h-[150px] md:max-h-none"
       // The header never shrinks away: dragging past it folds only the body.
       style={{ height, minHeight: 28 }}
     >
