@@ -45,6 +45,16 @@ describe("replay resample", () => {
     expect(out[1]).toMatchObject({ open: 101, close: 102, volume: 5 });
   });
 
+  it("buckets a custom interval from the registry, not a fallback", () => {
+    // 7m is not in the ms table; falling back to 1m would keep both bars.
+    const base = 420 * 100;
+    const out = resampleCandles([bar(base, 1, 2, 0, 1), bar(base + 420, 1, 2, 0, 2)], "7m");
+    expect(out.map((c) => c.time)).toEqual([base, base + 420]);
+    const merged = resampleCandles([bar(base, 1, 2, 0, 1), bar(base + 360, 1, 2, 0, 2)], "7m");
+    expect(merged).toHaveLength(1);
+    expect(merged[0]!.close).toBe(2);
+  });
+
   it("never feeds an indicator a bar after the cursor", () => {
     const start = Math.floor(1_700_000_000 / 60) * 60 * 1000;
     const bars = Array.from({ length: 40 }, (_, i) => ({

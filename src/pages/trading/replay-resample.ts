@@ -1,5 +1,5 @@
 import type { Candle } from "../../services/schemas.ts";
-import { TF_INTERVAL_MS, type Timeframe } from "./constants.ts";
+import { timeframeMeta, type Timeframe } from "./constants.ts";
 
 /** Candle timestamps arrive in seconds or milliseconds; buckets work in seconds. */
 function timeSec(candle: Candle): number {
@@ -33,7 +33,9 @@ export function sliceBarsToCursor(buf: readonly ReplayBar[], cursorMs: number | 
  * is expected and carries only bars already revealed — no look-ahead.
  */
 export function resampleCandles(bars: readonly Candle[], timeframe: Timeframe): Candle[] {
-  const intervalSec = (TF_INTERVAL_MS[timeframe] ?? 60_000) / 1000;
+  // Custom and aggregated intervals are not in the ms table, so read the
+  // registry the picker uses instead.
+  const intervalSec = Math.max(1, timeframeMeta(timeframe).seconds);
   const out: Candle[] = [];
   for (const bar of bars) {
     const sec = timeSec(bar);

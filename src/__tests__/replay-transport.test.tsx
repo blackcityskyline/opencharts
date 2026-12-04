@@ -16,7 +16,7 @@ function labels(container: HTMLElement): string[] {
 describe("replay transport", () => {
   it("keeps the media-player order on one line", () => {
     const { container } = render(
-      <ReplayTransport accountId="acc-1" timeframe="15m" onTimeframeChange={() => undefined} />,
+      <ReplayTransport accountId="acc-1" />,
     );
     expect(labels(container)).toEqual([
       "Start replay",
@@ -32,7 +32,7 @@ describe("replay transport", () => {
   it("swaps play for pause and enables the session controls while replaying", () => {
     act(() => useTradingStore.setState({ isReplaying: true }));
     const { container } = render(
-      <ReplayTransport accountId="acc-1" timeframe="15m" onTimeframeChange={() => undefined} />,
+      <ReplayTransport accountId="acc-1" />,
     );
     expect(labels(container)).toEqual([
       "Pause replay",
@@ -50,5 +50,22 @@ describe("replay transport", () => {
     expect(byLabel("Exit replay").disabled).toBe(false);
     // The session is fixed while it runs: date and the play button stay put.
     expect(byLabel("Session date").disabled).toBe(true);
+  });
+
+  it("changes the replay bar interval, never the chart interval", () => {
+    act(() => useTradingStore.setState({ replayBarInterval: "1m", replayBarIntervalMs: 60_000 }));
+    const { container } = render(<ReplayTransport accountId="acc-1" />);
+    const select = container.querySelector<HTMLSelectElement>(
+      '[aria-label="Replay bar interval"]',
+    )!;
+    act(() => {
+      select.value = "5m";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const state = useTradingStore.getState();
+    expect(state.replayBarInterval).toBe("5m");
+    expect(state.replayBarIntervalMs).toBe(5 * 60_000);
+    // The transport no longer holds the chart interval at all.
+    expect(container.textContent).not.toContain("15m");
   });
 });

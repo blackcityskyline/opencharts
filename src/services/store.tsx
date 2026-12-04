@@ -3,6 +3,7 @@ import { api } from "./api.ts";
 import { wsClient } from "./ws.ts";
 import type { Account, Order, Position, Symbol, User } from "./schemas.ts";
 import { safeStorage } from "../lib/safe-storage.ts";
+import { parseInterval, timeframeMeta, type Timeframe } from "../pages/trading/constants.ts";
 
 type LoginMfaResponse = {
   mfaRequired: true;
@@ -302,6 +303,11 @@ interface TradingState {
   replayPaused: boolean;
   /** Playback pace: real seconds spent on one replay bar. */
   replaySecondsPerBar: number;
+  /**
+   * Replay bar interval, independent of the chart interval: stepping and play
+   * advance this bar, whatever the chart is on.
+   */
+  replayBarInterval: Timeframe;
   /** Replay bar length in ms; also the step size for "next bar". */
   replayBarIntervalMs: number;
   /** Cursor position in the replay timeline (epoch ms). */
@@ -327,7 +333,7 @@ interface TradingState {
   setOrders: (orders: Order[]) => void;
   setReplaySessionDate: (date: string | null) => void;
   setReplaySecondsPerBar: (seconds: number) => void;
-  setReplayBarIntervalMs: (ms: number) => void;
+  setReplayBarInterval: (tf: Timeframe) => void;
   setReplayArming: (arming: boolean) => void;
   requestRandomReplay: () => void;
   /** Bump replay version and update replay state — call on ReplayStateChanged WS events */
@@ -335,6 +341,20 @@ interface TradingState {
     action: string,
     opts?: { speed?: number; cursorTimestamp?: number },
   ) => void;
+}
+
+/** Replay interval survives reloads, like the chart interval per symbol. */
+const REPLAY_INTERVAL_KEY = "oc_replay_interval";
+
+const STORED_REPLAY_INTERVAL: Timeframe = (() => {
+  const raw = safeStorage.getItem(REPLAY_INTERVAL_KEY);
+  return raw != null && parseInterval(raw) != null ? raw : "1m";
+})();
+
+function replayBarIntervalMsFor(tf: string): number {
+  const seconds = timeframeMeta(tf).seconds;
+  // Ticks have no time length; a minute keeps the transport sane if selected.
+  return seconds > 0 ? seconds * 1000 : 60_000;
 }
 
 export const useTradingStore = create<TradingState>((set, get) => ({
@@ -351,7 +371,8 @@ export const useTradingStore = create<TradingState>((set, get) => ({
   isReplaying: false,
   replayPaused: false,
   replaySecondsPerBar: 1,
-  replayBarIntervalMs: 60_000,
+  replayBarInterval: STORED_REPLAY_INTERVAL,
+  replayBarIntervalMs: replayBarIntervalMsFor(STORED_REPLAY_INTERVAL),
   replayCursorTimestamp: null,
   replaySessionDate: null,
   replayArming: false,
@@ -503,7 +524,10 @@ export const useTradingStore = create<TradingState>((set, get) => ({
   setOrders: (orders) => set({ orders }),
   setReplaySessionDate: (date) => set({ replaySessionDate: date }),
   setReplaySecondsPerBar: (seconds) => set({ replaySecondsPerBar: seconds }),
-  setReplayBarIntervalMs: (ms) => set({ replayBarIntervalMs: ms }),
+  setReplayBarInterval: (tf) => {
+    safeStorage.setItem(REPLAY_INTERVAL_KEY, tf);
+    set({ replayBarInterval: tf, replayBarIntervalMs: replayBarIntervalMsFor(tf) });
+  },
   setReplayArming: (arming) => set({ replayArming: arming }),
   requestRandomReplay: () =>
     set((state) => ({ replayRandomRequest: state.replayRandomRequest + 1 })),

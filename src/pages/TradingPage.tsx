@@ -286,11 +286,7 @@ export function TradingPage() {
           {REPLAY_ENABLED &&
             activeAccountId != null &&
             (isReplaying || replaySetupOpen) && (
-              <ReplayTransport
-                accountId={activeAccountId}
-                timeframe={timeframe}
-                onTimeframeChange={handleTimeframeChange}
-              />
+              <ReplayTransport accountId={activeAccountId} />
             )}
 
           {/* ── Resize Handle ── */}

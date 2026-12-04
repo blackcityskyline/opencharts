@@ -162,11 +162,6 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
     [selectedSymbol],
   );
 
-  // Replay paces itself per chart bar; keep the step size on the same interval.
-  useEffect(() => {
-    useTradingStore.getState().setReplayBarIntervalMs(timeframeMeta(timeframe).seconds * 1000);
-  }, [timeframe]);
-
   // ── Chart configuration
   const chartPrefs = useChartPreferences();
   const [activeIndicators, setActiveIndicators] = useState<IndicatorInstance[]>(() => {

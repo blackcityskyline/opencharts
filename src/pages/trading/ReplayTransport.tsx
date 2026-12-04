@@ -8,8 +8,7 @@ import { useChartPreferences } from "../../hooks/useChartPreferences.ts";
 import {
   chartThemeFor,
   replayChromeVars,
-  TIMEFRAME_META,
-  type Timeframe,
+  intervalMenu,
 } from "./constants.ts";
 import { REPLAY_STARTING_BALANCE, useReplayPaperStore } from "./replay-paper.ts";
 import { startReplayOnDate, stepReplay } from "./replay-actions.ts";
@@ -66,21 +65,15 @@ function EquitySpark({ points }: { points: Array<{ t: number; value: number }> }
  * Order is fixed — play/pause, step, speed, interval, date, random, exit — so
  * the controls stay where a player puts them whether replay is running or not.
  */
-export function ReplayTransport({
-  accountId,
-  timeframe,
-  onTimeframeChange,
-}: {
-  accountId: string;
-  timeframe: Timeframe;
-  onTimeframeChange: (tf: Timeframe) => void;
-}) {
+export function ReplayTransport({ accountId }: { accountId: string }) {
   const {
     isReplaying,
     replayPaused,
     replaySecondsPerBar,
+    replayBarInterval,
     replayCursorTimestamp,
     setReplaySecondsPerBar,
+    setReplayBarInterval,
     requestRandomReplay,
   } = useTradingStore();
 
@@ -164,15 +157,15 @@ export function ReplayTransport({
       </label>
 
       <select
-        value={timeframe}
-        onChange={(e) => onTimeframeChange(e.target.value as Timeframe)}
+        value={replayBarInterval}
+        onChange={(e) => setReplayBarInterval(e.target.value)}
         title="Replay bar interval"
         aria-label="Replay bar interval"
         className="rounded border border-[var(--replay-border)] bg-transparent px-1 py-0.5 text-[10px] text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--replay-active)]"
       >
-        {TIMEFRAME_META.map((meta) => (
+        {intervalMenu().map((meta) => (
           <option key={meta.tf} value={meta.tf}>
-            {meta.tf}
+            {meta.label}
           </option>
         ))}
       </select>

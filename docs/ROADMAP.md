@@ -215,7 +215,7 @@ served base, the same resample path replay already uses.
   full-height and magnetised to the nearest bar; moving/zooming or switching
   the chart interval keeps the line under the pointer, and a left click starts
   replay at that bar. — `feat(replay): magnetised replay start line`
-- [ ] **13.2** The transport's interval dropdown sets the **replay bar**
+- [x] **13.2** The transport's interval dropdown sets the **replay bar**
   interval, independent of the chart interval: stepping and play advance that
   bar, the chart candle subdivides as bars inside it advance, and the buffer is
   resampled to the chosen replay interval. — `feat(replay): replay bar
