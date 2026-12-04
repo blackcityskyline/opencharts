@@ -34,7 +34,7 @@ and there is no seconds support. Favourites decide which intervals render.
   Measured limits: OANDA's finest granularity is `S5`, the bundled demo history
   and Hyperliquid both start at `1m`. Seconds stay out of the table until one of
   them actually returns them; the ladder is `1m … 1w`.
-- [ ] **1.2** Replace the row of timeframe buttons with a single dropdown
+- [x] **1.2** Replace the row of timeframe buttons with a single dropdown
   button showing the current interval. Every row lists the interval, and a
   trailing star glyph: outline by default, tinted outline on hover, filled when
   favourited. Click toggles the favourite without changing the interval. —

@@ -46,9 +46,10 @@ import {
   type DrawingTool,
   type MagnetMode,
   REPLAY_ENABLED,
-  TIMEFRAMES,
+  TIMEFRAME_META,
   type Timeframe,
 } from "./constants.ts";
+import { toggleFavorite } from "./timeframe-favorites.ts";
 import { ChartTemplatesMenu } from "./ChartTemplatesMenu.tsx";
 import { IndicatorMenu } from "./IndicatorMenu.tsx";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
@@ -276,30 +277,106 @@ export function ChartToolbar({
         </div>
       )}
 
-      {/* Timeframe Selector — locked to 1m while a replay session is active */}
-      <div className="flex items-center gap-0.5 ml-1 shrink-0">
-        {TIMEFRAMES.map((tf) => (
-          <button
-            key={tf}
-            onClick={() => onTimeframeChange(tf)}
-            disabled={isReplaying}
-            title={isReplaying ? "Timeframe is fixed to 1m during replay" : undefined}
-            className={cn(
-              "px-2 py-1 rounded-md text-xs font-medium transition-all",
-              tf === timeframe
-                ? "bg-primary text-primary-foreground shadow-sm"
-                : "hover:bg-secondary/80 text-muted-foreground hover:text-foreground",
-              isReplaying && "opacity-40 cursor-default",
-            )}
-          >
-            {tf}
-          </button>
-        ))}
-      </div>
+      {/* Timeframe Selector — one dropdown, star to favourite */}
+      <TimeframeDropdown
+        timeframe={timeframe}
+        onTimeframeChange={onTimeframeChange}
+        disabled={isReplaying}
+        disabledTitle="Timeframe is fixed to 1m during replay"
+      />
 
       {/* Session replay controls — disabled until the feature is QA'd */}
       {REPLAY_ENABLED && replayAccountId != null && <ReplayHUD accountId={replayAccountId} />}
 
+    </div>
+  );
+}
+
+/**
+ * One dropdown for every interval. The trailing star toggles a favourite
+ * without changing the interval; the interval row reads that set (roadmap 1.3).
+ */
+function TimeframeDropdown({
+  timeframe,
+  onTimeframeChange,
+  disabled,
+  disabledTitle,
+}: {
+  timeframe: Timeframe;
+  onTimeframeChange: (tf: Timeframe) => void;
+  disabled: boolean;
+  disabledTitle: string;
+}) {
+  const [open, setOpen] = useState(false);
+  // The eight intervals already on the toolbar start out favourited.
+  const [favorites, setFavorites] = useState<ReadonlySet<Timeframe>>(
+    () => new Set(TIMEFRAME_META.map((meta) => meta.tf)),
+  );
+
+  return (
+    <div className="relative ml-1 shrink-0">
+      <button
+        onClick={() => !disabled && setOpen((value) => !value)}
+        disabled={disabled}
+        title={disabled ? disabledTitle : "Chart interval"}
+        className={cn(
+          "flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors",
+          open ? "bg-secondary text-foreground" : "hover:bg-secondary/80 text-muted-foreground hover:text-foreground",
+          disabled && "cursor-default opacity-40",
+        )}
+      >
+        {timeframe}
+        <ChevronDown className={cn("h-3 w-3 transition-transform", open && "rotate-180")} />
+      </button>
+
+      {open && !disabled && (
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
+          <div className="absolute left-0 top-full z-50 mt-1 w-52 rounded-lg border border-border bg-card/95 py-1 shadow-2xl backdrop-blur-xl">
+            <div className="px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Interval
+            </div>
+            {TIMEFRAME_META.map((meta) => {
+              const favorited = favorites.has(meta.tf);
+              return (
+                <div key={meta.tf} className="group flex items-center">
+                  <button
+                    onClick={() => {
+                      onTimeframeChange(meta.tf);
+                      setOpen(false);
+                    }}
+                    className={cn(
+                      "min-w-0 flex-1 truncate px-3 py-1.5 text-left text-xs hover:bg-secondary",
+                      meta.tf === timeframe
+                        ? "font-medium text-foreground"
+                        : "text-muted-foreground",
+                    )}
+                  >
+                    {meta.label}
+                  </button>
+                  <button
+                    type="button"
+                    title={favorited ? "Remove from favourites" : "Add to favourites"}
+                    aria-label={favorited ? "Remove from favourites" : "Add to favourites"}
+                    aria-pressed={favorited}
+                    onClick={() => setFavorites((prev) => toggleFavorite(prev, meta.tf))}
+                    className="px-2 py-1.5 text-muted-foreground hover:text-foreground"
+                  >
+                    <Star
+                      className={cn(
+                        "h-3.5 w-3.5 transition-colors",
+                        favorited
+                          ? "fill-primary text-primary"
+                          : "text-muted-foreground group-hover:text-primary",
+                      )}
+                    />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
     </div>
   );
 }

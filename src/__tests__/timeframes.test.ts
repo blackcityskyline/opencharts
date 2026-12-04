@@ -6,8 +6,10 @@ import {
   timeframeRank,
 } from "../pages/trading/constants.ts";
 import { visibleOnInterval } from "../pages/trading/indicator-visibility.ts";
+import { toggleFavorite } from "../pages/trading/timeframe-favorites.ts";
 import { createInstance } from "../lib/indicator-plugins/instances.ts";
 import type { IndicatorInstance } from "../lib/indicator-plugins/types.ts";
+import type { Timeframe } from "../pages/trading/constants.ts";
 
 /**
  * The interval ladder is the single source for ordering and bar maths. Seconds
@@ -62,5 +64,17 @@ describe("indicator visibility on intervals", () => {
   it("shows every interval when unset or `all`", () => {
     expect(visibleOnInterval(createInstance("RSI")!, "1w")).toBe(true);
     expect(visibleOnInterval(withIntervals({ mode: "all", base: "1m" }), "1w")).toBe(true);
+  });
+});
+
+describe("timeframe favourites", () => {
+  it("toggles a copy without mutating the current set", () => {
+    const original: ReadonlySet<Timeframe> = new Set(["1m"]);
+    const removed = toggleFavorite(original, "1m");
+    expect([...removed]).toEqual([]);
+    expect([...original]).toEqual(["1m"]);
+    const added = toggleFavorite(original, "1h");
+    expect([...added].sort()).toEqual(["1h", "1m"]);
+    expect([...original]).toEqual(["1m"]);
   });
 });
