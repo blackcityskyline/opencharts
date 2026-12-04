@@ -57,16 +57,3 @@ export function toggleFavorite(
 ): Timeframe[] {
   return canonical(current.includes(tf) ? current.filter((item) => item !== tf) : [...current, tf]);
 }
-
-/**
- * Star click from the dropdown: the active interval can be added but never
- * removed. Otherwise the chart stays on an interval with no button.
- */
-export function toggleFavoriteKeepingActive(
-  current: readonly Timeframe[],
-  tf: Timeframe,
-  active: Timeframe,
-): Timeframe[] {
-  if (tf === active && current.includes(active)) return canonical(current);
-  return toggleFavorite(current, tf);
-}

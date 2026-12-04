@@ -59,7 +59,7 @@ import {
 import {
   loadFavorites,
   saveFavorites,
-  toggleFavoriteKeepingActive,
+  toggleFavorite,
 } from "./timeframe-favorites.ts";
 import { ScrollHint } from "../../components/ScrollHint.tsx";
 import { ChartTemplatesMenu } from "./ChartTemplatesMenu.tsx";
@@ -319,7 +319,7 @@ export function ChartToolbar({
         favorites={favorites}
         onSelect={selectTimeframe}
         onToggleFavorite={(tf) =>
-          applyFavorites(toggleFavoriteKeepingActive(favorites, tf, timeframe))
+          applyFavorites(toggleFavorite(favorites, tf))
         }
       />
       {favorites.length > 0 && (
@@ -462,13 +462,7 @@ function TimeframeDropdown({
                     </button>
                     <button
                       type="button"
-                      title={
-                        meta.tf === timeframe
-                          ? "The active interval stays on the toolbar"
-                          : favorited
-                            ? "Remove from favourites"
-                            : "Add to favourites"
-                      }
+                      title={favorited ? "Remove from favourites" : "Add to favourites"}
                       aria-label={favorited ? "Remove from favourites" : "Add to favourites"}
                       aria-pressed={favorited}
                       onClick={() => onToggleFavorite(meta.tf)}

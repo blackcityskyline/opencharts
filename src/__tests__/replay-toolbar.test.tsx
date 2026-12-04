@@ -74,6 +74,20 @@ describe("intervals and chart tools", () => {
     expect(localStorage.getItem("oc_favorite_timeframes")).toBeNull();
   });
 
+  it("the star removes a favourite on the second click, even the active interval", () => {
+    localStorage.removeItem("oc_favorite_timeframes");
+    render(<ChartToolbar {...props()} />);
+    fireEvent.click(screen.getByTitle("Chart interval"));
+
+    // 15m is the active interval and a default favourite: removing it must work.
+    const row = () => screen.getByText("15 minutes").parentElement!;
+    fireEvent.click(row().querySelector('button[aria-label="Remove from favourites"]')!);
+    expect(JSON.parse(localStorage.getItem("oc_favorite_timeframes")!)).not.toContain("15m");
+
+    fireEvent.click(row().querySelector('button[aria-label="Add to favourites"]')!);
+    expect(JSON.parse(localStorage.getItem("oc_favorite_timeframes")!)).toContain("15m");
+  });
+
   it("renders the moved chart tools in the top bar", () => {
     render(
       <ChartToolbar

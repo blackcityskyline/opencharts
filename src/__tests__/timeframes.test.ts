@@ -15,7 +15,7 @@ import {
 } from "../pages/trading/constants.ts";
 import { addCustomInterval, parseCustomIntervals } from "../pages/trading/custom-intervals.ts";
 import { visibleOnInterval } from "../pages/trading/indicator-visibility.ts";
-import { toggleFavorite, toggleFavoriteKeepingActive, parseFavorites, serializeFavorites } from "../pages/trading/timeframe-favorites.ts";
+import { toggleFavorite, parseFavorites, serializeFavorites } from "../pages/trading/timeframe-favorites.ts";
 import { createInstance } from "../lib/indicator-plugins/instances.ts";
 import type { IndicatorInstance } from "../lib/indicator-plugins/types.ts";
 import type { Timeframe } from "../pages/trading/constants.ts";
@@ -177,14 +177,6 @@ describe("timeframe favourites", () => {
     expect(toggleFavorite(original, "1m")).toEqual([]);
     expect(toggleFavorite(original, "1h")).toEqual(["1m", "1h"]);
     expect(original).toEqual(["1m"]);
-  });
-
-  it("never removes the interval the chart is on", () => {
-    const current: Timeframe[] = ["1m", "15m"];
-    expect(toggleFavoriteKeepingActive(current, "15m", "15m")).toEqual(["1m", "15m"]);
-    // Adding the active interval is allowed; only removal is refused.
-    expect(toggleFavoriteKeepingActive(["1m"], "15m", "15m")).toEqual(["1m", "15m"]);
-    expect(toggleFavoriteKeepingActive(current, "1m", "15m")).toEqual(["15m"]);
   });
 
   it("falls back to the eight defaults when storage is missing or corrupt", () => {
