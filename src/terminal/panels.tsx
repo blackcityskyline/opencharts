@@ -52,6 +52,11 @@ export function Chart() {
       onQuickOrder={t.quickOrder}
       onClearDrawings={t.clearDrawings}
       onClearIndicators={t.clearIndicators}
+      onUpdateIndicator={t.updateIndicator}
+      onRemoveIndicator={t.removeIndicator}
+      onAddIndicator={t.addIndicator}
+      onDuplicateIndicator={t.duplicateIndicator}
+      onReorderIndicator={t.reorderIndicator}
     />
   );
 }

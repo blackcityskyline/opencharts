@@ -92,6 +92,26 @@ export interface IndicatorPlugin {
   ): IndicatorOutput;
 }
 
+/** Which intervals show the indicator. `base` is the interval it was set on. */
+export type IntervalMode = "all" | "currentAndAbove" | "currentAndBelow" | "currentOnly";
+
+/** Where a pane indicator's price scale lives. `none` hides the scale. */
+export type PinScale = "right" | "newRight" | "newLeft" | "none";
+
+export type AlertCondition = "crossingUp" | "crossingDown" | "greater" | "less";
+
+/** One alert on an indicator's first series. Mirrors TradingView's fields. */
+export interface IndicatorAlert {
+  id: string;
+  condition: AlertCondition;
+  value: number;
+  /** Interval the alert evaluates on; the alert is idle elsewhere. */
+  interval: string;
+  /** Epoch ms, or null for open-ended. */
+  expiration: number | null;
+  message: string;
+}
+
 /**
  * One placed indicator: the same plugin can sit on the chart twice with
  * different settings, so the instance — not the type — owns the params.
@@ -103,6 +123,15 @@ export interface IndicatorInstance {
   params: Record<string, number>;
   /** A pane plugin can sit above the price pane instead of under it. */
   pane?: "below" | "above";
+  /** Absent means visible. */
+  visible?: boolean;
+  /** Child instances share their root parent's pane, TradingView-style. */
+  parentUid?: string;
+  /** Edited `compute` source; absent means the plugin's own. */
+  source?: string;
+  intervals?: { mode: IntervalMode; base: string };
+  pinScale?: PinScale;
+  alerts?: IndicatorAlert[];
 }
 
 export function defaultsFor(plugin: IndicatorPlugin): Record<string, number> {

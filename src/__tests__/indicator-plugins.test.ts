@@ -274,8 +274,8 @@ describe("indicator instances", () => {
   it("keeps an explicit pane side and survives a round trip", () => {
     const above = sanitizeInstance({ type: "TT_310", pane: "above" })!;
     expect(above.pane).toBe("above");
-    // A pane-less plugin never gets a side, whatever the template says.
-    expect(sanitizeInstance({ type: "EMA", pane: "above" })!.pane).toBeUndefined();
+    // An overlay can be moved into a panel, so its side is kept too.
+    expect(sanitizeInstance({ type: "EMA", pane: "above" })!.pane).toBe("above");
     // Garbage falls back to the side the plugin declares.
     expect(sanitizeInstance({ type: "TT_310", pane: "sideways" })!.pane).toBe("below");
     expect(serializeInstances([above])[0]!.pane).toBe("above");

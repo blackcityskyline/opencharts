@@ -45,6 +45,8 @@ import { SessionBreaks } from "../../lib/chart-plugins/session-breaks/session-br
 import { SessionHighlighting } from "../../lib/chart-plugins/session-highlighting/session-highlighting.ts";
 import { TooltipPrimitive } from "../../lib/chart-plugins/tooltip/tooltip.ts";
 import type { IndicatorInstance } from "../../lib/indicator-plugins/types.ts";
+import type { ZOrderMove } from "../../lib/indicator-plugins/instances.ts";
+import type { IndicatorType } from "../../lib/indicator-plugins/registry.ts";
 import { cn } from "../../lib/utils.ts";
 import { api } from "../../services/api.ts";
 import { queryKeys } from "../../services/queries.ts";
@@ -61,6 +63,7 @@ import {
 } from "./constants.ts";
 import { ChartContextMenu } from "./ChartContextMenu.tsx";
 import { ChartSettingsDialog } from "./ChartSettingsDialog.tsx";
+import { IndicatorLegends } from "./IndicatorLegends.tsx";
 import {
   DrawingContextMenu,
   DrawingFloatingToolbar,
@@ -271,6 +274,15 @@ export interface ChartPanelProps {
   onClearDrawings?: () => void;
   /** Context-menu "Remove N indicators". */
   onClearIndicators?: () => void;
+  /** Legend row actions. */
+  onUpdateIndicator?: (
+    uid: string,
+    patch: Partial<Omit<IndicatorInstance, "uid" | "type">>,
+  ) => void;
+  onRemoveIndicator?: (uid: string) => void;
+  onAddIndicator?: (type: IndicatorType, parentUid?: string) => void;
+  onDuplicateIndicator?: (uid: string) => void;
+  onReorderIndicator?: (uid: string, move: ZOrderMove) => void;
   /**
    * Session replay is active — candles are a historical slice, so the
    * staleness watchdog must not treat the old last-bar as a data gap.
@@ -962,7 +974,7 @@ function ChartLegendHeader({
   showCountdown: boolean;
 }) {
   return (
-    <div className="absolute top-2 left-3 z-10 pointer-events-none select-none">
+    <div className="absolute top-2 left-3 z-10 pointer-events-none select-none" data-chart-legend-header>
       <div className="flex items-center gap-2 text-[11px] font-mono leading-none mb-1">
         <span className="text-foreground font-bold text-[13px] tracking-tight">
           {selectedSymbol}
@@ -1118,6 +1130,11 @@ export function ChartPanel({
   onQuickOrder,
   onClearDrawings,
   onClearIndicators,
+  onUpdateIndicator,
+  onRemoveIndicator,
+  onAddIndicator,
+  onDuplicateIndicator,
+  onReorderIndicator,
   isReplaying = false,
 }: ChartPanelProps) {
   const queryClient = useQueryClient();
@@ -1426,7 +1443,15 @@ export function ChartPanel({
     [onAddDrawing, pipDigits, timeframe, selectedSymbol],
   );
 
-  useIndicators(chartRef, candleSeriesRef, chartData, activeIndicators, isDark, chartEpoch);
+  const legendAnchors = useIndicators(
+    chartRef,
+    candleSeriesRef,
+    chartData,
+    activeIndicators,
+    isDark,
+    chartEpoch,
+    timeframe,
+  );
 
   // ── Replay trade event markers ─────────────────────────────
   useEffect(() => {
@@ -2010,6 +2035,18 @@ export function ChartPanel({
         pipDigits={pipDigits}
         showOhlcLegend={chartPrefs.showOhlcLegend}
         showCountdown={chartPrefs.showCountdown}
+      />
+
+      <IndicatorLegends
+        anchors={legendAnchors}
+        instances={activeIndicators}
+        timeframe={timeframe}
+        chartRef={chartRef}
+        onUpdate={(uidValue, patchValue) => onUpdateIndicator?.(uidValue, patchValue)}
+        onRemove={(uidValue) => onRemoveIndicator?.(uidValue)}
+        onAdd={(type, parentUid) => onAddIndicator?.(type as IndicatorType, parentUid)}
+        onDuplicate={(uidValue) => onDuplicateIndicator?.(uidValue)}
+        onReorder={(uidValue, move) => onReorderIndicator?.(uidValue, move)}
       />
 
       {/* Drag-to-edit tooltip */}

@@ -109,7 +109,7 @@ function mount(instances: IndicatorInstance[]) {
   const candleRef = { current: fake.candles as unknown as ISeriesApi<"Candlestick"> };
   const hook = renderHook(
     ({ active }: { active: IndicatorInstance[] }) =>
-      useIndicators(chartRef, candleRef, walk, active, true, 0),
+      useIndicators(chartRef, candleRef, walk, active, true, 0, "15m"),
     { initialProps: { active: instances } },
   );
   return { ...fake, ...hook };
@@ -149,36 +149,20 @@ describe("indicator renderer", () => {
     expect(panes[1]!.setStretchFactor).toHaveBeenCalledWith(232);
   });
 
-  it("paints the indicator name inside its own pane", () => {
-    const { panes } = mount([createInstance("RSI")!]);
-    const primitive = panes[1]!.attachPrimitive.mock.calls[0]![0] as {
-      paneViews: () => Array<{ renderer: () => { draw: (t: unknown) => void } }>;
-    };
-    const drawn: Array<{ text: string; x: number; y: number }> = [];
-    const target = {
-      useMediaCoordinateSpace: (cb: (scope: unknown) => void) =>
-        cb({
-          context: {
-            font: "",
-            textBaseline: "",
-            fillStyle: "",
-            fillText: (text: string, x: number, y: number) => drawn.push({ text, x, y }),
-          },
-        }),
-    };
-    primitive.paneViews()[0]!.renderer().draw(target);
-    expect(drawn).toEqual([{ text: "Relative Strength Index", x: 8, y: 6 }]);
+  it("reports one legend anchor per pane", () => {
+    const { result } = mount([createInstance("RSI")!]);
+    const anchors = result.current;
+    expect(anchors).toHaveLength(2);
+    expect(anchors[0]!.placement).toBe("overlay");
+    expect(anchors[1]!.placement).toBe("below");
   });
 
-  it("shrinks below panes on a short chart instead of the candles", () => {    const fake = fakeChart({ height: 300 });
+  it("shrinks below panes on a short chart instead of the candles", () => {
+    const fake = fakeChart({ height: 300 });
     const chartRef = { current: fake.chart as unknown as IChartApi };
     const candleRef = { current: fake.candles as unknown as ISeriesApi<"Candlestick"> };
-    renderHook(() =>
-      useIndicators(chartRef, candleRef, walk, [
-        createInstance("TT_310")!,
-        createInstance("TT_RSI_DIV")!,
-      ], true, 0),
-    );
+    const placed = [createInstance("TT_310")!, createInstance("TT_RSI_DIV")!];
+    renderHook(() => useIndicators(chartRef, candleRef, walk, placed, true, 0, "15m"));
     const heights = fake.chart.panes().slice(1).map((p) =>
       Math.round(p.setStretchFactor.mock.calls[0]![0] as number),
     );

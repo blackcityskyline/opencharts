@@ -1,12 +1,9 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type {
   CandlestickData,
   IChartApi,
   IPaneApi,
-  IPanePrimitive,
   IPriceLine,
-  IPrimitivePaneRenderer,
-  IPrimitivePaneView,
   ISeriesApi,
   ISeriesMarkersPluginApi,
   SeriesMarker,
@@ -18,24 +15,31 @@ import {
   LineSeries,
   LineStyle,
 } from "lightweight-charts";
-import type { CanvasRenderingTarget2D } from "fancy-canvas";
+import { playAlertBeep } from "../../lib/chart-plugins/drawing-tools/line-alerts.ts";
 import type { CandleData, IndicatorPoint } from "../../lib/indicators.ts";
+import { compileSource } from "../../lib/indicator-plugins/custom-source.ts";
+import { rootInstance } from "../../lib/indicator-plugins/instances.ts";
 import { findIndicator } from "../../lib/indicator-plugins/registry.ts";
 import type {
   IndicatorContext,
   IndicatorInstance,
+  IndicatorPlugin,
   LineStyleName,
   SeriesSpec,
 } from "../../lib/indicator-plugins/types.ts";
-import { toIndicatorCandles } from "./utils.ts";
+import { toast } from "../../services/toast.ts";
+import type { Timeframe } from "./constants.ts";
 import { CHART_COLORS } from "./constants.ts";
+import { visibleOnInterval } from "./indicator-visibility.ts";
+import { toIndicatorCandles } from "./utils.ts";
 
 /**
  * Renders the placed indicators.
  *
  * Overlays live on the price pane; a pane instance gets its own pane above or
- * below the chart, so oscillators never cover the candles. The renderer asks a
- * plugin for series/levels/markers and knows nothing about the indicator.
+ * below the chart, so oscillators never cover the candles. Children share the
+ * pane of the instance they were added to. The renderer asks a plugin for
+ * series/levels/markers and knows nothing about the indicator.
  *
  * Two effects: one reconciles panes and series when the instance list or its
  * settings change, one pushes new data on every candle. Rebuilding on every
@@ -44,6 +48,13 @@ import { CHART_COLORS } from "./constants.ts";
 
 type Placement = "overlay" | "below" | "above";
 
+/** A pane's top-left anchor for the DOM legends rendered by ChartPanel. */
+export interface PaneLegendAnchor {
+  key: string;
+  placement: Placement;
+  pane: IPaneApi<Time>;
+}
+
 const LINE_STYLES: Record<LineStyleName, LineStyle> = {
   solid: LineStyle.Solid,
   dotted: LineStyle.Dotted,
@@ -51,35 +62,7 @@ const LINE_STYLES: Record<LineStyleName, LineStyle> = {
 };
 
 const DEFAULT_PANE_HEIGHT = 140;
-
-/**
- * The indicator's name in the top-left corner of its own pane.
- *
- * A series title only reaches the last-value label on the price scale, and that
- * label is hidden for indicators, so the name is painted on the pane canvas
- * instead. Attached to the pane, so it follows a drag or a move above the chart.
- */
-class PaneTitle implements IPanePrimitive {
-  private readonly views: readonly IPrimitivePaneView[];
-
-  constructor(text: string, color: string) {
-    const renderer: IPrimitivePaneRenderer = {
-      draw: (target: CanvasRenderingTarget2D) => {
-        target.useMediaCoordinateSpace(({ context }) => {
-          context.font = "500 11px ui-sans-serif, system-ui, sans-serif";
-          context.textBaseline = "top";
-          context.fillStyle = color;
-          context.fillText(text, 8, 6);
-        });
-      },
-    };
-    this.views = [{ renderer: () => renderer }];
-  }
-
-  paneViews(): readonly IPrimitivePaneView[] {
-    return this.views;
-  }
-}
+const PRICE_ANCHOR = "__price";
 
 type AnySeries = ISeriesApi<"Line"> | ISeriesApi<"Histogram">;
 
@@ -91,6 +74,7 @@ interface RenderedSeries {
 
 interface RenderedInstance {
   uid: string;
+  rootUid: string;
   paneIndex: number;
   pane: IPaneApi<Time> | null;
   placement: Placement;
@@ -99,17 +83,58 @@ interface RenderedInstance {
   markers: ISeriesMarkersPluginApi<Time> | null;
 }
 
+/** The instance at the top of a child chain. */
+function rootOf(instances: IndicatorInstance[], instance: IndicatorInstance): IndicatorInstance {
+  return rootInstance(instances, instance);
+}
+
 /** Structure signature: rebuild panes only when this changes, not per tick. */
-function structureKey(instances: IndicatorInstance[]): string {
-  return instances
-    .map((i) => `${i.uid}:${i.type}:${i.pane ?? ""}:${JSON.stringify(i.params)}`)
-    .join("|");
+function structureKey(instances: IndicatorInstance[], timeframe: Timeframe): string {
+  return (
+    timeframe +
+    "|" +
+    instances
+      .map((i) =>
+        [
+          i.uid,
+          i.type,
+          i.pane ?? "",
+          i.visible === false ? "h" : "v",
+          i.parentUid ?? "",
+          i.pinScale ?? "",
+          i.intervals ? `${i.intervals.mode}@${i.intervals.base}` : "",
+          i.source ?? "",
+          JSON.stringify(i.params),
+        ].join(":"),
+      )
+      .join("|")
+  );
+}
+
+function placementOf(root: IndicatorInstance): Placement {
+  if (root.pane) return root.pane;
+  const plugin = findIndicator(root.type);
+  if (!plugin || plugin.pane === "overlay") return "overlay";
+  return plugin.pane;
+}
+
+/** A pinned overlay scale id shared by every instance in the pane. */
+function pinnedScaleId(
+  instance: IndicatorInstance,
+  rootUid: string,
+  fallback: string,
+): { id: string; hidden: boolean } {
+  if (instance.pinScale === "newLeft") return { id: "left", hidden: false };
+  if (instance.pinScale === "newRight") return { id: `ind-${rootUid}`, hidden: false };
+  if (instance.pinScale === "none") return { id: `ind-${rootUid}-none`, hidden: true };
+  return { id: fallback, hidden: false };
 }
 
 function addSpecSeries(
   chart: IChartApi,
   spec: SeriesSpec,
   paneIndex: number,
+  scaleId: string,
   title?: string,
 ): AnySeries {
   const style = spec.lineStyle ? LINE_STYLES[spec.lineStyle] : LineStyle.Solid;
@@ -117,7 +142,7 @@ function addSpecSeries(
     const series = chart.addSeries(
       HistogramSeries,
       {
-        priceScaleId: spec.scale,
+        priceScaleId: scaleId,
         lastValueVisible: false,
         priceLineVisible: false,
         title,
@@ -139,7 +164,7 @@ function addSpecSeries(
       color: spec.color,
       lineWidth: (spec.lineWidth ?? 1) as 1 | 2 | 3 | 4,
       lineStyle: style,
-      priceScaleId: spec.scale,
+      priceScaleId: scaleId,
       lastValueVisible: false,
       priceLineVisible: false,
       priceLineStyle: style,
@@ -187,6 +212,49 @@ function setSeriesData(api: AnySeries, spec: SeriesSpec): void {
   );
 }
 
+/** The instance's edited source when it compiles, otherwise the plugin's own. */
+function computeFor(instance: IndicatorInstance, plugin: IndicatorPlugin) {
+  if (!instance.source) return plugin.compute;
+  return compileSource(instance.source) ?? plugin.compute;
+}
+
+/** Alerts fire once per session, on the anchor series' last two values. */
+function fireAlerts(
+  instance: IndicatorInstance,
+  specs: SeriesSpec[],
+  timeframe: Timeframe,
+  fired: Set<string>,
+): void {
+  const alerts = instance.alerts;
+  if (!alerts || alerts.length === 0) return;
+  const points = specs[0]?.points ?? [];
+  const current = points.at(-1)?.value;
+  const previous = points.at(-2)?.value;
+  if (current === undefined) return;
+  for (const alert of alerts) {
+    if (fired.has(alert.id)) continue;
+    if (alert.interval && alert.interval !== timeframe) continue;
+    if (alert.expiration !== null && Date.now() > alert.expiration) continue;
+    const hit =
+      alert.condition === "greater"
+        ? current > alert.value
+        : alert.condition === "less"
+          ? current < alert.value
+          : previous === undefined
+            ? false
+            : alert.condition === "crossingUp"
+              ? previous <= alert.value && current > alert.value
+              : previous >= alert.value && current < alert.value;
+    if (!hit) continue;
+    fired.add(alert.id);
+    playAlertBeep();
+    toast.info(
+      alert.message || `${instance.type} alert`,
+      `${alert.condition} ${alert.value} on ${timeframe}`,
+    );
+  }
+}
+
 export function useIndicators(
   chartRef: React.RefObject<IChartApi | null>,
   candleSeriesRef: React.RefObject<ISeriesApi<"Candlestick"> | null>,
@@ -195,13 +263,16 @@ export function useIndicators(
   isDark: boolean,
   /** Bumped by ChartPanel whenever the chart instance is recreated. */
   chartEpoch: number,
-): void {
+  timeframe: Timeframe,
+): PaneLegendAnchor[] {
   const renderedRef = useRef<RenderedInstance[]>([]);
   const overlayMarkersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const markersOwnerRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   /** User-resized pane heights, kept across instance and settings changes. */
   const paneHeightsRef = useRef<Map<string, number>>(new Map());
   const dataRef = useRef(chartData);
+  const firedRef = useRef<Set<string>>(new Set());
+  const [anchors, setAnchors] = useState<PaneLegendAnchor[]>([]);
 
   // Declared before the structure effect so it reads the current candles.
   useEffect(() => {
@@ -210,7 +281,7 @@ export function useIndicators(
 
   const colors = isDark ? CHART_COLORS.dark : CHART_COLORS.light;
   const ctx: IndicatorContext = { isDark, colors: { up: colors.up, down: colors.down } };
-  const key = structureKey(instances);
+  const key = structureKey(instances, timeframe);
 
   // ── Reconcile panes and series ─────────────────────────────
   useEffect(() => {
@@ -227,7 +298,7 @@ export function useIndicators(
     for (const rendered of renderedRef.current) {
       if (rendered.placement === "overlay") continue;
       const height = rendered.pane?.getHeight();
-      if (height && height > 0) paneHeightsRef.current.set(rendered.uid, height);
+      if (height && height > 0) paneHeightsRef.current.set(rendered.rootUid, height);
     }
 
     for (const rendered of renderedRef.current) {
@@ -252,32 +323,57 @@ export function useIndicators(
       if (chart.panes()[i] !== pricePane) chart.removePane(i);
     }
 
+    // Root visibility gates the whole family: hiding a parent hides children.
+    const roots = new Map(
+      instances.map((instance) => [instance.uid, rootOf(instances, instance)]),
+    );
+    const visible = instances.filter((instance) => {
+      const root = roots.get(instance.uid) ?? instance;
+      return (
+        instance.visible !== false &&
+        root.visible !== false &&
+        visibleOnInterval(root, timeframe)
+      );
+    });
+
+    const groups = new Map<
+      string,
+      { placement: Placement; pane: IPaneApi<Time> | null }
+    >();
     const next: RenderedInstance[] = [];
-    for (const instance of instances) {
+
+    for (const instance of visible) {
       const plugin = findIndicator(instance.type);
       if (!plugin) continue;
+      const root = roots.get(instance.uid) ?? instance;
+      const placement = placementOf(root);
 
-      const placement: Placement =
-        plugin.pane === "overlay"
-          ? "overlay"
-          : (instance.pane ?? (plugin.pane === "above" ? "above" : "below"));
-      const pane = placement === "overlay" ? null : chart.addPane(true);
-      const paneIndex = pane?.paneIndex() ?? 0;
+      let group = groups.get(root.uid);
+      if (!group) {
+        group = { placement, pane: placement === "overlay" ? null : chart.addPane(true) };
+        groups.set(root.uid, group);
+      }
+      const paneIndex = group.pane?.paneIndex() ?? 0;
 
-      const output = plugin.compute(candles, instance.params, ctx);
-      const series: RenderedSeries[] = (output.series ?? []).map((spec, i) => ({
-        key: spec.key,
-        api: addSpecSeries(chart, spec, paneIndex, i === 0 ? plugin.label : undefined),
-        levels: [],
-      }));
-
-      // The name sits in the pane's own top-left corner, not the price scale.
-      pane?.attachPrimitive(new PaneTitle(plugin.label, colors.text));
+      const output = computeFor(instance, plugin)(candles, instance.params, ctx);
+      const series: RenderedSeries[] = (output.series ?? []).map((spec, i) => {
+        const scale = pinnedScaleId(instance, root.uid, spec.scale);
+        const api = addSpecSeries(
+          chart,
+          spec,
+          paneIndex,
+          scale.id,
+          i === 0 ? plugin.label : undefined,
+        );
+        if (scale.hidden) group.pane?.priceScale(scale.id).applyOptions({ visible: false });
+        return { key: spec.key, api, levels: [] };
+      });
 
       const entry: RenderedInstance = {
         uid: instance.uid,
+        rootUid: root.uid,
         paneIndex,
-        pane,
+        pane: group.pane,
         placement,
         series,
         markers: null,
@@ -291,9 +387,9 @@ export function useIndicators(
 
     // Panes are only ever appended to the bottom. Lift the `above` ones to the
     // top in instance order; every earlier move leaves the placed ones alone.
-    next
-      .filter((entry) => entry.placement === "above")
-      .forEach((entry, index) => entry.pane?.moveTo(index));
+    [...groups.values()]
+      .filter((group) => group.placement === "above")
+      .forEach((group, index) => group.pane?.moveTo(index));
 
     // Moving a pane changes its index; read every final index back once.
     for (const entry of next) {
@@ -303,9 +399,9 @@ export function useIndicators(
     // Distribute heights as stretch ratios. `setHeight` reads the *previous*
     // layout heights, so calling it once per pane squeezes the earlier panes;
     // ratios are absolute and survive the model not having been laid out yet.
-    const paneEntries = next.filter((entry) => entry.pane !== null);
-    const paneHeights = paneEntries.map(
-      (entry) => paneHeightsRef.current.get(entry.uid) ?? DEFAULT_PANE_HEIGHT,
+    const paneGroups = [...groups.entries()].filter(([, group]) => group.pane !== null);
+    const paneHeights = paneGroups.map(
+      ([rootUid]) => paneHeightsRef.current.get(rootUid) ?? DEFAULT_PANE_HEIGHT,
     );
     const sumPanes = paneHeights.reduce((a, b) => a + b, 0);
     // Pane indicators may not eat the chart: on a short window three
@@ -314,8 +410,8 @@ export function useIndicators(
     const scale = sumPanes > budget ? budget / sumPanes : 1;
     const mainHeight = Math.max(80, chartHeight - 28 - sumPanes * scale);
     pricePane?.setStretchFactor(mainHeight);
-    paneEntries.forEach((entry, i) =>
-      entry.pane?.setStretchFactor(paneHeights[i]! * scale),
+    paneGroups.forEach(([, group], i) =>
+      group.pane?.setStretchFactor(paneHeights[i]! * scale),
     );
 
     // Overlay markers share the candle series, so they need one plugin.
@@ -325,9 +421,27 @@ export function useIndicators(
     }
 
     renderedRef.current = next;
+
+    const nextAnchors: PaneLegendAnchor[] = [];
+    if (pricePane) nextAnchors.push({ key: PRICE_ANCHOR, placement: "overlay", pane: pricePane });
+    for (const [rootUid, group] of groups) {
+      if (group.pane) nextAnchors.push({ key: rootUid, placement: group.placement, pane: group.pane });
+    }
+    // The effect may run again for an unrelated dep; a fresh array would
+    // re-render the legend forever, so keep the old one when nothing moved.
+    setAnchors((prev) => {
+      if (prev.length !== nextAnchors.length) return nextAnchors;
+      const same = prev.every(
+        (anchor, i) =>
+          anchor.key === nextAnchors[i]!.key &&
+          anchor.placement === nextAnchors[i]!.placement &&
+          anchor.pane === nextAnchors[i]!.pane,
+      );
+      return same ? prev : nextAnchors;
+    });
     // chartData is read through dataRef: data changes must not rebuild panes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chartRef, candleSeriesRef, key, isDark, chartEpoch, instances]);
+  }, [chartRef, candleSeriesRef, key, isDark, chartEpoch]);
 
   // ── Push data, levels and markers ──────────────────────────
   useEffect(() => {
@@ -343,7 +457,7 @@ export function useIndicators(
       const plugin = findIndicator(instance.type);
       if (!rendered || !plugin) continue;
 
-      const output = plugin.compute(candles, instance.params, ctx);
+      const output = computeFor(instance, plugin)(candles, instance.params, ctx);
       const specs = output.series ?? [];
       const anchor = rendered.series[0];
 
@@ -369,11 +483,15 @@ export function useIndicators(
 
       if (rendered.placement !== "overlay") rendered.markers?.setMarkers(markers);
       else overlayMarkers.push(...markers);
+
+      fireAlerts(instance, specs, timeframe, firedRef.current);
     }
 
     overlayMarkers.sort((a, b) => (a.time as number) - (b.time as number));
     overlayMarkersRef.current?.setMarkers(overlayMarkers);
     // Refs and ctx are derived from the deps; the instance list is the trigger.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chartRef, chartData, key, isDark, instances]);
+  }, [chartRef, chartData, instances, isDark, timeframe]);
+
+  return anchors;
 }

@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
 import type { IndicatorType } from "../lib/indicator-plugins/registry.ts";
+import type { ZOrderMove } from "../lib/indicator-plugins/instances.ts";
 import type { IndicatorInstance } from "../lib/indicator-plugins/types.ts";
 import type { CreateJournalEntryInput, UpdateJournalEntryInput } from "../services/api/journal.ts";
 import type {
@@ -61,6 +62,13 @@ export interface TerminalContextValue {
   removeIndicator: (uid: string) => void;
   updateIndicatorParams: (uid: string, patch: Record<string, number>) => void;
   updateIndicatorPane: (uid: string, pane: "above" | "below") => void;
+  updateIndicator: (
+    uid: string,
+    patch: Partial<Omit<IndicatorInstance, "uid" | "type">>,
+  ) => void;
+  addIndicator: (type: IndicatorType, parentUid?: string) => void;
+  duplicateIndicator: (uid: string) => void;
+  reorderIndicator: (uid: string, move: ZOrderMove) => void;
   setIndicators: (instances: IndicatorInstance[]) => void;
   clearIndicators: () => void;
   activePlugins: string[];

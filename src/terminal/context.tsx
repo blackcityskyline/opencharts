@@ -21,12 +21,17 @@ import { useTradeSound } from "../hooks/useTradeSound.ts";
 import { safeStorage } from "../lib/safe-storage.ts";
 import type { IndicatorType } from "../lib/indicator-plugins/registry.ts";
 import {
+  addInstance,
+  duplicateInstance,
   removeInstance,
+  reorderInstance,
   sanitizeInstances,
   serializeInstances,
   toggleInstance,
+  updateInstance,
   updateInstancePane,
   updateInstanceParams,
+  type ZOrderMove,
 } from "../lib/indicator-plugins/instances.ts";
 import type { IndicatorInstance } from "../lib/indicator-plugins/types.ts";
 import type { CreateJournalEntryInput, UpdateJournalEntryInput } from "../services/api/journal.ts";
@@ -165,6 +170,21 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
   );
   const updateIndicatorPane = useCallback((uid: string, pane: "above" | "below") => {
     setActiveIndicators((prev) => updateInstancePane(prev, uid, pane));
+  }, []);
+  const updateIndicator = useCallback(
+    (uid: string, patch: Partial<Omit<IndicatorInstance, "uid" | "type">>) => {
+      setActiveIndicators((prev) => updateInstance(prev, uid, patch));
+    },
+    [],
+  );
+  const addIndicator = useCallback((type: IndicatorType, parentUid?: string) => {
+    setActiveIndicators((prev) => addInstance(prev, type, parentUid));
+  }, []);
+  const duplicateIndicator = useCallback((uid: string) => {
+    setActiveIndicators((prev) => duplicateInstance(prev, uid));
+  }, []);
+  const reorderIndicator = useCallback((uid: string, move: ZOrderMove) => {
+    setActiveIndicators((prev) => reorderInstance(prev, uid, move));
   }, []);
   const setIndicators = useCallback((instances: IndicatorInstance[]) => {
     setActiveIndicators(sanitizeInstances(instances));
@@ -484,6 +504,10 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
     removeIndicator,
     updateIndicatorParams,
     updateIndicatorPane,
+    updateIndicator,
+    addIndicator,
+    duplicateIndicator,
+    reorderIndicator,
     setIndicators,
     clearIndicators,
     activePlugins,

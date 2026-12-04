@@ -24,7 +24,7 @@ export interface IndicatorMenuProps {
   placement?: "down" | "up";
 }
 
-function ParamInput({
+export function ParamInput({
   spec,
   value,
   onChange,

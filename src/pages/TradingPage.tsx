@@ -56,6 +56,10 @@ export function TradingPage() {
     removeIndicator,
     updateIndicatorParams,
     updateIndicatorPane,
+    updateIndicator,
+    addIndicator,
+    duplicateIndicator,
+    reorderIndicator,
     setIndicators,
     clearIndicators: handleClearIndicators,
     activePlugins,
@@ -266,6 +270,11 @@ export function TradingPage() {
               onQuickOrder={handleQuickOrder}
               onClearDrawings={clearDrawings}
               onClearIndicators={handleClearIndicators}
+              onUpdateIndicator={updateIndicator}
+              onRemoveIndicator={removeIndicator}
+              onAddIndicator={addIndicator}
+              onDuplicateIndicator={duplicateIndicator}
+              onReorderIndicator={reorderIndicator}
             />
           </div>
 
