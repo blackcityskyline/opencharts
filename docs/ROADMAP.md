@@ -172,5 +172,5 @@ own colour scheme, and indicators are rendered from the full buffer.
   copy uses the clipboard API with a link-to-page fallback. Disable the items
   the browser cannot do and explain in the tooltip. —
   `feat(toolbar): chart snapshot with download, copy and link`
-- [ ] **11.2** Add a test for the filename/`copy link` helpers (pure parts). —
+- [x] **11.2** Add a test for the filename/`copy link` helpers (pure parts). —
   `test(toolbar): snapshot helpers`
