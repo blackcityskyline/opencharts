@@ -62,6 +62,7 @@ import { ScrollHint } from "../../components/ScrollHint.tsx";
 import { ChartTemplatesMenu } from "./ChartTemplatesMenu.tsx";
 import { IndicatorMenu } from "./IndicatorMenu.tsx";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
+import { ChartSnapshotMenu } from "./ChartSnapshotMenu.tsx";
 import { getPipDigits } from "./utils.ts";
 
 export interface ChartToolbarProps {
@@ -336,25 +337,29 @@ export function ChartToolbar({
         </div>
       )}
 
-      {/* Session replay — one glyph; the setup panel lives in the bottom bar.
-          Accent marks "replay is running", neutral means idle. */}
-      {REPLAY_ENABLED && replayAccountId != null && (
-        <button
-          type="button"
-          onClick={onToggleReplaySetup}
-          aria-label="Replay"
-          aria-pressed={replaySetupOpen || isReplaying}
-          title={isReplaying ? "Replay controls" : "Replay setup"}
-          className={cn(
-            "ml-1 shrink-0 rounded-md p-1.5 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary",
-            isReplaying
-              ? "bg-primary/15 text-primary"
-              : "text-muted-foreground hover:bg-secondary hover:text-foreground",
-          )}
-        >
-          <History className="h-4 w-4" />
-        </button>
-      )}
+      <div className="ml-auto flex shrink-0 items-center gap-1">
+        {/* Session replay — one glyph; the transport lives under the chart.
+            Accent marks "replay is running", neutral means idle. */}
+        {REPLAY_ENABLED && replayAccountId != null && (
+          <button
+            type="button"
+            onClick={onToggleReplaySetup}
+            aria-label="Replay"
+            aria-pressed={replaySetupOpen || isReplaying}
+            title={isReplaying ? "Replay controls" : "Replay setup"}
+            className={cn(
+              "shrink-0 rounded-md p-1.5 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary",
+              isReplaying
+                ? "bg-primary/15 text-primary"
+                : "text-muted-foreground hover:bg-secondary hover:text-foreground",
+            )}
+          >
+            <History className="h-4 w-4" />
+          </button>
+        )}
+
+        <ChartSnapshotMenu symbol={selectedSymbol} timeframe={timeframe} />
+      </div>
 
     </ScrollHint>
   );

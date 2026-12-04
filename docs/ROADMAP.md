@@ -166,7 +166,7 @@ own colour scheme, and indicators are rendered from the full buffer.
 
 ## 11. Chart snapshot
 
-- [ ] **11.1** Add a camera button to the top bar with a dropdown: Download
+- [x] **11.1** Add a camera button to the top bar with a dropdown: Download
   image, Copy image, Copy link. Export with
   `chart.takeScreenshot()` → canvas → PNG blob; download uses an object URL,
   copy uses the clipboard API with a link-to-page fallback. Disable the items

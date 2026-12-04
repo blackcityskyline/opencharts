@@ -65,6 +65,7 @@ import {
 } from "./constants.ts";
 import { ChartContextMenu } from "./ChartContextMenu.tsx";
 import { ChartSettingsDialog } from "./ChartSettingsDialog.tsx";
+import { setActiveChart } from "./chart-snapshot.ts";
 import { IndicatorLegends } from "./IndicatorLegends.tsx";
 import { startReplayAtBar } from "./replay-actions.ts";
 import { barTimeToSec, randomBarTime } from "./replay-start.ts";
@@ -1756,6 +1757,8 @@ export function ChartPanel({
 
     // Signal listener-binding hooks that a live chart instance now exists.
     setChartEpoch((e) => e + 1);
+    // The top-bar camera has no prop path down to this instance.
+    setActiveChart(chart);
 
     return () => {
       historyLoadCancelled = true;
@@ -1766,6 +1769,7 @@ export function ChartPanel({
       setSelectedDrawingIds([]);
       setShowDrawingSettings(false);
       chart.remove();
+      setActiveChart(null);
       chartRef.current = null;
       candleSeriesRef.current = null;
       volumeSeriesRef.current = null;
