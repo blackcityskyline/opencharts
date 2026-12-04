@@ -300,8 +300,10 @@ interface TradingState {
   isReplaying: boolean;
   /** True only when replay is active but paused. */
   replayPaused: boolean;
-  /** Current playback speed multiplier. */
-  replaySpeed: number;
+  /** Playback pace: real seconds spent on one replay bar. */
+  replaySecondsPerBar: number;
+  /** Replay bar length in ms; also the step size for "next bar". */
+  replayBarIntervalMs: number;
   /** Cursor position in the replay timeline (epoch ms). */
   replayCursorTimestamp: number | null;
   /** Session date (YYYY-MM-DD) of the active replay, set when replay starts. */
@@ -324,6 +326,8 @@ interface TradingState {
   setPositions: (positions: Position[]) => void;
   setOrders: (orders: Order[]) => void;
   setReplaySessionDate: (date: string | null) => void;
+  setReplaySecondsPerBar: (seconds: number) => void;
+  setReplayBarIntervalMs: (ms: number) => void;
   setReplayArming: (arming: boolean) => void;
   requestRandomReplay: () => void;
   /** Bump replay version and update replay state — call on ReplayStateChanged WS events */
@@ -346,7 +350,8 @@ export const useTradingStore = create<TradingState>((set, get) => ({
   replayVersion: 0,
   isReplaying: false,
   replayPaused: false,
-  replaySpeed: 1,
+  replaySecondsPerBar: 1,
+  replayBarIntervalMs: 60_000,
   replayCursorTimestamp: null,
   replaySessionDate: null,
   replayArming: false,
@@ -497,6 +502,8 @@ export const useTradingStore = create<TradingState>((set, get) => ({
   setPositions: (positions) => set({ positions }),
   setOrders: (orders) => set({ orders }),
   setReplaySessionDate: (date) => set({ replaySessionDate: date }),
+  setReplaySecondsPerBar: (seconds) => set({ replaySecondsPerBar: seconds }),
+  setReplayBarIntervalMs: (ms) => set({ replayBarIntervalMs: ms }),
   setReplayArming: (arming) => set({ replayArming: arming }),
   requestRandomReplay: () =>
     set((state) => ({ replayRandomRequest: state.replayRandomRequest + 1 })),
@@ -520,7 +527,7 @@ function replayPausedAfter(action: string, prevPaused: boolean): boolean {
 function nextReplayState(
   state: Pick<
     TradingState,
-    "replayVersion" | "replayPaused" | "replaySpeed" | "replayCursorTimestamp" | "replaySessionDate" | "replayArming"
+    "replayVersion" | "replayPaused" | "replaySecondsPerBar" | "replayCursorTimestamp" | "replaySessionDate" | "replayArming"
   >,
   action: string,
   opts?: { speed?: number; cursorTimestamp?: number },
@@ -530,7 +537,7 @@ function nextReplayState(
     replayVersion: state.replayVersion + 1,
     isReplaying: !isStopped,
     replayPaused: replayPausedAfter(action, state.replayPaused),
-    replaySpeed: isStopped ? 1 : (opts?.speed ?? state.replaySpeed),
+    replaySecondsPerBar: isStopped ? 1 : (opts?.speed ?? state.replaySecondsPerBar),
     replayCursorTimestamp: isStopped
       ? null
       : (opts?.cursorTimestamp ?? state.replayCursorTimestamp),

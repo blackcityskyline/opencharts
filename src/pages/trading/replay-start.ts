@@ -19,6 +19,16 @@ export function barTimeToSec(time: Time): number | null {
   return null;
 }
 
+/** Replay time that one real-time frame should advance. */
+export function replayAdvanceMs(
+  realDeltaMs: number,
+  barIntervalMs: number,
+  secondsPerBar: number,
+): number {
+  if (!(secondsPerBar > 0) || !(barIntervalMs > 0)) return 0;
+  return realDeltaMs * (barIntervalMs / (secondsPerBar * 1000));
+}
+
 /** Uniform pick over the loaded bars, for "random bar". */
 export function randomBarTime(
   bars: ReadonlyArray<{ time: number }>,

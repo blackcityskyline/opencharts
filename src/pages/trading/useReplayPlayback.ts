@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { useTradingStore } from "../../services/store.tsx";
 import { useReplaySession } from "../../services/queries.ts";
 import { api } from "../../services/api.ts";
+import { replayAdvanceMs } from "./replay-start.ts";
 
 /**
  * Maximum candles advanced per rAF frame when catching up (e.g. after seek).
@@ -69,7 +70,7 @@ function finishReplay(accountId: string, sessionDate: string | null, endMs: numb
 /**
  * Drives the client-side replay clock using requestAnimationFrame.
  *
- * - Advances replayCursorTimestamp at replaySpeed × real time.
+ * - Advances replayCursorTimestamp at the chosen seconds-per-bar pace.
  * - Throttles Zustand writes to STORE_SYNC_MS to avoid per-frame re-renders.
  * - Debounces server PATCH to SERVER_SYNC_MS for cursor persistence.
  * - Advances up to MAX_TICKS_PER_FRAME tick indices per frame (chunked).
@@ -79,7 +80,8 @@ function finishReplay(accountId: string, sessionDate: string | null, endMs: numb
 export function useReplayPlayback(accountId: string) {
   const isReplaying = useTradingStore((s) => s.isReplaying);
   const replayPaused = useTradingStore((s) => s.replayPaused);
-  const replaySpeed = useTradingStore((s) => s.replaySpeed);
+  const replaySecondsPerBar = useTradingStore((s) => s.replaySecondsPerBar);
+  const replayBarIntervalMs = useTradingStore((s) => s.replayBarIntervalMs);
   const replayCursorTimestamp = useTradingStore((s) => s.replayCursorTimestamp);
   const replaySessionDate = useTradingStore((s) => s.replaySessionDate);
 
@@ -91,7 +93,8 @@ export function useReplayPlayback(accountId: string) {
   );
 
   // ── Stable refs (no re-render on change) ────────────────
-  const speedRef = useRef(replaySpeed);
+  const speedRef = useRef(replaySecondsPerBar);
+  const barIntervalRef = useRef(replayBarIntervalMs);
   const sessionDateRef = useRef(replaySessionDate);
   const tickBufferRef = useRef<TickBar[]>([]);
   const nextTickIdxRef = useRef(0);
@@ -104,8 +107,35 @@ export function useReplayPlayback(accountId: string) {
 
   // Keep speed + sessionDate refs current without restarting the loop
   useEffect(() => {
-    speedRef.current = replaySpeed;
-  }, [replaySpeed]);
+    speedRef.current = replaySecondsPerBar;
+  }, [replaySecondsPerBar]);
+  useEffect(() => {
+    barIntervalRef.current = replayBarIntervalMs;
+  }, [replayBarIntervalMs]);
+
+  // A hidden tab must not keep burning CPU catching up bars nobody watches.
+  useEffect(() => {
+    const onVisibility = () => {
+      const state = useTradingStore.getState();
+      if (document.visibilityState === "hidden" && state.isReplaying && !state.replayPaused) {
+        api.replayPause(accountId, state.replaySessionDate ?? "").catch(() => null);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [accountId]);
+
+  // A symbol change swaps the series; continuing the old session would leave
+  // the cursor on another instrument's day.
+  const previousSymbolRef = useRef(selectedSymbol);
+  useEffect(() => {
+    if (previousSymbolRef.current === selectedSymbol) return;
+    previousSymbolRef.current = selectedSymbol;
+    const state = useTradingStore.getState();
+    if (state.isReplaying && !state.replayPaused) {
+      api.replayPause(accountId, state.replaySessionDate ?? "").catch(() => null);
+    }
+  }, [selectedSymbol, accountId]);
   useEffect(() => {
     sessionDateRef.current = replaySessionDate;
   }, [replaySessionDate]);
@@ -168,7 +198,11 @@ export function useReplayPlayback(accountId: string) {
       // Cap real delta to 100ms to handle tab-switch gaps gracefully
       const realDeltaMs = Math.min(now - lastFrameTimeRef.current, 100);
       lastFrameTimeRef.current = now;
-      const replayDeltaMs = realDeltaMs * speedRef.current;
+      const replayDeltaMs = replayAdvanceMs(
+        realDeltaMs,
+        barIntervalRef.current,
+        speedRef.current,
+      );
 
       const buf = tickBufferRef.current;
       if (buf.length === 0) return true; // session data still loading

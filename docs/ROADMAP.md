@@ -65,7 +65,7 @@ own colour scheme, and indicators are rendered from the full buffer.
   bar. Keep the calendar/date picker. Add Random bar (uniform pick over the
   loaded range). One shared `startReplayAt(time)` path for all three. —
   `feat(replay): start replay from a clicked bar or a random bar`
-- [ ] **3.2** Transport: play/pause, step one bar, speed 0.1 s … 5 s per bar,
+- [x] **3.2** Transport: play/pause, step one bar, speed 0.1 s … 5 s per bar,
   bar interval dropdown. Drive the existing `useReplayPlayback` instead of a
   second timer; pause on tab blur and on symbol change. — `feat(replay): player
   transport with step, speed and bar interval`

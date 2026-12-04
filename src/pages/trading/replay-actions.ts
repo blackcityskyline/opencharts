@@ -10,9 +10,9 @@ import { replayDateForBar } from "./replay-start.ts";
  */
 
 function begin(accountId: string, date: string): Promise<{ speed: number }> {
-  const { replaySpeed, selectedSymbol } = useTradingStore.getState();
+  const { replaySecondsPerBar, selectedSymbol } = useTradingStore.getState();
   useTradingStore.getState().setReplaySessionDate(date);
-  return api.replayStart(accountId, date, replaySpeed, selectedSymbol);
+  return api.replayStart(accountId, date, replaySecondsPerBar, selectedSymbol);
 }
 
 function failed(): void {
@@ -28,4 +28,13 @@ export function startReplayAtBar(accountId: string, barSec: number): void {
   begin(accountId, date)
     .then(() => api.replaySeek(accountId, date, new Date(barSec * 1000).toISOString()))
     .catch(failed);
+}
+
+/** Advance exactly one replay bar; works while paused and while playing. */
+export function stepReplay(accountId: string): void {
+  const { replaySessionDate, replayCursorTimestamp, replayBarIntervalMs } =
+    useTradingStore.getState();
+  if (!replaySessionDate) return;
+  const next = (replayCursorTimestamp ?? Date.now()) + replayBarIntervalMs;
+  api.replaySeek(accountId, replaySessionDate, new Date(next).toISOString()).catch(failed);
 }

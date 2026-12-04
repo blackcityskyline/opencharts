@@ -1,13 +1,14 @@
 import { useState } from "react";
-import { Crosshair, Play, Pause, Shuffle, Square } from "lucide-react";
+import { Crosshair, Play, Pause, Shuffle, Square, StepForward } from "lucide-react";
 import { cn, toLocalDateString } from "../../lib/utils.ts";
 import { useTradingStore } from "../../services/store.tsx";
 import { api } from "../../services/api.ts";
 import { safeSession } from "../../lib/safe-storage.ts";
-import { startReplayOnDate } from "./replay-actions.ts";
+import { TIMEFRAME_META } from "./constants.ts";
+import { startReplayOnDate, stepReplay } from "./replay-actions.ts";
 
-const SPEED_OPTIONS = [0.5, 1, 2, 5, 10] as const;
-type Speed = (typeof SPEED_OPTIONS)[number];
+const REPLAY_SPEED_MIN_SEC = 0.1;
+const REPLAY_SPEED_MAX_SEC = 5;
 
 function formatReplayTime(epochMs: number): string {
   return new Date(epochMs).toLocaleTimeString("en-US", {
@@ -22,10 +23,13 @@ export function ReplayHUD({ accountId }: { accountId: string }) {
   const {
     isReplaying,
     replayPaused,
-    replaySpeed,
+    replaySecondsPerBar,
+    replayBarIntervalMs,
     replayCursorTimestamp,
     replayArming,
     setReplayArming,
+    setReplaySecondsPerBar,
+    setReplayBarIntervalMs,
     requestRandomReplay,
   } = useTradingStore();
 
@@ -55,9 +59,14 @@ export function ReplayHUD({ accountId }: { accountId: string }) {
     api.replayStop(accountId, sessionDate).catch(() => null);
   };
 
-  const handleSpeed = (speed: Speed) => {
-    if (!isReplaying) return;
-    api.replaySetSpeed(accountId, sessionDate, speed).catch(() => null);
+  const handleSpeed = (seconds: number) => {
+    setReplaySecondsPerBar(seconds);
+    // While stopped only the local default changes; the session is told on play.
+    if (isReplaying) api.replaySetSpeed(accountId, sessionDate, seconds).catch(() => null);
+  };
+
+  const handleStep = () => {
+    if (isReplaying) stepReplay(accountId);
   };
 
   return (
@@ -140,22 +149,42 @@ export function ReplayHUD({ accountId }: { accountId: string }) {
         </button>
       )}
 
-      <div className="flex items-center gap-0.5">
-        {SPEED_OPTIONS.map((s) => (
-          <button
-            key={s}
-            onClick={() => handleSpeed(s)}
-            disabled={!isReplaying}
-            className={cn(
-              "px-1 py-0.5 rounded text-[10px] font-medium transition-all",
-              replaySpeed === s
-                ? "bg-orange-500 text-white"
-                : "text-muted-foreground hover:bg-orange-500/20 hover:text-orange-500 disabled:opacity-40 disabled:cursor-default",
-            )}
-          >
-            {s}x
-          </button>
-        ))}
+      {isReplaying && (
+        <button
+          onClick={handleStep}
+          title="Step one bar"
+          className="p-0.5 rounded text-muted-foreground hover:bg-secondary hover:text-foreground"
+        >
+          <StepForward className="h-3.5 w-3.5" />
+        </button>
+      )}
+
+      <div className="flex items-center gap-1">
+        <input
+          type="range"
+          min={REPLAY_SPEED_MIN_SEC}
+          max={REPLAY_SPEED_MAX_SEC}
+          step={0.1}
+          value={replaySecondsPerBar}
+          onChange={(e) => handleSpeed(Number(e.target.value))}
+          title="Seconds per bar"
+          className="w-16 accent-orange-500"
+        />
+        <span className="w-7 text-[10px] text-muted-foreground tabular-nums">
+          {replaySecondsPerBar.toFixed(1)}s
+        </span>
+        <select
+          value={String(replayBarIntervalMs)}
+          onChange={(e) => setReplayBarIntervalMs(Number(e.target.value))}
+          title="Replay bar interval"
+          className="rounded border border-border bg-transparent px-1 py-0 text-[10px] text-foreground"
+        >
+          {TIMEFRAME_META.map((meta) => (
+            <option key={meta.tf} value={String(meta.seconds * 1000)}>
+              {meta.tf}
+            </option>
+          ))}
+        </select>
       </div>
     </div>
   );

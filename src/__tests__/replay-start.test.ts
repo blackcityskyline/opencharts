@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Time } from "lightweight-charts";
-import { barTimeToSec, randomBarTime, replayDateForBar } from "../pages/trading/replay-start.ts";
+import { barTimeToSec, randomBarTime, replayAdvanceMs, replayDateForBar } from "../pages/trading/replay-start.ts";
 
 describe("replay bar start", () => {
   it("reads a unix-timestamp bar unchanged", () => {
@@ -27,5 +27,14 @@ describe("replay bar start", () => {
 
   it("names the session date of a bar", () => {
     expect(replayDateForBar(1_700_000_000)).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+
+  it("advances one bar per seconds-per-bar of real time", () => {
+    const minute = 60_000;
+    // One 1m bar per real second is 60x real time.
+    expect(replayAdvanceMs(100, minute, 1)).toBe(6_000);
+    expect(replayAdvanceMs(100, minute, 5)).toBe(1_200);
+    expect(replayAdvanceMs(100, 5 * minute, 0.5)).toBe(60_000);
+    expect(replayAdvanceMs(100, minute, 0)).toBe(0);
   });
 });
