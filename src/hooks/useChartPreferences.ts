@@ -9,6 +9,8 @@ import {
 export interface ChartPreferences {
   showBidLine: boolean;
   showAskLine: boolean;
+  /** Bid / ask / spread badges in the top bar. */
+  showBidAsk: boolean;
   overlayPositionsOnChart: boolean;
   /** Snap drawing anchors to nearby candle O/H/L/C values. */
   drawingMagnet: boolean;
@@ -67,6 +69,7 @@ const CHART_PREFS_UPDATED_EVENT = "chart-preferences-updated";
 const DEFAULT_CHART_PREFS: ChartPreferences = {
   showBidLine: true,
   showAskLine: true,
+  showBidAsk: true,
   overlayPositionsOnChart: true,
   drawingMagnet: false,
   magnetMode: "none",
@@ -108,6 +111,7 @@ const DEFAULT_CHART_PREFS: ChartPreferences = {
 const BOOL_PREF_KEYS = [
   "showBidLine",
   "showAskLine",
+  "showBidAsk",
   "overlayPositionsOnChart",
   "drawingMagnet",
   "stayInDrawingMode",
@@ -155,6 +159,7 @@ const STRING_PREF_KEYS = [
 export const TEMPLATE_PREF_KEYS = [
   "showBidLine",
   "showAskLine",
+  "showBidAsk",
   "overlayPositionsOnChart",
   "showWicks",
   "showCandleBorders",

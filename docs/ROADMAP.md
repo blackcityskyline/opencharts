@@ -103,7 +103,7 @@ own colour scheme, and indicators are rendered from the full buffer.
 
 ## 5. Top-bar quote toggle
 
-- [ ] **5.1** Add `showBidAsk` to `ChartPreferences` (default true), hide the
+- [x] **5.1** Add `showBidAsk` to `ChartPreferences` (default true), hide the
   bid/ask/spread block in `ChartToolbar` when off, and expose the checkbox in
   Chart Settings → Appearance. — `feat(settings): optional bid/ask/spread in
   the top bar`

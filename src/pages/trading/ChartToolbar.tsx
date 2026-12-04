@@ -39,6 +39,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { useChartPreferences } from "../../hooks/useChartPreferences.ts";
 import type { IndicatorType } from "../../lib/indicator-plugins/registry.ts";
 import type { IndicatorInstance } from "../../lib/indicator-plugins/types.ts";
 import { cn, formatNumber } from "../../lib/utils.ts";
@@ -132,6 +133,7 @@ export function ChartToolbar({
   const [showSymbolSearch, setShowSymbolSearch] = useState(false);
   const [symbolFilter, setSymbolFilter] = useState("");
   const [favorites, setFavorites] = useState<Timeframe[]>(loadFavorites);
+  const { showBidAsk } = useChartPreferences();
 
   const applyFavorites = (next: Timeframe[]) => {
     setFavorites(next);
@@ -274,7 +276,7 @@ export function ChartToolbar({
       </div>
 
       {/* Live Price — bid / ask badges like TradingView */}
-      {tick && (
+      {tick && showBidAsk && (
         <div className="flex items-center gap-1 md:gap-1.5 px-1.5 md:px-2 border-l border-r border-border shrink-0">
           <span className="inline-flex items-center gap-1 px-1 md:px-1.5 py-0.5 rounded bg-[#0ecb81]/15 text-[#0ecb81] font-mono font-bold text-[12px] md:text-[13px] tabular-nums tracking-tight">
             {formatNumber(

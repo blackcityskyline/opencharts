@@ -48,6 +48,7 @@ const RESET_BY_TAB: Partial<Record<TabId, Partial<ChartPreferences>>> = {
   appearance: {
     showWicks: true,
     showCandleBorders: true,
+    showBidAsk: true,
     showVolume: true,
     showGrid: true,
     showWatermark: true,
@@ -221,6 +222,12 @@ function AppearanceTab({ prefs }: { prefs: ChartPreferences }) {
         onChange={(v) => set({ showCandleBorders: v })}
       />
       <SectionTitle>Chart elements</SectionTitle>
+      <ToggleRow
+        label="Bid / ask / spread"
+        hint="Live quote badges in the top bar"
+        checked={prefs.showBidAsk}
+        onChange={(v) => set({ showBidAsk: v })}
+      />
       <ToggleRow
         label="Volume"
         hint="Histogram at the bottom of the chart"
