@@ -1225,6 +1225,13 @@ export function ChartPanel({
   const countdownIntervalMs = TF_INTERVAL_MS[timeframe];
   const countdownText =
     countdownIntervalMs && countdownIntervalMs < 86_400_000 ? countdown : "";
+  /** Vertical position of the axis countdown plate, under the current price. */
+  const [axisCountdownTop, setAxisCountdownTop] = useState<number | null>(null);
+  const latestTickRef = useRef(tick);
+  useEffect(() => {
+    latestTickRef.current = tick;
+  }, [tick]);
+
   // True once the legend has been restored to the latest bar after the crosshair
   // left the series — prevents re-setting (and re-rendering) on every off-series
   // mouse move while the cursor sits outside the plotted data.
@@ -1539,6 +1546,26 @@ export function ChartPanel({
       const nextBucketStart = currentBucketStart + intervalMs;
       const remainingSec = Math.max(0, (nextBucketStart - now) / 1000);
       setCountdown(formatCountdown(remainingSec));
+
+      // Same cadence as the text: park the axis plate under the lowest price
+      // label (bid), so it never sits on top of a quote plate.
+      const series = candleSeriesRef.current;
+      const live = latestTickRef.current;
+      const prices = [live?.bid, live?.ask, lastCandleRef.current?.close].filter(
+        (price): price is number => price != null,
+      );
+      const coords: number[] = [];
+      if (series) {
+        for (const price of prices) {
+          const coord = series.priceToCoordinate(price);
+          if (coord != null) coords.push(Number(coord));
+        }
+      }
+      const y = coords.length > 0 ? Math.max(...coords) : null;
+      const height = containerRef.current?.clientHeight ?? 0;
+      setAxisCountdownTop(
+        y == null || height === 0 || y < 0 || y > height - 30 ? null : Math.round(y) + 14,
+      );
     };
     tick();
     const id = setInterval(tick, 1000);
@@ -1566,6 +1593,8 @@ export function ChartPanel({
 
     const chart = createChart(containerRef.current, {
       layout: {
+        // No TradingView attribution logo in the bottom-left corner.
+        attributionLogo: false,
         background: {
           type: ColorType.Solid,
           color: chartBackground,
@@ -2302,6 +2331,16 @@ export function ChartPanel({
           style={{ left: armingX }}
           data-replay-start-line
         />
+      )}
+
+      {countdownText && chartPrefs.showCountdown && axisCountdownTop != null && (
+        <div
+          data-axis-countdown
+          className="pointer-events-none absolute right-2 z-10 rounded bg-[#363a45]/90 px-1 py-0.5 font-mono text-[10px] tabular-nums text-white shadow"
+          style={{ top: axisCountdownTop }}
+        >
+          {countdownText}
+        </div>
       )}
 
       {/* Left vertical tool rail (TradingView-style grouped flyouts) */}
