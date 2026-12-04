@@ -243,7 +243,7 @@ served base, the same resample path replay already uses.
 
 ## 15. News button
 
-- [ ] **15.1** Move the red News settings button off the time axis: dock it in
+- [x] **15.1** Move the red News settings button off the time axis: dock it in
   the chart legend header (top-left, beside the symbol) so it never covers bar
   timestamps. — `fix(news): move the news button off the timeline`
 

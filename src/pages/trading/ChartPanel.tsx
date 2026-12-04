@@ -21,7 +21,7 @@ import {
   type SeriesMarker,
   type Time,
 } from "lightweight-charts";
-import { Clock, ListTree } from "lucide-react";
+import { Clock, ListTree, Newspaper, Settings2 } from "lucide-react";
 import {
   type Dispatch,
   type MouseEvent as ReactMouseEvent,
@@ -969,6 +969,7 @@ export function ChartLegendHeader({
   pipDigits,
   showOhlcLegend,
   showCountdown,
+  news,
 }: {
   selectedSymbol: string;
   timeframe: Timeframe;
@@ -978,6 +979,8 @@ export function ChartLegendHeader({
   pipDigits: number;
   showOhlcLegend: boolean;
   showCountdown: boolean;
+  /** News settings button, docked here so it never covers bar timestamps. */
+  news?: { enabled: boolean; onClick: () => void };
 }) {
   return (
     <div className="absolute top-2 left-3 z-10 pointer-events-none select-none" data-chart-legend-header>
@@ -994,6 +997,24 @@ export function ChartLegendHeader({
             <Clock className="h-2.5 w-2.5 opacity-50" />
             {countdown}
           </span>
+        )}
+        {news && (
+          <button
+            type="button"
+            onClick={news.onClick}
+            title="News overlay settings"
+            aria-label="News settings"
+            className={cn(
+              "pointer-events-auto flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors",
+              news.enabled
+                ? "bg-red-500/15 text-red-400 hover:bg-red-500/25"
+                : "text-muted-foreground hover:bg-secondary hover:text-foreground",
+            )}
+          >
+            <Newspaper className="h-3 w-3" />
+            News
+            <Settings2 className="h-2.5 w-2.5 opacity-60" />
+          </button>
         )}
       </div>
       {/* Secondary info row: Bid / Ask / Spread */}
@@ -2130,6 +2151,13 @@ export function ChartPanel({
         pipDigits={pipDigits}
         showOhlcLegend={chartPrefs.showOhlcLegend}
         showCountdown={chartPrefs.showCountdown}
+        news={{
+          enabled: newsConfig.enabled,
+          onClick: () => {
+            setShowNewsConfigDialog((v) => !v);
+            setNewsPopup(null);
+          },
+        }}
       />
 
       <IndicatorLegends

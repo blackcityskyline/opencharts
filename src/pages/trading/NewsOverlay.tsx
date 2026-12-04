@@ -1,5 +1,5 @@
 import { useLayoutEffect, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
-import { GripVertical, Newspaper, Settings2, X } from "lucide-react";
+import { GripVertical, X } from "lucide-react";
 import { useDragOffset } from "../../hooks/useDragOffset.ts";
 import { cn } from "../../lib/utils.ts";
 import type { NewsOverlayConfig } from "./constants.ts";
@@ -147,26 +147,6 @@ export function NewsOverlay({
           </div>
         </div>
       )}
-
-      {/* News config button */}
-      <button
-        onClick={(e) => {
-          e.stopPropagation();
-          setShowNewsConfigDialog((v) => !v);
-          setNewsPopup(null);
-        }}
-        className={cn(
-          "absolute bottom-2 right-24 z-10 flex items-center gap-1 px-2 py-1 rounded text-[10px] font-medium transition-all",
-          newsConfig.enabled
-            ? "bg-red-500/15 text-red-400 border border-red-500/30 hover:bg-red-500/25"
-            : "bg-secondary/60 text-muted-foreground border border-border hover:bg-secondary",
-        )}
-        title="News overlay settings"
-      >
-        <Newspaper className="h-3 w-3" />
-        News
-        <Settings2 className="h-2.5 w-2.5 ml-0.5 opacity-60" />
-      </button>
 
       {/* News configuration dialog (draggable by its header) */}
       {showNewsConfigDialog && (

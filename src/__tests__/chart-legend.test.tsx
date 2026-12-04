@@ -1,10 +1,15 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import { ChartLegendHeader } from "../pages/trading/ChartPanel.tsx";
 
 const legend = { o: 1.1, h: 1.2, l: 1, c: 1.15, v: 250, change: 4.55 };
 
-function header(props: { showOhlcLegend: boolean; showCountdown: boolean; timeframe?: string }) {
+function header(props: {
+  showOhlcLegend: boolean;
+  showCountdown: boolean;
+  timeframe?: string;
+  news?: { enabled: boolean; onClick: () => void };
+}) {
   return render(
     <ChartLegendHeader
       selectedSymbol="EURUSD"
@@ -37,6 +42,16 @@ describe("chart legend header", () => {
     expect(screen.getByText("45 seconds")).toBeInTheDocument();
     header({ showOhlcLegend: false, showCountdown: false, timeframe: "3M" });
     expect(screen.getByText("3 months")).toBeInTheDocument();
+  });
+
+  it("docks the news settings button in the legend, off the time axis", () => {
+    const onClick = vi.fn();
+    header({ showOhlcLegend: false, showCountdown: false, news: { enabled: true, onClick } });
+    const button = screen.getByRole("button", { name: "News settings" });
+    // It lives in the top-left legend, not on the axis strip.
+    expect(screen.getByText("EURUSD").closest("[data-chart-legend-header]")).toContainElement(button);
+    fireEvent.click(button);
+    expect(onClick).toHaveBeenCalledTimes(1);
   });
 
   it("shows OHLC values independently of the countdown", () => {
