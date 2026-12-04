@@ -59,3 +59,28 @@ describe("replay in the top bar", () => {
     expect(active.getAttribute("aria-pressed")).toBe("true");
   });
 });
+
+describe("intervals and chart tools", () => {
+  it("selecting an interval row switches the chart but does not favourite it", () => {
+    localStorage.removeItem("oc_favorite_timeframes");
+    const onTimeframeChange = vi.fn();
+    render(<ChartToolbar {...props({ onTimeframeChange })} />);
+
+    fireEvent.click(screen.getByTitle("Chart interval"));
+    fireEvent.click(screen.getByText("3 minutes"));
+
+    expect(onTimeframeChange).toHaveBeenCalledWith("3m");
+    // Favourites stay as they were: the star owns that list.
+    expect(localStorage.getItem("oc_favorite_timeframes")).toBeNull();
+  });
+
+  it("renders the moved chart tools in the top bar", () => {
+    render(
+      <ChartToolbar
+        {...props()}
+        tools={<button type="button" aria-label="Chart tools" />}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Chart tools" })).toBeInTheDocument();
+  });
+});

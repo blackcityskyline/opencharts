@@ -40,7 +40,7 @@ import {
   Type,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useChartPreferences } from "../../hooks/useChartPreferences.ts";
 import type { IndicatorType } from "../../lib/indicator-plugins/registry.ts";
 import type { IndicatorInstance } from "../../lib/indicator-plugins/types.ts";
@@ -59,7 +59,6 @@ import {
 import {
   loadFavorites,
   saveFavorites,
-  toggleFavorite,
   toggleFavoriteKeepingActive,
 } from "./timeframe-favorites.ts";
 import { ScrollHint } from "../../components/ScrollHint.tsx";
@@ -127,6 +126,8 @@ export interface ChartToolbarProps {
   onCycleMagnet?: () => void;
   stayInDrawingMode?: boolean;
   onToggleStayInDrawingMode?: () => void;
+  /** Chart tool row, rendered in this bar after the intervals. */
+  tools?: ReactNode;
 }
 
 export function ChartToolbar({
@@ -141,6 +142,7 @@ export function ChartToolbar({
   replayAccountId,
   replaySetupOpen = false,
   onToggleReplaySetup,
+  tools,
 }: ChartToolbarProps) {
   const [showSymbolSearch, setShowSymbolSearch] = useState(false);
   const [symbolFilter, setSymbolFilter] = useState("");
@@ -152,12 +154,9 @@ export function ChartToolbar({
     saveFavorites(next);
   };
 
-  // The active interval always keeps a button, even when picked from the menu
-  // while unfavourited.
-  const selectTimeframe = (tf: Timeframe) => {
-    onTimeframeChange(tf);
-    if (!favorites.includes(tf)) applyFavorites(toggleFavorite(favorites, tf));
-  };
+  // Choosing a row only switches the chart. Favourites are the star's job:
+  // auto-adding here turned every click into a toolbar button.
+  const selectTimeframe = (tf: Timeframe) => onTimeframeChange(tf);
 
   const needle = symbolFilter.toLowerCase();
   const filteredSymbols = symbols.filter(
@@ -322,7 +321,9 @@ export function ChartToolbar({
         }
       />
       {favorites.length > 0 && (
-        <div className="flex items-center gap-0.5 shrink-0">
+        // Many favourites must scroll inside their own strip instead of pushing
+        // the chart tools off the bar.
+        <div className="flex min-w-0 items-center gap-0.5 overflow-x-auto no-scrollbar">
           {favorites.map((tf) => (
             <button
               key={tf}
@@ -339,6 +340,14 @@ export function ChartToolbar({
             </button>
           ))}
         </div>
+      )}
+
+      {tools && (
+        <>
+          <div className="mx-1 h-4 shrink-0 border-l border-border" />
+          {/* Chart tools were a desktop-only row at the bottom; keep that rule. */}
+          <div className="hidden shrink-0 items-center gap-0.5 md:flex">{tools}</div>
+        </>
       )}
 
       <div className="ml-auto flex shrink-0 items-center gap-1">
@@ -557,7 +566,7 @@ export function ChartToolbarTools({
           onSetIndicators={onSetIndicators}
           activePlugins={activePlugins}
           onSetPlugins={onSetPlugins}
-          placement="up"
+          placement="down"
         />
       )}
 
@@ -606,13 +615,13 @@ export function ChartToolbarTools({
         onCycleMagnet={onCycleMagnet}
         stayInDrawingMode={stayInDrawingMode}
         onToggleStayInDrawingMode={onToggleStayInDrawingMode}
-        placement="up"
+        placement="down"
       />
       {onTogglePlugin && (
         <PluginsDropdown
           activePlugins={activePlugins}
           onTogglePlugin={onTogglePlugin}
-          placement="up"
+          placement="down"
         />
       )}
 

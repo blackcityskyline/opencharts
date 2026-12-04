@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, type ReactNode } from "react";
+import { useState, useEffect, useRef } from "react";
 import { BookOpen, Clock, Globe, History, Newspaper, TrendingUp } from "lucide-react";
 import { useAuthStore } from "../../services/store.tsx";
 import { useTradingStore } from "../../services/store.tsx";
@@ -63,8 +63,6 @@ export interface BottomPanelProps {
   onDeleteJournal: (id: string) => void;
   height?: number;
   isFeedConnected?: boolean;
-  /** Tool row (chart actions + side-panel toggles) shown at the end of the tab bar. */
-  toolbar?: ReactNode;
 }
 
 export function BottomPanel({
@@ -84,7 +82,6 @@ export function BottomPanel({
   onDeleteJournal,
   height = 220,
   isFeedConnected = true,
-  toolbar,
 }: BottomPanelProps) {
   const isDemo = useAuthStore((s) => s.isDemo);
   const isReplaying = useTradingStore((s) => s.isReplaying);
@@ -305,12 +302,6 @@ export function BottomPanel({
             </span>
           )}
         </ScrollHint>
-
-        {toolbar && (
-          <div className="hidden md:flex h-full items-center shrink-0 pl-1 pr-0.5 border-l border-border/60">
-            {toolbar}
-          </div>
-        )}
       </div>
 
       {/* Content */}

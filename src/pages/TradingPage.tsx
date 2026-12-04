@@ -231,7 +231,10 @@ export function TradingPage() {
       </div>
 
       {/* ── Top Toolbar ──────────────────────────────────── */}
-      <ChartToolbar {...toolbarProps} />
+      <ChartToolbar
+        {...toolbarProps}
+        tools={<ChartToolbarTools {...toolbarProps} />}
+      />
 
       <MarketClosedBanner symbolInfo={symbolInfo} />
 
@@ -311,7 +314,6 @@ export function TradingPage() {
             onSelectOrderSymbol={setSelectedSymbol}
             height={bottomPanelHeight}
             isFeedConnected={isFeedConnected}
-            toolbar={<ChartToolbarTools {...toolbarProps} />}
             journalEntries={journalEntries}
             journalLoading={journalLoading}
             onCreateJournal={createJournal}
