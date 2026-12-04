@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { Play, Pause, Square } from "lucide-react";
+import { Crosshair, Play, Pause, Shuffle, Square } from "lucide-react";
 import { cn, toLocalDateString } from "../../lib/utils.ts";
 import { useTradingStore } from "../../services/store.tsx";
 import { api } from "../../services/api.ts";
 import { safeSession } from "../../lib/safe-storage.ts";
+import { startReplayOnDate } from "./replay-actions.ts";
 
 const SPEED_OPTIONS = [0.5, 1, 2, 5, 10] as const;
 type Speed = (typeof SPEED_OPTIONS)[number];
@@ -18,8 +19,15 @@ function formatReplayTime(epochMs: number): string {
 }
 
 export function ReplayHUD({ accountId }: { accountId: string }) {
-  const { isReplaying, replayPaused, replaySpeed, replayCursorTimestamp, setReplaySessionDate } =
-    useTradingStore();
+  const {
+    isReplaying,
+    replayPaused,
+    replaySpeed,
+    replayCursorTimestamp,
+    replayArming,
+    setReplayArming,
+    requestRandomReplay,
+  } = useTradingStore();
 
   const storageKey = `replay_session_date_${accountId}`;
   const [sessionDate, setSessionDate] = useState<string>(
@@ -32,8 +40,7 @@ export function ReplayHUD({ accountId }: { accountId: string }) {
   };
 
   const handleStart = () => {
-    setReplaySessionDate(sessionDate);
-    api.replayStart(accountId, sessionDate, replaySpeed).catch(() => null);
+    startReplayOnDate(accountId, sessionDate);
   };
 
   const handlePause = () => {
@@ -60,13 +67,35 @@ export function ReplayHUD({ accountId }: { accountId: string }) {
       </span>
 
       {!isReplaying ? (
-        <input
-          type="date"
-          value={sessionDate}
-          onChange={(e) => handleDateChange(e.target.value)}
-          max={toLocalDateString()}
-          className="text-[11px] bg-transparent border border-border rounded px-1 py-0 text-foreground w-[7.5rem] tabular-nums"
-        />
+        <>
+          <input
+            type="date"
+            value={sessionDate}
+            onChange={(e) => handleDateChange(e.target.value)}
+            max={toLocalDateString()}
+            className="text-[11px] bg-transparent border border-border rounded px-1 py-0 text-foreground w-[7.5rem] tabular-nums"
+          />
+          <button
+            onClick={() => setReplayArming(!replayArming)}
+            title={replayArming ? "Cancel bar pick" : "Start at a bar"}
+            aria-pressed={replayArming}
+            className={cn(
+              "p-0.5 rounded",
+              replayArming
+                ? "bg-red-500/20 text-red-400"
+                : "text-muted-foreground hover:bg-secondary hover:text-foreground",
+            )}
+          >
+            <Crosshair className="h-3.5 w-3.5" />
+          </button>
+          <button
+            onClick={requestRandomReplay}
+            title="Start at a random bar"
+            className="p-0.5 rounded text-muted-foreground hover:bg-secondary hover:text-foreground"
+          >
+            <Shuffle className="h-3.5 w-3.5" />
+          </button>
+        </>
       ) : (
         replayCursorTimestamp != null && (
           <span className="text-[11px] font-mono text-orange-400 tabular-nums">

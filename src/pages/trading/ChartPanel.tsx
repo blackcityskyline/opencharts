@@ -49,6 +49,7 @@ import type { ZOrderMove } from "../../lib/indicator-plugins/instances.ts";
 import type { IndicatorType } from "../../lib/indicator-plugins/registry.ts";
 import { cn } from "../../lib/utils.ts";
 import { api } from "../../services/api.ts";
+import { useTradingStore } from "../../services/store.tsx";
 import { queryKeys } from "../../services/queries.ts";
 import type { Candle, Order, Position, Symbol } from "../../services/schemas.ts";
 import { toast } from "../../services/toast.ts";
@@ -64,6 +65,8 @@ import {
 import { ChartContextMenu } from "./ChartContextMenu.tsx";
 import { ChartSettingsDialog } from "./ChartSettingsDialog.tsx";
 import { IndicatorLegends } from "./IndicatorLegends.tsx";
+import { startReplayAtBar } from "./replay-actions.ts";
+import { barTimeToSec, randomBarTime } from "./replay-start.ts";
 import {
   DrawingContextMenu,
   DrawingFloatingToolbar,
@@ -1159,6 +1162,14 @@ export function ChartPanel({
   const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const watermarkRef = useRef<ITextWatermarkPluginApi<Time> | null>(null);
   const replayMarkersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
+  const replayArming = useTradingStore((s) => s.replayArming);
+  const replayRandomRequest = useTradingStore((s) => s.replayRandomRequest);
+  const armingRef = useRef(replayArming);
+  const [armingX, setArmingX] = useState<number | null>(null);
+
+  useEffect(() => {
+    armingRef.current = replayArming;
+  }, [replayArming]);
   const priceLineRef = useRef<IPriceLine[]>([]);
   const drawingManagerRef = useRef<DrawingToolsManager | null>(null);
   // Current timeframe mirrored in a ref so the persistent chart's history
@@ -1345,6 +1356,17 @@ export function ChartPanel({
     return extra.length === 0 ? candles : [...extra, ...candles];
   }, [historicalExtra, candles, selectedSymbol, timeframe]);
   const { chartData, volumeData } = useChartData(allCandles, colors);
+
+  // The random-bar button lives in the replay HUD, which has no candles; the
+  // request counter reaches the chart, which does.
+  const lastRandomRequestRef = useRef(replayRandomRequest);
+  useEffect(() => {
+    if (replayRandomRequest === lastRandomRequestRef.current) return;
+    lastRandomRequestRef.current = replayRandomRequest;
+    const barSec = randomBarTime(allCandles);
+    const accountId = useTradingStore.getState().activeAccountId;
+    if (barSec != null && accountId) startReplayAtBar(accountId, barSec);
+  }, [replayRandomRequest, allCandles]);
 
   const {
     newsConfig,
@@ -1623,6 +1645,7 @@ export function ChartPanel({
     chart.subscribeCrosshairMove((param) => {
       if (!param?.time) {
         restoreLegendOnLeave(legendRestoredRef, lastCandleRef, legendVolRef, setLegend);
+        if (armingRef.current) setArmingX(null);
         return;
       }
       legendRestoredRef.current = false;
@@ -1631,6 +1654,16 @@ export function ChartPanel({
         const vol = param.seriesData.get(volumeSeries) as HistogramData<Time> | undefined;
         setLegend(candleToLegend(data, vol?.value || 0));
       }
+      if (armingRef.current) setArmingX(param.point?.x ?? null);
+    });
+
+    // Market simulator: while armed, a click on a bar starts replay there.
+    chart.subscribeClick((param) => {
+      if (!armingRef.current || !param.time) return;
+      const barSec = barTimeToSec(param.time);
+      const activeId = useTradingStore.getState().activeAccountId;
+      if (barSec == null || !activeId) return;
+      startReplayAtBar(activeId, barSec);
     });
 
     // Handle resize
@@ -2170,6 +2203,15 @@ export function ChartPanel({
 
       {/* Chart container — cursor is managed imperatively by DrawingToolsManager */}
       <div ref={containerRef} className="w-full h-full" onContextMenu={handleChartContextMenu} />
+
+      {/* Market simulator pick line — follows the pointer until a click starts
+          replay on that bar. */}
+      {replayArming && armingX != null && (
+        <div
+          className="pointer-events-none absolute inset-y-0 z-20 w-px bg-red-500/80"
+          style={{ left: armingX }}
+        />
+      )}
 
       {/* Left vertical tool rail (TradingView-style grouped flyouts) */}
       <DrawingToolRail drawingTool={drawingTool} onDrawingTool={(t) => onDrawingToolSelect?.(t)} />

@@ -1,0 +1,31 @@
+import { api } from "../../services/api.ts";
+import { useTradingStore } from "../../services/store.tsx";
+import { toast } from "../../services/toast.ts";
+import { replayDateForBar } from "./replay-start.ts";
+
+/**
+ * One entry point for every replay start. A clicked or random bar chooses the
+ * session date from that bar and then seeks the cursor onto it; the calendar
+ * starts at the usual warmup point.
+ */
+
+function begin(accountId: string, date: string): Promise<{ speed: number }> {
+  const { replaySpeed, selectedSymbol } = useTradingStore.getState();
+  useTradingStore.getState().setReplaySessionDate(date);
+  return api.replayStart(accountId, date, replaySpeed, selectedSymbol);
+}
+
+function failed(): void {
+  toast.error("Replay", "Could not start replay for that day");
+}
+
+export function startReplayOnDate(accountId: string, date: string): void {
+  begin(accountId, date).catch(failed);
+}
+
+export function startReplayAtBar(accountId: string, barSec: number): void {
+  const date = replayDateForBar(barSec);
+  begin(accountId, date)
+    .then(() => api.replaySeek(accountId, date, new Date(barSec * 1000).toISOString()))
+    .catch(failed);
+}

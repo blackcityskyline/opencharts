@@ -306,6 +306,10 @@ interface TradingState {
   replayCursorTimestamp: number | null;
   /** Session date (YYYY-MM-DD) of the active replay, set when replay starts. */
   replaySessionDate: string | null;
+  /** Market simulator armed: the next chart click starts replay on that bar. */
+  replayArming: boolean;
+  /** Bumped by the random-bar button; the chart picks a loaded bar and starts. */
+  replayRandomRequest: number;
 
   setActiveAccount: (id: string) => void;
   loadAccounts: () => Promise<void>;
@@ -320,6 +324,8 @@ interface TradingState {
   setPositions: (positions: Position[]) => void;
   setOrders: (orders: Order[]) => void;
   setReplaySessionDate: (date: string | null) => void;
+  setReplayArming: (arming: boolean) => void;
+  requestRandomReplay: () => void;
   /** Bump replay version and update replay state — call on ReplayStateChanged WS events */
   onReplayStateChanged: (
     action: string,
@@ -343,6 +349,8 @@ export const useTradingStore = create<TradingState>((set, get) => ({
   replaySpeed: 1,
   replayCursorTimestamp: null,
   replaySessionDate: null,
+  replayArming: false,
+  replayRandomRequest: 0,
 
   setActiveAccount: (id) => {
     safeStorage.setItem("active_account", id);
@@ -489,6 +497,9 @@ export const useTradingStore = create<TradingState>((set, get) => ({
   setPositions: (positions) => set({ positions }),
   setOrders: (orders) => set({ orders }),
   setReplaySessionDate: (date) => set({ replaySessionDate: date }),
+  setReplayArming: (arming) => set({ replayArming: arming }),
+  requestRandomReplay: () =>
+    set((state) => ({ replayRandomRequest: state.replayRandomRequest + 1 })),
 
   onReplayStateChanged: (action, opts) => {
     set((state) => nextReplayState(state, action, opts));
@@ -509,7 +520,7 @@ function replayPausedAfter(action: string, prevPaused: boolean): boolean {
 function nextReplayState(
   state: Pick<
     TradingState,
-    "replayVersion" | "replayPaused" | "replaySpeed" | "replayCursorTimestamp" | "replaySessionDate"
+    "replayVersion" | "replayPaused" | "replaySpeed" | "replayCursorTimestamp" | "replaySessionDate" | "replayArming"
   >,
   action: string,
   opts?: { speed?: number; cursorTimestamp?: number },
@@ -524,6 +535,8 @@ function nextReplayState(
       ? null
       : (opts?.cursorTimestamp ?? state.replayCursorTimestamp),
     replaySessionDate: isStopped ? null : state.replaySessionDate,
+    // A start consumes the pick; a stop cannot leave the chart armed.
+    replayArming: isStopped || action === "started" ? false : state.replayArming,
     liveCandleUpdates: {},
   };
 }

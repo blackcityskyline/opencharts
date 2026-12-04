@@ -60,7 +60,7 @@ and there is no seconds support. Favourites decide which intervals render.
 `REPLAY_ENABLED` is on, but replay locks the timeframe to 1m, the HUD is its
 own colour scheme, and indicators are rendered from the full buffer.
 
-- [ ] **3.1** Start point by clicking a candle: arm "market simulator", show a
+- [x] **3.1** Start point by clicking a candle: arm "market simulator", show a
   red vertical line following the pointer, and on click start replay at that
   bar. Keep the calendar/date picker. Add Random bar (uniform pick over the
   loaded range). One shared `startReplayAt(time)` path for all three. —
