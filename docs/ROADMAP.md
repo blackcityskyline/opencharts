@@ -51,7 +51,7 @@ and there is no seconds support. Favourites decide which intervals render.
   only, with the label in the tooltip. Use the closest `ssid_chart` analogue
   (`lucide-react`'s `LineChart`/`ChartNoAxesCombined`), not the text. —
   `style(toolbar): indicators are a glyph, not a labelled button`
-- [ ] **2.2** Watchlist gets the star, TradingView Analysis loses it. Check the
+- [x] **2.2** Watchlist gets the star, TradingView Analysis loses it. Check the
   right-panel toggle block and every other place the star is used, so no panel
   ends up with a duplicate glyph. — `fix(toolbar): star belongs to the watchlist`
 

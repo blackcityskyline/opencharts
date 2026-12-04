@@ -5,13 +5,13 @@ import {
   ArrowRight,
   ArrowUpDown,
   ArrowUpRight,
-  BarChart3,
   CalendarDays,
   ChevronDown,
   Circle,
   Clock,
   Crosshair,
   Equal,
+  Gauge,
   Info,
   Layers,
   Layers3,
@@ -544,7 +544,7 @@ export function ChartToolbarTools({
         onClick={() => onRightPanel("dom")}
       />
       <ToolButton
-        icon={BarChart3}
+        icon={Star}
         tooltip="Watchlist"
         active={showRightPanel && rightPanel === "watchlist"}
         onClick={() => onRightPanel("watchlist")}
@@ -559,7 +559,7 @@ export function ChartToolbarTools({
         />
       )}
       <ToolButton
-        icon={Star}
+        icon={Gauge}
         tooltip="TradingView Analysis"
         active={showRightPanel && rightPanel === "tv-analysis"}
         onClick={() => onRightPanel("tv-analysis")}
