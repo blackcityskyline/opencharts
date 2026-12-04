@@ -125,6 +125,8 @@ export function TradingPage() {
   >("order");
   const [showRightPanel, setShowRightPanel] = useState(true);
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
+  /** The replay setup/transport panel in the bottom bar, toggled from the top glyph. */
+  const [replaySetupOpen, setReplaySetupOpen] = useState(false);
 
   // ── Vertical resize: chart vs bottom panel ──
   // The panel may be dragged all the way down: only its tab/tool row stays.
@@ -202,6 +204,8 @@ export function TradingPage() {
     symbolInfo,
     isReplaying,
     replayAccountId: activeAccountId,
+    replaySetupOpen,
+    onToggleReplaySetup: () => setReplaySetupOpen((open) => !open),
     activePlugins,
     onTogglePlugin: handleTogglePlugin,
     onSetIndicators: setIndicators,

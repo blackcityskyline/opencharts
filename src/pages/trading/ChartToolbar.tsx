@@ -12,6 +12,7 @@ import {
   Crosshair,
   Equal,
   Gauge,
+  History,
   Info,
   Layers,
   Layers3,
@@ -107,8 +108,11 @@ export interface ChartToolbarProps {
     commission?: number;
   };
   isReplaying?: boolean;
-  /** Account whose sessions can be replayed — mounts the replay HUD when set. */
+  /** Account whose sessions can be replayed — shows the replay glyph button. */
   replayAccountId?: string | null;
+  /** Replay setup panel is open in the bottom bar. */
+  replaySetupOpen?: boolean;
+  onToggleReplaySetup?: () => void;
   activePlugins?: string[];
   onTogglePlugin?: (id: string) => void;
   /** Replace the full indicator list (template load). Enables the templates menu. */
@@ -129,7 +133,10 @@ export function ChartToolbar({
   onTimeframeChange,
   tick,
   symbolInfo,
+  isReplaying = false,
   replayAccountId,
+  replaySetupOpen = false,
+  onToggleReplaySetup,
 }: ChartToolbarProps) {
   const [showSymbolSearch, setShowSymbolSearch] = useState(false);
   const [symbolFilter, setSymbolFilter] = useState("");
@@ -330,13 +337,24 @@ export function ChartToolbar({
         </div>
       )}
 
-      {/* Session replay controls — disabled until the feature is QA'd */}
+      {/* Session replay — one glyph; the setup panel lives in the bottom bar.
+          Accent marks "replay is running", neutral means idle. */}
       {REPLAY_ENABLED && replayAccountId != null && (
-        <ReplayHUD
-          accountId={replayAccountId}
-          timeframe={timeframe}
-          onTimeframeChange={onTimeframeChange}
-        />
+        <button
+          type="button"
+          onClick={onToggleReplaySetup}
+          aria-label="Replay"
+          aria-pressed={replaySetupOpen || isReplaying}
+          title={isReplaying ? "Replay controls" : "Replay setup"}
+          className={cn(
+            "ml-1 shrink-0 rounded-md p-1.5 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary",
+            isReplaying
+              ? "bg-primary/15 text-primary"
+              : "text-muted-foreground hover:bg-secondary hover:text-foreground",
+          )}
+        >
+          <History className="h-4 w-4" />
+        </button>
       )}
 
     </ScrollHint>
@@ -460,9 +478,24 @@ export function ChartToolbarTools({
   onCycleMagnet,
   stayInDrawingMode = false,
   onToggleStayInDrawingMode,
+  replayAccountId,
+  replaySetupOpen = false,
+  timeframe,
+  onTimeframeChange,
 }: ChartToolbarProps) {
   return (
     <div className="flex items-center gap-0.5">
+      {/* Replay setup + transport. Opened from the glyph in the top bar so the
+          top row keeps one control; the panel itself sits down here. */}
+      {REPLAY_ENABLED && replayAccountId != null && replaySetupOpen && (
+        <div className="mr-1 border-r border-border pr-1">
+          <ReplayHUD
+            accountId={replayAccountId}
+            timeframe={timeframe}
+            onTimeframeChange={onTimeframeChange}
+          />
+        </div>
+      )}
       {/* Chart layout templates (save/load/autosave) */}
       {onSetIndicators && onSetPlugins && (
         <ChartTemplatesMenu

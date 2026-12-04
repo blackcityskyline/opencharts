@@ -153,7 +153,7 @@ own colour scheme, and indicators are rendered from the full buffer.
 
 ## 10. Replay button and media-player bar
 
-- [ ] **10.1** Replace the replay label/controls in the top bar with one glyph
+- [x] **10.1** Replace the replay label/controls in the top bar with one glyph
   button (playback icon) that is accent-coloured only while replay is active.
   Clicking toggles replay setup; every other control moves to the bottom bar. —
   `feat(replay): one replay button in the top bar`
