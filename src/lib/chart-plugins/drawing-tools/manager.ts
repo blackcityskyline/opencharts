@@ -6,6 +6,7 @@ import type {
   MagnetMode,
 } from "../../../pages/trading/constants";
 import { DrawingsPrimitive } from "./drawings-primitive";
+import { uid } from "../../uid.ts";
 import { dist, type Pt, snapAngle } from "./geometry";
 import { hitTest } from "./hit-test";
 import { makeResolveCtx, type ResolveCtx, resolveEntry, timeToX, xToTime } from "./resolve";
@@ -304,7 +305,7 @@ export class DrawingToolsManager {
       return this.makePosition(tool === "long-position" ? "long" : "short", p1, p2);
     }
     const base = {
-      id: crypto.randomUUID(),
+      id: uid(),
       color: tool === "trendline" ? "#2196F3" : "#f0b90b",
       createdTf: this.timeframe,
     };
@@ -331,7 +332,7 @@ export class DrawingToolsManager {
     const entry = p1.price;
     const target = p2.price;
     return {
-      id: crypto.randomUUID(),
+      id: uid(),
       type: "position",
       side,
       color: side === "long" ? "#089981" : "#f23645",
@@ -571,7 +572,7 @@ export class DrawingToolsManager {
   private offsetCopy(d: DrawingLine, dt: number): DrawingLine {
     return {
       ...d,
-      id: crypto.randomUUID(),
+      id: uid(),
       time: d.time != null ? d.time + dt : undefined,
       time2: d.time2 != null ? d.time2 + dt : undefined,
       time3: d.time3 != null ? d.time3 + dt : undefined,

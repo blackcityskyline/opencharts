@@ -46,6 +46,7 @@ import { TooltipPrimitive } from "../../lib/chart-plugins/tooltip/tooltip.ts";
 import type { IndicatorInstance } from "../../lib/indicator-plugins/types.ts";
 import type { ZOrderMove } from "../../lib/indicator-plugins/instances.ts";
 import type { IndicatorType } from "../../lib/indicator-plugins/registry.ts";
+import { uid } from "../../lib/uid.ts";
 import { cn } from "../../lib/utils.ts";
 import { api } from "../../services/api.ts";
 import { useTradingStore } from "../../services/store.tsx";
@@ -1399,7 +1400,7 @@ export function ChartPanel({
     const offsetSec = ((TF_INTERVAL_MS[timeframe] ?? 60_000) / 1000) * 5;
     onAddDrawing({
       ...d,
-      id: crypto.randomUUID(),
+      id: uid(),
       time: d.time != null ? d.time + offsetSec : undefined,
       time2: d.time2 != null ? d.time2 + offsetSec : undefined,
     });
@@ -1529,7 +1530,7 @@ export function ChartPanel({
     (price: number) => {
       const rounded = parseFloat(price.toFixed(pipDigits));
       onAddDrawing({
-        id: crypto.randomUUID(),
+        id: uid(),
         type: "horizontal",
         price: rounded,
         color: "#f0b90b",

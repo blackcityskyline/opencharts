@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { DrawingToolsManager } from "@/lib/chart-plugins/drawing-tools/manager";
 import { hitTest } from "@/lib/chart-plugins/drawing-tools/hit-test";
 import type { ResolvedEntry } from "@/lib/chart-plugins/drawing-tools/types";
 import type { DrawingLine } from "@/pages/trading/constants";
@@ -125,5 +126,90 @@ describe("rectangle resize handles", () => {
 
   it("still returns nothing outside the rectangle", () => {
     expect(hitAt(rectangle(), 500, 500)).toBeNull();
+  });
+});
+
+// The deployed terminal is served over plain HTTP on a LAN IP, which is not a
+// secure context: `crypto.randomUUID` is undefined there. Drawing used to call
+// it directly, so every placement threw before onAdd and nothing ever drew.
+describe("drawing placement without crypto.randomUUID", () => {
+  function makeManager(onAdd: (d: DrawingLine) => void): DrawingToolsManager {
+    const timeScale = {
+      width: () => 400,
+      height: () => 20,
+      timeToCoordinate: (t: number) => t,
+      coordinateToTime: (x: number) => 1_000 + Math.round(x),
+      coordinateToLogical: (x: number) => x,
+      logicalToCoordinate: (x: number) => x,
+    };
+    const chart = { timeScale: () => timeScale };
+    const series = {
+      data: () => [],
+      coordinateToPrice: (y: number) => 100 - y / 10,
+      priceToCoordinate: (p: number) => (100 - p) * 10,
+      attachPrimitive: () => {},
+      detachPrimitive: () => {},
+    };
+    const container = {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      getBoundingClientRect: () => ({
+        left: 0,
+        top: 0,
+        right: 400,
+        bottom: 300,
+        width: 400,
+        height: 300,
+        x: 0,
+        y: 0,
+      }),
+      style: {},
+    };
+    return new DrawingToolsManager({
+      chart: chart as never,
+      series: series as never,
+      container: container as never,
+      intervalSec: 60,
+      timeframe: "1m",
+      callbacks: {
+        onAdd,
+        onUpdate: () => {},
+        onRemove: () => {},
+        onToolFinished: () => {},
+      },
+    });
+  }
+
+  it("commits a trendline when the drag ends", () => {
+    const real = globalThis.crypto.randomUUID;
+    // @ts-expect-error — simulating a non-secure (plain-HTTP) context
+    globalThis.crypto.randomUUID = undefined;
+    try {
+      const added: DrawingLine[] = [];
+      const manager = makeManager((d) => added.push(d));
+      const call = (name: string, clientX: number, clientY: number) =>
+        (
+          manager as unknown as Record<string, (e: MouseEvent) => void>
+        )[name]!({
+          button: 0,
+          clientX,
+          clientY,
+          shiftKey: false,
+          preventDefault: () => {},
+          stopPropagation: () => {},
+        } as MouseEvent);
+
+      manager.setTool("trendline");
+      call("handleMouseDown", 50, 50);
+      call("handleMouseMove", 160, 120);
+      call("handleMouseUp", 160, 120);
+
+      expect(added).toHaveLength(1);
+      expect(added[0]?.type).toBe("trendline");
+      expect(typeof added[0]?.id).toBe("string");
+      manager.destroy();
+    } finally {
+      globalThis.crypto.randomUUID = real;
+    }
   });
 });
