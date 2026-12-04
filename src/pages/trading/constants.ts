@@ -54,62 +54,132 @@ export function timeframeMeta(tf: Timeframe): TimeframeMeta {
  */
 export const REPLAY_ENABLED = true;
 
-export const CHART_COLORS = {
-  dark: {
-    background: "#0b0e14",
-    text: "#9298a5",
-    grid: "#151923",
-    crosshair: "#555c68",
-    up: "#0ecb81",
-    down: "#f6465d",
-    borderUp: "#0ecb81",
-    borderDown: "#f6465d",
-    wickUp: "#0ecb81",
-    wickDown: "#f6465d",
-    volumeUp: "rgba(14, 203, 129, 0.18)",
-    volumeDown: "rgba(246, 70, 93, 0.18)",
-    bidLine: "#0ecb81",
-    askLine: "#f6465d",
-    bidLabelBg: "#0ecb81",
-    askLabelBg: "#f6465d",
-    watermark: "rgba(255, 255, 255, 0.03)",
-    lastPriceUp: "#0ecb81",
-    lastPriceDown: "#f6465d",
-    orderLine: "#f0b90b",
-    positionLong: "#0ecb81",
-    positionShort: "#f6465d",
-    tpLine: "#0ecb81",
-    slLine: "#f6465d",
-  },
-  light: {
-    background: "#ffffff",
-    text: "#5d6068",
-    grid: "#f0f2f5",
-    crosshair: "#999",
-    up: "#0ecb81",
-    down: "#f6465d",
-    borderUp: "#0ecb81",
-    borderDown: "#f6465d",
-    wickUp: "#0ecb81",
-    wickDown: "#f6465d",
-    volumeUp: "rgba(14, 203, 129, 0.25)",
-    volumeDown: "rgba(246, 70, 93, 0.25)",
-    bidLine: "#0ecb81",
-    askLine: "#f6465d",
-    bidLabelBg: "#0ecb81",
-    askLabelBg: "#f6465d",
-    watermark: "rgba(0, 0, 0, 0.03)",
-    lastPriceUp: "#0ecb81",
-    lastPriceDown: "#f6465d",
-    orderLine: "#f0b90b",
-    positionLong: "#0ecb81",
-    positionShort: "#f6465d",
-    tpLine: "#0ecb81",
-    slLine: "#f6465d",
-  },
+/** Colours the chart canvas and its series are painted with. */
+export interface ChartColors {
+  background: string;
+  text: string;
+  grid: string;
+  crosshair: string;
+  up: string;
+  down: string;
+  borderUp: string;
+  borderDown: string;
+  wickUp: string;
+  wickDown: string;
+  volumeUp: string;
+  volumeDown: string;
+  bidLine: string;
+  askLine: string;
+  bidLabelBg: string;
+  askLabelBg: string;
+  watermark: string;
+  lastPriceUp: string;
+  lastPriceDown: string;
+  orderLine: string;
+  positionLong: string;
+  positionShort: string;
+  tpLine: string;
+  slLine: string;
+}
+
+/**
+ * A named palette: the chart colours plus the UI tokens surrounding it.
+ * `CHART_COLORS` is derived from these, so every theme change has one source.
+ */
+export interface ChartTheme {
+  id: string;
+  label: string;
+  colors: ChartColors;
+  /** Panel surface behind the chart. */
+  panel: string;
+  /** Hairline between panels. */
+  border: string;
+  /** Primary action colour. */
+  accent: string;
+  /** Replay transport: idle chrome, its text, and the active accent. */
+  replay: { chrome: string; text: string; active: string };
+}
+
+const DARK_CHART_COLORS: ChartColors = {
+  background: "#0b0e14",
+  text: "#9298a5",
+  grid: "#151923",
+  crosshair: "#555c68",
+  up: "#0ecb81",
+  down: "#f6465d",
+  borderUp: "#0ecb81",
+  borderDown: "#f6465d",
+  wickUp: "#0ecb81",
+  wickDown: "#f6465d",
+  volumeUp: "rgba(14, 203, 129, 0.18)",
+  volumeDown: "rgba(246, 70, 93, 0.18)",
+  bidLine: "#0ecb81",
+  askLine: "#f6465d",
+  bidLabelBg: "#0ecb81",
+  askLabelBg: "#f6465d",
+  watermark: "rgba(255, 255, 255, 0.03)",
+  lastPriceUp: "#0ecb81",
+  lastPriceDown: "#f6465d",
+  orderLine: "#f0b90b",
+  positionLong: "#0ecb81",
+  positionShort: "#f6465d",
+  tpLine: "#0ecb81",
+  slLine: "#f6465d",
 };
 
-export type ChartColors = (typeof CHART_COLORS)["dark"];
+const LIGHT_CHART_COLORS: ChartColors = {
+  background: "#ffffff",
+  text: "#5d6068",
+  grid: "#f0f2f5",
+  crosshair: "#999",
+  up: "#0ecb81",
+  down: "#f6465d",
+  borderUp: "#0ecb81",
+  borderDown: "#f6465d",
+  wickUp: "#0ecb81",
+  wickDown: "#f6465d",
+  volumeUp: "rgba(14, 203, 129, 0.25)",
+  volumeDown: "rgba(246, 70, 93, 0.25)",
+  bidLine: "#0ecb81",
+  askLine: "#f6465d",
+  bidLabelBg: "#0ecb81",
+  askLabelBg: "#f6465d",
+  watermark: "rgba(0, 0, 0, 0.03)",
+  lastPriceUp: "#0ecb81",
+  lastPriceDown: "#f6465d",
+  orderLine: "#f0b90b",
+  positionLong: "#0ecb81",
+  positionShort: "#f6465d",
+  tpLine: "#0ecb81",
+  slLine: "#f6465d",
+};
+
+export const CHART_THEMES = {
+  dark: {
+    id: "dark",
+    label: "Midnight",
+    colors: DARK_CHART_COLORS,
+    panel: "#0b0e14",
+    border: "#1f2430",
+    accent: "#f0b90b",
+    replay: { chrome: "#23262f", text: "#9298a5", active: "#f0b90b" },
+  },
+  light: {
+    id: "light",
+    label: "Paper",
+    colors: LIGHT_CHART_COLORS,
+    panel: "#ffffff",
+    border: "#e5e7eb",
+    accent: "#f0b90b",
+    replay: { chrome: "#eceef2", text: "#5d6068", active: "#f0b90b" },
+  },
+} satisfies Record<string, ChartTheme>;
+
+/** Palette the chart canvas reads; each entry is a `CHART_THEMES` colour set. */
+export const CHART_COLORS = {
+  dark: CHART_THEMES.dark.colors,
+  light: CHART_THEMES.light.colors,
+} as const;
 
 /**
  * Per-user color overrides (Chart Settings → Colors). Empty string = use the

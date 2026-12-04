@@ -117,7 +117,7 @@ own colour scheme, and indicators are rendered from the full buffer.
 
 ## 7. Themes
 
-- [ ] **7.1** Introduce `ChartTheme` (tokens for background, text, grid,
+- [x] **7.1** Introduce `ChartTheme` (tokens for background, text, grid,
   up/down, panels, accent, replay chrome) and move `CHART_COLORS` behind it.
   Keep the current palette as the default theme; no visual change. —
   `refactor(theme): one theme object behind the chart colours`

@@ -5,6 +5,7 @@ import {
 } from "../hooks/useChartPreferences.ts";
 import {
   CHART_COLORS,
+  CHART_THEMES,
   mergeChartColors,
   type ChartColorOverrides,
 } from "../pages/trading/constants.ts";
@@ -28,6 +29,37 @@ const overrides = (patch: Partial<ChartColorOverrides> = {}): ChartColorOverride
   candleWickUpColor: "",
   candleWickDownColor: "",
   ...patch,
+});
+
+describe("chart themes", () => {
+  it("keeps the existing palettes as the default themes", () => {
+    expect(CHART_THEMES.dark.colors).toBe(CHART_COLORS.dark);
+    expect(CHART_THEMES.light.colors).toBe(CHART_COLORS.light);
+    expect(CHART_THEMES.dark.colors.up).toBe("#0ecb81");
+    expect(CHART_THEMES.dark.colors.down).toBe("#f6465d");
+    expect(CHART_THEMES.light.colors.background).toBe("#ffffff");
+  });
+
+  it("gives every theme the chart and chrome tokens", () => {
+    for (const theme of Object.values(CHART_THEMES)) {
+      expect(theme.id).toBeTruthy();
+      expect(theme.label.length).toBeGreaterThan(2);
+      const tokens = [
+        theme.colors.background,
+        theme.colors.text,
+        theme.colors.grid,
+        theme.colors.up,
+        theme.colors.down,
+        theme.panel,
+        theme.border,
+        theme.accent,
+        theme.replay.chrome,
+        theme.replay.text,
+        theme.replay.active,
+      ];
+      for (const token of tokens) expect(token).toMatch(/^#[0-9a-f]{3,8}$/i);
+    }
+  });
 });
 
 describe("candle part colours", () => {
