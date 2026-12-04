@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type AriaRole, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { cn } from "../lib/utils.ts";
 import { shouldShowScrollHint } from "../lib/scroll-hint.ts";
@@ -13,9 +13,16 @@ import { shouldShowScrollHint } from "../lib/scroll-hint.ts";
 export function ScrollHint({
   children,
   className,
+  wrapperClassName,
+  role,
+  ariaLabel,
 }: {
   children: ReactNode;
   className?: string;
+  wrapperClassName?: string;
+  /** Passed to the scroller when the row carries a widget role (tablist). */
+  role?: AriaRole;
+  ariaLabel?: string;
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const [show, setShow] = useState(false);
@@ -52,8 +59,13 @@ export function ScrollHint({
   };
 
   return (
-    <div className="relative min-w-0">
-      <div ref={scrollerRef} className={cn("overflow-x-auto no-scrollbar", className)}>
+    <div className={cn("relative min-w-0", wrapperClassName)}>
+      <div
+        ref={scrollerRef}
+        className={cn("overflow-x-auto no-scrollbar", className)}
+        role={role}
+        aria-label={ariaLabel}
+      >
         {children}
       </div>
       {show && (

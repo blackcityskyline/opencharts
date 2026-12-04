@@ -29,6 +29,7 @@ import { computeLivePnl, computeLivePrice } from "../../lib/livePnl.ts";
 import { safeStorage } from "../../lib/safe-storage.ts";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
 import { useReplayPaperStore } from "./replay-paper.ts";
+import { ScrollHint } from "../../components/ScrollHint.tsx";
 
 type TradingActionError = {
   error?: { message?: string };
@@ -250,7 +251,10 @@ export function BottomPanel({
     >
       {/* Tab bar — tabs scroll, the tool row stays put on the right */}
       <div className="flex h-7 items-center border-b border-border bg-card text-xs shrink-0">
-        <div className="flex h-full items-center gap-0.5 px-2 flex-1 min-w-0 overflow-x-auto no-scrollbar">
+        <ScrollHint
+          wrapperClassName="flex-1 min-w-0"
+          className="flex h-full items-center gap-0.5 px-2"
+        >
         {visibleTabs.map((t) => (
           <button
             key={t.key}
@@ -300,7 +304,7 @@ export function BottomPanel({
               {activeAccount.label || accountId?.slice(0, 8)}
             </span>
           )}
-        </div>
+        </ScrollHint>
 
         {toolbar && (
           <div className="hidden md:flex h-full items-center shrink-0 pl-1 pr-0.5 border-l border-border/60">

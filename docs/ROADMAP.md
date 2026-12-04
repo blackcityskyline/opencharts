@@ -147,7 +147,7 @@ own colour scheme, and indicators are rendered from the full buffer.
   end of a horizontally overflowing row, translucent accent background, hides
   when scrolled to the end. Wheel/trackpad scroll still works. —
   `feat(ui): scroll arrow for overflowing horizontal rows`
-- [ ] **9.2** Apply it to the toolbar rows and the bottom-panel tab row; audit
+- [x] **9.2** Apply it to the toolbar rows and the bottom-panel tab row; audit
   for other `overflow-x-auto` rows (panels, tables) and use the same wrapper. —
   `feat(ui): apply the scroll hint to the top and bottom rows`
 

@@ -1,6 +1,7 @@
 import { Star } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { cn } from "../../lib/utils.ts";
+import { ScrollHint } from "../../components/ScrollHint.tsx";
 import { safeStorage } from "../../lib/safe-storage.ts";
 import { MarketRiskBadge } from "../compliance/index.ts";
 import { formatPrice } from "./format.ts";
@@ -98,7 +99,12 @@ export function HlWatchlist({ symbols, ticks, selectedSymbol, onSelect }: Watchl
         />
       </div>
 
-      <div role="tablist" aria-label="Market categories" className="flex gap-1 overflow-x-auto border-b border-border px-2 py-1 text-[10px]">
+      <ScrollHint
+        wrapperClassName="border-b border-border text-[10px]"
+        className="flex gap-1 px-2 py-1"
+        role="tablist"
+        ariaLabel="Market categories"
+      >
         {TABS.map((t, i) => {
           const selected = filter === t.id;
           return (
@@ -124,7 +130,7 @@ export function HlWatchlist({ symbols, ticks, selectedSymbol, onSelect }: Watchl
             </button>
           );
         })}
-      </div>
+      </ScrollHint>
 
       <div
         ref={scroller}

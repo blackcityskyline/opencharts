@@ -57,6 +57,7 @@ import {
   toggleFavorite,
   toggleFavoriteKeepingActive,
 } from "./timeframe-favorites.ts";
+import { ScrollHint } from "../../components/ScrollHint.tsx";
 import { ChartTemplatesMenu } from "./ChartTemplatesMenu.tsx";
 import { IndicatorMenu } from "./IndicatorMenu.tsx";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
@@ -163,7 +164,10 @@ export function ChartToolbar({
     : "--";
 
   return (
-    <div className="flex items-center gap-1 px-2 py-1 border-b border-border/40 bg-card text-xs shrink-0 overflow-x-auto md:overflow-visible flex-nowrap no-scrollbar">
+    <ScrollHint
+      wrapperClassName="shrink-0 border-b border-border/40 bg-card"
+      className="flex items-center gap-1 px-2 py-1 text-xs flex-nowrap md:overflow-visible"
+    >
       {/* Symbol Selector — TradingView style */}
       <div className="relative shrink-0">
         <button
@@ -335,7 +339,7 @@ export function ChartToolbar({
         />
       )}
 
-    </div>
+    </ScrollHint>
   );
 }
 

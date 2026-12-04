@@ -5,6 +5,7 @@ import { formatNumber, cn } from "../../lib/utils.ts";
 import { toast } from "../../services/toast.ts";
 import { safeStorage } from "../../lib/safe-storage.ts";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
+import { ScrollHint } from "../../components/ScrollHint.tsx";
 
 // The Hyperliquid watchlist (categories, search, windowing, risk badges) is
 // loaded on demand so it never reaches the default demo bundle.
@@ -108,7 +109,10 @@ function GenericWatchlistPanel({
           className="w-full text-xs"
         />
       </div>
-      <div className="flex gap-1 px-2 py-1 border-b border-border overflow-x-auto text-[10px]">
+      <ScrollHint
+        wrapperClassName="border-b border-border text-[10px]"
+        className="flex gap-1 px-2 py-1"
+      >
         <button
           onClick={() => setSelectedCat(null)}
           className={cn(
@@ -142,7 +146,7 @@ function GenericWatchlistPanel({
             {c}
           </button>
         ))}
-      </div>
+      </ScrollHint>
       <div className="flex-1 overflow-y-auto">
         {filtered.map((s) => {
           const t = ticks[s.name];
