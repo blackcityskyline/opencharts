@@ -222,7 +222,7 @@ served base, the same resample path replay already uses.
   interval independent of the chart`
 - [x] **13.3** Speed as a click dropdown (same custom builder as intervals)
   instead of a slider. — `feat(replay): pick the replay speed from a menu`
-- [ ] **13.4** One transport row under the chart: `<` back one bar,
+- [x] **13.4** One transport row under the chart: `<` back one bar,
   play/pause, `>` forward one bar, speed, replay interval, date glyph that
   opens a calendar and shows the chosen date beside it, follow-chart toggle
   (auto-scrolls when fewer than 10 bars remain on screen), exit `×`. —

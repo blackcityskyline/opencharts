@@ -314,6 +314,8 @@ interface TradingState {
   replayCursorTimestamp: number | null;
   /** Session date (YYYY-MM-DD) of the active replay, set when replay starts. */
   replaySessionDate: string | null;
+  /** Keep the chart scrolled to the replay cursor while it runs. */
+  replayFollowChart: boolean;
   /** Market simulator armed: the next chart click starts replay on that bar. */
   replayArming: boolean;
   /** Bumped by the random-bar button; the chart picks a loaded bar and starts. */
@@ -333,6 +335,7 @@ interface TradingState {
   setOrders: (orders: Order[]) => void;
   setReplaySessionDate: (date: string | null) => void;
   setReplaySecondsPerBar: (seconds: number) => void;
+  setReplayFollowChart: (follow: boolean) => void;
   setReplayBarInterval: (tf: Timeframe) => void;
   setReplayArming: (arming: boolean) => void;
   requestRandomReplay: () => void;
@@ -375,6 +378,7 @@ export const useTradingStore = create<TradingState>((set, get) => ({
   replayBarIntervalMs: replayBarIntervalMsFor(STORED_REPLAY_INTERVAL),
   replayCursorTimestamp: null,
   replaySessionDate: null,
+  replayFollowChart: true,
   replayArming: false,
   replayRandomRequest: 0,
 
@@ -524,6 +528,7 @@ export const useTradingStore = create<TradingState>((set, get) => ({
   setOrders: (orders) => set({ orders }),
   setReplaySessionDate: (date) => set({ replaySessionDate: date }),
   setReplaySecondsPerBar: (seconds) => set({ replaySecondsPerBar: seconds }),
+  setReplayFollowChart: (follow) => set({ replayFollowChart: follow }),
   setReplayBarInterval: (tf) => {
     safeStorage.setItem(REPLAY_INTERVAL_KEY, tf);
     set({ replayBarInterval: tf, replayBarIntervalMs: replayBarIntervalMsFor(tf) });

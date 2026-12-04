@@ -19,11 +19,13 @@ describe("replay transport", () => {
       <ReplayTransport accountId="acc-1" />,
     );
     expect(labels(container)).toEqual([
+      "Step back one bar",
       "Start replay",
-      "Step one bar",
+      "Step forward one bar",
       "Seconds per bar",
       "Replay bar interval",
-      "Session date",
+      "Replay start date",
+      "Follow chart",
       "Random bar",
       "Exit replay",
     ]);
@@ -35,21 +37,24 @@ describe("replay transport", () => {
       <ReplayTransport accountId="acc-1" />,
     );
     expect(labels(container)).toEqual([
+      "Step back one bar",
       "Pause replay",
-      "Step one bar",
+      "Step forward one bar",
       "Seconds per bar",
       "Replay bar interval",
-      "Session date",
+      "Replay start date",
+      "Follow chart",
       "Random bar",
       "Exit replay",
     ]);
 
     const byLabel = (label: string) =>
       container.querySelector<HTMLButtonElement | HTMLInputElement>(`[aria-label="${label}"]`)!;
-    expect(byLabel("Step one bar").disabled).toBe(false);
+    expect(byLabel("Step forward one bar").disabled).toBe(false);
+    expect(byLabel("Step back one bar").disabled).toBe(false);
     expect(byLabel("Exit replay").disabled).toBe(false);
-    // The session is fixed while it runs: date and the play button stay put.
-    expect(byLabel("Session date").disabled).toBe(true);
+    // The session is fixed while it runs: the date glyph stays put.
+    expect(byLabel("Replay start date").disabled).toBe(true);
   });
 
   it("changes the replay bar interval, never the chart interval", () => {
@@ -82,5 +87,25 @@ describe("replay transport", () => {
     act(() => fireEvent.change(typed, { target: { value: "0.3" } }));
     act(() => fireEvent.click(getByLabelText("Apply seconds per bar")));
     expect(useTradingStore.getState().replaySecondsPerBar).toBe(0.3);
+  });
+
+  it("toggles follow chart and shows the picked date beside the glyph", () => {
+    act(() =>
+      useTradingStore.setState({ isReplaying: false, replayFollowChart: true, replayCursorTimestamp: null }),
+    );
+    const { getByLabelText, queryByText } = render(<ReplayTransport accountId="acc-1" />);
+
+    // No date chosen yet: glyph only.
+    expect(queryByText(/^\d{4}-\d{2}-\d{2}$/)).toBeNull();
+
+    const follow = getByLabelText("Follow chart");
+    act(() => fireEvent.click(follow));
+    expect(useTradingStore.getState().replayFollowChart).toBe(false);
+    expect(follow.getAttribute("aria-pressed")).toBe("false");
+
+    act(() => fireEvent.click(getByLabelText("Replay start date")));
+    const input = getByLabelText("Session date");
+    act(() => fireEvent.change(input, { target: { value: "2026-11-20" } }));
+    expect(queryByText("2026-11-20")).not.toBeNull();
   });
 });

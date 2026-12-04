@@ -1,12 +1,15 @@
 import { useState, type CSSProperties } from "react";
 import {
+  CalendarDays,
   ChevronDown,
+  Crosshair,
   Pause,
   Play,
   Plus,
   Shuffle,
-  Square,
+  StepBack,
   StepForward,
+  X,
 } from "lucide-react";
 import { cn, toLocalDateString } from "../../lib/utils.ts";
 import { useTradingStore } from "../../services/store.tsx";
@@ -165,8 +168,10 @@ export function ReplayTransport({ accountId }: { accountId: string }) {
     replaySecondsPerBar,
     replayBarInterval,
     replayCursorTimestamp,
+    replayFollowChart,
     setReplaySecondsPerBar,
     setReplayBarInterval,
+    setReplayFollowChart,
     requestRandomReplay,
   } = useTradingStore();
 
@@ -176,23 +181,30 @@ export function ReplayTransport({ accountId }: { accountId: string }) {
   const isDark =
     typeof document === "undefined" || !document.documentElement.classList.contains("light");
   const theme = chartThemeFor(themeId, isDark);
-  const [sessionDate, setSessionDate] = useState<string>(
-    () => safeSession.getItem(storageKey) ?? toLocalDateString(),
+  // Only a date the trader picked is shown; the glyph alone until then.
+  const [sessionDate, setSessionDate] = useState<string | null>(() =>
+    safeSession.getItem(storageKey),
   );
+  const [dateOpen, setDateOpen] = useState(false);
+  const chosenDate = sessionDate ?? toLocalDateString();
 
   const handleDateChange = (date: string) => {
     setSessionDate(date);
     safeSession.setItem(storageKey, date);
+    setDateOpen(false);
   };
 
-  const handleStart = () => startReplayOnDate(accountId, sessionDate);
-  const handlePause = () => api.replayPause(accountId, sessionDate).catch(() => null);
-  const handleResume = () => api.replayResume(accountId, sessionDate).catch(() => null);
-  const handleStop = () => api.replayStop(accountId, sessionDate).catch(() => null);
+  const handleStart = () => {
+    if (sessionDate == null) return;
+    startReplayOnDate(accountId, sessionDate);
+  };
+  const handlePause = () => api.replayPause(accountId, chosenDate).catch(() => null);
+  const handleResume = () => api.replayResume(accountId, chosenDate).catch(() => null);
+  const handleStop = () => api.replayStop(accountId, chosenDate).catch(() => null);
 
   const handleSpeed = (seconds: number) => {
     setReplaySecondsPerBar(seconds);
-    if (isReplaying) api.replaySetSpeed(accountId, sessionDate, seconds).catch(() => null);
+    if (isReplaying) api.replaySetSpeed(accountId, chosenDate, seconds).catch(() => null);
   };
 
   return (
@@ -201,6 +213,16 @@ export function ReplayTransport({ accountId }: { accountId: string }) {
       style={replayChromeVars(theme) as CSSProperties}
       data-replay-transport
     >
+      <button
+        type="button"
+        onClick={() => stepReplay(accountId, -1)}
+        disabled={!isReplaying}
+        aria-label="Step back one bar"
+        className={cn(BTN, "hover:bg-secondary hover:text-foreground")}
+      >
+        <StepBack className="h-4 w-4" />
+      </button>
+
       {isReplaying ? (
         <button
           type="button"
@@ -219,6 +241,8 @@ export function ReplayTransport({ accountId }: { accountId: string }) {
           type="button"
           onClick={handleStart}
           aria-label="Start replay"
+          disabled={sessionDate == null}
+          title={sessionDate == null ? "Pick a start date" : "Start replay from this date"}
           className={cn(BTN, "hover:bg-secondary hover:text-foreground")}
         >
           <Play className="h-4 w-4 fill-current" />
@@ -229,7 +253,7 @@ export function ReplayTransport({ accountId }: { accountId: string }) {
         type="button"
         onClick={() => stepReplay(accountId)}
         disabled={!isReplaying}
-        aria-label="Step one bar"
+        aria-label="Step forward one bar"
         className={cn(BTN, "hover:bg-secondary hover:text-foreground")}
       >
         <StepForward className="h-4 w-4" />
@@ -251,15 +275,57 @@ export function ReplayTransport({ accountId }: { accountId: string }) {
         ))}
       </select>
 
-      <input
-        type="date"
-        value={sessionDate}
-        onChange={(e) => handleDateChange(e.target.value)}
-        max={toLocalDateString()}
-        disabled={isReplaying}
-        aria-label="Session date"
-        className="rounded border border-[var(--replay-border)] bg-transparent px-1 py-0 text-[10px] text-foreground tabular-nums focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--replay-active)] disabled:opacity-50"
-      />
+      <div className="relative">
+        <button
+          type="button"
+          onClick={() => setDateOpen((value) => !value)}
+          disabled={isReplaying}
+          aria-label="Replay start date"
+          title="Replay start date"
+          aria-expanded={dateOpen}
+          className={cn(
+            BTN,
+            "flex items-center gap-1 border border-[var(--replay-border)] px-1 py-0.5 text-[10px] tabular-nums text-foreground",
+            dateOpen && "bg-secondary",
+          )}
+        >
+          <CalendarDays className="h-3.5 w-3.5" />
+          {sessionDate && <span>{sessionDate}</span>}
+        </button>
+        {dateOpen && !isReplaying && (
+          <>
+            <div className="fixed inset-0 z-40" onClick={() => setDateOpen(false)} />
+            <div className="absolute bottom-full left-0 z-50 mb-1 rounded-lg border border-[var(--replay-border)] bg-card p-1 shadow-2xl">
+              <input
+                type="date"
+                value={chosenDate}
+                onChange={(e) => handleDateChange(e.target.value)}
+                max={toLocalDateString()}
+                aria-label="Session date"
+                autoFocus
+                className="rounded border border-[var(--replay-border)] bg-transparent px-1 py-0.5 text-[10px] text-foreground tabular-nums focus-visible:outline-none"
+              />
+            </div>
+          </>
+        )}
+      </div>
+
+      <button
+        type="button"
+        onClick={() => setReplayFollowChart(!replayFollowChart)}
+        aria-label="Follow chart"
+        aria-pressed={replayFollowChart}
+        title="Follow chart"
+        className={cn(
+          BTN,
+          "px-1",
+          replayFollowChart
+            ? "bg-[var(--replay-active)]/15 text-[var(--replay-active)]"
+            : "text-muted-foreground hover:bg-secondary hover:text-foreground",
+        )}
+      >
+        <Crosshair className="h-3.5 w-3.5" />
+      </button>
 
       <button
         type="button"
@@ -278,7 +344,7 @@ export function ReplayTransport({ accountId }: { accountId: string }) {
         aria-label="Exit replay"
         className={cn(BTN, "text-destructive hover:bg-destructive/10")}
       >
-        <Square className="h-4 w-4 fill-current" />
+        <X className="h-4 w-4" />
       </button>
 
       {isReplaying && replayCursorTimestamp != null && (

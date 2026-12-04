@@ -30,11 +30,14 @@ export function startReplayAtBar(accountId: string, barSec: number): void {
     .catch(failed);
 }
 
-/** Advance exactly one replay bar; works while paused and while playing. */
-export function stepReplay(accountId: string): void {
+/**
+ * Move exactly one replay bar, forward or back; works while paused and while
+ * playing. The cursor never goes below the start of the session.
+ */
+export function stepReplay(accountId: string, direction: 1 | -1 = 1): void {
   const { replaySessionDate, replayCursorTimestamp, replayBarIntervalMs } =
     useTradingStore.getState();
   if (!replaySessionDate) return;
-  const next = (replayCursorTimestamp ?? Date.now()) + replayBarIntervalMs;
+  const next = Math.max(0, (replayCursorTimestamp ?? Date.now()) + direction * replayBarIntervalMs);
   api.replaySeek(accountId, replaySessionDate, new Date(next).toISOString()).catch(failed);
 }

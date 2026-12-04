@@ -70,6 +70,7 @@ import { setActiveChart } from "./chart-snapshot.ts";
 import { IndicatorLegends } from "./IndicatorLegends.tsx";
 import { startReplayAtBar } from "./replay-actions.ts";
 import { barCenterX, barTimeToSec, randomBarTime } from "./replay-start.ts";
+import { followRange, followScrollNeeded } from "./replay-follow.ts";
 import {
   DrawingContextMenu,
   DrawingFloatingToolbar,
@@ -1167,6 +1168,7 @@ export function ChartPanel({
   const watermarkRef = useRef<ITextWatermarkPluginApi<Time> | null>(null);
   const replayMarkersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const replayArming = useTradingStore((s) => s.replayArming);
+  const replayFollowChart = useTradingStore((s) => s.replayFollowChart);
   const replayRandomRequest = useTradingStore((s) => s.replayRandomRequest);
   const armingRef = useRef(replayArming);
   const [armingX, setArmingX] = useState<number | null>(null);
@@ -1899,6 +1901,21 @@ export function ChartPanel({
       (TF_INTERVAL_MS[timeframe] ?? 60_000) / 1000,
     );
   }, [timeframe]);
+
+  // Follow the replay cursor: keep ten bars of runway after the newest bar,
+  // scrolling only once it gets close instead of on every step.
+  useEffect(() => {
+    // Only during replay: live candles change every tick and would yank a
+    // trader who is reviewing history.
+    if (!isReplaying || !replayFollowChart || candles.length === 0) return;
+    const timeScale = chartRef.current?.timeScale();
+    const visible = timeScale?.getVisibleLogicalRange();
+    if (!timeScale || !visible) return;
+    const lastIndex = candles.length - 1;
+    if (!followScrollNeeded(lastIndex, visible.to)) return;
+    const next = followRange(lastIndex, visible.from, visible.to);
+    if (next) timeScale.setVisibleLogicalRange(next);
+  }, [candles, replayFollowChart, isReplaying]);
 
   // ── Refs for smooth real-time streaming ────────────────
   const lastCandleRef = useRef<CandlestickData<Time> | null>(null);
