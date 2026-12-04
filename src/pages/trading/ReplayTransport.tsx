@@ -1,5 +1,13 @@
 import { useState, type CSSProperties } from "react";
-import { Pause, Play, Shuffle, Square, StepForward } from "lucide-react";
+import {
+  ChevronDown,
+  Pause,
+  Play,
+  Plus,
+  Shuffle,
+  Square,
+  StepForward,
+} from "lucide-react";
 import { cn, toLocalDateString } from "../../lib/utils.ts";
 import { useTradingStore } from "../../services/store.tsx";
 import { api } from "../../services/api.ts";
@@ -15,6 +23,8 @@ import { startReplayOnDate, stepReplay } from "./replay-actions.ts";
 
 const SPEED_MIN_SEC = 0.1;
 const SPEED_MAX_SEC = 5;
+/** Menu presets; a typed value between the min and max is accepted too. */
+const SPEED_PRESETS = [0.1, 0.25, 0.5, 1, 2, 3, 5];
 
 /** Shared icon-button shell; the focus ring reads the replay accent token. */
 const BTN =
@@ -57,6 +67,89 @@ function EquitySpark({ points }: { points: Array<{ t: number; value: number }> }
         {pnl.toFixed(2)}
       </span>
     </span>
+  );
+}
+
+/**
+ * Speed picker: the same shape as the interval menu — presets plus a typed
+ * value — because a slider cannot show or type an exact pace.
+ */
+function SpeedMenu({ seconds, onPick }: { seconds: number; onPick: (seconds: number) => void }) {
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState(seconds.toFixed(1));
+  const typed = Number(draft);
+  const valid =
+    Number.isFinite(typed) && typed >= SPEED_MIN_SEC && typed <= SPEED_MAX_SEC;
+
+  return (
+    <div className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((value) => !value)}
+        aria-label="Seconds per bar"
+        title="Seconds per bar"
+        aria-expanded={open}
+        className={cn(
+          BTN,
+          "flex items-center gap-0.5 px-1 text-[10px] tabular-nums text-foreground",
+          open && "bg-secondary",
+        )}
+      >
+        {seconds.toFixed(1)}s
+        <ChevronDown className="h-3 w-3 opacity-60" />
+      </button>
+
+      {open && (
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
+          <div className="absolute bottom-full left-0 z-50 mb-1 w-32 rounded-lg border border-[var(--replay-border)] bg-card py-1 shadow-2xl">
+            {SPEED_PRESETS.map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => {
+                  onPick(preset);
+                  setDraft(preset.toFixed(1));
+                  setOpen(false);
+                }}
+                className={cn(
+                  "block w-full px-2 py-1 text-left text-[10px] tabular-nums hover:bg-secondary",
+                  preset === seconds ? "text-[var(--replay-active)]" : "text-foreground",
+                )}
+              >
+                {preset.toFixed(1)}s
+              </button>
+            ))}
+            <div className="mt-1 flex items-center gap-1 border-t border-[var(--replay-border)] px-1 pb-0.5 pt-1.5">
+              <input
+                type="number"
+                min={SPEED_MIN_SEC}
+                max={SPEED_MAX_SEC}
+                step={0.1}
+                value={draft}
+                onChange={(event) => setDraft(event.target.value)}
+                aria-label="Custom seconds per bar"
+                className="w-14 rounded border border-[var(--replay-border)] bg-transparent px-1 py-0.5 text-[10px] text-foreground"
+              />
+              <button
+                type="button"
+                disabled={!valid}
+                aria-label="Apply seconds per bar"
+                title="Apply this speed"
+                onClick={() => {
+                  if (!valid) return;
+                  onPick(typed);
+                  setOpen(false);
+                }}
+                className="rounded border border-[var(--replay-border)] px-1 py-0.5 text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-40"
+              >
+                <Plus className="h-3 w-3" />
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+    </div>
   );
 }
 
@@ -142,19 +235,7 @@ export function ReplayTransport({ accountId }: { accountId: string }) {
         <StepForward className="h-4 w-4" />
       </button>
 
-      <label className="flex items-center gap-1" title="Seconds per bar">
-        <input
-          type="range"
-          min={SPEED_MIN_SEC}
-          max={SPEED_MAX_SEC}
-          step={0.1}
-          value={replaySecondsPerBar}
-          onChange={(e) => handleSpeed(Number(e.target.value))}
-          aria-label="Seconds per bar"
-          className="w-16 accent-[var(--replay-active)]"
-        />
-        <span className="w-7 text-[10px] tabular-nums">{replaySecondsPerBar.toFixed(1)}s</span>
-      </label>
+      <SpeedMenu seconds={replaySecondsPerBar} onPick={handleSpeed} />
 
       <select
         value={replayBarInterval}

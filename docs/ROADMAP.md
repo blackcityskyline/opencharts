@@ -220,7 +220,7 @@ served base, the same resample path replay already uses.
   bar, the chart candle subdivides as bars inside it advance, and the buffer is
   resampled to the chosen replay interval. — `feat(replay): replay bar
   interval independent of the chart`
-- [ ] **13.3** Speed as a click dropdown (same custom builder as intervals)
+- [x] **13.3** Speed as a click dropdown (same custom builder as intervals)
   instead of a slider. — `feat(replay): pick the replay speed from a menu`
 - [ ] **13.4** One transport row under the chart: `<` back one bar,
   play/pause, `>` forward one bar, speed, replay interval, date glyph that

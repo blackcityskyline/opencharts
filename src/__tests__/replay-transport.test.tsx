@@ -1,4 +1,4 @@
-import { act, render } from "@testing-library/react";
+import { act, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { ReplayTransport } from "../pages/trading/ReplayTransport.tsx";
 import { useTradingStore } from "../services/store.tsx";
@@ -67,5 +67,20 @@ describe("replay transport", () => {
     expect(state.replayBarIntervalMs).toBe(5 * 60_000);
     // The transport no longer holds the chart interval at all.
     expect(container.textContent).not.toContain("15m");
+  });
+
+  it("picks the speed from a menu, presets or typed", () => {
+    act(() => useTradingStore.setState({ replaySecondsPerBar: 1 }));
+    const { getByLabelText, getByText } = render(<ReplayTransport accountId="acc-1" />);
+
+    act(() => fireEvent.click(getByLabelText("Seconds per bar")));
+    act(() => fireEvent.click(getByText("2.0s")));
+    expect(useTradingStore.getState().replaySecondsPerBar).toBe(2);
+
+    act(() => fireEvent.click(getByLabelText("Seconds per bar")));
+    const typed = getByLabelText("Custom seconds per bar");
+    act(() => fireEvent.change(typed, { target: { value: "0.3" } }));
+    act(() => fireEvent.click(getByLabelText("Apply seconds per bar")));
+    expect(useTradingStore.getState().replaySecondsPerBar).toBe(0.3);
   });
 });
