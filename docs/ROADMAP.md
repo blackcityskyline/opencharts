@@ -211,7 +211,7 @@ served base, the same resample path replay already uses.
 
 ## 13. Replay mode
 
-- [ ] **13.1** Rename the panel to "Replay Mode" and make the start line thick,
+- [x] **13.1** Rename the panel to "Replay Mode" and make the start line thick,
   full-height and magnetised to the nearest bar; moving/zooming or switching
   the chart interval keeps the line under the pointer, and a left click starts
   replay at that bar. — `feat(replay): magnetised replay start line`

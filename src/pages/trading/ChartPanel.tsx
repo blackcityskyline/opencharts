@@ -69,7 +69,7 @@ import { ChartSettingsDialog } from "./ChartSettingsDialog.tsx";
 import { setActiveChart } from "./chart-snapshot.ts";
 import { IndicatorLegends } from "./IndicatorLegends.tsx";
 import { startReplayAtBar } from "./replay-actions.ts";
-import { barTimeToSec, randomBarTime } from "./replay-start.ts";
+import { barCenterX, barTimeToSec, randomBarTime } from "./replay-start.ts";
 import {
   DrawingContextMenu,
   DrawingFloatingToolbar,
@@ -1673,7 +1673,16 @@ export function ChartPanel({
         const vol = param.seriesData.get(volumeSeries) as HistogramData<Time> | undefined;
         setLegend(candleToLegend(data, vol?.value || 0));
       }
-      if (armingRef.current) setArmingX(param.point?.x ?? null);
+      // Snap the start line to the bar under the pointer, so zooming and
+      // panning keep it on a bar edge instead of floating between them.
+      if (armingRef.current) {
+        const target = param.time;
+        setArmingX(
+          target == null
+            ? null
+            : barCenterX(chart.timeScale().timeToCoordinate(target), chart.timeScale().options().barSpacing),
+        );
+      }
     });
 
     // Market simulator: while armed, a click on a bar starts replay there.
@@ -2240,12 +2249,13 @@ export function ChartPanel({
       {/* Chart container — cursor is managed imperatively by DrawingToolsManager */}
       <div ref={containerRef} className="w-full h-full" onContextMenu={handleChartContextMenu} />
 
-      {/* Market simulator pick line — follows the pointer until a click starts
-          replay on that bar. */}
+      {/* Replay Mode start line — thick, full height, snapped to a bar. A
+          click on it starts replay at that bar. */}
       {replayArming && armingX != null && (
         <div
-          className="pointer-events-none absolute inset-y-0 z-20 w-px bg-red-500/80"
+          className="pointer-events-none absolute inset-y-0 z-20 w-1 -translate-x-1/2 rounded bg-red-500/80 shadow-[0_0_0_1px_rgba(255,255,255,0.15)]"
           style={{ left: armingX }}
+          data-replay-start-line
         />
       )}
 

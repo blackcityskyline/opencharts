@@ -19,6 +19,12 @@ export function barTimeToSec(time: Time): number | null {
   return null;
 }
 
+/** Centre of the bar whose left edge sits at `barLeft`; null when it is off series. */
+export function barCenterX(barLeft: number | null, barSpacing: number): number | null {
+  if (barLeft == null || !Number.isFinite(barLeft)) return null;
+  return barLeft + barSpacing / 2;
+}
+
 /** Replay time that one real-time frame should advance. */
 export function replayAdvanceMs(
   realDeltaMs: number,

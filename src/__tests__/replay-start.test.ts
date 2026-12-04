@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { Time } from "lightweight-charts";
-import { barTimeToSec, randomBarTime, replayAdvanceMs, replayDateForBar } from "../pages/trading/replay-start.ts";
+import {
+  barCenterX,
+  barTimeToSec,
+  randomBarTime,
+  replayAdvanceMs,
+  replayDateForBar,
+} from "../pages/trading/replay-start.ts";
 
 describe("replay bar start", () => {
   it("reads a unix-timestamp bar unchanged", () => {
@@ -23,6 +29,12 @@ describe("replay bar start", () => {
     expect(randomBarTime(bars, () => 0.5)).toBe(20);
     expect(randomBarTime(bars, () => 1)).toBe(30);
     expect(randomBarTime([], () => 0)).toBeNull();
+  });
+
+  it("centres the start line on the bar it snapped to", () => {
+    expect(barCenterX(100, 8)).toBe(104);
+    expect(barCenterX(null, 8)).toBeNull();
+    expect(barCenterX(Number.NaN, 8)).toBeNull();
   });
 
   it("names the session date of a bar", () => {

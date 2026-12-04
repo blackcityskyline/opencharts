@@ -114,7 +114,7 @@ export interface ChartToolbarProps {
   isReplaying?: boolean;
   /** Account whose sessions can be replayed — shows the replay glyph button. */
   replayAccountId?: string | null;
-  /** Replay setup panel is open in the bottom bar. */
+  /** Replay Mode transport is open under the chart. */
   replaySetupOpen?: boolean;
   onToggleReplaySetup?: () => void;
   activePlugins?: string[];
@@ -350,7 +350,7 @@ export function ChartToolbar({
             onClick={onToggleReplaySetup}
             aria-label="Replay"
             aria-pressed={replaySetupOpen || isReplaying}
-            title={isReplaying ? "Replay controls" : "Replay setup"}
+            title="Replay Mode"
             className={cn(
               "shrink-0 rounded-md p-1.5 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary",
               isReplaying
