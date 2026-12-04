@@ -62,6 +62,7 @@ import {
   mergeChartColors,
   TF_INTERVAL_MS,
   type Timeframe,
+  timeframeMeta,
 } from "./constants.ts";
 import { ChartContextMenu } from "./ChartContextMenu.tsx";
 import { ChartSettingsDialog } from "./ChartSettingsDialog.tsx";
@@ -983,7 +984,9 @@ export function ChartLegendHeader({
         <span className="text-foreground font-bold text-[13px] tracking-tight">
           {selectedSymbol}
         </span>
-        <span className="text-muted-foreground font-medium">{timeframe}</span>
+        <span className="text-muted-foreground font-medium">
+          {timeframeMeta(timeframe).label}
+        </span>
         {legend && showOhlcLegend && <OhlcvLegendRow legend={legend} pipDigits={pipDigits} />}
         {countdown && showCountdown && (
           <span className="text-muted-foreground/60 flex items-center gap-0.5">
@@ -1591,7 +1594,7 @@ export function ChartPanel({
       timeScale: {
         borderColor: colors.grid,
         timeVisible: true,
-        secondsVisible: timeframeRef.current === "1m",
+        secondsVisible: timeframeMeta(timeframeRef.current).seconds < 60,
         rightOffset: timeframeRef.current === "1m" ? 10 : 6,
         minBarSpacing: 0.5,
         fixLeftEdge: false,
@@ -1877,7 +1880,7 @@ export function ChartPanel({
     timeframeRef.current = timeframe;
     chartRef.current?.applyOptions({
       timeScale: {
-        secondsVisible: timeframe === "1m",
+        secondsVisible: timeframeMeta(timeframe).seconds < 60,
         rightOffset: timeframe === "1m" ? 10 : 6,
         minBarSpacing: 0.5,
       },

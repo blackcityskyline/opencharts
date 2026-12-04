@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hexToHslTriplet } from "../pages/trading/utils.ts";
+import { formatCountdown, hexToHslTriplet } from "../pages/trading/utils.ts";
 
 /**
  * The panels are painted from `--card` / `--background`, which are `hsl()`
@@ -22,5 +22,16 @@ describe("hexToHslTriplet", () => {
     expect(hexToHslTriplet("")).toBeNull();
     expect(hexToHslTriplet("rebeccapurple")).toBeNull();
     expect(hexToHslTriplet("rgb(1, 2, 3)")).toBeNull();
+  });
+});
+
+describe("formatCountdown", () => {
+  it("uses plain seconds below a minute and M:SS above it", () => {
+    expect(formatCountdown(45)).toBe("45s");
+    expect(formatCountdown(5)).toBe("5s");
+    expect(formatCountdown(60)).toBe("1:00");
+    expect(formatCountdown(125)).toBe("2:05");
+    expect(formatCountdown(3_725)).toBe("1:02:05");
+    expect(formatCountdown(0)).toBe("0:00");
   });
 });

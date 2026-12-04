@@ -205,7 +205,7 @@ served base, the same resample path replay already uses.
   month/3-month bucketing is calendar-aware. Ticks still need a tick feed. Add
   tests for the base choice and bucket maths. — `feat(interval): aggregate
   unsupported intervals from a base series`
-- [ ] **12.5** Format every unit in the OHLC legend, countdown and axis: seconds
+- [x] **12.5** Format every unit in the OHLC legend, countdown and axis: seconds
   below a minute, months as `1 month`/`3 months`, ticks as `n ticks`. —
   `fix(interval): labels and countdown for every unit`
 

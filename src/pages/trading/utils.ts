@@ -87,12 +87,14 @@ export function toIndicatorCandles(candles: CandlestickData<Time>[]): CandleData
   }));
 }
 
-/** Format seconds remaining as M:SS or H:MM:SS */
+/** Format seconds remaining as `Ns` below a minute, then M:SS or H:MM:SS. */
 export function formatCountdown(totalSec: number): string {
-  if (totalSec <= 0) return "0:00";
-  const h = Math.floor(totalSec / 3600);
-  const m = Math.floor((totalSec % 3600) / 60);
-  const s = Math.floor(totalSec % 60);
+  const whole = Math.floor(totalSec);
+  if (whole <= 0) return "0:00";
+  if (whole < 60) return `${whole}s`;
+  const h = Math.floor(whole / 3600);
+  const m = Math.floor((whole % 3600) / 60);
+  const s = whole % 60;
   if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
   return `${m}:${String(s).padStart(2, "0")}`;
 }
