@@ -157,7 +157,7 @@ own colour scheme, and indicators are rendered from the full buffer.
   button (playback icon) that is accent-coloured only while replay is active.
   Clicking toggles replay setup; every other control moves to the bottom bar. —
   `feat(replay): one replay button in the top bar`
-- [ ] **10.2** One-line transport under the chart, centred, media-player
+- [x] **10.2** One-line transport under the chart, centred, media-player
   order: play/pause, step, speed, bar interval, date, random, exit. No second
   HUD. Styled from theme tokens (step 7). —
   `feat(replay): centred media-player transport`

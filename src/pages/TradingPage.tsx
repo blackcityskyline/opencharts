@@ -14,7 +14,7 @@ import { chartThemeFor, REPLAY_ENABLED } from "./trading/constants.ts";
 import { DOMPanel } from "./trading/DOMPanel.tsx";
 import { MarketClosedBanner } from "./trading/MarketClosedBanner.tsx";
 import { OrderPanel } from "./trading/OrderPanel.tsx";
-import { ReplayScrubber } from "./trading/ReplayScrubber.tsx";
+import { ReplayTransport } from "./trading/ReplayTransport.tsx";
 import { WatchlistPanel } from "./trading/WatchlistPanel.tsx";
 import { hexToHslTriplet } from "./trading/utils.ts";
 
@@ -282,10 +282,16 @@ export function TradingPage() {
             />
           </div>
 
-          {/* Replay timeline scrubber — disabled until the feature is QA'd */}
-          {REPLAY_ENABLED && isReplaying && activeAccountId != null && (
-            <ReplayScrubber accountId={activeAccountId} />
-          )}
+          {/* Replay transport — one centred line, opened from the top glyph */}
+          {REPLAY_ENABLED &&
+            activeAccountId != null &&
+            (isReplaying || replaySetupOpen) && (
+              <ReplayTransport
+                accountId={activeAccountId}
+                timeframe={timeframe}
+                onTimeframeChange={handleTimeframeChange}
+              />
+            )}
 
           {/* ── Resize Handle ── */}
           <div

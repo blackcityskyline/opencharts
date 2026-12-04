@@ -62,7 +62,6 @@ import { ScrollHint } from "../../components/ScrollHint.tsx";
 import { ChartTemplatesMenu } from "./ChartTemplatesMenu.tsx";
 import { IndicatorMenu } from "./IndicatorMenu.tsx";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
-import { ReplayHUD } from "./ReplayHUD.tsx";
 import { getPipDigits } from "./utils.ts";
 
 export interface ChartToolbarProps {
@@ -478,24 +477,9 @@ export function ChartToolbarTools({
   onCycleMagnet,
   stayInDrawingMode = false,
   onToggleStayInDrawingMode,
-  replayAccountId,
-  replaySetupOpen = false,
-  timeframe,
-  onTimeframeChange,
 }: ChartToolbarProps) {
   return (
     <div className="flex items-center gap-0.5">
-      {/* Replay setup + transport. Opened from the glyph in the top bar so the
-          top row keeps one control; the panel itself sits down here. */}
-      {REPLAY_ENABLED && replayAccountId != null && replaySetupOpen && (
-        <div className="mr-1 border-r border-border pr-1">
-          <ReplayHUD
-            accountId={replayAccountId}
-            timeframe={timeframe}
-            onTimeframeChange={onTimeframeChange}
-          />
-        </div>
-      )}
       {/* Chart layout templates (save/load/autosave) */}
       {onSetIndicators && onSetPlugins && (
         <ChartTemplatesMenu
