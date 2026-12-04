@@ -253,6 +253,6 @@ served base, the same resample path replay already uses.
   incapable, and explain the secure-context requirement when
   `navigator.clipboard` is missing (plain HTTP LAN). — `fix(snapshot): attempt
   the image clipboard before disabling it`
-- [ ] **16.2** Serve the hosted site over HTTPS so the clipboard API exists on
+- [x] **16.2** Serve the hosted site over HTTPS so the clipboard API exists on
   the LAN address (self-signed certificate on the nginx container, documented
   in `docs/OPERATIONS.md`). — `docs(deploy): https for the clipboard API`

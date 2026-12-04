@@ -14,7 +14,9 @@ chmod +x ~/opencharts/deploy/deploy.sh
 Make sure the `deploy` branch exists first (push to `main` once and let Actions
 finish), otherwise the second clone fails.
 
-Port `3001` must be free.
+Ports `3001` (HTTP) and `3443` (HTTPS) must be free. The first run also needs
+`openssl`, which generates the self-signed certificate into `deploy/certs/`
+(git-ignored) for the HTTPS listener.
 
 ## Every deploy
 
@@ -25,6 +27,11 @@ Port `3001` must be free.
 Pulls the source, fast-forwards `~/opencharts-site` to `deploy`, and (re)starts
 the `nginx:alpine` container. Static files are mounted read-only, so a pull is
 usually enough on its own.
+
+The same files are served on `http://<ip>:3001` and `https://<ip>:3443`. Use the
+HTTPS URL for the clipboard: Copy image only works in a secure context. The
+certificate is self-signed, so the browser warns once. Delete `deploy/certs/`
+and re-run the script after a LAN address change; see `docs/OPERATIONS.md` §8.
 
 ## Secrets
 
