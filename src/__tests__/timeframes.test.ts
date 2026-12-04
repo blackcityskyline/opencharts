@@ -6,7 +6,7 @@ import {
   timeframeRank,
 } from "../pages/trading/constants.ts";
 import { visibleOnInterval } from "../pages/trading/indicator-visibility.ts";
-import { toggleFavorite } from "../pages/trading/timeframe-favorites.ts";
+import { toggleFavorite, toggleFavoriteKeepingActive, parseFavorites, serializeFavorites } from "../pages/trading/timeframe-favorites.ts";
 import { createInstance } from "../lib/indicator-plugins/instances.ts";
 import type { IndicatorInstance } from "../lib/indicator-plugins/types.ts";
 import type { Timeframe } from "../pages/trading/constants.ts";
@@ -68,13 +68,30 @@ describe("indicator visibility on intervals", () => {
 });
 
 describe("timeframe favourites", () => {
-  it("toggles a copy without mutating the current set", () => {
-    const original: ReadonlySet<Timeframe> = new Set(["1m"]);
-    const removed = toggleFavorite(original, "1m");
-    expect([...removed]).toEqual([]);
-    expect([...original]).toEqual(["1m"]);
-    const added = toggleFavorite(original, "1h");
-    expect([...added].sort()).toEqual(["1h", "1m"]);
-    expect([...original]).toEqual(["1m"]);
+  it("toggles a copy in ladder order without mutating the input", () => {
+    const original: Timeframe[] = ["1m"];
+    expect(toggleFavorite(original, "1m")).toEqual([]);
+    expect(toggleFavorite(original, "1h")).toEqual(["1m", "1h"]);
+    expect(original).toEqual(["1m"]);
+  });
+
+  it("never removes the interval the chart is on", () => {
+    const current: Timeframe[] = ["1m", "15m"];
+    expect(toggleFavoriteKeepingActive(current, "15m", "15m")).toEqual(["1m", "15m"]);
+    // Adding the active interval is allowed; only removal is refused.
+    expect(toggleFavoriteKeepingActive(["1m"], "15m", "15m")).toEqual(["1m", "15m"]);
+    expect(toggleFavoriteKeepingActive(current, "1m", "15m")).toEqual(["15m"]);
+  });
+
+  it("falls back to all eight intervals when storage is missing or corrupt", () => {
+    expect(parseFavorites(null)).toEqual([...TIMEFRAMES]);
+    expect(parseFavorites("{not json")).toEqual([...TIMEFRAMES]);
+    expect(parseFavorites('"1m"')).toEqual([...TIMEFRAMES]);
+  });
+
+  it("keeps only known intervals, deduplicated and ladder-ordered", () => {
+    expect(parseFavorites('["1h","bogus","1m","1h"]')).toEqual(["1m", "1h"]);
+    expect(parseFavorites("[]")).toEqual([]);
+    expect(parseFavorites(serializeFavorites(["1d", "5m"]))).toEqual(["5m", "1d"]);
   });
 });

@@ -39,7 +39,7 @@ and there is no seconds support. Favourites decide which intervals render.
   trailing star glyph: outline by default, tinted outline on hover, filled when
   favourited. Click toggles the favourite without changing the interval. —
   `feat(toolbar): pick intervals from a dropdown with favourites`
-- [ ] **1.3** Render one button per favourite on the toolbar (default: the
+- [x] **1.3** Render one button per favourite on the toolbar (default: the
   current eight), persisted in `oc_favorite_timeframes` through
   `safeStorage`; removing the last favourite keeps at least the dropdown.
   Guard the active interval: favouriting/removing must not strand the chart on
