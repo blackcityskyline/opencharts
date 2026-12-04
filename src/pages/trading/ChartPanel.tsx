@@ -610,7 +610,7 @@ function applyBidAskLines(
     lineStyle: LineStyle.Dashed,
     axisLabelVisible: true,
     title: "",
-    axisLabelColor: "#3b5ab5",
+    axisLabelColor: MID_LABEL_BG,
     axisLabelTextColor: "#ffffff",
   });
 }
@@ -1149,6 +1149,12 @@ function ObjectTreeOverlay({
 // CHART PANEL (lightweight-charts)
 // ═══════════════════════════════════════════════════════════
 
+// Height of a price-axis label at the chart's 11px font: fontSize plus the
+// library's 2.5/12 * fontSize top and bottom padding, rounded like the canvas.
+const AXIS_LABEL_HEIGHT = 16;
+// Mid-price plate, used when bid and ask lines are both hidden.
+const MID_LABEL_BG = "#3b5ab5";
+
 export function ChartPanel({
   candles,
   selectedSymbol,
@@ -1247,13 +1253,16 @@ export function ChartPanel({
   // OHLCV legend state
   const [legend, setLegend] = useState<OhlcvLegend | null>(null);
   // Candle countdown state. `countdownText` blanks it for timeframes that have
-  // no meaningful countdown (1d, 1w) instead of the timer effect clearing state.
+  // no meaningful countdown instead of the timer effect clearing state.
   const [countdown, setCountdown] = useState("");
-  const countdownIntervalMs = TF_INTERVAL_MS[timeframe];
-  const countdownText =
-    countdownIntervalMs && countdownIntervalMs < 86_400_000 ? countdown : "";
-  /** Vertical position of the axis countdown plate, under the current price. */
-  const [axisCountdownTop, setAxisCountdownTop] = useState<number | null>(null);
+  const countdownText = TF_INTERVAL_MS[timeframe] ? countdown : "";
+  /** The price-axis plate under the price label the countdown continues. */
+  const [axisPlate, setAxisPlate] = useState<{
+    top: number;
+    width: number;
+    height: number;
+    color: string;
+  } | null>(null);
   const latestTickRef = useRef(tick);
   useEffect(() => {
     latestTickRef.current = tick;
@@ -1570,11 +1579,10 @@ export function ChartPanel({
   }, [replayTradeEvents, timeframe]);
 
   // ── Candle close countdown timer ───────────────────────────
-  // Daily and weekly bars get no countdown; that is decided when rendering the
-  // legend (see `countdownText`) so the effect never has to blank the state.
+  // Every timeframe counts down; a day or more is printed as `2d 05h`.
   useEffect(() => {
     const intervalMs = TF_INTERVAL_MS[timeframe];
-    if (!intervalMs || intervalMs >= 86_400_000) return;
+    if (!intervalMs) return;
     const tick = () => {
       const now = Date.now();
       const currentBucketStart = Math.floor(now / intervalMs) * intervalMs;
@@ -1582,30 +1590,57 @@ export function ChartPanel({
       const remainingSec = Math.max(0, (nextBucketStart - now) / 1000);
       setCountdown(formatCountdown(remainingSec));
 
-      // Same cadence as the text: park the axis plate under the lowest price
-      // label (bid), so it never sits on top of a quote plate.
+      // The timer continues the lowest quote label, so the price plate and the
+      // countdown read as one box: same width, same colour, no gap between.
       const series = candleSeriesRef.current;
       const live = latestTickRef.current;
-      const prices = [live?.bid, live?.ask, lastCandleRef.current?.close].filter(
-        (price): price is number => price != null,
-      );
-      const coords: number[] = [];
-      if (series) {
-        for (const price of prices) {
-          const coord = series.priceToCoordinate(price);
-          if (coord != null) coords.push(Number(coord));
+      // Same visibility rules as `paintQuoteLines`: the mid plate only replaces
+      // bid/ask when both quote lines are off.
+      const bothQuotesHidden = !chartPrefs.showBidLine && !chartPrefs.showAskLine;
+      const quotes = [
+        chartPrefs.showBidLine && live?.bid != null
+          ? { price: live.bid, color: colors.bidLabelBg }
+          : null,
+        chartPrefs.showAskLine && live?.ask != null
+          ? { price: live.ask, color: colors.askLabelBg }
+          : null,
+        bothQuotesHidden && live?.bid != null && live?.ask != null
+          ? { price: (live.bid + live.ask) / 2, color: MID_LABEL_BG }
+          : null,
+      ].filter((quote): quote is { price: number; color: string } => quote != null);
+
+      let plate: { top: number; width: number; height: number; color: string } | null = null;
+      const paneHeight = containerRef.current?.clientHeight ?? 0;
+      if (series && paneHeight > 0) {
+        let lowest: { y: number; color: string } | null = null;
+        for (const quote of quotes) {
+          const coord = series.priceToCoordinate(quote.price);
+          if (coord == null) continue;
+          const y = Number(coord);
+          if (lowest == null || y > lowest.y) lowest = { y, color: quote.color };
+        }
+        const width = series.priceScale().width();
+        if (lowest && width > 0 && lowest.y >= 0 && lowest.y <= paneHeight - AXIS_LABEL_HEIGHT) {
+          plate = {
+            top: Math.round(lowest.y) + AXIS_LABEL_HEIGHT / 2,
+            width,
+            height: AXIS_LABEL_HEIGHT,
+            color: lowest.color,
+          };
         }
       }
-      const y = coords.length > 0 ? Math.max(...coords) : null;
-      const height = containerRef.current?.clientHeight ?? 0;
-      setAxisCountdownTop(
-        y == null || height === 0 || y < 0 || y > height - 30 ? null : Math.round(y) + 14,
-      );
+      setAxisPlate(plate);
     };
     tick();
     const id = setInterval(tick, 1000);
     return () => clearInterval(id);
-  }, [timeframe]);
+  }, [
+    timeframe,
+    chartPrefs.showBidLine,
+    chartPrefs.showAskLine,
+    colors.bidLabelBg,
+    colors.askLabelBg,
+  ]);
 
   // ── Create / destroy the chart instance ────────────────────
   useEffect(() => {
@@ -2367,11 +2402,16 @@ export function ChartPanel({
         />
       )}
 
-      {countdownText && chartPrefs.showCountdown && axisCountdownTop != null && (
+      {countdownText && chartPrefs.showCountdown && axisPlate && (
         <div
           data-axis-countdown
-          className="pointer-events-none absolute right-2 z-10 rounded bg-[#363a45]/90 px-1 py-0.5 font-mono text-[10px] tabular-nums text-white shadow"
-          style={{ top: axisCountdownTop }}
+          className="pointer-events-none absolute right-0 z-10 flex items-center justify-center overflow-hidden font-mono text-[10px] tabular-nums text-white"
+          style={{
+            top: axisPlate.top,
+            width: axisPlate.width,
+            height: axisPlate.height,
+            backgroundColor: axisPlate.color,
+          }}
         >
           {countdownText}
         </div>

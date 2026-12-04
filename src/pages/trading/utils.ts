@@ -97,14 +97,17 @@ export function toIndicatorCandles(
 
 /** Format seconds remaining as `Ns` below a minute, then M:SS or H:MM:SS. */
 export function formatCountdown(totalSec: number): string {
-  const whole = Math.floor(totalSec);
-  if (whole <= 0) return "0:00";
-  if (whole < 60) return `${whole}s`;
+  const whole = Math.max(0, Math.floor(totalSec));
+  // A day or more cannot be read as a clock, so it switches to `2d 05h`.
+  if (whole >= 86_400) {
+    const d = Math.floor(whole / 86_400);
+    const h = Math.floor((whole % 86_400) / 3600);
+    return `${d}d ${String(h).padStart(2, "0")}h`;
+  }
   const h = Math.floor(whole / 3600);
   const m = Math.floor((whole % 3600) / 60);
   const s = whole % 60;
-  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-  return `${m}:${String(s).padStart(2, "0")}`;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
 /** Extract currency codes from a symbol name */

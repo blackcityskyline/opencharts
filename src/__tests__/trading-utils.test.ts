@@ -26,12 +26,18 @@ describe("hexToHslTriplet", () => {
 });
 
 describe("formatCountdown", () => {
-  it("uses plain seconds below a minute and M:SS above it", () => {
-    expect(formatCountdown(45)).toBe("45s");
-    expect(formatCountdown(5)).toBe("5s");
-    expect(formatCountdown(60)).toBe("1:00");
-    expect(formatCountdown(125)).toBe("2:05");
-    expect(formatCountdown(3_725)).toBe("1:02:05");
-    expect(formatCountdown(0)).toBe("0:00");
+  it("always prints a zero-padded clock", () => {
+    expect(formatCountdown(0)).toBe("00:00:00");
+    expect(formatCountdown(5)).toBe("00:00:05");
+    expect(formatCountdown(59)).toBe("00:00:59");
+    expect(formatCountdown(60)).toBe("00:01:00");
+    expect(formatCountdown(3_725)).toBe("01:02:05");
+  });
+
+  it("switches to days and hours above a day", () => {
+    expect(formatCountdown(86_399)).toBe("23:59:59");
+    expect(formatCountdown(86_400)).toBe("1d 00h");
+    expect(formatCountdown(86_400 + 5 * 3600 + 59)).toBe("1d 05h");
+    expect(formatCountdown(6 * 86_400 + 23 * 3600)).toBe("6d 23h");
   });
 });
