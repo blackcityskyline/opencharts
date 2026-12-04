@@ -143,7 +143,7 @@ own colour scheme, and indicators are rendered from the full buffer.
 
 ## 9. Horizontal panel scrolling
 
-- [ ] **9.1** One shared `ScrollHint` wrapper: an arrow button pinned at the
+- [x] **9.1** One shared `ScrollHint` wrapper: an arrow button pinned at the
   end of a horizontally overflowing row, translucent accent background, hides
   when scrolled to the end. Wheel/trackpad scroll still works. —
   `feat(ui): scroll arrow for overflowing horizontal rows`
