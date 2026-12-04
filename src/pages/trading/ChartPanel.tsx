@@ -68,6 +68,7 @@ import { ChartContextMenu } from "./ChartContextMenu.tsx";
 import { ChartSettingsDialog } from "./ChartSettingsDialog.tsx";
 import { setActiveChart } from "./chart-snapshot.ts";
 import { IndicatorLegends } from "./IndicatorLegends.tsx";
+import { IndicatorSettingsPanel } from "./IndicatorSettingsPanel.tsx";
 import { startReplayAtBar } from "./replay-actions.ts";
 import { barCenterX, barTimeToSec, randomBarTime } from "./replay-start.ts";
 import { followRange, followScrollNeeded } from "./replay-follow.ts";
@@ -290,6 +291,10 @@ export interface ChartPanelProps {
   onAddIndicator?: (type: IndicatorType, parentUid?: string) => void;
   onDuplicateIndicator?: (uid: string) => void;
   onReorderIndicator?: (uid: string, move: ZOrderMove) => void;
+  /** Indicator whose settings panel is open over the chart. */
+  indicatorSettingsUid?: string | null;
+  onOpenIndicatorSettings?: (uid: string) => void;
+  onCloseIndicatorSettings?: () => void;
   /**
    * Session replay is active — candles are a historical slice, so the
    * staleness watchdog must not treat the old last-bar as a data gap.
@@ -1164,6 +1169,9 @@ export function ChartPanel({
   onAddIndicator,
   onDuplicateIndicator,
   onReorderIndicator,
+  indicatorSettingsUid = null,
+  onOpenIndicatorSettings,
+  onCloseIndicatorSettings,
   isReplaying = false,
 }: ChartPanelProps) {
   const queryClient = useQueryClient();
@@ -2199,7 +2207,20 @@ export function ChartPanel({
         onAdd={(type, parentUid) => onAddIndicator?.(type as IndicatorType, parentUid)}
         onDuplicate={(uidValue) => onDuplicateIndicator?.(uidValue)}
         onReorder={(uidValue, move) => onReorderIndicator?.(uidValue, move)}
+        onOpenSettings={onOpenIndicatorSettings}
       />
+
+      {(() => {
+        const selected = activeIndicators.find((i) => i.uid === indicatorSettingsUid);
+        return selected ? (
+          <IndicatorSettingsPanel
+            key={selected.uid}
+            instance={selected}
+            onUpdate={(patch) => onUpdateIndicator?.(selected.uid, patch)}
+            onClose={() => onCloseIndicatorSettings?.()}
+          />
+        ) : null;
+      })()}
 
       {/* Drag-to-edit tooltip */}
       {dragPrice && (

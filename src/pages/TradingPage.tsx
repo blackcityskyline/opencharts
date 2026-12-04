@@ -117,6 +117,8 @@ export function TradingPage() {
 
   // ── Layout state ──
   const [showIndicatorMenu, setShowIndicatorMenu] = useState(false);
+  /** Indicator whose settings sit in the floating panel over the chart. */
+  const [indicatorSettingsUid, setIndicatorSettingsUid] = useState<string | null>(null);
   const [bottomTab, setBottomTab] = useState<
     "positions" | "orders" | "history" | "journal" | "calendar" | "news"
   >("positions");
@@ -192,6 +194,7 @@ export function TradingPage() {
     onUpdateIndicatorPane: updateIndicatorPane,
     showIndicatorMenu,
     onToggleIndicatorMenu: () => setShowIndicatorMenu((v) => !v),
+    onOpenIndicatorSettings: setIndicatorSettingsUid,
     drawingTool,
     onDrawingTool: setDrawingTool,
     drawings,
@@ -282,6 +285,9 @@ export function TradingPage() {
               onAddIndicator={addIndicator}
               onDuplicateIndicator={duplicateIndicator}
               onReorderIndicator={reorderIndicator}
+              indicatorSettingsUid={indicatorSettingsUid}
+              onOpenIndicatorSettings={setIndicatorSettingsUid}
+              onCloseIndicatorSettings={() => setIndicatorSettingsUid(null)}
             />
           </div>
 

@@ -128,6 +128,8 @@ export interface ChartToolbarProps {
   onToggleStayInDrawingMode?: () => void;
   /** Chart tool row, rendered in this bar after the intervals. */
   tools?: ReactNode;
+  /** Open an indicator's settings in the floating panel over the chart. */
+  onOpenIndicatorSettings?: (uid: string) => void;
 }
 
 export function ChartToolbar({
@@ -536,9 +538,9 @@ export function ChartToolbarTools({
   activeIndicators,
   onToggleIndicator,
   onRemoveIndicator,
-  onUpdateIndicatorParams,
   onUpdateIndicatorPane,
   showIndicatorMenu,
+  onOpenIndicatorSettings,
   onToggleIndicatorMenu,
   drawingTool,
   onDrawingTool,
@@ -598,9 +600,13 @@ export function ChartToolbarTools({
             instances={activeIndicators}
             onToggle={onToggleIndicator}
             onRemove={onRemoveIndicator}
-            onUpdateParams={onUpdateIndicatorParams}
             onUpdatePane={onUpdateIndicatorPane}
-            placement="up"
+            onOpenSettings={(uid) => {
+              // The panel opens over the chart; the dropdown must not sit on it.
+              onOpenIndicatorSettings?.(uid);
+              onToggleIndicatorMenu?.();
+            }}
+            placement="down"
           />
         )}
       </div>

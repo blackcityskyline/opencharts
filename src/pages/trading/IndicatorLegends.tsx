@@ -42,7 +42,6 @@ import type {
 import { uid } from "../../lib/uid.ts";
 import { cn } from "../../lib/utils.ts";
 import { TIMEFRAMES, type Timeframe } from "./constants.ts";
-import { ParamInput } from "./IndicatorMenu.tsx";
 import { visibleOnInterval } from "./indicator-visibility.ts";
 import type { PaneLegendAnchor } from "./useIndicators.ts";
 
@@ -67,6 +66,8 @@ export interface IndicatorLegendsProps {
   onAdd?: (type: string, parentUid?: string) => void;
   onDuplicate?: (uid: string) => void;
   onReorder?: (uid: string, move: ZOrderMove) => void;
+  /** Open settings in the floating panel over the chart. */
+  onOpenSettings?: (uid: string) => void;
 }
 
 const PRICE_KEY = "__price";
@@ -191,61 +192,6 @@ function SubMenu({ label, icon, children }: { label: string; icon?: ReactNode; c
         {children}
       </div>
     </div>
-  );
-}
-
-function SettingsDialog({
-  instance,
-  onUpdate,
-  onClose,
-}: {
-  instance: IndicatorInstance;
-  onUpdate: (patch: Patch) => void;
-  onClose: () => void;
-}) {
-  const config = findIndicatorConfig(instance.type);
-  if (!config) return null;
-  return (
-    <Modal title={`${config.label} settings`} onClose={onClose}>
-      <div className="space-y-2">
-        {config.pane !== "overlay" && (
-          <label className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-            Pane
-            <select
-              value={instance.pane ?? config.pane}
-              onChange={(e) => onUpdate({ pane: e.target.value as "above" | "below" })}
-              className="rounded border border-border bg-secondary px-1 py-0.5 text-[11px] text-foreground"
-            >
-              <option value="above">Above chart</option>
-              <option value="below">Below chart</option>
-            </select>
-          </label>
-        )}
-        <label className="flex items-center gap-2 text-[11px] text-muted-foreground">
-          <input
-            type="checkbox"
-            checked={instance.visible !== false}
-            onChange={(e) => onUpdate({ visible: e.target.checked ? undefined : false })}
-            className="accent-primary"
-          />
-          Visible
-        </label>
-        {config.params.length === 0 ? (
-          <p className="text-[11px] text-muted-foreground">No settings.</p>
-        ) : (
-          config.params.map((spec) => (
-            <ParamInput
-              key={spec.key}
-              spec={spec}
-              value={instance.params[spec.key] ?? spec.default}
-              onChange={(value) =>
-                onUpdate({ params: { ...instance.params, [spec.key]: value } })
-              }
-            />
-          ))
-        )}
-      </div>
-    </Modal>
   );
 }
 
@@ -518,12 +464,12 @@ export function IndicatorLegends({
   onAdd,
   onDuplicate,
   onReorder,
+  onOpenSettings,
 }: IndicatorLegendsProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const tops = usePaneTops(anchors, chartRef, rootRef);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [menuUid, setMenuUid] = useState<string | null>(null);
-  const [settingsUid, setSettingsUid] = useState<string | null>(null);
   const [sourceUid, setSourceUid] = useState<string | null>(null);
   const [alertUid, setAlertUid] = useState<string | null>(null);
   const [treeOpen, setTreeOpen] = useState(false);
@@ -547,7 +493,6 @@ export function IndicatorLegends({
   }, [instances, timeframe]);
 
   const patch = (uidValue: string, value: Patch) => onUpdate?.(uidValue, value);
-  const settings = instances.find((i) => i.uid === settingsUid);
   const source = instances.find((i) => i.uid === sourceUid);
   const alert = instances.find((i) => i.uid === alertUid);
 
@@ -705,7 +650,7 @@ export function IndicatorLegends({
             icon={<Settings className="h-3 w-3" />}
             label="Settings"
             onClick={() => {
-              setSettingsUid(instance.uid);
+              onOpenSettings?.(instance.uid);
               setMenuUid(null);
             }}
           />
@@ -761,7 +706,7 @@ export function IndicatorLegends({
                         />
                         <button
                           type="button"
-                          onClick={() => setSettingsUid(instance.uid)}
+                          onClick={() => onOpenSettings?.(instance.uid)}
                           className={cn(
                             "max-w-[170px] truncate hover:underline",
                             instance.visible === false ? "text-muted-foreground line-through" : "text-foreground/90",
@@ -784,7 +729,7 @@ export function IndicatorLegends({
                               <Eye className="h-3 w-3" />
                             )}
                           </Glyph>
-                          <Glyph title="Settings" onClick={() => setSettingsUid(instance.uid)}>
+                          <Glyph title="Settings" onClick={() => onOpenSettings?.(instance.uid)}>
                             <Settings className="h-3 w-3" />
                           </Glyph>
                           <Glyph title="Source code" onClick={() => setSourceUid(instance.uid)}>
@@ -811,14 +756,6 @@ export function IndicatorLegends({
         );
       })}
 
-      {settings && (
-        <SettingsDialog
-          key={settings.uid}
-          instance={settings}
-          onUpdate={(value) => onUpdate?.(settings.uid, value)}
-          onClose={() => setSettingsUid(null)}
-        />
-      )}
       {source && (
         <SourceDialog
           key={source.uid}

@@ -1,8 +1,6 @@
 import { Settings2, X } from "lucide-react";
-import { useState } from "react";
 import {
   INDICATOR_REGISTRY,
-  type IndicatorConfig,
   type IndicatorType,
 } from "../../lib/indicator-plugins/registry.ts";
 import type { IndicatorInstance, ParamSpec } from "../../lib/indicator-plugins/types.ts";
@@ -18,8 +16,9 @@ export interface IndicatorMenuProps {
   instances: IndicatorInstance[];
   onToggle: (type: IndicatorType) => void;
   onRemove: (uid: string) => void;
-  onUpdateParams: (uid: string, patch: Record<string, number>) => void;
   onUpdatePane: (uid: string, pane: "above" | "below") => void;
+  /** Open the floating settings panel over the chart instead of inlining it. */
+  onOpenSettings?: (uid: string) => void;
   /** Which way the menu opens; the bottom tool row opens upward. */
   placement?: "down" | "up";
 }
@@ -85,42 +84,14 @@ export function ParamInput({
   );
 }
 
-function InstanceSettings({
-  instance,
-  config,
-  onUpdateParams,
-}: {
-  instance: IndicatorInstance;
-  config: IndicatorConfig;
-  onUpdateParams: (uid: string, patch: Record<string, number>) => void;
-}) {
-  if (config.params.length === 0) {
-    return <p className="px-2 py-1 text-[11px] text-muted-foreground">No settings.</p>;
-  }
-  return (
-    <div className="space-y-1.5 px-2 py-2">
-      {config.params.map((spec) => (
-        <ParamInput
-          key={spec.key}
-          spec={spec}
-          value={instance.params[spec.key] ?? spec.default}
-          onChange={(value) => onUpdateParams(instance.uid, { [spec.key]: value })}
-        />
-      ))}
-    </div>
-  );
-}
-
 export function IndicatorMenu({
   instances,
   onToggle,
   onRemove,
-  onUpdateParams,
   onUpdatePane,
+  onOpenSettings,
   placement = "down",
 }: IndicatorMenuProps) {
-  const [openSettings, setOpenSettings] = useState<string | null>(null);
-
   return (
     <div
       className={cn(
@@ -161,7 +132,6 @@ export function IndicatorMenu({
           {instances.map((instance) => {
             const config = INDICATOR_REGISTRY.find((c) => c.type === instance.type);
             if (!config) return null;
-            const open = openSettings === instance.uid;
             return (
               <div key={instance.uid} className="rounded border border-border/50">
                 <div className="flex items-center gap-2 px-2 py-1.5">
@@ -183,11 +153,8 @@ export function IndicatorMenu({
                   )}
                   <button
                     title="Settings"
-                    onClick={() => setOpenSettings(open ? null : instance.uid)}
-                    className={cn(
-                      "p-0.5 rounded hover:bg-secondary",
-                      open ? "text-primary" : "text-muted-foreground",
-                    )}
+                    onClick={() => onOpenSettings?.(instance.uid)}
+                    className="p-0.5 rounded text-muted-foreground hover:bg-secondary hover:text-foreground"
                   >
                     <Settings2 className="h-3.5 w-3.5" />
                   </button>
@@ -199,13 +166,6 @@ export function IndicatorMenu({
                     <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
-                {open && (
-                  <InstanceSettings
-                    instance={instance}
-                    config={config}
-                    onUpdateParams={onUpdateParams}
-                  />
-                )}
               </div>
             );
           })}
