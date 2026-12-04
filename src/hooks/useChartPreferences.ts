@@ -51,7 +51,6 @@ export interface ChartPreferences {
   chartTemplateAutosave: boolean;
   showWicks: boolean;
   showCandleBorders: boolean;
-  showVolume: boolean;
   showGrid: boolean;
   showWatermark: boolean;
   showCountdown: boolean;
@@ -99,7 +98,6 @@ const DEFAULT_CHART_PREFS: ChartPreferences = {
   chartTemplateAutosave: false,
   showWicks: true,
   showCandleBorders: true,
-  showVolume: true,
   showGrid: true,
   showWatermark: true,
   showCountdown: true,
@@ -120,7 +118,6 @@ const BOOL_PREF_KEYS = [
   "stayInDrawingMode",
   "showWicks",
   "showCandleBorders",
-  "showVolume",
   "showGrid",
   "showWatermark",
   "showCountdown",
@@ -167,7 +164,6 @@ export const TEMPLATE_PREF_KEYS = [
   "overlayPositionsOnChart",
   "showWicks",
   "showCandleBorders",
-  "showVolume",
   "showGrid",
   "showWatermark",
   "showCountdown",

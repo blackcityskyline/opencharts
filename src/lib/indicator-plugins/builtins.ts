@@ -8,7 +8,7 @@ import {
   stochastic,
   vwap,
 } from "../indicators.ts";
-import type { IndicatorPlugin } from "./types.ts";
+import type { IndicatorPlugin, SeriesSpec } from "./types.ts";
 
 /**
  * The eight indicators upstream ships, ported to the plugin contract.
@@ -240,6 +240,62 @@ const VWAP: IndicatorPlugin = {
   }),
 };
 
+/**
+ * Volume as a pane indicator: coloured by candle direction, with an optional
+ * moving average. It used to be a permanent series under the candles.
+ */
+const VOLUME: IndicatorPlugin = {
+  id: "VOL",
+  label: "Volume",
+  pane: "below",
+  color: "#26a69a",
+  params: [
+    { key: "ma", label: "MA period (0 = off)", kind: "number", default: 0, min: 0, max: 200, step: 1 },
+  ],
+  compute: (candles, p, ctx) => {
+    const sided = (up: boolean) =>
+      candles
+        .filter((c) => (c.volume ?? 0) > 0 && c.close >= c.open === up)
+        .map((c) => ({ time: c.time, value: c.volume ?? 0 }));
+    const series: SeriesSpec[] = [
+      {
+        key: "up",
+        kind: "histogram",
+        points: sided(true),
+        scale: "volume",
+        color: ctx.colors.up + "99",
+      },
+      {
+        key: "down",
+        kind: "histogram",
+        points: sided(false),
+        scale: "volume",
+        color: ctx.colors.down + "99",
+      },
+    ];
+    const period = p.ma ?? 0;
+    if (period > 0) {
+      const volumes = candles.filter((c) => (c.volume ?? 0) > 0);
+      const average: Array<{ time: number; value: number }> = [];
+      let sum = 0;
+      for (let i = 0; i < volumes.length; i++) {
+        sum += volumes[i]!.volume ?? 0;
+        if (i >= period) sum -= volumes[i - period]!.volume ?? 0;
+        if (i >= period - 1) average.push({ time: volumes[i]!.time, value: sum / period });
+      }
+      series.push({
+        key: "ma",
+        kind: "line",
+        points: average,
+        scale: "volume",
+        color: "#f0b90b",
+        lineWidth: 1,
+      });
+    }
+    return { series };
+  },
+};
+
 export const BUILTIN_INDICATORS = [
   SMA,
   EMA,
@@ -249,4 +305,5 @@ export const BUILTIN_INDICATORS = [
   ATR,
   STOCH,
   VWAP,
+  VOLUME,
 ] as const satisfies readonly IndicatorPlugin[];

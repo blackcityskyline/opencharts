@@ -286,3 +286,45 @@ describe("indicator instances", () => {
     expect(sanitizeInstances([null, 42, {}, "NOPE"])).toEqual([]);
   });
 });
+
+describe("volume indicator", () => {
+  it("is a pane indicator with configurable settings", () => {
+    const config = INDICATOR_REGISTRY.find((entry) => entry.type === "VOL");
+    expect(config?.pane).toBe("below");
+    expect(config?.params.map((param) => param.key)).toContain("ma");
+  });
+
+  it("splits volume into rising and falling histograms", () => {
+    const plugin = findIndicator("VOL")!;
+    const candles: CandleData[] = [
+      { time: 1, open: 10, high: 11, low: 9, close: 11, volume: 5 },
+      { time: 2, open: 11, high: 12, low: 9, close: 10, volume: 7 },
+      { time: 3, open: 10, high: 11, low: 9, close: 11, volume: 0 },
+    ];
+    const output = plugin.compute(candles, { ma: 0 }, ctx);
+    const up = output.series?.find((series) => series.key === "up");
+    const down = output.series?.find((series) => series.key === "down");
+    expect(up?.points).toEqual([{ time: 1, value: 5 }]);
+    expect(down?.points).toEqual([{ time: 2, value: 7 }]);
+    // Zero-volume bars are gaps, not zero-height bars.
+    expect(up?.points).toHaveLength(1);
+  });
+
+  it("adds a moving average when the period is set", () => {
+    const plugin = findIndicator("VOL")!;
+    const candles: CandleData[] = [1, 2, 3].map((value, i) => ({
+      time: i,
+      open: 1,
+      high: 1,
+      low: 1,
+      close: 1,
+      volume: value,
+    }));
+    const output = plugin.compute(candles, { ma: 2 }, ctx);
+    const ma = output.series?.find((series) => series.key === "ma");
+    expect(ma?.points).toEqual([
+      { time: 1, value: 1.5 },
+      { time: 2, value: 2.5 },
+    ]);
+  });
+});

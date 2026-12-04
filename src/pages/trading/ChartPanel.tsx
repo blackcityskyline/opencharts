@@ -8,7 +8,6 @@ import {
   createChart,
   createSeriesMarkers,
   createTextWatermark,
-  HistogramSeries,
   type HistogramData,
   type IChartApi,
   type IPriceLine,
@@ -68,6 +67,7 @@ import { ChartContextMenu } from "./ChartContextMenu.tsx";
 import { ChartSettingsDialog } from "./ChartSettingsDialog.tsx";
 import { setActiveChart } from "./chart-snapshot.ts";
 import { IndicatorLegends } from "./IndicatorLegends.tsx";
+import type { VolumeSeriesPair } from "./useIndicators.ts";
 import { IndicatorSettingsPanel } from "./IndicatorSettingsPanel.tsx";
 import { startReplayAtBar } from "./replay-actions.ts";
 import { barCenterX, barTimeToSec, randomBarTime } from "./replay-start.ts";
@@ -384,7 +384,9 @@ type TickData = { bid: number; ask: number; timestamp: number };
 
 interface RtCtx {
   series: ISeriesApi<"Candlestick">;
-  volume: ISeriesApi<"Histogram"> | null;
+  volume: VolumeSeriesPair;
+  /** Volume by bar time, read by the crosshair legend (no volume series now). */
+  volumeByTime: Ref<Map<number, number>>;
   lastCandle: Ref<CandlestickData<Time> | null>;
   liveCandleTs: Ref<number>;
   legendVol: Ref<number>;
@@ -403,19 +405,42 @@ function intervalSecOf(tf: Timeframe): number {
   return (TF_INTERVAL_MS[tf] ?? 60_000) / 1000;
 }
 
-// Paint the authoritative server volume bar for the current candle.
-function paintServerVolume(live: LiveCandleData, barTime: Time, ctx: RtCtx): void {
-  if (!ctx.volume || live.volume == null) return;
-  ctx.legendVol.current = live.volume;
+/**
+ * Paint the current bar's volume into the Volume indicator's matching
+ * histogram. The opposite-direction series is zeroed so a direction flip does
+ * not leave two bars at the same time.
+ */
+function paintVolumeBar(
+  ctx: RtCtx,
+  barTime: Time,
+  close: number,
+  open: number,
+  value: number,
+): void {
+  const { up, down } = ctx.volume;
+  if (!up && !down) return;
+  const rising = close >= open;
+  const target = rising ? up : down;
+  const other = rising ? down : up;
   try {
-    ctx.volume.update({
+    target?.update({
       time: barTime,
-      value: live.volume,
-      color: live.close >= live.open ? ctx.colors.volumeUp : ctx.colors.volumeDown,
+      value,
+      color: rising ? ctx.colors.volumeUp : ctx.colors.volumeDown,
     });
+    other?.update({ time: barTime, value: 0, color: ctx.colors.volumeDown });
+    // The legend reads this map instead of the (removed) built-in series.
+    ctx.volumeByTime.current.set(barTime as number, value);
   } catch {
     /* safe to ignore */
   }
+}
+
+// Paint the authoritative server volume bar for the current candle.
+function paintServerVolume(live: LiveCandleData, barTime: Time, ctx: RtCtx): void {
+  if (live.volume == null) return;
+  ctx.legendVol.current = live.volume;
+  paintVolumeBar(ctx, barTime, live.close, live.open, live.volume);
 }
 
 // Primary: server-aggregated CandleUpdate (authoritative OHLCV).
@@ -482,17 +507,9 @@ function paintTickVolume(
   bucketTime: Time,
   ctx: RtCtx,
 ): void {
-  if (!ctx.volume) return;
+  if (!ctx.volume.up && !ctx.volume.down) return;
   if (!isContinuation) ctx.legendVol.current = 0;
-  try {
-    ctx.volume.update({
-      time: bucketTime,
-      value: ctx.legendVol.current,
-      color: bar.close >= bar.open ? ctx.colors.volumeUp : ctx.colors.volumeDown,
-    });
-  } catch {
-    /* safe to ignore */
-  }
+  paintVolumeBar(ctx, bucketTime, bar.close, bar.open, ctx.legendVol.current);
 }
 
 // Secondary: tick smoothing between server CandleUpdate pulses.
@@ -1193,7 +1210,9 @@ export function ChartPanel({
     fetchFromMs: 0,
     emptyWindows: 0,
   });
-  const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
+  const volumeSeriesRef = useRef<VolumeSeriesPair>({ up: null, down: null });
+  /** Volume by bar time, so the crosshair legend needs no volume series. */
+  const volumeByTimeRef = useRef<Map<number, number>>(new Map());
   const watermarkRef = useRef<ITextWatermarkPluginApi<Time> | null>(null);
   const replayMarkersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const replayArming = useTradingStore((s) => s.replayArming);
@@ -1513,6 +1532,12 @@ export function ChartPanel({
     [onAddDrawing, pipDigits, timeframe, selectedSymbol],
   );
 
+  useEffect(() => {
+    const map = new Map<number, number>();
+    for (const point of volumeData) map.set(point.time as number, point.value);
+    volumeByTimeRef.current = map;
+  }, [volumeData]);
+
   const legendAnchors = useIndicators(
     chartRef,
     candleSeriesRef,
@@ -1521,6 +1546,8 @@ export function ChartPanel({
     isDark,
     chartEpoch,
     timeframe,
+    volumeData,
+    volumeSeriesRef,
   );
 
   // ── Replay trade event markers ─────────────────────────────
@@ -1643,7 +1670,7 @@ export function ChartPanel({
       },
       rightPriceScale: {
         borderColor: colors.grid,
-        scaleMargins: { top: 0.06, bottom: 0.18 },
+        scaleMargins: { top: 0.08, bottom: 0.08 },
         autoScale: true,
         alignLabels: true,
         borderVisible: true,
@@ -1710,16 +1737,6 @@ export function ChartPanel({
     });
     candleSeriesRef.current = candleSeries;
 
-    // Volume histogram at the bottom of the chart
-    const volumeSeries = chart.addSeries(HistogramSeries, {
-      priceFormat: { type: "volume" },
-      priceScaleId: "volume",
-    });
-    chart.priceScale("volume").applyOptions({
-      scaleMargins: { top: 0.85, bottom: 0 },
-    });
-    volumeSeriesRef.current = volumeSeries;
-
     // Subscribe to crosshair move for OHLCV legend
     chart.subscribeCrosshairMove((param) => {
       if (!param?.time) {
@@ -1730,8 +1747,8 @@ export function ChartPanel({
       legendRestoredRef.current = false;
       const data = param.seriesData.get(candleSeries) as CandlestickData<Time> | undefined;
       if (data) {
-        const vol = param.seriesData.get(volumeSeries) as HistogramData<Time> | undefined;
-        setLegend(candleToLegend(data, vol?.value || 0));
+        const vol = volumeByTimeRef.current.get(param.time as number) ?? 0;
+        setLegend(candleToLegend(data, vol));
       }
       // Snap the start line to the bar under the pointer, so zooming and
       // panning keep it on a bar edge instead of floating between them.
@@ -1844,7 +1861,7 @@ export function ChartPanel({
       setActiveChart(null);
       chartRef.current = null;
       candleSeriesRef.current = null;
-      volumeSeriesRef.current = null;
+      volumeSeriesRef.current = { up: null, down: null };
       replayMarkersRef.current = null;
       watermarkRef.current = null;
       bidLineRef.current = null;
@@ -1930,10 +1947,6 @@ export function ChartPanel({
   ]);
 
   useEffect(() => {
-    volumeSeriesRef.current?.applyOptions({ visible: chartPrefs.showVolume });
-  }, [chartPrefs.showVolume, chartEpoch]);
-
-  useEffect(() => {
     chartRef.current?.applyOptions({
       grid: {
         vertLines: { visible: chartPrefs.showGrid },
@@ -1997,6 +2010,7 @@ export function ChartPanel({
     (series: ISeriesApi<"Candlestick">): RtCtx => ({
       series,
       volume: volumeSeriesRef.current,
+      volumeByTime: volumeByTimeRef,
       lastCandle: lastCandleRef,
       liveCandleTs: liveCandleTsRef,
       legendVol: legendVolRef,
@@ -2027,7 +2041,6 @@ export function ChartPanel({
     const isNewChart = lastLoadKeyRef.current !== loadKey;
 
     series.setData(chartData);
-    volumeSeriesRef.current?.setData(volumeData);
     // These two refs are bookkeeping for the lightweight-charts instance — the
     // external system this effect synchronises — not render state. The React
     // Compiler rule cannot tell the difference, and restructuring the real-time

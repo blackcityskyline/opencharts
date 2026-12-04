@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import type { MutableRefObject } from "react";
 import type {
   CandlestickData,
+  HistogramData,
   IChartApi,
   IPaneApi,
   IPriceLine,
@@ -48,6 +50,12 @@ import { toIndicatorCandles } from "./utils.ts";
  */
 
 type Placement = "overlay" | "below" | "above";
+
+/** Live-refresh handles for the Volume indicator's up/down histograms. */
+export interface VolumeSeriesPair {
+  up: ISeriesApi<"Histogram"> | null;
+  down: ISeriesApi<"Histogram"> | null;
+}
 
 /** A pane's top-left anchor for the DOM legends rendered by ChartPanel. */
 export interface PaneLegendAnchor {
@@ -262,6 +270,8 @@ export function useIndicators(
   /** Bumped by ChartPanel whenever the chart instance is recreated. */
   chartEpoch: number,
   timeframe: Timeframe,
+  volumeData: readonly HistogramData<Time>[] = [],
+  volumeOutRef?: MutableRefObject<VolumeSeriesPair>,
 ): PaneLegendAnchor[] {
   const renderedRef = useRef<RenderedInstance[]>([]);
   const overlayMarkersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
@@ -269,6 +279,7 @@ export function useIndicators(
   /** User-resized pane heights, kept across instance and settings changes. */
   const paneHeightsRef = useRef<Map<string, number>>(new Map());
   const dataRef = useRef(chartData);
+  const volumeRef = useRef(volumeData);
   const firedRef = useRef<Set<string>>(new Set());
   const [anchors, setAnchors] = useState<PaneLegendAnchor[]>([]);
 
@@ -276,6 +287,9 @@ export function useIndicators(
   useEffect(() => {
     dataRef.current = chartData;
   }, [chartData]);
+  useEffect(() => {
+    volumeRef.current = volumeData;
+  }, [volumeData]);
 
   const colors = isDark ? CHART_COLORS.dark : CHART_COLORS.light;
   const ctx: IndicatorContext = { isDark, colors: { up: colors.up, down: colors.down } };
@@ -289,7 +303,7 @@ export function useIndicators(
     // Capture the total height before touching the panes: mid-rebuild the
     // element reflects the pane set being replaced, not the final layout.
     const chartHeight = chart.chartElement().clientHeight || 400;
-    const candles: CandleData[] = toIndicatorCandles(dataRef.current);
+    const candles: CandleData[] = toIndicatorCandles(dataRef.current, volumeRef.current);
 
     // Read pane heights before tearing anything down, so a settings edit does
     // not reset a pane the user dragged to a different size.
@@ -309,6 +323,7 @@ export function useIndicators(
       }
     }
     renderedRef.current = [];
+    if (volumeOutRef) volumeOutRef.current = { up: null, down: null };
 
     // Remove our panes but keep the one that owns the candles: pane instances
     // may sit above it now, so its index is not assumed to be 0.
@@ -373,6 +388,11 @@ export function useIndicators(
 
       if (entry.placement !== "overlay" && series[0]) {
         entry.markers = createSeriesMarkers(series[0].api, []);
+      }
+      if (instance.type === "VOL" && volumeOutRef) {
+        const histogram = (key: string) =>
+          series.find((s) => s.key === key)?.api as ISeriesApi<"Histogram"> | undefined ?? null;
+        volumeOutRef.current = { up: histogram("up"), down: histogram("down") };
       }
       next.push(entry);
     }
@@ -476,7 +496,7 @@ export function useIndicators(
     const chart = chartRef.current;
     if (!chart) return;
 
-    const candles: CandleData[] = toIndicatorCandles(chartData);
+    const candles: CandleData[] = toIndicatorCandles(chartData, volumeData);
     const byUid = new Map(renderedRef.current.map((r) => [r.uid, r]));
     const overlayMarkers: SeriesMarker<Time>[] = [];
 
@@ -519,7 +539,7 @@ export function useIndicators(
     overlayMarkersRef.current?.setMarkers(overlayMarkers);
     // Refs and ctx are derived from the deps; the instance list is the trigger.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chartRef, chartData, instances, isDark, timeframe]);
+  }, [chartRef, chartData, volumeData, instances, isDark, timeframe]);
 
   return anchors;
 }

@@ -75,15 +75,23 @@ export function toUnixMs(ts: number): number {
   return ts > 1e12 ? ts : ts * 1000;
 }
 
-/** Convert candles for indicator lib */
-export function toIndicatorCandles(candles: CandlestickData<Time>[]): CandleData[] {
+/**
+ * Convert candles for the indicator lib, attaching the volume series by time
+ * (chart candles carry no volume — it is drawn as its own series).
+ */
+export function toIndicatorCandles(
+  candles: CandlestickData<Time>[],
+  volumes: readonly { time: Time | number; value: number }[] = [],
+): CandleData[] {
+  const byTime = new Map<number, number>();
+  for (const point of volumes) byTime.set(point.time as number, point.value);
   return candles.map((c) => ({
     time: c.time as number,
     open: c.open,
     high: c.high,
     low: c.low,
     close: c.close,
-    volume: 0,
+    volume: byTime.get(c.time as number) ?? 0,
   }));
 }
 
