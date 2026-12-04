@@ -31,6 +31,7 @@ import { toast } from "../../services/toast.ts";
 import type { Timeframe } from "./constants.ts";
 import { CHART_COLORS } from "./constants.ts";
 import { visibleOnInterval } from "./indicator-visibility.ts";
+import { fitPaneHeights } from "./pane-layout.ts";
 import { toIndicatorCandles } from "./utils.ts";
 
 /**
@@ -400,19 +401,14 @@ export function useIndicators(
     // layout heights, so calling it once per pane squeezes the earlier panes;
     // ratios are absolute and survive the model not having been laid out yet.
     const paneGroups = [...groups.entries()].filter(([, group]) => group.pane !== null);
-    const paneHeights = paneGroups.map(
+    const requested = paneGroups.map(
       ([rootUid]) => paneHeightsRef.current.get(rootUid) ?? DEFAULT_PANE_HEIGHT,
     );
-    const sumPanes = paneHeights.reduce((a, b) => a + b, 0);
     // Pane indicators may not eat the chart: on a short window three
-    // oscillators would leave the candles a sliver. Shrink them past a budget.
-    const budget = chartHeight * 0.55;
-    const scale = sumPanes > budget ? budget / sumPanes : 1;
-    const mainHeight = Math.max(80, chartHeight - 28 - sumPanes * scale);
-    pricePane?.setStretchFactor(mainHeight);
-    paneGroups.forEach(([, group], i) =>
-      group.pane?.setStretchFactor(paneHeights[i]! * scale),
-    );
+    // oscillators would leave the candles a sliver. Same rule after a drag.
+    const fit = fitPaneHeights(chartHeight, requested);
+    pricePane?.setStretchFactor(fit.priceHeight);
+    paneGroups.forEach(([, group], i) => group.pane?.setStretchFactor(fit.heights[i]!));
 
     // Overlay markers share the candle series, so they need one plugin.
     if (candleSeries && markersOwnerRef.current !== candleSeries) {
@@ -442,6 +438,47 @@ export function useIndicators(
     // chartData is read through dataRef: data changes must not rebuild panes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chartRef, candleSeriesRef, key, isDark, chartEpoch]);
+
+  // ── Clamp after a separator drag ───────────────────────────
+  // The library drags pane separators itself and exposes no resize event, so
+  // the budget is enforced when the pointer is released: without this a drag
+  // could starve the candles or push the panes past their share.
+  useEffect(() => {
+    const chart = chartRef.current;
+    const candleSeries = candleSeriesRef.current;
+    if (!chart || !candleSeries) return;
+    const element = chart.chartElement();
+    if (typeof element?.addEventListener !== "function") return;
+
+    const clamp = () => {
+      const pricePane = chart.panes().find((pane) => pane.getSeries().includes(candleSeries));
+      if (!pricePane) return;
+      const groups = new Map<string, IPaneApi<Time>>();
+      for (const rendered of renderedRef.current) {
+        if (rendered.pane) groups.set(rendered.rootUid, rendered.pane);
+      }
+      const entries = [...groups.entries()];
+      if (entries.length === 0) return;
+
+      const chartHeight = element.clientHeight || 400;
+      const fit = fitPaneHeights(
+        chartHeight,
+        entries.map(([, pane]) => pane.getHeight()),
+      );
+      pricePane.setStretchFactor(fit.priceHeight);
+      entries.forEach(([, pane], i) => pane.setStretchFactor(fit.heights[i]!));
+      // Keep the clamped numbers: the next rebuild starts from what is on
+      // screen rather than from the size the drag asked for.
+      entries.forEach(([rootUid], i) => paneHeightsRef.current.set(rootUid, fit.heights[i]!));
+    };
+
+    element.addEventListener("pointerup", clamp);
+    element.addEventListener("pointercancel", clamp);
+    return () => {
+      element.removeEventListener("pointerup", clamp);
+      element.removeEventListener("pointercancel", clamp);
+    };
+  }, [chartRef, candleSeriesRef, chartEpoch, key]);
 
   // ── Push data, levels and markers ──────────────────────────
   useEffect(() => {

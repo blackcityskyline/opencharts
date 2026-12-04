@@ -137,7 +137,7 @@ own colour scheme, and indicators are rendered from the full buffer.
   (`setStretchFactor`), and the height survives a rebuild. Reuse the existing
   chart/panel resize hook instead of a second implementation. —
   `fix(indicators): drag indicator panes to resize them`
-- [ ] **8.2** Keep the minimum candle height and the 55% pane budget, and make
+- [x] **8.2** Keep the minimum candle height and the 55% pane budget, and make
   the drag respect both. Add a test for the clamp. —
   `fix(indicators): clamp pane drag to the chart budget`
 
