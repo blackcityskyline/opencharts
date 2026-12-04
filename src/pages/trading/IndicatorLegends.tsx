@@ -26,7 +26,13 @@ import {
   type ReactNode,
 } from "react";
 import type { IChartApi } from "lightweight-charts";
+import { validateSource } from "../../lib/indicator-plugins/custom-source.ts";
 import { rootInstance, type ZOrderMove } from "../../lib/indicator-plugins/instances.ts";
+import {
+  pushRevision,
+  readRevisions,
+  type SourceRevision,
+} from "../../lib/indicator-plugins/source-revisions.ts";
 import {
   INDICATOR_REGISTRY,
   findIndicator,
@@ -195,7 +201,7 @@ function SubMenu({ label, icon, children }: { label: string; icon?: ReactNode; c
   );
 }
 
-function SourceDialog({
+export function SourceDialog({
   instance,
   onUpdate,
   onClose,
@@ -206,53 +212,183 @@ function SourceDialog({
 }) {
   const plugin = findIndicator(instance.type);
   const [text, setText] = useState(() => instance.source ?? plugin?.compute.toString() ?? "");
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const [revisions, setRevisions] = useState<SourceRevision[]>(() =>
+    plugin ? readRevisions(plugin.id) : [],
+  );
+  const gutterInner = useRef<HTMLDivElement>(null);
   if (!plugin) return null;
+
+  const lines = text.split("\n").length;
+
+  const save = () => {
+    const check = validateSource(text);
+    if (check.error) {
+      setError(check.error);
+      setNotice(null);
+      setSaved(false);
+      return;
+    }
+    onUpdate({ source: text });
+    setRevisions(pushRevision(plugin.id, text));
+    setError(null);
+    setNotice(null);
+    setSaved(true);
+  };
+
+  const validate = () => {
+    const check = validateSource(text);
+    setError(check.error);
+    setNotice(check.error ? null : "The source compiles.");
+    setSaved(false);
+  };
+
+  const restore = (revision: SourceRevision) => {
+    setText(revision.text);
+    setError(null);
+    setNotice(`Restored the revision from ${new Date(revision.at).toLocaleString()}.`);
+    setSaved(false);
+  };
+
   return (
-    <Modal title={`${plugin.label} source`} onClose={onClose} wide>
-      <p className="mb-2 text-[11px] text-muted-foreground">
-        Function expression <code>(candles, params, ctx) =&gt; ({"{ series, levels, markers }"})</code>.
-        The helpers sma, ema, rsi, macd, bollingerBands, atr, stochastic and vwap are in scope.
-      </p>
-      <textarea
-        value={text}
-        onChange={(e) => {
-          setText(e.target.value);
-          setSaved(false);
-        }}
-        spellCheck={false}
-        className="h-72 w-full resize-y rounded border border-border bg-[#0b0e14] p-2 font-mono text-[11px] text-foreground"
-      />
-      <div className="mt-2 flex items-center gap-2">
-        <button
-          type="button"
-          onClick={() => {
-            onUpdate({ source: text });
-            setSaved(true);
-          }}
-          className="rounded bg-primary px-2 py-1 text-[11px] font-medium text-primary-foreground"
-        >
-          Save
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            const original = plugin.compute.toString();
-            setText(original);
-            onUpdate({ source: undefined });
-          }}
-          className="rounded border border-border px-2 py-1 text-[11px]"
-        >
-          Reset
-        </button>
-        <button
-          type="button"
-          onClick={() => navigator.clipboard.writeText(text)}
-          className="rounded border border-border px-2 py-1 text-[11px]"
-        >
-          Copy
-        </button>
-        {saved && <span className="text-[11px] text-muted-foreground">Saved.</span>}
+    <Modal title={`${plugin.label} source`} onClose={onClose} full>
+      <div className="flex min-h-0 flex-1 flex-col gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={validate}
+            className="rounded border border-border px-2 py-1 text-[11px]"
+          >
+            Validate
+          </button>
+          <button
+            type="button"
+            onClick={save}
+            className="rounded bg-primary px-2 py-1 text-[11px] font-medium text-primary-foreground"
+          >
+            Save
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setText(plugin.compute.toString());
+              onUpdate({ source: undefined });
+              setError(null);
+              setNotice("Restored the built-in source.");
+              setSaved(false);
+            }}
+            className="rounded border border-border px-2 py-1 text-[11px]"
+          >
+            Reset
+          </button>
+          <button
+            type="button"
+            onClick={() => navigator.clipboard.writeText(text)}
+            className="rounded border border-border px-2 py-1 text-[11px]"
+          >
+            Copy
+          </button>
+          <span className="text-[11px] text-muted-foreground">
+            {saved ? "Saved." : "Tab inserts spaces, Ctrl/Cmd+S saves, Esc closes."}
+          </span>
+        </div>
+
+        <div className="flex min-h-0 flex-1 gap-2">
+          <div className="flex min-h-0 flex-1 flex-col gap-1">
+            <div
+              data-source-editor
+              className="flex min-h-0 flex-1 overflow-hidden rounded border border-border bg-[#0b0e14]"
+            >
+              <div className="w-10 shrink-0 select-none overflow-hidden border-r border-border/40 py-2 pr-2 text-right font-mono text-[11px] leading-5 text-muted-foreground/50">
+                <div ref={gutterInner}>
+                  {Array.from({ length: lines }, (_, index) => (
+                    <div key={index}>{index + 1}</div>
+                  ))}
+                </div>
+              </div>
+              <textarea
+                ref={undefined}
+                value={text}
+                onChange={(event) => {
+                  setText(event.target.value);
+                  setSaved(false);
+                  setNotice(null);
+                }}
+                onScroll={(event) => {
+                  if (gutterInner.current) {
+                    gutterInner.current.style.transform = `translateY(-${event.currentTarget.scrollTop}px)`;
+                  }
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Tab") {
+                    event.preventDefault();
+                    const element = event.currentTarget;
+                    const start = element.selectionStart;
+                    const end = element.selectionEnd;
+                    setText(text.slice(0, start) + "  " + text.slice(end));
+                    requestAnimationFrame(() => {
+                      element.selectionStart = element.selectionEnd = start + 2;
+                    });
+                    return;
+                  }
+                  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+                    event.preventDefault();
+                    save();
+                  }
+                }}
+                aria-label="Indicator source"
+                spellCheck={false}
+                wrap="off"
+                className="flex-1 resize-none bg-transparent py-2 pl-2 pr-3 font-mono text-[11px] leading-5 text-foreground outline-none"
+              />
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              Function expression{" "}
+              <code>(candles, params, ctx) =&gt; ({"{ series, levels, markers }"})</code>. The
+              helpers sma, ema, rsi, macd, bollingerBands, atr, stochastic and vwap are in
+              scope.
+            </p>
+            {error && (
+              <p
+                data-source-error
+                className="whitespace-pre-wrap rounded border border-red-500/40 bg-red-500/10 px-2 py-1 font-mono text-[11px] text-red-300"
+              >
+                {error}
+              </p>
+            )}
+            {notice && (
+              <p data-source-notice className="text-[11px] text-muted-foreground">
+                {notice}
+              </p>
+            )}
+          </div>
+
+          <aside className="flex w-52 shrink-0 flex-col overflow-hidden rounded border border-border">
+            <div className="border-b border-border px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Versions
+            </div>
+            <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto p-1">
+              {revisions.length === 0 && (
+                <p className="px-1 py-2 text-[11px] text-muted-foreground">
+                  Every save keeps a revision.
+                </p>
+              )}
+              {revisions.map((revision) => (
+                <button
+                  key={revision.at + revision.text.slice(0, 12)}
+                  type="button"
+                  title="Restore this revision"
+                  onClick={() => restore(revision)}
+                  className="block w-full truncate rounded px-1.5 py-1 text-left text-[11px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+                >
+                  {new Date(revision.at).toLocaleString()}
+                </button>
+              ))}
+            </div>
+          </aside>
+        </div>
       </div>
     </Modal>
   );
@@ -422,12 +558,12 @@ function Modal({
   title,
   onClose,
   children,
-  wide,
+  full,
 }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
-  wide?: boolean;
+  full?: boolean;
 }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -438,8 +574,10 @@ function Modal({
     <div className="pointer-events-auto fixed inset-0 z-[80] flex items-center justify-center bg-black/50 p-6">
       <div
         className={cn(
-          "max-h-[85vh] overflow-y-auto rounded-lg border border-border bg-card p-3 shadow-2xl",
-          wide ? "w-[560px]" : "w-[340px]",
+          "rounded-lg border border-border bg-card p-3 shadow-2xl",
+          full
+            ? "flex h-[85vh] w-[min(1100px,92vw)] flex-col overflow-hidden"
+            : "max-h-[85vh] w-[340px] overflow-y-auto",
         )}
       >
         <div className="mb-2 flex items-center justify-between gap-2">
