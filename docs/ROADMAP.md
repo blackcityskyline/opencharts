@@ -185,7 +185,7 @@ the tick entries can only be listed as unsupported. Intervals the feed lacks
 (e.g. `3m`, `45m`, `2h`, `3M`) are aggregated client-side from the nearest
 served base, the same resample path replay already uses.
 
-- [ ] **12.1** Replace the closed `Timeframe` union and `TIMEFRAME_ROWS` with an
+- [x] **12.1** Replace the closed `Timeframe` union and `TIMEFRAME_ROWS` with an
   open interval registry (`tf` string, unit, step, label, seconds; months as
   `30 × 86400` for ordering only) and derive `TIMEFRAME_META`, `TF_INTERVAL_MS`
   and ranks from it. No UI change yet. — `refactor(interval): one open

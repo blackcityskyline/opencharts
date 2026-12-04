@@ -1,25 +1,95 @@
 // ── Trading Page Constants ────────────────────────────────────────────────────
 
+/** What one step of an interval counts. */
+export type IntervalUnit = "tick" | "sec" | "min" | "hour" | "day" | "week" | "month" | "year";
+
+/** One interval: a number of units, e.g. `5m` = 5 minutes. */
+export interface IntervalSpec {
+  readonly tf: string;
+  readonly unit: IntervalUnit;
+  readonly step: number;
+}
+
+/** Suffix used in the interval key; `M` is months, `m` minutes. */
+const UNIT_SUFFIX: Record<IntervalUnit, string> = {
+  tick: "t",
+  sec: "s",
+  min: "m",
+  hour: "h",
+  day: "d",
+  week: "w",
+  month: "M",
+  year: "y",
+};
+
+const SUFFIX_UNIT: Record<string, IntervalUnit> = Object.fromEntries(
+  Object.entries(UNIT_SUFFIX).map(([unit, suffix]) => [suffix, unit as IntervalUnit]),
+) as Record<string, IntervalUnit>;
+
+/** Seconds per unit; months and years are approximations used for ordering. */
+const UNIT_SECONDS: Record<IntervalUnit, number> = {
+  tick: 0,
+  sec: 1,
+  min: 60,
+  hour: 3_600,
+  day: 86_400,
+  week: 604_800,
+  month: 2_592_000,
+  year: 31_536_000,
+};
+
+const UNIT_NAME: Record<IntervalUnit, string> = {
+  tick: "tick",
+  sec: "second",
+  min: "minute",
+  hour: "hour",
+  day: "day",
+  week: "week",
+  month: "month",
+  year: "year",
+};
+
+export function intervalSeconds(spec: IntervalSpec): number {
+  return UNIT_SECONDS[spec.unit] * spec.step;
+}
+
+export function intervalLabel(step: number, unit: IntervalUnit): string {
+  return `${step} ${UNIT_NAME[unit]}${step === 1 ? "" : "s"}`;
+}
+
+/** Parse `5m` / `1M` / `30s` / `500t`; null for anything else. */
+export function parseInterval(tf: string): IntervalSpec | null {
+  const match = /^(\d+)([tsmhdwMy])$/.exec(tf);
+  if (!match) return null;
+  const step = Number(match[1]);
+  const unit = SUFFIX_UNIT[match[2]!];
+  if (!unit || !Number.isFinite(step) || step < 1) return null;
+  return { tf, unit, step };
+}
+
+export function intervalKey(step: number, unit: IntervalUnit): string {
+  return `${step}${UNIT_SUFFIX[unit]}`;
+}
+
 /**
- * The interval ladder, slowest last. One row per interval: key, menu label and
- * bar length in seconds.
+ * The default interval ladder, slowest last. One row per interval.
  *
- * Seconds are deliberately absent: no adapter serves sub-minute bars yet —
- * OANDA starts at S5, demo and Hyperliquid at 1m. Add them here only after the
- * candle source returns them.
+ * It is the default, not the whole set: custom intervals and feed-supported
+ * seconds join it at runtime (roadmap 12).
  */
-const TIMEFRAME_ROWS = [
-  ["1m", "1 minute", 60],
-  ["5m", "5 minutes", 300],
-  ["15m", "15 minutes", 900],
-  ["30m", "30 minutes", 1800],
-  ["1h", "1 hour", 3600],
-  ["4h", "4 hours", 14_400],
-  ["1d", "1 day", 86_400],
-  ["1w", "1 week", 604_800],
+const INTERVAL_ROWS: readonly IntervalSpec[] = [
+  { tf: "1m", unit: "min", step: 1 },
+  { tf: "5m", unit: "min", step: 5 },
+  { tf: "15m", unit: "min", step: 15 },
+  { tf: "30m", unit: "min", step: 30 },
+  { tf: "1h", unit: "hour", step: 1 },
+  { tf: "4h", unit: "hour", step: 4 },
+  { tf: "1d", unit: "day", step: 1 },
+  { tf: "1w", unit: "week", step: 1 },
 ] as const;
 
-export type Timeframe = (typeof TIMEFRAME_ROWS)[number][0];
+/** An interval key. Open by design: custom intervals are added at runtime. */
+export type Timeframe = string;
 
 export interface TimeframeMeta {
   readonly tf: Timeframe;
@@ -27,23 +97,42 @@ export interface TimeframeMeta {
   readonly seconds: number;
   /** Position in the ladder: higher is slower. Replaces array-index ordering. */
   readonly rank: number;
+  readonly unit: IntervalUnit;
+  readonly step: number;
 }
 
-export const TIMEFRAME_META: readonly TimeframeMeta[] = TIMEFRAME_ROWS.map(
-  ([tf, label, seconds], rank) => ({ tf, label, seconds, rank }),
+export const TIMEFRAME_META: readonly TimeframeMeta[] = INTERVAL_ROWS.map(
+  ({ tf, unit, step }, rank) => ({
+    tf,
+    unit,
+    step,
+    label: intervalLabel(step, unit),
+    seconds: intervalSeconds({ tf, unit, step }),
+    rank,
+  }),
 );
 
 export const TIMEFRAMES: readonly Timeframe[] = TIMEFRAME_META.map((meta) => meta.tf);
 
 const TIMEFRAME_RANK = new Map(TIMEFRAME_META.map((meta) => [meta.tf, meta.rank]));
+const TIMEFRAME_BY_TF = new Map(TIMEFRAME_META.map((meta) => [meta.tf, meta]));
 
 /** Rank of an interval, or -1 for an unknown one. */
 export function timeframeRank(tf: string): number {
-  return TIMEFRAME_RANK.get(tf as Timeframe) ?? -1;
+  return TIMEFRAME_RANK.get(tf) ?? -1;
 }
 
+/** A known row, or a parsed custom key with rank -1. */
 export function timeframeMeta(tf: Timeframe): TimeframeMeta {
-  return TIMEFRAME_META[timeframeRank(tf)]!;
+  const known = TIMEFRAME_BY_TF.get(tf);
+  if (known) return known;
+  const spec = parseInterval(tf) ?? { tf, unit: "min", step: 1 };
+  return {
+    ...spec,
+    label: intervalLabel(spec.step, spec.unit),
+    seconds: intervalSeconds(spec),
+    rank: timeframeRank(tf),
+  };
 }
 
 /**

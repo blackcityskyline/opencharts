@@ -1,6 +1,6 @@
 import type { CandlestickData, Time } from "lightweight-charts";
 import type { CandleData } from "../../lib/indicators.ts";
-import { KNOWN_CURRENCIES } from "./constants.ts";
+import { KNOWN_CURRENCIES, timeframeMeta } from "./constants.ts";
 import type { Timeframe } from "./constants.ts";
 
 /** Derive pip (decimal) precision from symbolInfo.tickSize or symbol name */
@@ -112,17 +112,7 @@ export function extractCurrencies(symbol: string): string[] {
 
 /** Return the candle-bucket start (unix seconds) for a given timestamp */
 export function getCandleBucketTime(timestampMs: number, tf: Timeframe): number {
-  const SEC = 1000;
-  const intervals: Record<Timeframe, number> = {
-    "1m": 60 * SEC,
-    "5m": 5 * 60 * SEC,
-    "15m": 15 * 60 * SEC,
-    "30m": 30 * 60 * SEC,
-    "1h": 60 * 60 * SEC,
-    "4h": 4 * 60 * 60 * SEC,
-    "1d": 24 * 60 * 60 * SEC,
-    "1w": 7 * 24 * 60 * 60 * SEC,
-  };
-  const ms = intervals[tf];
+  const ms = timeframeMeta(tf).seconds * 1000;
+  if (ms <= 0) return Math.floor(timestampMs / 1000);
   return Math.floor((Math.floor(timestampMs / ms) * ms) / 1000);
 }

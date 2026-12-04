@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  intervalKey,
+  intervalLabel,
+  intervalSeconds,
+  parseInterval,
   TF_INTERVAL_MS,
   TIMEFRAMES,
   TIMEFRAME_META,
+  timeframeMeta,
   timeframeRank,
 } from "../pages/trading/constants.ts";
 import { visibleOnInterval } from "../pages/trading/indicator-visibility.ts";
@@ -32,6 +37,35 @@ describe("timeframe table", () => {
     expect(timeframeRank("1m")).toBe(0);
     expect(timeframeRank("1w")).toBe(7);
     expect(timeframeRank("2h")).toBe(-1);
+  });
+
+  it("parses every interval unit", () => {
+    expect(parseInterval("500t")).toEqual({ tf: "500t", unit: "tick", step: 500 });
+    expect(parseInterval("30s")).toEqual({ tf: "30s", unit: "sec", step: 30 });
+    expect(parseInterval("45m")).toEqual({ tf: "45m", unit: "min", step: 45 });
+    expect(parseInterval("8h")).toEqual({ tf: "8h", unit: "hour", step: 8 });
+    expect(parseInterval("3d")).toEqual({ tf: "3d", unit: "day", step: 3 });
+    expect(parseInterval("3M")).toEqual({ tf: "3M", unit: "month", step: 3 });
+    expect(parseInterval("1y")).toEqual({ tf: "1y", unit: "year", step: 1 });
+    expect(parseInterval("M3")).toBeNull();
+    expect(parseInterval("0m")).toBeNull();
+    expect(parseInterval("bogus")).toBeNull();
+  });
+
+  it("formats and measures custom intervals", () => {
+    expect(intervalLabel(1, "min")).toBe("1 minute");
+    expect(intervalLabel(5, "min")).toBe("5 minutes");
+    expect(intervalLabel(3, "month")).toBe("3 months");
+    expect(intervalLabel(1, "tick")).toBe("1 tick");
+    expect(intervalKey(8, "hour")).toBe("8h");
+    expect(intervalKey(1, "month")).toBe("1M");
+    expect(intervalSeconds({ tf: "8h", unit: "hour", step: 8 })).toBe(28_800);
+  });
+
+  it("describes an interval outside the default ladder", () => {
+    const meta = timeframeMeta("2h");
+    expect(meta).toMatchObject({ tf: "2h", unit: "hour", step: 2, seconds: 7_200, rank: -1 });
+    expect(meta.label).toBe("2 hours");
   });
 });
 
