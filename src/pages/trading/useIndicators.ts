@@ -136,7 +136,6 @@ function addSpecSeries(
   spec: SeriesSpec,
   paneIndex: number,
   scaleId: string,
-  title?: string,
 ): AnySeries {
   const style = spec.lineStyle ? LINE_STYLES[spec.lineStyle] : LineStyle.Solid;
   if (spec.kind === "histogram") {
@@ -146,7 +145,6 @@ function addSpecSeries(
         priceScaleId: scaleId,
         lastValueVisible: false,
         priceLineVisible: false,
-        title,
       },
       paneIndex,
     );
@@ -169,7 +167,6 @@ function addSpecSeries(
       lastValueVisible: false,
       priceLineVisible: false,
       priceLineStyle: style,
-      title,
     },
     paneIndex,
   );
@@ -357,15 +354,9 @@ export function useIndicators(
       const paneIndex = group.pane?.paneIndex() ?? 0;
 
       const output = computeFor(instance, plugin)(candles, instance.params, ctx);
-      const series: RenderedSeries[] = (output.series ?? []).map((spec, i) => {
+      const series: RenderedSeries[] = (output.series ?? []).map((spec) => {
         const scale = pinnedScaleId(instance, root.uid, spec.scale);
-        const api = addSpecSeries(
-          chart,
-          spec,
-          paneIndex,
-          scale.id,
-          i === 0 ? plugin.label : undefined,
-        );
+        const api = addSpecSeries(chart, spec, paneIndex, scale.id);
         if (scale.hidden) group.pane?.priceScale(scale.id).applyOptions({ visible: false });
         return { key: spec.key, api, levels: [] };
       });

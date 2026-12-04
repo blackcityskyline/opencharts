@@ -62,6 +62,7 @@ function fakeChart({ height = 400 }: { height?: number } = {}) {
 
   const created: Array<{
     definition: unknown;
+    options: Record<string, unknown>;
     paneIndex: number;
     setData: ReturnType<typeof vi.fn>;
     createPriceLine: ReturnType<typeof vi.fn>;
@@ -69,9 +70,10 @@ function fakeChart({ height = 400 }: { height?: number } = {}) {
   }> = [];
 
   const chart = {
-    addSeries: vi.fn((definition: unknown, _options: unknown, paneIndex = 0) => {
+    addSeries: vi.fn((definition: unknown, options: unknown, paneIndex = 0) => {
       const api = {
         definition,
+        options: (options ?? {}) as Record<string, unknown>,
         paneIndex,
         setData: vi.fn(),
         createPriceLine: vi.fn(),
@@ -126,6 +128,14 @@ describe("indicator renderer", () => {
     expect(created).toHaveLength(1);
     expect(created[0]!.paneIndex).toBe(0);
     expect(created[0]!.setData).toHaveBeenCalled();
+  });
+
+  it("does not title a series, so no name plate is painted over the pane", () => {
+    const { created } = mount([createInstance("TT_310")!]);
+    expect(created.length).toBeGreaterThan(0);
+    for (const series of created) {
+      expect(series.options.title).toBeUndefined();
+    }
   });
 
   it("puts a `below` indicator in its own sized pane", () => {

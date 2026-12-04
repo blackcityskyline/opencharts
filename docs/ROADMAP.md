@@ -237,7 +237,7 @@ served base, the same resample path replay already uses.
   live in the same padded box, the box itself is hoverable, and glyphs appear
   when the pointer is anywhere inside it. — `fix(indicators): hover box around
   name and glyphs`
-- [ ] **14.2** Remove the indicator-name plate drawn over pane content at the
+- [x] **14.2** Remove the indicator-name plate drawn over pane content at the
   right edge of `above`/`below` panes (locate it in the live DOM first). —
   `fix(indicators): drop the pane name plate`
 
