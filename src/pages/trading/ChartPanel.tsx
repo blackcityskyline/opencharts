@@ -957,7 +957,7 @@ function BidAskRow({ tick, pipDigits }: { tick: TickData; pipDigits: number }) {
 
 // Symbol / timeframe / OHLCV / countdown header in the chart's top-left corner.
 // Extracted so the visibility branching doesn't inflate ChartPanel's CC.
-function ChartLegendHeader({
+export function ChartLegendHeader({
   selectedSymbol,
   timeframe,
   legend,

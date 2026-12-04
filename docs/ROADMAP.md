@@ -110,7 +110,7 @@ own colour scheme, and indicators are rendered from the full buffer.
 
 ## 6. OHLC legend toggle
 
-- [ ] **6.1** `showOhlcLegend` exists but is not in the settings UI. Add it
+- [x] **6.1** `showOhlcLegend` exists but is not in the settings UI. Add it
   (Appearance) and make sure the chart header honours it without leaving a
   gap; it must stay optional independently of the countdown. —
   `feat(settings): optional OHLC values next to the symbol`
