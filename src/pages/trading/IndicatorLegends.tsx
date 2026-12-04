@@ -750,7 +750,10 @@ export function IndicatorLegends({
                     return (
                       <div
                         key={instance.uid}
-                        className="group/row relative flex h-5 items-center gap-1 whitespace-nowrap text-[11px]"
+                        data-indicator-row
+                        // One hover box: the name and every glyph live inside
+                        // the same padded, hoverable plate.
+                        className="group/row pointer-events-auto relative -ml-1 flex h-5 items-center gap-1 whitespace-nowrap rounded px-1.5 text-[11px] hover:bg-secondary/50"
                       >
                         <span
                           className="h-1.5 w-1.5 shrink-0 rounded-full"
@@ -760,13 +763,13 @@ export function IndicatorLegends({
                           type="button"
                           onClick={() => setSettingsUid(instance.uid)}
                           className={cn(
-                            "pointer-events-auto max-w-[170px] truncate hover:underline",
+                            "max-w-[170px] truncate hover:underline",
                             instance.visible === false ? "text-muted-foreground line-through" : "text-foreground/90",
                           )}
                         >
                           {config.label}
                         </button>
-                        <span className="invisible flex items-center gap-0.5 group-hover/row:visible">
+                        <span className="hidden items-center gap-0.5 group-hover/row:flex group-focus-within/row:flex">
                           <Glyph
                             title={instance.visible === false ? "Show" : "Hide"}
                             onClick={() =>

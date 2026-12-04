@@ -233,7 +233,7 @@ served base, the same resample path replay already uses.
 
 ## 14. Indicator legends
 
-- [ ] **14.1** One hover box per indicator row: the name and the glyph buttons
+- [x] **14.1** One hover box per indicator row: the name and the glyph buttons
   live in the same padded box, the box itself is hoverable, and glyphs appear
   when the pointer is anywhere inside it. — `fix(indicators): hover box around
   name and glyphs`
