@@ -227,7 +227,7 @@ served base, the same resample path replay already uses.
   opens a calendar and shows the chosen date beside it, follow-chart toggle
   (auto-scrolls when fewer than 10 bars remain on screen), exit `×`. —
   `feat(replay): media transport with date, follow and exit`
-- [ ] **13.5** Follow chart keeps the cursor at least 10 bars from the right
+- [x] **13.5** Follow chart keeps the cursor at least 10 bars from the right
   edge while replay runs; add a pure helper and test for the scroll trigger. —
   `fix(replay): follow the cursor ten bars before the edge`
 

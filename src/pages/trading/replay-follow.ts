@@ -14,7 +14,8 @@ export function followScrollNeeded(
   gap = FOLLOW_GAP_BARS,
 ): boolean {
   if (lastIndex < 0) return false;
-  return lastIndex - visibleTo <= gap;
+  // A negative difference means the cursor is already past the right edge.
+  return visibleTo - lastIndex <= gap;
 }
 
 /**
