@@ -200,7 +200,7 @@ served base, the same resample path replay already uses.
   weeks, months, years, ticks), plus button; custom intervals persist in
   `oc_custom_intervals`, join the picker and can be favourited like the rest. —
   `feat(interval): build and persist a custom interval`
-- [ ] **12.4** Serve intervals the feed does not return by resampling from the
+- [x] **12.4** Serve intervals the feed does not return by resampling from the
   nearest served base (5s for seconds, 1m for minutes, 1d for days/months);
   month/3-month bucketing is calendar-aware. Ticks still need a tick feed. Add
   tests for the base choice and bucket maths. — `feat(interval): aggregate

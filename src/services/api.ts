@@ -1,7 +1,8 @@
 import { getAdapter } from "../adapter/registry.ts";
 import type { OrderModification, PositionModification } from "../adapter/types.ts";
 import { uid } from "../lib/uid.ts";
-import type { DrawingLine } from "../pages/trading/constants.ts";
+import { isIntervalServed, timeframeMeta, type DrawingLine } from "../pages/trading/constants.ts";
+import { aggregateCandles, baseIntervalFor } from "../pages/trading/interval-resample.ts";
 import type { AccountMetricsResponse } from "./api/auth.ts";
 import type {
   CreateJournalEntryInput,
@@ -195,14 +196,43 @@ export const api = {
     timeframe: string,
     limit?: number,
     range?: { fromMs?: number; toMs?: number },
-  ): Promise<Candle[]> =>
-    getAdapter().marketData.getCandles({
+  ): Promise<Candle[]> => {
+    const marketData = getAdapter().marketData;
+    const served = marketData.supportedIntervals;
+    if (isIntervalServed(timeframe, served)) {
+      return marketData.getCandles({
+        symbol,
+        timeframe,
+        limit,
+        fromMs: range?.fromMs,
+        toMs: range?.toMs,
+      });
+    }
+    // The feed serves a finer bar but not this one: build it here.
+    const base = baseIntervalFor(timeframe, served);
+    if (!base) {
+      return marketData.getCandles({
+        symbol,
+        timeframe,
+        limit,
+        fromMs: range?.fromMs,
+        toMs: range?.toMs,
+      });
+    }
+    const ratio = Math.max(
+      1,
+      Math.round(timeframeMeta(timeframe).seconds / timeframeMeta(base).seconds),
+    );
+    const bars = await marketData.getCandles({
       symbol,
-      timeframe,
-      limit,
+      timeframe: base,
+      limit: limit == null ? undefined : Math.min(5000, limit * ratio + ratio),
       fromMs: range?.fromMs,
       toMs: range?.toMs,
-    }),
+    });
+    const aggregated = aggregateCandles(bars, timeframe);
+    return limit == null ? aggregated : aggregated.slice(-limit);
+  },
 
   getCandlesWithMeta: async (
     symbol: string,
