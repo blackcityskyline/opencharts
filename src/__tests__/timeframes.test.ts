@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_TIMEFRAMES,
   intervalKey,
+  intervalMenu,
   isIntervalServed,
   intervalLabel,
   intervalSeconds,
@@ -12,6 +13,7 @@ import {
   timeframeMeta,
   timeframeRank,
 } from "../pages/trading/constants.ts";
+import { addCustomInterval, parseCustomIntervals } from "../pages/trading/custom-intervals.ts";
 import { visibleOnInterval } from "../pages/trading/indicator-visibility.ts";
 import { toggleFavorite, toggleFavoriteKeepingActive, parseFavorites, serializeFavorites } from "../pages/trading/timeframe-favorites.ts";
 import { createInstance } from "../lib/indicator-plugins/instances.ts";
@@ -83,6 +85,42 @@ describe("timeframe table", () => {
     const meta = timeframeMeta("7m");
     expect(meta).toMatchObject({ tf: "7m", unit: "min", step: 7, seconds: 420, rank: -1 });
     expect(meta.label).toBe("7 minutes");
+  });
+});
+
+describe("custom intervals", () => {
+  it("keeps only parseable, non-built-in keys, fastest first", () => {
+    // 2s, 7m, 12h and 5M are not built in; 1h is, so it is dropped.
+    expect(parseCustomIntervals('["7m","bogus","1h","7m","5M","2s"]')).toEqual([
+      "2s",
+      "7m",
+      "5M",
+    ]);
+  });
+
+  it("reads nothing from corrupt or missing storage", () => {
+    expect(parseCustomIntervals(null)).toEqual([]);
+    expect(parseCustomIntervals("{not json")).toEqual([]);
+    expect(parseCustomIntervals('"1m"')).toEqual([]);
+  });
+
+  it("appends an interval without mutating or duplicating", () => {
+    const original: Timeframe[] = ["7m"];
+    expect(addCustomInterval(original, "12h")).toEqual(["7m", "12h"]);
+    expect(addCustomInterval(original, "7m")).toEqual(["7m"]);
+    expect(addCustomInterval(original, "1m")).toEqual(["7m"]);
+    expect(original).toEqual(["7m"]);
+  });
+
+  it("joins the picker in bar-length order", () => {
+    const menu = intervalMenu(["7m", "12h"]);
+    const keys = menu.map((meta) => meta.tf);
+    expect(keys).toContain("7m");
+    expect(keys).toContain("12h");
+    expect(keys.indexOf("5m")).toBeLessThan(keys.indexOf("7m"));
+    expect(keys.indexOf("7m")).toBeLessThan(keys.indexOf("15m"));
+    expect(keys.indexOf("8h")).toBeLessThan(keys.indexOf("12h"));
+    expect(menu).toHaveLength(TIMEFRAMES.length + 2);
   });
 });
 

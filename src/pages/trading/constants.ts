@@ -160,6 +160,27 @@ export function timeframeMeta(tf: Timeframe): TimeframeMeta {
   };
 }
 
+/** Fastest first; ticks of the same length keep their own step order. */
+export function compareIntervals(a: string, b: string): number {
+  const left = timeframeMeta(a);
+  const right = timeframeMeta(b);
+  return left.seconds - right.seconds || left.step - right.step;
+}
+
+/**
+ * The picker: the built-in ladder plus the intervals the user built, fastest
+ * first, one row per key. A custom key equal to a built-in row is that row.
+ */
+export function intervalMenu(custom: readonly string[] = []): TimeframeMeta[] {
+  const byKey = new Map<string, TimeframeMeta>();
+  for (const meta of TIMEFRAME_META) byKey.set(meta.tf, meta);
+  for (const tf of custom) {
+    if (byKey.has(tf) || parseInterval(tf) == null) continue;
+    byKey.set(tf, timeframeMeta(tf));
+  }
+  return [...byKey.values()].sort((a, b) => compareIntervals(a.tf, b.tf));
+}
+
 /**
  * Master switch for session replay (HUD + scrubber). Backed by the demo replay
  * provider in services/demo/replay.ts: the buffer is the bundled 1m history for

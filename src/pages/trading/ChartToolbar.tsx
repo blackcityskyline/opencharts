@@ -22,6 +22,7 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Minus,
+  Plus,
   MoveUpRight,
   MoveVertical,
   Newspaper,
@@ -39,17 +40,20 @@ import {
   Type,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useChartPreferences } from "../../hooks/useChartPreferences.ts";
 import type { IndicatorType } from "../../lib/indicator-plugins/registry.ts";
 import type { IndicatorInstance } from "../../lib/indicator-plugins/types.ts";
 import { cn, formatNumber } from "../../lib/utils.ts";
+import { addCustomInterval, loadCustomIntervals, saveCustomIntervals } from "./custom-intervals.ts";
 import {
   type DrawingLine,
   type DrawingTool,
+  type IntervalUnit,
   type MagnetMode,
+  intervalKey,
+  intervalMenu,
   REPLAY_ENABLED,
-  TIMEFRAME_META,
   type Timeframe,
 } from "./constants.ts";
 import {
@@ -381,6 +385,21 @@ function TimeframeDropdown({
   onToggleFavorite: (tf: Timeframe) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [customs, setCustoms] = useState<Timeframe[]>(loadCustomIntervals);
+  const [draftStep, setDraftStep] = useState("1");
+  const [draftUnit, setDraftUnit] = useState<IntervalUnit>("min");
+  const menu = useMemo(() => intervalMenu(customs), [customs]);
+  const draftValue = Number(draftStep);
+  const draftKey =
+    Number.isInteger(draftValue) && draftValue >= 1 ? intervalKey(draftValue, draftUnit) : null;
+
+  const addDraft = () => {
+    if (!draftKey) return;
+    const next = addCustomInterval(customs, draftKey);
+    if (next.length === customs.length) return;
+    saveCustomIntervals(next);
+    setCustoms(next);
+  };
 
   return (
     <div className="relative ml-1 shrink-0">
@@ -403,9 +422,9 @@ function TimeframeDropdown({
             <div className="px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
               Interval
             </div>
-            {TIMEFRAME_META.map((meta, index) => {
+            {menu.map((meta, index) => {
               const favorited = favorites.includes(meta.tf);
-              const newUnit = index === 0 || TIMEFRAME_META[index - 1]!.unit !== meta.unit;
+              const newUnit = index === 0 || menu[index - 1]!.unit !== meta.unit;
               return (
                 <div key={meta.tf}>
                   {newUnit && (
@@ -456,6 +475,43 @@ function TimeframeDropdown({
                 </div>
               );
             })}
+
+            {/* Custom interval: number with steppers, unit, plus. */}
+            <div className="mt-1 flex items-center gap-1 border-t border-border px-2 pb-1.5 pt-2">
+              <input
+                type="number"
+                min={1}
+                step={1}
+                value={draftStep}
+                onChange={(event) => setDraftStep(event.target.value)}
+                aria-label="Custom interval size"
+                className="w-16 rounded border border-border bg-secondary px-1 py-1 text-xs text-foreground"
+              />
+              <select
+                value={draftUnit}
+                onChange={(event) => setDraftUnit(event.target.value as IntervalUnit)}
+                aria-label="Custom interval unit"
+                className="flex-1 rounded border border-border bg-secondary px-1 py-1 text-xs text-foreground"
+              >
+                {(["tick", "sec", "min", "hour", "day", "week", "month", "year"] as const).map(
+                  (unit) => (
+                    <option key={unit} value={unit}>
+                      {unit === "tick" ? "ticks" : `${unit}s`}
+                    </option>
+                  ),
+                )}
+              </select>
+              <button
+                type="button"
+                onClick={addDraft}
+                disabled={draftKey == null}
+                title="Add this interval"
+                aria-label="Add this interval"
+                className="rounded border border-border px-1.5 py-1 text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-40"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
         </>
       )}

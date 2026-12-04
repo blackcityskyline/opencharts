@@ -195,7 +195,7 @@ served base, the same resample path replay already uses.
   month, 3 months. Every row is selectable and unannotated; a feed that cannot
   serve one raises an error on pick and leaves the chart unchanged. —
   `feat(interval): the full interval ladder`
-- [ ] **12.3** Custom interval builder at the bottom of the picker: number with
+- [x] **12.3** Custom interval builder at the bottom of the picker: number with
   up/down steppers and manual entry, unit dropdown (secs, mins, hrs, days,
   weeks, months, years, ticks), plus button; custom intervals persist in
   `oc_custom_intervals`, join the picker and can be favourited like the rest. —

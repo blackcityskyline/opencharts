@@ -1,17 +1,24 @@
 import { safeStorage } from "../../lib/safe-storage.ts";
-import { DEFAULT_TIMEFRAMES, TIMEFRAMES, TIMEFRAME_META, type Timeframe } from "./constants.ts";
+import {
+  compareIntervals,
+  DEFAULT_TIMEFRAMES,
+  parseInterval,
+  type Timeframe,
+} from "./constants.ts";
 
 /** Which intervals get a button on the toolbar, in ladder order. */
 export const FAVORITES_KEY = "oc_favorite_timeframes";
 
-/** Deduplicate and sort to the ladder, dropping unknown keys. */
+/**
+ * Deduplicate, drop keys that are not intervals, sort fastest first. Custom
+ * intervals are kept: they can be favourited like any built-in row.
+ */
 function canonical(list: Iterable<unknown>): Timeframe[] {
-  const wanted = new Set(
-    [...list].filter((value): value is Timeframe =>
-      typeof value === "string" && (TIMEFRAMES as readonly string[]).includes(value),
-    ),
-  );
-  return TIMEFRAME_META.filter((meta) => wanted.has(meta.tf)).map((meta) => meta.tf);
+  const keys = new Set<string>();
+  for (const value of list) {
+    if (typeof value === "string" && parseInterval(value) != null) keys.add(value);
+  }
+  return [...keys].sort(compareIntervals);
 }
 
 /**
