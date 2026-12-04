@@ -15,6 +15,7 @@ import {
   Info,
   Layers,
   Layers3,
+  LineChart,
   type LucideIcon,
   Magnet,
   PanelRightClose,
@@ -478,6 +479,8 @@ export function ChartToolbarTools({
       <div className="relative">
         <button
           onClick={onToggleIndicatorMenu}
+          title="Indicators"
+          aria-label="Indicators"
           className={cn(
             "flex items-center gap-1 px-2 py-1 rounded text-xs",
             activeIndicators.length > 0
@@ -485,8 +488,7 @@ export function ChartToolbarTools({
               : "hover:bg-secondary text-muted-foreground",
           )}
         >
-          <BarChart3 className="h-3 w-3" />
-          Indicators
+          <LineChart className="h-4 w-4" />
           {activeIndicators.length > 0 && (
             <span className="bg-primary text-primary-foreground rounded-full px-1 text-[9px]">
               {activeIndicators.length}

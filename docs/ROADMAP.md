@@ -47,7 +47,7 @@ and there is no seconds support. Favourites decide which intervals render.
 
 ## 2. Toolbar icons
 
-- [ ] **2.1** Collapse the Indicators button (label + menu icon) to its glyph
+- [x] **2.1** Collapse the Indicators button (label + menu icon) to its glyph
   only, with the label in the tooltip. Use the closest `ssid_chart` analogue
   (`lucide-react`'s `LineChart`/`ChartNoAxesCombined`), not the text. —
   `style(toolbar): indicators are a glyph, not a labelled button`
