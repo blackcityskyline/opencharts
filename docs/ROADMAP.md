@@ -190,9 +190,10 @@ served base, the same resample path replay already uses.
   `30 × 86400` for ordering only) and derive `TIMEFRAME_META`, `TF_INTERVAL_MS`
   and ranks from it. No UI change yet. — `refactor(interval): one open
   interval registry`
-- [ ] **12.2** Fill the ladder the owner asked for: ticks (1–1000), seconds
+- [x] **12.2** Fill the ladder the owner asked for: ticks (1–1000), seconds
   (1,3,5,10,15,30,45), minutes (1,3,5,15,30,45), hours (1,2,3,4,8), day, week,
-  month, 3 months; unsupported entries render disabled with the reason. —
+  month, 3 months. Every row is selectable and unannotated; a feed that cannot
+  serve one raises an error on pick and leaves the chart unchanged. —
   `feat(interval): the full interval ladder`
 - [ ] **12.3** Custom interval builder at the bottom of the picker: number with
   up/down steppers and manual entry, unit dropdown (secs, mins, hrs, days,
@@ -201,7 +202,7 @@ served base, the same resample path replay already uses.
   `feat(interval): build and persist a custom interval`
 - [ ] **12.4** Serve intervals the feed does not return by resampling from the
   nearest served base (5s for seconds, 1m for minutes, 1d for days/months);
-  month/3-month bucketing is calendar-aware. Tick intervals stay disabled. Add
+  month/3-month bucketing is calendar-aware. Ticks still need a tick feed. Add
   tests for the base choice and bucket maths. — `feat(interval): aggregate
   unsupported intervals from a base series`
 - [ ] **12.5** Format every unit in the OHLC legend, countdown and axis: seconds

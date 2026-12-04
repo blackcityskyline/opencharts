@@ -223,6 +223,7 @@ export function createBinanceMarketData(options: BinanceOptions = {}): MarketDat
   };
 
   return {
+    supportedIntervals: [...INTERVALS],
     getSymbols: () =>
       Promise.resolve(
         names.map((name) => {

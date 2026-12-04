@@ -50,14 +50,22 @@ const NON_FX: Record<string, string> = {
 
 /** OpenCharts timeframe → OANDA granularity. */
 const GRANULARITY: Record<string, string> = {
+  "5s": "S5",
+  "10s": "S10",
+  "15s": "S15",
+  "30s": "S30",
   "1m": "M1",
   "5m": "M5",
   "15m": "M15",
   "30m": "M30",
   "1h": "H1",
+  "2h": "H2",
+  "3h": "H3",
   "4h": "H4",
+  "8h": "H8",
   "1d": "D",
   "1w": "W",
+  "1M": "M",
 };
 
 // ── pure helpers (exported for tests) ─────────────────────
@@ -285,6 +293,7 @@ export function createOandaMarketData(symbols?: string[]): MarketDataSource {
   };
 
   return {
+    supportedIntervals: Object.keys(GRANULARITY),
     getSymbols: async () => {
       const all = await loadInstruments();
       if (pinned) {

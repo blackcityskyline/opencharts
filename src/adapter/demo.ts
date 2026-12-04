@@ -79,6 +79,7 @@ export function createDemoAdapter(): OpenChartsAdapter {
     name: "demo",
 
     marketData: {
+      supportedIntervals: ["1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w"],
       getSymbols: () => Promise.resolve(DEMO_SYMBOLS),
 
       getCandles: ({ symbol, timeframe, limit, fromMs, toMs }: CandleRequest) =>

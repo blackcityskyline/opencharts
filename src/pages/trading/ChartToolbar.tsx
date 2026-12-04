@@ -399,51 +399,60 @@ function TimeframeDropdown({
       {open && (
         <>
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div className="absolute left-0 top-full z-50 mt-1 w-52 rounded-lg border border-border bg-card/95 py-1 shadow-2xl backdrop-blur-xl">
+          <div className="absolute left-0 top-full z-50 mt-1 max-h-[70vh] w-56 overflow-y-auto rounded-lg border border-border bg-card/95 py-1 shadow-2xl backdrop-blur-xl">
             <div className="px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
               Interval
             </div>
-            {TIMEFRAME_META.map((meta) => {
+            {TIMEFRAME_META.map((meta, index) => {
               const favorited = favorites.includes(meta.tf);
+              const newUnit = index === 0 || TIMEFRAME_META[index - 1]!.unit !== meta.unit;
               return (
-                <div key={meta.tf} className="group flex items-center">
-                  <button
-                    onClick={() => {
-                      onSelect(meta.tf);
-                      setOpen(false);
-                    }}
-                    className={cn(
-                      "min-w-0 flex-1 truncate px-3 py-1.5 text-left text-xs hover:bg-secondary",
-                      meta.tf === timeframe
-                        ? "font-medium text-foreground"
-                        : "text-muted-foreground",
-                    )}
-                  >
-                    {meta.label}
-                  </button>
-                  <button
-                    type="button"
-                    title={
-                      meta.tf === timeframe
-                        ? "The active interval stays on the toolbar"
-                        : favorited
-                          ? "Remove from favourites"
-                          : "Add to favourites"
-                    }
-                    aria-label={favorited ? "Remove from favourites" : "Add to favourites"}
-                    aria-pressed={favorited}
-                    onClick={() => onToggleFavorite(meta.tf)}
-                    className="px-2 py-1.5 text-muted-foreground hover:text-foreground"
-                  >
-                    <Star
+                <div key={meta.tf}>
+                  {newUnit && (
+                    <div className="mt-1 border-t border-border/60 px-3 pb-1 pt-1.5 text-[9px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+                      {meta.unit === "tick" ? "ticks" : `${meta.unit}s`}
+                    </div>
+                  )}
+                  <div className="group flex items-center">
+                    <button
+                      onClick={() => {
+                        onSelect(meta.tf);
+                        setOpen(false);
+                      }}
+                      title={meta.label}
                       className={cn(
-                        "h-3.5 w-3.5 transition-colors",
-                        favorited
-                          ? "fill-primary text-primary"
-                          : "text-muted-foreground group-hover:text-primary",
+                        "min-w-0 flex-1 truncate px-3 py-1.5 text-left text-xs hover:bg-secondary",
+                        meta.tf === timeframe
+                          ? "font-medium text-foreground"
+                          : "text-muted-foreground",
                       )}
-                    />
-                  </button>
+                    >
+                      {meta.label}
+                    </button>
+                    <button
+                      type="button"
+                      title={
+                        meta.tf === timeframe
+                          ? "The active interval stays on the toolbar"
+                          : favorited
+                            ? "Remove from favourites"
+                            : "Add to favourites"
+                      }
+                      aria-label={favorited ? "Remove from favourites" : "Add to favourites"}
+                      aria-pressed={favorited}
+                      onClick={() => onToggleFavorite(meta.tf)}
+                      className="px-2 py-1.5 text-muted-foreground hover:text-foreground"
+                    >
+                      <Star
+                        className={cn(
+                          "h-3.5 w-3.5 transition-colors",
+                          favorited
+                            ? "fill-primary text-primary"
+                            : "text-muted-foreground group-hover:text-primary",
+                        )}
+                      />
+                    </button>
+                  </div>
                 </div>
               );
             })}

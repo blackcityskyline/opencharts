@@ -1,5 +1,5 @@
 import { safeStorage } from "../../lib/safe-storage.ts";
-import { TIMEFRAMES, TIMEFRAME_META, type Timeframe } from "./constants.ts";
+import { DEFAULT_TIMEFRAMES, TIMEFRAMES, TIMEFRAME_META, type Timeframe } from "./constants.ts";
 
 /** Which intervals get a button on the toolbar, in ladder order. */
 export const FAVORITES_KEY = "oc_favorite_timeframes";
@@ -20,14 +20,14 @@ function canonical(list: Iterable<unknown>): Timeframe[] {
  * the user may want the dropdown only.
  */
 export function parseFavorites(raw: string | null): Timeframe[] {
-  if (raw == null) return [...TIMEFRAMES];
+  if (raw == null) return [...DEFAULT_TIMEFRAMES];
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return [...TIMEFRAMES];
+    return [...DEFAULT_TIMEFRAMES];
   }
-  if (!Array.isArray(parsed)) return [...TIMEFRAMES];
+  if (!Array.isArray(parsed)) return [...DEFAULT_TIMEFRAMES];
   return canonical(parsed);
 }
 

@@ -72,21 +72,25 @@ export function intervalKey(step: number, unit: IntervalUnit): string {
 }
 
 /**
- * The default interval ladder, slowest last. One row per interval.
+ * The interval ladder, fastest first. One row per interval.
  *
- * It is the default, not the whole set: custom intervals and feed-supported
- * seconds join it at runtime (roadmap 12).
+ * This is the menu: custom intervals and feed-supported seconds join it at
+ * runtime (roadmap 12). Whether the active feed can actually serve a row is a
+ * separate question: `isIntervalServed` asks the active feed.
  */
-const INTERVAL_ROWS: readonly IntervalSpec[] = [
-  { tf: "1m", unit: "min", step: 1 },
-  { tf: "5m", unit: "min", step: 5 },
-  { tf: "15m", unit: "min", step: 15 },
-  { tf: "30m", unit: "min", step: 30 },
-  { tf: "1h", unit: "hour", step: 1 },
-  { tf: "4h", unit: "hour", step: 4 },
-  { tf: "1d", unit: "day", step: 1 },
-  { tf: "1w", unit: "week", step: 1 },
-] as const;
+const INTERVAL_STEPS: ReadonlyArray<readonly [IntervalUnit, readonly number[]]> = [
+  ["tick", [1, 5, 10, 25, 50, 100, 500, 1000]],
+  ["sec", [1, 3, 5, 10, 15, 30, 45]],
+  ["min", [1, 3, 5, 15, 30, 45]],
+  ["hour", [1, 2, 3, 4, 8]],
+  ["day", [1]],
+  ["week", [1]],
+  ["month", [1, 3]],
+];
+
+const INTERVAL_ROWS: readonly IntervalSpec[] = INTERVAL_STEPS.flatMap(([unit, steps]) =>
+  steps.map((step) => ({ tf: intervalKey(step, unit), unit, step })),
+);
 
 /** An interval key. Open by design: custom intervals are added at runtime. */
 export type Timeframe = string;
@@ -114,8 +118,29 @@ export const TIMEFRAME_META: readonly TimeframeMeta[] = INTERVAL_ROWS.map(
 
 export const TIMEFRAMES: readonly Timeframe[] = TIMEFRAME_META.map((meta) => meta.tf);
 
+/** The toolbar's out-of-the-box favourites; the ladder itself is much wider. */
+export const DEFAULT_TIMEFRAMES: readonly Timeframe[] = [
+  "1m",
+  "5m",
+  "15m",
+  "30m",
+  "1h",
+  "4h",
+  "1d",
+  "1w",
+];
+
 const TIMEFRAME_RANK = new Map(TIMEFRAME_META.map((meta) => [meta.tf, meta.rank]));
 const TIMEFRAME_BY_TF = new Map(TIMEFRAME_META.map((meta) => [meta.tf, meta]));
+
+/**
+ * Whether the active feed serves an interval. A source that does not declare
+ * its list is assumed to serve everything, so an adapter without the optional
+ * field keeps working.
+ */
+export function isIntervalServed(tf: string, served: readonly string[] | undefined): boolean {
+  return served == null || served.includes(tf);
+}
 
 /** Rank of an interval, or -1 for an unknown one. */
 export function timeframeRank(tf: string): number {

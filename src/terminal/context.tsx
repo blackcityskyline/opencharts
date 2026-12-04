@@ -50,6 +50,7 @@ import {
   useUpdateJournalEntry,
 } from "../services/queries.ts";
 import type { Order, PlaceOrderInput, Position, Symbol } from "../services/schemas.ts";
+import { getAdapter, hasAdapter } from "../adapter/registry.ts";
 import { useTradingStore } from "../services/store.tsx";
 import { toast } from "../services/toast.ts";
 
@@ -60,6 +61,7 @@ import {
   type MagnetMode,
   TIMEFRAMES,
   type Timeframe,
+  isIntervalServed,
   timeframeMeta,
 } from "../pages/trading/constants.ts";
 import { useReplayChartData } from "../pages/trading/useReplayChartData.ts";
@@ -147,6 +149,13 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
     timeframeBySymbol[selectedSymbol] ?? readStoredTimeframe(selectedSymbol);
   const setTimeframe = useCallback(
     (tf: Timeframe) => {
+      // The picker lists every interval; a source serves a subset. Refusing
+      // here covers the dropdown, the favourites row and a restored key.
+      const served = hasAdapter() ? getAdapter().marketData.supportedIntervals : undefined;
+      if (!isIntervalServed(tf, served)) {
+        toast.error("Interval unavailable", timeframeMeta(tf).label);
+        return;
+      }
       setTimeframeBySymbol((prev) => ({ ...prev, [selectedSymbol]: tf }));
       safeStorage.setItem(`tf_${selectedSymbol}`, tf);
     },

@@ -87,6 +87,14 @@ export interface MarketDataSource {
 
   /** Which symbols are on screen, so a feed can narrow its subscriptions. */
   setSymbolInterest?(symbols: string[]): void;
+
+  /**
+   * Interval keys this feed can return bars for.
+   *
+   * Optional: an adapter that omits it is treated as serving the default
+   * ladder. The picker disables the rest with this list as the reason.
+   */
+  supportedIntervals?: readonly string[];
 }
 
 /** Pushed by `trading.subscribe`. `entity` carries the full record when available. */

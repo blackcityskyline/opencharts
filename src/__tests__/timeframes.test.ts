@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_TIMEFRAMES,
   intervalKey,
+  isIntervalServed,
   intervalLabel,
   intervalSeconds,
   parseInterval,
@@ -17,13 +19,11 @@ import type { IndicatorInstance } from "../lib/indicator-plugins/types.ts";
 import type { Timeframe } from "../pages/trading/constants.ts";
 
 /**
- * The interval ladder is the single source for ordering and bar maths. Seconds
- * are absent until an adapter serves sub-minute bars, so this also pins the
- * current order.
+ * The interval ladder is the single source for ordering and bar maths, and it
+ * lists every interval the picker shows — a feed serves a subset.
  */
 describe("timeframe table", () => {
   it("derives rank, labels and milliseconds from one ordered table", () => {
-    expect(TIMEFRAMES).toEqual(["1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w"]);
     TIMEFRAME_META.forEach((meta, index) => {
       expect(meta.rank).toBe(index);
       expect(meta.label.length).toBeGreaterThan(0);
@@ -33,10 +33,27 @@ describe("timeframe table", () => {
     expect(seconds).toEqual([...seconds].sort((a, b) => a - b));
   });
 
-  it("ranks unknown intervals below the ladder", () => {
-    expect(timeframeRank("1m")).toBe(0);
-    expect(timeframeRank("1w")).toBe(7);
-    expect(timeframeRank("2h")).toBe(-1);
+  it("lists the whole ladder, fastest first", () => {
+    expect(TIMEFRAMES.slice(0, 8)).toEqual([
+      "1t", "5t", "10t", "25t", "50t", "100t", "500t", "1000t",
+    ]);
+    expect(TIMEFRAMES).toEqual(expect.arrayContaining([
+      "1s", "3s", "5s", "10s", "15s", "30s", "45s",
+      "1m", "3m", "5m", "15m", "30m", "45m",
+      "1h", "2h", "3h", "4h", "8h",
+      "1d", "1w", "1M", "3M",
+    ]));
+  });
+
+  it("keeps the old eight as the default toolbar favourites", () => {
+    expect(DEFAULT_TIMEFRAMES).toEqual(["1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w"]);
+    for (const tf of DEFAULT_TIMEFRAMES) expect(TIMEFRAMES).toContain(tf);
+  });
+
+  it("ranks every ladder key and rejects an unlisted one", () => {
+    expect(timeframeRank("1m")).toBe(TIMEFRAMES.indexOf("1m"));
+    expect(timeframeRank("1w")).toBe(TIMEFRAMES.indexOf("1w"));
+    expect(timeframeRank("7m")).toBe(-1);
   });
 
   it("parses every interval unit", () => {
@@ -62,10 +79,25 @@ describe("timeframe table", () => {
     expect(intervalSeconds({ tf: "8h", unit: "hour", step: 8 })).toBe(28_800);
   });
 
-  it("describes an interval outside the default ladder", () => {
-    const meta = timeframeMeta("2h");
-    expect(meta).toMatchObject({ tf: "2h", unit: "hour", step: 2, seconds: 7_200, rank: -1 });
-    expect(meta.label).toBe("2 hours");
+  it("describes an interval outside the ladder by parsing its key", () => {
+    const meta = timeframeMeta("7m");
+    expect(meta).toMatchObject({ tf: "7m", unit: "min", step: 7, seconds: 420, rank: -1 });
+    expect(meta.label).toBe("7 minutes");
+  });
+});
+
+describe("interval support", () => {
+  const served = ["1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w"];
+
+  it("assumes a feed that declares nothing serves everything", () => {
+    expect(isIntervalServed("500t", undefined)).toBe(true);
+    expect(isIntervalServed("3M", undefined)).toBe(true);
+  });
+
+  it("refuses an interval outside the declared list", () => {
+    expect(isIntervalServed("1m", served)).toBe(true);
+    expect(isIntervalServed("3m", served)).toBe(false);
+    expect(isIntervalServed("500t", served)).toBe(false);
   });
 });
 
@@ -117,10 +149,10 @@ describe("timeframe favourites", () => {
     expect(toggleFavoriteKeepingActive(current, "1m", "15m")).toEqual(["15m"]);
   });
 
-  it("falls back to all eight intervals when storage is missing or corrupt", () => {
-    expect(parseFavorites(null)).toEqual([...TIMEFRAMES]);
-    expect(parseFavorites("{not json")).toEqual([...TIMEFRAMES]);
-    expect(parseFavorites('"1m"')).toEqual([...TIMEFRAMES]);
+  it("falls back to the eight defaults when storage is missing or corrupt", () => {
+    expect(parseFavorites(null)).toEqual([...DEFAULT_TIMEFRAMES]);
+    expect(parseFavorites("{not json")).toEqual([...DEFAULT_TIMEFRAMES]);
+    expect(parseFavorites('"1m"')).toEqual([...DEFAULT_TIMEFRAMES]);
   });
 
   it("keeps only known intervals, deduplicated and ladder-ordered", () => {
