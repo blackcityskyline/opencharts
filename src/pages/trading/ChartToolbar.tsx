@@ -127,7 +127,6 @@ export function ChartToolbar({
   onTimeframeChange,
   tick,
   symbolInfo,
-  isReplaying = false,
   replayAccountId,
 }: ChartToolbarProps) {
   const [showSymbolSearch, setShowSymbolSearch] = useState(false);
@@ -304,8 +303,6 @@ export function ChartToolbar({
         onToggleFavorite={(tf) =>
           applyFavorites(toggleFavoriteKeepingActive(favorites, tf, timeframe))
         }
-        disabled={isReplaying}
-        disabledTitle="Timeframe is fixed to 1m during replay"
       />
       {favorites.length > 0 && (
         <div className="flex items-center gap-0.5 shrink-0">
@@ -313,14 +310,12 @@ export function ChartToolbar({
             <button
               key={tf}
               onClick={() => selectTimeframe(tf)}
-              disabled={isReplaying}
-              title={isReplaying ? "Timeframe is fixed to 1m during replay" : `Switch to ${tf}`}
+              title={`Switch to ${tf}`}
               className={cn(
                 "px-2 py-1 rounded-md text-xs font-medium transition-all",
                 tf === timeframe
                   ? "bg-primary text-primary-foreground shadow-sm"
                   : "hover:bg-secondary/80 text-muted-foreground hover:text-foreground",
-                isReplaying && "opacity-40 cursor-default",
               )}
             >
               {tf}
@@ -330,7 +325,13 @@ export function ChartToolbar({
       )}
 
       {/* Session replay controls — disabled until the feature is QA'd */}
-      {REPLAY_ENABLED && replayAccountId != null && <ReplayHUD accountId={replayAccountId} />}
+      {REPLAY_ENABLED && replayAccountId != null && (
+        <ReplayHUD
+          accountId={replayAccountId}
+          timeframe={timeframe}
+          onTimeframeChange={onTimeframeChange}
+        />
+      )}
 
     </div>
   );
@@ -345,35 +346,29 @@ function TimeframeDropdown({
   favorites,
   onSelect,
   onToggleFavorite,
-  disabled,
-  disabledTitle,
 }: {
   timeframe: Timeframe;
   favorites: readonly Timeframe[];
   onSelect: (tf: Timeframe) => void;
   onToggleFavorite: (tf: Timeframe) => void;
-  disabled: boolean;
-  disabledTitle: string;
 }) {
   const [open, setOpen] = useState(false);
 
   return (
     <div className="relative ml-1 shrink-0">
       <button
-        onClick={() => !disabled && setOpen((value) => !value)}
-        disabled={disabled}
-        title={disabled ? disabledTitle : "Chart interval"}
+        onClick={() => setOpen((value) => !value)}
+        title="Chart interval"
         className={cn(
           "flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors",
           open ? "bg-secondary text-foreground" : "hover:bg-secondary/80 text-muted-foreground hover:text-foreground",
-          disabled && "cursor-default opacity-40",
         )}
       >
         {timeframe}
         <ChevronDown className={cn("h-3 w-3 transition-transform", open && "rotate-180")} />
       </button>
 
-      {open && !disabled && (
+      {open && (
         <>
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
           <div className="absolute left-0 top-full z-50 mt-1 w-52 rounded-lg border border-border bg-card/95 py-1 shadow-2xl backdrop-blur-xl">

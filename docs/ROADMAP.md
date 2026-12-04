@@ -69,7 +69,7 @@ own colour scheme, and indicators are rendered from the full buffer.
   bar interval dropdown. Drive the existing `useReplayPlayback` instead of a
   second timer; pause on tab blur and on symbol change. — `feat(replay): player
   transport with step, speed and bar interval`
-- [ ] **3.3** Let replay switch timeframes. Rebuild the replay buffer from the
+- [x] **3.3** Let replay switch timeframes. Rebuild the replay buffer from the
   base 1m series for the chosen timeframe and keep the cursor at the same
   timestamp. Remove the toolbar lock and the `"1m"` override in
   `TradingPage`/`ChartPanel`. — `feat(replay): switch timeframes while replaying`

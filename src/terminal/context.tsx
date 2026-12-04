@@ -58,6 +58,7 @@ const INDICATORS_KEY = "oc_indicators";
 import {
   type DrawingTool,
   type MagnetMode,
+  TF_INTERVAL_MS,
   TIMEFRAMES,
   type Timeframe,
 } from "../pages/trading/constants.ts";
@@ -142,6 +143,11 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
     },
     [selectedSymbol],
   );
+
+  // Replay paces itself per chart bar; keep the step size on the same interval.
+  useEffect(() => {
+    useTradingStore.getState().setReplayBarIntervalMs(TF_INTERVAL_MS[timeframe]);
+  }, [timeframe]);
 
   // ── Chart configuration
   const chartPrefs = useChartPreferences();
@@ -357,7 +363,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
   }, [chartKey]);
 
   const { data: candles = [] } = useCandles(selectedSymbol, timeframe, candleLimit, replayVersion);
-  const { replayCandles, replayTradeEvents } = useReplayChartData(activeAccountId);
+  const { replayCandles, replayTradeEvents } = useReplayChartData(activeAccountId, timeframe);
   useReplayPlayback(activeAccountId ?? "");
 
   const { data: positions = [] } = usePositions(activeAccountId);

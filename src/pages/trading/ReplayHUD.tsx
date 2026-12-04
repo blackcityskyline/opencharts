@@ -4,7 +4,7 @@ import { cn, toLocalDateString } from "../../lib/utils.ts";
 import { useTradingStore } from "../../services/store.tsx";
 import { api } from "../../services/api.ts";
 import { safeSession } from "../../lib/safe-storage.ts";
-import { TIMEFRAME_META } from "./constants.ts";
+import { TIMEFRAME_META, type Timeframe } from "./constants.ts";
 import { startReplayOnDate, stepReplay } from "./replay-actions.ts";
 
 const REPLAY_SPEED_MIN_SEC = 0.1;
@@ -19,17 +19,23 @@ function formatReplayTime(epochMs: number): string {
   });
 }
 
-export function ReplayHUD({ accountId }: { accountId: string }) {
+export function ReplayHUD({
+  accountId,
+  timeframe,
+  onTimeframeChange,
+}: {
+  accountId: string;
+  timeframe: Timeframe;
+  onTimeframeChange: (tf: Timeframe) => void;
+}) {
   const {
     isReplaying,
     replayPaused,
     replaySecondsPerBar,
-    replayBarIntervalMs,
     replayCursorTimestamp,
     replayArming,
     setReplayArming,
     setReplaySecondsPerBar,
-    setReplayBarIntervalMs,
     requestRandomReplay,
   } = useTradingStore();
 
@@ -174,13 +180,13 @@ export function ReplayHUD({ accountId }: { accountId: string }) {
           {replaySecondsPerBar.toFixed(1)}s
         </span>
         <select
-          value={String(replayBarIntervalMs)}
-          onChange={(e) => setReplayBarIntervalMs(Number(e.target.value))}
+          value={timeframe}
+          onChange={(e) => onTimeframeChange(e.target.value as Timeframe)}
           title="Replay bar interval"
           className="rounded border border-border bg-transparent px-1 py-0 text-[10px] text-foreground"
         >
           {TIMEFRAME_META.map((meta) => (
-            <option key={meta.tf} value={String(meta.seconds * 1000)}>
+            <option key={meta.tf} value={meta.tf}>
               {meta.tf}
             </option>
           ))}

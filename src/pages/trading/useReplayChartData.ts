@@ -4,6 +4,8 @@ import { useReplaySession } from "../../services/queries.ts";
 import type { Candle } from "../../services/schemas.ts";
 import { useTradingStore } from "../../services/store.tsx";
 import { toast } from "../../services/toast.ts";
+import type { Timeframe } from "./constants.ts";
+import { resampleCandles } from "./replay-resample.ts";
 
 type ReplaySessionData = NonNullable<Awaited<ReturnType<typeof api.replayGetSession>>>;
 type ReplayTradeEvents = ReplaySessionData["tradeEvents"];
@@ -38,7 +40,10 @@ function emptySessionReason(data: ReplaySessionData, sessionDate: string): strin
  * While `replayCandles` is non-null the caller must suppress the live feed
  * (tick / liveCandle props) so real-time data can't paint over the playback.
  */
-export function useReplayChartData(accountId: string | null): {
+export function useReplayChartData(
+  accountId: string | null,
+  timeframe: Timeframe,
+): {
   replayCandles: Candle[] | null;
   replayTradeEvents: ReplayTradeEvents | undefined;
 } {
@@ -70,11 +75,12 @@ export function useReplayChartData(accountId: string | null): {
     useTradingStore.getState().onReplayStateChanged("stopped");
   }, [isReplaying, data, replaySessionDate, accountId]);
 
-  // Progressive reveal: all 1m bars at or before the playback cursor.
+  // Progressive reveal: bars up to the cursor, aggregated to the chart interval
+  // so switching timeframes mid-replay keeps the same timestamp.
   const replayCandles = useMemo<Candle[] | null>(() => {
     if (!isReplaying || !data || data.tickBuffer.length === 0) return null;
-    return sliceBufferToCursor(data.tickBuffer, replayCursorTimestamp);
-  }, [isReplaying, data, replayCursorTimestamp]);
+    return resampleCandles(sliceBufferToCursor(data.tickBuffer, replayCursorTimestamp), timeframe);
+  }, [isReplaying, data, replayCursorTimestamp, timeframe]);
 
   return {
     replayCandles,
