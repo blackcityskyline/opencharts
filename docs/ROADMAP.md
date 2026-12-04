@@ -161,7 +161,7 @@ own colour scheme, and indicators are rendered from the full buffer.
   order: play/pause, step, speed, bar interval, date, random, exit. No second
   HUD. Styled from theme tokens (step 7). —
   `feat(replay): centred media-player transport`
-- [ ] **10.3** Remove the old `ReplayHUD`/scrubber leftovers and their unused
+- [x] **10.3** Remove the old `ReplayHUD`/scrubber leftovers and their unused
   imports once nothing references them. — `refactor(replay): delete the old HUD`
 
 ## 11. Chart snapshot
