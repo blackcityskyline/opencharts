@@ -83,10 +83,13 @@ own colour scheme, and indicators are rendered from the full buffer.
   existing positions/orders panels plus the performance curve. Keep it inside
   the replay session and throw away on exit. — `feat(replay): paper trading at
   the replay cursor`
-- [ ] **3.6** Sync replay across multiple charts when more than one chart is
+- [x] **3.6** Sync replay across multiple charts when more than one chart is
   mounted (shared cursor + transport in the terminal context). If the terminal
   only ever mounts one chart today, record that and leave the context plumbing
   ready. — `feat(replay): one cursor across mounted charts`
+  - Recorded: both layouts mount one chart, and the cursor/transport already
+    live in the trading store and `TerminalProvider`, so a second chart reads
+    the same clock with no extra wiring.
 
 ## 4. Candle colours
 

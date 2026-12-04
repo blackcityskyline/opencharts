@@ -398,6 +398,10 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     replayCandlesRef.current = replayCandles;
   }, [replayCandles]);
+  // One clock for the whole terminal: the cursor lives in the global store and
+  // this is the only hook that advances it, so every mounted chart shows the
+  // same moment. The default layouts mount a single chart today; adding a
+  // second needs no extra replay wiring.
   useReplayPlayback(activeAccountId ?? "");
 
   // ── Replay paper account ───────────────────────────────────
