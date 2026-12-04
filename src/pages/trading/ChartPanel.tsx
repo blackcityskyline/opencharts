@@ -1614,10 +1614,10 @@ export function ChartPanel({
     const candleSeries = chart.addSeries(CandlestickSeries, {
       upColor: colors.up,
       downColor: colors.down,
-      borderUpColor: colors.up,
-      borderDownColor: colors.down,
-      wickUpColor: colors.up,
-      wickDownColor: colors.down,
+      borderUpColor: colors.borderUp,
+      borderDownColor: colors.borderDown,
+      wickUpColor: colors.wickUp,
+      wickDownColor: colors.wickDown,
       priceFormat: {
         type: "price",
         precision: pipDigits,
@@ -1790,6 +1790,10 @@ export function ChartPanel({
     colors.watermark,
     colors.up,
     colors.down,
+    colors.borderUp,
+    colors.borderDown,
+    colors.wickUp,
+    colors.wickDown,
     selectedSymbol,
   ]); // Re-create on theme / precision / symbol change — NOT timeframe (the
   // chart persists across TF switches so drawings never blink out; the
@@ -1807,26 +1811,35 @@ export function ChartPanel({
 
   // ── Live appearance settings (no chart recreation) ──
   useEffect(() => {
-    // `colors` already carries the user's overrides (mergeChartColors).
+    // `colors` already carries the user's overrides (mergeChartColors), with
+    // borders and wicks resolved back to the body colour when unset.
     const up = colors.up;
     const down = colors.down;
     candleSeriesRef.current?.applyOptions({
       upColor: up,
       downColor: down,
-      borderUpColor: up,
-      borderDownColor: down,
-      wickUpColor: up,
-      wickDownColor: down,
+      borderUpColor: colors.borderUp,
+      borderDownColor: colors.borderDown,
+      wickUpColor: colors.wickUp,
+      wickDownColor: colors.wickDown,
       wickVisible: chartPrefs.showWicks,
       borderVisible: chartPrefs.showCandleBorders,
     });
   }, [
     chartPrefs.candleUpColor,
     chartPrefs.candleDownColor,
+    chartPrefs.candleBorderUpColor,
+    chartPrefs.candleBorderDownColor,
+    chartPrefs.candleWickUpColor,
+    chartPrefs.candleWickDownColor,
     chartPrefs.showWicks,
     chartPrefs.showCandleBorders,
     colors.up,
     colors.down,
+    colors.borderUp,
+    colors.borderDown,
+    colors.wickUp,
+    colors.wickDown,
     chartEpoch,
   ]);
 

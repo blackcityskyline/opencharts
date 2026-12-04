@@ -62,6 +62,10 @@ export const CHART_COLORS = {
     crosshair: "#555c68",
     up: "#0ecb81",
     down: "#f6465d",
+    borderUp: "#0ecb81",
+    borderDown: "#f6465d",
+    wickUp: "#0ecb81",
+    wickDown: "#f6465d",
     volumeUp: "rgba(14, 203, 129, 0.18)",
     volumeDown: "rgba(246, 70, 93, 0.18)",
     bidLine: "#0ecb81",
@@ -84,6 +88,10 @@ export const CHART_COLORS = {
     crosshair: "#999",
     up: "#0ecb81",
     down: "#f6465d",
+    borderUp: "#0ecb81",
+    borderDown: "#f6465d",
+    wickUp: "#0ecb81",
+    wickDown: "#f6465d",
     volumeUp: "rgba(14, 203, 129, 0.25)",
     volumeDown: "rgba(246, 70, 93, 0.25)",
     bidLine: "#0ecb81",
@@ -119,9 +127,14 @@ export interface ChartColorOverrides {
   colorOrderLine: string;
   colorTpLine: string;
   colorSlLine: string;
-  /** Candle body colors (also drive wicks/borders unless overridden). */
+  /** Candle body colors. */
   candleUpColor: string;
   candleDownColor: string;
+  /** Candle border and wick colors; empty falls back to the body color. */
+  candleBorderUpColor: string;
+  candleBorderDownColor: string;
+  candleWickUpColor: string;
+  candleWickDownColor: string;
 }
 
 const COLOR_OVERRIDE_MAP: ReadonlyArray<[keyof ChartColorOverrides, keyof ChartColors]> = [
@@ -147,6 +160,12 @@ export function mergeChartColors(theme: ChartColors, overrides: ChartColorOverri
     const value = overrides[overrideKey];
     if (value) merged[themeKey] = value;
   }
+  // Borders and wicks default to the body colour — including a body override —
+  // so the old two-colour setup renders exactly as before.
+  merged.borderUp = overrides.candleBorderUpColor || merged.up;
+  merged.borderDown = overrides.candleBorderDownColor || merged.down;
+  merged.wickUp = overrides.candleWickUpColor || merged.up;
+  merged.wickDown = overrides.candleWickDownColor || merged.down;
   return merged;
 }
 

@@ -93,7 +93,7 @@ own colour scheme, and indicators are rendered from the full buffer.
 
 ## 4. Candle colours
 
-- [ ] **4.1** Split the single up/down colour into `body`, `border` and `wick`
+- [x] **4.1** Split the single up/down colour into `body`, `border` and `wick`
   (four settings: up/down × three parts), with the old pair as the default for
   all three so nothing changes for existing users. Wire into
   `applySeriesOptions`/`candlestickSeries` options. —

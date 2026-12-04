@@ -23,6 +23,11 @@ export interface ChartPreferences {
   candleUpColor: string;
   /** Hex override for down candles; empty string = theme default. */
   candleDownColor: string;
+  /** Border and wick overrides; empty falls back to the body colour. */
+  candleBorderUpColor: string;
+  candleBorderDownColor: string;
+  candleWickUpColor: string;
+  candleWickDownColor: string;
   // ── Color overrides (Chart Settings → Colors; empty = theme default) ──
   colorBackground: string;
   colorGrid: string;
@@ -69,6 +74,10 @@ const DEFAULT_CHART_PREFS: ChartPreferences = {
   activePlugins: [],
   candleUpColor: "",
   candleDownColor: "",
+  candleBorderUpColor: "",
+  candleBorderDownColor: "",
+  candleWickUpColor: "",
+  candleWickDownColor: "",
   colorBackground: "",
   colorGrid: "",
   colorScaleText: "",
@@ -120,6 +129,10 @@ const BOOL_PREF_KEYS = [
 const STRING_PREF_KEYS = [
   "candleUpColor",
   "candleDownColor",
+  "candleBorderUpColor",
+  "candleBorderDownColor",
+  "candleWickUpColor",
+  "candleWickDownColor",
   "colorBackground",
   "colorGrid",
   "colorScaleText",
@@ -156,6 +169,10 @@ export const TEMPLATE_PREF_KEYS = [
   "challengeProfitTargetLine",
   "candleUpColor",
   "candleDownColor",
+  "candleBorderUpColor",
+  "candleBorderDownColor",
+  "candleWickUpColor",
+  "candleWickDownColor",
   "colorBackground",
   "colorGrid",
   "colorScaleText",
