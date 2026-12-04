@@ -13,7 +13,7 @@ import { useState, type ReactNode } from "react";
 import { type ChartPreferences, updateChartPreferences } from "../../hooks/useChartPreferences.ts";
 import { useDragOffset } from "../../hooks/useDragOffset.ts";
 import { cn } from "../../lib/utils.ts";
-import { CHART_COLORS, type ChartColors } from "./constants.ts";
+import { CHART_THEMES, chartThemeFor, type ChartColors } from "./constants.ts";
 
 // ── Chart Settings dialog ─────────────────────────────────────────────────────
 // Opened from the chart context menu. Every control writes straight through
@@ -46,6 +46,7 @@ const TABS: Array<{ id: TabId; label: string; icon: ReactNode }> = [
 /** Per-tab "Reset to defaults" payloads. Events tab has none (plugin-driven). */
 const RESET_BY_TAB: Partial<Record<TabId, Partial<ChartPreferences>>> = {
   appearance: {
+    themeId: "",
     showWicks: true,
     showCandleBorders: true,
     showBidAsk: true,
@@ -214,6 +215,22 @@ function AppearanceTab({ prefs }: { prefs: ChartPreferences }) {
   const set = updateChartPreferences;
   return (
     <div>
+      <SectionTitle>Theme</SectionTitle>
+      <label className="flex items-center justify-between gap-4 py-2">
+        <span className="text-xs text-foreground">Chart theme</span>
+        <select
+          value={prefs.themeId}
+          onChange={(e) => set({ themeId: e.target.value })}
+          className="rounded-md border border-border bg-transparent px-2 py-1 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+        >
+          <option value="">Match app</option>
+          {Object.values(CHART_THEMES).map((theme) => (
+            <option key={theme.id} value={theme.id}>
+              {theme.label}
+            </option>
+          ))}
+        </select>
+      </label>
       <SectionTitle>Candles</SectionTitle>
       <ToggleRow label="Wicks" checked={prefs.showWicks} onChange={(v) => set({ showWicks: v })} />
       <ToggleRow
@@ -345,7 +362,7 @@ function LineColorRows({ prefs, theme }: { prefs: ChartPreferences; theme: Chart
 }
 
 function ColorsTab({ prefs, isDark }: { prefs: ChartPreferences; isDark: boolean }) {
-  const theme = isDark ? CHART_COLORS.dark : CHART_COLORS.light;
+  const theme = chartThemeFor(prefs.themeId, isDark).colors;
   const set = updateChartPreferences;
   return (
     <div>

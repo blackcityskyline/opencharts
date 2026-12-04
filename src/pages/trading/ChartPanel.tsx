@@ -54,7 +54,8 @@ import { queryKeys } from "../../services/queries.ts";
 import type { Candle, Order, Position, Symbol } from "../../services/schemas.ts";
 import { toast } from "../../services/toast.ts";
 import {
-  CHART_COLORS,
+  chartThemeFor,
+  type ChartColors,
   type DrawingLine,
   type DrawingTool,
   type MagnetMode,
@@ -362,7 +363,6 @@ function candleToLegend(c: CandlestickData<Time>, volume: number): OhlcvLegend {
 // stays under the cognitive-complexity limit. Behaviour is unchanged — these are
 // pure relocations that operate on a shared context handed in by the effect.
 
-type ChartColors = (typeof CHART_COLORS)["dark"];
 type Ref<T> = { current: T };
 type LiveCandleData = {
   open: number;
@@ -1208,7 +1208,7 @@ export function ChartPanel({
   // Everything downstream (chart options, bid/ask lines, position overlays,
   // volume bars) reads from this merged object.
   const colors = useMemo(
-    () => mergeChartColors(isDark ? CHART_COLORS.dark : CHART_COLORS.light, chartPrefs),
+    () => mergeChartColors(chartThemeFor(chartPrefs.themeId, isDark).colors, chartPrefs),
     [isDark, chartPrefs],
   );
 
@@ -1527,7 +1527,7 @@ export function ChartPanel({
     // Paint the same plate the panels use. An explicit chart background wins;
     // otherwise read the resolved app surface, so a browser-level recolor
     // (forced dark, an extension) cannot leave the canvas a different color.
-    const themeBackground = isDark ? CHART_COLORS.dark.background : CHART_COLORS.light.background;
+    const themeBackground = chartThemeFor(chartPrefs.themeId, isDark).colors.background;
     const appRoot = document.querySelector<HTMLElement>(".opencharts");
     const appBackground = appRoot ? getComputedStyle(appRoot).backgroundColor : "";
     const chartBackground =
@@ -1794,6 +1794,7 @@ export function ChartPanel({
     colors.borderDown,
     colors.wickUp,
     colors.wickDown,
+    chartPrefs.themeId,
     selectedSymbol,
   ]); // Re-create on theme / precision / symbol change — NOT timeframe (the
   // chart persists across TF switches so drawings never blink out; the

@@ -173,7 +173,42 @@ export const CHART_THEMES = {
     accent: "#f0b90b",
     replay: { chrome: "#eceef2", text: "#5d6068", active: "#f0b90b" },
   },
+  graphite: {
+    id: "graphite",
+    label: "Graphite",
+    colors: {
+      ...DARK_CHART_COLORS,
+      background: "#15181e",
+      grid: "#23262f",
+      watermark: "rgba(255, 255, 255, 0.04)",
+    },
+    panel: "#15181e",
+    border: "#2a2e39",
+    accent: "#4c9aff",
+    replay: { chrome: "#252932", text: "#a4abba", active: "#4c9aff" },
+  },
+  daylight: {
+    id: "daylight",
+    label: "Daylight",
+    colors: {
+      ...LIGHT_CHART_COLORS,
+      background: "#fafafa",
+      grid: "#e8eaef",
+      text: "#4b4f58",
+      watermark: "rgba(0, 0, 0, 0.035)",
+    },
+    panel: "#ffffff",
+    border: "#dcdfe6",
+    accent: "#2f7de1",
+    replay: { chrome: "#eef0f4", text: "#5d6068", active: "#2f7de1" },
+  },
 } satisfies Record<string, ChartTheme>;
+
+/** Resolve a persisted theme id; empty or unknown means "match the app". */
+export function chartThemeFor(themeId: string, isDark: boolean): ChartTheme {
+  const themes = CHART_THEMES as Record<string, ChartTheme | undefined>;
+  return themes[themeId] ?? (isDark ? CHART_THEMES.dark : CHART_THEMES.light);
+}
 
 /** Palette the chart canvas reads; each entry is a `CHART_THEMES` colour set. */
 export const CHART_COLORS = {

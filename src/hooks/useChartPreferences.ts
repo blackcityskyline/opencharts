@@ -21,6 +21,8 @@ export interface ChartPreferences {
   /** Plugin IDs that are currently active (persisted across page loads). */
   activePlugins: string[];
   // ── Appearance (Chart Settings dialog) ──
+  /** Theme id from `CHART_THEMES`; empty = follow the app's light/dark mode. */
+  themeId: string;
   /** Hex override for up candles; empty string = theme default. */
   candleUpColor: string;
   /** Hex override for down candles; empty string = theme default. */
@@ -75,6 +77,7 @@ const DEFAULT_CHART_PREFS: ChartPreferences = {
   magnetMode: "none",
   stayInDrawingMode: false,
   activePlugins: [],
+  themeId: "",
   candleUpColor: "",
   candleDownColor: "",
   candleBorderUpColor: "",
@@ -131,6 +134,7 @@ const BOOL_PREF_KEYS = [
 
 /** String preference keys stored raw (empty string allowed). */
 const STRING_PREF_KEYS = [
+  "themeId",
   "candleUpColor",
   "candleDownColor",
   "candleBorderUpColor",
@@ -172,6 +176,7 @@ export const TEMPLATE_PREF_KEYS = [
   "challengeDailyLossLine",
   "challengeMaxDrawdownLine",
   "challengeProfitTargetLine",
+  "themeId",
   "candleUpColor",
   "candleDownColor",
   "candleBorderUpColor",

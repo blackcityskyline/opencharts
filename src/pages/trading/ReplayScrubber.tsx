@@ -2,7 +2,8 @@ import { useRef, useCallback, type CSSProperties } from "react";
 import { useTradingStore } from "../../services/store.tsx";
 import { useReplaySession } from "../../services/queries.ts";
 import { api } from "../../services/api.ts";
-import { CHART_THEMES, replayChromeVars } from "./constants.ts";
+import { useChartPreferences } from "../../hooks/useChartPreferences.ts";
+import { chartThemeFor, replayChromeVars } from "./constants.ts";
 
 function formatTime(epochMs: number): string {
   return new Date(epochMs).toLocaleTimeString("en-US", {
@@ -15,6 +16,7 @@ function formatTime(epochMs: number): string {
 export function ReplayScrubber({ accountId }: { accountId: string }) {
   const { replayCursorTimestamp, replaySessionDate } = useTradingStore();
   const selectedSymbol = useTradingStore((s) => s.selectedSymbol);
+  const { themeId } = useChartPreferences();
   const { data } = useReplaySession(accountId, replaySessionDate, selectedSymbol);
 
   const barRef = useRef<HTMLDivElement>(null);
@@ -63,7 +65,7 @@ export function ReplayScrubber({ accountId }: { accountId: string }) {
 
   const isDark =
     typeof document === "undefined" || !document.documentElement.classList.contains("light");
-  const theme = isDark ? CHART_THEMES.dark : CHART_THEMES.light;
+  const theme = chartThemeFor(themeId, isDark);
 
   return (
     <div

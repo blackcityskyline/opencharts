@@ -4,8 +4,9 @@ import { cn, toLocalDateString } from "../../lib/utils.ts";
 import { useTradingStore } from "../../services/store.tsx";
 import { api } from "../../services/api.ts";
 import { safeSession } from "../../lib/safe-storage.ts";
+import { useChartPreferences } from "../../hooks/useChartPreferences.ts";
 import {
-  CHART_THEMES,
+  chartThemeFor,
   replayChromeVars,
   TIMEFRAME_META,
   type Timeframe,
@@ -82,11 +83,12 @@ export function ReplayHUD({
 
   const storageKey = `replay_session_date_${accountId}`;
   const equity = useReplayPaperStore((s) => s.equity);
+  const { themeId } = useChartPreferences();
   // The chart palette already follows the document theme; replay chrome reads
   // the same tokens so a theme swap cannot leave orange leftovers.
   const isDark =
     typeof document === "undefined" || !document.documentElement.classList.contains("light");
-  const theme = isDark ? CHART_THEMES.dark : CHART_THEMES.light;
+  const theme = chartThemeFor(themeId, isDark);
   const [sessionDate, setSessionDate] = useState<string>(
     () => safeSession.getItem(storageKey) ?? toLocalDateString(),
   );

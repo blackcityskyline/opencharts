@@ -125,7 +125,7 @@ own colour scheme, and indicators are rendered from the full buffer.
   green/orange states) from theme tokens instead of hard-coded colours. Neutral
   grey by default, accent only for "replay active". —
   `style(replay): neutral transport, accent only while active`
-- [ ] **7.3** Add the theme picker to Chart Settings → Appearance and persist
+- [x] **7.3** Add the theme picker to Chart Settings → Appearance and persist
   the choice. At least one light and one dark theme besides the default. —
   `feat(theme): pick a chart theme`
 

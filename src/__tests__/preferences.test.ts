@@ -4,7 +4,7 @@ import {
   updateChartPreferences,
 } from "../hooks/useChartPreferences.ts";
 
-afterEach(() => updateChartPreferences({ showBidAsk: true }));
+afterEach(() => updateChartPreferences({ showBidAsk: true, themeId: "" }));
 
 describe("top-bar quote preference", () => {
   it("shows bid / ask / spread by default", () => {
@@ -16,5 +16,18 @@ describe("top-bar quote preference", () => {
     expect(getChartPreferencesFromStorage().showBidAsk).toBe(false);
     updateChartPreferences({ showBidAsk: true });
     expect(getChartPreferencesFromStorage().showBidAsk).toBe(true);
+  });
+});
+
+describe("chart theme preference", () => {
+  it("matches the app until a theme is picked", () => {
+    expect(getChartPreferencesFromStorage().themeId).toBe("");
+  });
+
+  it("remembers the chosen theme", () => {
+    updateChartPreferences({ themeId: "daylight" });
+    expect(getChartPreferencesFromStorage().themeId).toBe("daylight");
+    updateChartPreferences({ themeId: "" });
+    expect(getChartPreferencesFromStorage().themeId).toBe("");
   });
 });

@@ -10,7 +10,7 @@ import { useTerminal } from "../terminal/use-terminal.ts";
 import { BottomPanel } from "./trading/BottomPanel.tsx";
 import { ChartPanel } from "./trading/ChartPanel.tsx";
 import { ChartToolbar, ChartToolbarTools, type ChartToolbarProps } from "./trading/ChartToolbar.tsx";
-import { CHART_COLORS, REPLAY_ENABLED } from "./trading/constants.ts";
+import { chartThemeFor, REPLAY_ENABLED } from "./trading/constants.ts";
 import { DOMPanel } from "./trading/DOMPanel.tsx";
 import { MarketClosedBanner } from "./trading/MarketClosedBanner.tsx";
 import { OrderPanel } from "./trading/OrderPanel.tsx";
@@ -106,7 +106,7 @@ export function TradingPage() {
   // terminal shows two plates. Mirror it onto the theme properties panels use.
   const chartBackground =
     chartPrefs.colorBackground ||
-    (isDark ? CHART_COLORS.dark.background : CHART_COLORS.light.background);
+    chartThemeFor(chartPrefs.themeId, isDark).colors.background;
   useEffect(() => {
     const root = document.querySelector<HTMLElement>(".opencharts");
     const hsl = hexToHslTriplet(chartBackground);

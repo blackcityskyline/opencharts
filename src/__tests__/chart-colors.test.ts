@@ -6,6 +6,7 @@ import {
 import {
   CHART_COLORS,
   CHART_THEMES,
+  chartThemeFor,
   mergeChartColors,
   replayChromeVars,
   type ChartColorOverrides,
@@ -79,6 +80,27 @@ describe("chart themes", () => {
       // Neutral grey: the channels stay within a narrow spread.
       expect(Math.max(...channels) - Math.min(...channels)).toBeLessThan(24);
     }
+  });
+
+  it("resolves a picked theme and falls back to the app mode", () => {
+    expect(chartThemeFor("", true)).toBe(CHART_THEMES.dark);
+    expect(chartThemeFor("", false)).toBe(CHART_THEMES.light);
+    expect(chartThemeFor("graphite", true)).toBe(CHART_THEMES.graphite);
+    expect(chartThemeFor("daylight", true)).toBe(CHART_THEMES.daylight);
+    expect(chartThemeFor("gone", false)).toBe(CHART_THEMES.light);
+  });
+
+  it("ships a second dark and a second light palette", () => {
+    const byLuminance = (id: keyof typeof CHART_THEMES) => {
+      const hex = CHART_THEMES[id].colors.background.slice(1);
+      const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
+      return 0.299 * r! + 0.587 * g! + 0.114 * b!;
+    };
+    expect(byLuminance("dark")).toBeLessThan(64);
+    expect(byLuminance("graphite")).toBeLessThan(64);
+    expect(byLuminance("light")).toBeGreaterThan(192);
+    expect(byLuminance("daylight")).toBeGreaterThan(192);
+    expect(new Set(Object.values(CHART_THEMES).map((t) => t.id)).size).toBe(4);
   });
 });
 
