@@ -347,8 +347,9 @@ export function ChartToolbar({
       {tools && (
         <>
           <div className="mx-1 h-4 shrink-0 border-l border-border" />
-          {/* Chart tools were a desktop-only row at the bottom; keep that rule. */}
-          <div className="hidden shrink-0 items-center gap-0.5 md:flex">{tools}</div>
+          {/* Chart tools were a desktop-only row at the bottom; keep that rule.
+              They need a wider breakpoint now that they share the top row. */}
+          <div className="hidden shrink-0 items-center gap-0.5 min-[900px]:flex">{tools}</div>
         </>
       )}
 
