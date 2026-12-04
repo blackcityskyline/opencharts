@@ -1,7 +1,50 @@
 // ── Trading Page Constants ────────────────────────────────────────────────────
 
-export const TIMEFRAMES = ["1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w"] as const;
-export type Timeframe = (typeof TIMEFRAMES)[number];
+/**
+ * The interval ladder, slowest last. One row per interval: key, menu label and
+ * bar length in seconds.
+ *
+ * Seconds are deliberately absent: no adapter serves sub-minute bars yet —
+ * OANDA starts at S5, demo and Hyperliquid at 1m. Add them here only after the
+ * candle source returns them.
+ */
+const TIMEFRAME_ROWS = [
+  ["1m", "1 minute", 60],
+  ["5m", "5 minutes", 300],
+  ["15m", "15 minutes", 900],
+  ["30m", "30 minutes", 1800],
+  ["1h", "1 hour", 3600],
+  ["4h", "4 hours", 14_400],
+  ["1d", "1 day", 86_400],
+  ["1w", "1 week", 604_800],
+] as const;
+
+export type Timeframe = (typeof TIMEFRAME_ROWS)[number][0];
+
+export interface TimeframeMeta {
+  readonly tf: Timeframe;
+  readonly label: string;
+  readonly seconds: number;
+  /** Position in the ladder: higher is slower. Replaces array-index ordering. */
+  readonly rank: number;
+}
+
+export const TIMEFRAME_META: readonly TimeframeMeta[] = TIMEFRAME_ROWS.map(
+  ([tf, label, seconds], rank) => ({ tf, label, seconds, rank }),
+);
+
+export const TIMEFRAMES: readonly Timeframe[] = TIMEFRAME_META.map((meta) => meta.tf);
+
+const TIMEFRAME_RANK = new Map(TIMEFRAME_META.map((meta) => [meta.tf, meta.rank]));
+
+/** Rank of an interval, or -1 for an unknown one. */
+export function timeframeRank(tf: string): number {
+  return TIMEFRAME_RANK.get(tf as Timeframe) ?? -1;
+}
+
+export function timeframeMeta(tf: Timeframe): TimeframeMeta {
+  return TIMEFRAME_META[timeframeRank(tf)]!;
+}
 
 /**
  * Master switch for session replay (HUD + scrubber). Backed by the demo replay
@@ -222,17 +265,10 @@ export const DRAWING_COLORS = [
 
 export const DRAWING_WIDTHS = [1, 2, 3, 4] as const;
 
-/** Timeframe interval in milliseconds */
-export const TF_INTERVAL_MS: Record<Timeframe, number> = {
-  "1m": 60_000,
-  "5m": 5 * 60_000,
-  "15m": 15 * 60_000,
-  "30m": 30 * 60_000,
-  "1h": 60 * 60_000,
-  "4h": 4 * 60 * 60_000,
-  "1d": 24 * 60 * 60_000,
-  "1w": 7 * 24 * 60 * 60_000,
-};
+/** Timeframe interval in milliseconds, derived from the one interval table. */
+export const TF_INTERVAL_MS: Record<Timeframe, number> = Object.fromEntries(
+  TIMEFRAME_META.map((meta) => [meta.tf, meta.seconds * 1000]),
+) as Record<Timeframe, number>;
 
 export const KNOWN_CURRENCIES = [
   "EUR",
