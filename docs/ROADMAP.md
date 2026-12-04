@@ -174,3 +174,84 @@ own colour scheme, and indicators are rendered from the full buffer.
   `feat(toolbar): chart snapshot with download, copy and link`
 - [x] **11.2** Add a test for the filename/`copy link` helpers (pure parts). —
   `test(toolbar): snapshot helpers`
+
+## 12. Intervals: ticks, seconds, custom
+
+Measured feed limits (2026-12-04): the hosted build runs `VITE_ADAPTER=oanda`.
+OANDA serves `S5, S10, S15, S30, M1…M30, H1…H8, D, W, M`; Hyperliquid serves
+`1m,3m,5m,15m,30m,1h,2h,4h,8h,12h,1d,3d,1w,1M`; the demo bundle is `1m`.
+**Ticks are not available from any of them** — tick bars need a tick feed, so
+the tick entries can only be listed as unsupported. Intervals the feed lacks
+(e.g. `3m`, `45m`, `2h`, `3M`) are aggregated client-side from the nearest
+served base, the same resample path replay already uses.
+
+- [ ] **12.1** Replace the closed `Timeframe` union and `TIMEFRAME_ROWS` with an
+  open interval registry (`tf` string, unit, step, label, seconds; months as
+  `30 × 86400` for ordering only) and derive `TIMEFRAME_META`, `TF_INTERVAL_MS`
+  and ranks from it. No UI change yet. — `refactor(interval): one open
+  interval registry`
+- [ ] **12.2** Fill the ladder the owner asked for: ticks (1–1000), seconds
+  (1,3,5,10,15,30,45), minutes (1,3,5,15,30,45), hours (1,2,3,4,8), day, week,
+  month, 3 months; unsupported entries render disabled with the reason. —
+  `feat(interval): the full interval ladder`
+- [ ] **12.3** Custom interval builder at the bottom of the picker: number with
+  up/down steppers and manual entry, unit dropdown (secs, mins, hrs, days,
+  weeks, months, years, ticks), plus button; custom intervals persist in
+  `oc_custom_intervals`, join the picker and can be favourited like the rest. —
+  `feat(interval): build and persist a custom interval`
+- [ ] **12.4** Serve intervals the feed does not return by resampling from the
+  nearest served base (5s for seconds, 1m for minutes, 1d for days/months);
+  month/3-month bucketing is calendar-aware. Tick intervals stay disabled. Add
+  tests for the base choice and bucket maths. — `feat(interval): aggregate
+  unsupported intervals from a base series`
+- [ ] **12.5** Format every unit in the OHLC legend, countdown and axis: seconds
+  below a minute, months as `1 month`/`3 months`, ticks as `n ticks`. —
+  `fix(interval): labels and countdown for every unit`
+
+## 13. Replay mode
+
+- [ ] **13.1** Rename the panel to "Replay Mode" and make the start line thick,
+  full-height and magnetised to the nearest bar; moving/zooming or switching
+  the chart interval keeps the line under the pointer, and a left click starts
+  replay at that bar. — `feat(replay): magnetised replay start line`
+- [ ] **13.2** The transport's interval dropdown sets the **replay bar**
+  interval, independent of the chart interval: stepping and play advance that
+  bar, the chart candle subdivides as bars inside it advance, and the buffer is
+  resampled to the chosen replay interval. — `feat(replay): replay bar
+  interval independent of the chart`
+- [ ] **13.3** Speed as a click dropdown (same custom builder as intervals)
+  instead of a slider. — `feat(replay): pick the replay speed from a menu`
+- [ ] **13.4** One transport row under the chart: `<` back one bar,
+  play/pause, `>` forward one bar, speed, replay interval, date glyph that
+  opens a calendar and shows the chosen date beside it, follow-chart toggle
+  (auto-scrolls when fewer than 10 bars remain on screen), exit `×`. —
+  `feat(replay): media transport with date, follow and exit`
+- [ ] **13.5** Follow chart keeps the cursor at least 10 bars from the right
+  edge while replay runs; add a pure helper and test for the scroll trigger. —
+  `fix(replay): follow the cursor ten bars before the edge`
+
+## 14. Indicator legends
+
+- [ ] **14.1** One hover box per indicator row: the name and the glyph buttons
+  live in the same padded box, the box itself is hoverable, and glyphs appear
+  when the pointer is anywhere inside it. — `fix(indicators): hover box around
+  name and glyphs`
+- [ ] **14.2** Remove the indicator-name plate drawn over pane content at the
+  right edge of `above`/`below` panes (locate it in the live DOM first). —
+  `fix(indicators): drop the pane name plate`
+
+## 15. News button
+
+- [ ] **15.1** Move the red News settings button off the time axis: dock it in
+  the chart legend header (top-left, beside the symbol) so it never covers bar
+  timestamps. — `fix(news): move the news button off the timeline`
+
+## 16. Snapshot clipboard
+
+- [ ] **16.1** Copy image must try the clipboard before declaring the browser
+  incapable, and explain the secure-context requirement when
+  `navigator.clipboard` is missing (plain HTTP LAN). — `fix(snapshot): attempt
+  the image clipboard before disabling it`
+- [ ] **16.2** Serve the hosted site over HTTPS so the clipboard API exists on
+  the LAN address (self-signed certificate on the nginx container, documented
+  in `docs/OPERATIONS.md`). — `docs(deploy): https for the clipboard API`
