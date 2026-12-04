@@ -1546,6 +1546,15 @@ export function ChartPanel({
         textColor: colors.text,
         fontFamily: "'JetBrains Mono', 'SF Mono', 'Fira Code', 'Cascadia Code', monospace",
         fontSize: 11,
+        // Dragging a pane separator is the library's own gesture: it shows the
+        // vertical-resize cursor and writes the pane height. useIndicators reads
+        // those heights before every rebuild, so a drag survives a settings
+        // edit; only the separator colours need to follow the theme.
+        panes: {
+          enableResize: true,
+          separatorColor: colors.grid,
+          separatorHoverColor: colors.crosshair,
+        },
       },
       grid: {
         vertLines: { color: colors.grid, style: LineStyle.Dotted },

@@ -131,7 +131,7 @@ own colour scheme, and indicators are rendered from the full buffer.
 
 ## 8. Pane height drag
 
-- [ ] **8.1** Give indicator panes (`above`/`below`) the same drag-to-resize
+- [x] **8.1** Give indicator panes (`above`/`below`) the same drag-to-resize
   affordance as the price pane: hover near the pane separator shows the
   vertical-resize cursor, dragging writes the height back into the pane
   (`setStretchFactor`), and the height survives a rebuild. Reuse the existing
