@@ -1,7 +1,8 @@
-import { useRef, useCallback } from "react";
+import { useRef, useCallback, type CSSProperties } from "react";
 import { useTradingStore } from "../../services/store.tsx";
 import { useReplaySession } from "../../services/queries.ts";
 import { api } from "../../services/api.ts";
+import { CHART_THEMES, replayChromeVars } from "./constants.ts";
 
 function formatTime(epochMs: number): string {
   return new Date(epochMs).toLocaleTimeString("en-US", {
@@ -60,8 +61,15 @@ export function ReplayScrubber({ accountId }: { accountId: string }) {
 
   if (!replaySessionDate || tickBuffer.length === 0) return null;
 
+  const isDark =
+    typeof document === "undefined" || !document.documentElement.classList.contains("light");
+  const theme = isDark ? CHART_THEMES.dark : CHART_THEMES.light;
+
   return (
-    <div className="h-7 px-3 flex items-center gap-2 bg-card border-t border-border shrink-0 select-none">
+    <div
+      className="h-7 px-3 flex items-center gap-2 bg-card border-t border-border shrink-0 select-none"
+      style={replayChromeVars(theme) as CSSProperties}
+    >
       {/* Start time label */}
       {startMs != null && (
         <span className="text-[10px] text-muted-foreground font-mono tabular-nums shrink-0">
@@ -79,7 +87,7 @@ export function ReplayScrubber({ accountId }: { accountId: string }) {
         {/* Filled portion */}
         {thumbPct != null && (
           <div
-            className="absolute left-0 top-0 h-full rounded-full bg-orange-500/60"
+            className="absolute left-0 top-0 h-full rounded-full bg-[var(--replay-active)] opacity-60"
             style={{ width: `${thumbPct}%` }}
           />
         )}
@@ -97,10 +105,10 @@ export function ReplayScrubber({ accountId }: { accountId: string }) {
                 title={ev.type === "violation" ? ev.ruleCode : `${ev.type} ${ev.symbolName ?? ""}`}
                 className={`absolute top-1/2 -translate-y-1/2 w-1 h-1 rounded-full ${
                   ev.type === "violation"
-                    ? "bg-red-500"
+                    ? "bg-[var(--chart-down)]"
                     : ev.type === "exit"
-                      ? "bg-green-400"
-                      : "bg-blue-400"
+                      ? "bg-[var(--chart-up)]"
+                      : "bg-primary"
                 }`}
                 style={{ left: `${pct}%` }}
               />
@@ -110,7 +118,7 @@ export function ReplayScrubber({ accountId }: { accountId: string }) {
         {/* Thumb */}
         {thumbPct != null && (
           <div
-            className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3 h-3 rounded-full bg-orange-500 border-2 border-background shadow"
+            className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3 h-3 rounded-full bg-[var(--replay-active)] border-2 border-background shadow"
             style={{ left: `${thumbPct}%` }}
           />
         )}

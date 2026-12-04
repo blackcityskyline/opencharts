@@ -7,6 +7,7 @@ import {
   CHART_COLORS,
   CHART_THEMES,
   mergeChartColors,
+  replayChromeVars,
   type ChartColorOverrides,
 } from "../pages/trading/constants.ts";
 
@@ -58,6 +59,25 @@ describe("chart themes", () => {
         theme.replay.active,
       ];
       for (const token of tokens) expect(token).toMatch(/^#[0-9a-f]{3,8}$/i);
+    }
+  });
+
+  it("hands the replay chrome its tokens as CSS variables", () => {
+    const vars = replayChromeVars(CHART_THEMES.dark);
+    expect(vars["--replay-chrome"]).toBe(CHART_THEMES.dark.replay.chrome);
+    expect(vars["--replay-text"]).toBe(CHART_THEMES.dark.replay.text);
+    expect(vars["--replay-active"]).toBe(CHART_THEMES.dark.replay.active);
+    expect(vars["--chart-up"]).toBe(CHART_THEMES.dark.colors.up);
+    expect(vars["--chart-down"]).toBe(CHART_THEMES.dark.colors.down);
+  });
+
+  it("keeps idle replay chrome distinct from the active accent", () => {
+    for (const theme of Object.values(CHART_THEMES)) {
+      expect(theme.replay.chrome).not.toBe(theme.replay.active);
+      const hex = theme.replay.chrome.slice(1);
+      const channels = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
+      // Neutral grey: the channels stay within a narrow spread.
+      expect(Math.max(...channels) - Math.min(...channels)).toBeLessThan(24);
     }
   });
 });

@@ -181,6 +181,18 @@ export const CHART_COLORS = {
   light: CHART_THEMES.light.colors,
 } as const;
 
+/** CSS variables the replay chrome reads; spread onto its root element. */
+export function replayChromeVars(theme: ChartTheme): Record<string, string> {
+  return {
+    "--replay-chrome": theme.replay.chrome,
+    "--replay-text": theme.replay.text,
+    "--replay-active": theme.replay.active,
+    "--replay-border": theme.border,
+    "--chart-up": theme.colors.up,
+    "--chart-down": theme.colors.down,
+  };
+}
+
 /**
  * Per-user color overrides (Chart Settings → Colors). Empty string = use the
  * theme default. Keys map 1:1 onto `ChartColors` fields via COLOR_OVERRIDE_MAP.

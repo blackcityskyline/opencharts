@@ -121,7 +121,7 @@ own colour scheme, and indicators are rendered from the full buffer.
   up/down, panels, accent, replay chrome) and move `CHART_COLORS` behind it.
   Keep the current palette as the default theme; no visual change. —
   `refactor(theme): one theme object behind the chart colours`
-- [ ] **7.2** Repaint replay chrome (HUD, transport, speed, date, focus rings,
+- [x] **7.2** Repaint replay chrome (HUD, transport, speed, date, focus rings,
   green/orange states) from theme tokens instead of hard-coded colours. Neutral
   grey by default, accent only for "replay active". —
   `style(replay): neutral transport, accent only while active`
