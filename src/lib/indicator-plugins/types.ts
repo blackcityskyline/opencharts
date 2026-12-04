@@ -29,6 +29,30 @@ export interface ParamSpec {
   options?: Array<{ value: number; label: string }>;
 }
 
+/** What a style control paints. */
+export type StyleTarget = "series" | "levels" | "markers";
+
+/**
+ * One paint control in the indicator's Style tab. Every plugin declares its
+ * look with the same three kinds, so a script and a builtin render the same
+ * controls and the renderer resolves them the same way.
+ */
+export interface StyleSpec {
+  target: StyleTarget;
+  /** `SeriesSpec.key` for `target: "series"`; ignored for levels and markers. */
+  series?: string;
+  kind: "color" | "width" | "lineStyle";
+  label: string;
+  default: string | number;
+}
+
+/** Colour, width and dash of one plotted series. */
+export interface SeriesLook {
+  color?: string;
+  lineWidth?: number;
+  lineStyle?: LineStyleName;
+}
+
 /** One line or histogram the renderer creates on the chart. */
 export interface SeriesSpec {
   /** Stable within a plugin; the renderer matches series by key. */
@@ -85,6 +109,8 @@ export interface IndicatorPlugin {
   color: string;
   /** Editable settings, in display order. */
   params: ParamSpec[];
+  /** Paint controls, in display order. Absent means the plugin has no Style tab. */
+  style?: StyleSpec[];
   compute(
     candles: CandleData[],
     params: Record<string, number>,
@@ -121,6 +147,8 @@ export interface IndicatorInstance {
   uid: string;
   type: string;
   params: Record<string, number>;
+  /** Style overrides, keyed by `styleKey(spec)`; absent means the plugin defaults. */
+  style?: Record<string, string | number>;
   /** A pane plugin can sit above the price pane instead of under it. */
   pane?: "below" | "above";
   /** Absent means visible. */
@@ -136,4 +164,13 @@ export interface IndicatorInstance {
 
 export function defaultsFor(plugin: IndicatorPlugin): Record<string, number> {
   return Object.fromEntries(plugin.params.map((p) => [p.key, p.default]));
+}
+
+/** The three controls a plotted line needs, with matching labels. */
+export function lineStyleSpecs(series: string, label: string, color: string): StyleSpec[] {
+  return [
+    { target: "series", series, kind: "color", label: `${label} colour`, default: color },
+    { target: "series", series, kind: "width", label: `${label} width`, default: 1 },
+    { target: "series", series, kind: "lineStyle", label: `${label} style`, default: "solid" },
+  ];
 }

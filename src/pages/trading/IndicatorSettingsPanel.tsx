@@ -1,13 +1,26 @@
+import { useState } from "react";
 import { X } from "lucide-react";
 import { findIndicatorConfig } from "../../lib/indicator-plugins/registry.ts";
-import type { IndicatorInstance } from "../../lib/indicator-plugins/types.ts";
+import { styleValue, withStyleValue } from "../../lib/indicator-plugins/style.ts";
+import type { IndicatorInstance, StyleSpec } from "../../lib/indicator-plugins/types.ts";
 import { ParamInput } from "./IndicatorMenu.tsx";
+
+const WIDTHS = [1, 2, 3, 4] as const;
+const LINE_STYLES = ["solid", "dotted", "dashed"] as const;
+
+/** `#rrggbb` for the native colour input; plugin defaults may carry alpha. */
+function hex(value: string | number): string {
+  const text = String(value);
+  return /^#[0-9a-f]{6}/i.test(text) ? text.slice(0, 7) : "#888888";
+}
 
 /**
  * Indicator settings as a floating panel over the chart.
  *
  * Both entry points — the Indicators dropdown and a legend row — open this,
  * so editing never shrinks a menu or covers the plot with a page-sized modal.
+ * Inputs and Style are tabs, and every plugin paints through the same style
+ * schema, so a script and a builtin always offer the same controls.
  */
 export function IndicatorSettingsPanel({
   instance,
@@ -19,7 +32,79 @@ export function IndicatorSettingsPanel({
   onClose: () => void;
 }) {
   const config = findIndicatorConfig(instance.type);
+  const [tab, setTab] = useState<"inputs" | "style">("inputs");
   if (!config) return null;
+
+  const styleSpecs = config.style;
+  const active = tab === "style" && styleSpecs.length > 0 ? "style" : "inputs";
+
+  const control = (spec: StyleSpec) => {
+    const value = styleValue(instance.style, spec);
+    const set = (next: string | number) =>
+      onUpdate({ style: withStyleValue(instance.style, spec, next) });
+    if (spec.kind === "color") {
+      return (
+        <label
+          key={spec.label}
+          className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground"
+        >
+          {spec.label}
+          <span className="flex items-center gap-1">
+            <span className="font-mono text-[10px] text-foreground/70">{hex(value)}</span>
+            <input
+              type="color"
+              value={hex(value)}
+              onChange={(event) => set(event.target.value)}
+              aria-label={spec.label}
+              className="h-5 w-7 cursor-pointer rounded border border-border bg-secondary p-0"
+            />
+          </span>
+        </label>
+      );
+    }
+    if (spec.kind === "width") {
+      return (
+        <label
+          key={spec.label}
+          className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground"
+        >
+          {spec.label}
+          <select
+            value={Number(value)}
+            onChange={(event) => set(Number(event.target.value))}
+            aria-label={spec.label}
+            className="rounded border border-border bg-secondary px-1 py-0.5 text-[11px] text-foreground"
+          >
+            {WIDTHS.map((width) => (
+              <option key={width} value={width}>
+                {width}px
+              </option>
+            ))}
+          </select>
+        </label>
+      );
+    }
+    return (
+      <label
+        key={spec.label}
+        className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground"
+      >
+        {spec.label}
+        <select
+          value={String(value)}
+          onChange={(event) => set(event.target.value)}
+          aria-label={spec.label}
+          className="rounded border border-border bg-secondary px-1 py-0.5 text-[11px] text-foreground"
+        >
+          {LINE_STYLES.map((lineStyle) => (
+            <option key={lineStyle} value={lineStyle}>
+              {lineStyle}
+            </option>
+          ))}
+        </select>
+      </label>
+    );
+  };
 
   return (
     <div
@@ -61,19 +146,43 @@ export function IndicatorSettingsPanel({
           />
           Visible
         </label>
-        {config.params.length === 0 ? (
-          <p className="text-[11px] text-muted-foreground">No settings.</p>
-        ) : (
-          config.params.map((spec) => (
-            <ParamInput
-              key={spec.key}
-              spec={spec}
-              value={instance.params[spec.key] ?? spec.default}
-              onChange={(value) =>
-                onUpdate({ params: { ...instance.params, [spec.key]: value } })
+
+        <div className="flex gap-1 border-b border-border pb-1">
+          {(["inputs", "style"] as const).map((name) => (
+            <button
+              key={name}
+              type="button"
+              onClick={() => setTab(name)}
+              disabled={name === "style" && styleSpecs.length === 0}
+              aria-pressed={active === name}
+              className={
+                active === name
+                  ? "rounded px-2 py-0.5 text-[11px] font-medium text-foreground"
+                  : "rounded px-2 py-0.5 text-[11px] text-muted-foreground hover:text-foreground disabled:opacity-40"
               }
-            />
-          ))
+            >
+              {name === "inputs" ? "Inputs" : "Style"}
+            </button>
+          ))}
+        </div>
+
+        {active === "inputs" ? (
+          config.params.length === 0 ? (
+            <p className="text-[11px] text-muted-foreground">No inputs.</p>
+          ) : (
+            config.params.map((spec) => (
+              <ParamInput
+                key={spec.key}
+                spec={spec}
+                value={instance.params[spec.key] ?? spec.default}
+                onChange={(value) =>
+                  onUpdate({ params: { ...instance.params, [spec.key]: value } })
+                }
+              />
+            ))
+          )
+        ) : (
+          <div className="max-h-64 space-y-1.5 overflow-y-auto">{styleSpecs.map(control)}</div>
         )}
       </div>
     </div>

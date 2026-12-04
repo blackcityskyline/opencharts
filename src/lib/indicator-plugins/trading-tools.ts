@@ -1,6 +1,6 @@
 import type { CandleData, IndicatorPoint } from "../indicators.ts";
 import { atr, ema, rsi, sma } from "../indicators.ts";
-import type { IndicatorPlugin, MarkerSpec, SeriesSpec } from "./types.ts";
+import { lineStyleSpecs, type IndicatorPlugin, type MarkerSpec, type SeriesSpec } from "./types.ts";
 
 /**
  * Ports of the "Trading Tools [bobbyfischer]" Pine v6 indicator.
@@ -47,6 +47,11 @@ const TT_EMA: IndicatorPlugin = {
     { key: "show1", label: "Show EMA 1", kind: "boolean", default: 1 },
     { key: "show2", label: "Show EMA 2", kind: "boolean", default: 0 },
     { key: "show3", label: "Show EMA 3", kind: "boolean", default: 0 },
+  ],
+  style: [
+    ...lineStyleSpecs("ema1", "EMA 1", "#48464664"),
+    ...lineStyleSpecs("ema2", "EMA 2", "#2195f323"),
+    ...lineStyleSpecs("ema3", "EMA 3", "#48ac4b1a"),
   ],
   compute: (candles, p) => {
     const src = ohlc4(candles);
@@ -136,6 +141,11 @@ const TT_KC: IndicatorPlugin = {
         { value: 2, label: "Range" },
       ],
     },
+  ],
+  style: [
+    ...lineStyleSpecs("upper", "Upper band", "#2962ff"),
+    ...lineStyleSpecs("basis", "Basis", "#2962ff"),
+    ...lineStyleSpecs("lower", "Lower band", "#2962ff"),
   ],
   compute: (candles, p) => {
     const length = p.length ?? 20;
@@ -284,6 +294,9 @@ const TT_FRACTALS: IndicatorPlugin = {
     { key: "showIntermediate", label: "Intermediate term", kind: "boolean", default: 1 },
     { key: "showLongTerm", label: "Long term", kind: "boolean", default: 1 },
   ],
+  style: [
+    { target: "markers", kind: "color", label: "Marker colour", default: "#ffa500" },
+  ],
   compute: (candles, p) => {
     const { shortTerm, intermediate, longTerm } = detectFractals(
       candles,
@@ -338,6 +351,12 @@ const TT_310: IndicatorPlugin = {
     { key: "fast", label: "Fast", kind: "number", default: 3, min: 1, max: 100, step: 1 },
     { key: "slow", label: "Slow", kind: "number", default: 10, min: 1, max: 200, step: 1 },
     { key: "signal", label: "Signal", kind: "number", default: 16, min: 1, max: 200, step: 1 },
+  ],
+  style: [
+    { target: "series", series: "histogram", kind: "color", label: "Histogram colour", default: "#2e7d32" },
+    ...lineStyleSpecs("line", "Line", "#008000"),
+    ...lineStyleSpecs("signal", "Signal", "#c62828"),
+    { target: "levels", kind: "color", label: "Zero line colour", default: "#888888" },
   ],
   compute: (candles, p) => {
     const fast = sma(candles, p.fast ?? 3);
@@ -441,6 +460,12 @@ const TT_RSI_DIV: IndicatorPlugin = {
     { key: "maLength", label: "Smoothing length", kind: "number", default: 14, min: 2, max: 200, step: 1 },
     { key: "showRegular", label: "Regular divergence", kind: "boolean", default: 1 },
     { key: "showHidden", label: "Hidden divergence", kind: "boolean", default: 0 },
+  ],
+  style: [
+    ...lineStyleSpecs("rsi", "RSI line", "#7e57c2"),
+    ...lineStyleSpecs("smoothing", "Smoothing", "#ffb74d"),
+    { target: "levels", kind: "color", label: "Levels colour", default: "#787b86" },
+    { target: "markers", kind: "color", label: "Divergence colour", default: "#ffa500" },
   ],
   compute: (candles, p) => {
     const period = p.period ?? 14;

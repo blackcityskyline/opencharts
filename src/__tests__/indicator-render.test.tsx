@@ -217,6 +217,16 @@ describe("indicator renderer", () => {
     expect(chart.removePane).toHaveBeenCalledWith(1);
   });
 
+  it("paints a series from the instance's style overrides", () => {
+    const instance = createInstance("TT_310")!;
+    const { created } = mount([
+      { ...instance, style: { "series:line:color": "#112233", "series:line:width": 3 } },
+    ]);
+    const line = created.find((series) => series.options.color === "#112233");
+    expect(line).toBeDefined();
+    expect(line!.options.lineWidth).toBe(3);
+  });
+
   it("ignores an id that no plugin claims, instead of throwing", () => {
     const { chart, created } = mount([{ uid: "x", type: "NOPE", params: {} }]);
     expect(created).toHaveLength(0);

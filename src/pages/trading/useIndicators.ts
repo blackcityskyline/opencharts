@@ -22,11 +22,13 @@ import type { CandleData, IndicatorPoint } from "../../lib/indicators.ts";
 import { compileSource } from "../../lib/indicator-plugins/custom-source.ts";
 import { rootInstance } from "../../lib/indicator-plugins/instances.ts";
 import { findIndicator } from "../../lib/indicator-plugins/registry.ts";
+import { levelsLook, markersLook, seriesLook } from "../../lib/indicator-plugins/style.ts";
 import type {
   IndicatorContext,
   IndicatorInstance,
   IndicatorPlugin,
   LineStyleName,
+  SeriesLook,
   SeriesSpec,
 } from "../../lib/indicator-plugins/types.ts";
 import { toast } from "../../services/toast.ts";
@@ -114,6 +116,7 @@ function structureKey(instances: IndicatorInstance[], timeframe: Timeframe): str
           i.intervals ? `${i.intervals.mode}@${i.intervals.base}` : "",
           i.source ?? "",
           JSON.stringify(i.params),
+          JSON.stringify(i.style ?? null),
         ].join(":"),
       )
       .join("|")
@@ -144,8 +147,11 @@ function addSpecSeries(
   spec: SeriesSpec,
   paneIndex: number,
   scaleId: string,
+  look: SeriesLook,
 ): AnySeries {
-  const style = spec.lineStyle ? LINE_STYLES[spec.lineStyle] : LineStyle.Solid;
+  const lineStyle = look.lineStyle ?? spec.lineStyle;
+  const style = lineStyle ? LINE_STYLES[lineStyle] : LineStyle.Solid;
+  const color = look.color ?? spec.color;
   if (spec.kind === "histogram") {
     const series = chart.addSeries(
       HistogramSeries,
@@ -160,7 +166,7 @@ function addSpecSeries(
       spec.points.map((p) => ({
         time: p.time as Time,
         value: p.value,
-        color: spec.colorFor?.(p.value) ?? spec.color,
+        color: look.color ?? spec.colorFor?.(p.value) ?? spec.color,
       })),
     );
     return series;
@@ -168,8 +174,8 @@ function addSpecSeries(
   const series = chart.addSeries(
     LineSeries,
     {
-      color: spec.color,
-      lineWidth: (spec.lineWidth ?? 1) as 1 | 2 | 3 | 4,
+      color,
+      lineWidth: (look.lineWidth ?? spec.lineWidth ?? 1) as 1 | 2 | 3 | 4,
       lineStyle: style,
       priceScaleId: scaleId,
       lastValueVisible: false,
@@ -188,27 +194,29 @@ function applyLevels(
   rendered: RenderedSeries,
   levels: { price: number; color: string; title?: string; lineStyle?: LineStyleName }[],
   axisLabelVisible: boolean,
+  look: { color?: string; lineStyle?: LineStyleName },
 ): void {
   for (const line of rendered.levels) api.removePriceLine(line);
-  rendered.levels = levels.map((level) =>
-    api.createPriceLine({
+  rendered.levels = levels.map((level) => {
+    const lineStyle = look.lineStyle ?? level.lineStyle;
+    return api.createPriceLine({
       price: level.price,
-      color: level.color,
+      color: look.color ?? level.color,
       lineWidth: 1,
-      lineStyle: level.lineStyle ? LINE_STYLES[level.lineStyle] : LineStyle.Dashed,
+      lineStyle: lineStyle ? LINE_STYLES[lineStyle] : LineStyle.Dashed,
       axisLabelVisible,
       title: level.title ?? "",
-    }),
-  );
+    });
+  });
 }
 
-function setSeriesData(api: AnySeries, spec: SeriesSpec): void {
+function setSeriesData(api: AnySeries, spec: SeriesSpec, look: SeriesLook): void {
   if (spec.kind === "histogram") {
     (api as ISeriesApi<"Histogram">).setData(
       spec.points.map((p) => ({
         time: p.time as Time,
         value: p.value,
-        color: spec.colorFor?.(p.value) ?? spec.color,
+        color: look.color ?? spec.colorFor?.(p.value) ?? spec.color,
       })),
     );
     return;
@@ -371,7 +379,7 @@ export function useIndicators(
       const output = computeFor(instance, plugin)(candles, instance.params, ctx);
       const series: RenderedSeries[] = (output.series ?? []).map((spec) => {
         const scale = pinnedScaleId(instance, root.uid, spec.scale);
-        const api = addSpecSeries(chart, spec, paneIndex, scale.id);
+        const api = addSpecSeries(chart, spec, paneIndex, scale.id, seriesLook(instance.style, spec.key));
         if (scale.hidden) group.pane?.priceScale(scale.id).applyOptions({ visible: false });
         return { key: spec.key, api, levels: [] };
       });
@@ -514,17 +522,18 @@ export function useIndicators(
       for (const spec of specs) {
         const target = rendered.series.find((s) => s.key === spec.key);
         if (!target) continue;
-        setSeriesData(target.api, spec);
+        setSeriesData(target.api, spec, seriesLook(instance.style, spec.key));
         const levels =
           target === anchor ? [...(spec.levels ?? []), ...(output.levels ?? [])] : spec.levels ?? [];
-        applyLevels(target.api, target, levels, levels.length > 0);
+        applyLevels(target.api, target, levels, levels.length > 0, levelsLook(instance.style));
       }
 
+      const markerLook = markersLook(instance.style);
       const markers = (output.markers ?? []).map((m) => ({
         time: m.time as Time,
         position: m.position,
         shape: m.shape,
-        color: m.color,
+        color: markerLook.color ?? m.color,
         text: m.text,
         size: m.size,
       }));

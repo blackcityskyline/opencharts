@@ -13,6 +13,7 @@ import {
   updateInstanceParams,
 } from "../lib/indicator-plugins/instances.ts";
 import { defaultsFor, type IndicatorContext } from "../lib/indicator-plugins/types.ts";
+import { styleKey } from "../lib/indicator-plugins/style.ts";
 
 const ctx: IndicatorContext = {
   isDark: true,
@@ -212,6 +213,35 @@ describe("indicator settings", () => {
     for (const config of INDICATOR_REGISTRY) {
       expect(config.defaultParams).toEqual(defaultsFor(findIndicator(config.type)!));
     }
+  });
+});
+
+describe("indicator style", () => {
+  it.each(INDICATOR_PLUGINS.map((p) => p.id))("%s paints every series it draws", (id) => {
+    const plugin = findIndicator(id)!;
+    const specs = plugin.style ?? [];
+    // One uniform system: every indicator offers paint controls.
+    expect(specs.length).toBeGreaterThan(0);
+
+    const keys = specs.map(styleKey);
+    expect(new Set(keys).size).toBe(keys.length);
+    for (const spec of specs) {
+      expect(spec.label.length).toBeGreaterThan(0);
+      if (spec.kind === "color") expect(String(spec.default)).toMatch(/^#[0-9a-f]{6,8}$/i);
+      if (spec.kind === "width") expect([1, 2, 3, 4]).toContain(Number(spec.default));
+      if (spec.kind === "lineStyle") {
+        expect(["solid", "dotted", "dashed"]).toContain(String(spec.default));
+      }
+      if (spec.target === "series") expect(spec.series).toBeTruthy();
+    }
+
+    // Every series the default settings draw has a colour control, so a new
+    // plot cannot ship without a Style entry.
+    const painted = new Set(
+      specs.filter((spec) => spec.target === "series").map((spec) => spec.series),
+    );
+    const out = plugin.compute(walk(300), defaultsFor(plugin), ctx);
+    for (const series of out.series ?? []) expect(painted.has(series.key)).toBe(true);
   });
 });
 

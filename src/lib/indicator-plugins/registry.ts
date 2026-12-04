@@ -1,6 +1,6 @@
 import { BUILTIN_INDICATORS } from "./builtins.ts";
 import { TRADING_TOOLS_INDICATORS } from "./trading-tools.ts";
-import { defaultsFor, type IndicatorPlugin, type ParamSpec } from "./types.ts";
+import { defaultsFor, type IndicatorPlugin, type ParamSpec, type StyleSpec } from "./types.ts";
 
 /**
  * Every indicator the terminal can render.
@@ -23,6 +23,7 @@ export interface IndicatorConfig {
   pane: IndicatorPlugin["pane"];
   params: ParamSpec[];
   defaultParams: Record<string, number>;
+  style: StyleSpec[];
   color: string;
 }
 
@@ -32,6 +33,7 @@ export const INDICATOR_REGISTRY: IndicatorConfig[] = INDICATOR_PLUGINS.map((p) =
   pane: p.pane,
   params: p.params,
   defaultParams: defaultsFor(p),
+  style: p.style ?? [],
   color: p.color,
 }));
 

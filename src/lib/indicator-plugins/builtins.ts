@@ -8,7 +8,7 @@ import {
   stochastic,
   vwap,
 } from "../indicators.ts";
-import type { IndicatorPlugin, SeriesSpec } from "./types.ts";
+import { lineStyleSpecs, type IndicatorPlugin, type SeriesSpec } from "./types.ts";
 
 /**
  * The eight indicators upstream ships, ported to the plugin contract.
@@ -22,6 +22,7 @@ const SMA: IndicatorPlugin = {
   pane: "overlay",
   color: "#f0b90b",
   params: [{ key: "period", label: "Period", kind: "number", default: 20, min: 1, max: 500, step: 1 }],
+  style: lineStyleSpecs("sma", "Line", "#f0b90b"),
   compute: (candles, p) => ({
     series: [
       {
@@ -42,6 +43,7 @@ const EMA: IndicatorPlugin = {
   pane: "overlay",
   color: "#e377c2",
   params: [{ key: "period", label: "Period", kind: "number", default: 20, min: 1, max: 500, step: 1 }],
+  style: lineStyleSpecs("ema", "Line", "#e377c2"),
   compute: (candles, p) => ({
     series: [
       {
@@ -62,6 +64,11 @@ const RSI: IndicatorPlugin = {
   pane: "below",
   color: "#8884d8",
   params: [{ key: "period", label: "Period", kind: "number", default: 14, min: 2, max: 500, step: 1 }],
+  style: [
+    ...lineStyleSpecs("rsi", "RSI line", "#8884d8"),
+    { target: "levels", kind: "color", label: "Levels colour", default: "#555555" },
+    { target: "levels", kind: "lineStyle", label: "Levels style", default: "dashed" },
+  ],
   compute: (candles, p) => ({
     series: [
       {
@@ -89,6 +96,11 @@ const MACD: IndicatorPlugin = {
     { key: "fast", label: "Fast", kind: "number", default: 12, min: 1, max: 200, step: 1 },
     { key: "slow", label: "Slow", kind: "number", default: 26, min: 2, max: 400, step: 1 },
     { key: "signal", label: "Signal", kind: "number", default: 9, min: 1, max: 200, step: 1 },
+  ],
+  style: [
+    ...lineStyleSpecs("macd", "MACD", "#2196f3"),
+    ...lineStyleSpecs("signal", "Signal line", "#ff9800"),
+    { target: "series", series: "histogram", kind: "color", label: "Histogram colour", default: "#26a69a" },
   ],
   compute: (candles, p, ctx) => {
     const data = macd(candles, p.fast ?? 12, p.slow ?? 26, p.signal ?? 9);
@@ -131,6 +143,11 @@ const BOLL: IndicatorPlugin = {
     { key: "period", label: "Period", kind: "number", default: 20, min: 2, max: 500, step: 1 },
     { key: "stdDev", label: "Std dev", kind: "number", default: 2, min: 0.1, max: 10, step: 0.1 },
   ],
+  style: [
+    ...lineStyleSpecs("upper", "Upper band", "#26a69a80"),
+    ...lineStyleSpecs("middle", "Middle band", "#26a69a"),
+    ...lineStyleSpecs("lower", "Lower band", "#26a69a80"),
+  ],
   compute: (candles, p) => {
     const data = bollingerBands(candles, p.period ?? 20, p.stdDev ?? 2);
     const faint = BOLL.color + "80";
@@ -171,6 +188,7 @@ const ATR: IndicatorPlugin = {
   pane: "below",
   color: "#ff7043",
   params: [{ key: "period", label: "Period", kind: "number", default: 14, min: 1, max: 500, step: 1 }],
+  style: lineStyleSpecs("atr", "Line", "#ff7043"),
   compute: (candles, p) => ({
     series: [
       {
@@ -193,6 +211,10 @@ const STOCH: IndicatorPlugin = {
   params: [
     { key: "kPeriod", label: "%K length", kind: "number", default: 14, min: 1, max: 200, step: 1 },
     { key: "dPeriod", label: "%D smoothing", kind: "number", default: 3, min: 1, max: 100, step: 1 },
+  ],
+  style: [
+    ...lineStyleSpecs("k", "%K line", "#ab47bc"),
+    ...lineStyleSpecs("d", "%D line", "#ff7043"),
   ],
   compute: (candles, p) => {
     const data = stochastic(candles, p.kPeriod ?? 14, p.dPeriod ?? 3);
@@ -225,6 +247,7 @@ const VWAP: IndicatorPlugin = {
   pane: "overlay",
   color: "#42a5f5",
   params: [],
+  style: lineStyleSpecs("vwap", "Line", "#42a5f5"),
   compute: (candles) => ({
     series: [
       {
@@ -251,6 +274,11 @@ const VOLUME: IndicatorPlugin = {
   color: "#26a69a",
   params: [
     { key: "ma", label: "MA period (0 = off)", kind: "number", default: 0, min: 0, max: 200, step: 1 },
+  ],
+  style: [
+    { target: "series", series: "up", kind: "color", label: "Up bar colour", default: "#26a69a" },
+    { target: "series", series: "down", kind: "color", label: "Down bar colour", default: "#ef5350" },
+    ...lineStyleSpecs("ma", "MA line", "#f0b90b"),
   ],
   compute: (candles, p, ctx) => {
     const sided = (up: boolean) =>

@@ -40,4 +40,22 @@ describe("indicator settings panel", () => {
     expect(onUpdate).toHaveBeenCalledWith({ params: { ...instance.params, period: 21 } });
     expect(screen.getByText("Relative Strength Index")).toBeInTheDocument();
   });
+
+  it("paints a series from the Style tab", () => {
+    const instance = createInstance("SMA")!;
+    const onUpdate = vi.fn();
+    render(
+      <IndicatorSettingsPanel
+        instance={instance}
+        onUpdate={onUpdate}
+        onClose={() => undefined}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Style" }));
+    fireEvent.change(screen.getByLabelText("Line colour"), { target: { value: "#ff0000" } });
+
+    // One flat record, keyed like the renderer reads it.
+    expect(onUpdate).toHaveBeenCalledWith({ style: { "series:sma:color": "#ff0000" } });
+  });
 });
