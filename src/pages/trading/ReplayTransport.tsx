@@ -157,6 +157,60 @@ function SpeedMenu({ seconds, onPick }: { seconds: number; onPick: (seconds: num
 }
 
 /**
+ * Replay bar interval: a capped menu instead of a native select, whose Linux
+ * dropdown grows to the full screen when the ladder is long.
+ */
+function IntervalMenu({ value, onPick }: { value: string; onPick: (tf: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const menu = intervalMenu();
+  const current = menu.find((meta) => meta.tf === value);
+
+  return (
+    <div className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((next) => !next)}
+        aria-label="Replay bar interval"
+        title="Replay bar interval"
+        aria-expanded={open}
+        className={cn(
+          BTN,
+          "flex items-center gap-0.5 border border-[var(--replay-border)] px-1 py-0.5 text-[10px] text-foreground",
+          open && "bg-secondary",
+        )}
+      >
+        {current?.label ?? value}
+        <ChevronDown className="h-3 w-3 opacity-60" />
+      </button>
+
+      {open && (
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
+          <div className="absolute bottom-full left-0 z-50 mb-1 max-h-64 w-36 overflow-y-auto rounded-lg border border-[var(--replay-border)] bg-card py-1 shadow-2xl">
+            {menu.map((meta) => (
+              <button
+                key={meta.tf}
+                type="button"
+                onClick={() => {
+                  onPick(meta.tf);
+                  setOpen(false);
+                }}
+                className={cn(
+                  "block w-full px-2 py-1 text-left text-[10px] hover:bg-secondary",
+                  meta.tf === value ? "text-[var(--replay-active)]" : "text-foreground",
+                )}
+              >
+                {meta.label}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/**
  * Replay transport: one centred media-player line under the chart.
  * Order is fixed — play/pause, step, speed, interval, date, random, exit — so
  * the controls stay where a player puts them whether replay is running or not.
@@ -261,19 +315,7 @@ export function ReplayTransport({ accountId }: { accountId: string }) {
 
       <SpeedMenu seconds={replaySecondsPerBar} onPick={handleSpeed} />
 
-      <select
-        value={replayBarInterval}
-        onChange={(e) => setReplayBarInterval(e.target.value)}
-        title="Replay bar interval"
-        aria-label="Replay bar interval"
-        className="rounded border border-[var(--replay-border)] bg-transparent px-1 py-0.5 text-[10px] text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--replay-active)]"
-      >
-        {intervalMenu().map((meta) => (
-          <option key={meta.tf} value={meta.tf}>
-            {meta.label}
-          </option>
-        ))}
-      </select>
+      <IntervalMenu value={replayBarInterval} onPick={setReplayBarInterval} />
 
       <div className="relative">
         <button

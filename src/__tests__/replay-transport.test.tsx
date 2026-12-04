@@ -59,14 +59,16 @@ describe("replay transport", () => {
 
   it("changes the replay bar interval, never the chart interval", () => {
     act(() => useTradingStore.setState({ replayBarInterval: "1m", replayBarIntervalMs: 60_000 }));
-    const { container } = render(<ReplayTransport accountId="acc-1" />);
-    const select = container.querySelector<HTMLSelectElement>(
-      '[aria-label="Replay bar interval"]',
-    )!;
-    act(() => {
-      select.value = "5m";
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    const { container, getByLabelText, getByText } = render(
+      <ReplayTransport accountId="acc-1" />,
+    );
+    act(() => fireEvent.click(getByLabelText("Replay bar interval")));
+    // The menu is capped, so a long ladder scrolls instead of filling the screen.
+    const menu = getByText("5 minutes").parentElement!;
+    expect(menu.className).toContain("max-h-64");
+    expect(menu.className).toContain("overflow-y-auto");
+    act(() => fireEvent.click(getByText("5 minutes")));
+
     const state = useTradingStore.getState();
     expect(state.replayBarInterval).toBe("5m");
     expect(state.replayBarIntervalMs).toBe(5 * 60_000);
