@@ -57,6 +57,10 @@ const RESET_BY_TAB: Partial<Record<TabId, Partial<ChartPreferences>>> = {
   colors: {
     candleUpColor: "",
     candleDownColor: "",
+    candleBorderUpColor: "",
+    candleBorderDownColor: "",
+    candleWickUpColor: "",
+    candleWickDownColor: "",
     colorBackground: "",
     colorGrid: "",
     colorScaleText: "",
@@ -342,7 +346,7 @@ function ColorsTab({ prefs, isDark }: { prefs: ChartPreferences; isDark: boolean
       <LineColorRows prefs={prefs} theme={theme} />
       <SectionTitle>Candles</SectionTitle>
       <ColorPairRow
-        label="Candle body, border &amp; wick"
+        label="Candle body"
         a={{
           value: prefs.candleUpColor,
           fallback: theme.up,
@@ -352,6 +356,32 @@ function ColorsTab({ prefs, isDark }: { prefs: ChartPreferences; isDark: boolean
           value: prefs.candleDownColor,
           fallback: theme.down,
           onChange: (v) => set({ candleDownColor: v }),
+        }}
+      />
+      <ColorPairRow
+        label="Candle border"
+        a={{
+          value: prefs.candleBorderUpColor,
+          fallback: prefs.candleUpColor || theme.up,
+          onChange: (v) => set({ candleBorderUpColor: v }),
+        }}
+        b={{
+          value: prefs.candleBorderDownColor,
+          fallback: prefs.candleDownColor || theme.down,
+          onChange: (v) => set({ candleBorderDownColor: v }),
+        }}
+      />
+      <ColorPairRow
+        label="Candle wick"
+        a={{
+          value: prefs.candleWickUpColor,
+          fallback: prefs.candleUpColor || theme.up,
+          onChange: (v) => set({ candleWickUpColor: v }),
+        }}
+        b={{
+          value: prefs.candleWickDownColor,
+          fallback: prefs.candleDownColor || theme.down,
+          onChange: (v) => set({ candleWickDownColor: v }),
         }}
       />
     </div>

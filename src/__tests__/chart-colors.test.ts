@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  getChartPreferencesFromStorage,
+  updateChartPreferences,
+} from "../hooks/useChartPreferences.ts";
+import {
   CHART_COLORS,
   mergeChartColors,
   type ChartColorOverrides,
@@ -58,5 +62,22 @@ describe("candle part colours", () => {
     expect(colors.wickUp).toBe("#111111");
     expect(colors.borderDown).toBe(CHART_COLORS.dark.down);
     expect(colors.wickDown).toBe("#444444");
+  });
+
+  it("persists and clears the border and wick settings", () => {
+    updateChartPreferences({
+      candleBorderUpColor: "#123456",
+      candleWickDownColor: "#654321",
+    });
+    const prefs = getChartPreferencesFromStorage();
+    expect(prefs.candleBorderUpColor).toBe("#123456");
+    expect(prefs.candleWickDownColor).toBe("#654321");
+    expect(prefs.candleBorderDownColor).toBe("");
+
+    // The dialog's reset payload writes an empty string, which means "theme".
+    updateChartPreferences({ candleBorderUpColor: "", candleWickDownColor: "" });
+    const reset = getChartPreferencesFromStorage();
+    expect(reset.candleBorderUpColor).toBe("");
+    expect(reset.candleWickDownColor).toBe("");
   });
 });

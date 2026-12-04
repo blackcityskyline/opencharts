@@ -98,7 +98,7 @@ own colour scheme, and indicators are rendered from the full buffer.
   all three so nothing changes for existing users. Wire into
   `applySeriesOptions`/`candlestickSeries` options. —
   `feat(settings): separate body, border and wick colours`
-- [ ] **4.2** Add the controls to Chart Settings → Colors and reset payload. —
+- [x] **4.2** Add the controls to Chart Settings → Colors and reset payload. —
   `feat(settings): candle part colours in the dialog`
 
 ## 5. Top-bar quote toggle
