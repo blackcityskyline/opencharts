@@ -3,6 +3,7 @@ import { useState } from "react";
 import { cn } from "../../lib/utils.ts";
 import { toast } from "../../services/toast.ts";
 import {
+  clipboardImageUnavailableReason,
   copySnapshotImage,
   copySnapshotLink,
   downloadSnapshot,
@@ -79,12 +80,14 @@ export function ChartSnapshotMenu({ symbol, timeframe }: { symbol: string; timef
       toast.success("Snapshot", "Chart image copied");
       return;
     }
-    // The image clipboard is missing or refused: copy the page link instead.
+    // The write was attempted and refused: say why, and copy the page link
+    // while we are at it so the click is not wasted.
+    const reason = clipboardImageUnavailableReason();
     if (await copySnapshotLink()) {
-      toast.info("Snapshot", "Image copy unavailable — page link copied instead");
+      toast.info("Snapshot", `${reason}. The page link was copied instead`);
       return;
     }
-    toast.error("Snapshot", "This browser cannot copy to the clipboard");
+    toast.error("Snapshot", reason);
   };
 
   return (
@@ -127,7 +130,7 @@ export function ChartSnapshotMenu({ symbol, timeframe }: { symbol: string; timef
               title={
                 caps.copyImage
                   ? "Copy the chart PNG to the clipboard"
-                  : "This browser cannot copy images — use Copy link"
+                  : clipboardImageUnavailableReason()
               }
               onClick={copy}
             />

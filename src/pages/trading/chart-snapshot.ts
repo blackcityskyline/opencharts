@@ -33,18 +33,36 @@ export interface SnapshotCapabilities {
   copyLink: boolean;
 }
 
-/** What this browser can do; the menu disables the rest with a reason. */
+/**
+ * Why the image clipboard is unavailable, in the words the menu shows.
+ *
+ * The common LAN case is not a missing browser feature: Chrome only exposes
+ * `navigator.clipboard` in a secure context, so a plain-http page has none.
+ */
+export function clipboardImageUnavailableReason(
+  secureContext: boolean = typeof window !== "undefined" && window.isSecureContext,
+): string {
+  if (!secureContext) {
+    return "This page is served over plain HTTP, so the browser blocks the clipboard. Serve it over HTTPS (or localhost), or use Download image";
+  }
+  return "This browser cannot write images to the clipboard";
+}
+
+/**
+ * What this browser can try; the menu disables only what can never work.
+ *
+ * The clipboard is deliberately not part of this: whether a write succeeds is
+ * decided at click time, so an API that is absent now is still attempted then
+ * instead of being written off at menu-open time.
+ */
 export function snapshotCapabilities(): SnapshotCapabilities {
-  const hasChart = activeChart != null;
+  const chart = activeChart;
   return {
     download:
-      hasChart &&
+      chart != null &&
       typeof URL.createObjectURL === "function" &&
       typeof document.createElement("a").download === "string",
-    copyImage:
-      hasChart &&
-      typeof ClipboardItem !== "undefined" &&
-      typeof navigator.clipboard?.write === "function",
+    copyImage: chart != null && typeof chart.takeScreenshot === "function",
     copyLink: typeof navigator.clipboard?.writeText === "function",
   };
 }
@@ -78,13 +96,16 @@ export async function downloadSnapshot(symbol: string, timeframe: string): Promi
 /** Copy the PNG itself; false means the caller should fall back to the link. */
 export async function copySnapshotImage(): Promise<boolean> {
   const canvas = chartCanvas();
-  if (!canvas || typeof ClipboardItem === "undefined" || !navigator.clipboard?.write) {
-    return false;
-  }
+  if (!canvas) return false;
   const blob = await canvasBlob(canvas);
   if (!blob) return false;
+  // Both symbols are looked up now, not at menu-open time: a browser that
+  // exposes them late still gets the write attempted.
+  const item = typeof ClipboardItem !== "undefined" ? ClipboardItem : null;
+  const write = navigator.clipboard?.write;
+  if (!item || typeof write !== "function") return false;
   try {
-    await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+    await write.call(navigator.clipboard, [new item({ "image/png": blob })]);
     return true;
   } catch {
     return false;

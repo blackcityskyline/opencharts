@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { IChartApi } from "lightweight-charts";
 import {
+  clipboardImageUnavailableReason,
+  copySnapshotImage,
   copySnapshotLink,
   setActiveChart,
   snapshotCapabilities,
@@ -12,10 +14,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
   Reflect.deleteProperty(navigator, "clipboard");
 });
-
-function fakeChart(): IChartApi {
-  return {} as IChartApi;
-}
 
 describe("snapshot filename", () => {
   it("reads symbol, interval and local time", () => {
@@ -47,13 +45,23 @@ describe("snapshot capabilities", () => {
     expect(snapshotCapabilities().copyLink).toBe(true);
   });
 
-  it("is off where the clipboard API is missing", () => {
-    setActiveChart(fakeChart());
-    expect(snapshotCapabilities()).toMatchObject({
-      download: false,
-      copyImage: false,
-      copyLink: false,
-    });
+  it("keeps Copy image available so the write can be attempted", () => {
+    setActiveChart({ takeScreenshot: () => document.createElement("canvas") } as unknown as IChartApi);
+    expect(snapshotCapabilities().copyImage).toBe(true);
+    expect(snapshotCapabilities().copyLink).toBe(false);
+  });
+
+  it("attempts the image write and reports a missing API, not a missing chart", async () => {
+    setActiveChart({
+      takeScreenshot: () => {
+        const canvas = document.createElement("canvas");
+        canvas.toBlob = (cb: BlobCallback) => cb(new Blob(["png"], { type: "image/png" }));
+        return canvas;
+      },
+    } as unknown as IChartApi);
+    // No ClipboardItem in this environment: the attempt returns false instead
+    // of the menu never offering it.
+    await expect(copySnapshotImage()).resolves.toBe(false);
   });
 });
 
@@ -75,5 +83,16 @@ describe("copy snapshot link", () => {
       value: { writeText: async () => Promise.reject(new Error("denied")) },
     });
     await expect(copySnapshotLink()).resolves.toBe(false);
+  });
+});
+
+describe("clipboard reason", () => {
+  it("names the secure-context rule on a plain-http page", () => {
+    expect(clipboardImageUnavailableReason(false)).toMatch(/plain HTTP/);
+    expect(clipboardImageUnavailableReason(false)).toMatch(/HTTPS/);
+  });
+
+  it("blames the browser only when the page is secure", () => {
+    expect(clipboardImageUnavailableReason(true)).toMatch(/cannot write images/);
   });
 });

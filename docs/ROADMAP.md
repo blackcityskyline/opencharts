@@ -249,7 +249,7 @@ served base, the same resample path replay already uses.
 
 ## 16. Snapshot clipboard
 
-- [ ] **16.1** Copy image must try the clipboard before declaring the browser
+- [x] **16.1** Copy image must try the clipboard before declaring the browser
   incapable, and explain the secure-context requirement when
   `navigator.clipboard` is missing (plain HTTP LAN). — `fix(snapshot): attempt
   the image clipboard before disabling it`
