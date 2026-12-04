@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useIsFeedConnected } from "../components/ConnectionIndicator.tsx";
 import {
   TerminalContext,
@@ -64,6 +64,7 @@ import {
 } from "../pages/trading/constants.ts";
 import { useReplayChartData } from "../pages/trading/useReplayChartData.ts";
 import { useReplayPlayback } from "../pages/trading/useReplayPlayback.ts";
+import { paperOrders, paperPosition, useReplayPaperStore } from "../pages/trading/replay-paper.ts";
 import { getPipDigits } from "../pages/trading/utils.ts";
 
 /**
@@ -117,8 +118,16 @@ function deepLimitFor(timeframe: Timeframe): number {
   }
 }
 
+/** Paper fills are stamped with the replay cursor, not wall-clock time. */
+function replayTimeMs(): number {
+  return useTradingStore.getState().replayCursorTimestamp ?? Date.now();
+}
+
 export function TerminalProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
+
+  /** Latest revealed replay candle; the paper fill price. Set below. */
+  const replayCandlesRef = useRef<{ close: number }[] | null>(null);
 
   const {
     selectedSymbol,
@@ -291,6 +300,22 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
   // Toasts the reason and rethrows so callers can skip their success effects.
   const submitOrderDirect = useCallback(
     async (input: PlaceOrderInput) => {
+      if (useTradingStore.getState().isReplaying) {
+        const price = replayCandlesRef.current?.at(-1)?.close;
+        const timeMs = useTradingStore.getState().replayCursorTimestamp ?? Date.now();
+        if (price == null) {
+          const reason = "Replay has not revealed a price yet";
+          toast.error("Order Failed", reason);
+          throw new Error(reason);
+        }
+        const result = useReplayPaperStore.getState().place(input, price, timeMs);
+        if (!result.ok) {
+          toast.error("Order Failed", result.error);
+          throw new Error(result.error);
+        }
+        toast.success("Paper Order Filled", `${input.side} ${input.quantity} ${input.symbol} @ ${price}`);
+        return result.order;
+      }
       try {
         const order = await api.placeOrder(input);
         invalidateTrading();
@@ -305,6 +330,12 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
 
   const modifyPositionLevels = useCallback(
     async (positionId: string, mods: { takeProfit?: number | null; stopLoss?: number | null }) => {
+      if (useTradingStore.getState().isReplaying) {
+        useReplayPaperStore.getState().setLevels(positionId, mods);
+        const field = mods.takeProfit !== undefined ? "TP" : "SL";
+        toast.success(`${field} Updated`, `${field} set on the paper position`);
+        return;
+      }
       if (!isFeedConnected) {
         toast.warning(
           "No Data Feed",
@@ -364,10 +395,45 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
 
   const { data: candles = [] } = useCandles(selectedSymbol, timeframe, candleLimit, replayVersion);
   const { replayCandles, replayTradeEvents } = useReplayChartData(activeAccountId, timeframe);
+  useEffect(() => {
+    replayCandlesRef.current = replayCandles;
+  }, [replayCandles]);
   useReplayPlayback(activeAccountId ?? "");
 
-  const { data: positions = [] } = usePositions(activeAccountId);
-  const { data: orders = [] } = useOrders(activeAccountId);
+  // ── Replay paper account ───────────────────────────────────
+  // Trading inside a replay must not touch the live demo engine, and every
+  // position/trade disappears with the session.
+  const paperTrades = useReplayPaperStore((s) => s.trades);
+  const replayCursor = useTradingStore((s) => s.replayCursorTimestamp);
+  const wasReplayingRef = useRef(false);
+  useEffect(() => {
+    if (isReplaying && !wasReplayingRef.current) useReplayPaperStore.getState().reset();
+    wasReplayingRef.current = isReplaying;
+  }, [isReplaying]);
+
+  const replayLastClose = replayCandles?.at(-1)?.close ?? null;
+  useEffect(() => {
+    if (!isReplaying || replayLastClose == null) return;
+    useReplayPaperStore
+      .getState()
+      .mark(selectedSymbol, replayLastClose, replayCursor ?? Date.now());
+  }, [isReplaying, replayLastClose, selectedSymbol, replayCursor]);
+
+  const { data: livePositions = [] } = usePositions(activeAccountId);
+  const { data: liveOrders = [] } = useOrders(activeAccountId);
+  const positions = useMemo(
+    () =>
+      isReplaying
+        ? paperTrades
+            .filter((trade) => trade.exitPrice == null)
+            .map((trade) => paperPosition(trade, activeAccountId ?? "replay"))
+        : livePositions,
+    [isReplaying, paperTrades, activeAccountId, livePositions],
+  );
+  const orders = useMemo(
+    () => (isReplaying ? paperOrders(paperTrades) : liveOrders),
+    [isReplaying, paperTrades, liveOrders],
+  );
   const positionPnl = useMemo(
     () => positions.reduce((sum, position) => sum + (position.unrealizedPnl || 0), 0),
     [positions],
@@ -430,6 +496,14 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
 
   const closePosition = useCallback(
     (positionId: string, quantity?: number) => {
+      if (useTradingStore.getState().isReplaying) {
+        useReplayPaperStore.getState().close(positionId, quantity ?? null, replayTimeMs());
+        toast.success(
+          quantity != null ? "Paper Partial Close" : "Paper Position Closed",
+          quantity != null ? `Closed ${quantity} lot(s)` : "Paper position has been closed",
+        );
+        return;
+      }
       const accountId = requireTradingReady();
       if (!accountId || closePositionMutation.isPending) return;
       closePositionMutation.mutate(
@@ -448,6 +522,11 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
   );
 
   const closeAllPositions = useCallback(() => {
+    if (useTradingStore.getState().isReplaying) {
+      useReplayPaperStore.getState().closeAll(replayTimeMs());
+      toast.success("Paper Positions Closed", "All paper positions have been closed");
+      return;
+    }
     const accountId = requireTradingReady();
     if (!accountId || closeAllMutation.isPending) return;
     closeAllMutation.mutate(accountId, {
@@ -458,6 +537,10 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
 
   const cancelOrder = useCallback(
     (orderId: string) => {
+      if (useTradingStore.getState().isReplaying) {
+        toast.info("Replay Orders Fill Instantly", "There is no pending order to cancel");
+        return;
+      }
       const accountId = requireTradingReady();
       if (!accountId || cancelOrderMutation.isPending) return;
       cancelOrderMutation.mutate(

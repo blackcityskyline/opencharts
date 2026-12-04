@@ -5,6 +5,7 @@ import { useTradingStore } from "../../services/store.tsx";
 import { api } from "../../services/api.ts";
 import { safeSession } from "../../lib/safe-storage.ts";
 import { TIMEFRAME_META, type Timeframe } from "./constants.ts";
+import { REPLAY_STARTING_BALANCE, useReplayPaperStore } from "./replay-paper.ts";
 import { startReplayOnDate, stepReplay } from "./replay-actions.ts";
 
 const REPLAY_SPEED_MIN_SEC = 0.1;
@@ -17,6 +18,37 @@ function formatReplayTime(epochMs: number): string {
     second: "2-digit",
     hour12: false,
   });
+}
+
+/** Paper equity, as a sparkline plus the P&L against the starting balance. */
+function EquitySpark({ points }: { points: Array<{ t: number; value: number }> }) {
+  if (points.length < 2) return null;
+  const width = 64;
+  const height = 14;
+  const values = points.map((point) => point.value);
+  const min = Math.min(...values, REPLAY_STARTING_BALANCE);
+  const max = Math.max(...values, REPLAY_STARTING_BALANCE);
+  const span = max - min || 1;
+  const path = points
+    .map((point, index) => {
+      const x = (index / (points.length - 1)) * width;
+      const y = height - ((point.value - min) / span) * height;
+      return `${index === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(" ");
+  const pnl = (values[values.length - 1] ?? REPLAY_STARTING_BALANCE) - REPLAY_STARTING_BALANCE;
+  const tone = pnl >= 0 ? "text-emerald-400" : "text-red-400";
+  return (
+    <span className="flex items-center gap-1" title="Paper equity">
+      <svg width={width} height={height} className={tone} aria-label="Paper equity curve">
+        <path d={path} fill="none" stroke="currentColor" strokeWidth={1} />
+      </svg>
+      <span className={cn("text-[10px] font-mono tabular-nums", tone)}>
+        {pnl >= 0 ? "+" : ""}
+        {pnl.toFixed(2)}
+      </span>
+    </span>
+  );
 }
 
 export function ReplayHUD({
@@ -40,6 +72,7 @@ export function ReplayHUD({
   } = useTradingStore();
 
   const storageKey = `replay_session_date_${accountId}`;
+  const equity = useReplayPaperStore((s) => s.equity);
   const [sessionDate, setSessionDate] = useState<string>(
     () => safeSession.getItem(storageKey) ?? toLocalDateString(),
   );
@@ -112,11 +145,14 @@ export function ReplayHUD({
           </button>
         </>
       ) : (
-        replayCursorTimestamp != null && (
-          <span className="text-[11px] font-mono text-orange-400 tabular-nums">
-            {formatReplayTime(replayCursorTimestamp)}
-          </span>
-        )
+        <>
+          {replayCursorTimestamp != null && (
+            <span className="text-[11px] font-mono text-orange-400 tabular-nums">
+              {formatReplayTime(replayCursorTimestamp)}
+            </span>
+          )}
+          <EquitySpark points={equity} />
+        </>
       )}
 
       {!isReplaying ? (

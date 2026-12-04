@@ -28,6 +28,7 @@ import { OrdersTable } from "./OrdersTable.tsx";
 import { computeLivePnl, computeLivePrice } from "../../lib/livePnl.ts";
 import { safeStorage } from "../../lib/safe-storage.ts";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
+import { useReplayPaperStore } from "./replay-paper.ts";
 
 type TradingActionError = {
   error?: { message?: string };
@@ -85,13 +86,25 @@ export function BottomPanel({
   toolbar,
 }: BottomPanelProps) {
   const isDemo = useAuthStore((s) => s.isDemo);
+  const isReplaying = useTradingStore((s) => s.isReplaying);
   const cancelOrder = useCancelOrder();
   const closePosition = useClosePosition();
   const closeAllPositions = useCloseAllPositions();
   const accounts = useTradingStore((s) => s.accounts as AccountOption[]);
   const activeAccount = accounts.find((account) => account.id === accountId);
 
+  // Replay trades live in the paper sandbox: close at the cursor price, never
+  // through the broker mutations, and they disappear with the session.
+  const paperClose = (positionId: string, quantity: number | null) => {
+    const timeMs = useTradingStore.getState().replayCursorTimestamp ?? Date.now();
+    useReplayPaperStore.getState().close(positionId, quantity, timeMs);
+  };
+
   const handleCancel = (orderId: string) => {
+    if (isReplaying) {
+      toast.info("Replay Orders Fill Instantly", "There is no pending order to cancel");
+      return;
+    }
     if (!accountId || isDemo) {
       if (isDemo) toast.warning("Demo Mode", "Trading actions are disabled in demo mode");
       return;
@@ -111,6 +124,11 @@ export function BottomPanel({
   };
 
   const handleClosePosition = (positionId: string) => {
+    if (isReplaying) {
+      paperClose(positionId, null);
+      toast.success("Paper Position Closed", "Paper position has been closed");
+      return;
+    }
     if (!accountId || isDemo) {
       if (isDemo) toast.warning("Demo Mode", "Trading actions are disabled in demo mode");
       return;
@@ -130,6 +148,11 @@ export function BottomPanel({
   };
 
   const handlePartialClose = (positionId: string, quantity: number) => {
+    if (isReplaying) {
+      paperClose(positionId, quantity);
+      toast.success("Paper Partial Close", `Closed ${quantity} of the position`);
+      return;
+    }
     if (!accountId || isDemo) {
       if (isDemo) toast.warning("Demo Mode", "Trading actions are disabled in demo mode");
       return;
@@ -149,6 +172,12 @@ export function BottomPanel({
   };
 
   const handleCloseAll = () => {
+    if (isReplaying) {
+      const timeMs = useTradingStore.getState().replayCursorTimestamp ?? Date.now();
+      useReplayPaperStore.getState().closeAll(timeMs);
+      toast.success("Paper Positions Closed", "All paper positions have been closed");
+      return;
+    }
     if (!accountId || isDemo) {
       if (isDemo) toast.warning("Demo Mode", "Trading actions are disabled in demo mode");
       return;
@@ -254,7 +283,10 @@ export function BottomPanel({
               size="sm"
               onClick={handleCloseAll}
               className="text-[10px] h-5"
-              disabled={closeAllPositions.isPending || isDemo || !isFeedConnected}
+              disabled={
+                !isReplaying &&
+                (closeAllPositions.isPending || isDemo || !isFeedConnected)
+              }
             >
               Close All
             </Button>

@@ -78,7 +78,7 @@ own colour scheme, and indicators are rendered from the full buffer.
   heights, settings and hidden state must survive the switch. Add a test that
   the indicator output for slice N does not contain points after N. —
   `fix(replay): indicators and drawings stop at the replay cursor`
-- [ ] **3.5** Paper trading inside replay: route order actions through the
+- [x] **3.5** Paper trading inside replay: route order actions through the
   existing demo adapter with the replay timestamp, and show the trades in the
   existing positions/orders panels plus the performance curve. Keep it inside
   the replay session and throw away on exit. — `feat(replay): paper trading at
