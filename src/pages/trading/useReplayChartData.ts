@@ -5,22 +5,10 @@ import type { Candle } from "../../services/schemas.ts";
 import { useTradingStore } from "../../services/store.tsx";
 import { toast } from "../../services/toast.ts";
 import type { Timeframe } from "./constants.ts";
-import { resampleCandles } from "./replay-resample.ts";
+import { resampleCandles, sliceBarsToCursor } from "./replay-resample.ts";
 
 type ReplaySessionData = NonNullable<Awaited<ReturnType<typeof api.replayGetSession>>>;
 type ReplayTradeEvents = ReplaySessionData["tradeEvents"];
-type TickBar = ReplaySessionData["tickBuffer"][number];
-
-/** All 1m bars at or before the playback cursor, as chart candles. */
-function sliceBufferToCursor(buf: TickBar[], cursorMs: number | null): Candle[] {
-  const cutoff = cursorMs ?? buf[0]?.t ?? 0;
-  const out: Candle[] = [];
-  for (const b of buf) {
-    if (b.t > cutoff) break;
-    out.push({ time: b.t, open: b.o, high: b.h, low: b.l, close: b.c, volume: b.v });
-  }
-  return out;
-}
 
 function emptySessionReason(data: ReplaySessionData, sessionDate: string): string {
   return data.meta?.primarySymbol
@@ -79,7 +67,7 @@ export function useReplayChartData(
   // so switching timeframes mid-replay keeps the same timestamp.
   const replayCandles = useMemo<Candle[] | null>(() => {
     if (!isReplaying || !data || data.tickBuffer.length === 0) return null;
-    return resampleCandles(sliceBufferToCursor(data.tickBuffer, replayCursorTimestamp), timeframe);
+    return resampleCandles(sliceBarsToCursor(data.tickBuffer, replayCursorTimestamp), timeframe);
   }, [isReplaying, data, replayCursorTimestamp, timeframe]);
 
   return {

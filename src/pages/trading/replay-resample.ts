@@ -6,6 +6,26 @@ function timeSec(candle: Candle): number {
   return candle.time >= 1e12 ? Math.floor(candle.time / 1000) : candle.time;
 }
 
+export interface ReplayBar {
+  t: number;
+  o: number;
+  h: number;
+  l: number;
+  c: number;
+  v: number;
+}
+
+/** All replay bars at or before the cursor. Nothing after it ever reaches a chart. */
+export function sliceBarsToCursor(buf: readonly ReplayBar[], cursorMs: number | null): Candle[] {
+  const cutoff = cursorMs ?? buf[0]?.t ?? 0;
+  const out: Candle[] = [];
+  for (const bar of buf) {
+    if (bar.t > cutoff) break;
+    out.push({ time: bar.t, open: bar.o, high: bar.h, low: bar.l, close: bar.c, volume: bar.v });
+  }
+  return out;
+}
+
 /**
  * Aggregate the 1m replay buffer into the chart interval.
  *

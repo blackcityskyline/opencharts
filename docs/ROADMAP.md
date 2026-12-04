@@ -73,7 +73,7 @@ own colour scheme, and indicators are rendered from the full buffer.
   base 1m series for the chosen timeframe and keep the cursor at the same
   timestamp. Remove the toolbar lock and the `"1m"` override in
   `TradingPage`/`ChartPanel`. — `feat(replay): switch timeframes while replaying`
-- [ ] **3.4** No look-ahead: pass the sliced candles to indicators and drawings
+- [x] **3.4** No look-ahead: pass the sliced candles to indicators and drawings
   so panes, markers and price lines only see bars up to the cursor. Pane
   heights, settings and hidden state must survive the switch. Add a test that
   the indicator output for slice N does not contain points after N. —

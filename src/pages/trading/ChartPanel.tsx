@@ -1256,12 +1256,18 @@ export function ChartPanel({
     [drawings, selectedDrawingIds],
   );
 
-  // Drawings actually shown on this chart: not hidden, and either visible on
-  // all timeframes or scoped to the current one.
-  const visibleDrawings = useMemo(
-    () => drawings.filter((d) => !d.hidden && (d.visibility !== "tf" || d.createdTf === timeframe)),
-    [drawings, timeframe],
-  );
+  // Drawings actually shown on this chart: not hidden, visible on this
+  // timeframe, and — during replay — not anchored past the cursor, so a line
+  // drawn before replay cannot reveal a level from the session's future.
+  const replayCursor = useTradingStore((s) => s.replayCursorTimestamp);
+  const visibleDrawings = useMemo(() => {
+    const cutoff = isReplaying && replayCursor != null ? Math.floor(replayCursor / 1000) : null;
+    return drawings.filter((d) => {
+      if (d.hidden || (d.visibility === "tf" && d.createdTf !== timeframe)) return false;
+      if (cutoff == null) return true;
+      return (d.time == null || d.time <= cutoff) && (d.time2 == null || d.time2 <= cutoff);
+    });
+  }, [drawings, timeframe, isReplaying, replayCursor]);
 
   // Stable refs so the chart-create effect doesn't re-run on every parent render
   // when these props are unstable (e.g. inline onAddDrawing).
