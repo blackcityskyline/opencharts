@@ -1,0 +1,76 @@
+# Pipeline — owner, planner, agent
+
+Three roles, one source of truth: `docs/ROADMAP.md`.
+
+| Role | Who | Writes |
+|---|---|---|
+| Owner | the repository owner | decisions, in the planning chat |
+| Planner | Claude, in the planning chat | `docs/BACKEND.md`, roadmap steps, hints, reviews |
+| Agent | opencode (DeepSeek v4.1 flash via tokenrouter), driven by the runner | code and tests only |
+| Runner | `scripts/agent-loop/loop.sh` on the owner's workstation | gate, ticks, commits, escalations |
+
+The runner, not the model, decides whether a step is done. The agent never
+commits or ticks; a weak model's "done" is not trusted.
+
+## Normal flow
+
+1. **Owner → planner.** The owner describes what he wants in plain words. The
+   planner asks until the behaviour is unambiguous, then writes roadmap steps:
+   one commit each, the files involved, the test that must fail without the
+   change, and the commit message. Design changes go into BACKEND.md first.
+2. **Planner → repo.** Steps land on a `plan/*` branch. The owner merges it;
+   merging is the go signal.
+3. **Runner.** `scripts/agent-loop/loop.sh` takes the first unchecked step,
+   gives the agent `prompt.md` with the step inlined, then checks the result
+   itself: guards, gate, tick, commit, push. Then the next step.
+4. **Review.** Every few steps the owner tells the planner «ревью». The planner
+   reads the commits since the last review against their steps and answers ✓
+   or with fix-up steps (`17.3a`) inserted right after the step they fix.
+
+## Escalation ladder
+
+| Level | Trigger | Who acts | What happens |
+|---|---|---|---|
+| L0 | gate red, no change, timeout | runner → agent | retry with the gate output and the previous attempt still in the tree; up to `MAX_ATTEMPTS` (3) |
+| L0.5 | last attempt | runner | uses `ESCALATE_MODEL` if set (a stronger model on the same router) |
+| L1 | retries exhausted; agent wrote `> blocked:`; assertions removed from an existing test; forbidden path touched | runner | attempt saved to `stuck/<step>-<time>` with `docs/escalations/<step>-<time>.md` (step, reason, diff stat, gate tail, agent tail); `main` reset; `> blocked:` written under the step; Telegram message; loop stops |
+| L2 | owner sends «эскалация 17.3» in the planning chat | planner | reads the stuck branch and decides: **hint** (`> hint:` lines), **split** (17.3 → 17.3, 17.3a…), **fix the spec** (BACKEND.md), or, if the agent failed the same step twice after help, **write that step himself** on a `plan/*` branch |
+| L3 | the blocker is a decision, a secret or an account | owner | planner asks one concrete question; owner answers; planner updates the step |
+
+Unblocking is always a `plan/*` branch that removes the `> blocked:` line and
+adds the hint or the split. The owner merges and restarts the runner. The
+`stuck/*` branch is evidence only and is deleted once the step is done.
+
+Guards that escalate straight away (no retry), because a retry teaches the
+model to hide them: removed assertions in existing tests or fixtures, edits to
+`scripts/agent-loop/`, `docs/PIPELINE.md`, `.env*`, the bundle-size script.
+
+A rate-limit or quota error from the router is not a failure: the runner
+sleeps `RATE_SLEEP` and retries the same attempt; after three in a row it
+pauses with a Telegram message.
+
+## Running it
+
+On the workstation (Arch), from a clean checkout of `main`:
+
+```bash
+cp scripts/agent-loop/config.env.example scripts/agent-loop/config.env   # fill it
+scripts/agent-loop/loop.sh             # until done or escalated
+ONCE=1 scripts/agent-loop/loop.sh      # one step
+NO_PUSH=1 ONCE=1 scripts/agent-loop/loop.sh   # dry run, nothing pushed
+```
+
+Needs `git`, `python3`, `curl`, `opencode`, Node 20 and a Rust toolchain. Logs
+of every attempt are in `.agent-loop/` (gitignored). The runner pushes to
+`main` after every step, which triggers the existing deploy workflow for the
+static site; the server image is only rebuilt when `server/**` changes.
+
+## Rules for steps
+
+- Behaviour is stated as observable outcomes, not implementation wishes.
+- Sized for a flash model: one concern, few files, the test named. When in
+  doubt, split before the agent sees it, not after it fails.
+- Every algorithm that exists in both TypeScript and Rust is pinned by a JSON
+  fixture in `server/fixtures/` that both test suites read.
+- No step deploys. No step touches secrets. No step raises the bundle budget
+  without saying why.

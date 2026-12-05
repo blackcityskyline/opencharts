@@ -11,3 +11,7 @@ playwright-report
 test-results
 dist-lib
 *.tgz
+
+# agent loop
+.agent-loop/
+scripts/agent-loop/config.env

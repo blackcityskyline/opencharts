@@ -4,8 +4,10 @@ Living plan for the terminal UI. Each unchecked line is one commit-sized step:
 implement it, run the gate (`npm run typecheck && npm run lint && npm test`),
 tick the box, commit with the message written next to the step.
 
-The autonomous loop reads this file, takes the first unchecked step, and stops
-when none are left.
+The loop runner (`scripts/agent-loop/loop.sh`, see `docs/PIPELINE.md`) takes
+the first unchecked step, has the agent implement it, runs the gate, ticks the
+box and commits. It stops when none are left or a step escalates. Notes under a
+step: `> hint:` is guidance from the planner, `> blocked:` stops the loop there.
 
 ## Gate (every step)
 
@@ -256,3 +258,136 @@ served base, the same resample path replay already uses.
 - [x] **16.2** Serve the hosted site over HTTPS so the clipboard API exists on
   the LAN address (self-signed certificate on the nginx container, documented
   in `docs/OPERATIONS.md`). — `docs(deploy): https for the clipboard API`
+
+---
+
+# Phase 2 — server (`ocd`): sync, alerts, notifications
+
+Design: `docs/BACKEND.md`. Read it before the first step of this phase and
+whenever a step names a section of it. If a step contradicts BACKEND.md, stop
+and leave the step unchecked with a `> blocked:` note under it — do not guess.
+
+## Gate (server steps)
+
+```bash
+cd server && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+```
+
+A step that also touches `src/` or `examples/` runs the TS gate above as well.
+A step that touches `deploy/` or `.github/` states in its commit body how it
+was verified (CI run, `docker compose config`, etc.). No step deploys to the
+box; deploys are done by the owner.
+
+## 17. Server skeleton
+
+- [ ] **17.1** Cargo workspace in `server/` with crates `oc-core` (lib, no
+  dependencies beyond `serde`) and `ocd` (bin). `ocd` reads config from env
+  (BACKEND.md → Configuration), opens SQLite with embedded `sqlx` migrations,
+  serves `GET /api/health` → `{"ok":true,"version":…}`. Refuses to start
+  without `OCD_PASSWORD`. Test: health route via `axum::Router` +
+  `tower::ServiceExt::oneshot`. — `feat(server): ocd skeleton with health and config`
+- [ ] **17.2** CI: a `server` job in `.github/workflows/ci.yml` running the
+  server gate, with cargo cache. — `ci(server): fmt, clippy and tests`
+- [ ] **17.3** Release image: build `x86_64-unknown-linux-musl` in CI on push
+  to `main` when `server/**` changed, `FROM scratch` image with CA certs,
+  pushed to `ghcr.io/blackcityskyline/ocd:{sha,latest}`. — `ci(server): static
+  musl image on ghcr`
+- [ ] **17.4** Deploy wiring: `api` service in `deploy/docker-compose.yml`
+  (image above, `/data` volume, `mem_limit: 96m`, env from `deploy/.env.api`
+  which is gitignored, `.env.api.example` committed); nginx proxies `/api/` and
+  `/ws` (upgrade headers) on both 80 and 443; `deploy.sh` pulls the image.
+  Update `docs/OPERATIONS.md` and the Deploy section of `AGENTS.md`. —
+  `feat(deploy): run ocd behind nginx`
+- [ ] **17.5** Auth: `POST /api/login`, `/api/logout`, `GET /api/me`,
+  session table, middleware guarding everything except health and login, rate
+  limit (BACKEND.md → Auth). Tests: wrong password, lockout, cookie flags,
+  guarded route 401. — `feat(server): password login with session cookie`
+
+## 18. Sync
+
+- [ ] **18.1** KV store: table + `GET/PUT/DELETE /api/kv/:key`, `GET /api/kv?prefix`,
+  `rev` increments per write, `baseRev` mismatch → 409 with current value.
+  Tests cover 409 and prefix listing. — `feat(server): key-value store with revisions`
+- [ ] **18.2** `/ws` endpoint with session auth, heartbeat, and the `kv`
+  message broadcast after every successful write. Test: two clients, write via
+  HTTP, other client receives `{"t":"kv",…}`. — `feat(server): websocket with kv change events`
+- [ ] **18.3** TS: `examples/ocd-adapter/` with `createOcdStorage(baseUrl)`
+  implementing `StorageDriver` (write-through `localStorage` cache so the
+  terminal still opens offline, retry queue for failed writes, `baseRev` on
+  writes, drawing-list merge by `id` on 409). Must pass the adapter
+  conformance suite for storage; tests in `src/__tests__/ocd-storage.test.ts`
+  with `fetch` stubbed. — `feat(ocd): storage driver backed by the server`
+- [ ] **18.4** Wire it: `VITE_ADAPTER=oanda` + `VITE_OCD=1` composes the OANDA
+  market data with the ocd storage; a login dialog appears when `/api/me` is
+  401. CSP gets same-origin `/api` and `/ws` (edit the builder, regenerate
+  `_headers`). — `feat(ocd): sync drawings and templates through the server`
+- [ ] **18.5** Keys that bypass the adapter today (`oc_indicators`,
+  `oc_favorite_timeframes`, custom intervals, chart preferences, watchlist —
+  list them with `rg '"oc_' src` first and record the list in BACKEND.md) go
+  through one `userData` helper that uses the adapter storage when present and
+  `safeStorage` otherwise. No behaviour change without `VITE_OCD`. —
+  `refactor(storage): route user data through the adapter driver`
+- [ ] **18.6** Live refresh: on a `kv` event for a key the open chart uses,
+  reload that data (drawings of the current symbol, indicator set, favourites).
+  First login with an empty server uploads the device's existing data once. —
+  `feat(ocd): changes from another device appear without reload`
+
+## 19. Market data on the server
+
+- [ ] **19.1** OANDA client in `ocd`: instruments, candles with the paging rule
+  (`to` + `count`, never both bounds), nanosecond timestamp truncation,
+  `NON_FX` mapping, `priceTickSize` from the string form. Port the cases of
+  `src/__tests__/oanda-adapter.test.ts` into `server/fixtures/oanda.json`, read
+  by both test suites. — `feat(server): oanda rest client with shared fixtures`
+- [ ] **19.2** Pricing stream for `OCD_SYMBOLS` ∪ client interest, running 24/7:
+  heartbeat timeout, reconnect with capped backoff, `state` messages on `/ws`,
+  ticks fanned out to subscribed sockets. Test the reconnect state machine
+  with a fake stream. — `feat(server): always-on oanda price stream`
+- [ ] **19.3** `GET /api/symbols`, `GET /api/candles` proxying OANDA, with an
+  M1 cache in SQLite for `OCD_SYMBOLS` (backfill on start, append on close).
+  — `feat(server): symbols and candles endpoints`
+- [ ] **19.4** `createOcdMarketData()` in `examples/ocd-adapter/` (REST +
+  `/ws` ticks, connection state, symbol interest), passing the market-data
+  conformance suite. With `VITE_OCD=1` the build no longer needs or embeds
+  `VITE_OANDA_TOKEN`; drop OANDA origins from CSP in that mode and remove the
+  token from the deploy workflow env. — `feat(ocd): market data through the
+  server, token off the client`
+
+## 20. Alert engine
+
+- [ ] **20.1** `oc_core::alerts`: `line_price_at` and `detect_crossings`
+  ported from `line-alerts.ts` with the same cooldown. Fixture
+  `server/fixtures/line-alerts.json` (horizontal, trendline, zero-dt, cooldown,
+  no straddle) read by a new vitest file and by `cargo test`. —
+  `feat(core): line crossing shared with the browser`
+- [ ] **20.2** Engine in `ocd`: index of alert-enabled drawings per symbol,
+  rebuilt on `oc_drawings_*` writes; evaluated on every tick; `fired_at`
+  persisted; `alert_events` table; `{"t":"alert"}` on `/ws`; the symbol joins
+  the always-on stream while it has an armed alert. — `feat(server): line
+  alerts fire with every tab closed`
+- [ ] **20.3** Client: when ocd is present, the toast comes from the server
+  event, not from the local detector (no double toast); `GET
+  /api/alerts/events` feeds an alert log, which replaces "Price alerts coming
+  soon" in `MobileTradingPanel`. — `feat(ocd): server alerts in the terminal`
+
+## 21. Notifications
+
+- [ ] **21.1** `Notifier` trait and Telegram implementation (BACKEND.md →
+  Notifier): retries, per-symbol rate limit, message format, link. Test with a
+  mock HTTP server. — `feat(server): telegram notifications`
+- [ ] **21.2** `POST /api/notify/test` and a "Send test notification" button in
+  settings when ocd is present. — `feat(ocd): test notification`
+- [ ] **21.3** Web Push as a second `Notifier`: VAPID keys from env, a
+  `push_subscriptions` table, `POST /api/push/subscribe`, a service worker that
+  only shows notifications (no caching), and a "Enable push on this device"
+  button that explains the trusted-certificate requirement when
+  `PushManager` is missing. Prerequisite (owner, not the agent): the ZeroTier
+  address is served with a certificate the phone trusts (BACKEND.md →
+  Remote access). — `feat(server): web push notifications`
+
+## 22. Strategy detectors
+
+Specs come from the owner through the planning chat; steps are added here when
+agreed. Expected first: H1 FVG zones and H1 fractal levels computed server-side
+(`TT_FRACTALS` port into `oc-core` via fixture), and a notification when price
+enters an H1 FVG or tests an H1 fractal, so the owner can drop to M1.
