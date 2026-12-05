@@ -286,7 +286,7 @@ box; deploys are done by the owner.
   serves `GET /api/health` → `{"ok":true,"version":…}`. Refuses to start
   without `OCD_PASSWORD`. Test: health route via `axum::Router` +
   `tower::ServiceExt::oneshot`. — `feat(server): ocd skeleton with health and config`
-- [ ] **17.2** CI: a `server` job in `.github/workflows/ci.yml` running the
+- [x] **17.2** CI: a `server` job in `.github/workflows/ci.yml` running the
   server gate, with cargo cache. — `ci(server): fmt, clippy and tests`
 - [ ] **17.3** Release image: build `x86_64-unknown-linux-musl` in CI on push
   to `main` when `server/**` changed, `FROM scratch` image with CA certs,

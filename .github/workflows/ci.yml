@@ -67,3 +67,38 @@ jobs:
 
       - name: Check package shape
         run: npm run check:package
+
+  # The server is its own Rust workspace with its own gate; see
+  # docs/ROADMAP.md → Gate (server steps). The musl image build is 17.3's job.
+  server:
+    name: Server — fmt, clippy, test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: server
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Cache the registry and the target dir only: the Rust toolchain ships
+      # with the runner image, and the lockfile hash rolls the cache.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            server/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('server/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test
