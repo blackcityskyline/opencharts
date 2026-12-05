@@ -11,7 +11,7 @@ use std::{
     future::Future,
     pin::Pin,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde::Deserialize;
@@ -365,11 +365,47 @@ pub fn parse_line(line: &str) -> Option<Tick> {
 
 // ── Supervisor ────────────────────────────────────────────
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StreamEnd {
+    /// Subscriptions changed; reconnect with the new set.
+    SetChanged,
+    /// The connection died or went silent; back off.
+    Dropped,
+}
+
+fn reset_backoff_when_healthy(backoff: &mut Backoff, lived: Duration, after: Duration) {
+    if lived >= after {
+        backoff.reset();
+    }
+}
+
+/// Wait until interest stops changing for `quiet`.
+async fn settle(changes: &mut watch::Receiver<u64>, quiet: Duration) {
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep(quiet) => return,
+            changed = changes.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Coalesce a burst of interest changes: reconnect only after this quiet gap.
+const SETTLE: Duration = Duration::from_secs(2);
+/// A stream that lived this long was healthy; the next failure starts at the
+/// base delay again instead of inheriting a flapping connection's backoff.
+const HEALTHY_AFTER: Duration = Duration::from_secs(60);
+
 pub struct Pricing<S> {
     source: S,
     state: AppState,
     heartbeat: Duration,
     backoff: Backoff,
+    settle: Duration,
+    healthy_after: Duration,
 }
 
 impl<S: PriceSource> Pricing<S> {
@@ -379,7 +415,20 @@ impl<S: PriceSource> Pricing<S> {
             state,
             heartbeat,
             backoff,
+            settle: SETTLE,
+            healthy_after: HEALTHY_AFTER,
         }
+    }
+
+    /// Test knobs: the production defaults are 2 s and 60 s.
+    pub fn with_settle(mut self, settle: Duration) -> Self {
+        self.settle = settle;
+        self
+    }
+
+    pub fn with_healthy_after(mut self, healthy_after: Duration) -> Self {
+        self.healthy_after = healthy_after;
+        self
     }
 
     pub async fn run(mut self) {
@@ -396,8 +445,21 @@ impl<S: PriceSource> Pricing<S> {
             match self.source.connect(instruments.clone()).await {
                 Ok(mut feed) => {
                     self.state.set_oanda_state(LinkState::Connected);
-                    self.backoff.reset();
-                    self.consume(&mut feed, &mut changes).await;
+                    let opened = Instant::now();
+                    let end = self.consume(&mut feed, &mut changes, &instruments).await;
+                    reset_backoff_when_healthy(
+                        &mut self.backoff,
+                        opened.elapsed(),
+                        self.healthy_after,
+                    );
+                    if end == StreamEnd::SetChanged {
+                        // A symbol was added or removed: wait for the burst to
+                        // finish, then reconnect with the new set. The stream
+                        // itself was fine, so no backoff.
+                        self.state.set_oanda_state(LinkState::Reconnecting);
+                        settle(&mut changes, self.settle).await;
+                        continue;
+                    }
                 }
                 Err(error) => {
                     tracing::warn!(%error, "OANDA pricing stream did not connect");
@@ -413,10 +475,24 @@ impl<S: PriceSource> Pricing<S> {
         }
     }
 
-    async fn consume(&self, feed: &mut LineFeed, changes: &mut watch::Receiver<u64>) {
+    async fn consume(
+        &self,
+        feed: &mut LineFeed,
+        changes: &mut watch::Receiver<u64>,
+        current: &[String],
+    ) -> StreamEnd {
         loop {
             tokio::select! {
-                _ = changes.changed() => return,
+                changed = changes.changed() => {
+                    if changed.is_err() {
+                        return StreamEnd::Dropped;
+                    }
+                    // A refcount update can leave the effective set untouched;
+                    // reconnecting then would churn the shared stream.
+                    if self.state.interest().all().as_slice() != current {
+                        return StreamEnd::SetChanged;
+                    }
+                }
                 line = tokio::time::timeout(self.heartbeat, feed.recv()) => match line {
                     Ok(Some(Ok(line))) => {
                         if let Some(tick) = parse_line(&line) {
@@ -430,12 +506,12 @@ impl<S: PriceSource> Pricing<S> {
                     }
                     Ok(Some(Err(error))) => {
                         tracing::warn!(%error, "OANDA pricing stream dropped");
-                        return;
+                        return StreamEnd::Dropped;
                     }
-                    Ok(None) => return,
+                    Ok(None) => return StreamEnd::Dropped,
                     Err(_) => {
                         tracing::warn!("OANDA pricing heartbeat timed out");
-                        return;
+                        return StreamEnd::Dropped;
                     }
                 },
             }
@@ -538,6 +614,104 @@ mod tests {
         .await;
 
         assert_eq!(calls.lock().expect("calls")[0], ["DE30_EUR", "EUR_USD"]);
+        running.abort();
+    }
+
+    #[test]
+    fn backoff_resets_only_after_a_healthy_stream() {
+        let mut backoff = Backoff::new(Duration::from_millis(100), Duration::from_millis(800));
+        let _ = backoff.delay();
+        let _ = backoff.delay();
+
+        reset_backoff_when_healthy(
+            &mut backoff,
+            Duration::from_secs(59),
+            Duration::from_secs(60),
+        );
+        assert_eq!(backoff.delay(), Duration::from_millis(400));
+
+        reset_backoff_when_healthy(
+            &mut backoff,
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+        );
+        assert_eq!(backoff.delay(), Duration::from_millis(100));
+    }
+
+    #[tokio::test]
+    async fn an_interest_change_that_leaves_the_set_alone_keeps_the_stream() {
+        let state = AppState::new(crate::db::open_memory().await.expect("db"), "secret");
+        state.interest().set_base(["EUR_USD".to_owned()]);
+        let mut events = state.subscribe();
+        let (source, _first, _second) = fake();
+        let calls = source.calls.clone();
+
+        let running = tokio::spawn(
+            Pricing::new(
+                source,
+                state.clone(),
+                Duration::from_millis(200),
+                Backoff::new(Duration::from_millis(1), Duration::from_millis(5)),
+            )
+            .with_settle(Duration::from_millis(5))
+            .run(),
+        );
+
+        next_matching(
+            &mut events,
+            |event| matches!(event, ServerEvent::State { oanda } if *oanda == LinkState::Connected),
+        )
+        .await;
+
+        // The second tab opens and closes the same symbol: the set is unchanged.
+        state.interest().add(&["EURUSD".to_owned()]);
+        state.interest().remove(&["EURUSD".to_owned()]);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        assert_eq!(calls.lock().expect("calls").len(), 1);
+        running.abort();
+    }
+
+    #[tokio::test]
+    async fn a_changed_set_reconnects_once_after_the_burst() {
+        let state = AppState::new(crate::db::open_memory().await.expect("db"), "secret");
+        state.interest().set_base(["EUR_USD".to_owned()]);
+        let mut events = state.subscribe();
+        let (source, _first, _second) = fake();
+        let calls = source.calls.clone();
+
+        let running = tokio::spawn(
+            Pricing::new(
+                source,
+                state.clone(),
+                Duration::from_millis(200),
+                Backoff::new(Duration::from_millis(1), Duration::from_millis(5)),
+            )
+            .with_settle(Duration::from_millis(20))
+            .run(),
+        );
+
+        next_matching(
+            &mut events,
+            |event| matches!(event, ServerEvent::State { oanda } if *oanda == LinkState::Connected),
+        )
+        .await;
+
+        // A burst: the real change plus a refcount blip that cancels out.
+        state.interest().add(&["XAUUSD".to_owned()]);
+        state.interest().add(&["EURUSD".to_owned()]);
+        state.interest().remove(&["EURUSD".to_owned()]);
+
+        next_matching(
+            &mut events,
+            |event| matches!(event, ServerEvent::State { oanda } if *oanda == LinkState::Connected),
+        )
+        .await;
+
+        let calls = calls.lock().expect("calls");
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[1], ["EUR_USD", "XAU_USD"]);
+        drop(calls);
         running.abort();
     }
 

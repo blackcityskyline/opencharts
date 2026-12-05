@@ -480,7 +480,7 @@ is the planner's decision, not test weakening.
   `interest` and at alert arming (logged), never put into the stream URL.
   Test: interest with one unknown symbol → stream URL holds only the known ones.
   — `fix(server): unknown symbols never reach the price stream`
-- [ ] **23.13** Stream churn: `pricing.rs` reconnects on every interest change
+- [x] **23.13** Stream churn: `pricing.rs` reconnects on every interest change
   even when the symbol set is unchanged, and resets backoff as soon as the
   connection opens. Reconnect only when the set changed (debounce 2 s); reset
   backoff after 60 s of healthy stream. Test with the fake stream. —
