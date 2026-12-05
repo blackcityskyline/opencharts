@@ -421,7 +421,7 @@ is the planner's decision, not test weakening.
   through a trusted peer, five failures from IP A lock A but not B; from an
   untrusted peer the header is ignored. — `fix(server): rate limit per client
   ip behind nginx`
-- [ ] **23.4** Plain HTTP breaks login (cookie is `Secure`) and sends the
+- [x] **23.4** Plain HTTP breaks login (cookie is `Secure`) and sends the
   password in clear: on port 80 nginx serves only a `301` to the same host on
   `:3443` with the same path; `/api` and `/ws` exist only on 443. Update
   `docs/OPERATIONS.md`. — `fix(deploy): api only over https`

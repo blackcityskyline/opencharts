@@ -32,5 +32,5 @@ cd "$SRC/deploy"
 docker compose pull
 SITE_DIR="$SITE" docker compose up -d
 
-echo "deployed: http://${IP:-localhost}:3001"
+echo "deployed: http://${IP:-localhost}:3001 (301s to https://${IP:-localhost}:3443)"
 echo "deployed: https://${IP:-localhost}:3443 (self-signed certificate)"
