@@ -1,4 +1,4 @@
-import { safeStorage } from "../../lib/safe-storage.ts";
+import { userData } from "../../lib/user-data.ts";
 import { uid } from "../../lib/uid.ts";
 // Chart templates persist to localStorage in demo mode (no backend).
 
@@ -26,13 +26,13 @@ const KEY = "oc_chart_templates";
 
 function readAll(): ChartTemplate[] {
   try {
-    return JSON.parse(safeStorage.getItem(KEY) ?? "[]");
+    return JSON.parse(userData.get(KEY) ?? "[]");
   } catch {
     return [];
   }
 }
 function writeAll(list: ChartTemplate[]): void {
-  safeStorage.setItem(KEY, JSON.stringify(list));
+  userData.set(KEY, JSON.stringify(list));
 }
 
 export const chartTemplatesApi = {

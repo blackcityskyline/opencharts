@@ -19,6 +19,7 @@ import {
 } from "../hooks/useChartPreferences.ts";
 import { useTradeSound } from "../hooks/useTradeSound.ts";
 import { safeStorage } from "../lib/safe-storage.ts";
+import { userData } from "../lib/user-data.ts";
 import type { IndicatorType } from "../lib/indicator-plugins/registry.ts";
 import {
   addInstance,
@@ -65,11 +66,11 @@ const VOLUME_REMOVED_KEY = "oc_volume_removed";
 function loadStoredIndicators(): IndicatorInstance[] {
   let list: IndicatorInstance[];
   try {
-    list = sanitizeInstances(JSON.parse(safeStorage.getItem(INDICATORS_KEY) ?? "[]"));
+    list = sanitizeInstances(JSON.parse(userData.get(INDICATORS_KEY) ?? "[]"));
   } catch {
     list = [];
   }
-  const volumeRemoved = safeStorage.getItem(VOLUME_REMOVED_KEY) != null;
+  const volumeRemoved = userData.get(VOLUME_REMOVED_KEY) != null;
   if (!volumeRemoved && !list.some((instance) => instance.type === "VOL")) {
     const volume = createInstance("VOL");
     if (volume) list = [volume, ...list];
@@ -187,7 +188,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
     loadStoredIndicators,
   );
   useEffect(() => {
-    safeStorage.setItem(INDICATORS_KEY, JSON.stringify(serializeInstances(activeIndicators)));
+    userData.set(INDICATORS_KEY, JSON.stringify(serializeInstances(activeIndicators)));
   }, [activeIndicators]);
 
   const toggleIndicator = useCallback((type: IndicatorType) => {
@@ -196,9 +197,9 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
       // Toggling Volume off must survive a reload too, not just removal by uid.
       if (type === "VOL") {
         if (next.some((instance) => instance.type === "VOL")) {
-          safeStorage.removeItem(VOLUME_REMOVED_KEY);
+          userData.remove(VOLUME_REMOVED_KEY);
         } else {
-          safeStorage.setItem(VOLUME_REMOVED_KEY, "1");
+          userData.set(VOLUME_REMOVED_KEY, "1");
         }
       }
       return next;
@@ -207,7 +208,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
   const removeIndicator = useCallback((uid: string) => {
     setActiveIndicators((prev) => {
       if (prev.some((instance) => instance.uid === uid && instance.type === "VOL")) {
-        safeStorage.setItem(VOLUME_REMOVED_KEY, "1");
+        userData.set(VOLUME_REMOVED_KEY, "1");
       }
       return removeInstance(prev, uid);
     });
@@ -228,7 +229,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
     [],
   );
   const addIndicator = useCallback((type: IndicatorType, parentUid?: string) => {
-    if (type === "VOL") safeStorage.removeItem(VOLUME_REMOVED_KEY);
+    if (type === "VOL") userData.remove(VOLUME_REMOVED_KEY);
     setActiveIndicators((prev) => addInstance(prev, type, parentUid));
   }, []);
   const duplicateIndicator = useCallback((uid: string) => {
@@ -241,15 +242,15 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
     const next = sanitizeInstances(instances);
     // A loaded template defines the layout, Volume included or excluded.
     if (next.some((instance) => instance.type === "VOL")) {
-      safeStorage.removeItem(VOLUME_REMOVED_KEY);
+      userData.remove(VOLUME_REMOVED_KEY);
     } else {
-      safeStorage.setItem(VOLUME_REMOVED_KEY, "1");
+      userData.set(VOLUME_REMOVED_KEY, "1");
     }
     setActiveIndicators(next);
   }, []);
   const clearIndicators = useCallback(() => {
     // Clearing means clearing: Volume must not reappear on the next load.
-    safeStorage.setItem(VOLUME_REMOVED_KEY, "1");
+    userData.set(VOLUME_REMOVED_KEY, "1");
     setActiveIndicators([]);
   }, []);
 

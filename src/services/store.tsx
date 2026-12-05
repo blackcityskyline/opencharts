@@ -3,6 +3,7 @@ import { api } from "./api.ts";
 import { wsClient } from "./ws.ts";
 import type { Account, Order, Position, Symbol, User } from "./schemas.ts";
 import { safeStorage } from "../lib/safe-storage.ts";
+import { userData } from "../lib/user-data.ts";
 import { parseInterval, timeframeMeta, type Timeframe } from "../pages/trading/constants.ts";
 
 type LoginMfaResponse = {
@@ -350,7 +351,7 @@ interface TradingState {
 const REPLAY_INTERVAL_KEY = "oc_replay_interval";
 
 const STORED_REPLAY_INTERVAL: Timeframe = (() => {
-  const raw = safeStorage.getItem(REPLAY_INTERVAL_KEY);
+  const raw = userData.get(REPLAY_INTERVAL_KEY);
   return raw != null && parseInterval(raw) != null ? raw : "1m";
 })();
 
@@ -530,7 +531,7 @@ export const useTradingStore = create<TradingState>((set, get) => ({
   setReplaySecondsPerBar: (seconds) => set({ replaySecondsPerBar: seconds }),
   setReplayFollowChart: (follow) => set({ replayFollowChart: follow }),
   setReplayBarInterval: (tf) => {
-    safeStorage.setItem(REPLAY_INTERVAL_KEY, tf);
+    userData.set(REPLAY_INTERVAL_KEY, tf);
     set({ replayBarInterval: tf, replayBarIntervalMs: replayBarIntervalMsFor(tf) });
   },
   setReplayArming: (arming) => set({ replayArming: arming }),

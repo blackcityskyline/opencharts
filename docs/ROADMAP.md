@@ -321,7 +321,7 @@ box; deploys are done by the owner.
   market data with the ocd storage; a login dialog appears when `/api/me` is
   401. CSP gets same-origin `/api` and `/ws` (edit the builder, regenerate
   `_headers`). — `feat(ocd): sync drawings and templates through the server`
-- [ ] **18.5** Keys that bypass the adapter today (`oc_indicators`,
+- [x] **18.5** Keys that bypass the adapter today (`oc_indicators`,
   `oc_favorite_timeframes`, custom intervals, chart preferences, watchlist —
   list them with `rg '"oc_' src` first and record the list in BACKEND.md) go
   through one `userData` helper that uses the adapter storage when present and

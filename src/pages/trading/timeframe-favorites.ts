@@ -1,4 +1,4 @@
-import { safeStorage } from "../../lib/safe-storage.ts";
+import { userData } from "../../lib/user-data.ts";
 import {
   compareIntervals,
   DEFAULT_TIMEFRAMES,
@@ -43,11 +43,11 @@ export function serializeFavorites(favorites: readonly Timeframe[]): string {
 }
 
 export function loadFavorites(): Timeframe[] {
-  return parseFavorites(safeStorage.getItem(FAVORITES_KEY));
+  return parseFavorites(userData.get(FAVORITES_KEY));
 }
 
 export function saveFavorites(favorites: readonly Timeframe[]): void {
-  safeStorage.setItem(FAVORITES_KEY, serializeFavorites(favorites));
+  userData.set(FAVORITES_KEY, serializeFavorites(favorites));
 }
 
 /** Add or remove one interval, returning a fresh, ladder-ordered list. */

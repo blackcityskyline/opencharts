@@ -3,7 +3,7 @@ import { Star } from "lucide-react";
 import { usePlaceOrder } from "../../services/queries.ts";
 import { formatNumber, cn } from "../../lib/utils.ts";
 import { toast } from "../../services/toast.ts";
-import { safeStorage } from "../../lib/safe-storage.ts";
+import { userData } from "../../lib/user-data.ts";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
 import { ScrollHint } from "../../components/ScrollHint.tsx";
 
@@ -56,7 +56,7 @@ function GenericWatchlistPanel({
 
   const [favorites, setFavorites] = useState<Set<string>>(() => {
     try {
-      const saved = safeStorage.getItem("watchlist_favorites");
+      const saved = userData.get("watchlist_favorites");
       return saved ? new Set(JSON.parse(saved)) : new Set<string>();
     } catch {
       return new Set<string>();
@@ -68,7 +68,7 @@ function GenericWatchlistPanel({
       const next = new Set(prev);
       if (next.has(name)) next.delete(name);
       else next.add(name);
-      safeStorage.setItem("watchlist_favorites", JSON.stringify([...next]));
+      userData.set("watchlist_favorites", JSON.stringify([...next]));
       return next;
     });
   }, []);

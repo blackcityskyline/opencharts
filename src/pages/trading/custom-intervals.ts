@@ -1,4 +1,4 @@
-import { safeStorage } from "../../lib/safe-storage.ts";
+import { userData } from "../../lib/user-data.ts";
 import { compareIntervals, parseInterval, TIMEFRAMES, type Timeframe } from "./constants.ts";
 
 /** Intervals the user built in the picker's custom row. */
@@ -26,11 +26,11 @@ export function parseCustomIntervals(raw: string | null): Timeframe[] {
 }
 
 export function loadCustomIntervals(): Timeframe[] {
-  return parseCustomIntervals(safeStorage.getItem(CUSTOM_INTERVALS_KEY));
+  return parseCustomIntervals(userData.get(CUSTOM_INTERVALS_KEY));
 }
 
 export function saveCustomIntervals(list: readonly Timeframe[]): void {
-  safeStorage.setItem(CUSTOM_INTERVALS_KEY, JSON.stringify(canonicalCustom(list)));
+  userData.set(CUSTOM_INTERVALS_KEY, JSON.stringify(canonicalCustom(list)));
 }
 
 /** Add one interval; a duplicate or a built-in row is a no-op. */

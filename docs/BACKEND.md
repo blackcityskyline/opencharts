@@ -118,6 +118,25 @@ Conflict policy: last write wins per key, but the client sends `baseRev` and on
 409 reloads and re-applies its change for list-shaped values (drawings: merge
 by drawing `id`). No CRDTs.
 
+### Keys kept outside `StorageDriver`
+
+Drawings (`oc_drawings_<SYMBOL>`), templates and journal entries already went
+through the adapter. Everything else the terminal saved to `localStorage` now
+goes through `src/lib/user-data.ts`, which writes the device cache and forwards
+to the adapter's `StorageDriver` when one is installed:
+
+- `oc_indicators`, `oc_volume_removed` — placed indicators and volume state
+- `oc_favorite_timeframes`, `oc_custom_intervals` — toolbar intervals
+- `oc_chart_templates` — saved chart templates
+- `oc_indicator_source_revisions` — editor undo history per plugin type
+- `oc_replay_interval` — replay bar size
+- `trader_prefs:<user>` (legacy `trader_prefs`) — chart preferences
+- `watchlist_favorites` — starred instruments
+
+Device-local only, never synced: `tf_<SYMBOL>`, `oneClickTrading`, `theme`,
+`active_account`, session tokens, and panel/visibility flags. They describe
+this browser, not the account.
+
 ### Market data
 
 - `GET /api/symbols` → the same `Symbol[]` the OANDA adapter returns today

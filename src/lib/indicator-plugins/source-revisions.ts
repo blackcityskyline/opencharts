@@ -1,4 +1,4 @@
-import { safeStorage } from "../safe-storage.ts";
+import { userData } from "../user-data.ts";
 
 /**
  * Saved snapshots of an indicator's edited source, per plugin type.
@@ -25,20 +25,20 @@ function isRevision(value: unknown): value is SourceRevision {
 
 /** Newest first; corrupt or foreign values are dropped. */
 export function readRevisions(type: string): SourceRevision[] {
-  const all = safeStorage.getJSON<Record<string, unknown>>(KEY, {});
+  const all = userData.getJSON<Record<string, unknown>>(KEY, {});
   const list = all[type];
   return Array.isArray(list) ? list.filter(isRevision) : [];
 }
 
 /** Newest first, de-duplicated against the last save of identical text. */
 export function pushRevision(type: string, text: string, now = Date.now()): SourceRevision[] {
-  const all = safeStorage.getJSON<Record<string, unknown>>(KEY, {});
+  const all = userData.getJSON<Record<string, unknown>>(KEY, {});
   const current = readRevisions(type);
   const next = (current[0]?.text === text ? current : [{ at: now, text }, ...current]).slice(
     0,
     LIMIT,
   );
   all[type] = next;
-  safeStorage.setJSON(KEY, all);
+  userData.setJSON(KEY, all);
   return next;
 }

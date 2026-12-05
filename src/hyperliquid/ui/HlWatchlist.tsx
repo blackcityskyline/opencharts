@@ -2,7 +2,7 @@ import { Star } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { cn } from "../../lib/utils.ts";
 import { ScrollHint } from "../../components/ScrollHint.tsx";
-import { safeStorage } from "../../lib/safe-storage.ts";
+import { userData } from "../../lib/user-data.ts";
 import { MarketRiskBadge } from "../compliance/index.ts";
 import { formatPrice } from "./format.ts";
 import { getHlRegistry } from "./mode.ts";
@@ -29,14 +29,14 @@ const TABS: ReadonlyArray<{ id: WatchlistFilter; label: string }> = [
 ];
 
 function loadFavorites(): Set<string> {
-  const saved = safeStorage.getJSON<unknown>(FAVORITES_KEY, []);
+  const saved = userData.getJSON<unknown>(FAVORITES_KEY, []);
   return new Set(Array.isArray(saved) ? saved.filter((x): x is string => typeof x === "string") : []);
 }
 
 export function HlWatchlist({ symbols, ticks, selectedSymbol, onSelect }: WatchlistPanelProps) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<WatchlistFilter>("all");
-  // Favourites are a device preference, deliberately not routed through the account storage driver.
+  // Favourites follow the user through the adapter when it keeps storage.
   const [favorites, setFavorites] = useState<Set<string>>(loadFavorites);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewport, setViewport] = useState(FALLBACK_VIEWPORT);
@@ -48,7 +48,7 @@ export function HlWatchlist({ symbols, ticks, selectedSymbol, onSelect }: Watchl
       const next = new Set(prev);
       if (next.has(name)) next.delete(name);
       else next.add(name);
-      safeStorage.setJSON(FAVORITES_KEY, [...next]);
+      userData.setJSON(FAVORITES_KEY, [...next]);
       return next;
     });
   }, []);
