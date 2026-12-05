@@ -492,7 +492,7 @@ is the planner's decision, not test weakening.
   reconnects and resyncs) instead of silently skipping `kv` events; clients
   that miss pongs for 60 s are dropped and their interest removed. Tests. —
   `fix(server): lagging or dead sockets are closed`
-- [ ] **23.15** Alert engine rebuild on lag re-adds armed symbols to interest
+- [x] **23.15** Alert engine rebuild on lag re-adds armed symbols to interest
   without removing the old ones, so disarmed symbols stay streamed forever.
   Rebuild must diff against the previous armed set. Test. — `fix(server): engine
   rebuild does not leak stream interest`

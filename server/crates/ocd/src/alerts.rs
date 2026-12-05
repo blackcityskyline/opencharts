@@ -90,6 +90,17 @@ impl Engine {
         state: AppState,
         notifiers: Vec<Arc<dyn Notifier>>,
     ) -> Result<Self, sqlx::Error> {
+        Self::load_with(state, notifiers, HashSet::new()).await
+    }
+
+    /// Reload from kv, keeping `armed` as the previous engine's claims so a
+    /// rebuild neither adds a second reference nor leaks a symbol it no longer
+    /// arms (23.15).
+    async fn load_with(
+        state: AppState,
+        notifiers: Vec<Arc<dyn Notifier>>,
+        armed: HashSet<String>,
+    ) -> Result<Self, sqlx::Error> {
         let rows: Vec<(String, String)> =
             sqlx::query_as("SELECT key, value FROM kv WHERE key LIKE 'oc_drawings_%'")
                 .fetch_all(&state.pool)
@@ -116,13 +127,23 @@ impl Engine {
             state,
             notifiers,
             drawings,
-            armed: HashSet::new(),
+            armed,
             fired_at: fired.into_iter().collect(),
             prev_mid: HashMap::new(),
         };
         let symbols: Vec<String> = engine.drawings.keys().cloned().collect();
+        let current: HashSet<String> = symbols.iter().cloned().collect();
         for symbol in symbols {
             engine.sync_interest(&symbol);
+        }
+        // A key deleted while the engine was away is not visited above, so its
+        // claim on the stream would survive forever.
+        let vanished: Vec<String> = engine.armed.difference(&current).cloned().collect();
+        if !vanished.is_empty() {
+            engine.state.interest().remove(&vanished);
+            for instrument in &vanished {
+                engine.armed.remove(instrument);
+            }
         }
         Ok(engine)
     }
@@ -295,7 +316,13 @@ pub fn spawn(state: AppState, notifiers: Vec<Arc<dyn Notifier>>) {
                 Ok(event) => engine.handle(event).await,
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                     tracing::warn!(skipped, "alert engine lagged; rebuilding from kv");
-                    engine = match Engine::load(state.clone(), notifiers.clone()).await {
+                    engine = match Engine::load_with(
+                        state.clone(),
+                        notifiers.clone(),
+                        engine.armed.clone(),
+                    )
+                    .await
+                    {
                         Ok(engine) => engine,
                         Err(error) => {
                             tracing::error!(%error, "alert engine could not rebuild");
@@ -325,6 +352,64 @@ mod tests {
         );
         assert_eq!(drawing_symbol("oc_indicators"), None);
         assert_eq!(drawing_symbol("oc_drawings_"), None);
+    }
+
+    async fn store(state: &AppState, key: &str, alert_enabled: bool) {
+        let value = serde_json::json!([{
+            "id": "h1",
+            "type": "horizontal",
+            "price": 1.2,
+            "alertEnabled": alert_enabled,
+            "color": "#fff",
+        }])
+        .to_string();
+        sqlx::query(
+            "INSERT INTO kv (key, value, rev, updated_at) VALUES (?, ?, 1, 0)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, rev = rev + 1",
+        )
+        .bind(key)
+        .bind(value)
+        .execute(&state.pool)
+        .await
+        .expect("kv seed");
+    }
+
+    #[tokio::test]
+    async fn a_rebuild_keeps_one_claim_and_drops_disarmed_symbols() {
+        let state = AppState::new(crate::db::open_memory().await.expect("db"), "secret");
+        store(&state, "oc_drawings_EURUSD", true).await;
+        let engine = Engine::load(state.clone(), vec![]).await.expect("engine");
+        assert_eq!(state.interest().all(), ["EUR_USD"]);
+
+        // Rebuild while the alert is still armed: no second reference.
+        let engine = Engine::load_with(state.clone(), vec![], engine.armed.clone())
+            .await
+            .expect("rebuild");
+        assert_eq!(state.interest().all(), ["EUR_USD"]);
+
+        // Disabled, then rebuilt: the claim is gone, not left half-counted.
+        store(&state, "oc_drawings_EURUSD", false).await;
+        let _engine = Engine::load_with(state.clone(), vec![], engine.armed.clone())
+            .await
+            .expect("rebuild");
+        assert!(state.interest().all().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_rebuild_drops_a_vanished_drawing_key() {
+        let state = AppState::new(crate::db::open_memory().await.expect("db"), "secret");
+        store(&state, "oc_drawings_EURUSD", true).await;
+        let engine = Engine::load(state.clone(), vec![]).await.expect("engine");
+        assert_eq!(state.interest().all(), ["EUR_USD"]);
+
+        sqlx::query("DELETE FROM kv WHERE key = 'oc_drawings_EURUSD'")
+            .execute(&state.pool)
+            .await
+            .expect("delete");
+        let _engine = Engine::load_with(state.clone(), vec![], engine.armed.clone())
+            .await
+            .expect("rebuild");
+        assert!(state.interest().all().is_empty());
     }
 
     #[test]
