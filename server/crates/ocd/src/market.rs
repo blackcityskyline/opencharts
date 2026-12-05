@@ -13,7 +13,7 @@ use serde::Deserialize;
 
 use crate::{
     auth::ApiError,
-    candles,
+    candles, now_seconds,
     oanda::{self, Candle, CandleRequest, Symbol},
     AppState,
 };
@@ -53,7 +53,13 @@ pub async fn candles(
         )
         .await
         .map_err(ApiError::internal)?;
-        if !cached.is_empty() {
+        if candles::covers(
+            &cached,
+            query.from_ms,
+            query.to_ms,
+            query.limit,
+            now_seconds(),
+        ) {
             return Ok(Json(cached));
         }
     }

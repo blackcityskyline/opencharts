@@ -263,6 +263,16 @@ pub fn instrument_category(name: &str, kind: &str) -> &'static str {
     }
 }
 
+/// Closed bars only; the last bar of a live request is still forming, and a
+/// stored half-built M1 bar would never be corrected.
+pub fn complete_candles_from(candles: &[RawCandle]) -> Vec<Candle> {
+    candles
+        .iter()
+        .filter(|candle| candle.complete)
+        .filter_map(oanda_candle)
+        .collect()
+}
+
 pub fn oanda_candle(candle: &RawCandle) -> Option<Candle> {
     let parse = |value: &str| value.parse::<f64>().ok();
     Some(Candle {
@@ -515,6 +525,23 @@ impl OandaClient {
     }
 
     pub async fn candles(&self, request: &CandleRequest) -> Result<Vec<Candle>, OandaError> {
+        self.fetch(request, false).await
+    }
+
+    /// Only bars OANDA has closed. The last M1 bar of a live request is still
+    /// forming, and a half-built bar in the cache would never be corrected.
+    pub async fn complete_candles(
+        &self,
+        request: &CandleRequest,
+    ) -> Result<Vec<Candle>, OandaError> {
+        self.fetch(request, true).await
+    }
+
+    async fn fetch(
+        &self,
+        request: &CandleRequest,
+        complete_only: bool,
+    ) -> Result<Vec<Candle>, OandaError> {
         let Some(plan) = candle_plan(request) else {
             return Ok(Vec::new());
         };
@@ -528,11 +555,12 @@ impl OandaClient {
                 plan.instrument, plan.query
             ))
             .await?;
-        Ok(trim_candles(
-            reply.candles.iter().filter_map(oanda_candle),
-            plan.from_ms,
-            plan.to_ms,
-        ))
+        let mapped = if complete_only {
+            complete_candles_from(&reply.candles)
+        } else {
+            reply.candles.iter().filter_map(oanda_candle).collect()
+        };
+        Ok(trim_candles(mapped, plan.from_ms, plan.to_ms))
     }
 }
 
@@ -546,6 +574,22 @@ mod tests {
                  "displayPrecision":5{margin_rate}}}"#
         ))
         .expect("instrument parses")
+    }
+
+    #[test]
+    fn a_forming_candle_is_not_a_stored_bar() {
+        let raw = |complete: bool| {
+            serde_json::from_str::<super::RawCandle>(&format!(
+                r#"{{"time":"2024-01-01T00:00:00.000000000Z","volume":1,
+                     "complete":{complete},
+                     "mid":{{"o":"1","h":"1","l":"1","c":"1"}}}}"#
+            ))
+            .expect("candle parses")
+        };
+        assert_eq!(
+            super::complete_candles_from(&[raw(true), raw(false)]).len(),
+            1
+        );
     }
 
     #[test]

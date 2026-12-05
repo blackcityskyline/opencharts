@@ -503,7 +503,7 @@ is the planner's decision, not test weakening.
   with connect 5 s and request 20 s for REST, Telegram and push; the price
   stream keeps no total timeout but its heartbeat watchdog. —
   `fix(server): timeouts on every outbound request`
-- [ ] **23.18** M1 cache: never store an incomplete candle; serve from the cache
+- [x] **23.18** M1 cache: never store an incomplete candle; serve from the cache
   only when it covers the whole requested window, else proxy OANDA; after a
   stream reconnect, backfill the gap. Tests for partial window, incomplete bar
   and gap backfill. — `fix(server): the m1 cache serves only what it really has`

@@ -12,7 +12,7 @@ use sqlx::SqlitePool;
 use crate::{
     now_seconds,
     oanda::{to_instrument, Candle, CandleRequest, OandaClient},
-    pricing::Tick,
+    pricing::{LinkState, Tick},
     AppState, ServerEvent,
 };
 
@@ -121,6 +121,57 @@ pub async fn read(
     Ok(candles)
 }
 
+/// The cache answers a request only when it has the whole window, not just
+/// some rows: a partial answer would render a chart with holes and the client
+/// would never ask again (it thinks the cache is authoritative).
+pub fn covers(
+    cached: &[Candle],
+    from_ms: Option<i64>,
+    to_ms: Option<i64>,
+    limit: Option<usize>,
+    now: i64,
+) -> bool {
+    let Some(last) = cached.last() else {
+        return false;
+    };
+    let limit = limit.unwrap_or(500).clamp(1, 5_000);
+    // The bar that starts at the `to` minute is still forming on OANDA and is
+    // never stored, so the newest bar the cache can have is the one before it.
+    let expected_newest = |to_ms: i64| to_ms.div_euclid(60_000) * 60 - 60;
+    if last.time < expected_newest(to_ms.unwrap_or(now * 1_000)) {
+        return false;
+    }
+    match from_ms {
+        Some(from) => cached[0].time * 1_000 <= from,
+        None => cached.len() >= limit,
+    }
+}
+
+/// Newest cached bar, in seconds. `None` before the first backfill.
+pub async fn last_time(pool: &SqlitePool, instrument: &str) -> Result<Option<i64>, sqlx::Error> {
+    sqlx::query_scalar("SELECT MAX(time) FROM candles WHERE instrument = ?")
+        .bind(instrument)
+        .fetch_one(pool)
+        .await
+}
+
+/// The bars missed while the stream was down: start one minute after the last
+/// stored bar, never beyond `now`. `from` with `count` only — sending `from`
+/// and `to` together makes OANDA reject a window wider than the count.
+pub fn gap_request(instrument: &str, last: Option<i64>, now: i64) -> Option<CandleRequest> {
+    let from = last?.saturating_add(60);
+    if from >= now {
+        return None;
+    }
+    Some(CandleRequest {
+        symbol: instrument.to_owned(),
+        timeframe: "1m".to_owned(),
+        limit: Some(((now - from) / 60).clamp(1, 5_000) as usize),
+        from_ms: Some(from * 1_000),
+        to_ms: None,
+    })
+}
+
 pub async fn upsert(
     pool: &SqlitePool,
     instrument: &str,
@@ -169,7 +220,7 @@ pub fn spawn(client: OandaClient, state: AppState, instruments: Vec<String>) {
                 limit: Some(BACKFILL_BARS),
                 ..CandleRequest::default()
             };
-            match client.candles(&request).await {
+            match client.complete_candles(&request).await {
                 Ok(candles) => {
                     if let Err(error) = upsert(&state.pool, &instrument, &candles).await {
                         tracing::warn!(%error, %instrument, "M1 backfill failed");
@@ -180,10 +231,35 @@ pub fn spawn(client: OandaClient, state: AppState, instruments: Vec<String>) {
         });
     }
 
-    tokio::spawn(append_on_close(state, instruments));
+    tokio::spawn(append_on_close(client, state, instruments));
 }
 
-async fn append_on_close(state: AppState, instruments: Vec<String>) {
+/// After a reconnect the stream missed an unknown number of minutes; refill
+/// them from OANDA so the cache has no hole, then let ticks take over again.
+async fn backfill_gaps(client: OandaClient, state: AppState, instruments: Vec<String>) {
+    for instrument in instruments {
+        let last = match last_time(&state.pool, &instrument).await {
+            Ok(last) => last,
+            Err(error) => {
+                tracing::warn!(%error, %instrument, "M1 gap: cache read failed");
+                continue;
+            }
+        };
+        let Some(request) = gap_request(&instrument, last, now_seconds()) else {
+            continue;
+        };
+        match client.complete_candles(&request).await {
+            Ok(candles) => {
+                if let Err(error) = upsert(&state.pool, &instrument, &candles).await {
+                    tracing::warn!(%error, %instrument, "M1 gap backfill failed");
+                }
+            }
+            Err(error) => tracing::warn!(%error, %instrument, "M1 gap fetch failed"),
+        }
+    }
+}
+
+async fn append_on_close(client: OandaClient, state: AppState, instruments: Vec<String>) {
     let mut events = state.subscribe();
     let mut aggregator = M1Aggregator::default();
     loop {
@@ -192,6 +268,19 @@ async fn append_on_close(state: AppState, instruments: Vec<String>) {
             Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
             Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
         };
+        if matches!(
+            event,
+            ServerEvent::State {
+                oanda: LinkState::Connected
+            }
+        ) {
+            tokio::spawn(backfill_gaps(
+                client.clone(),
+                state.clone(),
+                instruments.clone(),
+            ));
+            continue;
+        }
         let ServerEvent::Tick {
             instrument,
             bid,
@@ -259,6 +348,42 @@ mod tests {
             .expect("closed");
         assert_eq!(next.candle.time, 180);
         assert_eq!(next.candle.volume, 1);
+    }
+
+    fn bar(time: i64) -> Candle {
+        Candle {
+            time,
+            open: 1.0,
+            high: 1.0,
+            low: 1.0,
+            close: 1.0,
+            volume: 1,
+        }
+    }
+
+    #[test]
+    fn a_partial_window_is_not_served_from_the_cache() {
+        let cached = vec![bar(60), bar(120)];
+
+        assert!(covers(&cached, Some(60_000), Some(180_000), None, 180));
+        // Starts before the first cached bar.
+        assert!(!covers(&cached, Some(0), Some(180_000), None, 180));
+        // The `to` window needs the bar at 180, which the cache does not have.
+        assert!(!covers(&cached, Some(60_000), Some(240_000), None, 180));
+        // No bounds: the cache must at least hold the requested count.
+        assert!(!covers(&cached, None, None, Some(3), 180));
+        assert!(covers(&cached, None, None, Some(2), 180));
+    }
+
+    #[test]
+    fn gap_backfill_asks_only_for_the_missing_minutes() {
+        let request = gap_request("EUR_USD", Some(120), 420).expect("gap");
+        assert_eq!(request.from_ms, Some(180_000));
+        assert_eq!(request.to_ms, None);
+        assert_eq!(request.limit, Some(4));
+
+        assert!(gap_request("EUR_USD", None, 420).is_none());
+        assert!(gap_request("EUR_USD", Some(420), 420).is_none());
     }
 
     #[test]

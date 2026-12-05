@@ -151,6 +151,9 @@ this browser, not the account.
 ### Market data
 
 - `GET /api/symbols` → the same `Symbol[]` the OANDA adapter returns today
+- The M1 cache stores only closed OANDA bars and answers only when it covers
+  the whole requested window; otherwise the request goes upstream. A stream
+  reconnect backfills the missed minutes from OANDA.
 - `GET /api/candles?symbol&timeframe&limit&fromMs&toMs` → `Candle[]`, same
   paging semantics as `oanda-adapter.ts` (never send OANDA both bounds)
 

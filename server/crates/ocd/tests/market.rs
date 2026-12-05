@@ -94,7 +94,7 @@ async fn a_tracked_symbol_is_served_from_the_m1_cache() {
         &state,
         request(
             Method::GET,
-            "/api/candles?symbol=EURUSD&timeframe=1m&limit=10",
+            "/api/candles?symbol=EURUSD&timeframe=1m&fromMs=60000&toMs=240000&limit=10",
             None,
             Some(&token),
         ),
@@ -137,6 +137,29 @@ async fn the_requested_window_is_applied_to_the_cache() {
     assert_eq!(response.status(), StatusCode::OK);
     let candles: Vec<Candle> = body_json(response).await;
     assert_eq!(candles.iter().map(|c| c.time).collect::<Vec<_>>(), [120]);
+}
+
+#[tokio::test]
+async fn a_window_the_cache_does_not_cover_goes_upstream() {
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    state.interest().set_base(["EUR_USD".to_owned()]);
+    ocd::candles::upsert(&state.pool, "EUR_USD", &[candle(60, 1.0), candle(120, 1.1)])
+        .await
+        .expect("cache");
+
+    let token = login(&state).await;
+    // The request covers minutes the cache has never seen.
+    let response = call(
+        &state,
+        request(
+            Method::GET,
+            "/api/candles?symbol=EURUSD&timeframe=1m&fromMs=60000&toMs=360000",
+            None,
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
 
 #[tokio::test]
