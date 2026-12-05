@@ -43,7 +43,8 @@ import { useChartPreferences } from "../../hooks/useChartPreferences.ts";
 import type { IndicatorType } from "../../lib/indicator-plugins/registry.ts";
 import type { IndicatorInstance } from "../../lib/indicator-plugins/types.ts";
 import { cn, formatNumber } from "../../lib/utils.ts";
-import { addCustomInterval, loadCustomIntervals, saveCustomIntervals } from "./custom-intervals.ts";
+import { onKvChange } from "../../ocd/sync.ts";
+import { addCustomInterval, loadCustomIntervals, saveCustomIntervals, CUSTOM_INTERVALS_KEY } from "./custom-intervals.ts";
 import {
   type DrawingLine,
   type DrawingTool,
@@ -55,6 +56,7 @@ import {
   type Timeframe,
 } from "./constants.ts";
 import {
+  FAVORITES_KEY,
   loadFavorites,
   saveFavorites,
   toggleFavorite,
@@ -148,6 +150,15 @@ export function ChartToolbar({
   const [showSymbolSearch, setShowSymbolSearch] = useState(false);
   const [favorites, setFavorites] = useState<Timeframe[]>(loadFavorites);
   const { showBidAsk } = useChartPreferences();
+
+  // Favourites follow a change made on another device.
+  useEffect(
+    () =>
+      onKvChange((key) => {
+        if (key === FAVORITES_KEY) setFavorites(loadFavorites());
+      }),
+    [],
+  );
 
   const applyFavorites = (next: Timeframe[]) => {
     setFavorites(next);
@@ -299,6 +310,14 @@ function TimeframeDropdown({
   const [draftStep, setDraftStep] = useState("1");
   const [draftUnit, setDraftUnit] = useState<IntervalUnit>("min");
   const menu = useMemo(() => intervalMenu(customs), [customs]);
+
+  useEffect(
+    () =>
+      onKvChange((key) => {
+        if (key === CUSTOM_INTERVALS_KEY) setCustoms(loadCustomIntervals());
+      }),
+    [],
+  );
   const draftValue = Number(draftStep);
   const draftKey =
     Number.isInteger(draftValue) && draftValue >= 1 ? intervalKey(draftValue, draftUnit) : null;

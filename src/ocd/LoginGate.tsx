@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { startOcdSync } from "./sync.ts";
 
 /**
  * Blocks the terminal until `ocd` has a session.
@@ -37,6 +38,12 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
       cancelled = true;
     };
   }, [baseUrl]);
+
+  // Live sync runs only in an ocd build, and only with a valid session.
+  useEffect(() => {
+    if (status !== "ready" || import.meta.env.VITE_OCD !== "1") return;
+    return startOcdSync(baseUrl);
+  }, [status, baseUrl]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();

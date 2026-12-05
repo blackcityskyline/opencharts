@@ -327,7 +327,7 @@ box; deploys are done by the owner.
   through one `userData` helper that uses the adapter storage when present and
   `safeStorage` otherwise. No behaviour change without `VITE_OCD`. —
   `refactor(storage): route user data through the adapter driver`
-- [ ] **18.6** Live refresh: on a `kv` event for a key the open chart uses,
+- [x] **18.6** Live refresh: on a `kv` event for a key the open chart uses,
   reload that data (drawings of the current symbol, indicator set, favourites).
   First login with an empty server uploads the device's existing data once. —
   `feat(ocd): changes from another device appear without reload`

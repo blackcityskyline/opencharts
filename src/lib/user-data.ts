@@ -46,6 +46,23 @@ export const userData = {
     forward(() => driver()?.set(key, value));
   },
 
+  /**
+   * Fetch the authoritative value from the adapter and update the cache.
+   * Used by the kv-event bridge, so `get` can stay synchronous.
+   */
+  async refresh(key: string): Promise<string | null> {
+    const storage = driver();
+    if (!storage) return safeStorage.getItem(key);
+    try {
+      const value = await storage.get(key);
+      if (value == null) safeStorage.removeItem(key);
+      else safeStorage.setItem(key, value);
+      return value;
+    } catch {
+      return safeStorage.getItem(key);
+    }
+  },
+
   remove(key: string): void {
     safeStorage.removeItem(key);
     forward(() => driver()?.remove(key));

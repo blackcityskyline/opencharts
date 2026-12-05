@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DrawingLine } from "../pages/trading/constants";
+import { onKvChange } from "../ocd/sync.ts";
 import { api } from "../services/api";
 
 // One reversible mutation for the undo/redo stacks.
@@ -40,6 +41,16 @@ export function useChartDrawings(symbol: string, timeframe: string) {
   const drawingsRef = useRef<DrawingLine[]>([]);
   const undoStackRef = useRef<HistoryOp[]>([]);
   const redoStackRef = useRef<HistoryOp[]>([]);
+  // Bumped when another device changes this symbol's list, to re-run the load.
+  const [remoteVersion, setRemoteVersion] = useState(0);
+
+  useEffect(
+    () =>
+      onKvChange((key) => {
+        if (key === `oc_drawings_${symbol}`) setRemoteVersion((version) => version + 1);
+      }),
+    [symbol],
+  );
 
   // Drawings load per symbol and are shared across timeframes (TradingView
   // behavior) — switching TF keeps them in place with no refetch.
@@ -62,7 +73,7 @@ export function useChartDrawings(symbol: string, timeframe: string) {
     return () => {
       cancelled = true;
     };
-  }, [symbol]);
+  }, [symbol, remoteVersion]);
 
   // ── Primitive applies (state + ref mirror + server, no history) ──
 

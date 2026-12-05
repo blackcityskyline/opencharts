@@ -1,0 +1,169 @@
+import { userData } from "../lib/user-data.ts";
+
+/**
+ * Keeps open charts in step with the `ocd` server.
+ *
+ * One websocket per tab. A `{"t":"kv"}` message names a key another device
+ * wrote; this refreshes that key from the server and tells the subscribers
+ * below, so drawings, the indicator set and the toolbar react without a page
+ * reload. On the first connection it pushes the device's existing keys when
+ * the server is empty, and downloads the server's keys into the cache.
+ *
+ * Stops on logout/unmount. Reconnects while the tab stays open.
+ */
+
+type KvListener = (key: string) => void;
+
+const listeners = new Set<KvListener>();
+const UPLOADED_KEY = "ocd.uploaded";
+const RECONNECT_MS = 3_000;
+
+/** Notified after `key` was refreshed from the adapter. */
+export function onKvChange(listener: KvListener): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+function publish(key: string): void {
+  for (const listener of [...listeners]) {
+    try {
+      listener(key);
+    } catch (err) {
+      console.error("[ocd] kv listener threw", err);
+    }
+  }
+}
+
+/** Keys this device syncs: every per-user `oc_` value plus favourites/prefs. */
+export function isSyncedKey(key: string): boolean {
+  return key.startsWith("oc_") || key === "watchlist_favorites" || key.startsWith("trader_prefs");
+}
+
+function websocketUrl(baseUrl: string): string {
+  const origin = baseUrl.trim().replace(/\/+$/, "");
+  if (!origin) {
+    const secure = window.location.protocol === "https:";
+    return `${secure ? "wss" : "ws"}://${window.location.host}/ws`;
+  }
+  return `${origin.replace(/^http/, "ws")}/ws`;
+}
+
+function deviceKeys(): Array<[string, string]> {
+  const entries: Array<[string, string]> = [];
+  try {
+    for (let index = 0; index < window.localStorage.length; index += 1) {
+      const key = window.localStorage.key(index);
+      if (!key || !isSyncedKey(key)) continue;
+      const value = window.localStorage.getItem(key);
+      if (value != null) entries.push([key, value]);
+    }
+  } catch {
+    // Blocked storage: nothing to upload.
+  }
+  return entries;
+}
+
+export function startOcdSync(baseUrl = ""): () => void {
+  let socket: WebSocket | null = null;
+  let stopped = false;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+
+  const request = (path: string, init?: RequestInit) =>
+    fetch(`${baseUrl}${path}`, { credentials: "include", ...init });
+
+  async function listKeys(): Promise<Array<{ key: string }>> {
+    const response = await request("/api/kv?prefix=");
+    if (!response.ok) throw new Error(`ocd: list → ${response.status}`);
+    return (await response.json()) as Array<{ key: string }>;
+  }
+
+  /** First login against an empty server keeps this device's work. */
+  async function uploadDevice(): Promise<void> {
+    try {
+      if (safeGet(UPLOADED_KEY) != null) return;
+      const keys = await listKeys();
+      if (keys.length === 0) {
+        for (const [key, value] of deviceKeys()) {
+          await request(`/api/kv/${encodeURIComponent(key)}`, {
+            method: "PUT",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ value }),
+          });
+        }
+      }
+      safeSet(UPLOADED_KEY, "1");
+    } catch {
+      // Server unreachable; the next connection tries again.
+    }
+  }
+
+  async function pull(): Promise<void> {
+    try {
+      for (const { key } of await listKeys()) {
+        if (!isSyncedKey(key)) continue;
+        await userData.refresh(key);
+        publish(key);
+      }
+    } catch {
+      // Offline: the local cache is what the terminal already runs on.
+    }
+  }
+
+  async function onOpen(): Promise<void> {
+    await uploadDevice();
+    await pull();
+  }
+
+  function connect(): void {
+    if (stopped) return;
+    socket = new WebSocket(websocketUrl(baseUrl));
+    socket.onopen = () => {
+      void onOpen();
+    };
+    socket.onmessage = (event) => {
+      let message: { t?: unknown; key?: unknown };
+      try {
+        message = JSON.parse(String(event.data)) as typeof message;
+      } catch {
+        return;
+      }
+      if (message.t !== "kv" || typeof message.key !== "string") return;
+      const key = message.key;
+      const before = userData.get(key);
+      void userData.refresh(key).then((value) => {
+        // Equal means this tab's own write came back; reloading would drop
+        // undo history for a change the user already sees.
+        if (value !== before) publish(key);
+      });
+    };
+    socket.onclose = () => {
+      if (stopped) return;
+      retry = setTimeout(connect, RECONNECT_MS);
+    };
+  }
+
+  connect();
+
+  return () => {
+    stopped = true;
+    if (retry != null) clearTimeout(retry);
+    socket?.close();
+    socket = null;
+  };
+}
+
+function safeGet(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeSet(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Storage disabled: upload runs again next time, which is harmless.
+  }
+}

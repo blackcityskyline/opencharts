@@ -20,6 +20,7 @@ import {
 import { useTradeSound } from "../hooks/useTradeSound.ts";
 import { safeStorage } from "../lib/safe-storage.ts";
 import { userData } from "../lib/user-data.ts";
+import { onKvChange } from "../ocd/sync.ts";
 import type { IndicatorType } from "../lib/indicator-plugins/registry.ts";
 import {
   addInstance,
@@ -190,6 +191,17 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     userData.set(INDICATORS_KEY, JSON.stringify(serializeInstances(activeIndicators)));
   }, [activeIndicators]);
+
+  // Another device changed the placed indicators or the Volume toggle.
+  useEffect(
+    () =>
+      onKvChange((key) => {
+        if (key === INDICATORS_KEY || key === VOLUME_REMOVED_KEY) {
+          setActiveIndicators(loadStoredIndicators());
+        }
+      }),
+    [],
+  );
 
   const toggleIndicator = useCallback((type: IndicatorType) => {
     setActiveIndicators((prev) => {
