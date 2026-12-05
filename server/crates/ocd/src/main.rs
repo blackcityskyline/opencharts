@@ -22,19 +22,27 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::from_env()?;
     let pool = db::open(&config.db).await?;
     let state = AppState::new(pool, config.password);
+    let tracked = config.symbols.clone();
     state.interest().set_base(config.symbols);
 
-    match pricing::OandaPricing::from_env() {
-        Ok(source) => {
-            let supervisor = pricing::Pricing::new(
-                source,
-                state.clone(),
-                Duration::from_secs(30),
-                pricing::Backoff::new(Duration::from_secs(1), Duration::from_secs(60)),
-            );
-            tokio::spawn(supervisor.run());
+    match ocd::oanda::OandaClient::from_env() {
+        Ok(client) => {
+            state.set_oanda(client.clone());
+            ocd::candles::spawn(client, state.clone(), tracked);
+            match pricing::OandaPricing::from_env() {
+                Ok(source) => {
+                    let supervisor = pricing::Pricing::new(
+                        source,
+                        state.clone(),
+                        Duration::from_secs(30),
+                        pricing::Backoff::new(Duration::from_secs(1), Duration::from_secs(60)),
+                    );
+                    tokio::spawn(supervisor.run());
+                }
+                Err(error) => tracing::warn!("price stream disabled: {error}"),
+            }
         }
-        Err(error) => tracing::info!("price stream disabled: {error}"),
+        Err(error) => tracing::info!("OANDA disabled: {error}"),
     }
 
     let listener = TcpListener::bind(&config.bind).await?;

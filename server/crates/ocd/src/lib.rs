@@ -1,7 +1,9 @@
 pub mod auth;
+pub mod candles;
 pub mod config;
 pub mod db;
 pub mod kv;
+pub mod market;
 pub mod oanda;
 pub mod pricing;
 pub mod ws;
@@ -23,6 +25,7 @@ use sqlx::SqlitePool;
 use tokio::sync::broadcast;
 
 use auth::FailureWindow;
+use oanda::OandaClient;
 use pricing::{Interest, LinkState};
 
 /// Everything a `/ws` socket can receive. One channel for kv, ticks and the
@@ -53,6 +56,7 @@ pub struct AppState {
     pub(crate) failures: Arc<Mutex<HashMap<IpAddr, FailureWindow>>>,
     interest: Interest,
     oanda_state: Arc<Mutex<LinkState>>,
+    oanda: Arc<Mutex<Option<OandaClient>>>,
     events: broadcast::Sender<ServerEvent>,
 }
 
@@ -65,6 +69,7 @@ impl AppState {
             failures: Arc::new(Mutex::new(HashMap::new())),
             interest: Interest::default(),
             oanda_state: Arc::new(Mutex::new(LinkState::Down)),
+            oanda: Arc::new(Mutex::new(None)),
             events,
         }
     }
@@ -72,6 +77,15 @@ impl AppState {
     /// Symbols the price stream should cover: `OCD_SYMBOLS` ∪ tab interest.
     pub fn interest(&self) -> Interest {
         self.interest.clone()
+    }
+
+    /// REST client for the proxy endpoints; absent when OANDA is not configured.
+    pub fn oanda(&self) -> Option<OandaClient> {
+        self.oanda.lock().expect("oanda lock").clone()
+    }
+
+    pub fn set_oanda(&self, client: OandaClient) {
+        *self.oanda.lock().expect("oanda lock") = Some(client);
     }
 
     pub(crate) fn announce(&self, event: ServerEvent) {
@@ -105,6 +119,8 @@ pub fn app(state: AppState) -> Router {
         .route("/me", get(auth::me))
         .route("/kv", get(kv::list))
         .route("/kv/{key}", get(kv::get).put(kv::put).delete(kv::delete))
+        .route("/symbols", get(market::symbols))
+        .route("/candles", get(market::candles))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_session,

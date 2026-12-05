@@ -153,6 +153,15 @@ impl Interest {
         all.into_iter().collect()
     }
 
+    /// Whether `OCD_SYMBOLS` asked for this instrument (the M1 cache set).
+    pub fn is_base(&self, instrument: &str) -> bool {
+        self.inner
+            .lock()
+            .expect("interest lock")
+            .base
+            .contains(&oanda::to_instrument(instrument))
+    }
+
     /// A receiver whose `changed()` fires only for later changes.
     pub fn watch(&self) -> watch::Receiver<u64> {
         self.version.subscribe()

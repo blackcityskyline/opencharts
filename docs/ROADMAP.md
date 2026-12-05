@@ -343,7 +343,7 @@ box; deploys are done by the owner.
   heartbeat timeout, reconnect with capped backoff, `state` messages on `/ws`,
   ticks fanned out to subscribed sockets. Test the reconnect state machine
   with a fake stream. — `feat(server): always-on oanda price stream`
-- [ ] **19.3** `GET /api/symbols`, `GET /api/candles` proxying OANDA, with an
+- [x] **19.3** `GET /api/symbols`, `GET /api/candles` proxying OANDA, with an
   M1 cache in SQLite for `OCD_SYMBOLS` (backfill on start, append on close).
   — `feat(server): symbols and candles endpoints`
 - [ ] **19.4** `createOcdMarketData()` in `examples/ocd-adapter/` (REST +
