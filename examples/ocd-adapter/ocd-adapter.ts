@@ -7,6 +7,7 @@ import type {
   Unsubscribe,
 } from "../../src/adapter/types.ts";
 import type { Candle, Symbol } from "../../src/services/schemas.ts";
+import { parseServerAlert, publishServerAlert } from "../../src/ocd/alerts.ts";
 import {
   GRANULARITY,
   fromInstrument,
@@ -140,6 +141,11 @@ export function createOcdMarketData(baseUrl = ""): MarketDataSource {
       }
       if (message.t === "state") {
         setState(serverState((message as StateMessage).oanda));
+        return;
+      }
+      if (message.t === "alert") {
+        const alert = parseServerAlert(message);
+        if (alert) publishServerAlert(alert);
         return;
       }
       if (message.t !== "tick") return;

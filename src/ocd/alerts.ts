@@ -1,0 +1,125 @@
+import { useEffect, useState } from "react";
+
+/**
+ * Server-fired price alerts (docs/BACKEND.md → WebSocket `/ws`).
+ *
+ * When `VITE_OCD=1` the server is the only place alerts fire: the browser
+ * listens for `{"t":"alert"}` instead of re-detecting the same crossing from
+ * ticks (which would show the toast twice). `GET /api/alerts/events` feeds the
+ * alerts tab, so the log survives a reload.
+ */
+
+export interface ServerAlert {
+  id: number;
+  symbol: string;
+  kind: string;
+  price: number;
+  ts: number;
+  message: string;
+}
+
+type Listener = (alert: ServerAlert) => void;
+const listeners = new Set<Listener>();
+
+/** Subscribe to alerts pushed on the ocd socket. */
+export function onServerAlert(listener: Listener): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+/** Hand a parsed `/ws` alert to every listener. */
+export function publishServerAlert(alert: ServerAlert): void {
+  for (const listener of [...listeners]) {
+    try {
+      listener(alert);
+    } catch (error) {
+      console.error("[ocd] alert listener", error);
+    }
+  }
+}
+
+/** Validate a `/ws` message; anything without the alert fields is ignored. */
+export function parseServerAlert(message: unknown): ServerAlert | null {
+  if (typeof message !== "object" || message === null) return null;
+  const value = message as Record<string, unknown>;
+  if (value.t !== "alert" || !isServerAlert(value)) return null;
+  return {
+    id: value.id,
+    symbol: value.symbol,
+    kind: value.kind,
+    price: value.price,
+    ts: value.ts,
+    message: value.message,
+  };
+}
+
+function isServerAlert(value: unknown): value is ServerAlert {
+  if (typeof value !== "object" || value === null) return false;
+  const alert = value as Record<string, unknown>;
+  return (
+    typeof alert.id === "number" &&
+    typeof alert.symbol === "string" &&
+    typeof alert.kind === "string" &&
+    typeof alert.price === "number" &&
+    typeof alert.ts === "number" &&
+    typeof alert.message === "string"
+  );
+}
+
+/** Whether the in-browser crossing detector should run. */
+export function localAlertsEnabled(env: { VITE_OCD?: string }): boolean {
+  return env.VITE_OCD !== "1";
+}
+
+export function ocdBaseUrl(): string {
+  return import.meta.env.VITE_OCD_URL?.trim() ?? "";
+}
+
+/** Newest first, as the server returns them. */
+export async function fetchAlertEvents(
+  baseUrl = ocdBaseUrl(),
+  limit = 50,
+): Promise<ServerAlert[]> {
+  const response = await fetch(
+    `${baseUrl}/api/alerts/events?limit=${encodeURIComponent(String(limit))}`,
+    { credentials: "include" },
+  );
+  if (!response.ok) throw new Error(`ocd: alerts → ${response.status}`);
+  const body = (await response.json()) as unknown;
+  if (!Array.isArray(body)) return [];
+  return body.filter(isServerAlert);
+}
+
+/**
+ * The log for the alerts tab: fetched once, refreshed when the socket fires.
+ * Empty when the build has no ocd server.
+ */
+export function useAlertLog(limit = 20): ServerAlert[] {
+  const [events, setEvents] = useState<ServerAlert[]>([]);
+
+  useEffect(() => {
+    if (!localAlertsEnabled(import.meta.env)) return;
+    let cancelled = false;
+
+    const load = () => {
+      void fetchAlertEvents(undefined, limit)
+        .then((next) => {
+          if (!cancelled) setEvents(next);
+        })
+        .catch(() => {
+          // Offline: keep whatever the last load returned.
+        });
+    };
+
+    load();
+    const off = onServerAlert(load);
+    return () => {
+      cancelled = true;
+      off();
+    };
+  }, [limit]);
+
+  return events;
+}

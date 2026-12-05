@@ -1,9 +1,21 @@
 //! The alert engine: index from kv, crossings from ticks, cooldown across a
 //! restart, and the always-on interest set.
 
-use ocd::{alerts::Engine, db, AppState, ServerEvent};
-use serde_json::json;
+use std::net::SocketAddr;
+
+use axum::{
+    body::{to_bytes, Body},
+    extract::ConnectInfo,
+    http::{header, Method, Request, StatusCode},
+    response::Response,
+};
+use ocd::{
+    alerts::{AlertEvent, Engine},
+    app, db, AppState, ServerEvent,
+};
+use serde_json::{json, Value};
 use tokio::time::{timeout, Duration};
+use tower::ServiceExt;
 
 const KEY: &str = "oc_drawings_EURUSD";
 
@@ -218,4 +230,100 @@ async fn other_symbols_and_keys_are_left_alone() {
 
 fn engine_state_symbols(state: &AppState) -> Vec<String> {
     state.interest().all()
+}
+
+fn request(method: Method, uri: &str, body: Option<Value>, token: Option<&str>) -> Request<Body> {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if body.is_some() {
+        builder = builder.header(header::CONTENT_TYPE, "application/json");
+    }
+    if let Some(token) = token {
+        builder = builder.header(header::COOKIE, format!("ocd_session={token}"));
+    }
+    let body = body.map_or_else(Body::empty, |value| Body::from(value.to_string()));
+    let mut request = builder.body(body).expect("request");
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
+    request
+}
+
+async fn call(state: &AppState, request: Request<Body>) -> Response {
+    app(state.clone()).oneshot(request).await.expect("router")
+}
+
+async fn login(state: &AppState) -> String {
+    let response = call(
+        state,
+        request(
+            Method::POST,
+            "/api/login",
+            Some(json!({ "password": "secret" })),
+            None,
+        ),
+    )
+    .await;
+    response
+        .headers()
+        .get(header::SET_COOKIE)
+        .expect("set-cookie")
+        .to_str()
+        .expect("ascii")
+        .split(';')
+        .next()
+        .expect("pair")
+        .strip_prefix("ocd_session=")
+        .expect("cookie")
+        .to_owned()
+}
+
+#[tokio::test]
+async fn the_alert_log_is_newest_first_and_respects_the_limit() {
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    for (id, ts) in [("a", 1_000), ("b", 2_000), ("c", 3_000)] {
+        sqlx::query(
+            "INSERT INTO alert_events (drawing_id, symbol, kind, price, ts, message)
+             VALUES (?, 'EURUSD', 'horizontal', 1.2, ?, ?)",
+        )
+        .bind(id)
+        .bind(ts)
+        .bind(format!("alert {id}"))
+        .execute(&state.pool)
+        .await
+        .expect("seed");
+    }
+
+    let token = login(&state).await;
+    let response = call(
+        &state,
+        request(
+            Method::GET,
+            "/api/alerts/events?limit=2",
+            None,
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let bytes = to_bytes(response.into_body(), 1 << 20).await.expect("body");
+    let events: Vec<AlertEvent> = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(
+        events
+            .iter()
+            .map(|e| e.message.as_str())
+            .collect::<Vec<_>>(),
+        ["alert c", "alert b"]
+    );
+}
+
+#[tokio::test]
+async fn the_alert_log_needs_a_session() {
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    let response = call(
+        &state,
+        request(Method::GET, "/api/alerts/events", None, None),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }

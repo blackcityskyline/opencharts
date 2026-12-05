@@ -5,6 +5,7 @@ import { TradingViewTechnicalAnalysis } from "../components/TradingViewWidgets.t
 import { safeStorage } from "../lib/safe-storage.ts";
 import type { PlaceOrderInput } from "../services/schemas.ts";
 import { updateChartPreferences } from "../hooks/useChartPreferences.ts";
+import { useAlertLog } from "../ocd/alerts.ts";
 import { useTradingStore } from "../services/store.tsx";
 import { useTerminal } from "../terminal/use-terminal.ts";
 import { BottomPanel } from "./trading/BottomPanel.tsx";
@@ -127,6 +128,7 @@ export function TradingPage() {
   >("order");
   const [showRightPanel, setShowRightPanel] = useState(true);
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
+  const alertLog = useAlertLog();
   /** The replay setup/transport panel in the bottom bar, toggled from the top glyph. */
   const [replaySetupOpen, setReplaySetupOpen] = useState(false);
 
@@ -401,6 +403,7 @@ export function TradingPage() {
               symbol={selectedSymbol}
               bid={tick?.bid}
               ask={tick?.ask}
+              alerts={alertLog}
               positions={positions || []}
               onPlaceOrder={(order) => {
                 if (oneClick) {

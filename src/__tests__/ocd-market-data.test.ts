@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { runAdapterConformance } from "@/adapter/conformance";
 import type { Candle, Symbol } from "@/services/schemas";
+import { onServerAlert, type ServerAlert } from "@/ocd/alerts";
 import { createOcdMarketData } from "../../examples/ocd-adapter/ocd-adapter.ts";
 
 /**
@@ -172,8 +173,36 @@ describe("ocd market data", () => {
     expect(sockets[0]!.url).toBe("ws://ocd.test/ws");
   });
 
-  it("reports the upstream state and reconnects after the socket drops", async () => {
+  it("hands server alerts to the terminal's alert listeners", async () => {
     const { marketData, sockets } = setup();
+    const seen: ServerAlert[] = [];
+    const stop = onServerAlert((alert) => seen.push(alert));
+    marketData.connect?.();
+    await vi.waitFor(() => expect(sockets[0]!.sent.length).toBeGreaterThan(0));
+
+    sockets[0]!.emit({
+      t: "alert",
+      id: 7,
+      symbol: "EURUSD",
+      kind: "horizontal",
+      price: 1.2,
+      ts: START,
+      message: "EURUSD crossed horizontal at 1.2",
+    });
+    expect(seen).toEqual([
+      {
+        id: 7,
+        symbol: "EURUSD",
+        kind: "horizontal",
+        price: 1.2,
+        ts: START,
+        message: "EURUSD crossed horizontal at 1.2",
+      },
+    ]);
+    stop();
+  });
+
+  it("reports the upstream state and reconnects after the socket drops", async () => {    const { marketData, sockets } = setup();
     marketData.connect?.();
     await vi.waitFor(() => expect(marketData.getConnectionState?.()).toBe("connected"));
 

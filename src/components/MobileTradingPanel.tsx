@@ -7,6 +7,7 @@
 import { useState, useRef, useCallback } from "react";
 import { cn } from "@/lib/utils";
 import { useInstrumentLabels } from "../hooks/useInstrumentLabels.ts";
+import type { ServerAlert } from "../ocd/alerts.ts";
 
 interface MobilePosition {
   id: string;
@@ -43,6 +44,8 @@ interface MobileTradingPanelProps {
   closingPositionId?: string | null;
   /** True while close-all is in flight — disables the Close All button */
   closingAll?: boolean;
+  /** Server-fired alerts, newest first (ocd only). */
+  alerts?: ServerAlert[];
 }
 
 type Tab = "order" | "positions" | "alerts";
@@ -62,6 +65,7 @@ export function MobileTradingPanel({
   onCloseAllPositions,
   closingPositionId = null,
   closingAll = false,
+  alerts = [],
 }: MobileTradingPanelProps) {
   const { formatQty } = useInstrumentLabels();
   const spread = spreadProp ?? ask - bid;
@@ -381,13 +385,27 @@ export function MobileTradingPanel({
 
       {/* ALERTS TAB */}
       {activeTab === "alerts" && (
-        <div className="p-3 space-y-3">
-          <div className="text-center py-8">
-            <p className="text-slate-500 text-sm">Price alerts coming soon</p>
-            <p className="text-xs text-slate-600 mt-1">
-              Set alerts for price levels and get push notifications
-            </p>
-          </div>
+        <div className="p-3 space-y-2">
+          {alerts.length === 0 ? (
+            <div className="text-center py-8">
+              <p className="text-slate-500 text-sm">No alerts fired yet</p>
+              <p className="text-xs text-slate-600 mt-1">
+                Alerts armed on a drawing appear here, even with the tab closed
+              </p>
+            </div>
+          ) : (
+            alerts.map((alert) => (
+              <div key={alert.id} className="rounded-lg bg-slate-800/60 px-3 py-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-mono text-slate-200">{alert.symbol}</span>
+                  <span className="text-slate-500">
+                    {new Date(alert.ts * 1000).toLocaleTimeString()}
+                  </span>
+                </div>
+                <p className="mt-1 text-xs text-slate-400">{alert.message}</p>
+              </div>
+            ))
+          )}
         </div>
       )}
     </div>

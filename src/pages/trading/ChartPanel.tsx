@@ -44,6 +44,7 @@ import {
   playAlertBeep,
 } from "../../lib/chart-plugins/drawing-tools/line-alerts.ts";
 import { DrawingToolsManager } from "../../lib/chart-plugins/drawing-tools/manager.ts";
+import { localAlertsEnabled } from "../../ocd/alerts.ts";
 import { CrosshairHighlightPrimitive } from "../../lib/chart-plugins/highlight-bar-crosshair/highlight-bar-crosshair.ts";
 import { SessionBreaks } from "../../lib/chart-plugins/session-breaks/session-breaks.ts";
 import { SessionHighlighting } from "../../lib/chart-plugins/session-highlighting/session-highlighting.ts";
@@ -2184,6 +2185,9 @@ export function ChartPanel({
   const alertFiredRef = useRef<Map<string, number>>(new Map());
   useEffect(() => {
     if (!tick) return;
+    // In an ocd build the server fires the alert and sends `{"t":"alert"}`;
+    // detecting it here too would double the toast.
+    if (!localAlertsEnabled(import.meta.env)) return;
     const mid = (tick.bid + tick.ask) / 2;
     const prev = alertMidRef.current;
     alertMidRef.current = mid;

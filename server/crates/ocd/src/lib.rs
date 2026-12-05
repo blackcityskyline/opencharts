@@ -130,6 +130,7 @@ pub fn app(state: AppState) -> Router {
         .route("/kv/{key}", get(kv::get).put(kv::put).delete(kv::delete))
         .route("/symbols", get(market::symbols))
         .route("/candles", get(market::candles))
+        .route("/alerts/events", get(alerts::events))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_session,

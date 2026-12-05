@@ -1,5 +1,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { toast } from "@/services/toast.ts";
+import { onServerAlert } from "./alerts.ts";
 import { startOcdSync } from "./sync.ts";
 
 /**
@@ -44,6 +46,13 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
     if (status !== "ready" || import.meta.env.VITE_OCD !== "1") return;
     return startOcdSync(baseUrl);
   }, [status, baseUrl]);
+
+  // The server fires alerts, so the toast comes from its event, not from the
+  // chart's local crossing detector (20.3).
+  useEffect(() => {
+    if (status !== "ready") return;
+    return onServerAlert((alert) => toast.info("Price alert", alert.message));
+  }, [status]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();

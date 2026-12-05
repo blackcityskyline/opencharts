@@ -365,7 +365,7 @@ box; deploys are done by the owner.
   persisted; `alert_events` table; `{"t":"alert"}` on `/ws`; the symbol joins
   the always-on stream while it has an armed alert. — `feat(server): line
   alerts fire with every tab closed`
-- [ ] **20.3** Client: when ocd is present, the toast comes from the server
+- [x] **20.3** Client: when ocd is present, the toast comes from the server
   event, not from the local detector (no double toast); `GET
   /api/alerts/events` feeds an alert log, which replaces "Price alerts coming
   soon" in `MobileTradingPanel`. — `feat(ocd): server alerts in the terminal`

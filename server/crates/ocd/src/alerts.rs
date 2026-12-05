@@ -8,14 +8,67 @@
 
 use std::collections::{HashMap, HashSet};
 
+use axum::{
+    extract::{Query, State},
+    Json,
+};
+use oc_core::alerts::{detect_crossings, line_price_at, DrawingLine};
+use serde::{Deserialize, Serialize};
+
 use crate::{
+    auth::ApiError,
     now_seconds,
     oanda::{from_instrument, to_instrument},
     AppState, ServerEvent,
 };
-use oc_core::alerts::{detect_crossings, line_price_at, DrawingLine};
 
 const DRAWING_PREFIX: &str = "oc_drawings_";
+
+/// One fired alert, as `/api/alerts/events` and `/ws` report it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AlertEvent {
+    pub id: i64,
+    pub symbol: String,
+    pub kind: String,
+    pub price: f64,
+    pub ts: i64,
+    pub message: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct EventsQuery {
+    pub limit: Option<usize>,
+}
+
+/// Newest first; the log the terminal shows in the alerts tab.
+pub async fn events(
+    State(state): State<AppState>,
+    Query(query): Query<EventsQuery>,
+) -> Result<Json<Vec<AlertEvent>>, ApiError> {
+    let limit = query.limit.unwrap_or(50).clamp(1, 500) as i64;
+    let rows: Vec<(i64, String, String, f64, i64, String)> = sqlx::query_as(
+        "SELECT id, symbol, kind, price, ts, message FROM alert_events
+         ORDER BY ts DESC, id DESC LIMIT ?",
+    )
+    .bind(limit)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+
+    Ok(Json(
+        rows.into_iter()
+            .map(|(id, symbol, kind, price, ts, message)| AlertEvent {
+                id,
+                symbol,
+                kind,
+                price,
+                ts,
+                message,
+            })
+            .collect(),
+    ))
+}
 
 /// Per-symbol state, rebuilt from the kv store as drawings change.
 pub struct Engine {
