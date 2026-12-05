@@ -173,6 +173,37 @@ describe("ocd storage driver", () => {
     expect(JSON.parse(localStorage.getItem("ocd.queue") ?? "[]")).toHaveLength(0);
   });
 
+  it("a new device does not overwrite a key the server already has", async () => {
+    const storage = createOcdStorage("http://ocd.test");
+    const key = "oc_indicators";
+    server.records.set(key, { value: "from-device-a", rev: 4 });
+    // Device B has a stale copy and no rev (it never pulled this key).
+    localStorage.setItem("oc_indicators", "stale-device-b");
+
+    await storage.set(key, "stale-device-b");
+
+    expect(server.records.get(key)).toEqual({ value: "from-device-a", rev: 4 });
+    expect(await storage.get(key)).toBe("from-device-a");
+  });
+
+  it("a new device uploads the drawings the server lacks, server ids win", async () => {
+    const storage = createOcdStorage("http://ocd.test");
+    const key = "oc_drawings_EURUSD";
+    server.records.set(key, { value: JSON.stringify([{ id: "a", v: 1 }]), rev: 2 });
+
+    await storage.set(
+      key,
+      JSON.stringify([{ id: "b", v: 1 }, { id: "a", v: 9 }]),
+    );
+
+    const saved = server.records.get(key);
+    expect(JSON.parse(saved!.value)).toEqual([
+      { id: "a", v: 1 },
+      { id: "b", v: 1 },
+    ]);
+    expect(saved!.rev).toBe(3);
+  });
+
   it("serves the cache when the server is unreachable", async () => {
     const storage = createOcdStorage("http://ocd.test");
     const key = "oc_indicators";

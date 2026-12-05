@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/services/toast.ts";
 import { onServerAlert } from "./alerts.ts";
@@ -13,7 +13,7 @@ import { startOcdSync } from "./sync.ts";
  * not). The cookie is Secure, so log in over HTTPS.
  */
 
-type Status = "checking" | "ready" | "login" | "offline";
+type Status = "checking" | "syncing" | "ready" | "login" | "offline";
 
 export interface OcdLoginGateProps {
   children: ReactNode;
@@ -26,26 +26,49 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const stopSync = useRef<(() => void) | null>(null);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      stopSync.current?.();
+      stopSync.current = null;
+    };
+  }, []);
+
+  // Sync first, then mount the terminal: the provider writes keys on mount,
+  // and a blind write would overwrite the server (23.6).
+  const enter = useCallback(async () => {
+    setStatus("syncing");
+    if (import.meta.env.VITE_OCD === "1") {
+      const sync = startOcdSync(baseUrl);
+      stopSync.current = sync.stop;
+      await sync.ready;
+    }
+    if (mounted.current) setStatus("ready");
+  }, [baseUrl]);
 
   useEffect(() => {
     let cancelled = false;
-    fetch(`${baseUrl}/api/me`, { credentials: "include" })
-      .then((response) => {
-        if (!cancelled) setStatus(response.ok ? "ready" : "login");
-      })
-      .catch(() => {
+    void (async () => {
+      try {
+        const response = await fetch(`${baseUrl}/api/me`, { credentials: "include" });
+        if (cancelled) return;
+        if (!response.ok) {
+          setStatus("login");
+          return;
+        }
+        await enter();
+      } catch {
         if (!cancelled) setStatus("offline");
-      });
+      }
+    })();
     return () => {
       cancelled = true;
     };
-  }, [baseUrl]);
-
-  // Live sync runs only in an ocd build, and only with a valid session.
-  useEffect(() => {
-    if (status !== "ready" || import.meta.env.VITE_OCD !== "1") return;
-    return startOcdSync(baseUrl);
-  }, [status, baseUrl]);
+  }, [baseUrl, enter]);
 
   // The server fires alerts, so the toast comes from its event, not from the
   // chart's local crossing detector (20.3).
@@ -67,7 +90,7 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
       });
       if (response.ok) {
         setPassword("");
-        setStatus("ready");
+        await enter();
         return;
       }
       const body = (await response.json().catch(() => null)) as {
@@ -85,8 +108,10 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
 
   return (
     <div className="flex h-full w-full items-center justify-center bg-background text-foreground">
-      {status === "checking" ? (
-        <p className="text-xs text-muted-foreground">Connecting…</p>
+      {status === "checking" || status === "syncing" ? (
+        <p className="text-xs text-muted-foreground">
+          {status === "syncing" ? "Syncing…" : "Connecting…"}
+        </p>
       ) : (
         <form
           onSubmit={submit}

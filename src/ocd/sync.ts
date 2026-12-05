@@ -63,7 +63,13 @@ function deviceKeys(): Array<[string, string]> {
   return entries;
 }
 
-export function startOcdSync(baseUrl = ""): () => void {
+export interface OcdSync {
+  /** Resolves after the first pull; the terminal mounts only then. */
+  ready: Promise<void>;
+  stop: () => void;
+}
+
+export function startOcdSync(baseUrl = ""): OcdSync {
   let socket: WebSocket | null = null;
   let stopped = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
@@ -77,19 +83,18 @@ export function startOcdSync(baseUrl = ""): () => void {
     return (await response.json()) as Array<{ key: string }>;
   }
 
-  /** First login against an empty server keeps this device's work. */
+  /** First login uploads only what the server does not already have. */
   async function uploadDevice(): Promise<void> {
     try {
       if (safeGet(UPLOADED_KEY) != null) return;
-      const keys = await listKeys();
-      if (keys.length === 0) {
-        for (const [key, value] of deviceKeys()) {
-          await request(`/api/kv/${encodeURIComponent(key)}`, {
-            method: "PUT",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ value }),
-          });
-        }
+      const existing = new Set((await listKeys()).map((entry) => entry.key));
+      for (const [key, value] of deviceKeys()) {
+        if (existing.has(key)) continue;
+        await request(`/api/kv/${encodeURIComponent(key)}`, {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ value }),
+        });
       }
       safeSet(UPLOADED_KEY, "1");
     } catch {
@@ -109,7 +114,7 @@ export function startOcdSync(baseUrl = ""): () => void {
     }
   }
 
-  async function onOpen(): Promise<void> {
+  async function initial(): Promise<void> {
     await uploadDevice();
     await pull();
   }
@@ -118,7 +123,8 @@ export function startOcdSync(baseUrl = ""): () => void {
     if (stopped) return;
     socket = new WebSocket(websocketUrl(baseUrl));
     socket.onopen = () => {
-      void onOpen();
+      // A reconnect picks up whatever changed while the socket was down.
+      void pull();
     };
     socket.onmessage = (event) => {
       let message: { t?: unknown; key?: unknown };
@@ -142,13 +148,20 @@ export function startOcdSync(baseUrl = ""): () => void {
     };
   }
 
+  // Pull before the terminal mounts: the provider writes keys on mount, and
+  // those writes must see the server's revs (23.6). Resolves even when the
+  // server is unreachable, so an offline tab still opens.
+  const ready = initial().catch(() => {});
   connect();
 
-  return () => {
-    stopped = true;
-    if (retry != null) clearTimeout(retry);
-    socket?.close();
-    socket = null;
+  return {
+    ready,
+    stop: () => {
+      stopped = true;
+      if (retry != null) clearTimeout(retry);
+      socket?.close();
+      socket = null;
+    },
   };
 }
 

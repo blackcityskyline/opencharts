@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDemoAdapter } from "@/adapter/demo";
 import { setAdapter } from "@/adapter/registry";
 import { safeStorage } from "@/lib/safe-storage";
-import { onKvChange, startOcdSync } from "@/ocd/sync";
+import { onKvChange, startOcdSync, type OcdSync } from "@/ocd/sync";
 
 class FakeSocket {
   static last: FakeSocket | null = null;
@@ -23,12 +23,12 @@ interface Call {
   body?: string;
 }
 
-let stop: (() => void) | undefined;
+let sync: OcdSync | undefined;
 let restore: (() => void) | undefined;
 
 afterEach(() => {
-  stop?.();
-  stop = undefined;
+  sync?.stop();
+  sync = undefined;
   restore?.();
   restore = undefined;
   vi.unstubAllGlobals();
@@ -63,7 +63,8 @@ describe("ocd live sync", () => {
     safeStorage.setItem("watchlist_favorites", '["EURUSD"]');
     safeStorage.setItem("tf_EURUSD", "15m");
 
-    stop = startOcdSync("http://ocd.test");
+    sync = startOcdSync("http://ocd.test");
+    await sync.ready;
     FakeSocket.last?.onopen?.();
     await flush();
     await flush();
@@ -77,8 +78,9 @@ describe("ocd live sync", () => {
 
     // A second connection does not upload again.
     calls.length = 0;
-    stop();
-    stop = startOcdSync("http://ocd.test");
+    sync.stop();
+    sync = startOcdSync("http://ocd.test");
+    await sync.ready;
     FakeSocket.last?.onopen?.();
     await flush();
     await flush();
@@ -100,7 +102,8 @@ describe("ocd live sync", () => {
     const seen: string[] = [];
     const off = onKvChange((key) => seen.push(key));
 
-    stop = startOcdSync("http://ocd.test");
+    sync = startOcdSync("http://ocd.test");
+    await sync.ready;
     FakeSocket.last?.onmessage?.({ data: JSON.stringify({ t: "kv", key: "oc_indicators", rev: 2 }) });
     await flush();
 
@@ -112,5 +115,39 @@ describe("ocd live sync", () => {
     await flush();
     expect(seen).toEqual(["oc_indicators"]);
     off();
+  });
+
+  it("first login uploads only keys the server does not have", async () => {
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const calls: Call[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const method = init?.method ?? "GET";
+        calls.push({ url, method, body: init?.body as string | undefined });
+        if (method === "GET" && url.includes("/api/kv?")) {
+          return new Response(JSON.stringify([{ key: "oc_indicators" }]), { status: 200 });
+        }
+        if (method === "GET") {
+          return new Response(JSON.stringify({ key: "oc_indicators", value: "from-server", rev: 2 }), {
+            status: 200,
+          });
+        }
+        return new Response(JSON.stringify({ rev: 1 }), { status: 200 });
+      }),
+    );
+    safeStorage.setItem("oc_indicators", "stale-local");
+    safeStorage.setItem("oc_drawings_EURUSD", JSON.stringify([{ id: "b" }]));
+
+    const handle = startOcdSync("http://ocd.test");
+    sync = handle;
+    await handle.ready;
+
+    const puts = calls
+      .filter((call) => call.method === "PUT")
+      .map((call) => decodeURIComponent(call.url.split("/api/kv/")[1] ?? ""));
+    // `oc_indicators` exists on the server, so the stale local copy stays home.
+    expect(puts).toEqual(["oc_drawings_EURUSD"]);
   });
 });

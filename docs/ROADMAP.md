@@ -433,7 +433,7 @@ is the planner's decision, not test weakening.
   stored or logged error in `notifier.rs` and `webpush.rs`. Test: notifier
   against a closed local port → the returned error does not contain the
   token. — `fix(server): never log the bot token`
-- [ ] **23.6** A second device overwrites the server: writes made before sync
+- [x] **23.6** A second device overwrites the server: writes made before sync
   (`context.tsx` writes `oc_indicators` on mount) go out as blind PUTs without
   `baseRev`. Rules: (a) the terminal mounts only after `startOcdSync` has
   pulled; (b) the driver never sends a PUT for a key it holds no rev for

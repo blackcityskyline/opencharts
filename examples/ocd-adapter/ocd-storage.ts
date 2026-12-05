@@ -36,6 +36,7 @@ type QueuedSet = { op: "set"; key: string; value: string };
 type QueuedRemove = { op: "remove"; key: string };
 type Queued = QueuedSet | QueuedRemove;
 
+const DRAWING_PREFIX = "oc_drawings_";
 const CACHE = "ocd.cache:";
 const REV = "ocd.rev:";
 const QUEUE = "ocd.queue";
@@ -97,6 +98,36 @@ export function mergeValues(serverValue: string, localValue: string): string {
   return localValue;
 }
 
+/**
+ * A write from a device with no known rev: the server value wins, except that
+ * drawings the server does not have are added (by id). `null` means "nothing
+ * to send".
+ */
+export function mergeForNewDevice(
+  key: string,
+  serverValue: string,
+  localValue: string,
+): string | null {
+  if (!key.startsWith(DRAWING_PREFIX)) return null;
+  try {
+    const server: unknown = JSON.parse(serverValue);
+    const local: unknown = JSON.parse(localValue);
+    if (
+      !Array.isArray(server) ||
+      !Array.isArray(local) ||
+      !server.every(isRow) ||
+      !local.every(isRow)
+    ) {
+      return null;
+    }
+    const ids = new Set(server.map((row) => row.id));
+    const added = local.filter((row) => !ids.has(row.id));
+    return added.length === 0 ? null : JSON.stringify([...server, ...added]);
+  } catch {
+    return null;
+  }
+}
+
 function isRow(value: unknown): value is { id: string } {
   return (
     typeof value === "object" &&
@@ -134,15 +165,45 @@ export function createOcdStorage(baseUrl = ""): StorageDriver {
     }
   }
 
+  /** The server's copy, `null` when absent, or the network error. */
+  async function loadRemote(key: string): Promise<KvRecord | null | Error> {
+    try {
+      const response = await fetch(url(key), { credentials: "include" });
+      if (response.status === 404) return null;
+      if (!response.ok) return new Error(`ocd: GET ${key} → ${response.status}`);
+      const record = (await response.json()) as KvRecord;
+      writeCache(key, record.value, record.rev);
+      return record;
+    } catch (error) {
+      return error instanceof Error ? error : new Error(String(error));
+    }
+  }
+
   async function syncSet(key: string, value: string): Promise<boolean> {
     let payload = value;
+    let rev = readRev(key);
+
+    // A device that has never read this key must not write blindly: ask first,
+    // and let the server win. Drawings only add ids the server lacks (23.6).
+    if (rev === undefined) {
+      const remote = await loadRemote(key);
+      if (remote instanceof Error) return false;
+      if (remote) {
+        rev = remote.rev;
+        const merged = mergeForNewDevice(key, remote.value, value);
+        if (merged === null) return true;
+        payload = merged;
+      }
+    }
+
     // Two merges are enough for the single-user case; more would mean writers
     // are racing in a tight loop and the queue is the safer place.
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const result = await putOnce(key, payload, readRev(key));
+      const result = await putOnce(key, payload, rev);
       if (result === "conflict") {
         const current = safeStorage.getItem(cacheKey(key));
         payload = mergeValues(current ?? "null", payload);
+        rev = readRev(key);
         continue;
       }
       if (result instanceof Error) return false;
