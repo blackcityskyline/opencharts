@@ -35,12 +35,7 @@ import { toast } from "../../services/toast.ts";
 import type { Timeframe } from "./constants.ts";
 import { CHART_COLORS } from "./constants.ts";
 import { visibleOnInterval } from "./indicator-visibility.ts";
-import {
-  fitPaneHeights,
-  MIN_INDICATOR_PANE_HEIGHT,
-  MIN_PRICE_PANE_HEIGHT,
-  splitPaneStretch,
-} from "./pane-layout.ts";
+import { fitPaneHeights } from "./pane-layout.ts";
 import { toIndicatorCandles } from "./utils.ts";
 
 /**
@@ -383,7 +378,15 @@ export function useIndicators(
 
       const output = computeFor(instance, plugin)(candles, instance.params, ctx);
       const series: RenderedSeries[] = (output.series ?? []).map((spec) => {
-        const scale = pinnedScaleId(instance, root.uid, spec.scale);
+        // A pane of its own uses that pane's right scale, so the library's
+        // value-axis drag (price zoom) works there exactly as on the candles.
+        // Custom ids like "rsi" left the pane's right scale empty, and the
+        // axis widget ignores drags on an empty scale.
+        const scale = pinnedScaleId(
+          instance,
+          root.uid,
+          placement !== "overlay" ? "right" : spec.scale,
+        );
         const api = addSpecSeries(chart, spec, paneIndex, scale.id, seriesLook(instance.style, spec.key));
         if (scale.hidden) group.pane?.priceScale(scale.id).applyOptions({ visible: false });
         return { key: spec.key, api, levels: [] };
@@ -463,15 +466,12 @@ export function useIndicators(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chartRef, candleSeriesRef, key, isDark, chartEpoch]);
 
-  // ── Resize panes after a separator or axis drag ────────────
+  // ── Clamp the pane budget after a separator drag ────────────
   // The library drags pane separators itself and exposes no resize event, so
   // the budget is enforced when the pointer is released: without this a drag
-  // could starve the candles or push the panes past their share.
-  //
-  // The library's value-axis drag only rescales prices, so an indicator pane
-  // could not be resized by its axis. Take that gesture over on indicator
-  // panes: the drag moves height between the pane and the price pane, and the
-  // price axis keeps its zoom.
+  // could starve the candles or push the panes past their share. The value axis
+  // is left to the library, which zooms the hovered pane's price scale exactly
+  // like the price pane.
   useEffect(() => {
     const chart = chartRef.current;
     const candleSeries = candleSeriesRef.current;
@@ -479,109 +479,33 @@ export function useIndicators(
     const element = chart.chartElement();
     if (typeof element?.addEventListener !== "function") return;
 
-    const pricePane = () => chart.panes().find((pane) => pane.getSeries().includes(candleSeries));
-
-    const entries = () => {
+    const clamp = () => {
+      const pricePane = chart.panes().find((pane) => pane.getSeries().includes(candleSeries));
+      if (!pricePane) return;
       const groups = new Map<string, IPaneApi<Time>>();
       for (const rendered of renderedRef.current) {
         if (rendered.pane) groups.set(rendered.rootUid, rendered.pane);
       }
-      return [...groups.entries()];
-    };
+      const entries = [...groups.entries()];
+      if (entries.length === 0) return;
 
-    // Fit `heights` into the budget, apply the ratios and keep them for the
-    // next rebuild.
-    const settle = (heights: number[]) => {
-      const price = pricePane();
-      const list = entries();
-      if (!price || list.length === 0) return;
       const chartHeight = element.clientHeight || 400;
-      const fit = fitPaneHeights(chartHeight, heights);
-      price.setStretchFactor(fit.priceHeight);
-      list.forEach(([, pane], i) => pane.setStretchFactor(fit.heights[i]!));
+      const fit = fitPaneHeights(
+        chartHeight,
+        entries.map(([, pane]) => pane.getHeight()),
+      );
+      pricePane.setStretchFactor(fit.priceHeight);
+      entries.forEach(([, pane], i) => pane.setStretchFactor(fit.heights[i]!));
       // Keep the clamped numbers: the next rebuild starts from what is on
       // screen rather than from the size the drag asked for.
-      list.forEach(([rootUid], i) => paneHeightsRef.current.set(rootUid, fit.heights[i]!));
+      entries.forEach(([rootUid], i) => paneHeightsRef.current.set(rootUid, fit.heights[i]!));
     };
 
-    // A separator drag has already written the layout, so its heights are
-    // current by pointer-up.
-    const settleScreen = () => settle(entries().map(([, pane]) => pane.getHeight()));
-
-    let drag: {
-      pane: IPaneApi<Time>;
-      price: IPaneApi<Time>;
-      startY: number;
-      paneStretch: number;
-      priceStretch: number;
-      pixelStretch: number;
-    } | null = null;
-
-    const axisDragStart = (event: MouseEvent) => {
-      if (event.button !== 0) return;
-      const box = element.getBoundingClientRect();
-      // The axis is everything right of the pane; a drag there is ours.
-      if (event.clientX - box.left < chart.timeScale().width()) return;
-      const y = event.clientY - box.top;
-      let top = 0;
-      let pane: IPaneApi<Time> | null = null;
-      for (const candidate of chart.panes()) {
-        const height = candidate.getHeight();
-        if (y >= top && y < top + height) {
-          pane = candidate;
-          break;
-        }
-        top += height + 1; // + separator row
-      }
-      const price = pricePane();
-      if (!pane || !price || pane === price) return;
-      const totalStretch = pane.getStretchFactor() + price.getStretchFactor();
-      const totalHeight = pane.getHeight() + price.getHeight();
-      drag = {
-        pane,
-        price,
-        startY: event.clientY,
-        paneStretch: pane.getStretchFactor(),
-        priceStretch: price.getStretchFactor(),
-        // Move in stretch units: the panes are sized by ratio, not by pixel.
-        pixelStretch: totalHeight > 0 ? totalStretch / totalHeight : 1,
-      };
-      event.preventDefault();
-      event.stopPropagation();
-    };
-
-    const axisDragMove = (event: MouseEvent) => {
-      if (!drag) return;
-      const next = splitPaneStretch(
-        drag.paneStretch,
-        drag.priceStretch,
-        (event.clientY - drag.startY) * drag.pixelStretch,
-        MIN_INDICATOR_PANE_HEIGHT * drag.pixelStretch,
-        MIN_PRICE_PANE_HEIGHT * drag.pixelStretch,
-      );
-      drag.pane.setStretchFactor(next.pane);
-      drag.price.setStretchFactor(next.price);
-    };
-
-    const axisDragEnd = () => {
-      if (!drag) return;
-      drag = null;
-      // The drag just wrote stretch factors; the laid-out heights still show
-      // the previous frame in a background tab, so settle from the ratios.
-      settle(entries().map(([, pane]) => pane.getStretchFactor()));
-    };
-
-    element.addEventListener("pointerup", settleScreen);
-    element.addEventListener("pointercancel", settleScreen);
-    element.addEventListener("mousedown", axisDragStart, true);
-    window.addEventListener("mousemove", axisDragMove);
-    window.addEventListener("mouseup", axisDragEnd);
+    element.addEventListener("pointerup", clamp);
+    element.addEventListener("pointercancel", clamp);
     return () => {
-      element.removeEventListener("pointerup", settleScreen);
-      element.removeEventListener("pointercancel", settleScreen);
-      element.removeEventListener("mousedown", axisDragStart, true);
-      window.removeEventListener("mousemove", axisDragMove);
-      window.removeEventListener("mouseup", axisDragEnd);
+      element.removeEventListener("pointerup", clamp);
+      element.removeEventListener("pointercancel", clamp);
     };
   }, [chartRef, candleSeriesRef, chartEpoch, key]);
 
