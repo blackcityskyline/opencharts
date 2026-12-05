@@ -15,4 +15,3 @@ dist-lib
 # agent loop
 .agent-loop/
 scripts/agent-loop/config.env
-docs/escalations/
