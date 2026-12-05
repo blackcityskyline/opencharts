@@ -382,10 +382,49 @@ impl OandaEnv {
         }
     }
 
-    fn base_url(self) -> &'static str {
+    pub(crate) fn base_url(self) -> &'static str {
         match self {
             Self::Practice => "https://api-fxpractice.oanda.com",
         }
+    }
+}
+
+/// The practice credentials every OANDA client needs, read once per connect.
+#[derive(Debug, Clone)]
+pub struct Credentials {
+    token: String,
+    account: String,
+    env: OandaEnv,
+}
+
+impl Credentials {
+    /// Reads `OANDA_TOKEN`, `OANDA_ACCOUNT_ID` and `OANDA_ENV` at call time.
+    pub fn from_env() -> Result<Self, OandaError> {
+        let lookup = |key: &str| std::env::var(key).ok();
+        let token = lookup("OANDA_TOKEN")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| OandaError("OANDA_TOKEN is required".to_owned()))?;
+        let account = lookup("OANDA_ACCOUNT_ID")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| OandaError("OANDA_ACCOUNT_ID is required".to_owned()))?;
+        let env = OandaEnv::from_env_value(lookup("OANDA_ENV").as_deref())?;
+        Ok(Self {
+            token,
+            account,
+            env,
+        })
+    }
+
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
+    pub fn account(&self) -> &str {
+        &self.account
+    }
+
+    pub fn env(&self) -> OandaEnv {
+        self.env
     }
 }
 
@@ -409,15 +448,12 @@ impl OandaClient {
 
     /// Reads `OANDA_TOKEN`, `OANDA_ACCOUNT_ID` and `OANDA_ENV` at call time.
     pub fn from_env() -> Result<Self, OandaError> {
-        let lookup = |key: &str| std::env::var(key).ok();
-        let token = lookup("OANDA_TOKEN")
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| OandaError("OANDA_TOKEN is required".to_owned()))?;
-        let account = lookup("OANDA_ACCOUNT_ID")
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| OandaError("OANDA_ACCOUNT_ID is required".to_owned()))?;
-        let env = OandaEnv::from_env_value(lookup("OANDA_ENV").as_deref())?;
-        Ok(Self::new(token, account, env))
+        let credentials = Credentials::from_env()?;
+        Ok(Self::new(
+            credentials.token,
+            credentials.account,
+            credentials.env,
+        ))
     }
 
     async fn get<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, OandaError> {

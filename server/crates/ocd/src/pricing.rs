@@ -1,0 +1,517 @@
+//! Always-on OANDA pricing stream (docs/BACKEND.md → WebSocket `/ws`).
+//!
+//! The stream covers `OCD_SYMBOLS` plus whatever the open tabs asked for. It
+//! reconnects with capped exponential backoff, treats silence longer than the
+//! heartbeat window as a dead connection, and announces a `state` event on
+//! every transition. Ticks go into the same broadcast channel as kv changes;
+//! each socket filters them by its own `interest` set.
+
+use std::{
+    collections::{BTreeSet, HashMap},
+    future::Future,
+    pin::Pin,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use serde::Deserialize;
+use tokio::sync::{mpsc, watch};
+
+use crate::{now_seconds, oanda, AppState, ServerEvent};
+
+pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+/// Lines from the pricing stream; `Err` means the connection died.
+pub type LineFeed = mpsc::Receiver<Result<String, String>>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkState {
+    Connected,
+    Reconnecting,
+    Down,
+}
+
+impl LinkState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Connected => "connected",
+            Self::Reconnecting => "reconnecting",
+            Self::Down => "down",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tick {
+    /// OANDA instrument form (`EUR_USD`).
+    pub instrument: String,
+    pub bid: f64,
+    pub ask: f64,
+    pub ts: i64,
+}
+
+/// Reconnect delay: `base`, doubling, capped.
+#[derive(Debug, Clone)]
+pub struct Backoff {
+    base: Duration,
+    cap: Duration,
+    attempts: u32,
+}
+
+impl Backoff {
+    pub fn new(base: Duration, cap: Duration) -> Self {
+        Self {
+            base,
+            cap,
+            attempts: 0,
+        }
+    }
+
+    pub fn delay(&mut self) -> Duration {
+        let factor = 1u32 << self.attempts.min(10);
+        self.attempts = self.attempts.saturating_add(1);
+        (self.base * factor).min(self.cap)
+    }
+
+    pub fn reset(&mut self) {
+        self.attempts = 0;
+    }
+}
+
+// ── Interest ──────────────────────────────────────────────
+
+#[derive(Default)]
+struct InterestInner {
+    base: BTreeSet<String>,
+    clients: HashMap<String, usize>,
+}
+
+/// `OCD_SYMBOLS` ∪ every open tab's `interest`, in OANDA form.
+#[derive(Clone)]
+pub struct Interest {
+    inner: Arc<Mutex<InterestInner>>,
+    /// Bumped whenever the effective set may have changed. A `watch` channel
+    /// rather than `Notify`: a change before the supervisor starts must not
+    /// look like a change after it did.
+    version: watch::Sender<u64>,
+}
+
+impl Default for Interest {
+    fn default() -> Self {
+        let (version, _) = watch::channel(0);
+        Self {
+            inner: Arc::new(Mutex::new(InterestInner::default())),
+            version,
+        }
+    }
+}
+
+impl Interest {
+    pub fn set_base(&self, instruments: impl IntoIterator<Item = String>) {
+        let mut inner = self.inner.lock().expect("interest lock");
+        inner.base = instruments
+            .into_iter()
+            .map(|s| oanda::to_instrument(&s))
+            .collect();
+        drop(inner);
+        self.bump();
+    }
+
+    /// Reference-counted so one tab closing does not unsub the other.
+    pub fn add(&self, instruments: &[String]) {
+        {
+            let mut inner = self.inner.lock().expect("interest lock");
+            for instrument in instruments {
+                *inner
+                    .clients
+                    .entry(oanda::to_instrument(instrument))
+                    .or_default() += 1;
+            }
+        }
+        self.bump();
+    }
+
+    pub fn remove(&self, instruments: &[String]) {
+        {
+            let mut inner = self.inner.lock().expect("interest lock");
+            for instrument in instruments {
+                let key = oanda::to_instrument(instrument);
+                match inner.clients.get_mut(&key) {
+                    Some(count) if *count > 1 => *count -= 1,
+                    _ => {
+                        inner.clients.remove(&key);
+                    }
+                }
+            }
+        }
+        self.bump();
+    }
+
+    pub fn all(&self) -> Vec<String> {
+        let inner = self.inner.lock().expect("interest lock");
+        let mut all: BTreeSet<String> = inner.base.clone();
+        all.extend(inner.clients.keys().cloned());
+        all.into_iter().collect()
+    }
+
+    /// A receiver whose `changed()` fires only for later changes.
+    pub fn watch(&self) -> watch::Receiver<u64> {
+        self.version.subscribe()
+    }
+
+    fn bump(&self) {
+        self.version.send_modify(|version| *version += 1);
+    }
+}
+
+// ── Stream source ─────────────────────────────────────────
+
+pub trait PriceSource: Send + Sync + 'static {
+    fn connect(&self, instruments: Vec<String>) -> BoxFuture<Result<LineFeed, String>>;
+}
+
+/// Real OANDA `/pricing/stream`.
+pub struct OandaPricing {
+    http: reqwest::Client,
+    base: &'static str,
+    token: String,
+    account: String,
+}
+
+impl OandaPricing {
+    pub fn from_env() -> Result<Self, oanda::OandaError> {
+        let credentials = oanda::Credentials::from_env()?;
+        Ok(Self {
+            http: reqwest::Client::new(),
+            base: credentials.env().base_url(),
+            token: credentials.token().to_owned(),
+            account: credentials.account().to_owned(),
+        })
+    }
+}
+
+impl PriceSource for OandaPricing {
+    fn connect(&self, instruments: Vec<String>) -> BoxFuture<Result<LineFeed, String>> {
+        let http = self.http.clone();
+        let token = self.token.clone();
+        let account = self.account.clone();
+        let base = self.base;
+        Box::pin(async move {
+            let url = format!(
+                "{base}/v3/accounts/{account}/pricing/stream?instruments={}",
+                instruments.join(",")
+            );
+            let response = http
+                .get(url)
+                .bearer_auth(token)
+                .send()
+                .await
+                .map_err(|error| error.to_string())?;
+            if !response.status().is_success() {
+                return Err(format!("OANDA pricing stream: {}", response.status()));
+            }
+            let (sender, receiver) = mpsc::channel(256);
+            tokio::spawn(read_lines(response, sender));
+            Ok(receiver)
+        })
+    }
+}
+
+async fn read_lines(mut response: reqwest::Response, sender: mpsc::Sender<Result<String, String>>) {
+    let mut buffer = String::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                buffer.push_str(&String::from_utf8_lossy(&chunk));
+                while let Some(position) = buffer.find('\n') {
+                    let line: String = buffer.drain(..=position).collect();
+                    let line = line.trim();
+                    if line.is_empty() {
+                        continue;
+                    }
+                    if sender.send(Ok(line.to_owned())).await.is_err() {
+                        return;
+                    }
+                }
+            }
+            Ok(None) => break,
+            Err(error) => {
+                let _ = sender.send(Err(error.to_string())).await;
+                break;
+            }
+        }
+    }
+}
+
+// ── Line parsing ──────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct StreamMessage {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    time: Option<String>,
+    #[serde(default)]
+    instrument: Option<String>,
+    #[serde(default)]
+    bids: Option<Vec<PriceSide>>,
+    #[serde(default)]
+    asks: Option<Vec<PriceSide>>,
+}
+
+#[derive(Deserialize)]
+struct PriceSide {
+    price: String,
+}
+
+/// `PRICE` lines become ticks; `HEARTBEAT` and anything unknown are ignored.
+pub fn parse_line(line: &str) -> Option<Tick> {
+    let message: StreamMessage = serde_json::from_str(line).ok()?;
+    if message.kind != "PRICE" {
+        return None;
+    }
+    let instrument = message.instrument?;
+    let bid = message.bids?.first()?.price.parse::<f64>().ok()?;
+    let ask = message.asks?.first()?.price.parse::<f64>().ok()?;
+    Some(Tick {
+        instrument,
+        bid,
+        ask,
+        ts: message
+            .time
+            .as_deref()
+            .and_then(oanda::to_epoch_seconds)
+            .unwrap_or_else(now_seconds),
+    })
+}
+
+// ── Supervisor ────────────────────────────────────────────
+
+pub struct Pricing<S> {
+    source: S,
+    state: AppState,
+    heartbeat: Duration,
+    backoff: Backoff,
+}
+
+impl<S: PriceSource> Pricing<S> {
+    pub fn new(source: S, state: AppState, heartbeat: Duration, backoff: Backoff) -> Self {
+        Self {
+            source,
+            state,
+            heartbeat,
+            backoff,
+        }
+    }
+
+    pub async fn run(mut self) {
+        let interest = self.state.interest();
+        let mut changes = interest.watch();
+        loop {
+            let instruments = interest.all();
+            if instruments.is_empty() {
+                self.state.set_oanda_state(LinkState::Down);
+                let _ = changes.changed().await;
+                continue;
+            }
+
+            match self.source.connect(instruments.clone()).await {
+                Ok(mut feed) => {
+                    self.state.set_oanda_state(LinkState::Connected);
+                    self.backoff.reset();
+                    self.consume(&mut feed, &mut changes).await;
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "OANDA pricing stream did not connect");
+                }
+            }
+
+            self.state.set_oanda_state(LinkState::Reconnecting);
+            let delay = self.backoff.delay();
+            tokio::select! {
+                _ = tokio::time::sleep(delay) => {}
+                _ = changes.changed() => {}
+            }
+        }
+    }
+
+    async fn consume(&self, feed: &mut LineFeed, changes: &mut watch::Receiver<u64>) {
+        loop {
+            tokio::select! {
+                _ = changes.changed() => return,
+                line = tokio::time::timeout(self.heartbeat, feed.recv()) => match line {
+                    Ok(Some(Ok(line))) => {
+                        if let Some(tick) = parse_line(&line) {
+                            self.state.announce(ServerEvent::Tick {
+                                instrument: tick.instrument,
+                                bid: tick.bid,
+                                ask: tick.ask,
+                                ts: tick.ts,
+                            });
+                        }
+                    }
+                    Ok(Some(Err(error))) => {
+                        tracing::warn!(%error, "OANDA pricing stream dropped");
+                        return;
+                    }
+                    Ok(None) => return,
+                    Err(_) => {
+                        tracing::warn!("OANDA pricing heartbeat timed out");
+                        return;
+                    }
+                },
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::VecDeque, time::Duration};
+
+    use tokio::sync::broadcast;
+
+    use super::*;
+
+    #[test]
+    fn backoff_doubles_and_stops_at_the_cap() {
+        let mut backoff = Backoff::new(Duration::from_millis(100), Duration::from_millis(800));
+        let delays: Vec<u64> = (0..5).map(|_| backoff.delay().as_millis() as u64).collect();
+        assert_eq!(delays, [100, 200, 400, 800, 800]);
+        backoff.reset();
+        assert_eq!(backoff.delay(), Duration::from_millis(100));
+    }
+
+    #[test]
+    fn parses_price_lines_and_ignores_heartbeats() {
+        let price = r#"{"type":"PRICE","time":"2024-01-01T00:00:00.123456789Z","instrument":"EUR_USD","bids":[{"price":"1.10000"}],"asks":[{"price":"1.10020"}]}"#;
+        assert_eq!(
+            parse_line(price),
+            Some(Tick {
+                instrument: "EUR_USD".to_owned(),
+                bid: 1.1,
+                ask: 1.1002,
+                ts: 1_704_067_200,
+            })
+        );
+        assert_eq!(
+            parse_line(r#"{"type":"HEARTBEAT","time":"2024-01-01T00:00:00Z"}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn interest_unions_the_base_and_every_tab() {
+        let interest = Interest::default();
+        interest.set_base(["EUR_USD".to_owned()]);
+        interest.add(&["XAUUSD".to_owned(), "eurusd".to_owned()]);
+        interest.add(&["EURUSD".to_owned()]);
+        assert_eq!(interest.all(), ["EUR_USD", "XAU_USD"]);
+
+        interest.remove(&["EURUSD".to_owned()]);
+        assert_eq!(interest.all(), ["EUR_USD", "XAU_USD"]);
+        interest.remove(&["EURUSD".to_owned()]);
+        assert_eq!(interest.all(), ["EUR_USD", "XAU_USD"]);
+        interest.remove(&["XAUUSD".to_owned()]);
+        assert_eq!(interest.all(), ["EUR_USD"]);
+    }
+
+    // A fake stream lets the reconnect loop be tested without OANDA.
+    struct FakeSource {
+        calls: Arc<Mutex<Vec<Vec<String>>>>,
+        feeds: Arc<Mutex<VecDeque<LineFeed>>>,
+    }
+
+    impl PriceSource for FakeSource {
+        fn connect(&self, instruments: Vec<String>) -> BoxFuture<Result<LineFeed, String>> {
+            let calls = self.calls.clone();
+            let feeds = self.feeds.clone();
+            Box::pin(async move {
+                calls.lock().expect("calls").push(instruments);
+                feeds
+                    .lock()
+                    .expect("feeds")
+                    .pop_front()
+                    .ok_or_else(|| "no more fake streams".to_owned())
+            })
+        }
+    }
+
+    type FeedSender = mpsc::Sender<Result<String, String>>;
+
+    fn fake() -> (FakeSource, FeedSender, FeedSender) {
+        let (first_sender, first_feed) = mpsc::channel(8);
+        let (second_sender, second_feed) = mpsc::channel(8);
+        let source = FakeSource {
+            calls: Arc::new(Mutex::new(Vec::new())),
+            feeds: Arc::new(Mutex::new(VecDeque::from([first_feed, second_feed]))),
+        };
+        (source, first_sender, second_sender)
+    }
+
+    async fn next_matching(
+        events: &mut broadcast::Receiver<ServerEvent>,
+        mut predicate: impl FnMut(&ServerEvent) -> bool,
+    ) -> ServerEvent {
+        loop {
+            let event = tokio::time::timeout(Duration::from_secs(2), events.recv())
+                .await
+                .expect("event in time")
+                .expect("channel open");
+            if predicate(&event) {
+                return event;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn reconnects_with_the_same_instruments_after_the_stream_drops() {
+        let state = AppState::new(crate::db::open_memory().await.expect("db"), "secret");
+        state.interest().set_base(["EUR_USD".to_owned()]);
+        let mut events = state.subscribe();
+        let (source, first, _second) = fake();
+        let calls = source.calls.clone();
+
+        let running = tokio::spawn(
+            Pricing::new(
+                source,
+                state,
+                Duration::from_millis(200),
+                Backoff::new(Duration::from_millis(1), Duration::from_millis(5)),
+            )
+            .run(),
+        );
+
+        next_matching(
+            &mut events,
+            |event| matches!(event, ServerEvent::State { oanda } if *oanda == LinkState::Connected),
+        )
+        .await;
+
+        first
+            .send(Ok(r#"{"type":"PRICE","time":"2024-01-01T00:00:00Z","instrument":"EUR_USD","bids":[{"price":"1.1"}],"asks":[{"price":"1.2"}]}"#.to_owned()))
+            .await
+            .expect("tick");
+        next_matching(&mut events, |event| {
+            matches!(event, ServerEvent::Tick { .. })
+        })
+        .await;
+
+        // Dropping the sender closes the feed, as a dropped connection would.
+        drop(first);
+        next_matching(&mut events, |event| {
+            matches!(event, ServerEvent::State { oanda } if *oanda == LinkState::Reconnecting)
+        })
+        .await;
+        next_matching(
+            &mut events,
+            |event| matches!(event, ServerEvent::State { oanda } if *oanda == LinkState::Connected),
+        )
+        .await;
+
+        let calls = calls.lock().expect("calls");
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0], ["EUR_USD"]);
+        assert_eq!(calls[0], calls[1]);
+        running.abort();
+    }
+}

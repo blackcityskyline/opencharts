@@ -157,10 +157,15 @@ async fn a_write_reaches_every_other_client() {
     assert_eq!(response.status(), StatusCode::OK);
 
     for socket in [&mut first, &mut second] {
-        let message = timeout(Duration::from_secs(5), socket.next_text())
-            .await
-            .expect("kv message arrived");
-        assert_eq!(message["t"], "kv");
+        let message = loop {
+            let message = timeout(Duration::from_secs(5), socket.next_text())
+                .await
+                .expect("kv message arrived");
+            // The socket opens with its upstream state; the kv follows.
+            if message["t"] == "kv" {
+                break message;
+            }
+        };
         assert_eq!(message["key"], "oc_probe");
         assert_eq!(message["rev"], 1);
     }

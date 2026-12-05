@@ -339,7 +339,7 @@ box; deploys are done by the owner.
   `NON_FX` mapping, `priceTickSize` from the string form. Port the cases of
   `src/__tests__/oanda-adapter.test.ts` into `server/fixtures/oanda.json`, read
   by both test suites. — `feat(server): oanda rest client with shared fixtures`
-- [ ] **19.2** Pricing stream for `OCD_SYMBOLS` ∪ client interest, running 24/7:
+- [x] **19.2** Pricing stream for `OCD_SYMBOLS` ∪ client interest, running 24/7:
   heartbeat timeout, reconnect with capped backoff, `state` messages on `/ws`,
   ticks fanned out to subscribed sockets. Test the reconnect state machine
   with a fake stream. — `feat(server): always-on oanda price stream`

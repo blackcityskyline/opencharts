@@ -3,6 +3,7 @@ pub mod config;
 pub mod db;
 pub mod kv;
 pub mod oanda;
+pub mod pricing;
 pub mod ws;
 
 use std::{
@@ -22,7 +23,26 @@ use sqlx::SqlitePool;
 use tokio::sync::broadcast;
 
 use auth::FailureWindow;
-use kv::Event;
+use pricing::{Interest, LinkState};
+
+/// Everything a `/ws` socket can receive. One channel for kv, ticks and the
+/// upstream state, so a tab sees them in the order they happened.
+#[derive(Debug, Clone)]
+pub enum ServerEvent {
+    Kv {
+        key: String,
+        rev: i64,
+    },
+    Tick {
+        instrument: String,
+        bid: f64,
+        ask: f64,
+        ts: i64,
+    },
+    State {
+        oanda: LinkState,
+    },
+}
 
 /// Everything a handler needs: the database, the one password, the login
 /// throttle and the kv change channel. Cloned per request; internals are shared.
@@ -31,27 +51,45 @@ pub struct AppState {
     pub pool: SqlitePool,
     pub(crate) password: Arc<str>,
     pub(crate) failures: Arc<Mutex<HashMap<IpAddr, FailureWindow>>>,
-    events: broadcast::Sender<Event>,
+    interest: Interest,
+    oanda_state: Arc<Mutex<LinkState>>,
+    events: broadcast::Sender<ServerEvent>,
 }
 
 impl AppState {
     pub fn new(pool: SqlitePool, password: impl Into<String>) -> Self {
-        let (events, _) = broadcast::channel(64);
+        let (events, _) = broadcast::channel(256);
         Self {
             pool,
             password: password.into().into(),
             failures: Arc::new(Mutex::new(HashMap::new())),
+            interest: Interest::default(),
+            oanda_state: Arc::new(Mutex::new(LinkState::Down)),
             events,
         }
     }
 
-    pub(crate) fn announce(&self, event: Event) {
+    /// Symbols the price stream should cover: `OCD_SYMBOLS` ∪ tab interest.
+    pub fn interest(&self) -> Interest {
+        self.interest.clone()
+    }
+
+    pub(crate) fn announce(&self, event: ServerEvent) {
         // No receivers is fine: every tab closed, nothing to wake.
         let _ = self.events.send(event);
     }
 
-    pub(crate) fn subscribe(&self) -> broadcast::Receiver<Event> {
+    pub(crate) fn subscribe(&self) -> broadcast::Receiver<ServerEvent> {
         self.events.subscribe()
+    }
+
+    pub(crate) fn set_oanda_state(&self, state: LinkState) {
+        *self.oanda_state.lock().expect("oanda state lock") = state;
+        self.announce(ServerEvent::State { oanda: state });
+    }
+
+    pub(crate) fn oanda_state(&self) -> LinkState {
+        *self.oanda_state.lock().expect("oanda state lock")
     }
 }
 

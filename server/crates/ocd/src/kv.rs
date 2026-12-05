@@ -13,7 +13,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::{auth::ApiError, now_seconds, AppState};
+use crate::{auth::ApiError, now_seconds, AppState, ServerEvent};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,12 +44,6 @@ pub struct PutBody {
     value: String,
     #[serde(default)]
     base_rev: Option<i64>,
-}
-
-#[derive(Clone)]
-pub(crate) struct Event {
-    pub(crate) key: String,
-    pub(crate) rev: i64,
 }
 
 pub async fn list(
@@ -148,7 +142,7 @@ pub async fn put(
         }
     };
     tx.commit().await.map_err(ApiError::internal)?;
-    state.announce(Event {
+    state.announce(ServerEvent::Kv {
         key: key.clone(),
         rev,
     });
@@ -167,7 +161,7 @@ pub async fn delete(
     let Some(rev) = rev else {
         return Err(not_found());
     };
-    state.announce(Event { key, rev });
+    state.announce(ServerEvent::Kv { key, rev });
     Ok(StatusCode::NO_CONTENT)
 }
 

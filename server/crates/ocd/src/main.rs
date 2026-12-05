@@ -1,6 +1,6 @@
-use std::{net::SocketAddr, process::ExitCode};
+use std::{net::SocketAddr, process::ExitCode, time::Duration};
 
-use ocd::{app, config::Config, db, AppState};
+use ocd::{app, config::Config, db, pricing, AppState};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
@@ -22,6 +22,21 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::from_env()?;
     let pool = db::open(&config.db).await?;
     let state = AppState::new(pool, config.password);
+    state.interest().set_base(config.symbols);
+
+    match pricing::OandaPricing::from_env() {
+        Ok(source) => {
+            let supervisor = pricing::Pricing::new(
+                source,
+                state.clone(),
+                Duration::from_secs(30),
+                pricing::Backoff::new(Duration::from_secs(1), Duration::from_secs(60)),
+            );
+            tokio::spawn(supervisor.run());
+        }
+        Err(error) => tracing::info!("price stream disabled: {error}"),
+    }
+
     let listener = TcpListener::bind(&config.bind).await?;
     tracing::info!(bind = %config.bind, "ocd listening");
     axum::serve(

@@ -7,6 +7,8 @@ pub struct Config {
     pub bind: String,
     pub db: PathBuf,
     pub password: String,
+    /// `OCD_SYMBOLS`, OANDA form; empty means "only what tabs ask for".
+    pub symbols: Vec<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -36,6 +38,16 @@ impl Config {
                 .unwrap_or_else(|| "/data/ocd.sqlite".to_owned())
                 .into(),
             password,
+            symbols: lookup("OCD_SYMBOLS")
+                .map(|value| {
+                    value
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|symbol| !symbol.is_empty())
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default(),
         })
     }
 }
