@@ -28,6 +28,12 @@ if [ ! -f "$CERTS/fullchain.pem" ]; then
   chmod 600 "$CERTS/privkey.pem"
 fi
 
+if [ ! -f "$SRC/deploy/.env.api" ]; then
+  echo "deploy/.env.api is missing: copy deploy/.env.api.example and fill" >&2
+  echo "OCD_PASSWORD, OANDA_TOKEN and OANDA_ACCOUNT_ID before deploying." >&2
+  exit 1
+fi
+
 cd "$SRC/deploy"
 docker compose pull
 SITE_DIR="$SITE" docker compose up -d

@@ -212,4 +212,8 @@ curl -fsSk https://<host>:3443/api/health   # through nginx; self-signed cert
 ```
 
 `deploy.sh` pulls both images before `up`, so a new `ocd` build from `main`
-arrives with the next deploy.
+arrives with the next deploy. It refuses to run without `deploy/.env.api`.
+
+The static site does not depend on the API: nginx resolves `api` at request
+time, so an `ocd` restart or crash makes `/api/` answer 502 while the terminal
+still loads, and a new container is picked up without restarting nginx.

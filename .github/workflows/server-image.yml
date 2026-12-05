@@ -45,6 +45,15 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-musl-
 
+      # The gate runs before anything is pushed: a red test or lint means the
+      # job fails here and `:latest` keeps pointing at the last good image.
+      - name: Server gate
+        working-directory: server
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+
       - name: Build the static binary
         working-directory: server
         env:

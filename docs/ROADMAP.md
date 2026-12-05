@@ -518,7 +518,7 @@ is the planner's decision, not test weakening.
 
 ### Deploy
 
-- [ ] **23.21** The API must not take the static site down: nginx resolves `api`
+- [x] **23.21** The API must not take the static site down: nginx resolves `api`
   at request time (`resolver 127.0.0.11` + variable upstream) and answers 502
   for `/api` while `ocd` is down; `deploy.sh` stops with a clear message when
   `deploy/.env.api` is missing; `server-image.yml` runs the server gate before
