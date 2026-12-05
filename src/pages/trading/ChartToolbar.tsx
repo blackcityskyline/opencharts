@@ -554,6 +554,13 @@ export function ChartToolbarTools({
   stayInDrawingMode = false,
   onToggleStayInDrawingMode,
 }: ChartToolbarProps) {
+  // Choosing a panel must also show it: with the side panel hidden these
+  // buttons used to set the selection and change nothing on screen.
+  const pickPanel = (panel: "order" | "dom" | "watchlist" | "news" | "tv-analysis") => {
+    onRightPanel(panel);
+    if (!showRightPanel) onToggleRightPanel();
+  };
+
   return (
     <div className="flex items-center gap-0.5">
       {/* Chart layout templates (save/load/autosave) */}
@@ -633,19 +640,19 @@ export function ChartToolbarTools({
         icon={ArrowUpDown}
         tooltip="Order Panel"
         active={showRightPanel && rightPanel === "order"}
-        onClick={() => onRightPanel("order")}
+        onClick={() => pickPanel("order")}
       />
       <ToolButton
         icon={Layers}
         tooltip="Depth of Market"
         active={showRightPanel && rightPanel === "dom"}
-        onClick={() => onRightPanel("dom")}
+        onClick={() => pickPanel("dom")}
       />
       <ToolButton
         icon={Star}
         tooltip="Watchlist"
         active={showRightPanel && rightPanel === "watchlist"}
-        onClick={() => onRightPanel("watchlist")}
+        onClick={() => pickPanel("watchlist")}
       />
       {/* The news panel is sample data; a live broker must not show it. */}
       {!isHyperliquidMode() && (
@@ -653,14 +660,14 @@ export function ChartToolbarTools({
           icon={Newspaper}
           tooltip="News"
           active={showRightPanel && rightPanel === "news"}
-          onClick={() => onRightPanel("news")}
+          onClick={() => pickPanel("news")}
         />
       )}
       <ToolButton
         icon={Gauge}
         tooltip="TradingView Analysis"
         active={showRightPanel && rightPanel === "tv-analysis"}
-        onClick={() => onRightPanel("tv-analysis")}
+        onClick={() => pickPanel("tv-analysis")}
       />
       <div className="h-4 border-l border-border mx-1" />
       <ToolButton

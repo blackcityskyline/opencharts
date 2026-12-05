@@ -1,6 +1,10 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { ChartToolbar, type ChartToolbarProps } from "../pages/trading/ChartToolbar.tsx";
+import {
+  ChartToolbar,
+  ChartToolbarTools,
+  type ChartToolbarProps,
+} from "../pages/trading/ChartToolbar.tsx";
 
 function props(patch: Partial<ChartToolbarProps> = {}): ChartToolbarProps {
   return {
@@ -96,5 +100,47 @@ describe("intervals and chart tools", () => {
       />,
     );
     expect(screen.getByRole("button", { name: "Chart tools" })).toBeInTheDocument();
+  });
+});
+
+describe("right-panel buttons", () => {
+  it("selects the panel each button names", () => {
+    const onRightPanel = vi.fn();
+    render(<ChartToolbarTools {...props({ onRightPanel })} />);
+
+    const expected: Array<[string, string]> = [
+      ["Order Panel", "order"],
+      ["Depth of Market", "dom"],
+      ["Watchlist", "watchlist"],
+      ["News", "news"],
+      ["TradingView Analysis", "tv-analysis"],
+    ];
+    for (const [title, panel] of expected) {
+      fireEvent.click(screen.getByTitle(title));
+      expect(onRightPanel).toHaveBeenLastCalledWith(panel);
+    }
+  });
+
+  it("reveals the side panel when it is hidden", () => {
+    const onRightPanel = vi.fn();
+    const onToggleRightPanel = vi.fn();
+    render(
+      <ChartToolbarTools
+        {...props({ onRightPanel, onToggleRightPanel, showRightPanel: false })}
+      />,
+    );
+    fireEvent.click(screen.getByTitle("Depth of Market"));
+    expect(onRightPanel).toHaveBeenCalledWith("dom");
+    expect(onToggleRightPanel).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves a visible panel alone and toggles it from its own button", () => {
+    const onToggleRightPanel = vi.fn();
+    render(<ChartToolbarTools {...props({ onToggleRightPanel, showRightPanel: true })} />);
+    fireEvent.click(screen.getByTitle("Watchlist"));
+    expect(onToggleRightPanel).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTitle("Hide side panel"));
+    expect(onToggleRightPanel).toHaveBeenCalledTimes(1);
   });
 });
