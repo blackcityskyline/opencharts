@@ -292,7 +292,7 @@ box; deploys are done by the owner.
   to `main` when `server/**` changed, `FROM scratch` image with CA certs,
   pushed to `ghcr.io/blackcityskyline/ocd:{sha,latest}`. — `ci(server): static
   musl image on ghcr`
-- [ ] **17.4** Deploy wiring: `api` service in `deploy/docker-compose.yml`
+- [x] **17.4** Deploy wiring: `api` service in `deploy/docker-compose.yml`
   (image above, `/data` volume, `mem_limit: 96m`, env from `deploy/.env.api`
   which is gitignored, `.env.api.example` committed); nginx proxies `/api/` and
   `/ws` (upgrade headers) on both 80 and 443; `deploy.sh` pulls the image.

@@ -188,3 +188,25 @@ from then on. If the host's address changes, delete `deploy/certs/` and re-run
 Why it exists: `navigator.clipboard` is only defined in a secure context, and
 `http://192.168.x.x` is not one. Chart snapshot → Copy image silently falls back
 to copying the page link there; over HTTPS it writes the PNG.
+
+### ocd API
+
+The same compose file runs `opencharts-api`, the static `ocd` image CI publishes
+to `ghcr.io/blackcityskyline/ocd:latest`. It listens on 8787 inside the compose
+network only; nginx forwards `/api/` and `/ws` on 3001 and 3443, so the browser
+talks to the origin it already loaded the app from.
+
+Configuration is `deploy/.env.api` (git-ignored). Start from
+`deploy/.env.api.example` and fill in `OCD_PASSWORD` — `ocd` refuses to start
+without it — plus the OANDA practice token and, optionally, Telegram. The SQLite
+file lives in the `ocd-data` volume; `OCD_SYMBOLS` is the always-on watchlist.
+
+```bash
+cd ~/opencharts/deploy
+docker compose logs -f api
+docker compose restart api
+curl -fsS http://<host>:3001/api/health     # through nginx
+```
+
+`deploy.sh` pulls both images before `up`, so a new `ocd` build from `main`
+arrives with the next deploy.

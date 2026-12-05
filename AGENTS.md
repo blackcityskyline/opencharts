@@ -165,6 +165,10 @@ it is a 1.6 GB AMD E1 box that also hosts Nextcloud (deliberately stopped) and A
 ```
 
 - Site: <http://192.168.1.10:3001>, container `opencharts-web` (`nginx:1.27-alpine`), port 3001.
+- API: `opencharts-api` (`ghcr.io/blackcityskyline/ocd:latest`, built by
+  `server-image.yml`), internal port 8787, proxied by nginx as `/api/` and `/ws` on both
+  3001 and 3443. Config in `deploy/.env.api` (git-ignored, template `.env.api.example`),
+  data in the `ocd-data` volume. `deploy.sh` pulls both images.
 - `~/opencharts` = `main`, `~/opencharts-site` = `deploy`. `deploy.sh` mirrors both branches
   with `reset --hard`; history is rewritten by upstream merges and CI force-pushes, so pull
   would fail on any second deploy.

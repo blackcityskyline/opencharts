@@ -29,6 +29,7 @@ if [ ! -f "$CERTS/fullchain.pem" ]; then
 fi
 
 cd "$SRC/deploy"
+docker compose pull
 SITE_DIR="$SITE" docker compose up -d
 
 echo "deployed: http://${IP:-localhost}:3001"
