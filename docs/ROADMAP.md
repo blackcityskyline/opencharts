@@ -280,7 +280,7 @@ box; deploys are done by the owner.
 
 ## 17. Server skeleton
 
-- [ ] **17.1** Cargo workspace in `server/` with crates `oc-core` (lib, no
+- [x] **17.1** Cargo workspace in `server/` with crates `oc-core` (lib, no
   dependencies beyond `serde`) and `ocd` (bin). `ocd` reads config from env
   (BACKEND.md → Configuration), opens SQLite with embedded `sqlx` migrations,
   serves `GET /api/health` → `{"ok":true,"version":…}`. Refuses to start
