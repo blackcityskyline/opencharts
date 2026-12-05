@@ -92,6 +92,19 @@ export async function fetchAlertEvents(
   return body.filter(isServerAlert);
 }
 
+/** Fire one notification through every channel the server has configured. */
+export async function sendTestNotification(
+  baseUrl = ocdBaseUrl(),
+): Promise<{ sent: number }> {
+  const response = await fetch(`${baseUrl}/api/notify/test`, {
+    method: "POST",
+    credentials: "include",
+  });
+  if (!response.ok) throw new Error(`ocd: notify test → ${response.status}`);
+  const body = (await response.json()) as { sent?: unknown };
+  return { sent: typeof body.sent === "number" ? body.sent : 0 };
+}
+
 /**
  * The log for the alerts tab: fetched once, refreshed when the socket fires.
  * Empty when the build has no ocd server.

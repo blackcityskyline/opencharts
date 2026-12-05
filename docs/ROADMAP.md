@@ -375,7 +375,7 @@ box; deploys are done by the owner.
 - [x] **21.1** `Notifier` trait and Telegram implementation (BACKEND.md →
   Notifier): retries, per-symbol rate limit, message format, link. Test with a
   mock HTTP server. — `feat(server): telegram notifications`
-- [ ] **21.2** `POST /api/notify/test` and a "Send test notification" button in
+- [x] **21.2** `POST /api/notify/test` and a "Send test notification" button in
   settings when ocd is present. — `feat(ocd): test notification`
 - [ ] **21.3** Web Push as a second `Notifier`: VAPID keys from env, a
   `push_subscriptions` table, `POST /api/push/subscribe`, a service worker that

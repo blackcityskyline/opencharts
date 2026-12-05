@@ -9,6 +9,8 @@ import {
   X,
 } from "lucide-react";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
+import { sendTestNotification } from "../../ocd/alerts.ts";
+import { toast } from "../../services/toast.ts";
 import { useState, type ReactNode } from "react";
 import { type ChartPreferences, updateChartPreferences } from "../../hooks/useChartPreferences.ts";
 import { useDragOffset } from "../../hooks/useDragOffset.ts";
@@ -425,6 +427,48 @@ function ColorsTab({ prefs, isDark }: { prefs: ChartPreferences; isDark: boolean
   );
 }
 
+export function NotificationTest() {
+  const [busy, setBusy] = useState(false);
+  if (import.meta.env.VITE_OCD !== "1") return null;
+
+  return (
+    <div>
+      <SectionTitle>Notifications</SectionTitle>
+      <p className="pb-2 text-[10px] text-muted-foreground">
+        ocd sends fired alerts through Telegram when the server has it configured.
+      </p>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => {
+          setBusy(true);
+          void sendTestNotification()
+            .then(({ sent }) => {
+              if (sent === 0) {
+                toast.warning(
+                  "No channels",
+                  "Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID on the server",
+                );
+              } else {
+                toast.success("Test sent", `${sent} channel${sent === 1 ? "" : "s"}`);
+              }
+            })
+            .catch((error: unknown) =>
+              toast.error(
+                "Test failed",
+                error instanceof Error ? error.message : "Server unreachable",
+              ),
+            )
+            .finally(() => setBusy(false));
+        }}
+        className="rounded-md border border-border px-3 py-1.5 text-xs text-foreground hover:bg-muted disabled:opacity-50"
+      >
+        {busy ? "Sending…" : "Send test notification"}
+      </button>
+    </div>
+  );
+}
+
 function TradingTab({ prefs }: { prefs: ChartPreferences }) {
   const set = updateChartPreferences;
   return (
@@ -447,6 +491,7 @@ function TradingTab({ prefs }: { prefs: ChartPreferences }) {
         checked={prefs.overlayPositionsOnChart}
         onChange={(v) => set({ overlayPositionsOnChart: v })}
       />
+      <NotificationTest />
     </div>
   );
 }

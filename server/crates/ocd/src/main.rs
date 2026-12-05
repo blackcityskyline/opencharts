@@ -21,10 +21,10 @@ async fn main() -> ExitCode {
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::from_env()?;
     let pool = db::open(&config.db).await?;
-    let state = AppState::new(pool, config.password);
+    let state = AppState::new(pool, config.password).with_notifiers(ocd::notifier::from_env());
     let tracked = config.symbols.clone();
     state.interest().set_base(config.symbols);
-    ocd::alerts::spawn(state.clone(), ocd::notifier::from_env());
+    ocd::alerts::spawn(state.clone(), state.notifiers());
 
     match ocd::oanda::OandaClient::from_env() {
         Ok(client) => {

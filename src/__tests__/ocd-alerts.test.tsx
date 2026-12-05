@@ -1,12 +1,14 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { MobileTradingPanel } from "@/components/MobileTradingPanel";
+import { NotificationTest } from "@/pages/trading/ChartSettingsDialog";
 import {
   fetchAlertEvents,
   localAlertsEnabled,
   parseServerAlert,
+  sendTestNotification,
 } from "@/ocd/alerts";
 
 const ALERT = {
@@ -52,6 +54,44 @@ describe("server alerts", () => {
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("http://ocd.test/api/alerts/events?limit=20");
     expect(init.credentials).toBe("include");
+  });
+
+  it("posts the notifier test and reports the channel count", async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ sent: 2 }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    expect(await sendTestNotification("http://ocd.test")).toEqual({ sent: 2 });
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("http://ocd.test/api/notify/test");
+    expect(init.method).toBe("POST");
+    expect(init.credentials).toBe("include");
+  });
+
+  it("shows the test button only in an ocd build", async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ sent: 1 }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { rerender } = render(<NotificationTest />);
+    expect(screen.queryByRole("button", { name: "Send test notification" })).toBeNull();
+
+    vi.stubEnv("VITE_OCD", "1");
+    rerender(<NotificationTest />);
+    await userEvent.click(screen.getByRole("button", { name: "Send test notification" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    const [url] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("/api/notify/test");
   });
 
   it("shows the alert log in the mobile alerts tab", async () => {

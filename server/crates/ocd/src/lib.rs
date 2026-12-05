@@ -27,6 +27,7 @@ use sqlx::SqlitePool;
 use tokio::sync::broadcast;
 
 use auth::FailureWindow;
+use notifier::Notifier;
 use oanda::OandaClient;
 use pricing::{Interest, LinkState};
 
@@ -67,6 +68,7 @@ pub struct AppState {
     interest: Interest,
     oanda_state: Arc<Mutex<LinkState>>,
     oanda: Arc<Mutex<Option<OandaClient>>>,
+    notifiers: Arc<Vec<Arc<dyn Notifier>>>,
     events: broadcast::Sender<ServerEvent>,
 }
 
@@ -80,6 +82,7 @@ impl AppState {
             interest: Interest::default(),
             oanda_state: Arc::new(Mutex::new(LinkState::Down)),
             oanda: Arc::new(Mutex::new(None)),
+            notifiers: Arc::new(Vec::new()),
             events,
         }
     }
@@ -96,6 +99,16 @@ impl AppState {
 
     pub fn set_oanda(&self, client: OandaClient) {
         *self.oanda.lock().expect("oanda lock") = Some(client);
+    }
+
+    /// Configured notification channels; installed once at startup.
+    pub fn with_notifiers(mut self, notifiers: Vec<Arc<dyn Notifier>>) -> Self {
+        self.notifiers = Arc::new(notifiers);
+        self
+    }
+
+    pub fn notifiers(&self) -> Vec<Arc<dyn Notifier>> {
+        self.notifiers.as_ref().clone()
     }
 
     pub fn announce(&self, event: ServerEvent) {
@@ -132,6 +145,7 @@ pub fn app(state: AppState) -> Router {
         .route("/symbols", get(market::symbols))
         .route("/candles", get(market::candles))
         .route("/alerts/events", get(alerts::events))
+        .route("/notify/test", post(notifier::test))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_session,

@@ -18,6 +18,33 @@ use std::{
 
 use serde::Serialize;
 
+use crate::AppState;
+
+/// Result of `POST /api/notify/test`.
+#[derive(Debug, Serialize)]
+pub struct TestReply {
+    pub sent: usize,
+}
+
+/// Send one message through every configured channel, on demand.
+pub async fn test(
+    axum::extract::State(state): axum::extract::State<AppState>,
+) -> axum::Json<TestReply> {
+    let notifiers = state.notifiers();
+    let notification = Notification {
+        symbol: "TEST".to_owned(),
+        kind: "test".to_owned(),
+        price: 1.0,
+        ts: crate::now_seconds(),
+        message: "ocd test notification".to_owned(),
+        up: true,
+    };
+    notify_all(&notifiers, &notification).await;
+    axum::Json(TestReply {
+        sent: notifiers.len(),
+    })
+}
+
 /// What a channel is told about a fired alert.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Notification {
