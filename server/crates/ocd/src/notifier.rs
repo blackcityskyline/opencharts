@@ -168,7 +168,7 @@ impl Telegram {
         let token = lookup("TELEGRAM_BOT_TOKEN").filter(|value| !value.is_empty())?;
         let chat_id = lookup("TELEGRAM_CHAT_ID").filter(|value| !value.is_empty())?;
         Some(Self {
-            http: reqwest::Client::new(),
+            http: crate::http_client(),
             endpoint: "https://api.telegram.org".to_owned(),
             token,
             chat_id,

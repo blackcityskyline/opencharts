@@ -499,7 +499,7 @@ is the planner's decision, not test weakening.
 - [x] **23.16** One unparseable drawing disables every alert of its symbol.
   Parse drawings one by one; skip and `warn!` the bad one with its id. Test. —
   `fix(server): a bad drawing skips itself, not the symbol`
-- [ ] **23.17** HTTP clients have no timeouts. One `reqwest::Client` builder
+- [x] **23.17** HTTP clients have no timeouts. One `reqwest::Client` builder
   with connect 5 s and request 20 s for REST, Telegram and push; the price
   stream keeps no total timeout but its heartbeat watchdog. —
   `fix(server): timeouts on every outbound request`

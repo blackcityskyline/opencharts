@@ -188,9 +188,78 @@ async fn health() -> Json<Health> {
     })
 }
 
+/// Outbound REST/notifier HTTP: fail in seconds instead of hanging a handler.
+pub fn http_client() -> reqwest::Client {
+    build_http_client(Duration::from_secs(5), Some(Duration::from_secs(20)))
+}
+
+/// The price stream: connecting must not hang, but the response body never
+/// ends, so only the connect is bounded (the heartbeat watchdog covers silence).
+pub fn stream_client() -> reqwest::Client {
+    build_http_client(Duration::from_secs(5), None)
+}
+
+fn build_http_client(connect: Duration, total: Option<Duration>) -> reqwest::Client {
+    let mut builder = reqwest::Client::builder().connect_timeout(connect);
+    if let Some(total) = total {
+        builder = builder.timeout(total);
+    }
+    builder.build().expect("http client")
+}
+
 pub(crate) fn now_seconds() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    async fn silent_server() -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _connection = listener.accept().await;
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        });
+        addr
+    }
+
+    #[tokio::test]
+    async fn a_request_without_an_answer_times_out() {
+        let addr = silent_server().await;
+        let client =
+            build_http_client(Duration::from_millis(200), Some(Duration::from_millis(200)));
+
+        let started = Instant::now();
+        let error = client
+            .get(format!("http://{addr}/"))
+            .send()
+            .await
+            .expect_err("timeout");
+
+        assert!(error.is_timeout());
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn the_stream_client_has_no_total_timeout() {
+        let addr = silent_server().await;
+        let client = build_http_client(Duration::from_millis(200), None);
+
+        let pending = tokio::time::timeout(
+            Duration::from_millis(500),
+            client.get(format!("http://{addr}/")).send(),
+        )
+        .await;
+
+        assert!(pending.is_err(), "the stream request must still be waiting");
+    }
 }

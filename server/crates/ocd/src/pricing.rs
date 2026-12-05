@@ -260,7 +260,7 @@ impl OandaPricing {
     pub fn from_env() -> Result<Self, oanda::OandaError> {
         let credentials = oanda::Credentials::from_env()?;
         Ok(Self {
-            http: reqwest::Client::new(),
+            http: crate::stream_client(),
             base: credentials.env().base_url(),
             token: credentials.token().to_owned(),
             account: credentials.account().to_owned(),

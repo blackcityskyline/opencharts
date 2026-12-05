@@ -59,7 +59,7 @@ impl WebPush {
         let public_key = lookup("VAPID_PUBLIC_KEY").filter(|value| !value.is_empty())?;
         Some(Self {
             pool,
-            http: reqwest::Client::new(),
+            http: crate::http_client(),
             // Secrets often arrive as one env line with escaped newlines.
             private_key: private_key.replace("\\n", "\n"),
             public_key,

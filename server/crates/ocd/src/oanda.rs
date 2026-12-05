@@ -467,7 +467,7 @@ pub struct OandaClient {
 impl OandaClient {
     pub fn new(token: impl Into<String>, account: impl Into<String>, env: OandaEnv) -> Self {
         Self {
-            http: reqwest::Client::new(),
+            http: crate::http_client(),
             base: env.base_url(),
             token: token.into(),
             account: account.into(),
