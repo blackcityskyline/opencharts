@@ -2,12 +2,13 @@ use axum::{
     body::{to_bytes, Body},
     http::{Request, StatusCode},
 };
-use ocd::app;
+use ocd::{app, db, AppState};
 use tower::ServiceExt;
 
 #[tokio::test]
 async fn health_reports_ok_and_version() {
-    let response = app()
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    let response = app(state)
         .oneshot(
             Request::get("/api/health")
                 .body(Body::empty())

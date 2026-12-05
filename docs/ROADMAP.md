@@ -298,7 +298,7 @@ box; deploys are done by the owner.
   `/ws` (upgrade headers) on both 80 and 443; `deploy.sh` pulls the image.
   Update `docs/OPERATIONS.md` and the Deploy section of `AGENTS.md`. —
   `feat(deploy): run ocd behind nginx`
-- [ ] **17.5** Auth: `POST /api/login`, `/api/logout`, `GET /api/me`,
+- [x] **17.5** Auth: `POST /api/login`, `/api/logout`, `GET /api/me`,
   session table, middleware guarding everything except health and login, rate
   limit (BACKEND.md → Auth). Tests: wrong password, lockout, cookie flags,
   guarded route 401. — `feat(server): password login with session cookie`
