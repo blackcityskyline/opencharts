@@ -26,9 +26,11 @@ leaves the client.
   compiles**: CI builds a static `x86_64-unknown-linux-musl` binary and a
   `scratch`-based image; the box pulls and runs it. Target RSS under 50 MB.
 - Single user. No accounts, no multi-tenancy, no horizontal scaling.
-- LAN plus optional remote access (Tailscale). No public exposure without auth.
-- The self-signed certificate on the LAN is not trusted by phones, so service
-  workers and Web Push do not work there. Telegram is the first channel.
+- LAN plus remote access over ZeroTier (already set up on the box). No public
+  exposure, and auth even inside the overlay.
+- The self-signed certificate is not trusted by phones, so service workers and
+  Web Push do not work until that is fixed. Telegram is the first channel, Web
+  Push the second (see Remote access).
 - The adapter contract (`src/adapter/types.ts`) stays the boundary. The
   terminal must not learn about `ocd`; it gets a `MarketDataSource` and a
   `StorageDriver` like any other adapter.
@@ -160,12 +162,28 @@ each through a fixture.
 ## Notifier
 
 Trait `Notifier { async fn send(&self, n: &Notification) -> Result<()> }`,
-implementations: Telegram first, Web Push later (needs a trusted certificate:
-Tailscale `serve` or a real domain). Retries with backoff, one message per
+implementations: Telegram first, Web Push second; every configured channel
+receives every alert. Retries with backoff, one message per
 alert, and a per-symbol rate limit so a whipsaw does not flood the chat.
 
 Message: `EURUSD ↗ crossed trendline 1.08452 · 14:32 MSK` plus a link to
 `OCD_PUBLIC_URL/?symbol=EURUSD`.
+
+## Remote access
+
+The box is reachable over ZeroTier. Web Push and service workers need a secure
+context the phone trusts; a self-signed certificate is not enough. Two ways,
+owner's choice, done by the owner:
+
+1. **Own domain + DNS-01.** An `A` record pointing at the ZeroTier IP (private
+   address, resolves for anyone, reachable only inside the overlay) and a
+   Let's Encrypt certificate issued through the DNS-01 challenge, which needs
+   no inbound port. Works on every device with no setup on the phone.
+2. **Local CA.** Generate a CA, sign the nginx certificate with it, install the
+   CA on each device (Android: user CA; iOS: profile + full trust). No domain,
+   more fiddly per device.
+
+`OCD_PUBLIC_URL` is that address, so notification links open the terminal.
 
 ## Out of scope for now
 

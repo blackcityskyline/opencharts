@@ -4,8 +4,10 @@ Living plan for the terminal UI. Each unchecked line is one commit-sized step:
 implement it, run the gate (`npm run typecheck && npm run lint && npm test`),
 tick the box, commit with the message written next to the step.
 
-The autonomous loop reads this file, takes the first unchecked step, and stops
-when none are left.
+The loop runner (`scripts/agent-loop/loop.sh`, see `docs/PIPELINE.md`) takes
+the first unchecked step, has the agent implement it, runs the gate, ticks the
+box and commits. It stops when none are left or a step escalates. Notes under a
+step: `> hint:` is guidance from the planner, `> blocked:` stops the loop there.
 
 ## Gate (every step)
 
@@ -375,6 +377,13 @@ box; deploys are done by the owner.
   mock HTTP server. — `feat(server): telegram notifications`
 - [ ] **21.2** `POST /api/notify/test` and a "Send test notification" button in
   settings when ocd is present. — `feat(ocd): test notification`
+- [ ] **21.3** Web Push as a second `Notifier`: VAPID keys from env, a
+  `push_subscriptions` table, `POST /api/push/subscribe`, a service worker that
+  only shows notifications (no caching), and a "Enable push on this device"
+  button that explains the trusted-certificate requirement when
+  `PushManager` is missing. Prerequisite (owner, not the agent): the ZeroTier
+  address is served with a certificate the phone trusts (BACKEND.md →
+  Remote access). — `feat(server): web push notifications`
 
 ## 22. Strategy detectors
 

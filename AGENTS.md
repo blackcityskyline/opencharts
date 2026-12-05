@@ -5,6 +5,9 @@ runs a private, self-hosted FX terminal against a live **OANDA v20 practice** fe
 Read `CONTRIBUTING.md` and `docs/ARCHITECTURE.md` first: they are upstream's, they are
 accurate, and this file only adds what the fork changes.
 
+Work arrives as roadmap steps through `scripts/agent-loop/loop.sh`; read
+`docs/PIPELINE.md`. Under the runner you edit files only: no commits, no ticks.
+
 ## Commands
 
 ```bash
