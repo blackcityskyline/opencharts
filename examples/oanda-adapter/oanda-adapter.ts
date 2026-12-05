@@ -49,7 +49,7 @@ const NON_FX: Record<string, string> = {
 };
 
 /** OpenCharts timeframe → OANDA granularity. */
-const GRANULARITY: Record<string, string> = {
+export const GRANULARITY: Record<string, string> = {
   "5s": "S5",
   "10s": "S10",
   "15s": "S15",

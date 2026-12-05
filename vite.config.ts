@@ -21,6 +21,7 @@ function securityHeaders(): Plugin {
       const env = loadEnv(config.mode, config.root, ["VITE_"]);
       const opts = {
         extraConnect: extraConnectFromEnv(env),
+        allowOanda: env.VITE_OCD !== "1",
         allowTradingView: env.VITE_CSP_ALLOW_TRADINGVIEW === "1",
       };
       csp = buildCsp(opts);

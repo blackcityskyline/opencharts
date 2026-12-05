@@ -25,12 +25,11 @@ jobs:
 
       - run: npm ci
 
-      - name: Build (OANDA live FX)
+      - name: Build (ocd market data)
         run: npm run build
         env:
           VITE_ADAPTER: oanda
-          VITE_OANDA_TOKEN: ${{ secrets.OANDA_TOKEN }}
-          VITE_OANDA_ACCOUNT_ID: ${{ secrets.OANDA_ACCOUNT_ID }}
+          VITE_OCD: "1"
 
       - name: Publish dist to the deploy branch
         run: |

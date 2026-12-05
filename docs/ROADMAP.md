@@ -346,7 +346,7 @@ box; deploys are done by the owner.
 - [x] **19.3** `GET /api/symbols`, `GET /api/candles` proxying OANDA, with an
   M1 cache in SQLite for `OCD_SYMBOLS` (backfill on start, append on close).
   — `feat(server): symbols and candles endpoints`
-- [ ] **19.4** `createOcdMarketData()` in `examples/ocd-adapter/` (REST +
+- [x] **19.4** `createOcdMarketData()` in `examples/ocd-adapter/` (REST +
   `/ws` ticks, connection state, symbol interest), passing the market-data
   conformance suite. With `VITE_OCD=1` the build no longer needs or embeds
   `VITE_OANDA_TOKEN`; drop OANDA origins from CSP in that mode and remove the

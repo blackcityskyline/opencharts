@@ -30,6 +30,13 @@ describe("csp", () => {
     }
   });
 
+  it("drops the browser's OANDA hosts in the ocd build", () => {
+    const connect = directive(buildCsp({ allowOanda: false }), "connect-src");
+    expect(connect.some((origin) => origin.includes("oanda.com"))).toBe(false);
+    // The plain build still talks to OANDA directly.
+    expect(directive(buildCsp(), "connect-src")).toContain("https://api-fxpractice.oanda.com");
+  });
+
   it("derives extra origins from env URLs and ignores relative / bad ones", () => {
     const extra = extraConnectFromEnv({
       VITE_GEO_CHECK_URL: "https://geo.example.com/check?x=1",

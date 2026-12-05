@@ -30,9 +30,11 @@ export const HL_CONNECT_ORIGINS: readonly string[] = [
 ];
 
 /**
- * OANDA v20 market-data hosts used by examples/oanda-adapter. Always allowed:
- * the terminal talks to them straight from the browser, and a missing origin
- * fails silently at runtime (the browser only logs a CSP violation).
+ * OANDA v20 market-data hosts used by examples/oanda-adapter. Allowed by
+ * default because the terminal talks to them straight from the browser; the
+ * `VITE_OCD=1` build sets `allowOanda: false` and goes through the server.
+ * A missing origin fails silently at runtime (the browser only logs a CSP
+ * violation).
  */
 export const OANDA_CONNECT_ORIGINS: readonly string[] = [
   "https://api-fxpractice.oanda.com",
@@ -44,6 +46,8 @@ export const OANDA_CONNECT_ORIGINS: readonly string[] = [
 export interface CspOptions {
   /** Extra connect-src origins (already origin-only, e.g. "https://geo.example.com"). */
   extraConnect?: readonly string[];
+  /** Include OANDA hosts. Off for the ocd build: the browser no longer calls OANDA. */
+  allowOanda?: boolean;
   /** Include directives that only work as an HTTP header (frame-ancestors). */
   header?: boolean;
   /** Demo-only escape hatch for the legacy TradingView embed widgets. Off by default. */
@@ -87,7 +91,7 @@ export function buildCsp(opts: CspOptions = {}): string {
   const connect = [
     "'self'",
     ...HL_CONNECT_ORIGINS,
-    ...OANDA_CONNECT_ORIGINS,
+    ...(opts.allowOanda === false ? [] : OANDA_CONNECT_ORIGINS),
     ...(opts.extraConnect ?? []),
   ];
   const tv = opts.allowTradingView === true;

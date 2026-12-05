@@ -1,0 +1,255 @@
+import type {
+  CandleRequest,
+  ConnectionState,
+  MarketDataSource,
+  MarketEvent,
+  OpenChartsAdapter,
+  Unsubscribe,
+} from "../../src/adapter/types.ts";
+import type { Candle, Symbol } from "../../src/services/schemas.ts";
+import {
+  GRANULARITY,
+  fromInstrument,
+  toInstrument,
+} from "../oanda-adapter/oanda-adapter.ts";
+
+/**
+ * Market data through `ocd` (docs/BACKEND.md → Market data).
+ *
+ * The browser talks to the server, never to OANDA: `/api/symbols` and
+ * `/api/candles` proxy REST, `/ws` carries ticks and the upstream state. With
+ * `VITE_OCD=1` the build needs no `VITE_OANDA_TOKEN` at all.
+ *
+ * ```ts
+ * createOcdMarketData("");            // same origin, nginx proxies /api and /ws
+ * createOcdMarketData("https://box:3443");
+ * ```
+ */
+
+interface TickMessage {
+  t: "tick";
+  symbol: string;
+  bid: number;
+  ask: number;
+  ts?: number;
+}
+
+interface StateMessage {
+  t: "state";
+  oanda?: "connected" | "reconnecting" | "down";
+}
+
+type ServerMessage = TickMessage | StateMessage | { t: string };
+
+const RECONNECT_BASE_MS = 1_000;
+const RECONNECT_CAP_MS = 30_000;
+
+function websocketUrl(origin: string): string {
+  if (!origin) {
+    const secure = window.location.protocol === "https:";
+    return `${secure ? "wss" : "ws"}://${window.location.host}/ws`;
+  }
+  return `${origin.replace(/^http/, "ws")}/ws`;
+}
+
+function serverState(oanda: StateMessage["oanda"]): ConnectionState {
+  if (oanda === "connected") return "connected";
+  if (oanda === "reconnecting") return "reconnecting";
+  return "disconnected";
+}
+
+export function createOcdMarketData(baseUrl = ""): MarketDataSource {
+  const origin = baseUrl.trim().replace(/\/+$/, "");
+
+  const get = async <T>(path: string): Promise<T> => {
+    const response = await fetch(`${origin}${path}`, { credentials: "include" });
+    if (!response.ok) throw new Error(`ocd: GET ${path} → ${response.status}`);
+    return (await response.json()) as T;
+  };
+
+  let symbols: Symbol[] | null = null;
+  const handlers = new Set<(event: MarketEvent) => void>();
+  const stateListeners = new Set<(state: ConnectionState) => void>();
+
+  let socket: WebSocket | null = null;
+  let stopped = false;
+  let attempt = 0;
+  let retry: ReturnType<typeof setTimeout> | null = null;
+  let state: ConnectionState = "disconnected";
+  let interest: string[] = [];
+
+  const setState = (next: ConnectionState) => {
+    if (state === next) return;
+    state = next;
+    for (const listener of [...stateListeners]) {
+      try {
+        listener(next);
+      } catch (error) {
+        console.error("[ocd] state listener", error);
+      }
+    }
+  };
+
+  const emit = (event: MarketEvent) => {
+    for (const handler of [...handlers]) {
+      try {
+        handler(event);
+      } catch (error) {
+        console.error("[ocd] subscriber", error);
+      }
+    }
+  };
+
+  const loadSymbols = async (): Promise<Symbol[]> => {
+    if (!symbols) symbols = await get<Symbol[]>("/api/symbols");
+    return symbols;
+  };
+
+  /** Send the current set; before the terminal says anything, stream it all. */
+  const sendInterest = async (target: WebSocket) => {
+    const names = interest.length > 0
+      ? interest
+      : (await loadSymbols()).map((symbol) => symbol.name);
+    if (target.readyState === 1) {
+      target.send(JSON.stringify({ t: "interest", symbols: names.map(toInstrument) }));
+    }
+  };
+
+  const open = () => {
+    if (socket || stopped) return;
+    if (attempt === 0) setState("connecting");
+    else setState("reconnecting");
+
+    const next = new WebSocket(websocketUrl(origin));
+    socket = next;
+
+    next.onopen = () => {
+      attempt = 0;
+      setState("connected");
+      void sendInterest(next).catch((error) =>
+        console.error("[ocd] interest failed", error),
+      );
+    };
+
+    next.onmessage = (event) => {
+      let message: ServerMessage;
+      try {
+        message = JSON.parse(String(event.data)) as ServerMessage;
+      } catch {
+        return;
+      }
+      if (message.t === "state") {
+        setState(serverState((message as StateMessage).oanda));
+        return;
+      }
+      if (message.t !== "tick") return;
+      const tick = message as TickMessage;
+      if (!Number.isFinite(tick.bid) || !Number.isFinite(tick.ask)) return;
+      emit({
+        type: "tick",
+        symbol: fromInstrument(tick.symbol),
+        bid: tick.bid,
+        ask: tick.ask,
+        timestamp: tick.ts == null ? Date.now() : tick.ts * 1000,
+      });
+    };
+
+    next.onclose = () => {
+      if (socket === next) socket = null;
+      if (stopped) return;
+      setState("reconnecting");
+      const delay = Math.min(RECONNECT_CAP_MS, RECONNECT_BASE_MS * 2 ** attempt);
+      attempt += 1;
+      retry = setTimeout(open, delay);
+    };
+  };
+
+  return {
+    supportedIntervals: Object.keys(GRANULARITY),
+
+    getSymbols: () => loadSymbols(),
+
+    getCandles: async (request: CandleRequest): Promise<Candle[]> => {
+      if (!GRANULARITY[request.timeframe]) return [];
+      const params = new URLSearchParams({
+        symbol: request.symbol,
+        timeframe: request.timeframe,
+      });
+      if (request.limit != null) params.set("limit", String(request.limit));
+      if (request.fromMs != null) params.set("fromMs", String(request.fromMs));
+      if (request.toMs != null) params.set("toMs", String(request.toMs));
+
+      const candles = await get<Candle[]>(`/api/candles?${params.toString()}`);
+      // The server trims too; the contract is worth enforcing on this side.
+      return candles.filter(
+        (candle) =>
+          (request.fromMs == null || candle.time * 1000 >= request.fromMs) &&
+          (request.toMs == null || candle.time * 1000 < request.toMs),
+      );
+    },
+
+    subscribe: (handler): Unsubscribe => {
+      handlers.add(handler);
+      return () => {
+        handlers.delete(handler);
+      };
+    },
+
+    // ponytail: one socket per tab would need the sync socket to share this
+    // one; two is two connections, not two bugs.
+    connect: () => {
+      stopped = false;
+      open();
+    },
+
+    disconnect: () => {
+      stopped = true;
+      if (retry != null) clearTimeout(retry);
+      retry = null;
+      socket?.close();
+      socket = null;
+      setState("disconnected");
+    },
+
+    getConnectionState: () => state,
+
+    onConnectionChange: (listener) => {
+      stateListeners.add(listener);
+      listener(state);
+      return () => {
+        stateListeners.delete(listener);
+      };
+    },
+
+    setSymbolInterest: (names: string[]) => {
+      interest = [...new Set(names.map(toInstrument))];
+      if (socket?.readyState === 1) {
+        socket.send(JSON.stringify({ t: "interest", symbols: interest }));
+      }
+    },
+  };
+}
+
+/** Server price feed + the bundled paper-trading engine and ocd storage. */
+export async function createOcdPaperAdapter(baseUrl = ""): Promise<OpenChartsAdapter> {
+  const [{ createDemoAdapter }, engine, { createOcdStorage }] = await Promise.all([
+    import("../../src/adapter/demo.ts"),
+    import("../../src/services/demo/engine.ts"),
+    import("./ocd-storage.ts"),
+  ]);
+
+  const marketData = createOcdMarketData(baseUrl);
+  const paper = createDemoAdapter();
+
+  marketData.subscribe((event) => {
+    if (event.type !== "tick") return;
+    engine.mark(event.symbol, (event.bid + event.ask) / 2);
+  });
+
+  return {
+    name: "ocd-paper",
+    marketData,
+    trading: paper.trading,
+    storage: createOcdStorage(baseUrl),
+  };
+}
