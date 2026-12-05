@@ -40,9 +40,11 @@ const DRAWING_PREFIX = "oc_drawings_";
 const CACHE = "ocd.cache:";
 const REV = "ocd.rev:";
 const QUEUE = "ocd.queue";
+const DELETED = "ocd.deleted:";
 
 const cacheKey = (key: string) => `${CACHE}${key}`;
 const revKey = (key: string) => `${REV}${key}`;
+const deletedKey = (key: string) => `${DELETED}${key}`;
 
 function readRev(key: string): number | undefined {
   const raw = safeStorage.getItem(revKey(key));
@@ -59,6 +61,34 @@ function writeCache(key: string, value: string, rev?: number): void {
 function forget(key: string): void {
   safeStorage.removeItem(cacheKey(key));
   safeStorage.removeItem(revKey(key));
+  safeStorage.removeItem(deletedKey(key));
+}
+
+function rowIds(value: string | null): string[] | null {
+  if (value == null) return null;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return Array.isArray(parsed) && parsed.every(isRow) ? parsed.map((row) => row.id) : null;
+  } catch {
+    return null;
+  }
+}
+
+function readDeleted(key: string): string[] {
+  const parsed = safeStorage.getJSON<string[]>(deletedKey(key), []);
+  return Array.isArray(parsed) ? parsed : [];
+}
+
+/** Remember ids present before a local write but missing after it. */
+function rememberDeleted(key: string, previous: string | null, next: string): void {
+  const before = rowIds(previous);
+  const after = rowIds(next);
+  if (!before || !after) return;
+  const kept = new Set(after);
+  const removed = before.filter((id) => !kept.has(id));
+  if (removed.length === 0) return;
+  const all = new Set([...readDeleted(key), ...removed]);
+  safeStorage.setItem(deletedKey(key), JSON.stringify([...all]));
 }
 
 function readQueue(): Queued[] {
@@ -76,8 +106,16 @@ function enqueue(entry: Queued): void {
   writeQueue(queue);
 }
 
-/** Local change wins per id; values that are not id lists fall back to it too. */
-export function mergeValues(serverValue: string, localValue: string): string {
+/**
+ * Local change wins per id; deletions this device made are not resurrected by
+ * the server row the conflict reported. Values that are not id lists fall back
+ * to the local one.
+ */
+export function mergeValues(
+  serverValue: string,
+  localValue: string,
+  deleted: string[] = [],
+): string {
   try {
     const server: unknown = JSON.parse(serverValue);
     const local: unknown = JSON.parse(localValue);
@@ -87,8 +125,11 @@ export function mergeValues(serverValue: string, localValue: string): string {
       server.every(isRow) &&
       local.every(isRow)
     ) {
+      const dropped = new Set(deleted);
       const byId = new Map<string, { id: string }>();
-      for (const row of server) byId.set(row.id, row);
+      for (const row of server) {
+        if (!dropped.has(row.id)) byId.set(row.id, row);
+      }
       for (const row of local) byId.set(row.id, row);
       return JSON.stringify([...byId.values()]);
     }
@@ -154,7 +195,13 @@ export function createOcdStorage(baseUrl = ""): StorageDriver {
       });
       if (response.status === 409) {
         const body = (await response.json()) as ConflictBody;
-        if (body.current) writeCache(key, body.current.value, body.current.rev);
+        if (body.current) {
+          writeCache(key, body.current.value, body.current.rev);
+        } else {
+          // Deleted server-side: the next attempt must create, not PUT a
+          // stale rev forever (23.7).
+          safeStorage.removeItem(revKey(key));
+        }
         return "conflict";
       }
       if (!response.ok) return new Error(`ocd: PUT ${key} → ${response.status}`);
@@ -202,12 +249,13 @@ export function createOcdStorage(baseUrl = ""): StorageDriver {
       const result = await putOnce(key, payload, rev);
       if (result === "conflict") {
         const current = safeStorage.getItem(cacheKey(key));
-        payload = mergeValues(current ?? "null", payload);
+        payload = mergeValues(current ?? "null", payload, readDeleted(key));
         rev = readRev(key);
         continue;
       }
       if (result instanceof Error) return false;
       writeCache(key, payload, result.rev);
+      safeStorage.removeItem(deletedKey(key));
       return true;
     }
     return false;
@@ -259,6 +307,7 @@ export function createOcdStorage(baseUrl = ""): StorageDriver {
 
     async set(key, value) {
       // Write-through first: a closed tab must not lose the drawing.
+      rememberDeleted(key, safeStorage.getItem(cacheKey(key)), value);
       writeCache(key, value);
       if (!(await syncSet(key, value))) {
         enqueue({ op: "set", key, value });

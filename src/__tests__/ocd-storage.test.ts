@@ -149,7 +149,11 @@ describe("ocd storage driver", () => {
       rev: 2,
     });
 
-    await storage.set(key, JSON.stringify([{ id: "b", v: 2 }, { id: "c", v: 1 }]));
+    // The client writes the whole list; an omitted id is a deletion (23.7).
+    await storage.set(
+      key,
+      JSON.stringify([{ id: "a", v: 1 }, { id: "b", v: 2 }, { id: "c", v: 1 }]),
+    );
 
     const saved = server.records.get(key);
     expect(JSON.parse(saved!.value)).toEqual([
@@ -202,6 +206,47 @@ describe("ocd storage driver", () => {
       { id: "b", v: 1 },
     ]);
     expect(saved!.rev).toBe(3);
+  });
+
+  it("a newer offline write replaces the queued one", async () => {
+    const storage = createOcdStorage("http://ocd.test");
+    const key = "oc_templates";
+    server.fail = true;
+    await storage.set(key, "v1");
+    await storage.set(key, "v2");
+    expect(JSON.parse(localStorage.getItem("ocd.queue") ?? "[]")).toHaveLength(1);
+
+    server.fail = false;
+    expect(await storage.get(key)).toBe("v2");
+    expect(server.records.get(key)?.value).toBe("v2");
+  });
+
+  it("retries as a create when the server deleted the key", async () => {
+    const storage = createOcdStorage("http://ocd.test");
+    const key = "oc_templates";
+    server.records.set(key, { value: "old", rev: 1 });
+    await storage.get(key); // remember rev 1
+    server.records.delete(key); // another device removed it
+
+    await storage.set(key, "new");
+
+    expect(server.records.get(key)?.value).toBe("new");
+    expect(JSON.parse(localStorage.getItem("ocd.queue") ?? "[]")).toHaveLength(0);
+  });
+
+  it("keeps a locally deleted drawing out of a conflict merge", async () => {
+    const storage = createOcdStorage("http://ocd.test");
+    const key = "oc_drawings_EURUSD";
+    const both = JSON.stringify([{ id: "a" }, { id: "b" }]);
+    server.records.set(key, { value: both, rev: 1 });
+    await storage.get(key); // cache and rev 1
+
+    // Another device writes after that read, still holding the drawing.
+    server.records.set(key, { value: both, rev: 2 });
+
+    await storage.set(key, JSON.stringify([{ id: "a" }]));
+
+    expect(JSON.parse(server.records.get(key)!.value)).toEqual([{ id: "a" }]);
   });
 
   it("serves the cache when the server is unreachable", async () => {

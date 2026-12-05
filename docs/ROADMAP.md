@@ -443,7 +443,7 @@ is the planner's decision, not test weakening.
   server lacks. Test: device B with stale `oc_indicators` logs in to a server
   holding A's → server keeps A's value; B's drawings absent on the server are
   uploaded. — `fix(ocd): no blind writes from a new device`
-- [ ] **23.7** Retry queue resurrects old values and gets stuck: a newer `set`
+- [x] **23.7** Retry queue resurrects old values and gets stuck: a newer `set`
   of a key replaces its queued entry; a 409 with `current: null` clears the
   stored rev and retries as a create; merge by id keeps local deletions
   (track ids deleted locally since the last successful write of that key).
