@@ -40,7 +40,17 @@ function securityHeaders(): Plugin {
   };
 }
 
-export default defineConfig({
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, __dirname, ["VITE_"]);
+  // `VITE_*` lands in the public bundle. In an ocd build the browser must not
+  // hold an OANDA token at all: the server proxies the feed.
+  if (env.VITE_OCD === "1" && env.VITE_OANDA_TOKEN) {
+    throw new Error(
+      "VITE_OCD=1 build with VITE_OANDA_TOKEN set: the token would be inlined into public JavaScript. " +
+        "Remove it from .env.local (the OANDA token belongs in deploy/.env.api, server-side only).",
+    );
+  }
+  return {
   // GitHub Pages serves a project site from /<repo>/, so the demo workflow sets
   // BASE_PATH. Local builds and self-hosting stay at the domain root.
   base: process.env.BASE_PATH ?? "/",
@@ -88,4 +98,5 @@ export default defineConfig({
       },
     },
   },
+  };
 });

@@ -457,7 +457,7 @@ is the planner's decision, not test weakening.
   exact pre-18.5 keys. Test: Hyperliquid adapter + existing raw
   `oc_indicators` in storage → `userData.get` returns it. — `fix(storage):
   user data unchanged without ocd`
-- [ ] **23.9** Builds can still inline the OANDA token: `vite.config.ts` fails
+- [x] **23.9** Builds can still inline the OANDA token: `vite.config.ts` fails
   the build when `VITE_OCD=1` and `VITE_OANDA_TOKEN` is set, with a message
   saying why. Add `VAPID_*` to `deploy/.env.api.example`. — `fix(build): ocd
   builds refuse an oanda token`
