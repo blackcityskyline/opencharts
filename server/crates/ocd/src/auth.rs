@@ -168,22 +168,25 @@ pub async fn require_session(
     let Some(token) = cookie_token(request.headers()) else {
         return ApiError::unauthorized().into_response();
     };
-    let now = now_seconds();
-    let expires =
-        match sqlx::query_scalar::<_, i64>("SELECT expires_at FROM sessions WHERE token = ?")
-            .bind(&token)
-            .fetch_optional(&state.pool)
-            .await
-        {
-            Ok(Some(expires)) => expires,
-            Ok(None) => return ApiError::unauthorized().into_response(),
-            Err(error) => return ApiError::internal(error).into_response(),
-        };
-    if expires <= now {
-        return ApiError::unauthorized().into_response();
+    if let Err(error) = session_valid(&state, &token).await {
+        return error.into_response();
     }
     request.extensions_mut().insert(SessionToken(token));
     next.run(request).await
+}
+
+/// The same check the middleware makes, for upgrades that bypass it (`/ws`).
+pub(crate) async fn session_valid(state: &AppState, token: &str) -> Result<(), ApiError> {
+    let now = now_seconds();
+    let expires = sqlx::query_scalar::<_, i64>("SELECT expires_at FROM sessions WHERE token = ?")
+        .bind(token)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    match expires {
+        Some(expires) if expires > now => Ok(()),
+        _ => Err(ApiError::unauthorized()),
+    }
 }
 
 fn is_locked(failures: &Mutex<HashMap<IpAddr, FailureWindow>>, ip: IpAddr, now: i64) -> bool {
@@ -218,7 +221,7 @@ fn constant_time_eq(given: &[u8], expected: &[u8]) -> bool {
     diff == 0 && given.len() == expected.len()
 }
 
-fn cookie_token(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn cookie_token(headers: &HeaderMap) -> Option<String> {
     headers
         .get_all(header::COOKIE)
         .iter()

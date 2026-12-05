@@ -2,6 +2,7 @@ pub mod auth;
 pub mod config;
 pub mod db;
 pub mod kv;
+pub mod ws;
 
 use std::{
     collections::HashMap,
@@ -17,25 +18,39 @@ use axum::{
 };
 use serde::Serialize;
 use sqlx::SqlitePool;
+use tokio::sync::broadcast;
 
 use auth::FailureWindow;
+use kv::Event;
 
 /// Everything a handler needs: the database, the one password, the login
-/// throttle. Cloned per request; the internals are shared.
+/// throttle and the kv change channel. Cloned per request; internals are shared.
 #[derive(Clone)]
 pub struct AppState {
     pub pool: SqlitePool,
     pub(crate) password: Arc<str>,
     pub(crate) failures: Arc<Mutex<HashMap<IpAddr, FailureWindow>>>,
+    events: broadcast::Sender<Event>,
 }
 
 impl AppState {
     pub fn new(pool: SqlitePool, password: impl Into<String>) -> Self {
+        let (events, _) = broadcast::channel(64);
         Self {
             pool,
             password: password.into().into(),
             failures: Arc::new(Mutex::new(HashMap::new())),
+            events,
         }
+    }
+
+    pub(crate) fn announce(&self, event: Event) {
+        // No receivers is fine: every tab closed, nothing to wake.
+        let _ = self.events.send(event);
+    }
+
+    pub(crate) fn subscribe(&self) -> broadcast::Receiver<Event> {
+        self.events.subscribe()
     }
 }
 
@@ -59,6 +74,7 @@ pub fn app(state: AppState) -> Router {
     Router::new()
         .route("/api/health", get(health))
         .route("/api/login", post(auth::login))
+        .route("/ws", get(ws::handler))
         .nest("/api", protected)
         .with_state(state)
 }

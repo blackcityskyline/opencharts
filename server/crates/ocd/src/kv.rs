@@ -46,6 +46,12 @@ pub struct PutBody {
     base_rev: Option<i64>,
 }
 
+#[derive(Clone)]
+pub(crate) struct Event {
+    pub(crate) key: String,
+    pub(crate) rev: i64,
+}
+
 pub async fn list(
     State(state): State<AppState>,
     Query(query): Query<ListQuery>,
@@ -142,6 +148,10 @@ pub async fn put(
         }
     };
     tx.commit().await.map_err(ApiError::internal)?;
+    state.announce(Event {
+        key: key.clone(),
+        rev,
+    });
     Ok(Json(json!({ "rev": rev })).into_response())
 }
 
@@ -149,14 +159,15 @@ pub async fn delete(
     State(state): State<AppState>,
     Path(key): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    let result = sqlx::query("DELETE FROM kv WHERE key = ?")
+    let rev: Option<i64> = sqlx::query_scalar("DELETE FROM kv WHERE key = ? RETURNING rev")
         .bind(&key)
-        .execute(&state.pool)
+        .fetch_optional(&state.pool)
         .await
         .map_err(ApiError::internal)?;
-    if result.rows_affected() == 0 {
+    let Some(rev) = rev else {
         return Err(not_found());
-    }
+    };
+    state.announce(Event { key, rev });
     Ok(StatusCode::NO_CONTENT)
 }
 

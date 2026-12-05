@@ -308,7 +308,7 @@ box; deploys are done by the owner.
 - [x] **18.1** KV store: table + `GET/PUT/DELETE /api/kv/:key`, `GET /api/kv?prefix`,
   `rev` increments per write, `baseRev` mismatch → 409 with current value.
   Tests cover 409 and prefix listing. — `feat(server): key-value store with revisions`
-- [ ] **18.2** `/ws` endpoint with session auth, heartbeat, and the `kv`
+- [x] **18.2** `/ws` endpoint with session auth, heartbeat, and the `kv`
   message broadcast after every successful write. Test: two clients, write via
   HTTP, other client receives `{"t":"kv",…}`. — `feat(server): websocket with kv change events`
 - [ ] **18.3** TS: `examples/ocd-adapter/` with `createOcdStorage(baseUrl)`
