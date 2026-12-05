@@ -571,7 +571,7 @@ fail before the fix and must drive the real code path, not a mock of it.
   the drawing's own `alertMessage`; the built text (rounded, `↗ … HH:MM MSK`)
   is used otherwise. Bring back an end-to-end notifier test on the built
   text. — `fix(server): notifications use rounded built text by default`
-- [ ] **24.7** Stream request has no header timeout (`pricing.rs:312`): wrap
+- [x] **24.7** Stream request has no header timeout (`pricing.rs:312`): wrap
   `send()` in a 15 s timeout and treat it as a reconnect. Test with a fake
   server that accepts and never answers. Fix the false comment in
   `deploy/nginx.conf:7`. — `fix(server): stream connect cannot hang`

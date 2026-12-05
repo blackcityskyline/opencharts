@@ -300,23 +300,49 @@ pub trait PriceSource: Send + Sync + 'static {
     fn connect(&self, instruments: Vec<String>) -> BoxFuture<Result<LineFeed, String>>;
 }
 
+/// A stream request that waits this long for response headers is dead; the
+/// supervisor reconnects instead of hanging on the old socket (24.7).
+const STREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// Real OANDA `/pricing/stream`.
 pub struct OandaPricing {
     http: reqwest::Client,
-    base: &'static str,
+    base: String,
     token: String,
     account: String,
+    /// How long the request may wait for response headers before a reconnect.
+    connect_timeout: Duration,
 }
 
 impl OandaPricing {
+    pub fn new(token: impl Into<String>, account: impl Into<String>, env: oanda::OandaEnv) -> Self {
+        Self {
+            http: crate::stream_client(),
+            base: env.base_url().to_owned(),
+            token: token.into(),
+            account: account.into(),
+            connect_timeout: STREAM_CONNECT_TIMEOUT,
+        }
+    }
+
     pub fn from_env() -> Result<Self, oanda::OandaError> {
         let credentials = oanda::Credentials::from_env()?;
-        Ok(Self {
-            http: crate::stream_client(),
-            base: credentials.env().base_url(),
-            token: credentials.token().to_owned(),
-            account: credentials.account().to_owned(),
-        })
+        Ok(Self::new(
+            credentials.token(),
+            credentials.account(),
+            credentials.env(),
+        ))
+    }
+
+    /// Tests point this at a local mock and shorten the header wait.
+    pub fn with_base(mut self, base: impl Into<String>) -> Self {
+        self.base = base.into();
+        self
+    }
+
+    pub fn with_connect_timeout(mut self, timeout: Duration) -> Self {
+        self.connect_timeout = timeout;
+        self
     }
 }
 
@@ -325,18 +351,22 @@ impl PriceSource for OandaPricing {
         let http = self.http.clone();
         let token = self.token.clone();
         let account = self.account.clone();
-        let base = self.base;
+        let base = self.base.clone();
+        let connect_timeout = self.connect_timeout;
         Box::pin(async move {
             let url = format!(
                 "{base}/v3/accounts/{account}/pricing/stream?instruments={}",
                 instruments.join(",")
             );
-            let response = http
-                .get(url)
-                .bearer_auth(token)
-                .send()
-                .await
-                .map_err(|error| error.to_string())?;
+            // A TCP connect is not a stream: without this, a server that
+            // accepts and never answers parks the supervisor forever (24.7).
+            let response =
+                tokio::time::timeout(connect_timeout, http.get(url).bearer_auth(token).send())
+                    .await
+                    .map_err(|_| {
+                        format!("OANDA pricing stream: no headers within {connect_timeout:?}")
+                    })?
+                    .map_err(|error| error.to_string())?;
             if !response.status().is_success() {
                 return Err(format!("OANDA pricing stream: {}", response.status()));
             }

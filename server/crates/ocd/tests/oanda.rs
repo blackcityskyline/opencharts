@@ -221,6 +221,40 @@ async fn the_instrument_list_is_retried_until_it_arrives() {
     assert_eq!(interest.all(), ["DE30_EUR"]);
 }
 
+#[tokio::test]
+async fn a_stream_request_without_headers_times_out() {
+    use std::time::Duration;
+
+    use ocd::pricing::{OandaPricing, PriceSource};
+
+    // Accepts the TCP connection and never writes a response header.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.expect("accept");
+            tokio::spawn(async move {
+                let _held = stream;
+                std::future::pending::<()>().await;
+            });
+        }
+    });
+
+    let source = OandaPricing::new("token", "account", OandaEnv::Practice)
+        .with_base(format!("http://{addr}"))
+        .with_connect_timeout(Duration::from_millis(50));
+
+    let result = tokio::time::timeout(
+        Duration::from_secs(2),
+        source.connect(vec!["EUR_USD".to_owned()]),
+    )
+    .await
+    .expect("the request must not hang without headers");
+    assert!(result.is_err(), "a silent stream is a reconnect");
+}
+
 #[test]
 fn timestamps_truncate_nanoseconds() {
     for case in &fixture().timestamps {
