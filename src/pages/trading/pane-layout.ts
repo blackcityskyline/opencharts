@@ -12,6 +12,8 @@ export const TIME_SCALE_HEIGHT = 28;
 export const MIN_PRICE_PANE_HEIGHT = 80;
 /** Share of the chart indicator panes may occupy together. */
 export const MAX_PANE_SHARE = 0.55;
+/** Smallest indicator pane the axis drag may leave behind. */
+export const MIN_INDICATOR_PANE_HEIGHT = 30;
 
 export interface PaneFit {
   /** Height to give the price pane. */
@@ -32,4 +34,23 @@ export function fitPaneHeights(chartHeight: number, requested: readonly number[]
     chartHeight - TIME_SCALE_HEIGHT - used,
   );
   return { priceHeight, heights };
+}
+
+/**
+ * Stretch factors after dragging an indicator pane's value axis.
+ *
+ * The pane grows by the drag and the price pane gives the same amount back, so
+ * every other pane keeps its share. Both stop at their minimum. Values are in
+ * stretch space (the same units as `IPaneApi.setStretchFactor`).
+ */
+export function splitPaneStretch(
+  pane: number,
+  price: number,
+  delta: number,
+  minPane: number,
+  minPrice: number,
+): { pane: number; price: number } {
+  const maxPane = Math.max(minPane, pane + price - minPrice);
+  const nextPane = Math.min(Math.max(pane + delta, minPane), maxPane);
+  return { pane: nextPane, price: pane + price - nextPane };
 }
