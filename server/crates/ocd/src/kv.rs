@@ -113,17 +113,23 @@ pub async fn put(
     let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
 
     // A tombstone still carries its rev, so a recreate continues from there.
-    let current: Option<(String, i64, i64)> =
-        sqlx::query_as("SELECT value, rev, updated_at FROM kv WHERE key = ?")
+    let current: Option<(String, i64, i64, bool)> =
+        sqlx::query_as("SELECT value, rev, updated_at, deleted FROM kv WHERE key = ?")
             .bind(&key)
             .fetch_optional(&mut *tx)
             .await
             .map_err(ApiError::internal)?;
 
     let rev = match current {
-        Some((value, rev, updated_at)) => {
+        Some((value, rev, updated_at, deleted)) => {
             if body.base_rev.is_some_and(|base| base != rev) {
-                return Ok(conflict(&key, &value, rev, updated_at));
+                // A deleted key has no value to merge with: report `current:
+                // null` so the client creates instead of retrying a dead rev.
+                return Ok(if deleted {
+                    conflict_missing(&key)
+                } else {
+                    conflict(&key, &value, rev, updated_at)
+                });
             }
             sqlx::query(
                 "UPDATE kv SET value = ?, rev = ?, updated_at = ?, deleted = 0 WHERE key = ?",

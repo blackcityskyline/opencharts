@@ -309,6 +309,35 @@ async fn the_delete_event_carries_the_tombstone_rev() {
 }
 
 #[tokio::test]
+async fn a_put_on_a_tombstoned_key_reports_no_current_value() {
+    let state = state().await;
+    let token = login(&state).await;
+    put(&state, &token, "oc_tmp", json!({"value": "one"})).await;
+    assert_eq!(
+        delete(&state, &token, "oc_tmp", None).await.status(),
+        StatusCode::NO_CONTENT
+    );
+
+    // Stale baseRev from before the delete: the key is gone, so there is
+    // nothing to merge with and the client must create from scratch.
+    let response = put(
+        &state,
+        &token,
+        "oc_tmp",
+        json!({"value": "two", "baseRev": 1}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let body = json(response).await;
+    assert!(body["current"].is_null(), "current must be null: {body}");
+
+    let captured: Value =
+        serde_json::from_str(include_str!("../../../fixtures/kv-tombstone-409.json"))
+            .expect("fixture parses");
+    assert_eq!(body, captured);
+}
+
+#[tokio::test]
 async fn kv_requires_a_session() {
     let state = state().await;
     let response = call(&state, request(Method::GET, "/api/kv", None, None)).await;

@@ -537,7 +537,7 @@ fail before the fix and must drive the real code path, not a mock of it.
   of `set` itself): offline `set` v1 → online `set` v2 → `get` → server holds
   v2. Also send `baseRev` on `remove`. — `fix(ocd): a successful write clears
   its queued older write`
-- [ ] **24.2** A PUT on a tombstoned key answers 409 with
+- [x] **24.2** A PUT on a tombstoned key answers 409 with
   `current: {value: ""}`; it must be `current: null` (read the row with
   `deleted = 0`). Rust test on the real router, and a TS test that runs the
   client's `null` branch against a response captured from that router (put it

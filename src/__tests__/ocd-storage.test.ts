@@ -4,6 +4,7 @@ import { runAdapterConformance } from "@/adapter/conformance";
 import type { OpenChartsAdapter, StorageDriver } from "@/adapter/types";
 import type { Candle, Symbol } from "@/services/schemas";
 import { createOcdStorage } from "../../examples/ocd-adapter/ocd-storage.ts";
+import tombstoneConflict from "../../server/fixtures/kv-tombstone-409.json";
 
 interface Saved {
   value: string;
@@ -14,6 +15,7 @@ const server = {
   records: new Map<string, Saved>(),
   fail: false,
   deletes: [] as Array<Record<string, unknown>>,
+  conflict: null as unknown,
 };
 
 function reply(status: number, body?: unknown): Response {
@@ -43,6 +45,11 @@ function stubFetch(): void {
       }
 
       if (method === "PUT") {
+        if (server.conflict != null) {
+          const payload = server.conflict;
+          server.conflict = null;
+          return reply(409, payload);
+        }
         const body = JSON.parse(String(init?.body ?? "{}")) as {
           value: string;
           baseRev?: number;
@@ -85,6 +92,7 @@ beforeEach(() => {
   server.records = new Map();
   server.fail = false;
   server.deletes = [];
+  server.conflict = null;
   stubFetch();
 });
 
@@ -286,6 +294,21 @@ describe("ocd storage driver", () => {
     await storage.set(key, JSON.stringify([{ id: "a" }]));
 
     expect(JSON.parse(server.records.get(key)!.value)).toEqual([{ id: "a" }]);
+  });
+
+  it("a tombstoned-key conflict clears the stale rev and recreates", async () => {
+    const storage = createOcdStorage("http://ocd.test");
+    const key = "oc_templates";
+    server.records.set(key, { value: "old", rev: 4 });
+    await storage.get(key); // remember rev 4
+    server.records.delete(key); // another device deleted it
+    // The exact 409 body the server sends for a deleted key.
+    server.conflict = tombstoneConflict;
+
+    await storage.set(key, "new");
+
+    // The retry was a create, not another PUT with the dead rev.
+    expect(server.records.get(key)).toEqual({ value: "new", rev: 1 });
   });
 
   it("serves the cache when the server is unreachable", async () => {
