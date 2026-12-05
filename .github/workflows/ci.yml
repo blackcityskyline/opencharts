@@ -69,7 +69,8 @@ jobs:
         run: npm run check:package
 
   # The server is its own Rust workspace with its own gate; see
-  # docs/ROADMAP.md → Gate (server steps). The musl image build is 17.3's job.
+  # docs/ROADMAP.md → Gate (server steps). The release image is built and
+  # pushed by server-image.yml.
   server:
     name: Server — fmt, clippy, test
     runs-on: ubuntu-latest

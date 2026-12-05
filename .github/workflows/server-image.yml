@@ -1,0 +1,78 @@
+name: server-image
+
+# The deployment host never compiles (docs/BACKEND.md → Constraints): CI builds
+# the static musl binary and publishes the scratch image that the box pulls.
+on:
+  push:
+    branches: [main]
+    paths: ['server/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: server-image
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/blackcityskyline/ocd
+
+jobs:
+  image:
+    name: Build and push ocd
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the musl toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          rustup target add x86_64-unknown-linux-musl
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            server/target
+          key: ${{ runner.os }}-cargo-musl-${{ hashFiles('server/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-musl-
+
+      - name: Build the static binary
+        working-directory: server
+        env:
+          # sqlite is compiled from source; it needs a C compiler that targets musl.
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+        run: cargo build --release --locked --target x86_64-unknown-linux-musl -p ocd
+
+      # A dynamically linked binary builds fine but dies in `scratch` with
+      # "no such file or directory", so pin the property the image relies on.
+      - name: Check the binary is static
+        run: |
+          file server/target/x86_64-unknown-linux-musl/release/ocd
+          file server/target/x86_64-unknown-linux-musl/release/ocd \
+            | grep -Eq 'statically linked|static-pie linked'
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push the image
+        run: |
+          docker build \
+            --file server/Dockerfile \
+            --tag "$IMAGE:${GITHUB_SHA}" \
+            --tag "$IMAGE:latest" \
+            .
+          docker push --all-tags "$IMAGE"

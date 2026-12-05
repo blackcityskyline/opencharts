@@ -288,7 +288,7 @@ box; deploys are done by the owner.
   `tower::ServiceExt::oneshot`. — `feat(server): ocd skeleton with health and config`
 - [x] **17.2** CI: a `server` job in `.github/workflows/ci.yml` running the
   server gate, with cargo cache. — `ci(server): fmt, clippy and tests`
-- [ ] **17.3** Release image: build `x86_64-unknown-linux-musl` in CI on push
+- [x] **17.3** Release image: build `x86_64-unknown-linux-musl` in CI on push
   to `main` when `server/**` changed, `FROM scratch` image with CA certs,
   pushed to `ghcr.io/blackcityskyline/ocd:{sha,latest}`. — `ci(server): static
   musl image on ghcr`
