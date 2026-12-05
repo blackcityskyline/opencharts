@@ -34,6 +34,10 @@ import {
 } from "react";
 import { useChartPreferences } from "../../hooks/useChartPreferences.ts";
 import { BandsIndicator } from "../../lib/chart-plugins/bands-indicator/bands-indicator.ts";
+import {
+  type PricePlate,
+  PricePlateStack,
+} from "../../lib/chart-plugins/price-plates.ts";
 import { DeltaTooltipPrimitive } from "../../lib/chart-plugins/delta-tooltip/delta-tooltip.ts";
 import {
   detectCrossings,
@@ -591,7 +595,7 @@ function applyBidAskLines(
     color: ctx.colors.bidLine,
     lineWidth: 2,
     lineStyle: LineStyle.Dashed,
-    axisLabelVisible: true,
+    axisLabelVisible: false,
     title: "Bid",
     axisLabelColor: ctx.colors.bidLabelBg,
     axisLabelTextColor: "#ffffff",
@@ -601,7 +605,7 @@ function applyBidAskLines(
     color: ctx.colors.askLine,
     lineWidth: 2,
     lineStyle: LineStyle.Dashed,
-    axisLabelVisible: true,
+    axisLabelVisible: false,
     title: "Ask",
     axisLabelColor: ctx.colors.askLabelBg,
     axisLabelTextColor: "#ffffff",
@@ -612,11 +616,36 @@ function applyBidAskLines(
     color: "#7aa2ff99",
     lineWidth: 1,
     lineStyle: LineStyle.Dashed,
-    axisLabelVisible: true,
+    axisLabelVisible: false,
     title: "",
     axisLabelColor: MID_LABEL_BG,
     axisLabelTextColor: "#ffffff",
   });
+}
+
+/**
+ * The quote plates the axis shows: bid/ask when drawn, the mid when both are
+ * hidden. Their order does not matter; the stack sorts them by price.
+ */
+function quotePlates(
+  tick: TickData | undefined,
+  prefs: { showBidLine: boolean; showAskLine: boolean },
+  colors: { bid: string; ask: string },
+  digits: number,
+): PricePlate[] {
+  if (!tick) return [];
+  if (!prefs.showBidLine && !prefs.showAskLine) {
+    const mid = (tick.bid + tick.ask) / 2;
+    return [{ price: mid, color: MID_LABEL_BG, text: mid.toFixed(digits) }];
+  }
+  const plates: PricePlate[] = [];
+  if (prefs.showBidLine) {
+    plates.push({ price: tick.bid, color: colors.bid, text: tick.bid.toFixed(digits) });
+  }
+  if (prefs.showAskLine) {
+    plates.push({ price: tick.ask, color: colors.ask, text: tick.ask.toFixed(digits) });
+  }
+  return plates;
 }
 
 function detachPlugins(series: ISeriesApi<"Candlestick">, list: ISeriesPrimitive<Time>[]): void {
@@ -1153,9 +1182,6 @@ function ObjectTreeOverlay({
 // CHART PANEL (lightweight-charts)
 // ═══════════════════════════════════════════════════════════
 
-// Height of a price-axis label at the chart's 11px font: fontSize plus the
-// library's 2.5/12 * fontSize top and bottom padding, rounded like the canvas.
-const AXIS_LABEL_HEIGHT = 16;
 // Mid-price plate, used when bid and ask lines are both hidden.
 const MID_LABEL_BG = "#3b5ab5";
 
@@ -1263,17 +1289,9 @@ export function ChartPanel({
   // no meaningful countdown instead of the timer effect clearing state.
   const [countdown, setCountdown] = useState("");
   const countdownText = TF_INTERVAL_MS[timeframe] ? countdown : "";
-  /** The price-axis plate under the price label the countdown continues. */
-  const [axisPlate, setAxisPlate] = useState<{
-    top: number;
-    width: number;
-    height: number;
-    color: string;
-  } | null>(null);
-  const latestTickRef = useRef(tick);
-  useEffect(() => {
-    latestTickRef.current = tick;
-  }, [tick]);
+  // The library-drawn plate under the lowest quote label.
+  const priceStackRef = useRef<PricePlateStack | null>(null);
+  const countdownTextRef = useRef("");
 
   // True once the legend has been restored to the latest bar after the crosshair
   // left the series — prevents re-setting (and re-rendering) on every off-series
@@ -1587,67 +1605,52 @@ export function ChartPanel({
 
   // ── Candle close countdown timer ───────────────────────────
   // Every timeframe counts down; a day or more is printed as `2d 05h`.
+  // The text goes to the header and to the price-axis plate the library draws.
   useEffect(() => {
     const intervalMs = TF_INTERVAL_MS[timeframe];
     if (!intervalMs) return;
-    const tick = () => {
+    const timer = () => {
       const now = Date.now();
       const currentBucketStart = Math.floor(now / intervalMs) * intervalMs;
-      const nextBucketStart = currentBucketStart + intervalMs;
-      const remainingSec = Math.max(0, (nextBucketStart - now) / 1000);
-      setCountdown(formatCountdown(remainingSec));
-
-      // The timer continues the lowest quote label, so the price plate and the
-      // countdown read as one box: same width, same colour, no gap between.
-      const series = candleSeriesRef.current;
-      const live = latestTickRef.current;
-      // Same visibility rules as `paintQuoteLines`: the mid plate only replaces
-      // bid/ask when both quote lines are off.
-      const bothQuotesHidden = !chartPrefs.showBidLine && !chartPrefs.showAskLine;
-      const quotes = [
-        chartPrefs.showBidLine && live?.bid != null
-          ? { price: live.bid, color: colors.bidLabelBg }
-          : null,
-        chartPrefs.showAskLine && live?.ask != null
-          ? { price: live.ask, color: colors.askLabelBg }
-          : null,
-        bothQuotesHidden && live?.bid != null && live?.ask != null
-          ? { price: (live.bid + live.ask) / 2, color: MID_LABEL_BG }
-          : null,
-      ].filter((quote): quote is { price: number; color: string } => quote != null);
-
-      let plate: { top: number; width: number; height: number; color: string } | null = null;
-      const paneHeight = containerRef.current?.clientHeight ?? 0;
-      if (series && paneHeight > 0) {
-        let lowest: { y: number; color: string } | null = null;
-        for (const quote of quotes) {
-          const coord = series.priceToCoordinate(quote.price);
-          if (coord == null) continue;
-          const y = Number(coord);
-          if (lowest == null || y > lowest.y) lowest = { y, color: quote.color };
-        }
-        const width = series.priceScale().width();
-        if (lowest && width > 0 && lowest.y >= 0 && lowest.y <= paneHeight - AXIS_LABEL_HEIGHT) {
-          plate = {
-            top: Math.round(lowest.y) + AXIS_LABEL_HEIGHT / 2,
-            width,
-            height: AXIS_LABEL_HEIGHT,
-            color: lowest.color,
-          };
-        }
-      }
-      setAxisPlate(plate);
+      const remainingSec = Math.max(0, (currentBucketStart + intervalMs - now) / 1000);
+      const text = formatCountdown(remainingSec);
+      countdownTextRef.current = text;
+      setCountdown(text);
     };
-    tick();
-    const id = setInterval(tick, 1000);
+    timer();
+    const id = setInterval(timer, 1000);
     return () => clearInterval(id);
-  }, [
-    timeframe,
-    chartPrefs.showBidLine,
-    chartPrefs.showAskLine,
-    colors.bidLabelBg,
-    colors.askLabelBg,
-  ]);
+  }, [timeframe]);
+
+  // The quote plates and the countdown are price-axis views on the candle
+  // series: the library paints them with the other labels on every frame,
+  // clips them to the axis and keeps them under (never over) the chart's
+  // dialogs. Attach regardless of the countdown preference: the bid/ask plates
+  // are drawn there too.
+  useEffect(() => {
+    const series = candleSeriesRef.current;
+    if (!series) return;
+    const stack = new PricePlateStack();
+    stack.setCountdown(countdownTextRef.current, chartPrefs.showCountdown);
+    series.attachPrimitive(stack);
+    priceStackRef.current = stack;
+    return () => {
+      priceStackRef.current = null;
+      try {
+        series.detachPrimitive(stack);
+      } catch {
+        /* the chart is already gone */
+      }
+    };
+    // Re-attach when the chart is rebuilt (`chartEpoch`); the live effects
+    // below push every later change into the attached instance.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chartEpoch]);
+
+  // Keep the countdown box in sync with its text and visibility.
+  useEffect(() => {
+    priceStackRef.current?.setCountdown(countdownText, chartPrefs.showCountdown);
+  }, [countdownText, chartPrefs.showCountdown, chartEpoch]);
 
   // ── Create / destroy the chart instance ────────────────────
   useEffect(() => {
@@ -2238,12 +2241,21 @@ export function ChartPanel({
   useEffect(() => {
     const series = candleSeriesRef.current;
     if (!series) return;
-    applyBidAskLines(
-      tick,
-      { showBidLine: chartPrefs.showBidLine, showAskLine: chartPrefs.showAskLine },
-      makeRtCtx(series),
+    const prefs = { showBidLine: chartPrefs.showBidLine, showAskLine: chartPrefs.showAskLine };
+    applyBidAskLines(tick, prefs, makeRtCtx(series));
+    priceStackRef.current?.setPlates(
+      quotePlates(tick, prefs, { bid: colors.bidLabelBg, ask: colors.askLabelBg }, pipDigits),
     );
-  }, [tick, chartPrefs.showBidLine, chartPrefs.showAskLine, makeRtCtx]);
+  }, [
+    tick,
+    chartPrefs.showBidLine,
+    chartPrefs.showAskLine,
+    makeRtCtx,
+    colors.bidLabelBg,
+    colors.askLabelBg,
+    pipDigits,
+    chartEpoch,
+  ]);
 
   // ── Position/order overlays ────────────────────────────────
   useEffect(() => {
@@ -2452,21 +2464,6 @@ export function ChartPanel({
           style={{ left: armingX }}
           data-replay-start-line
         />
-      )}
-
-      {countdownText && chartPrefs.showCountdown && axisPlate && (
-        <div
-          data-axis-countdown
-          className="pointer-events-none absolute right-0 z-10 flex items-center justify-center overflow-hidden font-mono text-[10px] tabular-nums text-white"
-          style={{
-            top: axisPlate.top,
-            width: axisPlate.width,
-            height: axisPlate.height,
-            backgroundColor: axisPlate.color,
-          }}
-        >
-          {countdownText}
-        </div>
       )}
 
       {/* Left vertical tool rail (TradingView-style grouped flyouts) */}

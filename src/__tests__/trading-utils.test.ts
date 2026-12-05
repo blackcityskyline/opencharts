@@ -26,11 +26,16 @@ describe("hexToHslTriplet", () => {
 });
 
 describe("formatCountdown", () => {
-  it("always prints a zero-padded clock", () => {
-    expect(formatCountdown(0)).toBe("00:00:00");
-    expect(formatCountdown(5)).toBe("00:00:05");
-    expect(formatCountdown(59)).toBe("00:00:59");
-    expect(formatCountdown(60)).toBe("00:01:00");
+  it("drops the hour part under an hour", () => {
+    expect(formatCountdown(0)).toBe("00:00");
+    expect(formatCountdown(5)).toBe("00:05");
+    expect(formatCountdown(59)).toBe("00:59");
+    expect(formatCountdown(60)).toBe("01:00");
+    expect(formatCountdown(3_600 - 1)).toBe("59:59");
+  });
+
+  it("keeps hours once they are non-zero", () => {
+    expect(formatCountdown(3_600)).toBe("01:00:00");
     expect(formatCountdown(3_725)).toBe("01:02:05");
   });
 

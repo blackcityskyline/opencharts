@@ -107,7 +107,10 @@ export function formatCountdown(totalSec: number): string {
   const h = Math.floor(whole / 3600);
   const m = Math.floor((whole % 3600) / 60);
   const s = whole % 60;
-  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  const mm = String(m).padStart(2, "0");
+  const ss = String(s).padStart(2, "0");
+  // Under an hour the leading `00:` is just wasted width in the price axis.
+  return h === 0 ? `${mm}:${ss}` : `${String(h).padStart(2, "0")}:${mm}:${ss}`;
 }
 
 /** Extract currency codes from a symbol name */
