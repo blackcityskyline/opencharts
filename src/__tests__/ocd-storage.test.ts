@@ -10,7 +10,11 @@ interface Saved {
   rev: number;
 }
 
-const server = { records: new Map<string, Saved>(), fail: false };
+const server = {
+  records: new Map<string, Saved>(),
+  fail: false,
+  deletes: [] as Array<Record<string, unknown>>,
+};
 
 function reply(status: number, body?: unknown): Response {
   return new Response(body === undefined ? null : JSON.stringify(body), {
@@ -62,6 +66,9 @@ function stubFetch(): void {
       }
 
       if (method === "DELETE") {
+        server.deletes.push(
+          JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+        );
         if (!server.records.delete(key)) {
           return reply(404, { error: { code: "not_found", message: "no such key" } });
         }
@@ -77,6 +84,7 @@ beforeEach(() => {
   localStorage.clear();
   server.records = new Map();
   server.fail = false;
+  server.deletes = [];
   stubFetch();
 });
 
@@ -219,6 +227,37 @@ describe("ocd storage driver", () => {
     server.fail = false;
     expect(await storage.get(key)).toBe("v2");
     expect(server.records.get(key)?.value).toBe("v2");
+  });
+
+  it("a successful online write drops the older queued one", async () => {
+    const storage = createOcdStorage("http://ocd.test");
+    const key = "oc_templates";
+
+    // The server is offline: v1 only reaches the queue.
+    server.fail = true;
+    await storage.set(key, "v1");
+    expect(JSON.parse(localStorage.getItem("ocd.queue") ?? "[]")).toHaveLength(1);
+
+    // Back online, the newer value is written straight through.
+    server.fail = false;
+    await storage.set(key, "v2");
+    expect(server.records.get(key)?.value).toBe("v2");
+
+    // Reading flushes the queue; the stale v1 must not land after v2.
+    expect(await storage.get(key)).toBe("v2");
+    expect(server.records.get(key)?.value).toBe("v2");
+  });
+
+  it("a remove carries the last seen revision", async () => {
+    const storage = createOcdStorage("http://ocd.test");
+    const key = "oc_tmp";
+    server.records.set(key, { value: "v", rev: 4 });
+    await storage.get(key); // remember rev 4
+
+    await storage.remove(key);
+
+    expect(server.records.has(key)).toBe(false);
+    expect(server.deletes.at(-1)).toEqual({ baseRev: 4 });
   });
 
   it("retries as a create when the server deleted the key", async () => {

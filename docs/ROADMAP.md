@@ -530,7 +530,7 @@ is the planner's decision, not test weakening.
 Planner's review of section 23 (2026-12-05). Same rules: the named test must
 fail before the fix and must drive the real code path, not a mock of it.
 
-- [ ] **24.1** 23.7 is not fixed: a successful `set` (or `remove`) leaves an
+- [x] **24.1** 23.7 is not fixed: a successful `set` (or `remove`) leaves an
   older queued entry for the same key, which the next flush sends over the
   newer value. On success, drop any queued entry for that key. Test (against
   the in-process fake server used by the conformance suite, not a fetch mock

@@ -106,6 +106,17 @@ function enqueue(entry: Queued): void {
   writeQueue(queue);
 }
 
+/** Drop every queued write for a key; a new local write supersedes them. */
+function dropQueued(key: string): void {
+  writeQueue(readQueue().filter((item) => item.key !== key));
+}
+
+/** Drop one entry that has just been delivered. */
+function dropQueuedEntry(entry: Queued): void {
+  const delivered = JSON.stringify(entry);
+  writeQueue(readQueue().filter((item) => JSON.stringify(item) !== delivered));
+}
+
 /**
  * Local change wins per id; deletions this device made are not resurrected by
  * the server row the conflict reported. Values that are not id lists fall back
@@ -261,30 +272,41 @@ export function createOcdStorage(baseUrl = ""): StorageDriver {
     return false;
   }
 
-  async function syncRemove(key: string): Promise<boolean> {
-    try {
-      const response = await fetch(url(key), {
-        method: "DELETE",
-        credentials: "include",
-      });
-      return response.ok || response.status === 404;
-    } catch {
-      return false;
+  async function syncRemove(key: string, baseRev?: number): Promise<boolean> {
+    // Two attempts: a 409 means another device wrote after this device's read,
+    // and an explicit delete still wins on the revision the server reports.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const response = await fetch(url(key), {
+          method: "DELETE",
+          credentials: "include",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(baseRev == null ? {} : { baseRev }),
+        });
+        if (response.status === 409) {
+          const body = (await response.json()) as ConflictBody;
+          if (!body.current) return true;
+          baseRev = body.current.rev;
+          continue;
+        }
+        return response.ok || response.status === 404;
+      } catch {
+        return false;
+      }
     }
+    return false;
   }
 
   async function flush(): Promise<void> {
-    const queue = readQueue();
-    if (queue.length === 0) return;
-    const remaining: Queued[] = [];
-    for (const entry of queue) {
+    // Failed entries stay queued; delivered ones remove themselves, so the
+    // snapshot is never written back over a newer entry (24.1).
+    for (const entry of readQueue()) {
       const done =
         entry.op === "set"
           ? await syncSet(entry.key, entry.value)
           : await syncRemove(entry.key);
-      if (!done) remaining.push(entry);
+      if (done) dropQueuedEntry(entry);
     }
-    writeQueue(remaining);
   }
 
   return {
@@ -306,6 +328,9 @@ export function createOcdStorage(baseUrl = ""): StorageDriver {
     },
 
     async set(key, value) {
+      // The new value is newer than anything queued for this key: drop it
+      // before the network attempt, or a later flush would send it anyway.
+      dropQueued(key);
       // Write-through first: a closed tab must not lose the drawing.
       rememberDeleted(key, safeStorage.getItem(cacheKey(key)), value);
       writeCache(key, value);
@@ -315,8 +340,10 @@ export function createOcdStorage(baseUrl = ""): StorageDriver {
     },
 
     async remove(key) {
+      const baseRev = readRev(key);
+      dropQueued(key);
       forget(key);
-      if (!(await syncRemove(key))) {
+      if (!(await syncRemove(key, baseRev))) {
         enqueue({ op: "remove", key });
       }
     },
