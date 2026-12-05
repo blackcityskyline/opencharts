@@ -43,7 +43,15 @@ function stubServer(calls: Call[]): void {
     vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
       calls.push({ url, method: init?.method ?? "GET", body: init?.body as string | undefined });
-      const body = (init?.method ?? "GET") === "GET" ? [] : { rev: 1 };
+      const method = init?.method ?? "GET";
+      if (method === "GET" && url.includes("/api/kv?")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      // A single-key read is the driver's copy of the server record.
+      const body =
+        method === "GET"
+          ? { key: "oc_indicators", value: "remote", rev: 2, updatedAt: 0 }
+          : { rev: 1 };
       return new Response(JSON.stringify(body), {
         status: 200,
         headers: { "content-type": "application/json" },

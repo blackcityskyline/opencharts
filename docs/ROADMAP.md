@@ -543,7 +543,7 @@ fail before the fix and must drive the real code path, not a mock of it.
   client's `null` branch against a response captured from that router (put it
   in `server/fixtures/kv-tombstone-409.json`, read by both). — `fix(server):
   conflict on a deleted key reports no current value`
-- [ ] **24.3** 23.6 rule (a) does nothing in the app: `sync.ready` pulls before
+- [x] **24.3** 23.6 rule (a) does nothing in the app: `sync.ready` pulls before
   the provider installs the adapter (`src/lib/user-data.ts:25`,
   `hasAdapter()` false), so device B keeps its stale `oc_indicators`. The pull
   must run through the ocd storage driver directly, not through `userData`,

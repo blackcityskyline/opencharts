@@ -1,4 +1,4 @@
-import { userData } from "../lib/user-data.ts";
+import { createOcdStorage } from "../../examples/ocd-adapter/ocd-storage.ts";
 import { sessionExpired } from "./session.ts";
 
 /**
@@ -71,6 +71,9 @@ export interface OcdSync {
 }
 
 export function startOcdSync(baseUrl = ""): OcdSync {
+  // The adapter is not installed until the terminal mounts, so `userData`
+  // cannot see the server here. Pull through the driver directly instead (24.3).
+  const remote = createOcdStorage(baseUrl);
   let socket: WebSocket | null = null;
   let stopped = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
@@ -103,11 +106,19 @@ export function startOcdSync(baseUrl = ""): OcdSync {
     }
   }
 
+  /** Fetch one key into the device cache the terminal reads synchronously. */
+  async function refreshKey(key: string): Promise<string | null> {
+    const value = await remote.get(key);
+    if (value == null) safeRemove(key);
+    else safeSet(key, value);
+    return value;
+  }
+
   async function pull(): Promise<void> {
     try {
       for (const { key } of await listKeys()) {
         if (!isSyncedKey(key)) continue;
-        await userData.refresh(key);
+        await refreshKey(key);
         publish(key);
       }
     } catch {
@@ -136,8 +147,8 @@ export function startOcdSync(baseUrl = ""): OcdSync {
       }
       if (message.t !== "kv" || typeof message.key !== "string") return;
       const key = message.key;
-      const before = userData.get(key);
-      void userData.refresh(key).then((value) => {
+      const before = safeGet(key);
+      void refreshKey(key).then((value) => {
         // Equal means this tab's own write came back; reloading would drop
         // undo history for a change the user already sees.
         if (value !== before) publish(key);
@@ -185,5 +196,13 @@ function safeSet(key: string, value: string): void {
     window.localStorage.setItem(key, value);
   } catch {
     // Storage disabled: upload runs again next time, which is harmless.
+  }
+}
+
+function safeRemove(key: string): void {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // Storage disabled: nothing was cached either.
   }
 }

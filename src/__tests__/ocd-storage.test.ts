@@ -180,6 +180,28 @@ describe("ocd storage driver", () => {
     expect(saved!.rev).toBe(3);
   });
 
+  it("keeps a row another device added during a 409 merge", async () => {
+    const storage = createOcdStorage("http://ocd.test");
+    const key = "oc_drawings_EURUSD";
+    server.records.set(key, { value: JSON.stringify([{ id: "a" }]), rev: 1 });
+    await storage.get(key); // remember rev 1
+    // Another device adds `d` after that read.
+    server.records.set(key, {
+      value: JSON.stringify([{ id: "a" }, { id: "d" }]),
+      rev: 2,
+    });
+
+    // This device only knows `a` and adds `b`.
+    await storage.set(key, JSON.stringify([{ id: "a" }, { id: "b" }]));
+
+    expect(JSON.parse(server.records.get(key)!.value)).toEqual([
+      { id: "a" },
+      { id: "d" },
+      { id: "b" },
+    ]);
+    expect(server.records.get(key)!.rev).toBe(3);
+  });
+
   it("queues a write the network refused and flushes it later", async () => {
     const storage = createOcdStorage("http://ocd.test");
     const key = "oc_templates";
