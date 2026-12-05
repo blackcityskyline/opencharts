@@ -524,3 +524,54 @@ is the planner's decision, not test weakening.
   `deploy/.env.api` is missing; `server-image.yml` runs the server gate before
   pushing and never pushes `:latest` on a red gate. — `fix(deploy): a broken api
   leaves the site up`
+
+## 24. Review 2 fixes
+
+Planner's review of section 23 (2026-12-05). Same rules: the named test must
+fail before the fix and must drive the real code path, not a mock of it.
+
+- [ ] **24.1** 23.7 is not fixed: a successful `set` (or `remove`) leaves an
+  older queued entry for the same key, which the next flush sends over the
+  newer value. On success, drop any queued entry for that key. Test (against
+  the in-process fake server used by the conformance suite, not a fetch mock
+  of `set` itself): offline `set` v1 → online `set` v2 → `get` → server holds
+  v2. Also send `baseRev` on `remove`. — `fix(ocd): a successful write clears
+  its queued older write`
+- [ ] **24.2** A PUT on a tombstoned key answers 409 with
+  `current: {value: ""}`; it must be `current: null` (read the row with
+  `deleted = 0`). Rust test on the real router, and a TS test that runs the
+  client's `null` branch against a response captured from that router (put it
+  in `server/fixtures/kv-tombstone-409.json`, read by both). — `fix(server):
+  conflict on a deleted key reports no current value`
+- [ ] **24.3** 23.6 rule (a) does nothing in the app: `sync.ready` pulls before
+  the provider installs the adapter (`src/lib/user-data.ts:25`,
+  `hasAdapter()` false), so device B keeps its stale `oc_indicators`. The pull
+  must run through the ocd storage driver directly, not through `userData`,
+  and the terminal mounts after it. Test renders the real `Root` (ocd env, fake
+  server holding A's `oc_indicators`, device B's stale copy in storage) and
+  asserts the terminal reads A's value. Restore the old merge test's intent:
+  a row added on the other device survives a 409 merge. — `fix(ocd): pull
+  before the terminal reads user data`
+- [ ] **24.4** 23.12 is half done. One resolver for every symbol → instrument
+  conversion: `ws.rs:189`, `market.rs:44`, `candles.rs:206` and
+  `oanda.rs:367` all go through the instrument list; `oanda::to_instrument`
+  is deleted (or private to tests). When the instrument fetch fails at start,
+  retry with backoff and reject unknown symbols meanwhile — no fallback to the
+  hard-coded table. Tests: a tab interested in `DE30EUR` receives
+  `DE30_EUR` ticks; `/api/candles?symbol=WTICOUSD` requests `WTICO_USD`. —
+  `fix(server): one symbol resolver for stream, ticks and candles`
+- [ ] **24.5** Expired-session websocket loops forever: the server rejects the
+  upgrade with HTTP 401, the browser sees 1006 and reconnects every 3 s.
+  Accept the upgrade and close immediately with code 4401 when the session is
+  missing or expired; the client then shows the login form and stops
+  reconnecting. Test both ends. — `fix(ocd): expired session closes the socket
+  with 4401`
+- [ ] **24.6** Alert message is never empty (`alerts.rs:231` fills it with an
+  unrounded price), so 23.20's rounding never runs. `message` is set only from
+  the drawing's own `alertMessage`; the built text (rounded, `↗ … HH:MM MSK`)
+  is used otherwise. Bring back an end-to-end notifier test on the built
+  text. — `fix(server): notifications use rounded built text by default`
+- [ ] **24.7** Stream request has no header timeout (`pricing.rs:312`): wrap
+  `send()` in a 15 s timeout and treat it as a reconnect. Test with a fake
+  server that accepts and never answers. Fix the false comment in
+  `deploy/nginx.conf:7`. — `fix(server): stream connect cannot hang`
