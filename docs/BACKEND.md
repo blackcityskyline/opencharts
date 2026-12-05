@@ -1,0 +1,174 @@
+# Backend — `ocd`
+
+Design reference for the fork's server. `docs/ROADMAP.md` (sections 17+) turns
+it into commit-sized steps; this file is what those steps point at. Change the
+design here first, then the steps.
+
+## Why a server
+
+The terminal is a static bundle: everything runs in the tab. That gives three
+gaps the owner needs closed:
+
+1. **Sync.** Drawings, indicator sets, templates, favourites and preferences
+   live in one browser's `localStorage`. A zone drawn on the desktop does not
+   exist on the phone.
+2. **Alerts while closed.** `line-alerts.ts` and indicator alerts only fire in
+   an open tab.
+3. **Notifications.** Nothing reaches the owner when every device is closed.
+
+A fourth gain comes free: the OANDA practice token is baked into the public
+bundle today (`VITE_OANDA_TOKEN`). Once the server talks to OANDA, the token
+leaves the client.
+
+## Constraints
+
+- The host is a 1.6 GB AMD E1 box shared with other services. It **never
+  compiles**: CI builds a static `x86_64-unknown-linux-musl` binary and a
+  `scratch`-based image; the box pulls and runs it. Target RSS under 50 MB.
+- Single user. No accounts, no multi-tenancy, no horizontal scaling.
+- LAN plus optional remote access (Tailscale). No public exposure without auth.
+- The self-signed certificate on the LAN is not trusted by phones, so service
+  workers and Web Push do not work there. Telegram is the first channel.
+- The adapter contract (`src/adapter/types.ts`) stays the boundary. The
+  terminal must not learn about `ocd`; it gets a `MarketDataSource` and a
+  `StorageDriver` like any other adapter.
+
+## Shape
+
+```
+browser (any device)                       box (192.168.1.10)
+┌──────────────────────────┐   HTTPS    ┌──────────────────────────────────┐
+│ terminal (static bundle) │──/api/────▶│ nginx ──▶ ocd (axum, :8787)       │
+│  ocd adapter:            │──/ws ─────▶│            ├─ kv store (SQLite)   │
+│   MarketDataSource       │            │            ├─ OANDA client ──────────▶ OANDA v20
+│   StorageDriver          │            │            ├─ candle store        │
+└──────────────────────────┘            │            ├─ alert engine        │
+                                        │            └─ notifier ──────────────▶ Telegram
+                                        └──────────────────────────────────┘
+```
+
+### Repository layout
+
+```
+server/
+  Cargo.toml              # workspace
+  crates/
+    oc-core/              # pure logic: no I/O, no tokio, builds for wasm32 too
+    ocd/                  # the binary: http, ws, sqlite, oanda, notifier
+  fixtures/               # JSON golden cases shared with the TS tests
+deploy/                   # compose gains the `api` service; nginx gains /api and /ws
+```
+
+`oc-core` holds every algorithm that must agree with the browser: line price
+at time, crossing detection, interval maths, and later FVG / fractal
+detection. Agreement is enforced by **shared fixtures**: a JSON file of inputs
+and expected outputs that both `vitest` and `cargo test` read. A TS change that
+alters behaviour must update the fixture, and the Rust test then fails until
+the port follows.
+
+### Stack
+
+`axum`, `tokio`, `sqlx` (SQLite, migrations embedded), `reqwest` (rustls),
+`serde`, `tracing`. Nothing else without a reason in the commit. MSRV: stable.
+
+### Configuration (env, read at start)
+
+| Var | Meaning |
+|---|---|
+| `OCD_BIND` | default `0.0.0.0:8787` |
+| `OCD_DB` | SQLite path, default `/data/ocd.sqlite` |
+| `OCD_PASSWORD` | login password; server refuses to start without it |
+| `OANDA_TOKEN`, `OANDA_ACCOUNT_ID`, `OANDA_ENV` | `practice` only; refuse `live` |
+| `OCD_SYMBOLS` | symbols to stream 24/7 (OANDA form, `EUR_USD,XAU_USD,…`) |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | notifier; absent = notifier off |
+| `OCD_PUBLIC_URL` | base URL put in notification links |
+
+## API
+
+All under `/api`, JSON, cookie session after login. Errors are
+`{ "error": { "code": "...", "message": "..." } }` with a real status code.
+
+### Auth
+
+- `POST /api/login {password}` → sets `ocd_session` (HttpOnly, Secure,
+  SameSite=Strict, 30 days). Constant-time compare; 5 failures per minute per
+  IP → 429.
+- `POST /api/logout`. `GET /api/me` → 200 or 401.
+
+### Key-value (sync)
+
+The terminal already funnels drawings, templates and journal through
+`StorageDriver` (string key → string value). The server stores exactly that,
+with a revision for conflict detection.
+
+- `GET /api/kv?prefix=oc_` → `[{key, rev, updatedAt}]`
+- `GET /api/kv/:key` → `{key, value, rev, updatedAt}` or 404
+- `PUT /api/kv/:key {value, baseRev?}` → `{rev}`; `baseRev` mismatch → 409
+  with the current `{value, rev}`
+- `DELETE /api/kv/:key`
+
+Values are opaque strings to the server **except** the drawing keys
+(`oc_drawings_<SYMBOL>`), which the alert engine parses. A drawing value the
+engine cannot parse is stored anyway and logged; sync never fails because of
+alert parsing.
+
+Conflict policy: last write wins per key, but the client sends `baseRev` and on
+409 reloads and re-applies its change for list-shaped values (drawings: merge
+by drawing `id`). No CRDTs.
+
+### Market data
+
+- `GET /api/symbols` → the same `Symbol[]` the OANDA adapter returns today
+- `GET /api/candles?symbol&timeframe&limit&fromMs&toMs` → `Candle[]`, same
+  paging semantics as `oanda-adapter.ts` (never send OANDA both bounds)
+
+### WebSocket `/ws`
+
+One socket per tab, JSON messages, server → client:
+
+- `{"t":"tick","symbol","bid","ask","ts"}`
+- `{"t":"kv","key","rev"}` — another device changed a key
+- `{"t":"alert","id","symbol","kind","price","ts","message"}`
+- `{"t":"state","oanda":"connected|reconnecting|down"}`
+
+Client → server: `{"t":"interest","symbols":[...]}` (maps
+`setSymbolInterest`). Heartbeat ping every 20 s; the client reconnects with
+backoff and re-sends interest.
+
+### Alerts
+
+- `GET /api/alerts/events?limit=` → fired alerts, newest first
+- `POST /api/notify/test` → sends a test message through every channel
+
+## Alert engine
+
+Source of truth for line alerts is the drawing itself (`alertEnabled` on a
+`DrawingLine`). There is no separate alert table to drift out of sync; the
+engine rebuilds its in-memory index whenever an `oc_drawings_*` key changes.
+
+On every tick for a symbol: `mid = (bid+ask)/2`, run
+`oc_core::alerts::detect_crossings(drawings, prev_mid, mid, now, &mut fired_at)`
+— the same function as `detectCrossings` in
+`src/lib/chart-plugins/drawing-tools/line-alerts.ts`, same 30 s cooldown.
+Fired alerts are written to `alert_events`, pushed to `/ws`, and handed to the
+notifier. `fired_at` is persisted so a restart does not re-fire.
+
+Indicator alerts (`IndicatorAlert` on indicator instances) need the indicator
+computed server-side; they come after the line alerts, one indicator at a time,
+each through a fixture.
+
+## Notifier
+
+Trait `Notifier { async fn send(&self, n: &Notification) -> Result<()> }`,
+implementations: Telegram first, Web Push later (needs a trusted certificate:
+Tailscale `serve` or a real domain). Retries with backoff, one message per
+alert, and a per-symbol rate limit so a whipsaw does not flood the chat.
+
+Message: `EURUSD ↗ crossed trendline 1.08452 · 14:32 MSK` plus a link to
+`OCD_PUBLIC_URL/?symbol=EURUSD`.
+
+## Out of scope for now
+
+Tauri desktop/mobile shell, WASM `oc-core` in the browser replacing the TS
+originals, a wgpu renderer, live trading. Each is possible later on top of
+this layout; none is needed for sync, alerts and notifications.
