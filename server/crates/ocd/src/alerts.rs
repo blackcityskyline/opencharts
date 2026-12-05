@@ -280,6 +280,7 @@ impl Engine {
                 ts,
                 message,
                 up,
+                decimals: self.state.interest().decimals(instrument).unwrap_or(5),
             };
             let notifiers = self.notifiers.clone();
             tokio::spawn(async move { notifier::notify_all(&notifiers, &notification).await });

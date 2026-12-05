@@ -4,7 +4,8 @@
 //! implementation: one HTTPS request to `sendMessage`, retried with backoff,
 //! and a per-symbol rate limit so a whipsaw does not flood the chat.
 //!
-//! Message: `EURUSD ↗ crossed trendline 1.08452 · 14:32 MSK` plus a link to
+//! Message: the alert's own text when the drawing has one, otherwise
+//! `EURUSD ↗ crossed trendline 1.08452 · 14:32 MSK`, plus a link to
 //! `OCD_PUBLIC_URL/?symbol=EURUSD`.
 
 use std::{
@@ -39,6 +40,7 @@ pub async fn test(
         ts: crate::now_seconds(),
         message: "ocd test notification".to_owned(),
         up: true,
+        decimals: 2,
     };
     notify_all(&notifiers, &notification).await;
     axum::Json(TestReply {
@@ -56,6 +58,8 @@ pub struct Notification {
     pub message: String,
     /// `true` when the price crossed upwards (the arrow in the message).
     pub up: bool,
+    /// Instrument price decimals, for the message built when `message` is empty.
+    pub decimals: u32,
 }
 
 #[derive(Debug)]
@@ -100,13 +104,18 @@ impl RateLimiter {
         }
     }
 
+    /// Whether the symbol's cooldown has passed. Does not start one: only a
+    /// delivered message does, so a failed attempt can be retried immediately.
     pub fn allow(&self, symbol: &str, now: i64) -> bool {
-        let mut sent = self.sent.lock().expect("notification rate limiter");
-        let allowed = now - sent.get(symbol).copied().unwrap_or(0) >= self.seconds;
-        if allowed {
-            sent.insert(symbol.to_owned(), now);
-        }
-        allowed
+        let sent = self.sent.lock().expect("notification rate limiter");
+        now - sent.get(symbol).copied().unwrap_or(0) >= self.seconds
+    }
+
+    pub fn record(&self, symbol: &str, now: i64) {
+        self.sent
+            .lock()
+            .expect("notification rate limiter")
+            .insert(symbol.to_owned(), now);
     }
 }
 
@@ -121,16 +130,25 @@ pub async fn notify_all(notifiers: &[Arc<dyn Notifier>], notification: &Notifica
 
 /// Telegram's message text, including the terminal link when configured.
 pub fn format_message(notification: &Notification, public_url: &str) -> String {
-    let arrow = if notification.up { "↗" } else { "↘" };
-    let minutes = (notification.ts + 3 * 3_600).rem_euclid(86_400) / 60;
-    let mut text = format!(
-        "{} {arrow} crossed {} {} · {:02}:{:02} MSK",
-        notification.symbol,
-        notification.kind,
-        notification.price,
-        minutes / 60,
-        minutes % 60
-    );
+    let mut text = if notification.message.is_empty() {
+        let arrow = if notification.up { "↗" } else { "↘" };
+        let minutes = (notification.ts + 3 * 3_600).rem_euclid(86_400) / 60;
+        let price = format!(
+            "{:.decimals$}",
+            notification.price,
+            decimals = notification.decimals as usize
+        );
+        format!(
+            "{} {arrow} crossed {} {} · {:02}:{:02} MSK",
+            notification.symbol,
+            notification.kind,
+            price,
+            minutes / 60,
+            minutes % 60
+        )
+    } else {
+        notification.message.clone()
+    };
     let base = public_url.trim().trim_end_matches('/');
     if !base.is_empty() {
         text.push_str(&format!("\n{base}/?symbol={}", notification.symbol));
@@ -212,7 +230,24 @@ impl Notifier for Telegram {
             let mut last_error = String::from("telegram: no attempt made");
             for attempt in 0..self.attempts {
                 match self.http.post(&url).json(&body).send().await {
-                    Ok(response) if response.status().is_success() => return Ok(()),
+                    Ok(response) if response.status().is_success() => {
+                        self.limiter
+                            .record(&notification.symbol, crate::now_seconds());
+                        return Ok(());
+                    }
+                    Ok(response) if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS => {
+                        // Telegram says how long to wait; retrying sooner only
+                        // deepens the block. Nothing else is retried on 4xx.
+                        last_error = "telegram: 429".to_owned();
+                        let wait = retry_after(response).await;
+                        if attempt + 1 < self.attempts {
+                            tokio::time::sleep(wait).await;
+                        }
+                        continue;
+                    }
+                    Ok(response) if response.status().is_client_error() => {
+                        return Err(NotifierError(format!("telegram: {}", response.status())));
+                    }
                     Ok(response) => last_error = format!("telegram: {}", response.status()),
                     // `Display` for a reqwest error includes the URL, and the URL
                     // contains `/bot<TOKEN>/`.
@@ -230,6 +265,27 @@ impl Notifier for Telegram {
     fn name(&self) -> &'static str {
         "telegram"
     }
+}
+
+/// Telegram's `retry_after`, from the header or the JSON error body, capped so
+/// a hostile or wrong value cannot park the notifier for hours.
+async fn retry_after(response: reqwest::Response) -> Duration {
+    const MAX_WAIT: Duration = Duration::from_secs(30);
+    let header = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok());
+    if let Some(seconds) = header {
+        return Duration::from_secs(seconds).min(MAX_WAIT);
+    }
+    let body: serde_json::Value = response.json().await.unwrap_or_default();
+    let seconds = body
+        .get("parameters")
+        .and_then(|parameters| parameters.get("retry_after"))
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(1);
+    Duration::from_secs(seconds).min(MAX_WAIT)
 }
 
 /// Every configured channel; empty when nothing is set up.
@@ -257,6 +313,7 @@ mod tests {
             ts: 11 * 3_600 + 32 * 60,
             message: String::new(),
             up,
+            decimals: 5,
         }
     }
 
@@ -267,6 +324,27 @@ mod tests {
             "EURUSD ↗ crossed trendline 1.08452 · 14:32 MSK\nhttps://box:3443/?symbol=EURUSD"
         );
         assert!(format_message(&notification(false), "").starts_with("EURUSD ↘"));
+    }
+
+    #[test]
+    fn the_alert_message_wins_over_the_built_text() {
+        let mut alert = notification(true);
+        alert.message = "EURUSD crossed trendline at 1.08452".to_owned();
+        assert_eq!(
+            format_message(&alert, "https://box:3443/"),
+            "EURUSD crossed trendline at 1.08452\nhttps://box:3443/?symbol=EURUSD"
+        );
+    }
+
+    #[test]
+    fn the_built_text_rounds_to_the_instrument_precision() {
+        let mut alert = notification(true);
+        alert.decimals = 3;
+        assert!(format_message(&alert, "").contains("1.085"));
+        alert.decimals = 2;
+        assert!(format_message(&alert, "").contains("1.08"));
+        alert.decimals = 5;
+        assert!(format_message(&alert, "").contains("1.08452"));
     }
 
     #[test]

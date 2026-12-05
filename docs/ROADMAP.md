@@ -511,7 +511,7 @@ is the planner's decision, not test weakening.
   tombstone row), `DELETE` accepts `baseRev` and answers 409 on mismatch, the
   delete event carries the new rev. Tests. — `fix(server): kv deletes are
   versioned`
-- [ ] **23.20** Notifications: Telegram text uses the alert's own message when
+- [x] **23.20** Notifications: Telegram text uses the alert's own message when
   set and rounds the price to the symbol's precision; no retry on 4xx except
   429, which honours `retry_after`; the per-symbol limit counts only sent
   messages. Tests. — `fix(server): telegram messages and retry policy`

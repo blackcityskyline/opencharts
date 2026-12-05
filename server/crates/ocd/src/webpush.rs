@@ -207,6 +207,9 @@ impl Notifier for WebPush {
                 }
             }
 
+            if delivered > 0 {
+                self.limiter.record(&notification.symbol, now_seconds());
+            }
             match last_error {
                 Some(error) if delivered == 0 => Err(error),
                 _ => Ok(()),

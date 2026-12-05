@@ -242,6 +242,7 @@ async fn an_alert_is_encrypted_and_signed_for_the_push_service() {
         ts: 1_001,
         message: "EURUSD crossed horizontal at 1.2".to_owned(),
         up: true,
+        decimals: 5,
     };
     push.send(&notification).await.expect("delivered");
 
@@ -274,6 +275,7 @@ async fn a_gone_endpoint_is_deleted() {
         ts: 1_001,
         message: "EURUSD crossed horizontal at 1.2".to_owned(),
         up: true,
+        decimals: 5,
     };
     push.send(&notification)
         .await

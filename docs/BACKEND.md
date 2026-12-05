@@ -203,8 +203,11 @@ each through a fixture.
 
 Trait `Notifier { async fn send(&self, n: &Notification) -> Result<()> }`,
 implementations: Telegram first, Web Push second; every configured channel
-receives every alert. Retries with backoff, one message per
-alert, and a per-symbol rate limit so a whipsaw does not flood the chat.
+receives every alert. The alert's own message is the text when the drawing has
+one; otherwise the server builds it with the instrument's price precision.
+Retries with backoff on network errors and 5xx, honours `retry_after` on 429,
+never retries other 4xx, and keeps a per-symbol rate limit that only counts
+delivered messages, so a whipsaw does not flood the chat.
 
 Message: `EURUSD ↗ crossed trendline 1.08452 · 14:32 MSK` plus a link to
 `OCD_PUBLIC_URL/?symbol=EURUSD`.

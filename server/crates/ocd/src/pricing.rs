@@ -79,22 +79,33 @@ impl Backoff {
 
 // ── Interest ──────────────────────────────────────────────
 
+/// What the instrument list says about one tradable symbol.
+#[derive(Clone)]
+struct Known {
+    instrument: String,
+    decimals: u32,
+}
+
 #[derive(Default)]
 struct InterestInner {
     base: BTreeSet<String>,
     clients: HashMap<String, usize>,
     /// Client symbol or instrument name → OANDA instrument, from `/instruments`.
     /// Empty until the list is fetched, when the old naming rule is the fallback.
-    known: HashMap<String, String>,
+    known: HashMap<String, Known>,
 }
 
 impl InterestInner {
     /// OANDA's instrument for a terminal symbol, or `None` when the fetched
     /// list does not contain it (a hard-coded guess would break the stream).
-    fn resolve(&self, symbol: &str) -> Option<String> {
+    fn resolve(&self, symbol: &str) -> Option<Known> {
         let upper = symbol.to_uppercase();
         if self.known.is_empty() {
-            return Some(oanda::to_instrument(&upper));
+            // No list yet: assume FX precision until the real one arrives.
+            return Some(Known {
+                instrument: oanda::to_instrument(&upper),
+                decimals: 5,
+            });
         }
         self.known
             .get(&upper)
@@ -130,7 +141,7 @@ impl Interest {
             inner.base = instruments
                 .into_iter()
                 .filter_map(|symbol| match inner.resolve(&symbol) {
-                    Some(instrument) => Some(instrument),
+                    Some(known) => Some(known.instrument),
                     None => {
                         tracing::warn!(%symbol, "unknown symbol ignored");
                         None
@@ -161,17 +172,23 @@ impl Interest {
                     if !display.is_empty() {
                         keys.push(display);
                     }
-                    keys.into_iter()
-                        .map(move |key| (key, instrument.name.clone()))
+                    let known = Known {
+                        instrument: instrument.name.clone(),
+                        decimals: instrument.display_precision,
+                    };
+                    keys.into_iter().map(move |key| (key, known.clone()))
                 })
                 .collect();
 
             let base = std::mem::take(&mut inner.base);
-            inner.base = base.iter().filter_map(|key| inner.resolve(key)).collect();
+            inner.base = base
+                .iter()
+                .filter_map(|key| inner.resolve(key).map(|known| known.instrument))
+                .collect();
             let clients = std::mem::take(&mut inner.clients);
             for (key, count) in clients {
-                if let Some(instrument) = inner.resolve(&key) {
-                    *inner.clients.entry(instrument).or_default() += count;
+                if let Some(known) = inner.resolve(&key) {
+                    *inner.clients.entry(known.instrument).or_default() += count;
                 }
             }
         }
@@ -180,7 +197,20 @@ impl Interest {
 
     /// The instrument for a terminal symbol, or `None` when it is not tradable.
     pub fn instrument(&self, symbol: &str) -> Option<String> {
-        self.inner.lock().expect("interest lock").resolve(symbol)
+        self.inner
+            .lock()
+            .expect("interest lock")
+            .resolve(symbol)
+            .map(|known| known.instrument)
+    }
+
+    /// Price decimals for a symbol, from the instrument list.
+    pub fn decimals(&self, symbol: &str) -> Option<u32> {
+        self.inner
+            .lock()
+            .expect("interest lock")
+            .resolve(symbol)
+            .map(|known| known.decimals)
     }
 
     /// Reference-counted so one tab closing does not unsub the other.
@@ -189,8 +219,8 @@ impl Interest {
             let mut inner = self.inner.lock().expect("interest lock");
             for symbol in instruments {
                 match inner.resolve(symbol) {
-                    Some(instrument) => {
-                        *inner.clients.entry(instrument).or_default() += 1;
+                    Some(known) => {
+                        *inner.clients.entry(known.instrument).or_default() += 1;
                     }
                     None => tracing::warn!(%symbol, "unknown symbol ignored"),
                 }
@@ -203,7 +233,7 @@ impl Interest {
         {
             let mut inner = self.inner.lock().expect("interest lock");
             for symbol in instruments {
-                let Some(key) = inner.resolve(symbol) else {
+                let Some(key) = inner.resolve(symbol).map(|known| known.instrument) else {
                     continue;
                 };
                 match inner.clients.get_mut(&key) {
@@ -229,7 +259,7 @@ impl Interest {
         let inner = self.inner.lock().expect("interest lock");
         inner
             .resolve(symbol)
-            .is_some_and(|instrument| inner.base.contains(&instrument))
+            .is_some_and(|known| inner.base.contains(&known.instrument))
     }
 
     /// A receiver whose `changed()` fires only for later changes.

@@ -2,12 +2,13 @@
 //! and the per-symbol rate limit.
 
 use std::{
+    collections::VecDeque,
     net::SocketAddr,
     sync::{
         atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -27,28 +28,48 @@ use serde_json::{json, Value};
 use tokio::net::TcpListener;
 use tower::ServiceExt;
 
+/// `(status, retry_after)` per call; an empty queue answers 200.
+type Replies = VecDeque<(u16, Option<u64>)>;
+
 #[derive(Clone, Default)]
 struct Mock {
     calls: Arc<AtomicUsize>,
     bodies: Arc<Mutex<Vec<String>>>,
+    replies: Arc<Mutex<Replies>>,
 }
 
 async fn telegram(State(mock): State<Mock>, body: Bytes) -> Response {
-    let call = mock.calls.fetch_add(1, Ordering::SeqCst);
+    mock.calls.fetch_add(1, Ordering::SeqCst);
     mock.bodies
         .lock()
         .expect("bodies")
         .push(String::from_utf8_lossy(&body).into_owned());
-    // The first attempt fails; the retry succeeds.
-    if call == 0 {
-        (StatusCode::INTERNAL_SERVER_ERROR, "try again").into_response()
-    } else {
-        StatusCode::OK.into_response()
+    let (status, retry_after) = mock
+        .replies
+        .lock()
+        .expect("replies")
+        .pop_front()
+        .unwrap_or((StatusCode::OK.as_u16(), None));
+    let status = StatusCode::from_u16(status).expect("status");
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        return (
+            status,
+            axum::Json(json!({
+                "ok": false,
+                "error_code": 429,
+                "parameters": { "retry_after": retry_after.unwrap_or(1) }
+            })),
+        )
+            .into_response();
     }
+    status.into_response()
 }
 
-async fn mock_server() -> (SocketAddr, Mock) {
-    let mock = Mock::default();
+async fn mock_with(replies: Vec<(u16, Option<u64>)>) -> (SocketAddr, Mock) {
+    let mock = Mock {
+        replies: Arc::new(Mutex::new(replies.into())),
+        ..Mock::default()
+    };
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     let served = mock.clone();
@@ -65,6 +86,11 @@ async fn mock_server() -> (SocketAddr, Mock) {
     (addr, mock)
 }
 
+/// A 500 on the first attempt, then success: the retry path.
+async fn mock_server() -> (SocketAddr, Mock) {
+    mock_with(vec![(StatusCode::INTERNAL_SERVER_ERROR.as_u16(), None)]).await
+}
+
 fn notification(symbol: &str) -> Notification {
     Notification {
         symbol: symbol.to_owned(),
@@ -73,6 +99,7 @@ fn notification(symbol: &str) -> Notification {
         ts: 11 * 3_600 + 32 * 60,
         message: "EURUSD crossed trendline at 1.08452".to_owned(),
         up: true,
+        decimals: 5,
     }
 }
 
@@ -107,7 +134,8 @@ async fn a_failed_attempt_is_retried_with_the_link_in_the_text() {
         .cloned()
         .expect("body");
     assert!(body.contains("\"chat_id\":\"424242\""));
-    assert!(body.contains("EURUSD ↗ crossed trendline 1.08452 · 14:32 MSK"));
+    // The alert's own message wins over the built text.
+    assert!(body.contains("EURUSD crossed trendline at 1.08452"));
     assert!(body.contains("https://box.example:3443/?symbol=EURUSD"));
 }
 
@@ -130,6 +158,55 @@ async fn a_failed_delivery_does_not_leak_the_bot_token() {
     let text = error.to_string();
     assert!(!text.contains("test-token"), "token leaked: {text}");
     assert!(!text.contains("/bot"), "bot path leaked: {text}");
+}
+
+#[tokio::test]
+async fn a_4xx_is_not_retried() {
+    let (addr, mock) = mock_with(vec![(StatusCode::FORBIDDEN.as_u16(), None)]).await;
+
+    telegram_for(addr)
+        .send(&notification("EURUSD"))
+        .await
+        .expect_err("forbidden");
+
+    assert_eq!(mock.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_429_honours_retry_after() {
+    let (addr, mock) = mock_with(vec![
+        (StatusCode::TOO_MANY_REQUESTS.as_u16(), Some(1)),
+        (StatusCode::OK.as_u16(), None),
+    ])
+    .await;
+
+    let started = Instant::now();
+    telegram_for(addr)
+        .send(&notification("EURUSD"))
+        .await
+        .expect("delivered after the wait");
+
+    assert_eq!(mock.calls.load(Ordering::SeqCst), 2);
+    assert!(started.elapsed() >= Duration::from_millis(900));
+}
+
+#[tokio::test]
+async fn a_failed_message_does_not_start_the_cooldown() {
+    let (addr, mock) = mock_with(vec![
+        (StatusCode::FORBIDDEN.as_u16(), None),
+        (StatusCode::OK.as_u16(), None),
+    ])
+    .await;
+    let telegram = telegram_for(addr);
+    let alert = notification("EURUSD");
+
+    assert!(telegram.send(&alert).await.is_err());
+    telegram
+        .send(&alert)
+        .await
+        .expect("second attempt is allowed");
+
+    assert_eq!(mock.calls.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]
@@ -186,7 +263,7 @@ async fn every_configured_channel_receives_the_alert() {
 fn the_message_without_a_public_url_has_no_link() {
     assert_eq!(
         format_message(&notification("EURUSD"), ""),
-        "EURUSD ↗ crossed trendline 1.08452 · 14:32 MSK"
+        "EURUSD crossed trendline at 1.08452"
     );
 }
 
