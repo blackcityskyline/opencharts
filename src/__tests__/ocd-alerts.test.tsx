@@ -9,6 +9,7 @@ import {
   localAlertsEnabled,
   parseServerAlert,
   sendTestNotification,
+  useAlertLog,
 } from "@/ocd/alerts";
 
 const ALERT = {
@@ -92,6 +93,34 @@ describe("server alerts", () => {
     await waitFor(() => expect(fetchMock).toHaveBeenCalled());
     const [url] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("/api/notify/test");
+  });
+
+  it("fetches the log only in an ocd build", async () => {
+    function Log() {
+      const events = useAlertLog(5);
+      return <span data-testid="count">{events.length}</span>;
+    }
+
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify([ALERT]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const first = render(<Log />);
+    await waitFor(() => expect(screen.getByTestId("count")).toBeInTheDocument());
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // A fresh mount, because the effect reads the flag when it runs.
+    first.unmount();
+    vi.stubEnv("VITE_OCD", "1");
+    render(<Log />);
+    await waitFor(() => expect(screen.getByTestId("count")).toHaveTextContent("1"));
+    const [url] = fetchMock.mock.calls[0] as unknown as [string];
+    expect(url).toContain("/api/alerts/events");
   });
 
   it("shows the alert log in the mobile alerts tab", async () => {

@@ -113,7 +113,8 @@ export function useAlertLog(limit = 20): ServerAlert[] {
   const [events, setEvents] = useState<ServerAlert[]>([]);
 
   useEffect(() => {
-    if (!localAlertsEnabled(import.meta.env)) return;
+    // The log is the server's; without ocd there is no endpoint to ask.
+    if (import.meta.env.VITE_OCD !== "1") return;
     let cancelled = false;
 
     const load = () => {

@@ -464,7 +464,7 @@ is the planner's decision, not test weakening.
 
 ### Broken features
 
-- [ ] **23.10** Alert log condition is inverted in `src/ocd/alerts.ts`
+- [x] **23.10** Alert log condition is inverted in `src/ocd/alerts.ts`
   (`useAlertLog` returns early exactly when ocd is on, and non-ocd builds call
   `/api/alerts/events`). Fetch only when ocd is on. Test both modes. —
   `fix(ocd): alert log shows in ocd builds only`
