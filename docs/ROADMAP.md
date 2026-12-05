@@ -391,3 +391,136 @@ Specs come from the owner through the planning chat; steps are added here when
 agreed. Expected first: H1 FVG zones and H1 fractal levels computed server-side
 (`TT_FRACTALS` port into `oc-core` via fixture), and a notification when price
 enters an H1 FVG or tests an H1 fractal, so the owner can drop to M1.
+
+## 23. Review 1 fixes
+
+Found by the planner's review of 17.1–21.3 (2026-12-05). Each step names the
+test that must fail before the fix. Where a step changes a fixture, that change
+is the planner's decision, not test weakening.
+
+### Blockers — the feature does not work at all
+
+- [ ] **23.1** Login on a fresh browser is impossible: `OcdLoginGate` sits
+  inside `OpenChartsProvider`, whose boot calls `GET /api/symbols` → 401 →
+  `BootError`, so the password form never renders. Move the gate outside the
+  provider in `src/Root.tsx`: the ocd adapter is created and the provider
+  mounted only after `/api/me` is 200. Test: render `Root` with ocd env and a
+  fetch stub where `/api/me` is 401 → the password form is shown, no
+  `BootError`. — `fix(ocd): log in before the terminal boots`
+- [ ] **23.2** `/api/symbols` fails on real OANDA: `marginRate` (and every
+  OANDA DecimalNumber) arrives as a **string**, but `oanda.rs` declares `f64`.
+  Add a serde helper that accepts string or number and use it for every
+  decimal field of instruments, candles and prices. Change
+  `server/fixtures/oanda.json` to the real wire format (decimals as strings);
+  the TS side must still pass on the same fixture. — `fix(server): oanda
+  decimals arrive as strings`
+- [ ] **23.3** Login lockout is global: `auth.rs` keys failures by the TCP peer,
+  which behind nginx is always nginx. nginx sets `X-Real-IP $remote_addr`
+  (both servers); `ocd` uses it only when the peer is in `OCD_TRUSTED_PROXIES`
+  (CIDR list, default loopback + docker private ranges), else the peer. Test:
+  through a trusted peer, five failures from IP A lock A but not B; from an
+  untrusted peer the header is ignored. — `fix(server): rate limit per client
+  ip behind nginx`
+- [ ] **23.4** Plain HTTP breaks login (cookie is `Secure`) and sends the
+  password in clear: on port 80 nginx serves only a `301` to the same host on
+  `:3443` with the same path; `/api` and `/ws` exist only on 443. Update
+  `docs/OPERATIONS.md`. — `fix(deploy): api only over https`
+
+### Data loss and security
+
+- [ ] **23.5** Telegram bot token leaks into logs: `reqwest::Error`'s text
+  contains the URL with `/bot<TOKEN>/`. Use `error.without_url()` for every
+  stored or logged error in `notifier.rs` and `webpush.rs`. Test: notifier
+  against a closed local port → the returned error does not contain the
+  token. — `fix(server): never log the bot token`
+- [ ] **23.6** A second device overwrites the server: writes made before sync
+  (`context.tsx` writes `oc_indicators` on mount) go out as blind PUTs without
+  `baseRev`. Rules: (a) the terminal mounts only after `startOcdSync` has
+  pulled; (b) the driver never sends a PUT for a key it holds no rev for
+  without first `GET`ting it — if the server has it, the server value wins
+  and the local write is merged (drawings by id) or dropped (other keys);
+  (c) the first-login upload runs before (a) completes and only for keys the
+  server lacks. Test: device B with stale `oc_indicators` logs in to a server
+  holding A's → server keeps A's value; B's drawings absent on the server are
+  uploaded. — `fix(ocd): no blind writes from a new device`
+- [ ] **23.7** Retry queue resurrects old values and gets stuck: a newer `set`
+  of a key replaces its queued entry; a 409 with `current: null` clears the
+  stored rev and retries as a create; merge by id keeps local deletions
+  (track ids deleted locally since the last successful write of that key).
+  Tests: offline v1 → online v2 → next `get` leaves v2 on the server; 409 on a
+  key deleted server-side succeeds on retry; a drawing deleted locally does
+  not come back after a 409 merge. — `fix(ocd): retry queue keeps the newest write`
+- [ ] **23.8** Without `VITE_OCD`, `userData` changed behaviour for the
+  Hyperliquid adapter (account-prefixed keys, `null` instead of the device
+  copy): favourites, indicators, prefs and intervals vanish on upgrade.
+  Without `VITE_OCD`, `userData` must read and write `safeStorage` with the
+  exact pre-18.5 keys. Test: Hyperliquid adapter + existing raw
+  `oc_indicators` in storage → `userData.get` returns it. — `fix(storage):
+  user data unchanged without ocd`
+- [ ] **23.9** Builds can still inline the OANDA token: `vite.config.ts` fails
+  the build when `VITE_OCD=1` and `VITE_OANDA_TOKEN` is set, with a message
+  saying why. Add `VAPID_*` to `deploy/.env.api.example`. — `fix(build): ocd
+  builds refuse an oanda token`
+
+### Broken features
+
+- [ ] **23.10** Alert log condition is inverted in `src/ocd/alerts.ts`
+  (`useAlertLog` returns early exactly when ocd is on, and non-ocd builds call
+  `/api/alerts/events`). Fetch only when ocd is on. Test both modes. —
+  `fix(ocd): alert log shows in ocd builds only`
+- [ ] **23.11** `LoginGate` Retry hangs on "Connecting…" (effect depends only on
+  `baseUrl`), and a session that expires mid-use never returns to the form.
+  Retry re-runs the check; any 401 from `/api` or a ws close with 4401 shows
+  the form again. Tests for both. — `fix(ocd): retry and expired sessions
+  return to login`
+- [ ] **23.12** One unmapped symbol kills the shared price stream for everyone
+  (`DE30EUR`, `UK100GBP`, `WTICOUSD` pass through `to_instrument` unchanged and
+  OANDA rejects the whole stream request). Map from the instruments list
+  fetched at start, not a hard-coded table; unknown symbols are rejected at
+  `interest` and at alert arming (logged), never put into the stream URL.
+  Test: interest with one unknown symbol → stream URL holds only the known ones.
+  — `fix(server): unknown symbols never reach the price stream`
+- [ ] **23.13** Stream churn: `pricing.rs` reconnects on every interest change
+  even when the symbol set is unchanged, and resets backoff as soon as the
+  connection opens. Reconnect only when the set changed (debounce 2 s); reset
+  backoff after 60 s of healthy stream. Test with the fake stream. —
+  `fix(server): reconnect only when the symbol set changes`
+
+### Robustness
+
+- [ ] **23.14** Websocket: a `Lagged` receiver closes the socket (the client
+  reconnects and resyncs) instead of silently skipping `kv` events; clients
+  that miss pongs for 60 s are dropped and their interest removed. Tests. —
+  `fix(server): lagging or dead sockets are closed`
+- [ ] **23.15** Alert engine rebuild on lag re-adds armed symbols to interest
+  without removing the old ones, so disarmed symbols stay streamed forever.
+  Rebuild must diff against the previous armed set. Test. — `fix(server): engine
+  rebuild does not leak stream interest`
+- [ ] **23.16** One unparseable drawing disables every alert of its symbol.
+  Parse drawings one by one; skip and `warn!` the bad one with its id. Test. —
+  `fix(server): a bad drawing skips itself, not the symbol`
+- [ ] **23.17** HTTP clients have no timeouts. One `reqwest::Client` builder
+  with connect 5 s and request 20 s for REST, Telegram and push; the price
+  stream keeps no total timeout but its heartbeat watchdog. —
+  `fix(server): timeouts on every outbound request`
+- [ ] **23.18** M1 cache: never store an incomplete candle; serve from the cache
+  only when it covers the whole requested window, else proxy OANDA; after a
+  stream reconnect, backfill the gap. Tests for partial window, incomplete bar
+  and gap backfill. — `fix(server): the m1 cache serves only what it really has`
+- [ ] **23.19** KV delete: revs stay monotonic across delete/recreate (keep a
+  tombstone row), `DELETE` accepts `baseRev` and answers 409 on mismatch, the
+  delete event carries the new rev. Tests. — `fix(server): kv deletes are
+  versioned`
+- [ ] **23.20** Notifications: Telegram text uses the alert's own message when
+  set and rounds the price to the symbol's precision; no retry on 4xx except
+  429, which honours `retry_after`; the per-symbol limit counts only sent
+  messages. Tests. — `fix(server): telegram messages and retry policy`
+
+### Deploy
+
+- [ ] **23.21** The API must not take the static site down: nginx resolves `api`
+  at request time (`resolver 127.0.0.11` + variable upstream) and answers 502
+  for `/api` while `ocd` is down; `deploy.sh` stops with a clear message when
+  `deploy/.env.api` is missing; `server-image.yml` runs the server gate before
+  pushing and never pushes `:latest` on a red gate. — `fix(deploy): a broken api
+  leaves the site up`
