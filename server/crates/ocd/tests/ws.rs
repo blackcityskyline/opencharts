@@ -73,6 +73,19 @@ impl Client {
         Some((opcode, payload))
     }
 
+    /// The status code of the server's close frame, if it sent one.
+    async fn close_code(&mut self) -> Option<u16> {
+        loop {
+            match self.read_frame().await {
+                Some((0x8, payload)) if payload.len() >= 2 => {
+                    return Some(u16::from_be_bytes([payload[0], payload[1]]));
+                }
+                Some((0x8, _)) | None => return None,
+                _ => {}
+            }
+        }
+    }
+
     async fn next_text(&mut self) -> Value {
         loop {
             match self.read_frame().await {
@@ -310,6 +323,40 @@ async fn a_silent_socket_is_dropped_and_its_interest_released() {
         .await
         .expect("socket closed");
     assert!(state.interest().all().is_empty());
+}
+
+#[tokio::test]
+async fn an_expired_session_closes_the_upgraded_socket_with_4401() {
+    let (addr, state, token) = start().await;
+    sqlx::query("UPDATE sessions SET expires_at = 0")
+        .execute(&state.pool)
+        .await
+        .expect("expire");
+    let (status, socket) = Client::connect(addr, Some(&token)).await;
+    // 401 would be a 1006 handshake failure in the browser: it would retry
+    // every 3 s forever. The upgrade must succeed and carry the close code.
+    assert_eq!(status, 101, "the upgrade must reach the browser");
+    let mut socket = socket.expect("upgraded");
+    let code = timeout(Duration::from_secs(5), socket.close_code())
+        .await
+        .expect("close frame");
+    assert_eq!(code, Some(4401));
+}
+
+#[tokio::test]
+async fn an_unknown_session_token_closes_the_upgraded_socket_with_4401() {
+    let (addr, state, _token) = start().await;
+    sqlx::query("DELETE FROM sessions")
+        .execute(&state.pool)
+        .await
+        .expect("revoke");
+    let (status, socket) = Client::connect(addr, Some("revoked")).await;
+    assert_eq!(status, 101, "the upgrade must reach the browser");
+    let mut socket = socket.expect("upgraded");
+    let code = timeout(Duration::from_secs(5), socket.close_code())
+        .await
+        .expect("close frame");
+    assert_eq!(code, Some(4401));
 }
 
 #[tokio::test]

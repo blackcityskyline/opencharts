@@ -29,6 +29,7 @@ let restore: (() => void) | undefined;
 
 afterEach(() => {
   sync?.stop();
+  vi.useRealTimers();
   sync = undefined;
   restore?.();
   restore = undefined;
@@ -140,12 +141,18 @@ describe("ocd live sync", () => {
       expired += 1;
     });
 
+    vi.useFakeTimers();
     sync = startOcdSync("http://ocd.test");
     await sync.ready;
-    FakeSocket.last?.onclose?.({ code: 4401 });
+    const opened = FakeSocket.last;
+    opened?.onclose?.({ code: 4401 });
 
     expect(expired).toBe(1);
-    expect(FakeSocket.last).toBeDefined();
+    // No reconnect timer was armed: even after the 3 s retry window the same
+    // (closed) socket is the last one created. Reconnecting would loop forever
+    // against a dead session.
+    vi.advanceTimersByTime(10_000);
+    expect(FakeSocket.last).toBe(opened);
     off();
   });
 

@@ -560,7 +560,7 @@ fail before the fix and must drive the real code path, not a mock of it.
   hard-coded table. Tests: a tab interested in `DE30EUR` receives
   `DE30_EUR` ticks; `/api/candles?symbol=WTICOUSD` requests `WTICO_USD`. —
   `fix(server): one symbol resolver for stream, ticks and candles`
-- [ ] **24.5** Expired-session websocket loops forever: the server rejects the
+- [x] **24.5** Expired-session websocket loops forever: the server rejects the
   upgrade with HTTP 401, the browser sees 1006 and reconnects every 3 s.
   Accept the upgrade and close immediately with code 4401 when the session is
   missing or expired; the client then shows the login form and stops

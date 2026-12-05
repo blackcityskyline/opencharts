@@ -12,11 +12,11 @@ use std::{
 
 use axum::{
     extract::{
-        ws::{Message, WebSocket, WebSocketUpgrade},
+        ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
         State,
     },
     http::HeaderMap,
-    response::Response,
+    response::{IntoResponse, Response},
 };
 use serde::Deserialize;
 use tokio::sync::broadcast::{error::RecvError, Receiver};
@@ -31,16 +31,36 @@ pub async fn handler(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     headers: HeaderMap,
-) -> Result<Response, auth::ApiError> {
-    let token = auth::cookie_token(&headers).ok_or_else(auth::ApiError::unauthorized)?;
-    auth::session_valid(&state, &token).await?;
+) -> Response {
+    let Some(token) = auth::cookie_token(&headers) else {
+        // A browser never opens the socket without the gate's cookie; a plain
+        // rejection keeps non-browser clients honest.
+        return auth::ApiError::unauthorized().into_response();
+    };
+    if auth::session_valid(&state, &token).await.is_err() {
+        // The cookie is still sent after it expires. A 401 here would surface
+        // in the browser as an opaque 1006 and it would reconnect forever, so
+        // accept the upgrade and close with 4401 (24.5).
+        return ws.on_upgrade(close_expired);
+    }
     // Subscribe before the 101 goes out, so no write between handshake and the
     // first poll is missed (the channel buffers while the callback starts).
     let events = state.subscribe();
     let interest = state.interest();
     let oanda_state = state.oanda_state();
     let idle = state.ws_idle;
-    Ok(ws.on_upgrade(move |socket| run(socket, events, interest, oanda_state, idle)))
+    ws.on_upgrade(move |socket| run(socket, events, interest, oanda_state, idle))
+}
+
+/// The session is gone: tell the browser with an application close code so the
+/// gate can show the login form instead of retrying the handshake (24.5).
+async fn close_expired(mut socket: WebSocket) {
+    let _ = socket
+        .send(Message::Close(Some(CloseFrame {
+            code: 4401,
+            reason: "session expired".into(),
+        })))
+        .await;
 }
 
 #[derive(Deserialize)]
