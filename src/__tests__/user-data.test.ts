@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDemoAdapter } from "@/adapter/demo";
 import { setAdapter } from "@/adapter/registry";
+import { createAccountStorage } from "@/hyperliquid/adapter";
 import { safeStorage } from "@/lib/safe-storage";
 import { userData } from "@/lib/user-data";
 
@@ -10,6 +11,7 @@ afterEach(() => {
   restore();
   restore = () => {};
   localStorage.clear();
+  vi.unstubAllEnvs();
 });
 
 describe("userData", () => {
@@ -25,7 +27,25 @@ describe("userData", () => {
     expect(userData.getJSON("oc_test_device", null)).toEqual({ ok: true });
   });
 
+  it("keeps the raw device keys when the adapter scopes storage", () => {
+    // The Hyperliquid adapter namespaces keys by wallet; before ocd that was
+    // not the case, and an upgrade must not hide existing data (23.8).
+    restore = setAdapter({
+      ...createDemoAdapter(),
+      storage: createAccountStorage({ getScope: () => "0xabc" }),
+    });
+    safeStorage.setItem("oc_indicators", "[]");
+    safeStorage.setItem("watchlist_favorites", '["EURUSD"]');
+
+    expect(userData.get("oc_indicators")).toBe("[]");
+    expect(userData.get("watchlist_favorites")).toBe('["EURUSD"]');
+    userData.set("oc_indicators", '[{"id":1}]');
+    expect(safeStorage.getItem("oc_indicators")).toBe('[{"id":1}]');
+    expect(localStorage.getItem("hl:0xabc:oc_indicators")).toBeNull();
+  });
+
   it("forwards writes to an async driver and still serves the cache", async () => {
+    vi.stubEnv("VITE_OCD", "1");
     const writes: Array<[string, string]> = [];
     restore = setAdapter({
       ...createDemoAdapter(),
@@ -46,6 +66,7 @@ describe("userData", () => {
   });
 
   it("hydrates a cold cache from an async driver", async () => {
+    vi.stubEnv("VITE_OCD", "1");
     restore = setAdapter({
       ...createDemoAdapter(),
       storage: {

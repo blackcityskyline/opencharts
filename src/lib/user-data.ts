@@ -16,6 +16,11 @@ import { safeStorage } from "./safe-storage.ts";
  */
 
 function driver(): StorageDriver | undefined {
+  // Only an ocd build talks to the server. Everywhere else the keys are the
+  // device's own raw `oc_*` values (pre-18.5 behaviour), even when the
+  // installed adapter keeps account-scoped storage (Hyperliquid does). Routing
+  // through it made favourites, indicators and intervals vanish on upgrade.
+  if (import.meta.env.VITE_OCD !== "1") return undefined;
   return hasAdapter() ? getAdapter().storage : undefined;
 }
 

@@ -32,6 +32,7 @@ afterEach(() => {
   restore?.();
   restore = undefined;
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   localStorage.clear();
 });
 
@@ -88,6 +89,7 @@ describe("ocd live sync", () => {
   });
 
   it("publishes a key only when the server value differs", async () => {
+    vi.stubEnv("VITE_OCD", "1");
     vi.stubGlobal("WebSocket", FakeSocket);
     stubServer([]);
     restore = setAdapter({

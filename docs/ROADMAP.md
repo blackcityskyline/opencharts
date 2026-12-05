@@ -450,7 +450,7 @@ is the planner's decision, not test weakening.
   Tests: offline v1 → online v2 → next `get` leaves v2 on the server; 409 on a
   key deleted server-side succeeds on retry; a drawing deleted locally does
   not come back after a 409 merge. — `fix(ocd): retry queue keeps the newest write`
-- [ ] **23.8** Without `VITE_OCD`, `userData` changed behaviour for the
+- [x] **23.8** Without `VITE_OCD`, `userData` changed behaviour for the
   Hyperliquid adapter (account-prefixed keys, `null` instead of the device
   copy): favourites, indicators, prefs and intervals vanish on upgrade.
   Without `VITE_OCD`, `userData` must read and write `safeStorage` with the
