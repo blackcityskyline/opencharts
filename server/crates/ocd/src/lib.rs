@@ -15,7 +15,7 @@ use std::{
     collections::HashMap,
     net::IpAddr,
     sync::{Arc, Mutex},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use axum::{
@@ -70,6 +70,8 @@ pub struct AppState {
     oanda_state: Arc<Mutex<LinkState>>,
     oanda: Arc<Mutex<Option<OandaClient>>>,
     pub(crate) trusted_proxies: Arc<str>,
+    /// A `/ws` socket that sends nothing for this long is dropped.
+    pub(crate) ws_idle: Duration,
     notifiers: Arc<Vec<Arc<dyn Notifier>>>,
     events: broadcast::Sender<ServerEvent>,
 }
@@ -87,6 +89,7 @@ impl AppState {
             trusted_proxies: std::env::var("OCD_TRUSTED_PROXIES")
                 .unwrap_or_else(|_| auth::DEFAULT_TRUSTED_PROXIES.to_owned())
                 .into(),
+            ws_idle: Duration::from_secs(60),
             notifiers: Arc::new(Vec::new()),
             events,
         }
@@ -104,6 +107,12 @@ impl AppState {
 
     pub fn set_oanda(&self, client: OandaClient) {
         *self.oanda.lock().expect("oanda lock") = Some(client);
+    }
+
+    /// How long a websocket may go silent before the server drops it.
+    pub fn with_ws_idle(mut self, idle: Duration) -> Self {
+        self.ws_idle = idle;
+        self
     }
 
     /// Override the proxy ranges trusted for `X-Real-IP` (tests, odd setups).

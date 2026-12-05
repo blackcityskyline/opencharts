@@ -44,37 +44,62 @@ impl Client {
         (status, (status == 101).then_some(Self { stream }))
     }
 
+    async fn read_frame(&mut self) -> Option<(u8, Vec<u8>)> {
+        let mut head = [0u8; 2];
+        if self.stream.read_exact(&mut head).await.is_err() {
+            return None;
+        }
+        let opcode = head[0] & 0x0f;
+        let masked = head[1] & 0x80 != 0;
+        let mut length = u64::from(head[1] & 0x7f);
+        if length == 126 {
+            let mut bytes = [0u8; 2];
+            self.stream.read_exact(&mut bytes).await.expect("length");
+            length = u64::from(u16::from_be_bytes(bytes));
+        } else if length == 127 {
+            let mut bytes = [0u8; 8];
+            self.stream.read_exact(&mut bytes).await.expect("length");
+            length = u64::from_be_bytes(bytes);
+        }
+        let mut payload = vec![0u8; length as usize];
+        self.stream.read_exact(&mut payload).await.expect("payload");
+        if masked {
+            let mut mask = [0u8; 4];
+            self.stream.read_exact(&mut mask).await.expect("mask");
+            for (index, byte) in payload.iter_mut().enumerate() {
+                *byte ^= mask[index % 4];
+            }
+        }
+        Some((opcode, payload))
+    }
+
     async fn next_text(&mut self) -> Value {
         loop {
-            let mut head = [0u8; 2];
-            self.stream.read_exact(&mut head).await.expect("frame head");
-            let opcode = head[0] & 0x0f;
-            let masked = head[1] & 0x80 != 0;
-            let mut length = u64::from(head[1] & 0x7f);
-            if length == 126 {
-                let mut bytes = [0u8; 2];
-                self.stream.read_exact(&mut bytes).await.expect("length");
-                length = u64::from(u16::from_be_bytes(bytes));
-            } else if length == 127 {
-                let mut bytes = [0u8; 8];
-                self.stream.read_exact(&mut bytes).await.expect("length");
-                length = u64::from_be_bytes(bytes);
-            }
-            let mut payload = vec![0u8; length as usize];
-            self.stream.read_exact(&mut payload).await.expect("payload");
-            if masked {
-                let mut mask = [0u8; 4];
-                self.stream.read_exact(&mut mask).await.expect("mask");
-                for (index, byte) in payload.iter_mut().enumerate() {
-                    *byte ^= mask[index % 4];
-                }
-            }
-            match opcode {
-                0x1 => return serde_json::from_slice(&payload).expect("json"),
-                0x8 => panic!("server closed the socket"),
+            match self.read_frame().await {
+                Some((0x1, payload)) => return serde_json::from_slice(&payload).expect("json"),
+                Some((0x8, _)) | None => panic!("server closed the socket"),
                 _ => {}
             }
         }
+    }
+
+    /// EOF or a close frame: the server dropped the socket.
+    async fn wait_for_close(&mut self) -> bool {
+        loop {
+            match self.read_frame().await {
+                Some((0x8, _)) | None => return true,
+                _ => {}
+            }
+        }
+    }
+
+    async fn send_text(&mut self, text: &str) {
+        // Zero mask key is legal and keeps the test reader simple.
+        let payload = text.as_bytes();
+        assert!(payload.len() < 126, "test frames stay short");
+        let mut frame = vec![0x81, 0x80 | payload.len() as u8, 0, 0, 0, 0];
+        frame.extend_from_slice(payload);
+        self.stream.write_all(&frame).await.expect("frame");
     }
 }
 
@@ -103,7 +128,14 @@ fn request(method: Method, uri: &str, body: Option<Value>, token: &str) -> Reque
 }
 
 async fn start() -> (SocketAddr, AppState, String) {
-    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    start_with(None).await
+}
+
+async fn start_with(idle: Option<Duration>) -> (SocketAddr, AppState, String) {
+    let mut state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    if let Some(idle) = idle {
+        state = state.with_ws_idle(idle);
+    }
     let response = app(state.clone())
         .oneshot(request(
             Method::POST,
@@ -200,6 +232,31 @@ async fn an_alert_reaches_the_socket() {
             break;
         }
     }
+}
+
+#[tokio::test]
+async fn a_silent_socket_is_dropped_and_its_interest_released() {
+    let (addr, state, token) = start_with(Some(Duration::from_millis(90))).await;
+    let (_, Some(mut socket)) = Client::connect(addr, Some(&token)).await else {
+        panic!("socket upgraded");
+    };
+    socket
+        .send_text(r#"{"t":"interest","symbols":["EURUSD"]}"#)
+        .await;
+
+    for _ in 0..100 {
+        if !state.interest().all().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(state.interest().all(), ["EUR_USD"]);
+
+    // A raw client never answers the server's ping, so the idle check drops it.
+    timeout(Duration::from_secs(2), socket.wait_for_close())
+        .await
+        .expect("socket closed");
+    assert!(state.interest().all().is_empty());
 }
 
 #[tokio::test]

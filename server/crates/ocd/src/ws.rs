@@ -5,7 +5,10 @@
 //! with `{"t":"interest","symbols":[...]}`. Interest is reference-counted, so
 //! two tabs on the same symbol keep it subscribed when either closes.
 
-use std::{collections::HashSet, time::Duration};
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
 
 use axum::{
     extract::{
@@ -36,7 +39,8 @@ pub async fn handler(
     let events = state.subscribe();
     let interest = state.interest();
     let oanda_state = state.oanda_state();
-    Ok(ws.on_upgrade(move |socket| run(socket, events, interest, oanda_state)))
+    let idle = state.ws_idle;
+    Ok(ws.on_upgrade(move |socket| run(socket, events, interest, oanda_state, idle)))
 }
 
 #[derive(Deserialize)]
@@ -51,83 +55,62 @@ async fn run(
     mut events: Receiver<ServerEvent>,
     interest: Interest,
     initial_state: LinkState,
+    idle: Duration,
 ) {
     let mut watched: HashSet<String> = HashSet::new();
     if !send_state(&mut socket, initial_state).await {
         return;
     }
 
-    let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
-    heartbeat.tick().await; // the first tick is immediate
+    // Ping on the usual 20 s cadence, but never later than `idle`: the tick
+    // that decides a socket is dead has to fire before the deadline.
+    let period = Duration::from_secs(20)
+        .min(idle / 3)
+        .max(Duration::from_millis(1));
+    let mut ticker = tokio::time::interval(period);
+    ticker.tick().await; // the first tick is immediate
+    let mut last_seen = Instant::now();
+    let mut last_ping = Instant::now();
     loop {
         tokio::select! {
-            incoming = socket.recv() => match incoming {
-                Some(Ok(Message::Close(_))) | None => break,
-                Some(Ok(Message::Ping(payload))) => {
-                    if socket.send(Message::Pong(payload)).await.is_err() {
+            incoming = socket.recv() => {
+                if incoming.is_some() {
+                    last_seen = Instant::now();
+                }
+                match incoming {
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(Message::Ping(payload))) => {
+                        if socket.send(Message::Pong(payload)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Text(text))) => {
+                        set_interest(&interest, &mut watched, &text);
+                    }
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) => break,
+                }
+            }
+            event = events.recv() => match outgoing(event, &watched) {
+                Outgoing::Close => break,
+                Outgoing::Skip => {}
+                Outgoing::Send(message) => {
+                    if !send(&mut socket, message).await {
                         break;
                     }
                 }
-                Some(Ok(Message::Text(text))) => {
-                    set_interest(&interest, &mut watched, &text);
-                }
-                Some(Ok(_)) => {}
-                Some(Err(_)) => break,
             },
-            event = events.recv() => match event {
-                Ok(ServerEvent::Kv { key, rev }) => {
-                    let message = serde_json::json!({ "t": "kv", "key": key, "rev": rev });
-                    if !send(&mut socket, message).await {
-                        break;
-                    }
-                }
-                Ok(ServerEvent::Tick { instrument, bid, ask, ts }) => {
-                    if !watched.contains(&instrument) {
-                        continue;
-                    }
-                    let message = serde_json::json!({
-                        "t": "tick",
-                        "symbol": oanda::from_instrument(&instrument),
-                        "bid": bid,
-                        "ask": ask,
-                        "ts": ts,
-                    });
-                    if !send(&mut socket, message).await {
-                        break;
-                    }
-                }
-                Ok(ServerEvent::State { oanda: state }) => {
-                    if !send_state(&mut socket, state).await {
-                        break;
-                    }
-                }
-                Ok(ServerEvent::Alert {
-                    id,
-                    symbol,
-                    kind,
-                    price,
-                    ts,
-                    message,
-                }) => {
-                    let message = serde_json::json!({
-                        "t": "alert",
-                        "id": id,
-                        "symbol": symbol,
-                        "kind": kind,
-                        "price": price,
-                        "ts": ts,
-                        "message": message,
-                    });
-                    if !send(&mut socket, message).await {
-                        break;
-                    }
-                }
-                Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => break,
-            },
-            _ = heartbeat.tick() => {
-                if socket.send(Message::Ping(Vec::new().into())).await.is_err() {
+            _ = ticker.tick() => {
+                // Browsers answer a ping with a pong on their own; a client
+                // that does not is gone, and its interest must not leak.
+                if last_seen.elapsed() >= idle {
                     break;
+                }
+                if last_ping.elapsed() >= Duration::from_secs(20) {
+                    last_ping = Instant::now();
+                    if socket.send(Message::Ping(Vec::new().into())).await.is_err() {
+                        break;
+                    }
                 }
             },
         }
@@ -135,6 +118,60 @@ async fn run(
 
     if !watched.is_empty() {
         interest.remove(&watched.into_iter().collect::<Vec<_>>());
+    }
+}
+
+/// What one broadcast event means for the socket.
+#[derive(Debug)]
+enum Outgoing {
+    Send(serde_json::Value),
+    /// A tick for a symbol this tab did not ask for.
+    Skip,
+    /// Close: the socket fell too far behind (`Lagged`) or the channel ended.
+    /// The browser reconnects and resyncs instead of silently missing kv.
+    Close,
+}
+
+fn outgoing(event: Result<ServerEvent, RecvError>, watched: &HashSet<String>) -> Outgoing {
+    match event {
+        Ok(ServerEvent::Kv { key, rev }) => {
+            Outgoing::Send(serde_json::json!({ "t": "kv", "key": key, "rev": rev }))
+        }
+        Ok(ServerEvent::Tick {
+            instrument,
+            bid,
+            ask,
+            ts,
+        }) => {
+            if !watched.contains(&instrument) {
+                return Outgoing::Skip;
+            }
+            Outgoing::Send(serde_json::json!({
+                "t": "tick",
+                "symbol": oanda::from_instrument(&instrument),
+                "bid": bid,
+                "ask": ask,
+                "ts": ts,
+            }))
+        }
+        Ok(ServerEvent::State { oanda: state }) => Outgoing::Send(state_message(state)),
+        Ok(ServerEvent::Alert {
+            id,
+            symbol,
+            kind,
+            price,
+            ts,
+            message,
+        }) => Outgoing::Send(serde_json::json!({
+            "t": "alert",
+            "id": id,
+            "symbol": symbol,
+            "kind": kind,
+            "price": price,
+            "ts": ts,
+            "message": message,
+        })),
+        Err(RecvError::Lagged(_)) | Err(RecvError::Closed) => Outgoing::Close,
     }
 }
 
@@ -169,10 +206,58 @@ async fn send(socket: &mut WebSocket, message: serde_json::Value) -> bool {
         .is_ok()
 }
 
+fn state_message(state: LinkState) -> serde_json::Value {
+    serde_json::json!({ "t": "state", "oanda": state.as_str() })
+}
+
 async fn send_state(socket: &mut WebSocket, state: LinkState) -> bool {
-    send(
-        socket,
-        serde_json::json!({ "t": "state", "oanda": state.as_str() }),
-    )
-    .await
+    send(socket, state_message(state)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_lagged_receiver_closes_instead_of_skipping() {
+        let (sender, mut receiver) = tokio::sync::broadcast::channel(1);
+        sender
+            .send(ServerEvent::Kv {
+                key: "one".to_owned(),
+                rev: 1,
+            })
+            .expect("first");
+        sender
+            .send(ServerEvent::Kv {
+                key: "two".to_owned(),
+                rev: 2,
+            })
+            .expect("second");
+
+        let event = receiver.recv().await;
+        assert!(matches!(event, Err(RecvError::Lagged(_))));
+        assert!(matches!(outgoing(event, &HashSet::new()), Outgoing::Close));
+    }
+
+    #[test]
+    fn only_watched_ticks_are_sent() {
+        let watched: HashSet<String> = ["EUR_USD".to_owned()].into();
+        let tick = |instrument: &str| {
+            Ok(ServerEvent::Tick {
+                instrument: instrument.to_owned(),
+                bid: 1.0,
+                ask: 1.1,
+                ts: 1,
+            })
+        };
+
+        assert!(matches!(
+            outgoing(tick("EUR_USD"), &watched),
+            Outgoing::Send(_)
+        ));
+        assert!(matches!(
+            outgoing(tick("XAU_USD"), &watched),
+            Outgoing::Skip
+        ));
+    }
 }

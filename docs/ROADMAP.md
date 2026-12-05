@@ -488,7 +488,7 @@ is the planner's decision, not test weakening.
 
 ### Robustness
 
-- [ ] **23.14** Websocket: a `Lagged` receiver closes the socket (the client
+- [x] **23.14** Websocket: a `Lagged` receiver closes the socket (the client
   reconnects and resyncs) instead of silently skipping `kv` events; clients
   that miss pongs for 60 s are dropped and their interest removed. Tests. —
   `fix(server): lagging or dead sockets are closed`
