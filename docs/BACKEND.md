@@ -80,6 +80,7 @@ the port follows.
 | `OCD_BIND` | default `0.0.0.0:8787` |
 | `OCD_DB` | SQLite path, default `/data/ocd.sqlite` |
 | `OCD_PASSWORD` | login password; server refuses to start without it |
+| `OCD_TRUSTED_PROXIES` | CIDR list whose `X-Real-IP` is honoured; default loopback + docker/private ranges |
 | `OANDA_TOKEN`, `OANDA_ACCOUNT_ID`, `OANDA_ENV` | `practice` only; refuse `live` |
 | `OCD_SYMBOLS` | symbols to stream 24/7 (OANDA form, `EUR_USD,XAU_USD,…`) |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | notifier; absent = notifier off |

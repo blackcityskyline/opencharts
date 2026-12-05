@@ -69,6 +69,7 @@ pub struct AppState {
     interest: Interest,
     oanda_state: Arc<Mutex<LinkState>>,
     oanda: Arc<Mutex<Option<OandaClient>>>,
+    pub(crate) trusted_proxies: Arc<str>,
     notifiers: Arc<Vec<Arc<dyn Notifier>>>,
     events: broadcast::Sender<ServerEvent>,
 }
@@ -83,6 +84,9 @@ impl AppState {
             interest: Interest::default(),
             oanda_state: Arc::new(Mutex::new(LinkState::Down)),
             oanda: Arc::new(Mutex::new(None)),
+            trusted_proxies: std::env::var("OCD_TRUSTED_PROXIES")
+                .unwrap_or_else(|_| auth::DEFAULT_TRUSTED_PROXIES.to_owned())
+                .into(),
             notifiers: Arc::new(Vec::new()),
             events,
         }
@@ -100,6 +104,12 @@ impl AppState {
 
     pub fn set_oanda(&self, client: OandaClient) {
         *self.oanda.lock().expect("oanda lock") = Some(client);
+    }
+
+    /// Override the proxy ranges trusted for `X-Real-IP` (tests, odd setups).
+    pub fn with_trusted_proxies(mut self, spec: impl Into<String>) -> Self {
+        self.trusted_proxies = spec.into().into();
+        self
     }
 
     /// Configured notification channels; installed once at startup.

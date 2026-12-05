@@ -29,6 +29,68 @@ const SESSION_SECONDS: i64 = 30 * 24 * 60 * 60;
 const MAX_FAILURES: u32 = 5;
 const FAILURE_WINDOW_SECONDS: i64 = 60;
 
+/// Loopback and the docker bridge/private ranges: a proxy on the same box.
+pub(crate) const DEFAULT_TRUSTED_PROXIES: &str =
+    "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16";
+
+#[derive(Debug, Clone, Copy)]
+struct Net {
+    base: IpAddr,
+    prefix: u8,
+}
+
+impl Net {
+    fn parse(entry: &str) -> Option<Self> {
+        let (address, prefix) = match entry.trim().split_once('/') {
+            Some((address, prefix)) => (address, Some(prefix.parse::<u8>().ok()?)),
+            None => (entry.trim(), None),
+        };
+        let base: IpAddr = address.parse().ok()?;
+        let width = if base.is_ipv4() { 32 } else { 128 };
+        let prefix = prefix.unwrap_or(width);
+        (prefix <= width).then_some(Self { base, prefix })
+    }
+
+    fn contains(&self, ip: IpAddr) -> bool {
+        match (self.base, ip) {
+            (IpAddr::V4(base), IpAddr::V4(ip)) => {
+                let mask = u32::MAX
+                    .checked_shl(32 - u32::from(self.prefix))
+                    .unwrap_or(0);
+                u32::from(base) & mask == u32::from(ip) & mask
+            }
+            (IpAddr::V6(base), IpAddr::V6(ip)) => {
+                let mask = u128::MAX
+                    .checked_shl(128 - u32::from(self.prefix))
+                    .unwrap_or(0);
+                u128::from(base) & mask == u128::from(ip) & mask
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The client's address as the rate limiter should see it.
+///
+/// Behind nginx every connection comes from nginx, so `X-Real-IP` is honoured
+/// only when the peer is one of `OCD_TRUSTED_PROXIES`; anything else is a
+/// spoofable header and is ignored.
+pub fn client_ip(peer: IpAddr, forwarded: Option<&str>, trusted: &str) -> IpAddr {
+    let trusted = |peer: IpAddr| {
+        trusted
+            .split(',')
+            .filter_map(Net::parse)
+            .any(|net| net.contains(peer))
+    };
+    if !trusted(peer) {
+        return peer;
+    }
+    forwarded
+        .and_then(|value| value.split(',').next())
+        .and_then(|value| value.trim().parse::<IpAddr>().ok())
+        .unwrap_or(peer)
+}
+
 pub(crate) struct FailureWindow {
     pub(crate) started: i64,
     pub(crate) count: u32,
@@ -87,6 +149,7 @@ impl IntoResponse for ApiError {
 pub async fn login(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     payload: Result<Json<LoginRequest>, JsonRejection>,
 ) -> Result<Response, ApiError> {
     let Json(body) = payload.map_err(|_| {
@@ -96,7 +159,10 @@ pub async fn login(
             r#"expected {"password": "..."}"#,
         )
     })?;
-    let ip = addr.ip();
+    let forwarded = headers
+        .get("x-real-ip")
+        .and_then(|value| value.to_str().ok());
+    let ip = client_ip(addr.ip(), forwarded, &state.trusted_proxies);
     let now = now_seconds();
 
     if is_locked(&state.failures, ip, now) {
@@ -251,6 +317,31 @@ mod tests {
         assert!(!constant_time_eq(b"secre", b"secret"));
         assert!(!constant_time_eq(b"secreu", b"secret"));
         assert!(!constant_time_eq(b"", b"secret"));
+    }
+
+    #[test]
+    fn forwarded_addresses_are_used_only_from_a_trusted_peer() {
+        let loopback: IpAddr = "127.0.0.1".parse().expect("ip");
+        let forwarded: IpAddr = "203.0.113.7".parse().expect("ip");
+
+        assert_eq!(
+            client_ip(loopback, Some("203.0.113.7"), "127.0.0.0/8"),
+            forwarded
+        );
+        assert_eq!(
+            client_ip(loopback, Some("203.0.113.7"), "10.0.0.0/8"),
+            loopback
+        );
+        assert_eq!(
+            client_ip(loopback, Some("not an ip"), "127.0.0.0/8"),
+            loopback
+        );
+        assert_eq!(client_ip(loopback, None, "127.0.0.0/8"), loopback);
+
+        let v6: IpAddr = "::1".parse().expect("ip");
+        let v6_forwarded: IpAddr = "2001:db8::1".parse().expect("ip");
+        assert_eq!(client_ip(v6, Some("2001:db8::1"), "::1/128"), v6_forwarded);
+        assert_eq!(client_ip(v6, Some("2001:db8::1"), "127.0.0.0/8"), v6);
     }
 
     #[test]

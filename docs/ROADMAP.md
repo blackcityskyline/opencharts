@@ -414,7 +414,7 @@ is the planner's decision, not test weakening.
   `server/fixtures/oanda.json` to the real wire format (decimals as strings);
   the TS side must still pass on the same fixture. — `fix(server): oanda
   decimals arrive as strings`
-- [ ] **23.3** Login lockout is global: `auth.rs` keys failures by the TCP peer,
+- [x] **23.3** Login lockout is global: `auth.rs` keys failures by the TCP peer,
   which behind nginx is always nginx. nginx sets `X-Real-IP $remote_addr`
   (both servers); `ocd` uses it only when the peer is in `OCD_TRUSTED_PROXIES`
   (CIDR list, default loopback + docker private ranges), else the peer. Test:
