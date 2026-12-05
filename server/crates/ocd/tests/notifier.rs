@@ -112,6 +112,27 @@ async fn a_failed_attempt_is_retried_with_the_link_in_the_text() {
 }
 
 #[tokio::test]
+async fn a_failed_delivery_does_not_leak_the_bot_token() {
+    // Grab a port and close it: the request is refused, and the error text
+    // would normally carry the URL with `/bot<TOKEN>/`.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    drop(listener);
+
+    let telegram = telegram_for(addr);
+    let error = telegram
+        .send(&notification("EURUSD"))
+        .await
+        .expect_err("connection refused");
+
+    let text = error.to_string();
+    assert!(!text.contains("test-token"), "token leaked: {text}");
+    assert!(!text.contains("/bot"), "bot path leaked: {text}");
+}
+
+#[tokio::test]
 async fn a_second_alert_on_the_same_symbol_is_rate_limited() {
     let (addr, mock) = mock_server().await;
     let telegram = telegram_for(addr);

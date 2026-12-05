@@ -214,7 +214,9 @@ impl Notifier for Telegram {
                 match self.http.post(&url).json(&body).send().await {
                     Ok(response) if response.status().is_success() => return Ok(()),
                     Ok(response) => last_error = format!("telegram: {}", response.status()),
-                    Err(error) => last_error = error.to_string(),
+                    // `Display` for a reqwest error includes the URL, and the URL
+                    // contains `/bot<TOKEN>/`.
+                    Err(error) => last_error = error.without_url().to_string(),
                 }
                 if attempt + 1 < self.attempts {
                     tokio::time::sleep(delay).await;

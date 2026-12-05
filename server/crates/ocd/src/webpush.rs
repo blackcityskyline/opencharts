@@ -158,7 +158,7 @@ impl WebPush {
                     return Ok(());
                 }
                 Ok(response) => last_error = format!("web push: {}", response.status()),
-                Err(error) => last_error = error.to_string(),
+                Err(error) => last_error = error.without_url().to_string(),
             }
             if attempt + 1 < self.attempts {
                 tokio::time::sleep(delay).await;

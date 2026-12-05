@@ -428,7 +428,7 @@ is the planner's decision, not test weakening.
 
 ### Data loss and security
 
-- [ ] **23.5** Telegram bot token leaks into logs: `reqwest::Error`'s text
+- [x] **23.5** Telegram bot token leaks into logs: `reqwest::Error`'s text
   contains the URL with `/bot<TOKEN>/`. Use `error.without_url()` for every
   stored or logged error in `notifier.rs` and `webpush.rs`. Test: notifier
   against a closed local port → the returned error does not contain the
