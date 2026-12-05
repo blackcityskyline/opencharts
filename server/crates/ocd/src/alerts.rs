@@ -6,7 +6,10 @@
 //! so the alert fires with every tab closed. `fired_at` lives in SQLite, so a
 //! restart does not re-fire what already fired inside the cooldown.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use axum::{
     extract::{Query, State},
@@ -17,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     auth::ApiError,
+    notifier::{self, Notification, Notifier},
     now_seconds,
     oanda::{from_instrument, to_instrument},
     AppState, ServerEvent,
@@ -73,6 +77,7 @@ pub async fn events(
 /// Per-symbol state, rebuilt from the kv store as drawings change.
 pub struct Engine {
     state: AppState,
+    notifiers: Vec<Arc<dyn Notifier>>,
     drawings: HashMap<String, Vec<DrawingLine>>,
     /// Symbols this engine added to the price-stream interest set.
     armed: HashSet<String>,
@@ -81,7 +86,10 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub async fn load(state: AppState) -> Result<Self, sqlx::Error> {
+    pub async fn load(
+        state: AppState,
+        notifiers: Vec<Arc<dyn Notifier>>,
+    ) -> Result<Self, sqlx::Error> {
         let rows: Vec<(String, String)> =
             sqlx::query_as("SELECT key, value FROM kv WHERE key LIKE 'oc_drawings_%'")
                 .fetch_all(&state.pool)
@@ -104,6 +112,7 @@ impl Engine {
 
         let mut engine = Self {
             state,
+            notifiers,
             drawings,
             armed: HashSet::new(),
             fired_at: fired.into_iter().collect(),
@@ -183,11 +192,12 @@ impl Engine {
         let fired = detect_crossings(&drawings, prev_mid, mid, now, &mut self.fired_at);
         for drawing in fired {
             let price = line_price_at(drawing, now as f64).unwrap_or(mid);
-            self.record(drawing, instrument, price, now).await;
+            self.record(drawing, instrument, price, now, mid > prev_mid)
+                .await;
         }
     }
 
-    async fn record(&self, drawing: &DrawingLine, instrument: &str, price: f64, ts: i64) {
+    async fn record(&self, drawing: &DrawingLine, instrument: &str, price: f64, ts: i64, up: bool) {
         let symbol = from_instrument(instrument);
         let message = drawing
             .alert_message
@@ -229,12 +239,25 @@ impl Engine {
         let id = inserted.last_insert_rowid();
         self.state.announce(ServerEvent::Alert {
             id,
-            symbol,
+            symbol: symbol.clone(),
             kind: drawing.kind.clone(),
             price,
             ts,
-            message,
+            message: message.clone(),
         });
+
+        if !self.notifiers.is_empty() {
+            let notification = Notification {
+                symbol,
+                kind: drawing.kind.clone(),
+                price,
+                ts,
+                message,
+                up,
+            };
+            let notifiers = self.notifiers.clone();
+            tokio::spawn(async move { notifier::notify_all(&notifiers, &notification).await });
+        }
     }
 }
 
@@ -252,9 +275,9 @@ fn parse_drawings(value: &str) -> Option<Vec<DrawingLine>> {
 
 /// Run the engine until the process exits. Loads the index before listening,
 /// so a change written while the process was down is honoured.
-pub fn spawn(state: AppState) {
+pub fn spawn(state: AppState, notifiers: Vec<Arc<dyn Notifier>>) {
     tokio::spawn(async move {
-        let mut engine = match Engine::load(state.clone()).await {
+        let mut engine = match Engine::load(state.clone(), notifiers.clone()).await {
             Ok(engine) => engine,
             Err(error) => {
                 tracing::error!(%error, "alert engine could not load");
@@ -267,7 +290,7 @@ pub fn spawn(state: AppState) {
                 Ok(event) => engine.handle(event).await,
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                     tracing::warn!(skipped, "alert engine lagged; rebuilding from kv");
-                    engine = match Engine::load(state.clone()).await {
+                    engine = match Engine::load(state.clone(), notifiers.clone()).await {
                         Ok(engine) => engine,
                         Err(error) => {
                             tracing::error!(%error, "alert engine could not rebuild");

@@ -47,7 +47,7 @@ async fn an_armed_drawing_joins_the_price_stream() {
     let state = AppState::new(db::open_memory().await.expect("db"), "secret");
     store(&state, &horizontal(true)).await;
 
-    let engine = Engine::load(state.clone()).await.expect("engine");
+    let engine = Engine::load(state.clone(), vec![]).await.expect("engine");
     assert_eq!(engine_state_symbols(&state), vec!["EUR_USD".to_owned()]);
 
     // Disabling the alert takes the symbol back out.
@@ -66,7 +66,7 @@ async fn an_armed_drawing_joins_the_price_stream() {
 async fn a_crossing_is_stored_announced_and_cooled_down() {
     let state = AppState::new(db::open_memory().await.expect("db"), "secret");
     store(&state, &horizontal(true)).await;
-    let mut engine = Engine::load(state.clone()).await.expect("engine");
+    let mut engine = Engine::load(state.clone(), vec![]).await.expect("engine");
 
     // First tick only primes the previous mid.
     engine
@@ -145,7 +145,9 @@ async fn a_crossing_is_stored_announced_and_cooled_down() {
     assert_eq!(stored, 1);
 
     // A restart reloads `fired_at` from SQLite, so it still does not re-fire.
-    let mut reloaded = Engine::load(state.clone()).await.expect("reloaded engine");
+    let mut reloaded = Engine::load(state.clone(), vec![])
+        .await
+        .expect("reloaded engine");
     reloaded
         .handle(ServerEvent::Tick {
             instrument: "EUR_USD".to_owned(),
@@ -196,7 +198,7 @@ async fn a_crossing_is_stored_announced_and_cooled_down() {
 async fn other_symbols_and_keys_are_left_alone() {
     let state = AppState::new(db::open_memory().await.expect("db"), "secret");
     store(&state, &horizontal(true)).await;
-    let mut engine = Engine::load(state.clone()).await.expect("engine");
+    let mut engine = Engine::load(state.clone(), vec![]).await.expect("engine");
 
     engine
         .handle(ServerEvent::Kv {

@@ -372,7 +372,7 @@ box; deploys are done by the owner.
 
 ## 21. Notifications
 
-- [ ] **21.1** `Notifier` trait and Telegram implementation (BACKEND.md →
+- [x] **21.1** `Notifier` trait and Telegram implementation (BACKEND.md →
   Notifier): retries, per-symbol rate limit, message format, link. Test with a
   mock HTTP server. — `feat(server): telegram notifications`
 - [ ] **21.2** `POST /api/notify/test` and a "Send test notification" button in

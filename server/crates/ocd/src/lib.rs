@@ -5,6 +5,7 @@ pub mod config;
 pub mod db;
 pub mod kv;
 pub mod market;
+pub mod notifier;
 pub mod oanda;
 pub mod pricing;
 pub mod ws;
