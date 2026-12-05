@@ -20,9 +20,11 @@ use axum::{
     Router,
 };
 use ocd::{
+    alerts::Engine,
     app, db,
     notifier::{format_message, notify_all, Notification, Notifier, SendFuture, Telegram},
-    AppState,
+    oanda::Instrument,
+    AppState, ServerEvent,
 };
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
@@ -241,6 +243,64 @@ impl Notifier for Counting {
             Ok(())
         })
     }
+}
+
+#[tokio::test]
+async fn a_crossing_notifies_with_the_built_rounded_text() {
+    let (addr, mock) = mock_with(vec![]).await;
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    state.interest().set_instruments(&[Instrument {
+        name: "EUR_USD".to_owned(),
+        kind: "CURRENCY".to_owned(),
+        display_name: "EUR/USD".to_owned(),
+        display_precision: 5,
+        margin_rate: 0.05,
+    }]);
+    // A drawing with no `alertMessage`: the notifier must build the text.
+    let drawings = json!([{
+        "id": "h1",
+        "type": "horizontal",
+        "price": 1.2,
+        "alertEnabled": true,
+        "color": "#fff",
+    }])
+    .to_string();
+    sqlx::query("INSERT INTO kv (key, value, rev, updated_at) VALUES (?, ?, 1, 0)")
+        .bind("oc_drawings_EURUSD")
+        .bind(drawings)
+        .execute(&state.pool)
+        .await
+        .expect("kv seed");
+
+    let notifier = Arc::new(telegram_for(addr));
+    let mut engine = Engine::load(state.clone(), vec![notifier])
+        .await
+        .expect("engine");
+    // The first tick only primes the previous mid; the second crosses 1.2.
+    for (bid, ts) in [(1.19, 1_000), (1.21, 11 * 3_600 + 32 * 60)] {
+        engine
+            .handle(ServerEvent::Tick {
+                instrument: "EUR_USD".to_owned(),
+                bid,
+                ask: bid,
+                ts,
+            })
+            .await;
+    }
+
+    let mut sent = None;
+    for _ in 0..200 {
+        if let Some(body) = mock.bodies.lock().expect("bodies").first() {
+            let value: Value = serde_json::from_str(body).expect("telegram body");
+            sent = Some(value["text"].as_str().expect("text").to_owned());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        sent.expect("notification sent"),
+        "EURUSD ↗ crossed horizontal 1.20000 · 14:32 MSK\nhttps://box.example:3443/?symbol=EURUSD"
+    );
 }
 
 #[tokio::test]

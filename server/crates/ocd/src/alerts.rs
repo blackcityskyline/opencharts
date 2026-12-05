@@ -278,7 +278,10 @@ impl Engine {
                 kind: drawing.kind.clone(),
                 price,
                 ts,
-                message,
+                // Only the drawing's own text overrides the notifier's built
+                // text, which is rounded and carries the arrow and MSK time
+                // (24.6). The event log keeps a readable message regardless.
+                message: drawing.alert_message.clone().unwrap_or_default(),
                 up,
                 decimals: self.state.interest().decimals(instrument).unwrap_or(5),
             };
