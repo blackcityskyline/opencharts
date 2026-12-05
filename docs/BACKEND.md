@@ -118,7 +118,9 @@ with a revision for conflict detection.
 - `GET /api/kv/:key` → `{key, value, rev, updatedAt}` or 404
 - `PUT /api/kv/:key {value, baseRev?}` → `{rev}`; `baseRev` mismatch → 409
   with the current `{value, rev}`
-- `DELETE /api/kv/:key`
+- `DELETE /api/kv/:key {baseRev?}` → 204; `baseRev` mismatch → 409 with the
+  current record. A delete leaves a tombstone, so the key keeps its `rev` and a
+  later recreate continues from it (`rev` never goes backwards).
 
 Values are opaque strings to the server **except** the drawing keys
 (`oc_drawings_<SYMBOL>`), which the alert engine parses. A drawing value the

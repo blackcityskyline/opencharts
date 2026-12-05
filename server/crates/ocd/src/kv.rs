@@ -46,13 +46,20 @@ pub struct PutBody {
     base_rev: Option<i64>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteBody {
+    #[serde(default)]
+    base_rev: Option<i64>,
+}
+
 pub async fn list(
     State(state): State<AppState>,
     Query(query): Query<ListQuery>,
 ) -> Result<Json<Vec<KeyMeta>>, ApiError> {
     let rows: Vec<(String, i64, i64)> = sqlx::query_as(
         "SELECT key, rev, updated_at FROM kv
-         WHERE substr(key, 1, length(?)) = ?
+         WHERE deleted = 0 AND substr(key, 1, length(?)) = ?
          ORDER BY key",
     )
     .bind(&query.prefix)
@@ -76,7 +83,7 @@ pub async fn get(
     Path(key): Path<String>,
 ) -> Result<Json<KeyValue>, ApiError> {
     let row: Option<(String, i64, i64)> =
-        sqlx::query_as("SELECT value, rev, updated_at FROM kv WHERE key = ?")
+        sqlx::query_as("SELECT value, rev, updated_at FROM kv WHERE key = ? AND deleted = 0")
             .bind(&key)
             .fetch_optional(&state.pool)
             .await
@@ -105,6 +112,7 @@ pub async fn put(
     let now = now_seconds();
     let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
 
+    // A tombstone still carries its rev, so a recreate continues from there.
     let current: Option<(String, i64, i64)> =
         sqlx::query_as("SELECT value, rev, updated_at FROM kv WHERE key = ?")
             .bind(&key)
@@ -117,14 +125,16 @@ pub async fn put(
             if body.base_rev.is_some_and(|base| base != rev) {
                 return Ok(conflict(&key, &value, rev, updated_at));
             }
-            sqlx::query("UPDATE kv SET value = ?, rev = ?, updated_at = ? WHERE key = ?")
-                .bind(&body.value)
-                .bind(rev + 1)
-                .bind(now)
-                .bind(&key)
-                .execute(&mut *tx)
-                .await
-                .map_err(ApiError::internal)?;
+            sqlx::query(
+                "UPDATE kv SET value = ?, rev = ?, updated_at = ?, deleted = 0 WHERE key = ?",
+            )
+            .bind(&body.value)
+            .bind(rev + 1)
+            .bind(now)
+            .bind(&key)
+            .execute(&mut *tx)
+            .await
+            .map_err(ApiError::internal)?;
             rev + 1
         }
         None => {
@@ -152,17 +162,38 @@ pub async fn put(
 pub async fn delete(
     State(state): State<AppState>,
     Path(key): Path<String>,
-) -> Result<StatusCode, ApiError> {
-    let rev: Option<i64> = sqlx::query_scalar("DELETE FROM kv WHERE key = ? RETURNING rev")
-        .bind(&key)
-        .fetch_optional(&state.pool)
-        .await
-        .map_err(ApiError::internal)?;
-    let Some(rev) = rev else {
+    payload: Option<Json<DeleteBody>>,
+) -> Result<Response, ApiError> {
+    let base_rev = payload.and_then(|Json(body)| body.base_rev);
+    let now = now_seconds();
+    let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
+
+    let current: Option<(String, i64, i64)> =
+        sqlx::query_as("SELECT value, rev, updated_at FROM kv WHERE key = ? AND deleted = 0")
+            .bind(&key)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(ApiError::internal)?;
+    let Some((value, rev, updated_at)) = current else {
         return Err(not_found());
     };
-    state.announce(ServerEvent::Kv { key, rev });
-    Ok(StatusCode::NO_CONTENT)
+    if base_rev.is_some_and(|base| base != rev) {
+        return Ok(conflict(&key, &value, rev, updated_at));
+    }
+
+    let next = rev + 1;
+    sqlx::query("UPDATE kv SET value = '', rev = ?, updated_at = ?, deleted = 1 WHERE key = ?")
+        .bind(next)
+        .bind(now)
+        .bind(&key)
+        .execute(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
+    tx.commit().await.map_err(ApiError::internal)?;
+
+    // The tombstone's rev is the new base for anyone recreating the key.
+    state.announce(ServerEvent::Kv { key, rev: next });
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 fn not_found() -> ApiError {

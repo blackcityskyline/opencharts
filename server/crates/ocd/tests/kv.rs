@@ -6,7 +6,7 @@ use axum::{
     http::{header, Method, Request, StatusCode},
     response::Response,
 };
-use ocd::{app, db, AppState};
+use ocd::{app, db, AppState, ServerEvent};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -71,6 +71,14 @@ async fn put(state: &AppState, token: &str, key: &str, body: Value) -> Response 
             Some(body),
             Some(token),
         ),
+    )
+    .await
+}
+
+async fn delete(state: &AppState, token: &str, key: &str, body: Option<Value>) -> Response {
+    call(
+        state,
+        request(Method::DELETE, &format!("/api/kv/{key}"), body, Some(token)),
     )
     .await
 }
@@ -196,6 +204,108 @@ async fn delete_removes_the_key() {
     )
     .await;
     assert_eq!(read.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn delete_and_recreate_keep_the_rev_moving_forward() {
+    let state = state().await;
+    let token = login(&state).await;
+    assert_eq!(
+        json(put(&state, &token, "oc_tmp", json!({"value": "one"})).await).await["rev"],
+        1
+    );
+
+    assert_eq!(
+        delete(&state, &token, "oc_tmp", None).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    let read = call(
+        &state,
+        request(Method::GET, "/api/kv/oc_tmp", None, Some(&token)),
+    )
+    .await;
+    assert_eq!(read.status(), StatusCode::NOT_FOUND);
+    // The tombstone is not listed either.
+    let listed = call(
+        &state,
+        request(Method::GET, "/api/kv?prefix=oc_", None, Some(&token)),
+    )
+    .await;
+    assert_eq!(json(listed).await, json!([]));
+
+    // A recreate continues from the tombstone's rev, never from 1 again.
+    let recreated = put(
+        &state,
+        &token,
+        "oc_tmp",
+        json!({"value": "two", "baseRev": 2}),
+    )
+    .await;
+    assert_eq!(recreated.status(), StatusCode::OK);
+    assert_eq!(json(recreated).await["rev"], 3);
+
+    let read = call(
+        &state,
+        request(Method::GET, "/api/kv/oc_tmp", None, Some(&token)),
+    )
+    .await;
+    let body = json(read).await;
+    assert_eq!(body["value"], "two");
+    assert_eq!(body["rev"], 3);
+}
+
+#[tokio::test]
+async fn delete_with_a_stale_base_rev_returns_409() {
+    let state = state().await;
+    let token = login(&state).await;
+    put(&state, &token, "oc_tmp", json!({"value": "one"})).await;
+    put(
+        &state,
+        &token,
+        "oc_tmp",
+        json!({"value": "two", "baseRev": 1}),
+    )
+    .await;
+
+    let stale = delete(&state, &token, "oc_tmp", Some(json!({"baseRev": 1}))).await;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    let body = json(stale).await;
+    assert_eq!(body["current"]["value"], "two");
+    assert_eq!(body["current"]["rev"], 2);
+
+    assert_eq!(
+        delete(&state, &token, "oc_tmp", Some(json!({"baseRev": 2})))
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        delete(&state, &token, "oc_tmp", None).await.status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn the_delete_event_carries_the_tombstone_rev() {
+    let state = state().await;
+    let token = login(&state).await;
+    put(&state, &token, "oc_tmp", json!({"value": "one"})).await;
+    let mut events = state.subscribe();
+
+    delete(&state, &token, "oc_tmp", None).await;
+
+    loop {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(2), events.recv())
+            .await
+            .expect("event in time")
+            .expect("channel open");
+        if let ServerEvent::Kv { key, rev } = event {
+            if key == "oc_tmp" {
+                assert_eq!(rev, 2);
+                break;
+            }
+        }
+    }
 }
 
 #[tokio::test]

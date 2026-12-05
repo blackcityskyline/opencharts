@@ -507,7 +507,7 @@ is the planner's decision, not test weakening.
   only when it covers the whole requested window, else proxy OANDA; after a
   stream reconnect, backfill the gap. Tests for partial window, incomplete bar
   and gap backfill. — `fix(server): the m1 cache serves only what it really has`
-- [ ] **23.19** KV delete: revs stay monotonic across delete/recreate (keep a
+- [x] **23.19** KV delete: revs stay monotonic across delete/recreate (keep a
   tombstone row), `DELETE` accepts `baseRev` and answers 409 on mismatch, the
   delete event carries the new rev. Tests. — `fix(server): kv deletes are
   versioned`
