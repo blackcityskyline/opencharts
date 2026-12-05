@@ -2,6 +2,7 @@ pub mod auth;
 pub mod config;
 pub mod db;
 pub mod kv;
+pub mod oanda;
 pub mod ws;
 
 use std::{

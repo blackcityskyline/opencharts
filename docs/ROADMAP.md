@@ -334,7 +334,7 @@ box; deploys are done by the owner.
 
 ## 19. Market data on the server
 
-- [ ] **19.1** OANDA client in `ocd`: instruments, candles with the paging rule
+- [x] **19.1** OANDA client in `ocd`: instruments, candles with the paging rule
   (`to` + `count`, never both bounds), nanosecond timestamp truncation,
   `NON_FX` mapping, `priceTickSize` from the string form. Port the cases of
   `src/__tests__/oanda-adapter.test.ts` into `server/fixtures/oanda.json`, read
