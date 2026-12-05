@@ -101,6 +101,27 @@ async fn run(
                         break;
                     }
                 }
+                Ok(ServerEvent::Alert {
+                    id,
+                    symbol,
+                    kind,
+                    price,
+                    ts,
+                    message,
+                }) => {
+                    let message = serde_json::json!({
+                        "t": "alert",
+                        "id": id,
+                        "symbol": symbol,
+                        "kind": kind,
+                        "price": price,
+                        "ts": ts,
+                        "message": message,
+                    });
+                    if !send(&mut socket, message).await {
+                        break;
+                    }
+                }
                 Err(RecvError::Lagged(_)) => {}
                 Err(RecvError::Closed) => break,
             },

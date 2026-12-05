@@ -24,6 +24,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let state = AppState::new(pool, config.password);
     let tracked = config.symbols.clone();
     state.interest().set_base(config.symbols);
+    ocd::alerts::spawn(state.clone());
 
     match ocd::oanda::OandaClient::from_env() {
         Ok(client) => {

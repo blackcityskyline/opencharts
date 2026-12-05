@@ -1,3 +1,4 @@
+pub mod alerts;
 pub mod auth;
 pub mod candles;
 pub mod config;
@@ -45,6 +46,14 @@ pub enum ServerEvent {
     State {
         oanda: LinkState,
     },
+    Alert {
+        id: i64,
+        symbol: String,
+        kind: String,
+        price: f64,
+        ts: i64,
+        message: String,
+    },
 }
 
 /// Everything a handler needs: the database, the one password, the login
@@ -88,12 +97,12 @@ impl AppState {
         *self.oanda.lock().expect("oanda lock") = Some(client);
     }
 
-    pub(crate) fn announce(&self, event: ServerEvent) {
+    pub fn announce(&self, event: ServerEvent) {
         // No receivers is fine: every tab closed, nothing to wake.
         let _ = self.events.send(event);
     }
 
-    pub(crate) fn subscribe(&self) -> broadcast::Receiver<ServerEvent> {
+    pub fn subscribe(&self) -> broadcast::Receiver<ServerEvent> {
         self.events.subscribe()
     }
 

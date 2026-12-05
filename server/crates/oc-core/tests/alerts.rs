@@ -78,6 +78,7 @@ fn a_fired_drawing_is_remembered_for_the_cooldown() {
         time: None,
         time2: None,
         alert_enabled: true,
+        alert_message: None,
     };
     let mut fired_at = HashMap::new();
 

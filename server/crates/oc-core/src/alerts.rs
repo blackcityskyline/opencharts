@@ -29,6 +29,8 @@ pub struct DrawingLine {
     pub time2: Option<f64>,
     #[serde(default)]
     pub alert_enabled: bool,
+    #[serde(default)]
+    pub alert_message: Option<String>,
 }
 
 /// Price of an alert-enabled line at `time_sec`, or `None` if it cannot cross.

@@ -5,7 +5,7 @@ use axum::{
     extract::ConnectInfo,
     http::{header, Method, Request, StatusCode},
 };
-use ocd::{app, db, AppState};
+use ocd::{app, db, AppState, ServerEvent};
 use serde_json::{json, Value};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -168,6 +168,37 @@ async fn a_write_reaches_every_other_client() {
         };
         assert_eq!(message["key"], "oc_probe");
         assert_eq!(message["rev"], 1);
+    }
+}
+
+#[tokio::test]
+async fn an_alert_reaches_the_socket() {
+    let (addr, state, token) = start().await;
+    let (_, Some(mut socket)) = Client::connect(addr, Some(&token)).await else {
+        panic!("socket upgraded");
+    };
+
+    state.announce(ServerEvent::Alert {
+        id: 7,
+        symbol: "EURUSD".to_owned(),
+        kind: "horizontal".to_owned(),
+        price: 1.2,
+        ts: 1_001,
+        message: "EURUSD crossed horizontal at 1.2".to_owned(),
+    });
+
+    loop {
+        let message = timeout(Duration::from_secs(5), socket.next_text())
+            .await
+            .expect("alert message arrived");
+        if message["t"] == "alert" {
+            assert_eq!(message["id"], 7);
+            assert_eq!(message["symbol"], "EURUSD");
+            assert_eq!(message["kind"], "horizontal");
+            assert_eq!(message["price"], 1.2);
+            assert_eq!(message["message"], "EURUSD crossed horizontal at 1.2");
+            break;
+        }
     }
 }
 

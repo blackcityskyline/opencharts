@@ -1,0 +1,254 @@
+//! Server-side line alerts (docs/BACKEND.md → Alert engine).
+//!
+//! The drawings are the source of truth: `oc_drawings_<SYMBOL>` is reparsed
+//! whenever the key changes, and a tick runs the same `detect_crossings` as
+//! the browser. A symbol with an armed alert joins the always-on price stream,
+//! so the alert fires with every tab closed. `fired_at` lives in SQLite, so a
+//! restart does not re-fire what already fired inside the cooldown.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::{
+    now_seconds,
+    oanda::{from_instrument, to_instrument},
+    AppState, ServerEvent,
+};
+use oc_core::alerts::{detect_crossings, line_price_at, DrawingLine};
+
+const DRAWING_PREFIX: &str = "oc_drawings_";
+
+/// Per-symbol state, rebuilt from the kv store as drawings change.
+pub struct Engine {
+    state: AppState,
+    drawings: HashMap<String, Vec<DrawingLine>>,
+    /// Symbols this engine added to the price-stream interest set.
+    armed: HashSet<String>,
+    fired_at: HashMap<String, i64>,
+    prev_mid: HashMap<String, f64>,
+}
+
+impl Engine {
+    pub async fn load(state: AppState) -> Result<Self, sqlx::Error> {
+        let rows: Vec<(String, String)> =
+            sqlx::query_as("SELECT key, value FROM kv WHERE key LIKE 'oc_drawings_%'")
+                .fetch_all(&state.pool)
+                .await?;
+
+        let drawings: HashMap<String, Vec<DrawingLine>> = rows
+            .into_iter()
+            .filter_map(|(key, value)| {
+                Some((
+                    to_instrument(&drawing_symbol(&key)?),
+                    parse_drawings(&value)?,
+                ))
+            })
+            .collect();
+
+        let fired: Vec<(String, i64)> =
+            sqlx::query_as("SELECT drawing_id, fired_at FROM alert_fired")
+                .fetch_all(&state.pool)
+                .await?;
+
+        let mut engine = Self {
+            state,
+            drawings,
+            armed: HashSet::new(),
+            fired_at: fired.into_iter().collect(),
+            prev_mid: HashMap::new(),
+        };
+        let symbols: Vec<String> = engine.drawings.keys().cloned().collect();
+        for symbol in symbols {
+            engine.sync_interest(&symbol);
+        }
+        Ok(engine)
+    }
+
+    /// Consume one broadcast event; kv rebuilds the index, ticks cross it.
+    pub async fn handle(&mut self, event: ServerEvent) {
+        match event {
+            ServerEvent::Kv { key, .. } => {
+                if let Some(symbol) = drawing_symbol(&key) {
+                    self.refresh(&symbol, &key).await;
+                }
+            }
+            ServerEvent::Tick {
+                instrument,
+                bid,
+                ask,
+                ts,
+            } => self.tick(&instrument, bid, ask, ts).await,
+            _ => {}
+        }
+    }
+
+    async fn refresh(&mut self, symbol: &str, key: &str) {
+        let instrument = to_instrument(symbol);
+        let value: Option<String> = sqlx::query_scalar("SELECT value FROM kv WHERE key = ?")
+            .bind(key)
+            .fetch_optional(&self.state.pool)
+            .await
+            .ok()
+            .flatten();
+
+        let drawings = value
+            .as_deref()
+            .and_then(parse_drawings)
+            .unwrap_or_default();
+        if drawings.is_empty() {
+            self.drawings.remove(&instrument);
+            self.prev_mid.remove(&instrument);
+        } else {
+            self.drawings.insert(instrument.clone(), drawings);
+        }
+        self.sync_interest(&instrument);
+    }
+
+    /// Keep the price stream subscribed exactly while an alert is armed.
+    fn sync_interest(&mut self, instrument: &str) {
+        let should = self
+            .drawings
+            .get(instrument)
+            .is_some_and(|lines| lines.iter().any(|line| line.alert_enabled));
+
+        if should && self.armed.insert(instrument.to_owned()) {
+            self.state.interest().add(&[instrument.to_owned()]);
+        } else if !should && self.armed.remove(instrument) {
+            self.state.interest().remove(&[instrument.to_owned()]);
+        }
+    }
+
+    async fn tick(&mut self, instrument: &str, bid: f64, ask: f64, ts: i64) {
+        let Some(drawings) = self.drawings.get(instrument).cloned() else {
+            return;
+        };
+        let mid = (bid + ask) / 2.0;
+        let Some(prev_mid) = self.prev_mid.insert(instrument.to_owned(), mid) else {
+            return;
+        };
+        let now = if ts > 0 { ts } else { now_seconds() };
+
+        let fired = detect_crossings(&drawings, prev_mid, mid, now, &mut self.fired_at);
+        for drawing in fired {
+            let price = line_price_at(drawing, now as f64).unwrap_or(mid);
+            self.record(drawing, instrument, price, now).await;
+        }
+    }
+
+    async fn record(&self, drawing: &DrawingLine, instrument: &str, price: f64, ts: i64) {
+        let symbol = from_instrument(instrument);
+        let message = drawing
+            .alert_message
+            .clone()
+            .unwrap_or_else(|| format!("{symbol} crossed {} at {price}", drawing.kind));
+
+        let inserted = match sqlx::query(
+            "INSERT INTO alert_events (drawing_id, symbol, kind, price, ts, message)
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&drawing.id)
+        .bind(&symbol)
+        .bind(&drawing.kind)
+        .bind(price)
+        .bind(ts)
+        .bind(&message)
+        .execute(&self.state.pool)
+        .await
+        {
+            Ok(result) => result,
+            Err(error) => {
+                tracing::error!(%error, drawing = %drawing.id, "alert event not stored");
+                return;
+            }
+        };
+
+        if let Err(error) = sqlx::query(
+            "INSERT INTO alert_fired (drawing_id, fired_at) VALUES (?, ?)
+             ON CONFLICT(drawing_id) DO UPDATE SET fired_at = excluded.fired_at",
+        )
+        .bind(&drawing.id)
+        .bind(ts)
+        .execute(&self.state.pool)
+        .await
+        {
+            tracing::error!(%error, drawing = %drawing.id, "alert cooldown not stored");
+        }
+
+        let id = inserted.last_insert_rowid();
+        self.state.announce(ServerEvent::Alert {
+            id,
+            symbol,
+            kind: drawing.kind.clone(),
+            price,
+            ts,
+            message,
+        });
+    }
+}
+
+/// Keyboard-to-instrument: `oc_drawings_EURUSD` → `EURUSD`.
+fn drawing_symbol(key: &str) -> Option<String> {
+    key.strip_prefix(DRAWING_PREFIX)
+        .map(str::trim)
+        .filter(|symbol| !symbol.is_empty())
+        .map(str::to_owned)
+}
+
+fn parse_drawings(value: &str) -> Option<Vec<DrawingLine>> {
+    serde_json::from_str(value).ok()
+}
+
+/// Run the engine until the process exits. Loads the index before listening,
+/// so a change written while the process was down is honoured.
+pub fn spawn(state: AppState) {
+    tokio::spawn(async move {
+        let mut engine = match Engine::load(state.clone()).await {
+            Ok(engine) => engine,
+            Err(error) => {
+                tracing::error!(%error, "alert engine could not load");
+                return;
+            }
+        };
+        let mut events = state.subscribe();
+        loop {
+            match events.recv().await {
+                Ok(event) => engine.handle(event).await,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                    tracing::warn!(skipped, "alert engine lagged; rebuilding from kv");
+                    engine = match Engine::load(state.clone()).await {
+                        Ok(engine) => engine,
+                        Err(error) => {
+                            tracing::error!(%error, "alert engine could not rebuild");
+                            return;
+                        }
+                    };
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drawing_keys_map_to_the_terminal_symbol() {
+        assert_eq!(
+            drawing_symbol("oc_drawings_EURUSD").as_deref(),
+            Some("EURUSD")
+        );
+        assert_eq!(
+            drawing_symbol("oc_drawings_XAU_USD").as_deref(),
+            Some("XAU_USD")
+        );
+        assert_eq!(drawing_symbol("oc_indicators"), None);
+        assert_eq!(drawing_symbol("oc_drawings_"), None);
+    }
+
+    #[test]
+    fn a_broken_drawing_list_is_ignored_not_fatal() {
+        assert!(parse_drawings("not json").is_none());
+        assert_eq!(parse_drawings("[]"), Some(Vec::new()));
+    }
+}

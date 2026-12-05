@@ -360,7 +360,7 @@ box; deploys are done by the owner.
   `server/fixtures/line-alerts.json` (horizontal, trendline, zero-dt, cooldown,
   no straddle) read by a new vitest file and by `cargo test`. —
   `feat(core): line crossing shared with the browser`
-- [ ] **20.2** Engine in `ocd`: index of alert-enabled drawings per symbol,
+- [x] **20.2** Engine in `ocd`: index of alert-enabled drawings per symbol,
   rebuilt on `oc_drawings_*` writes; evaluated on every tick; `fired_at`
   persisted; `alert_events` table; `{"t":"alert"}` on `/ws`; the symbol joins
   the always-on stream while it has an armed alert. — `feat(server): line
