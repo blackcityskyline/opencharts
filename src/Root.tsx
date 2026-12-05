@@ -3,6 +3,7 @@ import { createDemoAdapter } from "./adapter/demo.ts";
 import { OpenChartsProvider } from "./adapter/provider.tsx";
 import type { OpenChartsAdapter } from "./adapter/types.ts";
 import { chooseAdapter } from "./adapterChoice.ts";
+import { OcdLoginGate } from "./ocd/LoginGate.tsx";
 import { Terminal } from "./terminal/Terminal.tsx";
 
 /**
@@ -19,11 +20,16 @@ import { Terminal } from "./terminal/Terminal.tsx";
  *  - `VITE_ADAPTER=oanda`: the live OANDA v20 FX example from examples/oanda-adapter.
  *  - `VITE_ADAPTER=demo`, or nothing configured: the bundled demo data.
  *
+ * `VITE_OCD=1` (OANDA mode only) swaps the adapter's local storage for the
+ * server-backed driver and gates the terminal behind the ocd login.
+ *
  * The Hyperliquid, Binance and OANDA code is loaded lazily, so none of it
  * reaches the default (demo) bundle.
  */
 
 const choice = chooseAdapter(import.meta.env);
+const wantsOcd = import.meta.env.VITE_OCD === "1";
+const ocdBaseUrl = import.meta.env.VITE_OCD_URL?.trim() ?? "";
 
 const HyperliquidApp = lazy(() => import("./hyperliquid/ui/HyperliquidApp.tsx"));
 
@@ -45,9 +51,12 @@ function BinanceOrDemo() {
   useEffect(() => {
     if (!wantsBinance && !wantsOanda) return;
     const loading = wantsOanda
-      ? import("../examples/oanda-adapter/oanda-adapter.ts").then(({ createOandaPaperAdapter }) =>
-          createOandaPaperAdapter(),
-        )
+      ? import("../examples/oanda-adapter/oanda-adapter.ts").then(async ({ createOandaPaperAdapter }) => {
+          const adapter = createOandaPaperAdapter();
+          if (!wantsOcd) return adapter;
+          const { createOcdStorage } = await import("../examples/ocd-adapter/ocd-storage.ts");
+          return { ...adapter, storage: createOcdStorage(ocdBaseUrl) };
+        })
       : import("../examples/binance-adapter/binance-adapter.ts").then(
           ({ createBinancePaperAdapter }) => createBinancePaperAdapter(),
         );
@@ -62,7 +71,13 @@ function BinanceOrDemo() {
   if (!adapter) return null;
   return (
     <OpenChartsProvider adapter={adapter}>
-      <Terminal />
+      {wantsOcd ? (
+        <OcdLoginGate baseUrl={ocdBaseUrl}>
+          <Terminal />
+        </OcdLoginGate>
+      ) : (
+        <Terminal />
+      )}
     </OpenChartsProvider>
   );
 }

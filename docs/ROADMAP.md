@@ -317,7 +317,7 @@ box; deploys are done by the owner.
   writes, drawing-list merge by `id` on 409). Must pass the adapter
   conformance suite for storage; tests in `src/__tests__/ocd-storage.test.ts`
   with `fetch` stubbed. — `feat(ocd): storage driver backed by the server`
-- [ ] **18.4** Wire it: `VITE_ADAPTER=oanda` + `VITE_OCD=1` composes the OANDA
+- [x] **18.4** Wire it: `VITE_ADAPTER=oanda` + `VITE_OCD=1` composes the OANDA
   market data with the ocd storage; a login dialog appears when `/api/me` is
   401. CSP gets same-origin `/api` and `/ws` (edit the builder, regenerate
   `_headers`). — `feat(ocd): sync drawings and templates through the server`

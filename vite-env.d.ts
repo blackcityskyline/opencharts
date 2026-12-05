@@ -25,6 +25,10 @@ interface ImportMetaEnv {
   readonly VITE_CSP_ALLOW_TRADINGVIEW?: string;
   /** Legacy demo-backend base URL (non-Hyperliquid builds). */
   readonly VITE_API_URL?: string;
+  /** "1" syncs drawings and templates through the ocd server. */
+  readonly VITE_OCD?: string;
+  /** ocd base URL; empty or unset means the same origin (nginx proxies /api). */
+  readonly VITE_OCD_URL?: string;
   /** OANDA v20 practice token (examples/oanda-adapter). Public in the bundle. */
   readonly VITE_OANDA_TOKEN?: string;
   /** OANDA v20 account id, e.g. 101-004-41184509-001. */

@@ -9,7 +9,10 @@
  *    RPC (wallet/funds.ts createPublicClient): arb1.arbitrum.io (mainnet),
  *    sepolia-rollup.arbitrum.io (testnet)
  *  - env-driven URLs, appended automatically at build time by vite.config.ts:
- *    VITE_GEO_CHECK_URL, VITE_SCREEN_URL, VITE_FEE_CONFIG_URL, VITE_API_URL
+ *    VITE_GEO_CHECK_URL, VITE_SCREEN_URL, VITE_FEE_CONFIG_URL, VITE_API_URL,
+ *    VITE_OCD_URL
+ *  - `'self'` already covers the same-origin `/api` and `/ws` that ocd serves;
+ *    VITE_OCD_URL only matters when the server is on another origin.
  *
  * Script policy is `'self'` only: the production index.html has no inline
  * script. Styles allow 'unsafe-inline' because lightweight-charts injects a
@@ -62,7 +65,14 @@ export function originOf(url: string | undefined): string | undefined {
 /** Origins to add to connect-src from the build environment. */
 export function extraConnectFromEnv(env: Record<string, string | undefined>): string[] {
   const out = new Set<string>();
-  for (const k of ["VITE_GEO_CHECK_URL", "VITE_SCREEN_URL", "VITE_FEE_CONFIG_URL", "VITE_API_URL"]) {
+  for (const k of [
+    "VITE_GEO_CHECK_URL",
+    "VITE_SCREEN_URL",
+    "VITE_FEE_CONFIG_URL",
+    "VITE_API_URL",
+    // Absolute ocd URL; the default same-origin case is covered by 'self'.
+    "VITE_OCD_URL",
+  ]) {
     const o = originOf(env[k]);
     if (o) out.add(o);
   }

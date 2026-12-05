@@ -35,9 +35,15 @@ describe("csp", () => {
       VITE_GEO_CHECK_URL: "https://geo.example.com/check?x=1",
       VITE_SCREEN_URL: "/api/screen",
       VITE_FEE_CONFIG_URL: "javascript:alert(1)",
+      VITE_OCD_URL: "https://box.example:3443/api",
       VITE_CSP_EXTRA_CONNECT: "https://a.example, https://b.example",
     });
-    expect(extra).toEqual(["https://geo.example.com", "https://a.example", "https://b.example"]);
+    expect(extra).toEqual([
+      "https://geo.example.com",
+      "https://box.example:3443",
+      "https://a.example",
+      "https://b.example",
+    ]);
     expect(directive(buildCsp({ extraConnect: extra }), "connect-src")).toContain("https://geo.example.com");
     expect(originOf("not a url")).toBeUndefined();
   });

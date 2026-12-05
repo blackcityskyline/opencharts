@@ -1,0 +1,67 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { OcdLoginGate } from "@/ocd/LoginGate";
+
+function jsonResponse(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("ocd login gate", () => {
+  it("renders the terminal when the session is valid", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(200, { ok: true })));
+    render(
+      <OcdLoginGate baseUrl="http://ocd.test">
+        <div>terminal</div>
+      </OcdLoginGate>,
+    );
+    expect(await screen.findByText("terminal")).toBeInTheDocument();
+  });
+
+  it("asks for the password on 401 and unlocks after login", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(401, { error: { code: "unauthorized" } }))
+      .mockResolvedValueOnce(jsonResponse(200, { ok: true }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <OcdLoginGate baseUrl="http://ocd.test">
+        <div>terminal</div>
+      </OcdLoginGate>,
+    );
+    expect(await screen.findByLabelText("Password")).toBeInTheDocument();
+    expect(screen.queryByText("terminal")).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "secret" } });
+    fireEvent.click(screen.getByRole("button", { name: "Log in" }));
+
+    expect(await screen.findByText("terminal")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "http://ocd.test/api/login",
+      expect.objectContaining({ method: "POST" }),
+    );
+  });
+
+  it("says when the server cannot be reached", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new TypeError("network down");
+      }),
+    );
+    render(
+      <OcdLoginGate baseUrl="http://ocd.test">
+        <div>terminal</div>
+      </OcdLoginGate>,
+    );
+    expect(await screen.findByText("Server unreachable.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+  });
+});
