@@ -7,7 +7,7 @@ import type {
 } from "../../../pages/trading/constants";
 import { DrawingsPrimitive } from "./drawings-primitive";
 import { uid } from "../../uid.ts";
-import { dist, type Pt, snapAngle } from "./geometry";
+import { dist, type Pt, snapHorizontal } from "./geometry";
 import { hitTest } from "./hit-test";
 import { makeResolveCtx, type ResolveCtx, resolveEntry, timeToX, xToTime } from "./resolve";
 import type { DataPoint, DrawingCallbacks, Hit, ResolvedEntry } from "./types";
@@ -106,6 +106,8 @@ interface PlacingState {
   p1: DataPoint;
   startX: number;
   startY: number;
+  /** Last raw cursor position, so releasing Shift can refresh the preview. */
+  last?: Pt;
 }
 
 export interface DrawingToolsManagerOptions {
@@ -185,6 +187,7 @@ export class DrawingToolsManager {
     window.addEventListener("touchend", this.handleTouchEnd);
     window.addEventListener("touchcancel", this.handleTouchEnd);
     window.addEventListener("keydown", this.handleKeyDown);
+    window.addEventListener("keyup", this.handleKeyUp);
   }
 
   destroy(): void {
@@ -199,6 +202,7 @@ export class DrawingToolsManager {
     window.removeEventListener("touchend", this.handleTouchEnd);
     window.removeEventListener("touchcancel", this.handleTouchEnd);
     window.removeEventListener("keydown", this.handleKeyDown);
+    window.removeEventListener("keyup", this.handleKeyUp);
     try {
       this.series.detachPrimitive(this.primitive);
     } catch {
@@ -489,6 +493,15 @@ export class DrawingToolsManager {
     }
   };
 
+  /**
+   * Releasing Shift while placing drops the horizontal snap immediately,
+   * instead of waiting for the next pointer move.
+   */
+  private handleKeyUp = (e: KeyboardEvent): void => {
+    if (e.key !== "Shift" || !this.placing?.last) return;
+    this.placingMove(this.placing.last, false);
+  };
+
   /** Ctrl/Cmd+Z undo, Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y redo. */
   private handleHistoryShortcut(e: KeyboardEvent): boolean {
     if (!e.ctrlKey && !e.metaKey) return false;
@@ -662,8 +675,10 @@ export class DrawingToolsManager {
   }
 
   private placingMove(pos: Pt, shiftKey: boolean): void {
+    if (!this.placing) return;
+    this.placing.last = pos;
     const pt = this.pointFor(pos, shiftKey, this.placementAnchorPx());
-    if (!pt || !this.placing) return;
+    if (!pt) return;
     this.primitive.setPreview(this.makeNew(this.tool, this.placing.p1, pt));
   }
 
@@ -883,10 +898,10 @@ export class DrawingToolsManager {
    * Resolve a cursor position to a data point, applying Shift angle-snap
    * (trendlines, when an opposite anchor exists) or magnet OHLC snapping.
    */
-  private pointFor(pos: Pt, shiftKey: boolean, angleAnchor: Pt | null): DataPoint | null {
+  private pointFor(pos: Pt, shiftKey: boolean, shiftAnchor: Pt | null): DataPoint | null {
     const snapped = this.snapToNearbyAnchor(pos);
     if (snapped) return snapped;
-    if (shiftKey && angleAnchor) return this.toPoint(snapAngle(angleAnchor, pos));
+    if (shiftKey && shiftAnchor) return this.toPoint(snapHorizontal(shiftAnchor, pos));
     const pt = this.toPoint(pos);
     if (!pt || this.magnetMode === "none") return pt;
     return this.magnetSnap(pt, pos.y);

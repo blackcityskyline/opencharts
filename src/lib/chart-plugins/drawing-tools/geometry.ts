@@ -17,15 +17,9 @@ export function distToSegment(p: Pt, a: Pt, b: Pt): number {
   return dist(p, { x: a.x + t * abx, y: a.y + t * aby });
 }
 
-/** Constrain p to the nearest 45° increment around anchor (Shift-snap). */
-export function snapAngle(anchor: Pt, p: Pt): Pt {
-  const dx = p.x - anchor.x;
-  const dy = p.y - anchor.y;
-  const r = Math.hypot(dx, dy);
-  if (r < 1) return p;
-  const step = Math.PI / 4;
-  const angle = Math.round(Math.atan2(dy, dx) / step) * step;
-  return { x: anchor.x + r * Math.cos(angle), y: anchor.y + r * Math.sin(angle) };
+/** Keep p at the anchor's height: a perfectly horizontal line (Shift-snap). */
+export function snapHorizontal(anchor: Pt, p: Pt): Pt {
+  return { x: p.x, y: anchor.y };
 }
 
 /** True if p is inside the box spanned by two corners, expanded by tolerance. */

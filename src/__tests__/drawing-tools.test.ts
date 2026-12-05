@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DrawingToolsManager } from "@/lib/chart-plugins/drawing-tools/manager";
 import { hitTest } from "@/lib/chart-plugins/drawing-tools/hit-test";
+import { snapHorizontal } from "@/lib/chart-plugins/drawing-tools/geometry";
 import type { ResolvedEntry } from "@/lib/chart-plugins/drawing-tools/types";
 import type { DrawingLine } from "@/pages/trading/constants";
 
@@ -129,57 +130,70 @@ describe("rectangle resize handles", () => {
   });
 });
 
+function makeManager(onAdd: (d: DrawingLine) => void): DrawingToolsManager {
+  const timeScale = {
+    width: () => 400,
+    height: () => 20,
+    timeToCoordinate: (t: number) => t,
+    coordinateToTime: (x: number) => 1_000 + Math.round(x),
+    coordinateToLogical: (x: number) => x,
+    logicalToCoordinate: (x: number) => x,
+  };
+  const chart = { timeScale: () => timeScale };
+  const series = {
+    data: () => [],
+    coordinateToPrice: (y: number) => 100 - y / 10,
+    priceToCoordinate: (p: number) => (100 - p) * 10,
+    attachPrimitive: () => {},
+    detachPrimitive: () => {},
+  };
+  const container = {
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    getBoundingClientRect: () => ({
+      left: 0,
+      top: 0,
+      right: 400,
+      bottom: 300,
+      width: 400,
+      height: 300,
+      x: 0,
+      y: 0,
+    }),
+    style: {},
+  };
+  return new DrawingToolsManager({
+    chart: chart as never,
+    series: series as never,
+    container: container as never,
+    intervalSec: 60,
+    timeframe: "1m",
+    callbacks: {
+      onAdd,
+      onUpdate: () => {},
+      onRemove: () => {},
+      onToolFinished: () => {},
+    },
+  });
+}
+
+/** Drive the manager's real handlers with a synthetic mouse event. */
+function mouse(manager: DrawingToolsManager) {
+  return (name: string, clientX: number, clientY: number, shiftKey = false) =>
+    (manager as unknown as Record<string, (e: MouseEvent) => void>)[name]!({
+      button: 0,
+      clientX,
+      clientY,
+      shiftKey,
+      preventDefault: () => {},
+      stopPropagation: () => {},
+    } as MouseEvent);
+}
+
 // The deployed terminal is served over plain HTTP on a LAN IP, which is not a
 // secure context: `crypto.randomUUID` is undefined there. Drawing used to call
 // it directly, so every placement threw before onAdd and nothing ever drew.
 describe("drawing placement without crypto.randomUUID", () => {
-  function makeManager(onAdd: (d: DrawingLine) => void): DrawingToolsManager {
-    const timeScale = {
-      width: () => 400,
-      height: () => 20,
-      timeToCoordinate: (t: number) => t,
-      coordinateToTime: (x: number) => 1_000 + Math.round(x),
-      coordinateToLogical: (x: number) => x,
-      logicalToCoordinate: (x: number) => x,
-    };
-    const chart = { timeScale: () => timeScale };
-    const series = {
-      data: () => [],
-      coordinateToPrice: (y: number) => 100 - y / 10,
-      priceToCoordinate: (p: number) => (100 - p) * 10,
-      attachPrimitive: () => {},
-      detachPrimitive: () => {},
-    };
-    const container = {
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      getBoundingClientRect: () => ({
-        left: 0,
-        top: 0,
-        right: 400,
-        bottom: 300,
-        width: 400,
-        height: 300,
-        x: 0,
-        y: 0,
-      }),
-      style: {},
-    };
-    return new DrawingToolsManager({
-      chart: chart as never,
-      series: series as never,
-      container: container as never,
-      intervalSec: 60,
-      timeframe: "1m",
-      callbacks: {
-        onAdd,
-        onUpdate: () => {},
-        onRemove: () => {},
-        onToolFinished: () => {},
-      },
-    });
-  }
-
   it("commits a trendline when the drag ends", () => {
     const real = globalThis.crypto.randomUUID;
     // @ts-expect-error — simulating a non-secure (plain-HTTP) context
@@ -187,17 +201,7 @@ describe("drawing placement without crypto.randomUUID", () => {
     try {
       const added: DrawingLine[] = [];
       const manager = makeManager((d) => added.push(d));
-      const call = (name: string, clientX: number, clientY: number) =>
-        (
-          manager as unknown as Record<string, (e: MouseEvent) => void>
-        )[name]!({
-          button: 0,
-          clientX,
-          clientY,
-          shiftKey: false,
-          preventDefault: () => {},
-          stopPropagation: () => {},
-        } as MouseEvent);
+      const call = mouse(manager);
 
       manager.setTool("trendline");
       call("handleMouseDown", 50, 50);
@@ -211,5 +215,45 @@ describe("drawing placement without crypto.randomUUID", () => {
     } finally {
       globalThis.crypto.randomUUID = real;
     }
+  });
+});
+
+describe("Shift constrains a trendline to horizontal", () => {
+  it("snaps the second point to the first point's price", () => {
+    const added: DrawingLine[] = [];
+    const manager = makeManager((d) => added.push(d));
+    const call = mouse(manager);
+
+    manager.setTool("trendline");
+    call("handleMouseDown", 50, 50);
+    call("handleMouseMove", 160, 120, true);
+    call("handleMouseUp", 160, 120, true);
+
+    expect(added).toHaveLength(1);
+    expect(added[0]?.price2).toBe(added[0]?.price);
+    expect(added[0]?.time2).not.toBe(added[0]?.time);
+    manager.destroy();
+  });
+
+  it("returns to free rotation when Shift is released before the click", () => {
+    const added: DrawingLine[] = [];
+    const manager = makeManager((d) => added.push(d));
+    const call = mouse(manager);
+
+    manager.setTool("trendline");
+    call("handleMouseDown", 50, 50);
+    call("handleMouseMove", 160, 120, true);
+    (manager as unknown as Record<string, (e: KeyboardEvent) => void>).handleKeyUp!({
+      key: "Shift",
+    } as KeyboardEvent);
+    call("handleMouseUp", 160, 120, false);
+
+    expect(added).toHaveLength(1);
+    expect(added[0]?.price2).not.toBe(added[0]?.price);
+    manager.destroy();
+  });
+
+  it("keeps the cursor x and the anchor's y in the snap maths", () => {
+    expect(snapHorizontal({ x: 10, y: 40 }, { x: 90, y: 5 })).toEqual({ x: 90, y: 40 });
   });
 });
