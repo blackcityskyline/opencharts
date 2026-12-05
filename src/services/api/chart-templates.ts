@@ -5,7 +5,7 @@ import { uid } from "../../lib/uid.ts";
 export interface ChartTemplateContent {
   version: 1;
   /** Snapshot of the TEMPLATE_PREF_KEYS subset of ChartPreferences. */
-  prefs: Record<string, string | boolean>;
+  prefs: Record<string, string | number | boolean>;
   /** Indicator types only — kept so older templates still load. */
   indicators: string[];
   /** Indicator types with their settings; preferred when present. */

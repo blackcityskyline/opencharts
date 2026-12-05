@@ -18,6 +18,8 @@ export interface ChartPreferences {
   magnetMode: MagnetMode;
   /** Keep the drawing tool armed after each placement. */
   stayInDrawingMode: boolean;
+  /** Time-axis label step in minutes; 0 = the library's automatic marks. */
+  timeAxisStepMinutes: number;
   /** Plugin IDs that are currently active (persisted across page loads). */
   activePlugins: string[];
   // ── Appearance (Chart Settings dialog) ──
@@ -75,6 +77,7 @@ const DEFAULT_CHART_PREFS: ChartPreferences = {
   drawingMagnet: false,
   magnetMode: "none",
   stayInDrawingMode: false,
+  timeAxisStepMinutes: 0,
   activePlugins: [],
   themeId: "",
   candleUpColor: "",
@@ -190,6 +193,7 @@ export const TEMPLATE_PREF_KEYS = [
   "colorOrderLine",
   "colorTpLine",
   "colorSlLine",
+  "timeAxisStepMinutes",
 ] as const;
 
 export type TemplatePrefKey = (typeof TEMPLATE_PREF_KEYS)[number];
@@ -238,6 +242,8 @@ export function getChartPreferencesFromStorage(): ChartPreferences {
   result.magnetMode =
     toMagnetMode(prefs.magnetMode) ?? (toBool(prefs.drawingMagnet, false) ? "weak" : "none");
   result.activePlugins = toStringArray(prefs.activePlugins, DEFAULT_CHART_PREFS.activePlugins);
+  const step = Number(prefs.timeAxisStepMinutes);
+  result.timeAxisStepMinutes = Number.isFinite(step) && step > 0 ? step : 0;
   return result;
 }
 

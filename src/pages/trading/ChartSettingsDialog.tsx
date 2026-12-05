@@ -54,6 +54,7 @@ const RESET_BY_TAB: Partial<Record<TabId, Partial<ChartPreferences>>> = {
     showWatermark: true,
     showCountdown: true,
     showOhlcLegend: true,
+    timeAxisStepMinutes: 0,
   },
   colors: {
     candleUpColor: "",
@@ -265,6 +266,25 @@ function AppearanceTab({ prefs }: { prefs: ChartPreferences }) {
         checked={prefs.showOhlcLegend}
         onChange={(v) => set({ showOhlcLegend: v })}
       />
+      <SectionTitle>Time axis</SectionTitle>
+      <label className="flex items-center justify-between gap-4 py-2">
+        <div className="min-w-0">
+          <div className="text-xs text-foreground">Label step</div>
+          <div className="text-[10px] text-muted-foreground">Minutes between time marks</div>
+        </div>
+        <select
+          value={prefs.timeAxisStepMinutes}
+          onChange={(e) => set({ timeAxisStepMinutes: Number(e.target.value) })}
+          className="rounded-md border border-border bg-transparent px-2 py-1 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+        >
+          <option value={0}>Auto</option>
+          {[1, 5, 10, 15, 30, 60, 120, 240].map((minutes) => (
+            <option key={minutes} value={minutes}>
+              {minutes} min
+            </option>
+          ))}
+        </select>
+      </label>
     </div>
   );
 }

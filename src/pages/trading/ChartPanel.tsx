@@ -19,6 +19,7 @@ import {
   type LogicalRange,
   type SeriesMarker,
   type Time,
+  type TickMarkType,
 } from "lightweight-charts";
 import { Clock, ListTree, Newspaper, Settings2 } from "lucide-react";
 import {
@@ -42,6 +43,8 @@ import { DrawingToolsManager } from "../../lib/chart-plugins/drawing-tools/manag
 import { CrosshairHighlightPrimitive } from "../../lib/chart-plugins/highlight-bar-crosshair/highlight-bar-crosshair.ts";
 import { SessionBreaks } from "../../lib/chart-plugins/session-breaks/session-breaks.ts";
 import { SessionHighlighting } from "../../lib/chart-plugins/session-highlighting/session-highlighting.ts";
+import { defaultTimeAxisLabel } from "../../lib/chart-plugins/time-axis-marks/marks.ts";
+import { TimeAxisMarks } from "../../lib/chart-plugins/time-axis-marks/primitive.ts";
 import { TooltipPrimitive } from "../../lib/chart-plugins/tooltip/tooltip.ts";
 import type { IndicatorInstance } from "../../lib/indicator-plugins/types.ts";
 import type { ZOrderMove } from "../../lib/indicator-plugins/instances.ts";
@@ -1203,6 +1206,9 @@ export function ChartPanel({
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  // The tick formatter is installed at chart creation but must read the live
+  // step preference, so the step lives in a ref.
+  const axisStepRef = useRef(0);
 
   // Scroll-triggered historical extension — older bars prepended as the user
   // scrolls left past what the initial deep-fetch already loaded.
@@ -1723,6 +1729,10 @@ export function ChartPanel({
         fixLeftEdge: false,
         fixRightEdge: false,
         borderVisible: true,
+        // A custom step blanks the library's labels; the primitive draws its
+        // own. With no step the library formats exactly as before.
+        tickMarkFormatter: (time: Time, type: TickMarkType) =>
+          axisStepRef.current > 0 ? "" : defaultTimeAxisLabel(Number(time), type),
       },
       handleScroll: {
         mouseWheel: true,
@@ -1990,6 +2000,47 @@ export function ChartPanel({
       },
     });
   }, [chartPrefs.showGrid, chartEpoch]);
+
+  // ── Time-axis step ─────────────────────────────────────────
+  // The library picks tick marks from the bar spacing, so a fixed minute step
+  // is drawn by a primitive and the library's own labels are blanked.
+  useEffect(() => {
+    const chart = chartRef.current;
+    const series = candleSeriesRef.current;
+    const step = chartPrefs.timeAxisStepMinutes;
+    axisStepRef.current = step;
+    if (!chart || !series) return;
+
+    chart.applyOptions({
+      timeScale: {
+        tickMarkFormatter:
+          step > 0
+            ? () => ""
+            : (time: Time, type: TickMarkType) => defaultTimeAxisLabel(Number(time), type),
+      },
+    });
+    if (step <= 0) return;
+
+    const marks = new TimeAxisMarks();
+    // Attach first: the primitive reads the chart, which only exists once the
+    // series owns it.
+    series.attachPrimitive(marks);
+    marks.setTextColor(colors.text);
+    marks.setStepMinutes(step);
+    return () => {
+      try {
+        series.detachPrimitive(marks);
+        chart.applyOptions({
+          timeScale: {
+            tickMarkFormatter: (time: Time, type: TickMarkType) =>
+              defaultTimeAxisLabel(Number(time), type),
+          },
+        });
+      } catch {
+        /* the chart is already gone */
+      }
+    };
+  }, [chartEpoch, chartPrefs.timeAxisStepMinutes, colors.text]);
 
   // Timeframe change — the chart instance is NOT recreated (so drawings stay
   // attached); instead we update the persistent chart's options and re-point
