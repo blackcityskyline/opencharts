@@ -23,11 +23,21 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let pool = db::open(&config.db).await?;
     let state =
         AppState::new(pool.clone(), config.password).with_notifiers(ocd::notifier::from_env(pool));
+    // The instrument list is the symbol mapping: fetch it before anything adds
+    // interest, or `DE30EUR` passes through as-is and OANDA rejects the stream.
+    let client = ocd::oanda::OandaClient::from_env();
+    if let Ok(client) = &client {
+        match client.instruments().await {
+            Ok(instruments) => state.interest().set_instruments(&instruments),
+            Err(error) => tracing::warn!(%error, "instrument list unavailable"),
+        }
+    }
+
     let tracked = config.symbols.clone();
     state.interest().set_base(config.symbols);
     ocd::alerts::spawn(state.clone(), state.notifiers());
 
-    match ocd::oanda::OandaClient::from_env() {
+    match client {
         Ok(client) => {
             state.set_oanda(client.clone());
             ocd::candles::spawn(client, state.clone(), tracked);

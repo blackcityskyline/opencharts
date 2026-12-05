@@ -473,7 +473,7 @@ is the planner's decision, not test weakening.
   Retry re-runs the check; any 401 from `/api` or a ws close with 4401 shows
   the form again. Tests for both. — `fix(ocd): retry and expired sessions
   return to login`
-- [ ] **23.12** One unmapped symbol kills the shared price stream for everyone
+- [x] **23.12** One unmapped symbol kills the shared price stream for everyone
   (`DE30EUR`, `UK100GBP`, `WTICOUSD` pass through `to_instrument` unchanged and
   OANDA rejects the whole stream request). Map from the instruments list
   fetched at start, not a hard-coded table; unknown symbols are rejected at

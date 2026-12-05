@@ -83,6 +83,24 @@ impl Backoff {
 struct InterestInner {
     base: BTreeSet<String>,
     clients: HashMap<String, usize>,
+    /// Client symbol or instrument name → OANDA instrument, from `/instruments`.
+    /// Empty until the list is fetched, when the old naming rule is the fallback.
+    known: HashMap<String, String>,
+}
+
+impl InterestInner {
+    /// OANDA's instrument for a terminal symbol, or `None` when the fetched
+    /// list does not contain it (a hard-coded guess would break the stream).
+    fn resolve(&self, symbol: &str) -> Option<String> {
+        let upper = symbol.to_uppercase();
+        if self.known.is_empty() {
+            return Some(oanda::to_instrument(&upper));
+        }
+        self.known
+            .get(&upper)
+            .or_else(|| self.known.get(&oanda::to_instrument(&upper)))
+            .cloned()
+    }
 }
 
 /// `OCD_SYMBOLS` ∪ every open tab's `interest`, in OANDA form.
@@ -107,24 +125,75 @@ impl Default for Interest {
 
 impl Interest {
     pub fn set_base(&self, instruments: impl IntoIterator<Item = String>) {
-        let mut inner = self.inner.lock().expect("interest lock");
-        inner.base = instruments
-            .into_iter()
-            .map(|s| oanda::to_instrument(&s))
-            .collect();
-        drop(inner);
+        {
+            let mut inner = self.inner.lock().expect("interest lock");
+            inner.base = instruments
+                .into_iter()
+                .filter_map(|symbol| match inner.resolve(&symbol) {
+                    Some(instrument) => Some(instrument),
+                    None => {
+                        tracing::warn!(%symbol, "unknown symbol ignored");
+                        None
+                    }
+                })
+                .collect();
+        }
         self.bump();
+    }
+
+    /// Teach the set the tradable universe. Called once at startup, so a symbol
+    /// such as `DE30EUR` maps to `DE30_EUR` instead of passing through and
+    /// making OANDA reject the whole stream request.
+    pub fn set_instruments(&self, instruments: &[oanda::Instrument]) {
+        {
+            let mut inner = self.inner.lock().expect("interest lock");
+            inner.known = instruments
+                .iter()
+                .flat_map(|instrument| {
+                    let mut keys = vec![
+                        instrument.name.to_uppercase(),
+                        oanda::from_instrument(&instrument.name),
+                    ];
+                    let display = instrument
+                        .display_name
+                        .replace(['/', ' '], "")
+                        .to_uppercase();
+                    if !display.is_empty() {
+                        keys.push(display);
+                    }
+                    keys.into_iter()
+                        .map(move |key| (key, instrument.name.clone()))
+                })
+                .collect();
+
+            let base = std::mem::take(&mut inner.base);
+            inner.base = base.iter().filter_map(|key| inner.resolve(key)).collect();
+            let clients = std::mem::take(&mut inner.clients);
+            for (key, count) in clients {
+                if let Some(instrument) = inner.resolve(&key) {
+                    *inner.clients.entry(instrument).or_default() += count;
+                }
+            }
+        }
+        self.bump();
+    }
+
+    /// The instrument for a terminal symbol, or `None` when it is not tradable.
+    pub fn instrument(&self, symbol: &str) -> Option<String> {
+        self.inner.lock().expect("interest lock").resolve(symbol)
     }
 
     /// Reference-counted so one tab closing does not unsub the other.
     pub fn add(&self, instruments: &[String]) {
         {
             let mut inner = self.inner.lock().expect("interest lock");
-            for instrument in instruments {
-                *inner
-                    .clients
-                    .entry(oanda::to_instrument(instrument))
-                    .or_default() += 1;
+            for symbol in instruments {
+                match inner.resolve(symbol) {
+                    Some(instrument) => {
+                        *inner.clients.entry(instrument).or_default() += 1;
+                    }
+                    None => tracing::warn!(%symbol, "unknown symbol ignored"),
+                }
             }
         }
         self.bump();
@@ -133,8 +202,10 @@ impl Interest {
     pub fn remove(&self, instruments: &[String]) {
         {
             let mut inner = self.inner.lock().expect("interest lock");
-            for instrument in instruments {
-                let key = oanda::to_instrument(instrument);
+            for symbol in instruments {
+                let Some(key) = inner.resolve(symbol) else {
+                    continue;
+                };
                 match inner.clients.get_mut(&key) {
                     Some(count) if *count > 1 => *count -= 1,
                     _ => {
@@ -154,12 +225,11 @@ impl Interest {
     }
 
     /// Whether `OCD_SYMBOLS` asked for this instrument (the M1 cache set).
-    pub fn is_base(&self, instrument: &str) -> bool {
-        self.inner
-            .lock()
-            .expect("interest lock")
-            .base
-            .contains(&oanda::to_instrument(instrument))
+    pub fn is_base(&self, symbol: &str) -> bool {
+        let inner = self.inner.lock().expect("interest lock");
+        inner
+            .resolve(symbol)
+            .is_some_and(|instrument| inner.base.contains(&instrument))
     }
 
     /// A receiver whose `changed()` fires only for later changes.
@@ -422,6 +492,53 @@ mod tests {
         assert_eq!(interest.all(), ["EUR_USD", "XAU_USD"]);
         interest.remove(&["XAUUSD".to_owned()]);
         assert_eq!(interest.all(), ["EUR_USD"]);
+    }
+
+    fn instrument(name: &str, display_name: &str) -> oanda::Instrument {
+        oanda::Instrument {
+            name: name.to_owned(),
+            kind: "CURRENCY".to_owned(),
+            display_name: display_name.to_owned(),
+            display_precision: 5,
+            margin_rate: 0.05,
+        }
+    }
+
+    #[tokio::test]
+    async fn unknown_symbols_never_reach_the_stream() {
+        let state = AppState::new(crate::db::open_memory().await.expect("db"), "secret");
+        state.interest().set_instruments(&[
+            instrument("EUR_USD", "EUR/USD"),
+            instrument("DE30_EUR", "Germany 40"),
+        ]);
+        state.interest().set_base(["EURUSD".to_owned()]);
+        state
+            .interest()
+            .add(&["DE30EUR".to_owned(), "WTICOUSD".to_owned()]);
+
+        assert_eq!(state.interest().all(), ["DE30_EUR", "EUR_USD"]);
+
+        let mut events = state.subscribe();
+        let (source, _first, _second) = fake();
+        let calls = source.calls.clone();
+        let running = tokio::spawn(
+            Pricing::new(
+                source,
+                state,
+                Duration::from_millis(200),
+                Backoff::new(Duration::from_millis(1), Duration::from_millis(5)),
+            )
+            .run(),
+        );
+
+        next_matching(
+            &mut events,
+            |event| matches!(event, ServerEvent::State { oanda } if *oanda == LinkState::Connected),
+        )
+        .await;
+
+        assert_eq!(calls.lock().expect("calls")[0], ["DE30_EUR", "EUR_USD"]);
+        running.abort();
     }
 
     // A fake stream lets the reconnect loop be tested without OANDA.

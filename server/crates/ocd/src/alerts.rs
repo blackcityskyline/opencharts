@@ -22,7 +22,7 @@ use crate::{
     auth::ApiError,
     notifier::{self, Notification, Notifier},
     now_seconds,
-    oanda::{from_instrument, to_instrument},
+    oanda::from_instrument,
     AppState, ServerEvent,
 };
 
@@ -98,10 +98,12 @@ impl Engine {
         let drawings: HashMap<String, Vec<DrawingLine>> = rows
             .into_iter()
             .filter_map(|(key, value)| {
-                Some((
-                    to_instrument(&drawing_symbol(&key)?),
-                    parse_drawings(&value)?,
-                ))
+                let symbol = drawing_symbol(&key)?;
+                let Some(instrument) = state.interest().instrument(&symbol) else {
+                    tracing::warn!(%symbol, "alert ignored: symbol is not tradable");
+                    return None;
+                };
+                Some((instrument, parse_drawings(&value)?))
             })
             .collect();
 
@@ -144,7 +146,10 @@ impl Engine {
     }
 
     async fn refresh(&mut self, symbol: &str, key: &str) {
-        let instrument = to_instrument(symbol);
+        let Some(instrument) = self.state.interest().instrument(symbol) else {
+            tracing::warn!(%symbol, "alert ignored: symbol is not tradable");
+            return;
+        };
         let value: Option<String> = sqlx::query_scalar("SELECT value FROM kv WHERE key = ?")
             .bind(key)
             .fetch_optional(&self.state.pool)

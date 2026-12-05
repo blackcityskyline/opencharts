@@ -165,7 +165,10 @@ One socket per tab, JSON messages, server → client:
 
 Client → server: `{"t":"interest","symbols":[...]}` (maps
 `setSymbolInterest`). Heartbeat ping every 20 s; the client reconnects with
-backoff and re-sends interest.
+backoff and re-sends interest. The instrument list fetched at startup maps
+terminal symbols to OANDA names (`DE30EUR` → `DE30_EUR`); a symbol missing
+from it is dropped with a warning instead of breaking the stream for every
+tab.
 
 ### Alerts
 
