@@ -35,28 +35,28 @@
       "type": "CURRENCY",
       "displayName": "EUR/USD",
       "displayPrecision": 5,
-      "marginRate": 0.02
+      "marginRate": "0.02"
     },
     {
       "name": "XAU_USD",
       "type": "METAL",
       "displayName": "Gold/USD",
       "displayPrecision": 3,
-      "marginRate": 0.05
+      "marginRate": "0.05"
     },
     {
       "name": "NAS100_USD",
       "type": "CFD",
       "displayName": "US Nas 100",
       "displayPrecision": 1,
-      "marginRate": 0.05
+      "marginRate": "0.05"
     },
     {
       "name": "BCO_USD",
       "type": "CFD",
       "displayName": "Brent Crude Oil",
       "displayPrecision": 3,
-      "marginRate": 0.1
+      "marginRate": "0.1"
     }
   ],
   "categories": [

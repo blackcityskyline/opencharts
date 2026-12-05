@@ -407,7 +407,7 @@ is the planner's decision, not test weakening.
   mounted only after `/api/me` is 200. Test: render `Root` with ocd env and a
   fetch stub where `/api/me` is 401 → the password form is shown, no
   `BootError`. — `fix(ocd): log in before the terminal boots`
-- [ ] **23.2** `/api/symbols` fails on real OANDA: `marginRate` (and every
+- [x] **23.2** `/api/symbols` fails on real OANDA: `marginRate` (and every
   OANDA DecimalNumber) arrives as a **string**, but `oanda.rs` declares `f64`.
   Add a serde helper that accepts string or number and use it for every
   decimal field of instruments, candles and prices. Change

@@ -109,7 +109,7 @@ interface OandaInstrument {
   type: string;
   displayName: string;
   displayPrecision: number;
-  marginRate: number;
+  marginRate: number | string;
 }
 
 const CFD_CATEGORY: Array<[RegExp, string]> = [
@@ -134,7 +134,7 @@ const CATEGORY_ORDER = ["FOREX", "INDICES", "METALS", "COMMODITIES", "BONDS"];
 
 export function oandaInstrumentToSymbol(i: OandaInstrument): Symbol {
   const tick = 10 ** i.displayPrecision;
-  const marginRate = i.marginRate || 0.05;
+  const marginRate = Number(i.marginRate) || 0.05;
   return {
     id: fromInstrument(i.name),
     name: fromInstrument(i.name),

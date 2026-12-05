@@ -147,6 +147,30 @@ pub fn price_tick_size(decimals: u32) -> f64 {
 
 // ── Raw OANDA payloads ────────────────────────────────────
 
+/// OANDA sends every decimal as a JSON **string** on the real wire
+/// (`"marginRate": "0.02"`); the fixtures and older captures use numbers.
+/// Accept both so the parser matches the API, not the fixture.
+mod decimal {
+    use serde::{Deserialize, Deserializer};
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Value {
+        Number(f64),
+        Text(String),
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<f64, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        match Value::deserialize(deserializer)? {
+            Value::Number(number) => Ok(number),
+            Value::Text(text) => text.parse().map_err(serde::de::Error::custom),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Instrument {
     pub name: String,
@@ -156,7 +180,11 @@ pub struct Instrument {
     pub display_name: String,
     #[serde(rename = "displayPrecision")]
     pub display_precision: u32,
-    #[serde(rename = "marginRate", default)]
+    #[serde(
+        rename = "marginRate",
+        default,
+        deserialize_with = "decimal::deserialize"
+    )]
     pub margin_rate: f64,
 }
 
@@ -505,5 +533,25 @@ impl OandaClient {
             plan.from_ms,
             plan.to_ms,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Instrument;
+
+    fn parse(margin_rate: &str) -> Instrument {
+        serde_json::from_str(&format!(
+            r#"{{"name":"EUR_USD","type":"CURRENCY","displayName":"EUR/USD",
+                 "displayPrecision":5{margin_rate}}}"#
+        ))
+        .expect("instrument parses")
+    }
+
+    #[test]
+    fn an_instrument_margin_rate_accepts_the_wire_string_and_a_number() {
+        assert_eq!(parse(r#", "marginRate":"0.02""#).margin_rate, 0.02);
+        assert_eq!(parse(r#", "marginRate":0.02"#).margin_rate, 0.02);
+        assert_eq!(parse("").margin_rate, 0.0);
     }
 }
