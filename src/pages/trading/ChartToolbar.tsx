@@ -29,7 +29,6 @@ import {
   Pencil,
   Repeat,
   Ruler,
-  Search,
   SlidersHorizontal,
   Spline,
   Square,
@@ -38,7 +37,6 @@ import {
   TrendingUp,
   Triangle,
   Type,
-  X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useChartPreferences } from "../../hooks/useChartPreferences.ts";
@@ -66,6 +64,7 @@ import { ChartTemplatesMenu } from "./ChartTemplatesMenu.tsx";
 import { IndicatorMenu } from "./IndicatorMenu.tsx";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
 import { ChartSnapshotMenu } from "./ChartSnapshotMenu.tsx";
+import { SymbolSearchDialog } from "./SymbolSearchDialog.tsx";
 import { getPipDigits } from "./utils.ts";
 
 export interface ChartToolbarProps {
@@ -147,7 +146,6 @@ export function ChartToolbar({
   tools,
 }: ChartToolbarProps) {
   const [showSymbolSearch, setShowSymbolSearch] = useState(false);
-  const [symbolFilter, setSymbolFilter] = useState("");
   const [favorites, setFavorites] = useState<Timeframe[]>(loadFavorites);
   const { showBidAsk } = useChartPreferences();
 
@@ -159,14 +157,6 @@ export function ChartToolbar({
   // Choosing a row only switches the chart. Favourites are the star's job:
   // auto-adding here turned every click into a toolbar button.
   const selectTimeframe = (tf: Timeframe) => onTimeframeChange(tf);
-
-  const needle = symbolFilter.toLowerCase();
-  const filteredSymbols = symbols.filter(
-    (s) =>
-      s.name.toLowerCase().includes(needle) ||
-      (s.displayName ?? "").toLowerCase().includes(needle) ||
-      (s.category || "").toLowerCase().includes(needle),
-  );
 
   // Spread in pips/points: (ask - bid) / pipSize. Previously this multiplied
   // by contractSize which produced a meaningless quote-currency-per-lot number
@@ -180,115 +170,23 @@ export function ChartToolbar({
       wrapperClassName="shrink-0 border-b border-border/40 bg-card"
       className="flex items-center gap-1 px-2 py-1 text-xs flex-nowrap md:overflow-visible"
     >
-      {/* Symbol Selector — TradingView style */}
+      {/* Symbol Selector — opens the centred picker */}
       <div className="relative shrink-0">
         <button
-          onClick={() => setShowSymbolSearch((v) => !v)}
+          onClick={() => setShowSymbolSearch(true)}
           className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md hover:bg-secondary font-bold text-sm tracking-tight"
         >
           {selectedSymbol}
           <ChevronDown className="h-3 w-3 opacity-60" />
         </button>
 
-        {showSymbolSearch && (
-          <>
-            {/* Mobile: full-screen modal (avoids parent overflow clipping) */}
-            <div
-              className="md:hidden fixed inset-0 z-[100] bg-black/60"
-              onClick={() => setShowSymbolSearch(false)}
-            >
-              <div
-                className="fixed inset-x-0 top-0 bg-card border-b border-border shadow-2xl flex flex-col max-h-[85vh]"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <div className="flex items-center gap-2 p-3 border-b border-border">
-                  <Search className="h-4 w-4 text-muted-foreground shrink-0" />
-                  <input
-                    autoFocus
-                    placeholder="Search symbols..."
-                    value={symbolFilter}
-                    onChange={(e) => setSymbolFilter(e.target.value)}
-                    className="flex-1 bg-transparent text-base outline-none"
-                  />
-                  <button
-                    onClick={() => {
-                      setShowSymbolSearch(false);
-                      setSymbolFilter("");
-                    }}
-                    className="p-1.5 rounded-md hover:bg-secondary"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-                <div className="flex-1 overflow-y-auto overscroll-contain">
-                  {filteredSymbols.length === 0 ? (
-                    <div className="px-4 py-8 text-center text-sm text-muted-foreground">
-                      No symbols match &ldquo;{symbolFilter}&rdquo;
-                    </div>
-                  ) : (
-                    filteredSymbols.map((s) => (
-                      <button
-                        key={s.id || s.name}
-                        onClick={() => {
-                          onSymbolChange(s.name);
-                          setShowSymbolSearch(false);
-                          setSymbolFilter("");
-                        }}
-                        className={cn(
-                          "w-full flex items-center justify-between px-4 py-3 text-base hover:bg-secondary border-b border-border/40 active:bg-secondary",
-                          s.name === selectedSymbol && "bg-secondary",
-                        )}
-                      >
-                        <div className="flex flex-col items-start">
-                          <span className="font-semibold">{s.name}</span>
-                          {s.displayName && s.displayName !== s.name && (
-                            <span className="text-xs text-muted-foreground">{s.displayName}</span>
-                          )}
-                        </div>
-                        <span className="text-muted-foreground text-xs uppercase tracking-wide">
-                          {s.category || s.assetClass}
-                        </span>
-                      </button>
-                    ))
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {/* Desktop: absolute dropdown */}
-            <div className="hidden md:block absolute top-full left-0 z-50 mt-1 w-64 bg-card border border-border rounded-lg shadow-xl overflow-hidden">
-              <input
-                autoFocus
-                placeholder="Search symbols..."
-                value={symbolFilter}
-                onChange={(e) => setSymbolFilter(e.target.value)}
-                className="w-full px-3 py-2 text-sm border-b border-border bg-card"
-              />
-              <div className="max-h-60 overflow-y-auto">
-                {filteredSymbols.map((s) => (
-                  <button
-                    key={s.id || s.name}
-                    onClick={() => {
-                      onSymbolChange(s.name);
-                      setShowSymbolSearch(false);
-                      setSymbolFilter("");
-                    }}
-                    className={cn(
-                      "w-full flex items-center justify-between px-3 py-1.5 text-sm hover:bg-secondary",
-                      s.name === selectedSymbol && "bg-secondary",
-                    )}
-                  >
-                    <span className="font-medium">{s.name}</span>
-                    {s.displayName && s.displayName !== s.name && (
-                      <span className="text-xs text-muted-foreground ml-2 mr-auto">{s.displayName}</span>
-                    )}
-                    <span className="text-muted-foreground text-xs">{s.category}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          </>
-        )}
+        <SymbolSearchDialog
+          open={showSymbolSearch}
+          symbols={symbols}
+          selectedSymbol={selectedSymbol}
+          onSelect={onSymbolChange}
+          onClose={() => setShowSymbolSearch(false)}
+        />
       </div>
 
       {/* Live Price — bid / ask badges like TradingView */}
