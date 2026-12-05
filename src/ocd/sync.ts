@@ -1,4 +1,5 @@
 import { userData } from "../lib/user-data.ts";
+import { sessionExpired } from "./session.ts";
 
 /**
  * Keeps open charts in step with the `ocd` server.
@@ -142,8 +143,14 @@ export function startOcdSync(baseUrl = ""): OcdSync {
         if (value !== before) publish(key);
       });
     };
-    socket.onclose = () => {
+    socket.onclose = (event) => {
       if (stopped) return;
+      // The server closed the socket because the session is gone; reconnecting
+      // would only loop. The gate shows the form instead (23.11).
+      if (event.code === 4401) {
+        sessionExpired();
+        return;
+      }
       retry = setTimeout(connect, RECONNECT_MS);
     };
   }

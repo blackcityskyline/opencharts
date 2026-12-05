@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OcdLoginGate } from "@/ocd/LoginGate";
 
@@ -69,6 +69,51 @@ describe("ocd login gate", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url] = fetchMock.mock.calls[0] as unknown as [string];
     expect(url).toBe("/api/me");
+  });
+
+  it("retries the session check when the server comes back", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockRejectedValueOnce(new TypeError("network down"))
+      .mockResolvedValueOnce(jsonResponse(200, { ok: true }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <OcdLoginGate baseUrl="http://ocd.test">
+        <div>terminal</div>
+      </OcdLoginGate>,
+    );
+    expect(await screen.findByText("Server unreachable.")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByText("terminal")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows the form again when the session expires mid-use", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (input) =>
+        String(input).endsWith("/api/me")
+          ? jsonResponse(200, { ok: true })
+          : jsonResponse(401, { error: { code: "unauthorized" } }),
+      ),
+    );
+
+    render(
+      <OcdLoginGate baseUrl="http://ocd.test">
+        <div>terminal</div>
+      </OcdLoginGate>,
+    );
+    expect(await screen.findByText("terminal")).toBeInTheDocument();
+
+    // The gate wrapped window.fetch, so any later /api 401 is caught.
+    await act(async () => {
+      await window.fetch("http://ocd.test/api/kv/oc_indicators");
+    });
+
+    expect(await screen.findByLabelText("Password")).toBeInTheDocument();
   });
 
   it("says when the server cannot be reached", async () => {

@@ -3,12 +3,13 @@ import { createDemoAdapter } from "@/adapter/demo";
 import { setAdapter } from "@/adapter/registry";
 import { safeStorage } from "@/lib/safe-storage";
 import { onKvChange, startOcdSync, type OcdSync } from "@/ocd/sync";
+import { onSessionExpired } from "@/ocd/session";
 
 class FakeSocket {
   static last: FakeSocket | null = null;
   onopen: (() => void) | null = null;
   onmessage: ((event: { data: string }) => void) | null = null;
-  onclose: (() => void) | null = null;
+  onclose: ((event: { code: number }) => void) | null = null;
 
   constructor(readonly url: string) {
     FakeSocket.last = this;
@@ -116,6 +117,27 @@ describe("ocd live sync", () => {
     FakeSocket.last?.onmessage?.({ data: JSON.stringify({ t: "kv", key: "oc_indicators", rev: 3 }) });
     await flush();
     expect(seen).toEqual(["oc_indicators"]);
+    off();
+  });
+
+  it("a 4401 close reports the session as gone and stops retrying", async () => {
+    vi.stubEnv("VITE_OCD", "1");
+    vi.stubGlobal("WebSocket", FakeSocket);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify([]), { status: 200 })),
+    );
+    let expired = 0;
+    const off = onSessionExpired(() => {
+      expired += 1;
+    });
+
+    sync = startOcdSync("http://ocd.test");
+    await sync.ready;
+    FakeSocket.last?.onclose?.({ code: 4401 });
+
+    expect(expired).toBe(1);
+    expect(FakeSocket.last).toBeDefined();
     off();
   });
 

@@ -468,7 +468,7 @@ is the planner's decision, not test weakening.
   (`useAlertLog` returns early exactly when ocd is on, and non-ocd builds call
   `/api/alerts/events`). Fetch only when ocd is on. Test both modes. —
   `fix(ocd): alert log shows in ocd builds only`
-- [ ] **23.11** `LoginGate` Retry hangs on "Connecting…" (effect depends only on
+- [x] **23.11** `LoginGate` Retry hangs on "Connecting…" (effect depends only on
   `baseUrl`), and a session that expires mid-use never returns to the form.
   Retry re-runs the check; any 401 from `/api` or a ws close with 4401 shows
   the form again. Tests for both. — `fix(ocd): retry and expired sessions

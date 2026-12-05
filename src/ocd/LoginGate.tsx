@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import { Button } from "@/components/ui/button";
 import { toast } from "@/services/toast.ts";
 import { onServerAlert } from "./alerts.ts";
+import { guardUnauthorizedResponses, onSessionExpired } from "./session.ts";
 import { startOcdSync } from "./sync.ts";
 
 /**
@@ -26,6 +27,8 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Bumped by Retry: the session check effect depends on it.
+  const [attempt, setAttempt] = useState(0);
   const stopSync = useRef<(() => void) | null>(null);
   const mounted = useRef(true);
 
@@ -35,6 +38,20 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
       mounted.current = false;
       stopSync.current?.();
       stopSync.current = null;
+    };
+  }, []);
+
+  // Every `/api` 401 and a 4401 socket close land on the form again.
+  useEffect(() => {
+    const restore = guardUnauthorizedResponses();
+    const off = onSessionExpired(() => {
+      stopSync.current?.();
+      stopSync.current = null;
+      setStatus("login");
+    });
+    return () => {
+      off();
+      restore();
     };
   }, []);
 
@@ -68,7 +85,7 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
     return () => {
       cancelled = true;
     };
-  }, [baseUrl, enter]);
+  }, [baseUrl, enter, attempt]);
 
   // The server fires alerts, so the toast comes from its event, not from the
   // chart's local crossing detector (20.3).
@@ -132,6 +149,7 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
                 onClick={() => {
                   setStatus("checking");
                   setError(null);
+                  setAttempt((value) => value + 1);
                 }}
               >
                 Retry
