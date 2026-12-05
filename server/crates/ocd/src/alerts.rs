@@ -295,8 +295,23 @@ fn drawing_symbol(key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// One bad drawing must not disable the alerts of its siblings: parse the
+/// list, then each item, and skip the broken one with its id in the log.
 fn parse_drawings(value: &str) -> Option<Vec<DrawingLine>> {
-    serde_json::from_str(value).ok()
+    let items: Vec<serde_json::Value> = serde_json::from_str(value).ok()?;
+    let mut drawings = Vec::with_capacity(items.len());
+    for item in items {
+        let id = item
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("<no id>")
+            .to_owned();
+        match serde_json::from_value::<DrawingLine>(item) {
+            Ok(drawing) => drawings.push(drawing),
+            Err(error) => tracing::warn!(%error, drawing = %id, "drawing ignored"),
+        }
+    }
+    Some(drawings)
 }
 
 /// Run the engine until the process exits. Loads the index before listening,
@@ -416,5 +431,24 @@ mod tests {
     fn a_broken_drawing_list_is_ignored_not_fatal() {
         assert!(parse_drawings("not json").is_none());
         assert_eq!(parse_drawings("[]"), Some(Vec::new()));
+    }
+
+    #[test]
+    fn one_bad_drawing_does_not_discard_its_siblings() {
+        let value = serde_json::json!([
+            {
+                "id": "ok",
+                "type": "horizontal",
+                "price": 1.2,
+                "alertEnabled": true,
+                "color": "#fff",
+            },
+            {"id": "bad", "type": "horizontal", "price": "not a number"},
+        ])
+        .to_string();
+
+        let drawings = parse_drawings(&value).expect("list");
+        assert_eq!(drawings.len(), 1);
+        assert_eq!(drawings[0].id, "ok");
     }
 }
