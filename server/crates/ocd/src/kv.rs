@@ -1,0 +1,188 @@
+//! Key-value storage for sync (docs/BACKEND.md → Key-value).
+//!
+//! Values are opaque to the server. `rev` starts at 1 and increments on every
+//! write; a client that sends `baseRev` gets 409 with the current record when
+//! another device has moved on, so it can merge instead of overwriting blind.
+
+use axum::{
+    extract::{rejection::JsonRejection, Path, Query, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    Json,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::{auth::ApiError, now_seconds, AppState};
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyMeta {
+    key: String,
+    rev: i64,
+    updated_at: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyValue {
+    key: String,
+    value: String,
+    rev: i64,
+    updated_at: i64,
+}
+
+#[derive(Deserialize)]
+pub struct ListQuery {
+    #[serde(default)]
+    prefix: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PutBody {
+    value: String,
+    #[serde(default)]
+    base_rev: Option<i64>,
+}
+
+pub async fn list(
+    State(state): State<AppState>,
+    Query(query): Query<ListQuery>,
+) -> Result<Json<Vec<KeyMeta>>, ApiError> {
+    let rows: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT key, rev, updated_at FROM kv
+         WHERE substr(key, 1, length(?)) = ?
+         ORDER BY key",
+    )
+    .bind(&query.prefix)
+    .bind(&query.prefix)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|(key, rev, updated_at)| KeyMeta {
+                key,
+                rev,
+                updated_at,
+            })
+            .collect(),
+    ))
+}
+
+pub async fn get(
+    State(state): State<AppState>,
+    Path(key): Path<String>,
+) -> Result<Json<KeyValue>, ApiError> {
+    let row: Option<(String, i64, i64)> =
+        sqlx::query_as("SELECT value, rev, updated_at FROM kv WHERE key = ?")
+            .bind(&key)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
+    let (value, rev, updated_at) = row.ok_or_else(not_found)?;
+    Ok(Json(KeyValue {
+        key,
+        value,
+        rev,
+        updated_at,
+    }))
+}
+
+pub async fn put(
+    State(state): State<AppState>,
+    Path(key): Path<String>,
+    payload: Result<Json<PutBody>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let Json(body) = payload.map_err(|_| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            r#"expected {"value": "...", "baseRev": 1}"#,
+        )
+    })?;
+    let now = now_seconds();
+    let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
+
+    let current: Option<(String, i64, i64)> =
+        sqlx::query_as("SELECT value, rev, updated_at FROM kv WHERE key = ?")
+            .bind(&key)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(ApiError::internal)?;
+
+    let rev = match current {
+        Some((value, rev, updated_at)) => {
+            if body.base_rev.is_some_and(|base| base != rev) {
+                return Ok(conflict(&key, &value, rev, updated_at));
+            }
+            sqlx::query("UPDATE kv SET value = ?, rev = ?, updated_at = ? WHERE key = ?")
+                .bind(&body.value)
+                .bind(rev + 1)
+                .bind(now)
+                .bind(&key)
+                .execute(&mut *tx)
+                .await
+                .map_err(ApiError::internal)?;
+            rev + 1
+        }
+        None => {
+            if body.base_rev.is_some() {
+                return Ok(conflict_missing(&key));
+            }
+            sqlx::query("INSERT INTO kv (key, value, rev, updated_at) VALUES (?, ?, 1, ?)")
+                .bind(&key)
+                .bind(&body.value)
+                .bind(now)
+                .execute(&mut *tx)
+                .await
+                .map_err(ApiError::internal)?;
+            1
+        }
+    };
+    tx.commit().await.map_err(ApiError::internal)?;
+    Ok(Json(json!({ "rev": rev })).into_response())
+}
+
+pub async fn delete(
+    State(state): State<AppState>,
+    Path(key): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let result = sqlx::query("DELETE FROM kv WHERE key = ?")
+        .bind(&key)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    if result.rows_affected() == 0 {
+        return Err(not_found());
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn not_found() -> ApiError {
+    ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such key")
+}
+
+fn conflict(key: &str, value: &str, rev: i64, updated_at: i64) -> Response {
+    (
+        StatusCode::CONFLICT,
+        Json(json!({
+            "error": { "code": "conflict", "message": "baseRev is stale" },
+            "current": { "key": key, "value": value, "rev": rev, "updatedAt": updated_at }
+        })),
+    )
+        .into_response()
+}
+
+fn conflict_missing(key: &str) -> Response {
+    (
+        StatusCode::CONFLICT,
+        Json(json!({
+            "error": { "code": "conflict", "message": "key does not exist" },
+            "current": serde_json::Value::Null,
+            "key": key
+        })),
+    )
+        .into_response()
+}

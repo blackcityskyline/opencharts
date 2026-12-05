@@ -1,11 +1,13 @@
 pub mod auth;
 pub mod config;
 pub mod db;
+pub mod kv;
 
 use std::{
     collections::HashMap,
     net::IpAddr,
     sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use axum::{
@@ -47,6 +49,8 @@ pub fn app(state: AppState) -> Router {
     let protected = Router::new()
         .route("/logout", post(auth::logout))
         .route("/me", get(auth::me))
+        .route("/kv", get(kv::list))
+        .route("/kv/{key}", get(kv::get).put(kv::put).delete(kv::delete))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_session,
@@ -64,4 +68,11 @@ async fn health() -> Json<Health> {
         ok: true,
         version: env!("CARGO_PKG_VERSION"),
     })
+}
+
+pub(crate) fn now_seconds() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0)
 }

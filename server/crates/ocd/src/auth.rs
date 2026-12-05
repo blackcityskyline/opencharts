@@ -10,7 +10,6 @@ use std::{
     io::Read,
     net::{IpAddr, SocketAddr},
     sync::Mutex,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use axum::{
@@ -23,7 +22,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::AppState;
+use crate::{now_seconds, AppState};
 
 pub(crate) const COOKIE: &str = "ocd_session";
 const SESSION_SECONDS: i64 = 30 * 24 * 60 * 60;
@@ -236,13 +235,6 @@ fn new_token() -> std::io::Result<String> {
     let mut bytes = [0u8; 32];
     File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
-}
-
-fn now_seconds() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs() as i64)
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

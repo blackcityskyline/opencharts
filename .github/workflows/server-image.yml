@@ -49,8 +49,10 @@ jobs:
         working-directory: server
         env:
           # sqlite is compiled from source; it needs a C compiler that targets musl.
+          # Do not override the linker: rustc's self-contained musl libs are what
+          # make the result static, and `musl-gcc` would link against the dynamic
+          # libc instead.
           CC_x86_64_unknown_linux_musl: musl-gcc
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
         run: cargo build --release --locked --target x86_64-unknown-linux-musl -p ocd
 
       # A dynamically linked binary builds fine but dies in `scratch` with

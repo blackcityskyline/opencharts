@@ -305,7 +305,7 @@ box; deploys are done by the owner.
 
 ## 18. Sync
 
-- [ ] **18.1** KV store: table + `GET/PUT/DELETE /api/kv/:key`, `GET /api/kv?prefix`,
+- [x] **18.1** KV store: table + `GET/PUT/DELETE /api/kv/:key`, `GET /api/kv?prefix`,
   `rev` increments per write, `baseRev` mismatch → 409 with current value.
   Tests cover 409 and prefix listing. — `feat(server): key-value store with revisions`
 - [ ] **18.2** `/ws` endpoint with session auth, heartbeat, and the `kv`
