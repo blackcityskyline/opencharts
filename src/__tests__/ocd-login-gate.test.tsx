@@ -11,6 +11,8 @@ function jsonResponse(status: number, body: unknown): Response {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  vi.resetModules();
 });
 
 describe("ocd login gate", () => {
@@ -47,6 +49,26 @@ describe("ocd login gate", () => {
       "http://ocd.test/api/login",
       expect.objectContaining({ method: "POST" }),
     );
+  });
+
+  it("shows the password form before the provider boots", async () => {
+    vi.stubEnv("VITE_OCD", "1");
+    vi.stubEnv("VITE_ADAPTER", "oanda");
+    vi.resetModules();
+    const { Root } = await import("@/Root");
+
+    const fetchMock = vi.fn(async () =>
+      jsonResponse(401, { error: { code: "unauthorized" } }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<Root />);
+
+    expect(await screen.findByLabelText("Password")).toBeInTheDocument();
+    expect(screen.queryByText("The market data adapter failed to load")).not.toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url] = fetchMock.mock.calls[0] as unknown as [string];
+    expect(url).toBe("/api/me");
   });
 
   it("says when the server cannot be reached", async () => {

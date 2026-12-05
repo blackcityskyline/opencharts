@@ -400,7 +400,7 @@ is the planner's decision, not test weakening.
 
 ### Blockers — the feature does not work at all
 
-- [ ] **23.1** Login on a fresh browser is impossible: `OcdLoginGate` sits
+- [x] **23.1** Login on a fresh browser is impossible: `OcdLoginGate` sits
   inside `OpenChartsProvider`, whose boot calls `GET /api/symbols` → 401 →
   `BootError`, so the password form never renders. Move the gate outside the
   provider in `src/Root.tsx`: the ocd adapter is created and the provider

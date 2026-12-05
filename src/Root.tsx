@@ -74,13 +74,7 @@ function BinanceOrDemo() {
   if (!adapter) return null;
   return (
     <OpenChartsProvider adapter={adapter}>
-      {wantsOcd ? (
-        <OcdLoginGate baseUrl={ocdBaseUrl}>
-          <Terminal />
-        </OcdLoginGate>
-      ) : (
-        <Terminal />
-      )}
+      <Terminal />
     </OpenChartsProvider>
   );
 }
@@ -91,6 +85,16 @@ export function Root() {
       <Suspense fallback={<Loading />}>
         <HyperliquidApp />
       </Suspense>
+    );
+  }
+  // The gate sits outside the provider: the provider boots by calling
+  // `/api/symbols`, which is 401 without a session. `/api/me` decides first,
+  // then the adapter is created and the terminal mounts.
+  if (wantsOcd) {
+    return (
+      <OcdLoginGate baseUrl={ocdBaseUrl}>
+        <BinanceOrDemo />
+      </OcdLoginGate>
     );
   }
   return <BinanceOrDemo />;
