@@ -17,8 +17,9 @@ use std::{
 };
 
 use serde::Serialize;
+use sqlx::SqlitePool;
 
-use crate::AppState;
+use crate::{webpush::WebPush, AppState};
 
 /// Result of `POST /api/notify/test`.
 #[derive(Debug, Serialize)]
@@ -77,6 +78,36 @@ pub trait Notifier: Send + Sync {
     fn name(&self) -> &'static str {
         "notifier"
     }
+
+    /// The VAPID public key, for channels the browser has to subscribe to.
+    fn public_key(&self) -> Option<&str> {
+        None
+    }
+}
+
+/// Per-symbol cooldown shared by the delivery channels: a whipsaw fires the
+/// same drawing twice, the chat and the phone should see it once.
+pub struct RateLimiter {
+    seconds: i64,
+    sent: Mutex<HashMap<String, i64>>,
+}
+
+impl RateLimiter {
+    pub fn new(seconds: i64) -> Self {
+        Self {
+            seconds,
+            sent: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn allow(&self, symbol: &str, now: i64) -> bool {
+        let mut sent = self.sent.lock().expect("notification rate limiter");
+        let allowed = now - sent.get(symbol).copied().unwrap_or(0) >= self.seconds;
+        if allowed {
+            sent.insert(symbol.to_owned(), now);
+        }
+        allowed
+    }
 }
 
 /// Deliver to every configured channel; a broken one never blocks the others.
@@ -123,9 +154,7 @@ pub struct Telegram {
     public_url: String,
     retry_delay: Duration,
     attempts: usize,
-    limit_seconds: i64,
-    /// Last send per symbol; guards the chat from a whipsaw.
-    sent: Mutex<HashMap<String, i64>>,
+    limiter: RateLimiter,
 }
 
 impl Telegram {
@@ -146,8 +175,7 @@ impl Telegram {
             public_url: lookup("OCD_PUBLIC_URL").unwrap_or_default(),
             retry_delay: Duration::from_millis(500),
             attempts: 3,
-            limit_seconds: 5,
-            sent: Mutex::new(HashMap::new()),
+            limiter: RateLimiter::new(5),
         })
     }
 
@@ -161,21 +189,15 @@ impl Telegram {
         self.retry_delay = delay;
         self
     }
-
-    fn allow(&self, symbol: &str, now: i64) -> bool {
-        let mut sent = self.sent.lock().expect("telegram rate limiter");
-        let allowed = now - sent.get(symbol).copied().unwrap_or(0) >= self.limit_seconds;
-        if allowed {
-            sent.insert(symbol.to_owned(), now);
-        }
-        allowed
-    }
 }
 
 impl Notifier for Telegram {
     fn send<'a>(&'a self, notification: &'a Notification) -> SendFuture<'a> {
         Box::pin(async move {
-            if !self.allow(&notification.symbol, crate::now_seconds()) {
+            if !self
+                .limiter
+                .allow(&notification.symbol, crate::now_seconds())
+            {
                 return Ok(());
             }
 
@@ -209,10 +231,15 @@ impl Notifier for Telegram {
 }
 
 /// Every configured channel; empty when nothing is set up.
-pub fn from_env() -> Vec<Arc<dyn Notifier>> {
-    Telegram::from_env()
-        .map(|telegram| vec![Arc::new(telegram) as Arc<dyn Notifier>])
-        .unwrap_or_default()
+pub fn from_env(pool: SqlitePool) -> Vec<Arc<dyn Notifier>> {
+    let mut channels: Vec<Arc<dyn Notifier>> = Vec::new();
+    if let Some(telegram) = Telegram::from_env() {
+        channels.push(Arc::new(telegram));
+    }
+    if let Some(push) = WebPush::from_env(pool) {
+        channels.push(Arc::new(push));
+    }
+    channels
 }
 
 #[cfg(test)]

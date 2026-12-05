@@ -377,7 +377,7 @@ box; deploys are done by the owner.
   mock HTTP server. — `feat(server): telegram notifications`
 - [x] **21.2** `POST /api/notify/test` and a "Send test notification" button in
   settings when ocd is present. — `feat(ocd): test notification`
-- [ ] **21.3** Web Push as a second `Notifier`: VAPID keys from env, a
+- [x] **21.3** Web Push as a second `Notifier`: VAPID keys from env, a
   `push_subscriptions` table, `POST /api/push/subscribe`, a service worker that
   only shows notifications (no caching), and a "Enable push on this device"
   button that explains the trusted-certificate requirement when

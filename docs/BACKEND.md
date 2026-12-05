@@ -84,6 +84,8 @@ the port follows.
 | `OCD_SYMBOLS` | symbols to stream 24/7 (OANDA form, `EUR_USD,XAU_USD,…`) |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | notifier; absent = notifier off |
 | `OCD_PUBLIC_URL` | base URL put in notification links |
+| `VAPID_PRIVATE_KEY`, `VAPID_PUBLIC_KEY` | Web Push signing (PEM or base64url); absent = push off |
+| `VAPID_SUBJECT` | VAPID contact, `mailto:`; default `mailto:ocd@localhost` |
 
 ## API
 
@@ -96,6 +98,14 @@ All under `/api`, JSON, cookie session after login. Errors are
   SameSite=Strict, 30 days). Constant-time compare; 5 failures per minute per
   IP → 429.
 - `POST /api/logout`. `GET /api/me` → 200 or 401.
+
+### Push
+
+- `GET /api/push/key` → `{ "publicKey": "…" }`, or `null` when the server has
+  no VAPID keys; the browser passes it to `pushManager.subscribe`.
+- `POST /api/push/subscribe` with the browser `PushSubscription`
+  (`{endpoint, keys:{p256dh, auth}}`) → `{ "ok": true }`. Endpoints are
+  upserted; a `404`/`410` from the push service deletes the row.
 
 ### Key-value (sync)
 

@@ -8,6 +8,7 @@ pub mod market;
 pub mod notifier;
 pub mod oanda;
 pub mod pricing;
+pub mod webpush;
 pub mod ws;
 
 use std::{
@@ -146,6 +147,8 @@ pub fn app(state: AppState) -> Router {
         .route("/candles", get(market::candles))
         .route("/alerts/events", get(alerts::events))
         .route("/notify/test", post(notifier::test))
+        .route("/push/subscribe", post(webpush::subscribe))
+        .route("/push/key", get(webpush::key))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_session,

@@ -21,7 +21,8 @@ async fn main() -> ExitCode {
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::from_env()?;
     let pool = db::open(&config.db).await?;
-    let state = AppState::new(pool, config.password).with_notifiers(ocd::notifier::from_env());
+    let state =
+        AppState::new(pool.clone(), config.password).with_notifiers(ocd::notifier::from_env(pool));
     let tracked = config.symbols.clone();
     state.interest().set_base(config.symbols);
     ocd::alerts::spawn(state.clone(), state.notifiers());

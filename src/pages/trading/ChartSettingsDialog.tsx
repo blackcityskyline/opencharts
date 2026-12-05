@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
 import { sendTestNotification } from "../../ocd/alerts.ts";
+import { enablePush, isPushSupported } from "../../ocd/push.ts";
 import { toast } from "../../services/toast.ts";
 import { useState, type ReactNode } from "react";
 import { type ChartPreferences, updateChartPreferences } from "../../hooks/useChartPreferences.ts";
@@ -429,6 +430,8 @@ function ColorsTab({ prefs, isDark }: { prefs: ChartPreferences; isDark: boolean
 
 export function NotificationTest() {
   const [busy, setBusy] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+  const pushSupported = isPushSupported();
   if (import.meta.env.VITE_OCD !== "1") return null;
 
   return (
@@ -465,6 +468,38 @@ export function NotificationTest() {
       >
         {busy ? "Sending…" : "Send test notification"}
       </button>
+
+      <div className="mt-3 border-t border-border pt-3">
+        <button
+          type="button"
+          disabled={pushBusy || !pushSupported}
+          onClick={() => {
+            setPushBusy(true);
+            void enablePush()
+              .then((result) => {
+                if (result === "subscribed") {
+                  toast.success("Push enabled", "This device will get alerts");
+                } else if (result === "denied") {
+                  toast.warning("Permission denied", "Allow notifications in the browser");
+                } else if (result === "not-configured") {
+                  toast.warning("Push is off", "Set VAPID keys on the server");
+                } else if (result === "failed") {
+                  toast.error("Push failed", "Server unreachable or subscription refused");
+                }
+              })
+              .finally(() => setPushBusy(false));
+          }}
+          className="rounded-md border border-border px-3 py-1.5 text-xs text-foreground hover:bg-muted disabled:opacity-50"
+        >
+          {pushBusy ? "Enabling…" : "Enable push on this device"}
+        </button>
+        {!pushSupported && (
+          <p className="mt-2 text-[10px] text-muted-foreground">
+            Web Push needs the terminal served over a certificate this device trusts
+            (open it on the ZeroTier address, see docs/BACKEND.md → Remote access).
+          </p>
+        )}
+      </div>
     </div>
   );
 }
