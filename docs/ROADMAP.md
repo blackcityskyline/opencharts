@@ -355,7 +355,7 @@ box; deploys are done by the owner.
 
 ## 20. Alert engine
 
-- [ ] **20.1** `oc_core::alerts`: `line_price_at` and `detect_crossings`
+- [x] **20.1** `oc_core::alerts`: `line_price_at` and `detect_crossings`
   ported from `line-alerts.ts` with the same cooldown. Fixture
   `server/fixtures/line-alerts.json` (horizontal, trendline, zero-dt, cooldown,
   no straddle) read by a new vitest file and by `cargo test`. —

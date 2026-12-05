@@ -1,0 +1,138 @@
+{
+  "cooldownSec": 30,
+  "linePrice": [
+    {
+      "name": "horizontal",
+      "drawing": { "id": "h1", "type": "horizontal", "price": 1.2, "alertEnabled": true },
+      "time": 2000,
+      "price": 1.2
+    },
+    {
+      "name": "horizontal with alerts off",
+      "drawing": { "id": "h2", "type": "horizontal", "price": 1.2, "alertEnabled": false },
+      "time": 2000,
+      "price": null
+    },
+    {
+      "name": "trendline at its midpoint",
+      "drawing": {
+        "id": "t1",
+        "type": "trendline",
+        "price": 1,
+        "price2": 1.5,
+        "time": 1000,
+        "time2": 1100,
+        "alertEnabled": true
+      },
+      "time": 1050,
+      "price": 1.25
+    },
+    {
+      "name": "trendline with zero dt",
+      "drawing": {
+        "id": "t2",
+        "type": "trendline",
+        "price": 1,
+        "price2": 1.5,
+        "time": 1000,
+        "time2": 1000,
+        "alertEnabled": true
+      },
+      "time": 1050,
+      "price": null
+    },
+    {
+      "name": "unsupported kind",
+      "drawing": { "id": "r1", "type": "rectangle", "price": 1.2, "alertEnabled": true },
+      "time": 2000,
+      "price": null
+    }
+  ],
+  "crossings": [
+    {
+      "name": "up through a horizontal line",
+      "drawings": [
+        { "id": "h1", "type": "horizontal", "price": 1.2, "alertEnabled": true }
+      ],
+      "prevMid": 1.19,
+      "mid": 1.21,
+      "now": 2000,
+      "firedAt": {},
+      "expect": ["h1"]
+    },
+    {
+      "name": "down through a horizontal line",
+      "drawings": [
+        { "id": "h1", "type": "horizontal", "price": 1.2, "alertEnabled": true }
+      ],
+      "prevMid": 1.21,
+      "mid": 1.19,
+      "now": 2000,
+      "firedAt": {},
+      "expect": ["h1"]
+    },
+    {
+      "name": "no straddle",
+      "drawings": [
+        { "id": "h1", "type": "horizontal", "price": 1.2, "alertEnabled": true }
+      ],
+      "prevMid": 1.18,
+      "mid": 1.19,
+      "now": 2000,
+      "firedAt": {},
+      "expect": []
+    },
+    {
+      "name": "alert disabled",
+      "drawings": [
+        { "id": "h1", "type": "horizontal", "price": 1.2, "alertEnabled": false }
+      ],
+      "prevMid": 1.19,
+      "mid": 1.21,
+      "now": 2000,
+      "firedAt": {},
+      "expect": []
+    },
+    {
+      "name": "inside the cooldown",
+      "drawings": [
+        { "id": "h1", "type": "horizontal", "price": 1.2, "alertEnabled": true }
+      ],
+      "prevMid": 1.19,
+      "mid": 1.21,
+      "now": 2000,
+      "firedAt": { "h1": 1990 },
+      "expect": []
+    },
+    {
+      "name": "cooldown expired",
+      "drawings": [
+        { "id": "h1", "type": "horizontal", "price": 1.2, "alertEnabled": true }
+      ],
+      "prevMid": 1.19,
+      "mid": 1.21,
+      "now": 2000,
+      "firedAt": { "h1": 1960 },
+      "expect": ["h1"]
+    },
+    {
+      "name": "a trendline is evaluated at the crossing time",
+      "drawings": [
+        {
+          "id": "t1",
+          "type": "trendline",
+          "price": 1,
+          "price2": 1.5,
+          "time": 1000,
+          "time2": 1100,
+          "alertEnabled": true
+        }
+      ],
+      "prevMid": 1.24,
+      "mid": 1.26,
+      "now": 1050,
+      "firedAt": {},
+      "expect": ["t1"]
+    }
+  ]
+}
