@@ -311,7 +311,7 @@ box; deploys are done by the owner.
 - [x] **18.2** `/ws` endpoint with session auth, heartbeat, and the `kv`
   message broadcast after every successful write. Test: two clients, write via
   HTTP, other client receives `{"t":"kv",…}`. — `feat(server): websocket with kv change events`
-- [ ] **18.3** TS: `examples/ocd-adapter/` with `createOcdStorage(baseUrl)`
+- [x] **18.3** TS: `examples/ocd-adapter/` with `createOcdStorage(baseUrl)`
   implementing `StorageDriver` (write-through `localStorage` cache so the
   terminal still opens offline, retry queue for failed writes, `baseRev` on
   writes, drawing-list merge by `id` on 409). Must pass the adapter
