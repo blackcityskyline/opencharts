@@ -5,7 +5,7 @@ use axum::{
     extract::ConnectInfo,
     http::{header, Method, Request, StatusCode},
 };
-use ocd::{app, db, AppState, ServerEvent};
+use ocd::{app, db, oanda::Instrument, AppState, ServerEvent};
 use serde_json::{json, Value};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -133,6 +133,22 @@ async fn start() -> (SocketAddr, AppState, String) {
 
 async fn start_with(idle: Option<Duration>) -> (SocketAddr, AppState, String) {
     let mut state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    state.interest().set_instruments(&[
+        Instrument {
+            name: "EUR_USD".to_owned(),
+            kind: "CURRENCY".to_owned(),
+            display_name: "EUR/USD".to_owned(),
+            display_precision: 5,
+            margin_rate: 0.05,
+        },
+        Instrument {
+            name: "DE30_EUR".to_owned(),
+            kind: "CFD".to_owned(),
+            display_name: "Germany 40".to_owned(),
+            display_precision: 1,
+            margin_rate: 0.05,
+        },
+    ]);
     if let Some(idle) = idle {
         state = state.with_ws_idle(idle);
     }
@@ -229,6 +245,43 @@ async fn an_alert_reaches_the_socket() {
             assert_eq!(message["kind"], "horizontal");
             assert_eq!(message["price"], 1.2);
             assert_eq!(message["message"], "EURUSD crossed horizontal at 1.2");
+            break;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_tab_asking_for_de30_eur_receives_its_ticks() {
+    let (addr, state, token) = start().await;
+    let (_, Some(mut socket)) = Client::connect(addr, Some(&token)).await else {
+        panic!("socket upgraded");
+    };
+    socket
+        .send_text(r#"{"t":"interest","symbols":["DE30EUR"]}"#)
+        .await;
+
+    for _ in 0..100 {
+        if state.interest().all() == ["DE30_EUR"] {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(state.interest().all(), ["DE30_EUR"]);
+
+    state.announce(ServerEvent::Tick {
+        instrument: "DE30_EUR".to_owned(),
+        bid: 1.0,
+        ask: 1.1,
+        ts: 5,
+    });
+
+    loop {
+        let message = timeout(Duration::from_secs(5), socket.next_text())
+            .await
+            .expect("tick arrived");
+        if message["t"] == "tick" {
+            assert_eq!(message["symbol"], "DE30EUR", "the terminal's own name");
+            assert_eq!(message["bid"], 1.0);
             break;
         }
     }

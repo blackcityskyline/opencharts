@@ -11,13 +11,26 @@ use axum::{
 };
 use ocd::{
     alerts::{AlertEvent, Engine},
-    app, db, AppState, ServerEvent,
+    app, db,
+    oanda::Instrument,
+    AppState, ServerEvent,
 };
 use serde_json::{json, Value};
 use tokio::time::{timeout, Duration};
 use tower::ServiceExt;
 
 const KEY: &str = "oc_drawings_EURUSD";
+
+/// The alert engine and the price stream share one symbol resolver.
+fn learn(state: &AppState) {
+    state.interest().set_instruments(&[Instrument {
+        name: "EUR_USD".to_owned(),
+        kind: "CURRENCY".to_owned(),
+        display_name: "EUR/USD".to_owned(),
+        display_precision: 5,
+        margin_rate: 0.05,
+    }]);
+}
 
 fn horizontal(alert_enabled: bool) -> String {
     json!([{
@@ -45,6 +58,7 @@ async fn store(state: &AppState, value: &str) {
 #[tokio::test]
 async fn an_armed_drawing_joins_the_price_stream() {
     let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    learn(&state);
     store(&state, &horizontal(true)).await;
 
     let engine = Engine::load(state.clone(), vec![]).await.expect("engine");
@@ -65,6 +79,7 @@ async fn an_armed_drawing_joins_the_price_stream() {
 #[tokio::test]
 async fn a_crossing_is_stored_announced_and_cooled_down() {
     let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    learn(&state);
     store(&state, &horizontal(true)).await;
     let mut engine = Engine::load(state.clone(), vec![]).await.expect("engine");
 

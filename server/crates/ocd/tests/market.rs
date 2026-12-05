@@ -9,7 +9,11 @@ use axum::{
     http::{header, Method, Request, StatusCode},
     response::Response,
 };
-use ocd::{db, oanda::Candle, AppState};
+use ocd::{
+    db,
+    oanda::{Candle, Instrument},
+    AppState,
+};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -61,6 +65,16 @@ async fn login(state: &AppState) -> String {
         .to_owned()
 }
 
+fn learn(state: &AppState) {
+    state.interest().set_instruments(&[Instrument {
+        name: "EUR_USD".to_owned(),
+        kind: "CURRENCY".to_owned(),
+        display_name: "EUR/USD".to_owned(),
+        display_precision: 5,
+        margin_rate: 0.05,
+    }]);
+}
+
 fn candle(time: i64, close: f64) -> Candle {
     Candle {
         time,
@@ -80,6 +94,7 @@ async fn body_json<T: serde::de::DeserializeOwned>(response: Response) -> T {
 #[tokio::test]
 async fn a_tracked_symbol_is_served_from_the_m1_cache() {
     let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    learn(&state);
     state.interest().set_base(["EUR_USD".to_owned()]);
     ocd::candles::upsert(
         &state.pool,
@@ -113,6 +128,7 @@ async fn a_tracked_symbol_is_served_from_the_m1_cache() {
 #[tokio::test]
 async fn the_requested_window_is_applied_to_the_cache() {
     let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    learn(&state);
     state.interest().set_base(["EUR_USD".to_owned()]);
     ocd::candles::upsert(
         &state.pool,
@@ -142,6 +158,7 @@ async fn the_requested_window_is_applied_to_the_cache() {
 #[tokio::test]
 async fn a_window_the_cache_does_not_cover_goes_upstream() {
     let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    learn(&state);
     state.interest().set_base(["EUR_USD".to_owned()]);
     ocd::candles::upsert(&state.pool, "EUR_USD", &[candle(60, 1.0), candle(120, 1.1)])
         .await
@@ -163,8 +180,68 @@ async fn a_window_the_cache_does_not_cover_goes_upstream() {
 }
 
 #[tokio::test]
+async fn a_tracked_symbol_is_resolved_through_the_instrument_list() {
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    state.interest().set_instruments(&[Instrument {
+        name: "WTICO_USD".to_owned(),
+        kind: "CFD".to_owned(),
+        display_name: "West Texas Oil".to_owned(),
+        display_precision: 2,
+        margin_rate: 0.1,
+    }]);
+    state.interest().set_base(["WTICOUSD".to_owned()]);
+    ocd::candles::upsert(
+        &state.pool,
+        "WTICO_USD",
+        &[candle(60, 1.0), candle(120, 1.1)],
+    )
+    .await
+    .expect("cache");
+
+    let token = login(&state).await;
+    // The terminal name goes through the list and hits the WTICO_USD cache.
+    let response = call(
+        &state,
+        request(
+            Method::GET,
+            "/api/candles?symbol=WTICOUSD&timeframe=1m&fromMs=60000&toMs=180000",
+            None,
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let candles: Vec<Candle> = body_json(response).await;
+    assert_eq!(
+        candles.iter().map(|c| c.time).collect::<Vec<_>>(),
+        [60, 120]
+    );
+}
+
+#[tokio::test]
+async fn a_symbol_missing_from_the_list_is_rejected_not_guessed() {
+    // The instrument fetch has not landed yet: nothing may be guessed.
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    let token = login(&state).await;
+    let response = call(
+        &state,
+        request(
+            Method::GET,
+            "/api/candles?symbol=EURUSD&timeframe=1m",
+            None,
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body: Value = body_json(response).await;
+    assert_eq!(body["error"]["code"], "unknown_symbol");
+}
+
+#[tokio::test]
 async fn untracked_symbols_need_an_upstream_client() {
     let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    learn(&state);
     let token = login(&state).await;
 
     let candles = call(

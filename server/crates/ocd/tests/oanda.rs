@@ -2,9 +2,13 @@
 //! `src/__tests__/oanda-adapter.test.ts`, so the Rust proxy and the browser
 //! adapter cannot drift.
 
-use ocd::oanda::{
-    candle_plan, from_instrument, instrument_category, oanda_candle, price_tick_size, symbols,
-    to_epoch_seconds, to_instrument, trim_candles, CandleRequest, Instrument, RawCandle,
+use ocd::{
+    oanda::{
+        candle_plan, from_instrument, instrument_category, oanda_candle, price_tick_size, symbols,
+        to_epoch_seconds, trim_candles, CandleRequest, Instrument, OandaClient, OandaEnv,
+        RawCandle,
+    },
+    pricing::Interest,
 };
 use serde::Deserialize;
 
@@ -102,19 +106,119 @@ struct Unsupported {
     timeframe: String,
 }
 
+fn base_instrument(symbol: &str) -> String {
+    resolver(["EUR_USD".to_owned()])
+        .instrument(symbol)
+        .expect("resolved")
+}
+
 fn fixture() -> Fixture {
     serde_json::from_str(include_str!("../../../fixtures/oanda.json")).expect("fixture parses")
+}
+
+/// The one resolver every endpoint uses, loaded with the fixture's universe.
+fn resolver(names: impl IntoIterator<Item = String>) -> Interest {
+    let instruments: Vec<Instrument> = names
+        .into_iter()
+        .map(|name| Instrument {
+            display_name: from_instrument(&name),
+            kind: "CURRENCY".to_owned(),
+            display_precision: 5,
+            margin_rate: 0.0,
+            name,
+        })
+        .collect();
+    let interest = Interest::default();
+    interest.set_instruments(&instruments);
+    interest
 }
 
 #[test]
 fn symbol_mapping_matches_the_browser() {
     let fixture = fixture();
+    let names = fixture
+        .instruments
+        .iter()
+        .map(|instrument| instrument.name.clone())
+        .chain(fixture.symbols.iter().map(|case| case.instrument.clone()))
+        .chain(fixture.round_trip.iter().cloned());
+    let interest = resolver(names);
+
     for case in &fixture.symbols {
-        assert_eq!(to_instrument(&case.symbol), case.instrument);
+        assert_eq!(
+            interest.instrument(&case.symbol).as_deref(),
+            Some(case.instrument.as_str())
+        );
     }
     for instrument in &fixture.round_trip {
-        assert_eq!(to_instrument(&from_instrument(instrument)), *instrument);
+        assert_eq!(
+            interest.instrument(&from_instrument(instrument)).as_deref(),
+            Some(instrument.as_str())
+        );
     }
+}
+
+#[tokio::test]
+async fn the_instrument_list_is_retried_until_it_arrives() {
+    use std::{
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        },
+        time::Duration,
+    };
+
+    use axum::{
+        extract::State, http::StatusCode, response::IntoResponse, routing::get, Json, Router,
+    };
+
+    #[derive(Clone)]
+    struct Mock(Arc<AtomicUsize>);
+
+    async fn instruments(State(mock): State<Mock>) -> axum::response::Response {
+        if mock.0.fetch_add(1, Ordering::SeqCst) == 0 {
+            return (StatusCode::INTERNAL_SERVER_ERROR, "down").into_response();
+        }
+        Json(serde_json::json!({
+            "instruments": [{
+                "name": "DE30_EUR",
+                "type": "CFD",
+                "displayName": "Germany 40",
+                "displayPrecision": 1,
+                "marginRate": "0.05"
+            }]
+        }))
+        .into_response()
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let served = Router::new()
+        .route("/v3/accounts/{account}/instruments", get(instruments))
+        .with_state(Mock(calls.clone()));
+    tokio::spawn(async move {
+        axum::serve(listener, served).await.expect("serve");
+    });
+
+    let client = OandaClient::new("token", "account", OandaEnv::Practice)
+        .with_base(format!("http://{addr}"));
+    let interest = Interest::default();
+    interest.set_base(["DE30EUR".to_owned()]);
+    assert!(interest.all().is_empty(), "no fallback before the list");
+
+    ocd::pricing::learn_instruments(
+        &client,
+        &interest,
+        Duration::from_millis(1),
+        Duration::from_millis(5),
+    )
+    .await;
+
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(interest.all(), ["DE30_EUR"]);
 }
 
 #[test]
@@ -164,7 +268,7 @@ fn scroll_back_asks_for_to_and_count_only() {
     let paging = fixture().paging;
     let case = paging.scroll_back;
     let request = CandleRequest {
-        symbol: "EURUSD".to_owned(),
+        instrument: base_instrument("EURUSD"),
         timeframe: case.timeframe,
         limit: Some(case.limit),
         from_ms: Some(case.from_ms),
@@ -192,7 +296,7 @@ fn scroll_back_asks_for_to_and_count_only() {
 fn the_answer_is_trimmed_to_the_requested_window() {
     let case = fixture().paging.trim;
     let request = CandleRequest {
-        symbol: "EURUSD".to_owned(),
+        instrument: base_instrument("EURUSD"),
         timeframe: case.timeframe,
         limit: None,
         from_ms: Some(case.from_ms),
@@ -210,7 +314,7 @@ fn the_answer_is_trimmed_to_the_requested_window() {
 #[test]
 fn an_unserved_timeframe_makes_no_request() {
     let request = CandleRequest {
-        symbol: "EURUSD".to_owned(),
+        instrument: base_instrument("EURUSD"),
         timeframe: fixture().paging.unsupported.timeframe,
         ..CandleRequest::default()
     };

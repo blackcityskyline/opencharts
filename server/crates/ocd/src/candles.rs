@@ -11,7 +11,7 @@ use sqlx::SqlitePool;
 
 use crate::{
     now_seconds,
-    oanda::{to_instrument, Candle, CandleRequest, OandaClient},
+    oanda::{Candle, CandleRequest, OandaClient},
     pricing::{LinkState, Tick},
     AppState, ServerEvent,
 };
@@ -164,7 +164,7 @@ pub fn gap_request(instrument: &str, last: Option<i64>, now: i64) -> Option<Cand
         return None;
     }
     Some(CandleRequest {
-        symbol: instrument.to_owned(),
+        instrument: instrument.to_owned(),
         timeframe: "1m".to_owned(),
         limit: Some(((now - from) / 60).clamp(1, 5_000) as usize),
         from_ms: Some(from * 1_000),
@@ -200,22 +200,35 @@ pub async fn upsert(
 }
 
 /// Backfill once, then keep the cache growing from the price stream.
-pub fn spawn(client: OandaClient, state: AppState, instruments: Vec<String>) {
-    let instruments: Vec<String> = instruments
-        .iter()
-        .map(|symbol| to_instrument(symbol))
-        .collect();
-    if instruments.is_empty() {
+pub fn spawn(client: OandaClient, state: AppState, symbols: Vec<String>) {
+    if symbols.is_empty() {
         return;
     }
+    tokio::spawn(async move {
+        // The instrument list is fetched in the background at startup; wait for
+        // it so the base symbols resolve instead of being silently dropped.
+        while !state.interest().has_instruments() {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+        let instruments: Vec<String> = symbols
+            .iter()
+            .filter_map(|symbol| state.interest().instrument(symbol))
+            .collect();
+        if instruments.is_empty() {
+            return;
+        }
+        run(client, state, instruments).await;
+    });
+}
 
+async fn run(client: OandaClient, state: AppState, instruments: Vec<String>) {
     for instrument in &instruments {
         let client = client.clone();
         let state = state.clone();
         let instrument = instrument.clone();
         tokio::spawn(async move {
             let request = CandleRequest {
-                symbol: instrument.clone(),
+                instrument: instrument.clone(),
                 timeframe: "1m".to_owned(),
                 limit: Some(BACKFILL_BARS),
                 ..CandleRequest::default()

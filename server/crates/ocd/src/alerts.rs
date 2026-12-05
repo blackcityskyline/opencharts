@@ -319,6 +319,11 @@ fn parse_drawings(value: &str) -> Option<Vec<DrawingLine>> {
 /// so a change written while the process was down is honoured.
 pub fn spawn(state: AppState, notifiers: Vec<Arc<dyn Notifier>>) {
     tokio::spawn(async move {
+        // Drawings resolve through the instrument list; wait for the background
+        // fetch or every restart-scoped alert would be dropped (24.4).
+        while !state.interest().has_instruments() {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
         let mut engine = match Engine::load(state.clone(), notifiers.clone()).await {
             Ok(engine) => engine,
             Err(error) => {
@@ -390,9 +395,20 @@ mod tests {
         .expect("kv seed");
     }
 
+    fn instrument(name: &str) -> crate::oanda::Instrument {
+        crate::oanda::Instrument {
+            name: name.to_owned(),
+            kind: "CURRENCY".to_owned(),
+            display_name: name.replace('_', "/"),
+            display_precision: 5,
+            margin_rate: 0.05,
+        }
+    }
+
     #[tokio::test]
     async fn a_rebuild_keeps_one_claim_and_drops_disarmed_symbols() {
         let state = AppState::new(crate::db::open_memory().await.expect("db"), "secret");
+        state.interest().set_instruments(&[instrument("EUR_USD")]);
         store(&state, "oc_drawings_EURUSD", true).await;
         let engine = Engine::load(state.clone(), vec![]).await.expect("engine");
         assert_eq!(state.interest().all(), ["EUR_USD"]);
@@ -414,6 +430,7 @@ mod tests {
     #[tokio::test]
     async fn a_rebuild_drops_a_vanished_drawing_key() {
         let state = AppState::new(crate::db::open_memory().await.expect("db"), "secret");
+        state.interest().set_instruments(&[instrument("EUR_USD")]);
         store(&state, "oc_drawings_EURUSD", true).await;
         let engine = Engine::load(state.clone(), vec![]).await.expect("engine");
         assert_eq!(state.interest().all(), ["EUR_USD"]);

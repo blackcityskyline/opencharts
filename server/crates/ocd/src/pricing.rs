@@ -91,26 +91,16 @@ struct InterestInner {
     base: BTreeSet<String>,
     clients: HashMap<String, usize>,
     /// Client symbol or instrument name → OANDA instrument, from `/instruments`.
-    /// Empty until the list is fetched, when the old naming rule is the fallback.
+    /// Empty until the list lands: without it nothing resolves (no naming rule).
     known: HashMap<String, Known>,
 }
 
 impl InterestInner {
     /// OANDA's instrument for a terminal symbol, or `None` when the fetched
-    /// list does not contain it (a hard-coded guess would break the stream).
+    /// list does not contain it. There is no naming-rule fallback: without the
+    /// list a guess would make OANDA reject the whole stream (24.4).
     fn resolve(&self, symbol: &str) -> Option<Known> {
-        let upper = symbol.to_uppercase();
-        if self.known.is_empty() {
-            // No list yet: assume FX precision until the real one arrives.
-            return Some(Known {
-                instrument: oanda::to_instrument(&upper),
-                decimals: 5,
-            });
-        }
-        self.known
-            .get(&upper)
-            .or_else(|| self.known.get(&oanda::to_instrument(&upper)))
-            .cloned()
+        self.known.get(&symbol.to_uppercase()).cloned()
     }
 }
 
@@ -135,18 +125,14 @@ impl Default for Interest {
 }
 
 impl Interest {
+    /// Raw terminal symbols; resolution happens on every `all()`, so a list
+    /// that arrives after startup (the fetch retried) still picks them up.
     pub fn set_base(&self, instruments: impl IntoIterator<Item = String>) {
         {
             let mut inner = self.inner.lock().expect("interest lock");
             inner.base = instruments
                 .into_iter()
-                .filter_map(|symbol| match inner.resolve(&symbol) {
-                    Some(known) => Some(known.instrument),
-                    None => {
-                        tracing::warn!(%symbol, "unknown symbol ignored");
-                        None
-                    }
-                })
+                .map(|symbol| symbol.to_uppercase())
                 .collect();
         }
         self.bump();
@@ -179,20 +165,14 @@ impl Interest {
                     keys.into_iter().map(move |key| (key, known.clone()))
                 })
                 .collect();
-
-            let base = std::mem::take(&mut inner.base);
-            inner.base = base
-                .iter()
-                .filter_map(|key| inner.resolve(key).map(|known| known.instrument))
-                .collect();
-            let clients = std::mem::take(&mut inner.clients);
-            for (key, count) in clients {
-                if let Some(known) = inner.resolve(&key) {
-                    *inner.clients.entry(known.instrument).or_default() += count;
-                }
-            }
         }
         self.bump();
+    }
+
+    /// Whether the OANDA instrument list has landed. Startup work that needs
+    /// the mapping (alerts, candle backfill) waits on this (24.4).
+    pub fn has_instruments(&self) -> bool {
+        !self.inner.lock().expect("interest lock").known.is_empty()
     }
 
     /// The instrument for a terminal symbol, or `None` when it is not tradable.
@@ -249,17 +229,31 @@ impl Interest {
 
     pub fn all(&self) -> Vec<String> {
         let inner = self.inner.lock().expect("interest lock");
-        let mut all: BTreeSet<String> = inner.base.clone();
-        all.extend(inner.clients.keys().cloned());
+        let mut all = BTreeSet::new();
+        for raw in &inner.base {
+            if let Some(known) = inner.resolve(raw) {
+                all.insert(known.instrument);
+            }
+        }
+        for key in inner.clients.keys() {
+            if let Some(known) = inner.resolve(key) {
+                all.insert(known.instrument);
+            }
+        }
         all.into_iter().collect()
     }
 
     /// Whether `OCD_SYMBOLS` asked for this instrument (the M1 cache set).
     pub fn is_base(&self, symbol: &str) -> bool {
         let inner = self.inner.lock().expect("interest lock");
-        inner
-            .resolve(symbol)
-            .is_some_and(|known| inner.base.contains(&known.instrument))
+        let Some(known) = inner.resolve(symbol) else {
+            return false;
+        };
+        inner.base.iter().any(|raw| {
+            inner
+                .resolve(raw)
+                .is_some_and(|base| base.instrument == known.instrument)
+        })
     }
 
     /// A receiver whose `changed()` fires only for later changes.
@@ -269,6 +263,34 @@ impl Interest {
 
     fn bump(&self) {
         self.version.send_modify(|version| *version += 1);
+    }
+}
+
+/// Fetch the instrument list until it succeeds, with capped backoff. Until it
+/// lands `Interest` resolves nothing, so no guessed symbol reaches OANDA (24.4).
+pub async fn learn_instruments(
+    client: &oanda::OandaClient,
+    interest: &Interest,
+    base: Duration,
+    cap: Duration,
+) {
+    let mut backoff = Backoff::new(base, cap);
+    loop {
+        match client.instruments().await {
+            Ok(instruments) => {
+                interest.set_instruments(&instruments);
+                return;
+            }
+            Err(error) => {
+                let delay = backoff.delay();
+                tracing::warn!(
+                    %error,
+                    retry_in_secs = delay.as_secs(),
+                    "instrument list unavailable"
+                );
+                tokio::time::sleep(delay).await;
+            }
+        }
     }
 }
 
@@ -587,6 +609,10 @@ mod tests {
     #[test]
     fn interest_unions_the_base_and_every_tab() {
         let interest = Interest::default();
+        interest.set_instruments(&[
+            instrument("EUR_USD", "EUR/USD"),
+            instrument("XAU_USD", "Gold/USD"),
+        ]);
         interest.set_base(["EUR_USD".to_owned()]);
         interest.add(&["XAUUSD".to_owned(), "eurusd".to_owned()]);
         interest.add(&["EURUSD".to_owned()]);
@@ -608,6 +634,19 @@ mod tests {
             display_precision: 5,
             margin_rate: 0.05,
         }
+    }
+
+    #[test]
+    fn without_the_instrument_list_nothing_resolves() {
+        let interest = Interest::default();
+        interest.set_base(["EURUSD".to_owned()]);
+        // No list yet: a guess could be rejected by OANDA as a whole request.
+        assert!(interest.all().is_empty());
+        assert_eq!(interest.instrument("EURUSD"), None);
+
+        // The retried fetch arrives: the base stored at startup resolves.
+        interest.set_instruments(&[instrument("EUR_USD", "EUR/USD")]);
+        assert_eq!(interest.all(), ["EUR_USD"]);
     }
 
     #[tokio::test]
@@ -671,6 +710,10 @@ mod tests {
     #[tokio::test]
     async fn an_interest_change_that_leaves_the_set_alone_keeps_the_stream() {
         let state = AppState::new(crate::db::open_memory().await.expect("db"), "secret");
+        state.interest().set_instruments(&[
+            instrument("EUR_USD", "EUR/USD"),
+            instrument("XAU_USD", "Gold/USD"),
+        ]);
         state.interest().set_base(["EUR_USD".to_owned()]);
         let mut events = state.subscribe();
         let (source, _first, _second) = fake();
@@ -705,6 +748,10 @@ mod tests {
     #[tokio::test]
     async fn a_changed_set_reconnects_once_after_the_burst() {
         let state = AppState::new(crate::db::open_memory().await.expect("db"), "secret");
+        state.interest().set_instruments(&[
+            instrument("EUR_USD", "EUR/USD"),
+            instrument("XAU_USD", "Gold/USD"),
+        ]);
         state.interest().set_base(["EUR_USD".to_owned()]);
         let mut events = state.subscribe();
         let (source, _first, _second) = fake();
@@ -796,6 +843,9 @@ mod tests {
     #[tokio::test]
     async fn reconnects_with_the_same_instruments_after_the_stream_drops() {
         let state = AppState::new(crate::db::open_memory().await.expect("db"), "secret");
+        state
+            .interest()
+            .set_instruments(&[instrument("EUR_USD", "EUR/USD")]);
         state.interest().set_base(["EUR_USD".to_owned()]);
         let mut events = state.subscribe();
         let (source, first, _second) = fake();

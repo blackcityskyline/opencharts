@@ -41,7 +41,9 @@ pub async fn candles(
     State(state): State<AppState>,
     Query(query): Query<CandleQuery>,
 ) -> Result<Json<Vec<Candle>>, ApiError> {
-    let instrument = oanda::to_instrument(&query.symbol);
+    let Some(instrument) = state.interest().instrument(&query.symbol) else {
+        return Err(unknown_symbol(&query.symbol));
+    };
 
     if query.timeframe == "1m" && state.interest().is_base(&instrument) {
         let cached = candles::read(
@@ -66,7 +68,7 @@ pub async fn candles(
 
     let client = state.oanda().ok_or_else(not_configured)?;
     let request = CandleRequest {
-        symbol: query.symbol,
+        instrument,
         timeframe: query.timeframe,
         limit: query.limit,
         from_ms: query.from_ms,
@@ -77,6 +79,14 @@ pub async fn candles(
         .await
         .map_err(|error| upstream("candles", error))?;
     Ok(Json(candles))
+}
+
+fn unknown_symbol(symbol: &str) -> ApiError {
+    ApiError::new(
+        StatusCode::BAD_REQUEST,
+        "unknown_symbol",
+        format!("{symbol} is not in the OANDA instrument list"),
+    )
 }
 
 fn not_configured() -> ApiError {

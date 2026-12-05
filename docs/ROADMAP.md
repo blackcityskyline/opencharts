@@ -552,7 +552,7 @@ fail before the fix and must drive the real code path, not a mock of it.
   asserts the terminal reads A's value. Restore the old merge test's intent:
   a row added on the other device survives a 409 merge. — `fix(ocd): pull
   before the terminal reads user data`
-- [ ] **24.4** 23.12 is half done. One resolver for every symbol → instrument
+- [x] **24.4** 23.12 is half done. One resolver for every symbol → instrument
   conversion: `ws.rs:189`, `market.rs:44`, `candles.rs:206` and
   `oanda.rs:367` all go through the instrument list; `oanda::to_instrument`
   is deleted (or private to tests). When the instrument fetch fails at start,

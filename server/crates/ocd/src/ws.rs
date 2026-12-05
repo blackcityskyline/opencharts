@@ -186,7 +186,7 @@ fn set_interest(interest: &Interest, watched: &mut HashSet<String>, text: &str) 
     let next: HashSet<String> = message
         .symbols
         .iter()
-        .map(|symbol| oanda::to_instrument(symbol))
+        .filter_map(|symbol| interest.instrument(symbol))
         .collect();
     let added: Vec<String> = next.difference(watched).cloned().collect();
     let removed: Vec<String> = watched.difference(&next).cloned().collect();
@@ -237,6 +237,36 @@ mod tests {
         let event = receiver.recv().await;
         assert!(matches!(event, Err(RecvError::Lagged(_))));
         assert!(matches!(outgoing(event, &HashSet::new()), Outgoing::Close));
+    }
+
+    fn instrument(name: &str, display_name: &str) -> oanda::Instrument {
+        oanda::Instrument {
+            name: name.to_owned(),
+            kind: "CFD".to_owned(),
+            display_name: display_name.to_owned(),
+            display_precision: 1,
+            margin_rate: 0.05,
+        }
+    }
+
+    #[test]
+    fn a_tab_symbol_is_resolved_through_the_instrument_list() {
+        let interest = Interest::default();
+        interest.set_instruments(&[
+            instrument("DE30_EUR", "Germany 40"),
+            instrument("WTICO_USD", "West Texas Oil"),
+        ]);
+        let mut watched = HashSet::new();
+
+        set_interest(
+            &interest,
+            &mut watched,
+            r#"{"t":"interest","symbols":["DE30EUR","WTICOUSD"]}"#,
+        );
+
+        assert!(watched.contains("DE30_EUR"), "DE30EUR → DE30_EUR");
+        assert!(watched.contains("WTICO_USD"), "WTICOUSD → WTICO_USD");
+        assert_eq!(interest.all(), ["DE30_EUR", "WTICO_USD"]);
     }
 
     #[test]

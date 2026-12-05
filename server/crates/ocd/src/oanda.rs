@@ -10,15 +10,6 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-/// Symbols that do not follow the 6-letter FX pair rule.
-const NON_FX_MAP: &[(&str, &str)] = &[
-    ("XAUUSD", "XAU_USD"),
-    ("XAGUSD", "XAG_USD"),
-    ("US30USD", "US30_USD"),
-    ("NAS100USD", "NAS100_USD"),
-    ("SPX500USD", "SPX500_USD"),
-];
-
 /// OpenCharts timeframe → OANDA granularity.
 pub fn granularity(timeframe: &str) -> Option<&'static str> {
     Some(match timeframe {
@@ -40,20 +31,6 @@ pub fn granularity(timeframe: &str) -> Option<&'static str> {
         "1M" => "M",
         _ => return None,
     })
-}
-
-pub fn to_instrument(symbol: &str) -> String {
-    let upper = symbol.to_uppercase();
-    if upper.contains('_') {
-        return upper;
-    }
-    if let Some((_, instrument)) = NON_FX_MAP.iter().find(|(terminal, _)| *terminal == upper) {
-        return (*instrument).to_owned();
-    }
-    if upper.len() == 6 {
-        return format!("{}_{}", &upper[..3], &upper[3..]);
-    }
-    upper
 }
 
 pub fn from_instrument(instrument: &str) -> String {
@@ -335,7 +312,8 @@ pub fn symbols(instruments: &[Instrument]) -> Vec<Symbol> {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CandleRequest {
-    pub symbol: String,
+    /// Already resolved through the instrument list (`WTICO_USD`, not `WTICOUSD`).
+    pub instrument: String,
     pub timeframe: String,
     pub limit: Option<usize>,
     pub from_ms: Option<i64>,
@@ -364,7 +342,7 @@ pub fn candle_plan(request: &CandleRequest) -> Option<CandlePlan> {
     }
     query.push_str(&format!("&count={count}"));
     Some(CandlePlan {
-        instrument: to_instrument(&request.symbol),
+        instrument: request.instrument.clone(),
         query,
         from_ms: request.from_ms,
         to_ms: request.to_ms,
@@ -469,7 +447,7 @@ impl Credentials {
 #[derive(Debug, Clone)]
 pub struct OandaClient {
     http: reqwest::Client,
-    base: &'static str,
+    base: String,
     token: String,
     account: String,
 }
@@ -478,10 +456,16 @@ impl OandaClient {
     pub fn new(token: impl Into<String>, account: impl Into<String>, env: OandaEnv) -> Self {
         Self {
             http: crate::http_client(),
-            base: env.base_url(),
+            base: env.base_url().to_owned(),
             token: token.into(),
             account: account.into(),
         }
+    }
+
+    /// Tests point this at a local mock instead of the practice host.
+    pub fn with_base(mut self, base: impl Into<String>) -> Self {
+        self.base = base.into();
+        self
     }
 
     /// Reads `OANDA_TOKEN`, `OANDA_ACCOUNT_ID` and `OANDA_ENV` at call time.
