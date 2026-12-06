@@ -30,5 +30,11 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 web-push = { version = "0.11", default-features = false }
 
+# `web-push` -> `ece` links OpenSSL unconditionally, and the musl runner has no
+# system OpenSSL. `vendored` builds it from source for the static image; the
+# host build (CI gate, tests) keeps using the system library.
+[target.'cfg(target_env = "musl")'.dependencies]
+openssl = { version = "0.10", features = ["vendored"] }
+
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
