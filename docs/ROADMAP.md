@@ -580,58 +580,87 @@ fail before the fix and must drive the real code path, not a mock of it.
   server that accepts and never answers. Fix the false comment in
   `deploy/nginx.conf:7`. — `fix(server): stream connect cannot hang`
 
-## 25. Crypto source, timeframe validation, smoke script
+## 25. Crypto venues (Binance + Bybit, spot + perpetuals), timeframe validation, smoke
 
 Why: the first real deploy (2026-12-06) showed that the OANDA practice account
-lists no BTC/ETH/SOL (117 instruments, none of them), and that a fixture written
-by hand (decimals as numbers, REST host used for the stream) hid two bugs that
-only the real API revealed. Rule for this section: **a fixture for an external
-API is captured from the real API** (the agent has the box: `curl` it there),
-committed as-is under `server/fixtures/`, and the decimals stay strings.
+lists no BTC/ETH/SOL, and that a fixture written by hand (decimals as numbers,
+REST host used for the stream) hid two bugs that only the real API revealed.
+Rules for this section:
+
+- **A fixture for an external API is captured from the real API** (the agent has
+  the box: `curl` or a 10-second websocket sample), committed as-is under
+  `server/fixtures/`, decimals stay strings. Never hand-write one.
+- **Symbol ids.** OANDA keeps its bare ids (`EURUSD`, so stored drawings keep
+  working). Crypto ids are `<venue>:<SYMBOL>` for spot and `<venue>:<SYMBOL>.P`
+  for perpetuals: `binance:BTCUSDT`, `binance:BTCUSDT.P`, `bybit:ETHUSDT`,
+  `bybit:ETHUSDT.P`. Venues: `binance`, `bybit`. Drawing keys become
+  `oc_drawings_binance:BTCUSDT.P`; the kv layer must accept `:` and `.` in keys.
+- **Probe first.** Binance spot, Binance futures (`fapi.binance.com`) and Bybit
+  are three different hosts with regional blocks. Each REST step starts with a
+  `curl` from the box; if it cannot reach the host, write
+  `> blocked: <curl output>` under the step and continue with the steps that do
+  not depend on it.
+- Default symbols: `BTCUSDT, ETHUSDT, SOLUSDT, TONUSDT`; config
+  `OCD_CRYPTO_SYMBOLS=binance:BTCUSDT,binance:BTCUSDT.P,bybit:BTCUSDT,...`
+  (always-on set). Tabs and armed alerts add to it, as with OANDA.
 
 - [ ] **25.1** `/api/candles` with an unknown `timeframe` answers
-  `400 {"error":{"code":"unknown_timeframe",...}}` and lists the accepted ids
-  in `message`; the accepted ids are the chart's ids (`15m`, `1h`, …) plus the
-  OANDA names (`M15`, `H1`, …) which map to the same granularity. Test on the
-  real router: `M15` returns bars, `15m` returns bars, `7x` returns 400. —
-  `fix(server): candles reject unknown timeframes`
+  `400 {"error":{"code":"unknown_timeframe",...}}` listing the accepted ids; the
+  accepted ids are the chart's ids (`15m`, `1h`, …) plus the OANDA names (`M15`,
+  `H1`, …), both mapping to the same granularity. Real-router test: `M15` and
+  `15m` return bars, `7x` returns 400. — `fix(server): candles reject unknown
+  timeframes`
 - [ ] **25.2** Source abstraction, no behaviour change: a `MarketSource` trait in
   `ocd` (`instruments()`, `candles(req)`, `stream(symbols) -> ticks + state`)
-  implemented by the existing OANDA code; the symbol resolver (24.4) returns
-  `(source, instrument)`. All existing tests stay green and unchanged. —
-  `refactor(server): market sources behind a trait`
-- [ ] **25.3** Binance REST client for `exchangeInfo` (symbols) and `klines`
-  (candles). First action: from the box, `curl -s https://api.binance.com/api/v3/ping`
-  and `https://api.binance.com/api/v3/exchangeInfo?symbol=BTCUSDT`. If the box
-  cannot reach Binance, add `> blocked: <curl output>` under this step and stop
-  (the planner then picks Bybit or OKX). Otherwise capture real responses into
-  `server/fixtures/binance-exchangeinfo.json` and `binance-klines.json` (real
-  wire format, no editing) and drive the client tests from them. Symbols are
-  exposed as `BTCUSDT`, `ETHUSDT`, `SOLUSDT`, `TONUSDT` (spot, USDT). —
-  `feat(server): binance rest client with captured fixtures`
-- [ ] **25.4** Binance price stream for `OCD_CRYPTO_SYMBOLS` (default
-  `BTCUSDT,ETHUSDT,SOLUSDT,TONUSDT`): combined `bookTicker` websocket on
-  `stream.binance.com`, same supervisor behaviour as the OANDA stream (backoff
-  that resets after 60 s healthy, 15 s connect timeout, reconnect only when the
-  symbol set changes, `state` per source on `/ws`). Capture a real 10-second
-  sample of the stream into `server/fixtures/binance-bookticker.json` and parse
-  it in a test. The 24-hour Binance reconnect is expected and must not log an
-  error. — `feat(server): always-on binance price stream`
-- [ ] **25.5** Routing: `/api/symbols` returns both sources (a `source` field,
-  existing clients ignore it), `/api/candles`, `interest` and the alert engine
-  pick the source from the resolver, unknown symbols are rejected as in 24.4.
-  Test on the real router and socket: interest `BTCUSDT` receives ticks from a
-  fake Binance stream; a horizontal-line alert on `ETHUSDT` fires from a fake
-  tick and reaches the notifier. — `feat(server): crypto symbols through the
-  same api, alerts included`
-- [ ] **25.6** Client: the terminal lists the crypto symbols in its search
-  (category "Crypto") and shows their candles and live ticks with `VITE_OCD=1`.
-  Test with the ocd adapter conformance suite and a symbols fixture that
-  includes both sources. — `feat(ocd): crypto symbols in the terminal`
-- [ ] **25.7** `scripts/smoke.sh <base-url> <password>`: login, health, symbols
-  (must contain EUR_USD and BTCUSDT), candles, one ws tick for a symbol that is
-  trading right now (crypto if the FX market is closed), kv round trip with a
-  second ws client, and the five-failures lockout. Prints one line per check
-  and exits non-zero on any failure. Document it in `docs/OPERATIONS.md`; the
-  agent runs it after every deploy from now on. — `feat(ops): post-deploy smoke
-  script`
+  implemented by the existing OANDA code. The symbol resolver (24.4) returns
+  `(source, native_symbol)` and understands the `venue:SYMBOL[.P]` grammar
+  (parse + format, round-trip test). Existing tests stay green and unchanged;
+  kv keys with `:` and `.` get a test. — `refactor(server): market sources
+  behind a trait and a venue symbol grammar`
+- [ ] **25.3** Binance **spot** REST: `exchangeInfo` (symbols) and `klines`
+  (candles). Probe `https://api.binance.com/api/v3/ping`. Capture
+  `server/fixtures/binance-spot-exchangeinfo.json` and `binance-spot-klines.json`
+  from the real API, drive the client tests from them. — `feat(server): binance
+  spot rest client`
+- [ ] **25.4** Binance **spot** stream: combined `bookTicker` websocket on
+  `stream.binance.com`, same supervisor rules as the OANDA stream (backoff reset
+  after 60 s healthy, 15 s connect timeout, reconnect only when the symbol set
+  changes, `state` per source on `/ws`). Capture a real 10 s sample into
+  `server/fixtures/binance-spot-bookticker.json` and parse it in a test. The
+  24-hour server-side disconnect is normal and must not log an error. —
+  `feat(server): binance spot price stream`
+- [ ] **25.5** Binance **perpetuals** (USDⓈ-M): REST `fapi.binance.com`
+  (`exchangeInfo`, `klines`) and stream `fstream.binance.com`
+  (`bookTicker`), ids `binance:BTCUSDT.P`. Separate probe of `fapi`. Own
+  captured fixtures (`binance-perp-*.json`); do not reuse the spot ones. —
+  `feat(server): binance perpetuals rest and stream`
+- [ ] **25.6** Bybit REST (v5) for **spot and linear**: `instruments-info?category=`
+  and `kline?category=`. Probe `https://api.bybit.com/v5/market/time`. Note the
+  list is paged and the kline list arrives newest-first. Captured fixtures
+  `bybit-spot-*.json`, `bybit-linear-*.json`. — `feat(server): bybit rest client
+  for spot and linear`
+- [ ] **25.7** Bybit stream: `wss://stream.bybit.com/v5/public/spot` and
+  `/v5/public/linear` (two sockets), topic `tickers.<SYMBOL>`, client ping every
+  20 s, resubscribe after reconnect. Linear tickers arrive as a snapshot followed
+  by **deltas that carry only the changed fields**: merge them into the last
+  state before emitting a tick, never emit a tick with a missing bid/ask. Test
+  with a real captured sample that contains snapshot + deltas. — `feat(server):
+  bybit price streams for spot and linear`
+- [ ] **25.8** Routing: `/api/symbols` returns every source (extra `source` and
+  `market` fields; existing clients ignore them); `/api/candles`, `interest` and
+  the alert engine pick the source from the resolver; unknown symbols are
+  rejected as in 24.4. Real-router and socket tests: interest on
+  `bybit:BTCUSDT.P` receives ticks from a fake Bybit stream; a horizontal-line
+  alert on `binance:ETHUSDT` fires from a fake tick and reaches the notifier;
+  one venue down does not stop the others (state per source). —
+  `feat(server): every venue through the same api, alerts included`
+- [ ] **25.9** Client: the symbol search shows a "Crypto" category with a venue
+  and market label (Binance · Spot, Bybit · Perp, …) and candles and live ticks
+  work with `VITE_OCD=1`; a symbols fixture with all sources goes through the
+  ocd adapter conformance suite. — `feat(ocd): crypto venues in the terminal`
+- [ ] **25.10** `scripts/smoke.sh <base-url> <password>`: login, health, symbols
+  (contains EUR_USD and at least one symbol per reachable venue), candles, one
+  ws tick from a symbol that trades right now (crypto if FX is closed), kv round
+  trip with a second ws client, the five-failure lockout. One line per check,
+  non-zero exit on failure. Document in `docs/OPERATIONS.md`; the agent runs it
+  after every deploy. — `feat(ops): post-deploy smoke script`
