@@ -673,7 +673,7 @@ Same rules as before: the named test fails before the fix and drives the real co
 path; fixtures from external APIs are captured, never hand-written; paste the failing
 output of each new test in the end report.
 
-- [ ] **26.1** Regression: after 25.8 `main.rs` spawns a price supervisor only for the
+- [x] **26.1** Regression: after 25.8 `main.rs` spawns a price supervisor only for the
   four crypto sources; the OANDA `PriceSource` (`OandaPricing`) is built nowhere, so
   `/ws` sends no FX ticks, FX alerts never fire, and `ws.rs` reports `oanda: down`.
   Extract the wiring from `main.rs` into `ocd::wiring::build_sources(&Config) ->

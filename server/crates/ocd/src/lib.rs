@@ -12,6 +12,7 @@ pub mod oanda;
 pub mod pricing;
 pub mod source;
 pub mod webpush;
+pub mod wiring;
 pub mod ws;
 
 use std::{

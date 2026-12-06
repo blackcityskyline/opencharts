@@ -406,7 +406,7 @@ pub enum OandaEnv {
 }
 
 impl OandaEnv {
-    fn from_env_value(value: Option<&str>) -> Result<Self, OandaError> {
+    pub(crate) fn from_env_value(value: Option<&str>) -> Result<Self, OandaError> {
         match value {
             None | Some("") | Some("practice") => Ok(Self::Practice),
             Some("live") => Err(OandaError(
@@ -432,14 +432,34 @@ impl OandaEnv {
 }
 
 /// The practice credentials every OANDA client needs, read once per connect.
-#[derive(Debug, Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Credentials {
     token: String,
     account: String,
     env: OandaEnv,
 }
 
+/// Never print the token, not even in a `Config` debug dump.
+impl fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Credentials")
+            .field("token", &"<redacted>")
+            .field("account", &self.account)
+            .field("env", &self.env)
+            .finish()
+    }
+}
+
 impl Credentials {
+    /// Practice credentials for a caller that already has them (tests, wiring).
+    pub fn new(token: impl Into<String>, account: impl Into<String>, env: OandaEnv) -> Self {
+        Self {
+            token: token.into(),
+            account: account.into(),
+            env,
+        }
+    }
+
     /// Reads `OANDA_TOKEN`, `OANDA_ACCOUNT_ID` and `OANDA_ENV` at call time.
     pub fn from_env() -> Result<Self, OandaError> {
         let lookup = |key: &str| std::env::var(key).ok();

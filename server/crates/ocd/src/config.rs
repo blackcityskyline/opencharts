@@ -2,6 +2,8 @@
 
 use std::{fmt, path::PathBuf};
 
+use crate::oanda::{Credentials, OandaEnv};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub bind: String,
@@ -9,6 +11,8 @@ pub struct Config {
     pub password: String,
     /// `OCD_SYMBOLS`, OANDA form; empty means "only what tabs ask for".
     pub symbols: Vec<String>,
+    /// `OANDA_TOKEN` + `OANDA_ACCOUNT_ID`; `None` means no FX at all.
+    pub oanda: Option<Credentials>,
     /// `OCD_CRYPTO_SYMBOLS`, terminal ids (`binance:BTCUSDT.P`). The default
     /// lists only contracts that were `TRADING` on the live `exchangeInfo` /
     /// `instruments-info` on 2026-12-06; a halted one is dropped by the
@@ -51,12 +55,27 @@ impl Config {
         let password = lookup("OCD_PASSWORD")
             .filter(|value| !value.is_empty())
             .ok_or(ConfigError("OCD_PASSWORD is required"))?;
+        // Half a credential pair is a configuration mistake, not "FX off": the
+        // box would otherwise run without FX and say nothing (26.1).
+        let token = lookup("OANDA_TOKEN").filter(|value| !value.is_empty());
+        let account = lookup("OANDA_ACCOUNT_ID").filter(|value| !value.is_empty());
+        let oanda = match (token, account) {
+            (None, None) => None,
+            (Some(token), Some(account)) => Some(Credentials::new(
+                token,
+                account,
+                OandaEnv::from_env_value(lookup("OANDA_ENV").as_deref())
+                    .map_err(|_| ConfigError("OANDA_ENV must be practice"))?,
+            )),
+            _ => return Err(ConfigError("OANDA_TOKEN and OANDA_ACCOUNT_ID go together")),
+        };
         Ok(Self {
             bind: lookup("OCD_BIND").unwrap_or_else(|| "0.0.0.0:8787".to_owned()),
             db: lookup("OCD_DB")
                 .unwrap_or_else(|| "/data/ocd.sqlite".to_owned())
                 .into(),
             password,
+            oanda,
             symbols: list(lookup("OCD_SYMBOLS").as_deref().unwrap_or_default()),
             crypto_symbols: list(
                 lookup("OCD_CRYPTO_SYMBOLS")
@@ -85,6 +104,7 @@ mod tests {
         assert_eq!(config.bind, "0.0.0.0:8787");
         assert_eq!(config.db, PathBuf::from("/data/ocd.sqlite"));
         assert!(config.symbols.is_empty());
+        assert!(config.oanda.is_none());
         assert_eq!(
             config.crypto_symbols,
             [
@@ -94,6 +114,40 @@ mod tests {
                 "bybit:BTCUSDT.P"
             ]
         );
+    }
+
+    #[test]
+    fn practice_credentials_are_read_and_a_live_env_is_refused() {
+        let config = Config::from_lookup(|key| match key {
+            "OCD_PASSWORD" => Some("secret".to_owned()),
+            "OANDA_TOKEN" => Some("token".to_owned()),
+            "OANDA_ACCOUNT_ID" => Some("101-004-1-001".to_owned()),
+            _ => None,
+        })
+        .unwrap();
+        let credentials = config.oanda.as_ref().expect("credentials");
+        assert_eq!(credentials.account(), "101-004-1-001");
+        // The token never reaches a debug dump, which is what a startup log
+        // prints when it dumps the config.
+        let dump = format!("{config:?}");
+        assert!(!dump.contains("token\""), "{dump}");
+        assert!(dump.contains("<redacted>"), "{dump}");
+
+        assert!(Config::from_lookup(|key| match key {
+            "OCD_PASSWORD" => Some("secret".to_owned()),
+            "OANDA_TOKEN" => Some("token".to_owned()),
+            "OANDA_ACCOUNT_ID" => Some("101-004-1-001".to_owned()),
+            "OANDA_ENV" => Some("live".to_owned()),
+            _ => None,
+        })
+        .is_err());
+
+        assert!(Config::from_lookup(|key| match key {
+            "OCD_PASSWORD" => Some("secret".to_owned()),
+            "OANDA_TOKEN" => Some("token".to_owned()),
+            _ => None,
+        })
+        .is_err());
     }
 
     #[test]

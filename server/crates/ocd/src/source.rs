@@ -126,6 +126,29 @@ impl OandaSource {
     }
 }
 
+/// The same object is the stream source: OANDA's pricing feed rides the
+/// credentials the REST client already holds.
+impl PriceSource for OandaSource {
+    fn id(&self) -> SourceId {
+        SourceId::Oanda
+    }
+
+    fn name(&self) -> &'static str {
+        "OANDA"
+    }
+
+    fn parse(&self, line: &str) -> Option<crate::pricing::Tick> {
+        crate::pricing::parse_line(line)
+    }
+
+    fn connect(
+        &self,
+        instruments: Vec<String>,
+    ) -> crate::pricing::BoxFuture<Result<LineFeed, String>> {
+        self.pricing.connect(instruments)
+    }
+}
+
 impl MarketSource for OandaSource {
     fn id(&self) -> SourceId {
         SourceId::Oanda

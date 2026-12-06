@@ -214,6 +214,7 @@ impl PriceSource for FakeVenue {
 
     fn parse(&self, line: &str) -> Option<Tick> {
         match self.id {
+            SourceId::Oanda => ocd::pricing::parse_line(line),
             SourceId::BybitLinear | SourceId::BybitSpot => ocd::bybit::parse_tick(line),
             _ => ocd::binance::parse_tick(line),
         }
@@ -255,6 +256,51 @@ async fn serve(state: AppState) -> SocketAddr {
 }
 
 // ── tests ─────────────────────────────────────────────────
+
+#[tokio::test]
+async fn a_tab_on_eurusd_gets_fx_ticks_through_the_oanda_source() {
+    // 26.1: the OANDA supervisor is spawned by the same wiring as the crypto
+    // ones, so an FX tab sees ticks and the alert engine sees crossings.
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    state.interest().set_instruments(&[Instrument {
+        name: "EUR_USD".to_owned(),
+        kind: "CURRENCY".to_owned(),
+        display_name: "EUR/USD".to_owned(),
+        display_precision: 5,
+        margin_rate: 0.05,
+    }]);
+    state.interest().set_base(["EURUSD".to_owned()]);
+
+    let token = login(&state).await;
+    let addr = serve(state.clone()).await;
+    let mut socket = Socket::connect(addr, &token).await;
+    socket
+        .send_text(r#"{"t":"interest","symbols":["EURUSD"]}"#)
+        .await;
+
+    let supervisor = pricing(
+        Box::new(FakeVenue::up(
+            SourceId::Oanda,
+            &[
+                r#"{"type":"PRICE","time":"2024-01-01T00:00:00.123456789Z","instrument":"EUR_USD","bids":[{"price":"1.10000"}],"asks":[{"price":"1.10020"}]}"#,
+            ],
+        )),
+        &state,
+    );
+    tokio::spawn(async move { supervisor.run().await });
+
+    loop {
+        let message = timeout(Duration::from_secs(5), socket.next_text())
+            .await
+            .expect("fx tick arrived");
+        if message["t"] == "tick" {
+            assert_eq!(message["symbol"], "EURUSD");
+            assert_eq!(message["bid"], 1.1);
+            assert_eq!(message["ask"], 1.1002);
+            break;
+        }
+    }
+}
 
 #[tokio::test]
 async fn a_tab_on_a_bybit_perp_gets_ticks_from_its_own_stream() {

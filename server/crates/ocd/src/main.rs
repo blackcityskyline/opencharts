@@ -1,10 +1,10 @@
-use std::{net::SocketAddr, process::ExitCode, sync::Arc, time::Duration};
+use std::{net::SocketAddr, process::ExitCode, time::Duration};
 
 use ocd::{
     config::Config,
     db,
-    pricing::{self, Backoff, PriceSource},
-    AppState,
+    pricing::{self, Backoff},
+    wiring, AppState,
 };
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
@@ -26,41 +26,23 @@ async fn main() -> ExitCode {
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::from_env()?;
     let pool = db::open(&config.db).await?;
-    let state =
-        AppState::new(pool.clone(), config.password).with_notifiers(ocd::notifier::from_env(pool));
+    let state = AppState::new(pool.clone(), config.password.clone())
+        .with_notifiers(ocd::notifier::from_env(pool));
 
-    // OANDA needs a token. The crypto venues do not, so they are always
-    // registered and one venue being unreachable leaves the rest alone (25.8).
-    let oanda_client = match ocd::oanda::OandaClient::from_env() {
-        Ok(client) => {
-            state.set_oanda(client.clone());
-            Some(client)
-        }
-        Err(error) => {
-            tracing::info!("OANDA disabled: {error}");
-            None
-        }
-    };
-
-    let mut streams: Vec<Arc<dyn PriceSource>> = Vec::new();
-    let binance_spot = Arc::new(ocd::binance::BinanceSource::spot());
-    let binance_perp = Arc::new(ocd::binance::BinanceSource::perp());
-    let bybit_spot = Arc::new(ocd::bybit::BybitSource::spot());
-    let bybit_linear = Arc::new(ocd::bybit::BybitSource::linear());
-    state.add_source(binance_spot.clone());
-    state.add_source(binance_perp.clone());
-    state.add_source(bybit_spot.clone());
-    state.add_source(bybit_linear.clone());
-    streams.push(binance_spot);
-    streams.push(binance_perp);
-    streams.push(bybit_spot);
-    streams.push(bybit_linear);
+    // One list decides both what the router can serve and what the supervisors
+    // stream: OANDA when a token is configured, then the four crypto markets
+    // (26.1 — they had drifted apart and FX had no stream at all).
+    let sources = wiring::build_sources(&config);
+    for wired in &sources {
+        state.add_source(wired.market.clone());
+    }
 
     // The instrument lists are the symbol mapping. Fetch them in the
     // background with backoff: until one lands `Interest` resolves nothing
     // from that source and no guessed symbol reaches the venue (24.4).
     let interest = state.interest();
-    for source in state.sources() {
+    for wired in &sources {
+        let source = wired.market.clone();
         let interest = interest.clone();
         tokio::spawn(async move {
             pricing::learn_instruments(
@@ -82,13 +64,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     );
     ocd::alerts::spawn(state.clone(), state.notifiers());
 
-    if let Some(client) = oanda_client {
+    if let Some(client) = wiring::oanda_client(&config) {
         ocd::candles::spawn(client, state.clone(), config.symbols);
     }
 
-    for stream in streams {
+    // One supervisor per venue: a dead Bybit reconnect cannot stall Binance.
+    for wired in sources {
         let supervisor = pricing::Pricing::new(
-            stream,
+            wired.stream,
             state.clone(),
             Duration::from_secs(30),
             Backoff::new(Duration::from_secs(1), Duration::from_secs(60)),
