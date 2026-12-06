@@ -652,6 +652,16 @@ impl Pricing {
 
             match self.source.connect(instruments.clone()).await {
                 Ok(mut feed) => {
+                    // The ops signal that a venue really streamed, not just
+                    // that it was configured: `docker logs` shows this line
+                    // and the `/ws` state follows from it.
+                    tracing::info!(
+                        source = self.source.name(),
+                        venue = source_id.venue(),
+                        market = source_id.market(),
+                        instruments = instruments.len(),
+                        "pricing stream connected"
+                    );
                     self.state.set_state(source_id, LinkState::Connected);
                     let opened = Instant::now();
                     let end = self.consume(&mut feed, &mut changes, &instruments).await;
