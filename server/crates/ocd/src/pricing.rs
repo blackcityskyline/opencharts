@@ -82,6 +82,7 @@ impl Backoff {
 /// What the instrument list says about one tradable symbol.
 #[derive(Clone)]
 struct Known {
+    source: crate::source::SourceId,
     instrument: String,
     decimals: u32,
 }
@@ -159,6 +160,7 @@ impl Interest {
                         keys.push(display);
                     }
                     let known = Known {
+                        source: crate::source::SourceId::Oanda,
                         instrument: instrument.name.clone(),
                         decimals: instrument.display_precision,
                     };
@@ -175,13 +177,19 @@ impl Interest {
         !self.inner.lock().expect("interest lock").known.is_empty()
     }
 
-    /// The instrument for a terminal symbol, or `None` when it is not tradable.
-    pub fn instrument(&self, symbol: &str) -> Option<String> {
+    /// The source and its native symbol for a terminal symbol, or `None` when
+    /// the fetched lists do not contain it (no naming-rule guessing).
+    pub fn source_of(&self, symbol: &str) -> Option<(crate::source::SourceId, String)> {
         self.inner
             .lock()
             .expect("interest lock")
             .resolve(symbol)
-            .map(|known| known.instrument)
+            .map(|known| (known.source, known.instrument))
+    }
+
+    /// The instrument for a terminal symbol, or `None` when it is not tradable.
+    pub fn instrument(&self, symbol: &str) -> Option<String> {
+        self.source_of(symbol).map(|(_, instrument)| instrument)
     }
 
     /// Price decimals for a symbol, from the instrument list.
@@ -332,6 +340,11 @@ impl OandaPricing {
             credentials.account(),
             credentials.env(),
         ))
+    }
+
+    /// The same credentials as a REST client, so one source holds both.
+    pub fn from_client(client: &oanda::OandaClient) -> Self {
+        Self::new(client.token(), client.account(), client.env())
     }
 
     /// Tests point this at a local mock and shorten the header wait.
@@ -685,6 +698,17 @@ mod tests {
         // The retried fetch arrives: the base stored at startup resolves.
         interest.set_instruments(&[instrument("EUR_USD", "EUR/USD")]);
         assert_eq!(interest.all(), ["EUR_USD"]);
+    }
+
+    #[test]
+    fn the_resolver_reports_the_source_and_the_native_symbol() {
+        let interest = Interest::default();
+        assert_eq!(interest.source_of("EURUSD"), None);
+        interest.set_instruments(&[instrument("EUR_USD", "EUR/USD")]);
+        assert_eq!(
+            interest.source_of("eurusd"),
+            Some((crate::source::SourceId::Oanda, "EUR_USD".to_owned()))
+        );
     }
 
     #[tokio::test]

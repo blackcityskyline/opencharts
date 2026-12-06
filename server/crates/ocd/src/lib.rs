@@ -8,6 +8,7 @@ pub mod market;
 pub mod notifier;
 pub mod oanda;
 pub mod pricing;
+pub mod source;
 pub mod webpush;
 pub mod ws;
 

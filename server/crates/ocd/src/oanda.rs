@@ -470,6 +470,7 @@ pub struct OandaClient {
     base: String,
     token: String,
     account: String,
+    env: OandaEnv,
 }
 
 impl OandaClient {
@@ -479,6 +480,7 @@ impl OandaClient {
             base: env.base_url().to_owned(),
             token: token.into(),
             account: account.into(),
+            env,
         }
     }
 
@@ -486,6 +488,18 @@ impl OandaClient {
     pub fn with_base(mut self, base: impl Into<String>) -> Self {
         self.base = base.into();
         self
+    }
+
+    pub(crate) fn token(&self) -> &str {
+        &self.token
+    }
+
+    pub(crate) fn account(&self) -> &str {
+        &self.account
+    }
+
+    pub fn env(&self) -> OandaEnv {
+        self.env
     }
 
     /// Reads `OANDA_TOKEN`, `OANDA_ACCOUNT_ID` and `OANDA_ENV` at call time.

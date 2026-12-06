@@ -610,7 +610,7 @@ Rules for this section:
   `H1`, …), both mapping to the same granularity. Real-router test: `M15` and
   `15m` return bars, `7x` returns 400. — `fix(server): candles reject unknown
   timeframes`
-- [ ] **25.2** Source abstraction, no behaviour change: a `MarketSource` trait in
+- [x] **25.2** Source abstraction, no behaviour change: a `MarketSource` trait in
   `ocd` (`instruments()`, `candles(req)`, `stream(symbols) -> ticks + state`)
   implemented by the existing OANDA code. The symbol resolver (24.4) returns
   `(source, native_symbol)` and understands the `venue:SYMBOL[.P]` grammar

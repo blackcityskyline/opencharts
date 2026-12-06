@@ -343,3 +343,23 @@ async fn kv_requires_a_session() {
     let response = call(&state, request(Method::GET, "/api/kv", None, None)).await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn keys_with_a_colon_and_a_dot_round_trip() {
+    // Crypto drawing keys: `oc_drawings_<venue>:<SYMBOL>[.P]`.
+    let state = state().await;
+    let token = login(&state).await;
+    let key = "oc_drawings_binance:BTCUSDT.P";
+
+    let created = put(&state, &token, key, json!({"value": "[]"})).await;
+    assert_eq!(created.status(), StatusCode::OK);
+    assert_eq!(json(created).await["rev"], 1);
+
+    let read = call(
+        &state,
+        request(Method::GET, &format!("/api/kv/{key}"), None, Some(&token)),
+    )
+    .await;
+    assert_eq!(read.status(), StatusCode::OK);
+    assert_eq!(json(read).await["value"], "[]");
+}
