@@ -279,3 +279,84 @@ async fn market_data_requires_a_session() {
     .await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
+
+/// Captured from the real practice API; served for every request.
+const OANDA_CANDLES: &str = include_str!("../../../fixtures/oanda-eurusd-m15.json");
+
+/// A one-endpoint OANDA stand-in, so the proxy path is exercised for real.
+async fn mock_oanda() -> SocketAddr {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{OANDA_CANDLES}",
+                    OANDA_CANDLES.len()
+                );
+                let _ = socket.write_all(reply.as_bytes()).await;
+            });
+        }
+    });
+    addr
+}
+
+async fn state_with_upstream() -> AppState {
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    let base = format!("http://{}", mock_oanda().await);
+    state.set_oanda(
+        ocd::oanda::OandaClient::new("token", "account", ocd::oanda::OandaEnv::Practice)
+            .with_base(base),
+    );
+    learn(&state);
+    state
+}
+
+#[tokio::test]
+async fn a_timeframe_is_accepted_in_both_spellings() {
+    let state = state_with_upstream().await;
+    let token = login(&state).await;
+    for timeframe in ["M15", "15m"] {
+        let response = call(
+            &state,
+            request(
+                Method::GET,
+                &format!("/api/candles?symbol=EURUSD&timeframe={timeframe}&limit=3"),
+                None,
+                Some(&token),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK, "{timeframe}");
+        let candles: Vec<Candle> = body_json(response).await;
+        assert_eq!(candles.len(), 3, "{timeframe}");
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_timeframe_is_a_client_error() {
+    let state = state_with_upstream().await;
+    let token = login(&state).await;
+    let response = call(
+        &state,
+        request(
+            Method::GET,
+            "/api/candles?symbol=EURUSD&timeframe=7x&limit=3",
+            None,
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body: Value = body_json(response).await;
+    assert_eq!(body["error"]["code"], "unknown_timeframe");
+    let message = body["error"]["message"].as_str().expect("message");
+    assert!(message.contains("7x"), "{message}");
+    assert!(message.contains("15m"), "{message}");
+}
