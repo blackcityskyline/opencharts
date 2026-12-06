@@ -10,27 +10,39 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-/// OpenCharts timeframe → OANDA granularity.
+/// Chart id and OANDA granularity for every timeframe the terminal offers.
+pub const TIMEFRAMES: [(&str, &str); 16] = [
+    ("5s", "S5"),
+    ("10s", "S10"),
+    ("15s", "S15"),
+    ("30s", "S30"),
+    ("1m", "M1"),
+    ("5m", "M5"),
+    ("15m", "M15"),
+    ("30m", "M30"),
+    ("1h", "H1"),
+    ("2h", "H2"),
+    ("3h", "H3"),
+    ("4h", "H4"),
+    ("8h", "H8"),
+    ("1d", "D"),
+    ("1w", "W"),
+    ("1M", "M"),
+];
+
+/// Chart timeframe → OANDA granularity. Both spellings are accepted
+/// (`15m` and `M15`), so a hand-written request is not silently empty.
 pub fn granularity(timeframe: &str) -> Option<&'static str> {
-    Some(match timeframe {
-        "5s" => "S5",
-        "10s" => "S10",
-        "15s" => "S15",
-        "30s" => "S30",
-        "1m" => "M1",
-        "5m" => "M5",
-        "15m" => "M15",
-        "30m" => "M30",
-        "1h" => "H1",
-        "2h" => "H2",
-        "3h" => "H3",
-        "4h" => "H4",
-        "8h" => "H8",
-        "1d" => "D",
-        "1w" => "W",
-        "1M" => "M",
-        _ => return None,
-    })
+    TIMEFRAMES
+        .iter()
+        .find(|(id, name)| *id == timeframe || *name == timeframe)
+        .map(|(_, name)| *name)
+}
+
+/// `5s, 10s, … 1M` — the ids an unknown-timeframe error lists.
+pub fn accepted_timeframes() -> String {
+    let ids: Vec<&str> = TIMEFRAMES.iter().map(|(id, _)| *id).collect();
+    ids.join(", ")
 }
 
 pub fn from_instrument(instrument: &str) -> String {

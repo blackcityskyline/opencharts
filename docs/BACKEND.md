@@ -157,7 +157,9 @@ this browser, not the account.
   the whole requested window; otherwise the request goes upstream. A stream
   reconnect backfills the missed minutes from OANDA.
 - `GET /api/candles?symbol&timeframe&limit&fromMs&toMs` → `Candle[]`, same
-  paging semantics as `oanda-adapter.ts` (never send OANDA both bounds)
+  paging semantics as `oanda-adapter.ts` (never send OANDA both bounds).
+  `timeframe` takes the chart id (`15m`) or the OANDA name (`M15`); anything
+  else is `400 {"error":{"code":"unknown_timeframe",…}}` listing the ids.
 
 ### WebSocket `/ws`
 

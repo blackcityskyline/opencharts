@@ -604,7 +604,7 @@ Rules for this section:
   `OCD_CRYPTO_SYMBOLS=binance:BTCUSDT,binance:BTCUSDT.P,bybit:BTCUSDT,...`
   (always-on set). Tabs and armed alerts add to it, as with OANDA.
 
-- [ ] **25.1** `/api/candles` with an unknown `timeframe` answers
+- [x] **25.1** `/api/candles` with an unknown `timeframe` answers
   `400 {"error":{"code":"unknown_timeframe",...}}` listing the accepted ids; the
   accepted ids are the chart's ids (`15m`, `1h`, …) plus the OANDA names (`M15`,
   `H1`, …), both mapping to the same granularity. Real-router test: `M15` and
