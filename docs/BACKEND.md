@@ -177,7 +177,9 @@ One socket per tab, JSON messages, server → client:
   — `oanda` is kept for the client that only knows one venue; `sources` covers
   every stream, one entry per `venue:market`.
 
-Client → server: `{"t":"interest","symbols":[...]}` (maps
+Client → server: `{"t":"interest","symbols":[...]}` (at most 100 symbols per
+socket; a bigger set is refused whole with `{"t":"error",
+"code":"interest_too_large"}` and the socket keeps its previous set) (maps
 `setSymbolInterest`). Heartbeat ping every 20 s; the client reconnects with
 backoff and re-sends interest. A socket silent for 60 s, or one that falls
 behind the server's event buffer, is closed: the client reconnects and resyncs

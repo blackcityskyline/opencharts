@@ -700,7 +700,7 @@ output of each new test in the end report.
   symbol sends `interest` with that symbol; a render test of the real chart
   component asserts the call. — `fix(ocd): the terminal subscribes only to what
   it shows`
-- [ ] **26.4** Server limits per venue: Binance combined stream max 200 streams per
+- [x] **26.4** Server limits per venue: Binance combined stream max 200 streams per
   connection (open several connections when more), Bybit max 10 args per subscribe
   message (spot) — chunk the subscribes and read the ack, log a warn on a failed
   ack; and a cap of 100 symbols per socket's `interest` (more → `{"t":"error",

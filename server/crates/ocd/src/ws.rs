@@ -106,7 +106,11 @@ async fn run(
                         }
                     }
                     Some(Ok(Message::Text(text))) => {
-                        set_interest(&interest, &mut watched, &text);
+                        if let Some(error) = set_interest(&interest, &mut watched, &text) {
+                            if !send(&mut socket, error).await {
+                                break;
+                            }
+                        }
                     }
                     Some(Ok(_)) => {}
                     Some(Err(_)) => break,
@@ -196,13 +200,33 @@ fn outgoing(event: Result<ServerEvent, RecvError>, watched: &HashSet<String>) ->
     }
 }
 
+/// More symbols than this in one `interest` is a bug in the caller: every
+/// venue streams them all, and one tab must not decide the server's load (26.4).
+const MAX_INTEREST: usize = 100;
+
 /// Replace this tab's set; only the difference moves the reference counts.
-fn set_interest(interest: &Interest, watched: &mut HashSet<String>, text: &str) {
+/// Returns the error to send back when the request is refused as a whole.
+fn set_interest(
+    interest: &Interest,
+    watched: &mut HashSet<String>,
+    text: &str,
+) -> Option<serde_json::Value> {
     let Ok(message) = serde_json::from_str::<ClientMessage>(text) else {
-        return;
+        return None;
     };
     if message.t != "interest" {
-        return;
+        return None;
+    }
+    if message.symbols.len() > MAX_INTEREST {
+        // Untouched: a refused request must not half-subscribe the tab.
+        return Some(serde_json::json!({
+            "t": "error",
+            "code": "interest_too_large",
+            "message": format!(
+                "at most {MAX_INTEREST} symbols per socket, got {}",
+                message.symbols.len()
+            ),
+        }));
     }
     let next: HashSet<String> = message
         .symbols
@@ -226,6 +250,7 @@ fn set_interest(interest: &Interest, watched: &mut HashSet<String>, text: &str) 
         interest.remove(&removed);
     }
     *watched = next;
+    None
 }
 
 async fn send(socket: &mut WebSocket, message: serde_json::Value) -> bool {
@@ -305,10 +330,13 @@ mod tests {
         ]);
         let mut watched = HashSet::new();
 
-        set_interest(
-            &interest,
-            &mut watched,
-            r#"{"t":"interest","symbols":["DE30EUR","WTICOUSD"]}"#,
+        assert_eq!(
+            set_interest(
+                &interest,
+                &mut watched,
+                r#"{"t":"interest","symbols":["DE30EUR","WTICOUSD"]}"#,
+            ),
+            None
         );
 
         // Sockets hold terminal ids; the venue spelling is REST/stream only.

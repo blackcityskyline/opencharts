@@ -465,6 +465,28 @@ impl TickerMerger {
     }
 }
 
+/// Bybit refuses a subscribe message with more than this many args (26.4).
+pub const ARGS_PER_SUBSCRIBE: usize = 10;
+
+/// A subscribe ack that says no: the reason, for the warning. Ticks, pongs and
+/// successful acks are `None`.
+pub fn ack_error(line: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(line).ok()?;
+    if value.get("op")?.as_str()? != "subscribe" {
+        return None;
+    }
+    if value.get("success")?.as_bool()? {
+        return None;
+    }
+    Some(
+        value
+            .get("ret_msg")
+            .and_then(Value::as_str)
+            .unwrap_or("no reason")
+            .to_owned(),
+    )
+}
+
 /// A merged tick as the supervisor's line.
 fn tick_line(tick: &Tick) -> String {
     serde_json::json!({"s": tick.instrument, "b": tick.bid, "a": tick.ask, "ts": tick.ts})
@@ -544,9 +566,14 @@ impl PriceSource for BybitStream {
                     .iter()
                     .map(|symbol| market.topic(symbol))
                     .collect();
-                let subscribe = serde_json::json!({"op": "subscribe", "args": args}).to_string();
-                if socket.send(Message::Text(subscribe.into())).await.is_err() {
-                    return;
+                // One connection, several subscribe messages: Bybit refuses
+                // more than ten args in one (26.4).
+                for chunk in args.chunks(ARGS_PER_SUBSCRIBE) {
+                    let subscribe =
+                        serde_json::json!({"op": "subscribe", "args": chunk}).to_string();
+                    if socket.send(Message::Text(subscribe.into())).await.is_err() {
+                        return;
+                    }
                 }
                 let mut merger = TickerMerger::default();
                 let mut ping = tokio::time::interval(PING_EVERY);
@@ -560,6 +587,9 @@ impl PriceSource for BybitStream {
                         }
                         message = socket.next() => match message {
                             Some(Ok(Message::Text(text))) => {
+                                if let Some(reason) = ack_error(&text) {
+                                    tracing::warn!(%reason, "bybit subscribe refused");
+                                }
                                 if let Some(tick) = merger.feed(&text) {
                                     if sender.send(Ok(tick_line(&tick))).await.is_err() {
                                         break;

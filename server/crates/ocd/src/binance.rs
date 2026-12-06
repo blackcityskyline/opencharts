@@ -379,7 +379,11 @@ impl PriceSource for BinanceSource {
     }
 }
 
-/// Combined-stream URL: one socket for every symbol.
+/// Binance closes a connection that asks for more than this many streams, so
+/// a bigger set is spread over several sockets (26.4).
+pub const MAX_STREAMS_PER_CONNECTION: usize = 200;
+
+/// Combined-stream URL: one socket for a chunk of symbols.
 pub fn stream_url(endpoint: &str, instruments: &[String]) -> String {
     let streams: Vec<String> = instruments
         .iter()
@@ -448,37 +452,49 @@ impl PriceSource for BinanceStream {
     }
 
     fn connect(&self, instruments: Vec<String>) -> BoxFuture<Result<LineFeed, String>> {
-        let url = stream_url(&self.endpoint, &instruments);
+        let endpoint = self.endpoint.clone();
         Box::pin(async move {
-            let connect =
-                tokio::time::timeout(pricing::STREAM_CONNECT_TIMEOUT, connect_async(&url));
-            let (socket, _) = connect
-                .await
-                .map_err(|_| "Binance stream: no handshake in time".to_owned())?
-                .map_err(|error| format!("Binance stream: {error}"))?;
             let (sender, receiver) = mpsc::channel(256);
-            tokio::spawn(async move {
-                let mut socket = socket;
-                while let Some(message) = socket.next().await {
-                    match message {
-                        Ok(Message::Text(text)) => {
-                            if sender.send(Ok(text.to_string())).await.is_err() {
-                                break;
-                            }
-                        }
-                        // A server-side close (the 24 h limit) is normal: end the
-                        // feed quietly and let the supervisor reconnect.
-                        Ok(Message::Close(_)) => break,
-                        Ok(_) => {}
-                        Err(error) => {
-                            let _ = sender.send(Err(error.to_string())).await;
-                            break;
-                        }
-                    }
-                }
-            });
+            for chunk in instruments.chunks(MAX_STREAMS_PER_CONNECTION) {
+                let url = stream_url(&endpoint, chunk);
+                let connect =
+                    tokio::time::timeout(pricing::STREAM_CONNECT_TIMEOUT, connect_async(&url));
+                let (socket, _) = connect
+                    .await
+                    .map_err(|_| "Binance stream: no handshake in time".to_owned())?
+                    .map_err(|error| format!("Binance stream: {error}"))?;
+                let sender = sender.clone();
+                tokio::spawn(pump(socket, sender));
+            }
+            drop(sender);
             Ok(receiver)
         })
+    }
+}
+
+/// Drain one socket into the shared feed.
+async fn pump(
+    mut socket: tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    sender: mpsc::Sender<Result<String, String>>,
+) {
+    while let Some(message) = socket.next().await {
+        match message {
+            Ok(Message::Text(text)) => {
+                if sender.send(Ok(text.to_string())).await.is_err() {
+                    break;
+                }
+            }
+            // A server-side close (the 24 h limit) is normal: end the feed
+            // quietly and let the supervisor reconnect.
+            Ok(Message::Close(_)) => break,
+            Ok(_) => {}
+            Err(error) => {
+                let _ = sender.send(Err(error.to_string())).await;
+                break;
+            }
+        }
     }
 }
 

@@ -109,8 +109,13 @@ impl Client {
     async fn send_text(&mut self, text: &str) {
         // Zero mask key is legal and keeps the test reader simple.
         let payload = text.as_bytes();
-        assert!(payload.len() < 126, "test frames stay short");
-        let mut frame = vec![0x81, 0x80 | payload.len() as u8, 0, 0, 0, 0];
+        let mut frame = if payload.len() < 126 {
+            vec![0x81, 0x80 | payload.len() as u8, 0, 0, 0, 0]
+        } else {
+            // 16-bit length, then the (zero) mask key.
+            let length = (payload.len() as u16).to_be_bytes();
+            vec![0x81, 0x80 | 126, length[0], length[1], 0, 0, 0, 0]
+        };
         frame.extend_from_slice(payload);
         self.stream.write_all(&frame).await.expect("frame");
     }
@@ -261,6 +266,31 @@ async fn an_alert_reaches_the_socket() {
             break;
         }
     }
+}
+
+#[tokio::test]
+async fn a_socket_asking_for_more_than_a_hundred_symbols_is_refused() {
+    let (addr, state, token) = start().await;
+    let (_, Some(mut socket)) = Client::connect(addr, Some(&token)).await else {
+        panic!("socket upgraded");
+    };
+
+    let many: Vec<String> = (0..101).map(|index| format!("SYM{index:03}")).collect();
+    socket
+        .send_text(&json!({ "t": "interest", "symbols": many }).to_string())
+        .await;
+
+    loop {
+        let message = timeout(Duration::from_secs(5), socket.next_text())
+            .await
+            .expect("error message arrived");
+        if message["t"] == "error" {
+            assert_eq!(message["code"], "interest_too_large");
+            break;
+        }
+    }
+    // The oversized request changed nothing.
+    assert!(state.interest().all().is_empty());
 }
 
 #[tokio::test]
