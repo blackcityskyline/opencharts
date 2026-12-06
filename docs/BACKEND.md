@@ -158,8 +158,11 @@ this browser, not the account.
   `binance`, `bybit`) and `market` (`fx`, `spot`, `perp`). A listing the venue
   reports as not trading is not in the list, and neither are Binance dated
   contracts, TradiFi perps (equities, metals) or Bybit `LinearFutures`/USDC
-  contracts: the list is what this terminal can chart. One venue failing logs
-  and leaves the others in the reply.
+  contracts: the list is what this terminal can chart. The reply comes from
+  the lists the server refreshes every 10 minutes and never from a request
+  that fetches them; a venue whose first list has not landed is absent and
+  named in `X-Ocd-Pending: binance:spot,…`, and a failed refresh keeps the
+  last good list.
 - The M1 cache stores only closed OANDA bars and answers only when it covers
   the whole requested window; otherwise the request goes upstream. A stream
   reconnect backfills the missed minutes from OANDA.

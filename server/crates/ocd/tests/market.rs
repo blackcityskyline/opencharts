@@ -1,7 +1,14 @@
 //! `/api/symbols` and `/api/candles`: auth, the M1 cache and the
 //! "OANDA not configured" fallback.
 
-use std::net::SocketAddr;
+use std::{
+    net::SocketAddr,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 
 use axum::{
     body::{to_bytes, Body},
@@ -12,8 +19,12 @@ use axum::{
 use ocd::{
     db,
     oanda::{Candle, Instrument},
+    source::SourceId,
     AppState,
 };
+use tokio::net::TcpListener;
+
+const SPOT_INFO: &str = include_str!("../../../fixtures/binance-spot-exchangeinfo.json");
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -73,6 +84,52 @@ fn learn(state: &AppState) {
         display_precision: 5,
         margin_rate: 0.05,
     }]);
+}
+
+fn crypto(name: &str) -> Instrument {
+    Instrument {
+        name: name.to_owned(),
+        kind: "CRYPTO".to_owned(),
+        display_name: name.to_owned(),
+        display_precision: 2,
+        margin_rate: 1.0,
+    }
+}
+
+/// Accepts connections and never answers: a venue that would hang a handler
+/// which fetched lists per request.
+async fn hanging_venue() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                drop(stream);
+            });
+        }
+    });
+    addr
+}
+
+/// The captured spot list once, then 500 forever; `calls` counts requests.
+async fn flaky_venue() -> (SocketAddr, Arc<AtomicUsize>) {
+    use axum::{extract::State, response::IntoResponse, routing::get, Router};
+
+    async fn reply(State(calls): State<Arc<AtomicUsize>>) -> impl IntoResponse {
+        if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            (StatusCode::OK, SPOT_INFO)
+        } else {
+            (StatusCode::INTERNAL_SERVER_ERROR, "")
+        }
+    }
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let router = Router::new().fallback(get(reply)).with_state(calls.clone());
+    tokio::spawn(async move { axum::serve(listener, router).await.expect("serve") });
+    (addr, calls)
 }
 
 fn candle(time: i64, close: f64) -> Candle {
@@ -359,4 +416,104 @@ async fn an_unknown_timeframe_is_a_client_error() {
     let message = body["error"]["message"].as_str().expect("message");
     assert!(message.contains("7x"), "{message}");
     assert!(message.contains("15m"), "{message}");
+}
+
+#[tokio::test]
+async fn symbols_answer_at_once_and_name_a_pending_venue() {
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    // Spot's list has landed; perp points at a venue that never answers.
+    state.add_source(Arc::new(
+        ocd::binance::BinanceSource::spot().with_base("http://127.0.0.1:9"),
+    ));
+    state.add_source(Arc::new(
+        ocd::binance::BinanceSource::perp().with_base(format!("http://{}", hanging_venue().await)),
+    ));
+    state
+        .interest()
+        .set_source_instruments(SourceId::BinanceSpot, &[crypto("BTCUSDT")]);
+
+    let token = login(&state).await;
+    let response = tokio::time::timeout(
+        Duration::from_secs(1),
+        call(
+            &state,
+            request(Method::GET, "/api/symbols", None, Some(&token)),
+        ),
+    )
+    .await
+    .expect("no venue was fetched on the request");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get("x-ocd-pending")
+            .expect("pending header")
+            .to_str()
+            .expect("ascii"),
+        "binance:perp"
+    );
+    let symbols: Vec<Value> = body_json(response).await;
+    assert!(symbols
+        .iter()
+        .any(|symbol| symbol["name"] == "binance:BTCUSDT"));
+    assert!(symbols
+        .iter()
+        .all(|symbol| symbol["name"] != "binance:BTCUSDT.P"));
+}
+
+#[tokio::test]
+async fn a_failed_refresh_keeps_the_last_good_list() {
+    let (addr, calls) = flaky_venue().await;
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    let source = Arc::new(ocd::binance::BinanceSource::spot().with_base(format!("http://{addr}")));
+    state.add_source(source.clone());
+
+    let interest = state.interest();
+    ocd::pricing::learn_instruments(
+        source.as_ref(),
+        &interest,
+        Duration::from_millis(1),
+        Duration::from_millis(5),
+    )
+    .await;
+    assert!(interest.id_of("binance:BTCUSDT").is_some());
+
+    let refreshing = source.clone();
+    let background = interest.clone();
+    tokio::spawn(async move {
+        ocd::pricing::refresh_instruments(
+            refreshing.as_ref(),
+            &background,
+            Duration::from_millis(20),
+            Duration::from_millis(10),
+        )
+        .await;
+    });
+    for _ in 0..200 {
+        if calls.load(Ordering::SeqCst) >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(calls.load(Ordering::SeqCst) >= 2, "the refresh ran");
+
+    // The failed refresh changed nothing: the old list still resolves and
+    // `/api/symbols` still serves it without a pending header.
+    assert!(interest.id_of("binance:BTCUSDT").is_some());
+    let token = login(&state).await;
+    let response = call(
+        &state,
+        request(Method::GET, "/api/symbols", None, Some(&token)),
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "the old list still serves"
+    );
+    assert!(response.headers().get("x-ocd-pending").is_none());
+    let symbols: Vec<Value> = body_json(response).await;
+    assert!(symbols
+        .iter()
+        .any(|symbol| symbol["name"] == "binance:BTCUSDT"));
 }

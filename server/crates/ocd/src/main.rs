@@ -37,19 +37,20 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         state.add_source(wired.market.clone());
     }
 
-    // The instrument lists are the symbol mapping. Fetch them in the
-    // background with backoff: until one lands `Interest` resolves nothing
-    // from that source and no guessed symbol reaches the venue (24.4).
+    // The instrument lists are the symbol mapping and the `/api/symbols`
+    // cache. Refresh them in the background: until one lands `Interest`
+    // resolves nothing from that source, and a failed refresh keeps the last
+    // good list (24.4, 26.7).
     let interest = state.interest();
     for wired in &sources {
         let source = wired.market.clone();
         let interest = interest.clone();
         tokio::spawn(async move {
-            pricing::learn_instruments(
+            pricing::refresh_instruments(
                 source.as_ref(),
                 &interest,
+                Duration::from_secs(600),
                 Duration::from_secs(1),
-                Duration::from_secs(60),
             )
             .await;
         });

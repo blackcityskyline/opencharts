@@ -728,7 +728,7 @@ output of each new test in the end report.
   symbol absent from `/api/symbols` and rejected at `interest`; add the missing
   `PENDING_TRADING` assertion. — `fix(server): venue listings only list what the
   terminal can use`
-- [ ] **26.7** `/api/symbols` fetches every source sequentially on each call (Binance
+- [x] **26.7** `/api/symbols` fetches every source sequentially on each call (Binance
   spot `exchangeInfo` is ~10 MB, worst case 100 s against nginx's 60 s). Serve it
   from the lists `learn_instruments` already holds (they refresh in the background
   every 10 minutes, keep the last good list if a refresh fails), merge them and

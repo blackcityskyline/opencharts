@@ -107,6 +107,9 @@ struct InterestInner {
     /// Venues whose list has landed, even an empty one (26.2). Startup work
     /// that needs OANDA must not mistake a fast crypto venue for readiness.
     loaded: HashSet<SourceId>,
+    /// The last good list per venue: `/api/symbols` serves these instead of
+    /// refetching every venue on every request (26.7).
+    lists: HashMap<SourceId, Vec<oanda::Instrument>>,
 }
 
 impl InterestInner {
@@ -199,8 +202,19 @@ impl Interest {
                 }
             }
             inner.loaded.insert(source);
+            inner.lists.insert(source, instruments.to_vec());
         }
         self.bump();
+    }
+
+    /// The cached list of one venue, or `None` until its first fetch lands.
+    pub fn cached_instruments(&self, source: SourceId) -> Option<Vec<oanda::Instrument>> {
+        self.inner
+            .lock()
+            .expect("interest lock")
+            .lists
+            .get(&source)
+            .cloned()
     }
 
     /// Whether any instrument list has landed. Kept for callers that only need
@@ -357,6 +371,37 @@ impl Interest {
 
     fn bump(&self) {
         self.version.send_modify(|version| *version += 1);
+    }
+}
+
+/// Keep one source's list fresh (26.7). A failed refresh leaves the cache
+/// alone, so the last good list keeps serving until the venue answers again.
+pub async fn refresh_instruments(
+    source: &dyn MarketSource,
+    interest: &Interest,
+    every: Duration,
+    retry: Duration,
+) {
+    let mut backoff = Backoff::new(retry, Duration::from_secs(60));
+    loop {
+        match source.instruments().await {
+            Ok(instruments) => {
+                interest.set_source_instruments(source.id(), &instruments);
+                backoff.reset();
+                tokio::time::sleep(every).await;
+            }
+            Err(error) => {
+                let delay = backoff.delay();
+                tracing::warn!(
+                    source = source.id().venue(),
+                    market = source.id().market(),
+                    %error,
+                    retry_in_secs = delay.as_secs(),
+                    "instrument list refresh failed"
+                );
+                tokio::time::sleep(delay).await;
+            }
+        }
     }
 }
 

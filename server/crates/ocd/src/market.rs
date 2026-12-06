@@ -7,7 +7,7 @@
 
 use axum::{
     extract::{Query, State},
-    http::StatusCode,
+    http::{header::HeaderName, HeaderMap, HeaderValue, StatusCode},
     Json,
 };
 use serde::Deserialize;
@@ -29,40 +29,35 @@ pub struct CandleQuery {
     pub to_ms: Option<i64>,
 }
 
-pub async fn symbols(State(state): State<AppState>) -> Result<Json<Vec<Symbol>>, ApiError> {
+pub async fn symbols(
+    State(state): State<AppState>,
+) -> Result<(HeaderMap, Json<Vec<Symbol>>), ApiError> {
     let sources = state.sources();
     if sources.is_empty() {
         return Err(not_configured());
     }
-    // One venue failing (a regional block, a 5xx) must not empty the list:
-    // log it and serve the rest.
+    // The lists live in `Interest` and refresh in the background: fetching a
+    // ~10 MB exchangeInfo per request was the request's own timeout (26.7).
+    // A venue whose first list has not landed is absent, and the header says
+    // which ones; a venue that failed a refresh keeps serving its old list.
+    let interest = state.interest();
     let mut symbols = Vec::new();
-    let mut served = 0;
-    let mut last_error = None;
+    let mut pending = Vec::new();
     for source in sources {
-        match source.instruments().await {
-            Ok(instruments) => {
-                symbols.extend(source.symbols(&instruments));
-                served += 1;
-            }
-            Err(error) => {
-                tracing::warn!(
-                    source = source.id().venue(),
-                    market = source.id().market(),
-                    %error,
-                    "instrument list unavailable"
-                );
-                last_error = Some(error);
-            }
+        let id = source.id();
+        match interest.cached_instruments(id) {
+            Some(instruments) => symbols.extend(source.symbols(&instruments)),
+            None => pending.push(format!("{}:{}", id.venue(), id.market())),
         }
     }
-    if served == 0 {
-        return Err(upstream(
-            "symbols",
-            last_error.unwrap_or_else(|| "no source answered".to_owned()),
-        ));
+    let mut headers = HeaderMap::new();
+    if !pending.is_empty() {
+        headers.insert(
+            HeaderName::from_static("x-ocd-pending"),
+            HeaderValue::from_str(&pending.join(",")).expect("header value"),
+        );
     }
-    Ok(Json(symbols))
+    Ok((headers, Json(symbols)))
 }
 
 pub async fn candles(
