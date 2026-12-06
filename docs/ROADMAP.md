@@ -579,3 +579,59 @@ fail before the fix and must drive the real code path, not a mock of it.
   `send()` in a 15 s timeout and treat it as a reconnect. Test with a fake
   server that accepts and never answers. Fix the false comment in
   `deploy/nginx.conf:7`. — `fix(server): stream connect cannot hang`
+
+## 25. Crypto source, timeframe validation, smoke script
+
+Why: the first real deploy (2026-12-06) showed that the OANDA practice account
+lists no BTC/ETH/SOL (117 instruments, none of them), and that a fixture written
+by hand (decimals as numbers, REST host used for the stream) hid two bugs that
+only the real API revealed. Rule for this section: **a fixture for an external
+API is captured from the real API** (the agent has the box: `curl` it there),
+committed as-is under `server/fixtures/`, and the decimals stay strings.
+
+- [ ] **25.1** `/api/candles` with an unknown `timeframe` answers
+  `400 {"error":{"code":"unknown_timeframe",...}}` and lists the accepted ids
+  in `message`; the accepted ids are the chart's ids (`15m`, `1h`, …) plus the
+  OANDA names (`M15`, `H1`, …) which map to the same granularity. Test on the
+  real router: `M15` returns bars, `15m` returns bars, `7x` returns 400. —
+  `fix(server): candles reject unknown timeframes`
+- [ ] **25.2** Source abstraction, no behaviour change: a `MarketSource` trait in
+  `ocd` (`instruments()`, `candles(req)`, `stream(symbols) -> ticks + state`)
+  implemented by the existing OANDA code; the symbol resolver (24.4) returns
+  `(source, instrument)`. All existing tests stay green and unchanged. —
+  `refactor(server): market sources behind a trait`
+- [ ] **25.3** Binance REST client for `exchangeInfo` (symbols) and `klines`
+  (candles). First action: from the box, `curl -s https://api.binance.com/api/v3/ping`
+  and `https://api.binance.com/api/v3/exchangeInfo?symbol=BTCUSDT`. If the box
+  cannot reach Binance, add `> blocked: <curl output>` under this step and stop
+  (the planner then picks Bybit or OKX). Otherwise capture real responses into
+  `server/fixtures/binance-exchangeinfo.json` and `binance-klines.json` (real
+  wire format, no editing) and drive the client tests from them. Symbols are
+  exposed as `BTCUSDT`, `ETHUSDT`, `SOLUSDT`, `TONUSDT` (spot, USDT). —
+  `feat(server): binance rest client with captured fixtures`
+- [ ] **25.4** Binance price stream for `OCD_CRYPTO_SYMBOLS` (default
+  `BTCUSDT,ETHUSDT,SOLUSDT,TONUSDT`): combined `bookTicker` websocket on
+  `stream.binance.com`, same supervisor behaviour as the OANDA stream (backoff
+  that resets after 60 s healthy, 15 s connect timeout, reconnect only when the
+  symbol set changes, `state` per source on `/ws`). Capture a real 10-second
+  sample of the stream into `server/fixtures/binance-bookticker.json` and parse
+  it in a test. The 24-hour Binance reconnect is expected and must not log an
+  error. — `feat(server): always-on binance price stream`
+- [ ] **25.5** Routing: `/api/symbols` returns both sources (a `source` field,
+  existing clients ignore it), `/api/candles`, `interest` and the alert engine
+  pick the source from the resolver, unknown symbols are rejected as in 24.4.
+  Test on the real router and socket: interest `BTCUSDT` receives ticks from a
+  fake Binance stream; a horizontal-line alert on `ETHUSDT` fires from a fake
+  tick and reaches the notifier. — `feat(server): crypto symbols through the
+  same api, alerts included`
+- [ ] **25.6** Client: the terminal lists the crypto symbols in its search
+  (category "Crypto") and shows their candles and live ticks with `VITE_OCD=1`.
+  Test with the ocd adapter conformance suite and a symbols fixture that
+  includes both sources. — `feat(ocd): crypto symbols in the terminal`
+- [ ] **25.7** `scripts/smoke.sh <base-url> <password>`: login, health, symbols
+  (must contain EUR_USD and BTCUSDT), candles, one ws tick for a symbol that is
+  trading right now (crypto if the FX market is closed), kv round trip with a
+  second ws client, and the five-failures lockout. Prints one line per check
+  and exits non-zero on any failure. Document it in `docs/OPERATIONS.md`; the
+  agent runs it after every deploy from now on. — `feat(ops): post-deploy smoke
+  script`

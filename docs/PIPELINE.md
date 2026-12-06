@@ -70,6 +70,8 @@ static site; the server image is only rebuilt when `server/**` changes.
 - Behaviour is stated as observable outcomes, not implementation wishes.
 - Sized for a flash model: one concern, few files, the test named. When in
   doubt, split before the agent sees it, not after it fails.
+- Fixtures for an external API are captured from the real API, never written by hand
+  (decimals stay strings, hosts and paths as the API really uses them).
 - Every algorithm that exists in both TypeScript and Rust is pinned by a JSON
   fixture in `server/fixtures/` that both test suites read.
 - No step deploys. No step touches secrets. No step raises the bundle budget
