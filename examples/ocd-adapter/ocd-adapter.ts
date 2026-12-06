@@ -38,6 +38,8 @@ interface TickMessage {
 interface StateMessage {
   t: "state";
   oanda?: "connected" | "reconnecting" | "down";
+  /** One entry per `venue:market`, once more than one venue is on (25.9). */
+  sources?: Record<string, "connected" | "reconnecting" | "down">;
 }
 
 type ServerMessage = TickMessage | StateMessage | { t: string };
@@ -53,9 +55,26 @@ function websocketUrl(origin: string): string {
   return `${origin.replace(/^http/, "ws")}/ws`;
 }
 
-function serverState(oanda: StateMessage["oanda"]): ConnectionState {
-  if (oanda === "connected") return "connected";
-  if (oanda === "reconnecting") return "reconnecting";
+/** Crypto ids (`bybit:BTCUSDT.P`) pass through; OANDA names are mapped. */
+function isVenueId(symbol: string): boolean {
+  return symbol.includes(":");
+}
+
+export function toServerSymbol(symbol: string): string {
+  return isVenueId(symbol) ? symbol : toInstrument(symbol);
+}
+
+export function fromServerSymbol(symbol: string): string {
+  return isVenueId(symbol) ? symbol : fromInstrument(symbol);
+}
+
+function serverState(message: StateMessage): ConnectionState {
+  // `oanda` is the single-venue shape. With crypto on, the server also lists
+  // each stream; one live venue is enough for the terminal to look connected.
+  if (message.oanda === "connected") return "connected";
+  const states = Object.values(message.sources ?? {});
+  if (states.includes("connected")) return "connected";
+  if (message.oanda === "reconnecting" || states.includes("reconnecting")) return "reconnecting";
   return "disconnected";
 }
 
@@ -112,7 +131,7 @@ export function createOcdMarketData(baseUrl = ""): MarketDataSource {
       ? interest
       : (await loadSymbols()).map((symbol) => symbol.name);
     if (target.readyState === 1) {
-      target.send(JSON.stringify({ t: "interest", symbols: names.map(toInstrument) }));
+      target.send(JSON.stringify({ t: "interest", symbols: names.map(toServerSymbol) }));
     }
   };
 
@@ -140,7 +159,7 @@ export function createOcdMarketData(baseUrl = ""): MarketDataSource {
         return;
       }
       if (message.t === "state") {
-        setState(serverState((message as StateMessage).oanda));
+        setState(serverState(message as StateMessage));
         return;
       }
       if (message.t === "alert") {
@@ -153,7 +172,7 @@ export function createOcdMarketData(baseUrl = ""): MarketDataSource {
       if (!Number.isFinite(tick.bid) || !Number.isFinite(tick.ask)) return;
       emit({
         type: "tick",
-        symbol: fromInstrument(tick.symbol),
+        symbol: fromServerSymbol(tick.symbol),
         bid: tick.bid,
         ask: tick.ask,
         timestamp: tick.ts == null ? Date.now() : tick.ts * 1000,
@@ -178,14 +197,22 @@ export function createOcdMarketData(baseUrl = ""): MarketDataSource {
     getCandles: async (request: CandleRequest): Promise<Candle[]> => {
       if (!GRANULARITY[request.timeframe]) return [];
       const params = new URLSearchParams({
-        symbol: request.symbol,
+        symbol: toServerSymbol(request.symbol),
         timeframe: request.timeframe,
       });
       if (request.limit != null) params.set("limit", String(request.limit));
       if (request.fromMs != null) params.set("fromMs", String(request.fromMs));
       if (request.toMs != null) params.set("toMs", String(request.toMs));
 
-      const candles = await get<Candle[]>(`/api/candles?${params.toString()}`);
+      // A venue that does not trade this timeframe (Binance has no `2h`)
+      // answers 400 with `unknown_timeframe`; an empty chart beats a error
+      // toast on every interval switch.
+      const response = await fetch(`${origin}/api/candles?${params.toString()}`, {
+        credentials: "include",
+      });
+      if (response.status === 400) return [];
+      if (!response.ok) throw new Error(`ocd: GET /api/candles → ${response.status}`);
+      const candles = (await response.json()) as Candle[];
       // The server trims too; the contract is worth enforcing on this side.
       return candles.filter(
         (candle) =>
@@ -228,7 +255,7 @@ export function createOcdMarketData(baseUrl = ""): MarketDataSource {
     },
 
     setSymbolInterest: (names: string[]) => {
-      interest = [...new Set(names.map(toInstrument))];
+      interest = [...new Set(names.map(toServerSymbol))];
       if (socket?.readyState === 1) {
         socket.send(JSON.stringify({ t: "interest", symbols: interest }));
       }

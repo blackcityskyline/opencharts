@@ -654,7 +654,7 @@ Rules for this section:
   alert on `binance:ETHUSDT` fires from a fake tick and reaches the notifier;
   one venue down does not stop the others (state per source). —
   `feat(server): every venue through the same api, alerts included`
-- [ ] **25.9** Client: the symbol search shows a "Crypto" category with a venue
+- [x] **25.9** Client: the symbol search shows a "Crypto" category with a venue
   and market label (Binance · Spot, Bybit · Perp, …) and candles and live ticks
   work with `VITE_OCD=1`; a symbols fixture with all sources goes through the
   ocd adapter conformance suite. — `feat(ocd): crypto venues in the terminal`

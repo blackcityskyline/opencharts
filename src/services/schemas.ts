@@ -167,6 +167,9 @@ export const SymbolSchema = z.object({
   tradingHoursStart: z.string().nullable(),
   tradingHoursEnd: z.string().nullable(),
   isActive: z.boolean(),
+  /** Venue and market, when the feed serves more than one (`binance`/`spot`). */
+  source: z.string().optional(),
+  market: z.string().optional(),
 });
 export type Symbol = z.infer<typeof SymbolSchema>;
 

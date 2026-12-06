@@ -51,6 +51,34 @@ export interface SearchableSymbol {
   displayName?: string | null;
   assetClass?: string;
   category?: string;
+  /** Venue that serves it (`oanda`, `binance`, `bybit`), from `/api/symbols`. */
+  source?: string;
+  /** `fx`, `spot` or `perp`. */
+  market?: string;
+}
+
+const VENUE_LABELS: Record<string, string> = {
+  oanda: "OANDA",
+  binance: "Binance",
+  bybit: "Bybit",
+};
+
+const MARKET_LABELS: Record<string, string> = {
+  fx: "FX",
+  spot: "Spot",
+  perp: "Perp",
+};
+
+/**
+ * "Binance · Spot" — the label next to a crypto row, so two rows named
+ * `BTCUSDT` from different venues are told apart. Empty for a feed that does
+ * not name its venue.
+ */
+export function venueLabel(symbol: SearchableSymbol): string {
+  const venue = VENUE_LABELS[symbol.source ?? ""];
+  if (!venue) return "";
+  const market = MARKET_LABELS[symbol.market ?? ""];
+  return market ? `${venue} · ${market}` : venue;
 }
 
 /** A symbol the picker shows under "Custom formulas": `NAME(...)`-style. */
@@ -77,7 +105,8 @@ export function filterSymbols<T extends SearchableSymbol>(
     return (
       s.name.toLowerCase().includes(needle) ||
       (s.displayName ?? "").toLowerCase().includes(needle) ||
-      category.toLowerCase().includes(needle)
+      category.toLowerCase().includes(needle) ||
+      venueLabel(s).toLowerCase().includes(needle)
     );
   });
 }

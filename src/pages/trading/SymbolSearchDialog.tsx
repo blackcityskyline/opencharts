@@ -4,6 +4,7 @@ import { cn } from "../../lib/utils.ts";
 import {
   filterSymbols,
   SYMBOL_TABS,
+  venueLabel,
   type SearchableSymbol,
   type SymbolTabId,
 } from "./symbol-search.ts";
@@ -110,7 +111,7 @@ export function SymbolSearchDialog({
                   )}
                 </span>
                 <span className="shrink-0 text-[10px] uppercase tracking-wide text-muted-foreground">
-                  {s.category || s.assetClass}
+                  {venueLabel(s) || s.category || s.assetClass}
                 </span>
               </button>
             ))
