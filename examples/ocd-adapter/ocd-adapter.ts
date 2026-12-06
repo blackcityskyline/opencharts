@@ -125,13 +125,15 @@ export function createOcdMarketData(baseUrl = ""): MarketDataSource {
     return symbols;
   };
 
-  /** Send the current set; before the terminal says anything, stream it all. */
-  const sendInterest = async (target: WebSocket) => {
-    const names = interest.length > 0
-      ? interest
-      : (await loadSymbols()).map((symbol) => symbol.name);
+  /**
+   * Send the current set, and only that. The server subscribes to what a tab
+   * asks for; falling back to the whole venue list meant ~3300 symbols per
+   * socket and every venue streaming markets nobody looks at (26.3).
+   */
+  const sendInterest = (target: WebSocket) => {
+    if (interest.length === 0) return;
     if (target.readyState === 1) {
-      target.send(JSON.stringify({ t: "interest", symbols: names.map(toServerSymbol) }));
+      target.send(JSON.stringify({ t: "interest", symbols: interest }));
     }
   };
 
@@ -146,9 +148,7 @@ export function createOcdMarketData(baseUrl = ""): MarketDataSource {
     next.onopen = () => {
       attempt = 0;
       setState("connected");
-      void sendInterest(next).catch((error) =>
-        console.error("[ocd] interest failed", error),
-      );
+      sendInterest(next);
     };
 
     next.onmessage = (event) => {

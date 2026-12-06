@@ -2,6 +2,7 @@ import { useEffect, startTransition } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAuthStore, useTradingStore } from "../services/store.tsx";
 import { wsClient } from "../services/ws.ts";
+import { useSymbolInterest } from "../ocd/interest.ts";
 import { queryKeys } from "../services/queries.ts";
 import type { Position, Order } from "../services/schemas.ts";
 
@@ -165,6 +166,8 @@ function toTimestamp(value: number | string | undefined): number {
 }
 
 export function MarketDataBridge() {
+  // Chart symbol + watchlist, re-sent whenever either changes (26.3).
+  useSymbolInterest();
   const updateTick = useTradingStore((s) => s.updateTick);
   const updateLiveTick = useTradingStore((s) => s.updateLiveTick);
   const updateCandleFromWs = useTradingStore((s) => s.updateCandleFromWs);

@@ -103,6 +103,7 @@ const SYMBOL = {
 class FakeSocket {
   static all: FakeSocket[] = [];
   readyState = 0;
+  sent: string[] = [];
   onopen: ((event: unknown) => void) | null = null;
   onmessage: ((event: { data: string }) => void) | null = null;
   onclose: ((event: { code: number }) => void) | null = null;
@@ -115,7 +116,10 @@ class FakeSocket {
     });
   }
 
-  send(): void {}
+  send(data: string): void {
+    this.sent.push(data);
+  }
+
   close(): void {
     this.readyState = 3;
   }
@@ -201,4 +205,38 @@ describe("ocd root sync", () => {
     expect(localStorage.getItem("oc_indicators")).toContain("TT_EMA");
     expect(localStorage.getItem("oc_indicators")).not.toContain("TT_KC");
   });
+
+  it(
+    "subscribes the socket to the symbol the chart shows",
+    { timeout: 30_000 },
+    async () => {
+      vi.stubEnv("VITE_OCD", "1");
+      vi.stubEnv("VITE_ADAPTER", "oanda");
+      vi.stubGlobal("WebSocket", FakeSocket);
+      stubServer();
+      vi.resetModules();
+      const { Root } = await import("@/Root");
+
+      render(<Root />);
+
+      // The stub serves one instrument, so the chart settles on it and the
+      // terminal must ask the server for that one — not for the whole venue.
+      await vi.waitFor(
+        () => {
+          const interests = FakeSocket.all.flatMap((socket) =>
+            socket.sent
+              .map((text) => JSON.parse(text) as { t?: string; symbols?: string[] })
+              .filter((message) => message.t === "interest"),
+          );
+          // The socket speaks the server's spelling; the chart shows EURUSD.
+          expect(interests.at(-1)?.symbols).toEqual(["EUR_USD"]);
+        },
+        { timeout: 15_000 },
+      );
+      const all = FakeSocket.all.flatMap((socket) => socket.sent);
+      expect(all.every((text) => (JSON.parse(text) as { t?: string }).t === "interest")).toBe(
+        true,
+      );
+    },
+  );
 });

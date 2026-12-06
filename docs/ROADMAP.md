@@ -691,7 +691,7 @@ output of each new test in the end report.
   engine re-evaluates the drawings of that source. Test: Binance list lands first,
   OANDA 200 ms later → the FX drawing is armed and the backfill runs. —
   `fix(server): each source waits for its own instrument list`
-- [ ] **26.3** Client: without explicit interest the ocd adapter sends all of
+- [x] **26.3** Client: without explicit interest the ocd adapter sends all of
   `/api/symbols` (about 3300 symbols now). Send nothing until the terminal says
   something. The terminal must call `setSymbolInterest` with the open chart's
   symbol(s), the compared symbols and the watchlist, on every change (grep shows

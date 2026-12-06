@@ -15,6 +15,9 @@ import { safeStorage } from "./safe-storage.ts";
  * The full key list lives in docs/BACKEND.md ("Keys kept outside storage").
  */
 
+/** Fired after any per-user write, so live subscribers (symbol interest) react. */
+export const USER_DATA_CHANGED = "oc:user-data";
+
 function driver(): StorageDriver | undefined {
   // Only an ocd build talks to the server. Everywhere else the keys are the
   // device's own raw `oc_*` values (pre-18.5 behaviour), even when the
@@ -48,6 +51,10 @@ export const userData = {
 
   set(key: string, value: string): void {
     safeStorage.setItem(key, value);
+    // Live subscribers (the chart's symbol interest) react without a re-render.
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent(USER_DATA_CHANGED, { detail: key }));
+    }
     forward(() => driver()?.set(key, value));
   },
 

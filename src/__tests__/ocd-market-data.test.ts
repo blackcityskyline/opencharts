@@ -142,18 +142,26 @@ describe("ocd market data", () => {
     expect(candles.at(-1)!.time).toBeLessThan(START + 100 * 60);
   });
 
-  it("asks the server for interest, narrowing it when the terminal does", async () => {
+  it("sends no interest until the terminal names what it shows", async () => {
     const { marketData, sockets } = setup();
     marketData.connect?.();
-    await vi.waitFor(() => expect(sockets[0]!.sent.length).toBeGreaterThan(0));
+    // Give `onopen` every chance to fall back to the whole symbol list.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(sockets[0]!.sent).toEqual([]);
+  });
 
-    const first = JSON.parse(sockets[0]!.sent[0]!) as { t: string; symbols: string[] };
-    expect(first.t).toBe("interest");
-    expect(first.symbols).toEqual(["EUR_USD", "XAU_USD"]);
+  it("sends the terminal's symbols, converting only OANDA names", async () => {
+    const { marketData, sockets } = setup();
+    marketData.connect?.();
+    await vi.waitFor(() => expect(sockets[0]!.readyState).toBe(1));
 
-    marketData.setSymbolInterest?.(["XAUUSD"]);
-    const last = JSON.parse(sockets[0]!.sent.at(-1)!) as { symbols: string[] };
-    expect(last.symbols).toEqual(["XAU_USD"]);
+    marketData.setSymbolInterest?.(["XAUUSD", "EURUSD", "XAUUSD"]);
+    const messages = sockets[0]!.sent.map(
+      (text) => JSON.parse(text) as { t: string; symbols: string[] },
+    );
+    expect(messages).toHaveLength(1);
+    expect(messages[0]!.t).toBe("interest");
+    expect(messages[0]!.symbols).toEqual(["XAU_USD", "EUR_USD"]);
   });
 
   it("streams ticks in the terminal's symbol form", async () => {
@@ -161,6 +169,7 @@ describe("ocd market data", () => {
     marketData.connect?.();
     const events: unknown[] = [];
     marketData.subscribe((event) => events.push(event));
+    marketData.setSymbolInterest?.(["EURUSD"]);
     await vi.waitFor(() => expect(events.length).toBeGreaterThan(0));
 
     expect(events[0]).toEqual({
@@ -178,7 +187,7 @@ describe("ocd market data", () => {
     const seen: ServerAlert[] = [];
     const stop = onServerAlert((alert) => seen.push(alert));
     marketData.connect?.();
-    await vi.waitFor(() => expect(sockets[0]!.sent.length).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(sockets[0]!.readyState).toBe(1));
 
     sockets[0]!.emit({
       t: "alert",

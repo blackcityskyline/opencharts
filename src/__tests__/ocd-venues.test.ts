@@ -135,17 +135,21 @@ describe("ocd crypto venues", () => {
   it("asks for crypto interest verbatim and streams the same id back", async () => {
     const marketData = setup();
     marketData.connect?.();
-    await vi.waitFor(() => expect(FakeSocket.all[0]!.sent.length).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(FakeSocket.all[0]!.readyState).toBe(1));
 
-    const interest = JSON.parse(FakeSocket.all[0]!.sent[0]!) as { symbols: string[] };
-    expect(interest.symbols).toContain(PERP);
-    expect(interest.symbols).toContain("EUR_USD");
+    // Nothing is sent until the terminal says what it shows (26.3).
+    expect(FakeSocket.all[0]!.sent).toEqual([]);
 
     const events: { symbol?: string }[] = [];
     marketData.subscribe((event) => events.push(event as { symbol?: string }));
-    marketData.setSymbolInterest?.([PERP]);
+    marketData.setSymbolInterest?.([PERP, "EURUSD"]);
     await vi.waitFor(() => expect(events.length).toBeGreaterThan(0));
-    expect(events[0]!.symbol).toBe(PERP);
+
+    const interest = JSON.parse(FakeSocket.all[0]!.sent[0]!) as { symbols: string[] };
+    expect(interest.symbols).toEqual([PERP, "EUR_USD"]);
+    // The stub echoes the last interest symbol; the adapter maps it back to
+    // the terminal's form, so a crypto id and an OANDA name both look native.
+    expect(events[0]!.symbol).toBe("EURUSD");
   });
 
   it("requests candles by the terminal id and hides an unsupported timeframe", async () => {
