@@ -205,9 +205,10 @@ pub fn spawn(client: OandaClient, state: AppState, symbols: Vec<String>) {
         return;
     }
     tokio::spawn(async move {
-        // The instrument list is fetched in the background at startup; wait for
-        // it so the base symbols resolve instead of being silently dropped.
-        while !state.interest().has_instruments() {
+        // The OANDA list is fetched in the background at startup. Wait for
+        // *that* list, not any venue's: a fast Binance reply used to look like
+        // readiness and the task exited for good (26.2).
+        while !state.interest().has_source(crate::source::SourceId::Oanda) {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
         let instruments: Vec<String> = symbols

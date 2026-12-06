@@ -77,6 +77,9 @@ pub struct Engine {
     state: AppState,
     notifiers: Vec<Arc<dyn Notifier>>,
     drawings: HashMap<String, Vec<DrawingLine>>,
+    /// Drawings whose symbol the fetched lists cannot resolve yet. Kept, not
+    /// dropped: the list may land after the engine starts (26.2).
+    pending: HashMap<String, Vec<DrawingLine>>,
     /// Symbols this engine added to the price-stream interest set.
     armed: HashSet<String>,
     fired_at: HashMap<String, i64>,
@@ -104,18 +107,27 @@ impl Engine {
                 .fetch_all(&state.pool)
                 .await?;
 
-        let drawings: HashMap<String, Vec<DrawingLine>> = rows
-            .into_iter()
-            .filter_map(|(key, value)| {
-                let symbol = drawing_symbol(&key)?;
-                let Some(instrument) = state.interest().id_of(&symbol) else {
-                    // Unknown, or halted on the venue: same answer (25.8).
-                    tracing::warn!(%symbol, "alert ignored: symbol is not tradable");
-                    return None;
-                };
-                Some((instrument, parse_drawings(&value)?))
-            })
-            .collect();
+        let mut drawings: HashMap<String, Vec<DrawingLine>> = HashMap::new();
+        let mut pending: HashMap<String, Vec<DrawingLine>> = HashMap::new();
+        for (key, value) in rows {
+            let Some(symbol) = drawing_symbol(&key) else {
+                continue;
+            };
+            let Some(lines) = parse_drawings(&value) else {
+                continue;
+            };
+            match state.interest().id_of(&symbol) {
+                Some(instrument) => {
+                    drawings.insert(instrument, lines);
+                }
+                // The venue's list has not landed yet; rechecked when it does.
+                // A genuinely unknown or halted symbol simply never resolves.
+                None => {
+                    tracing::debug!(%symbol, "alert waits for its instrument list");
+                    pending.insert(symbol, lines);
+                }
+            }
+        }
 
         let fired: Vec<(String, i64)> =
             sqlx::query_as("SELECT drawing_id, fired_at FROM alert_fired")
@@ -126,6 +138,7 @@ impl Engine {
             state,
             notifiers,
             drawings,
+            pending,
             armed,
             fired_at: fired.into_iter().collect(),
             prev_mid: HashMap::new(),
@@ -145,6 +158,27 @@ impl Engine {
             }
         }
         Ok(engine)
+    }
+
+    /// An instrument list landed: drawings that could not resolve are retried.
+    /// Cheap — only the few symbols waiting on a list are visited.
+    fn resolve_pending(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let mut resolved = Vec::new();
+        for symbol in self.pending.keys() {
+            if let Some(instrument) = self.state.interest().id_of(symbol) {
+                resolved.push((symbol.clone(), instrument));
+            }
+        }
+        for (symbol, instrument) in resolved {
+            if let Some(lines) = self.pending.remove(&symbol) {
+                tracing::info!(%instrument, "alert armed after its instrument list arrived");
+                self.drawings.insert(instrument.clone(), lines);
+                self.sync_interest(&instrument);
+            }
+        }
     }
 
     /// Consume one broadcast event; kv rebuilds the index, ticks cross it.
@@ -321,8 +355,8 @@ fn parse_drawings(value: &str) -> Option<Vec<DrawingLine>> {
 /// so a change written while the process was down is honoured.
 pub fn spawn(state: AppState, notifiers: Vec<Arc<dyn Notifier>>) {
     tokio::spawn(async move {
-        // Drawings resolve through the instrument list; wait for the background
-        // fetch or every restart-scoped alert would be dropped (24.4).
+        // Wait for at least one list, then load. Drawings of a venue whose
+        // list is still in flight stay pending and are retried when it lands.
         while !state.interest().has_instruments() {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
@@ -334,8 +368,18 @@ pub fn spawn(state: AppState, notifiers: Vec<Arc<dyn Notifier>>) {
             }
         };
         let mut events = state.subscribe();
+        let mut changes = state.interest().watch();
+        // A list may have landed between the load and this subscription.
+        engine.resolve_pending();
         loop {
-            match events.recv().await {
+            tokio::select! {
+                changed = changes.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    engine.resolve_pending();
+                }
+                event = events.recv() => match event {
                 Ok(event) => engine.handle(event).await,
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                     tracing::warn!(skipped, "alert engine lagged; rebuilding from kv");
@@ -354,6 +398,7 @@ pub fn spawn(state: AppState, notifiers: Vec<Arc<dyn Notifier>>) {
                     };
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                },
             }
         }
     });

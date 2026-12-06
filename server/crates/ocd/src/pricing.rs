@@ -7,7 +7,7 @@
 //! each socket filters them by its own `interest` set.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     future::Future,
     pin::Pin,
     sync::{Arc, Mutex},
@@ -104,6 +104,9 @@ struct InterestInner {
     /// Client symbol or instrument name → source, from the fetched lists.
     /// Empty until they land: without them nothing resolves (no naming rule).
     known: HashMap<String, Known>,
+    /// Venues whose list has landed, even an empty one (26.2). Startup work
+    /// that needs OANDA must not mistake a fast crypto venue for readiness.
+    loaded: HashSet<SourceId>,
 }
 
 impl InterestInner {
@@ -195,14 +198,25 @@ impl Interest {
                     inner.known.insert(key.to_uppercase(), known.clone());
                 }
             }
+            inner.loaded.insert(source);
         }
         self.bump();
     }
 
-    /// Whether the OANDA instrument list has landed. Startup work that needs
-    /// the mapping (alerts, candle backfill) waits on this (24.4).
+    /// Whether any instrument list has landed. Kept for callers that only need
+    /// *a* mapping; per-source work must use [`Interest::has_source`] (26.2).
     pub fn has_instruments(&self) -> bool {
         !self.inner.lock().expect("interest lock").known.is_empty()
+    }
+
+    /// Whether this venue's list has landed. A venue with an empty list is
+    /// loaded too, so a waiter never hangs on it.
+    pub fn has_source(&self, source: SourceId) -> bool {
+        self.inner
+            .lock()
+            .expect("interest lock")
+            .loaded
+            .contains(&source)
     }
 
     /// The source and its native symbol for a terminal symbol, or `None` when

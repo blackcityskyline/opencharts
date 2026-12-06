@@ -683,7 +683,7 @@ output of each new test in the end report.
   it does not and the others are still there. Test through the real router with a
   fake `PriceSource` registered under `oanda`: interest `EURUSD` receives its tick.
   — `fix(server): oanda price stream is spawned again`
-- [ ] **26.2** Startup race: `Interest::has_instruments()` is true as soon as ANY
+- [x] **26.2** Startup race: `Interest::has_instruments()` is true as soon as ANY
   venue's list lands. `candles::spawn` (OANDA M1 backfill) and `alerts::spawn` then
   resolve zero OANDA symbols; the candles task exits for good and the engine drops
   every FX drawing as "not tradable" until a kv change. Make readiness per source:
