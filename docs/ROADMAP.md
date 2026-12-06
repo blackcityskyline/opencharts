@@ -664,3 +664,105 @@ Rules for this section:
   trip with a second ws client, the five-failure lockout. One line per check,
   non-zero exit on failure. Document in `docs/OPERATIONS.md`; the agent runs it
   after every deploy. — `feat(ops): post-deploy smoke script`
+
+## 26. Review of section 25
+
+Planner's review (2026-12-06). **26.1–26.4 are urgent: on the deployed box FX prices
+and FX alerts are dead, and opening a terminal tab can break the crypto streams.**
+Same rules as before: the named test fails before the fix and drives the real code
+path; fixtures from external APIs are captured, never hand-written; paste the failing
+output of each new test in the end report.
+
+- [ ] **26.1** Regression: after 25.8 `main.rs` spawns a price supervisor only for the
+  four crypto sources; the OANDA `PriceSource` (`OandaPricing`) is built nowhere, so
+  `/ws` sends no FX ticks, FX alerts never fire, and `ws.rs` reports `oanda: down`.
+  Extract the wiring from `main.rs` into `ocd::wiring::build_sources(&Config) ->
+  Vec<Arc<dyn PriceSource>>` (OANDA first when a token is configured, then the four
+  venues) and spawn a supervisor for every entry. Test on the extracted function:
+  with an OANDA token in the config the list contains source `oanda`; without one
+  it does not and the others are still there. Test through the real router with a
+  fake `PriceSource` registered under `oanda`: interest `EURUSD` receives its tick.
+  — `fix(server): oanda price stream is spawned again`
+- [ ] **26.2** Startup race: `Interest::has_instruments()` is true as soon as ANY
+  venue's list lands. `candles::spawn` (OANDA M1 backfill) and `alerts::spawn` then
+  resolve zero OANDA symbols; the candles task exits for good and the engine drops
+  every FX drawing as "not tradable" until a kv change. Make readiness per source:
+  `candles::spawn` waits for the OANDA list; when a source's list lands the alert
+  engine re-evaluates the drawings of that source. Test: Binance list lands first,
+  OANDA 200 ms later → the FX drawing is armed and the backfill runs. —
+  `fix(server): each source waits for its own instrument list`
+- [ ] **26.3** Client: without explicit interest the ocd adapter sends all of
+  `/api/symbols` (about 3300 symbols now). Send nothing until the terminal says
+  something. The terminal must call `setSymbolInterest` with the open chart's
+  symbol(s), the compared symbols and the watchlist, on every change (grep shows
+  `src` never calls it; wire it where the chart symbol and watchlist are held).
+  Tests: adapter with no interest sends no `interest` message; changing the chart
+  symbol sends `interest` with that symbol; a render test of the real chart
+  component asserts the call. — `fix(ocd): the terminal subscribes only to what
+  it shows`
+- [ ] **26.4** Server limits per venue: Binance combined stream max 200 streams per
+  connection (open several connections when more), Bybit max 10 args per subscribe
+  message (spot) — chunk the subscribes and read the ack, log a warn on a failed
+  ack; and a cap of 100 symbols per socket's `interest` (more → `{"t":"error",
+  "code":"interest_too_large"}`, interest unchanged). Tests against local fake
+  websocket servers (`with_base` for streams): 450 Binance symbols → 3 connections;
+  35 Bybit symbols → 4 subscribe messages and a failed ack is logged. —
+  `fix(server): stream chunking and interest cap`
+- [ ] **26.5** Bybit heartbeat false positives: the Bybit task swallows pongs and
+  acks, so the supervisor's 30 s watchdog sees silence on a quiet book and
+  reconnects in a loop; old sockets also linger until the next send fails. Forward
+  pongs as liveness lines (not ticks), and close the old socket when the task is
+  dropped (reconnect on `SetChanged`). Test with a fake server that answers only
+  pings for 90 s: no reconnect, state stays connected; after a set change the old
+  socket sees a close. — `fix(server): quiet bybit streams are not dead`
+- [ ] **26.6** Listings: Binance fapi must be filtered to `contractType ==
+  PERPETUAL` and `underlyingType == COIN` (no `CURRENT_QUARTER`/`NEXT_QUARTER`
+  `BTCUSDT_261225`, no `TRADIFI_PERPETUAL` equities and metals as "Crypto"). Bybit
+  linear: only `contractType == LinearPerpetual` with `quoteCoin == USDT`. Bybit
+  `instruments-info` is paged: pass `limit=1000` and follow `nextPageCursor`
+  (today it silently truncates at 500). Capture from the real APIs a multi-page
+  Bybit linear fixture and a Bybit spot/linear response that contains a non-Trading
+  symbol (`PreLaunch`/`Settling`/`Closed`), keep real data (a mechanical `jq`
+  filter that keeps whole instrument objects is fine, say which in the commit).
+  Tests: quarterly and TradiFi contracts absent, second page read, Bybit non-Trading
+  symbol absent from `/api/symbols` and rejected at `interest`; add the missing
+  `PENDING_TRADING` assertion. — `fix(server): venue listings only list what the
+  terminal can use`
+- [ ] **26.7** `/api/symbols` fetches every source sequentially on each call (Binance
+  spot `exchangeInfo` is ~10 MB, worst case 100 s against nginx's 60 s). Serve it
+  from the lists `learn_instruments` already holds (they refresh in the background
+  every 10 minutes, keep the last good list if a refresh fails), merge them and
+  answer immediately; a source whose first list has not landed is simply absent
+  and the response says so in an `X-Ocd-Pending` header. Test: a hanging fake
+  venue does not delay the response; a failing refresh keeps the old list. —
+  `fix(server): symbols are served from the cached lists`
+- [ ] **26.8** Timeframes: `market.rs` gates on `oanda::granularity` before the venue
+  check, so `3m` and `45m` are rejected for every venue; Binance rejects `2h` and
+  `8h`, which it supports (fix the false comment). Each venue answers for its own
+  intervals (Binance 1m 3m 5m 15m 30m 1h 2h 4h 6h 8h 12h 1d 3d 1w 1M; Bybit 1 3 5
+  15 30 60 120 240 360 720 D W M; OANDA as today); an interval the venue lacks gets
+  400 `unknown_timeframe` for that symbol only. Binance with both `fromMs` and
+  `toMs` plus a small `limit` returns the oldest bars; anchor on `endTime`+`limit`
+  so it returns the newest, like OANDA. The adapter must not turn every 400 into an
+  empty chart: show the server's message. Tests per venue. — `fix(server):
+  timeframes are checked per venue`
+- [ ] **26.9** Smoke and fixtures: `smoke.sh` runs the kv round trip on a **second**
+  socket (as the spec says), checks that `/ws` reports `connected` for every
+  configured source, takes a tick for `binance:BTCUSDT` and, when OANDA is
+  connected, a tick or the reconnect replay for `EURUSD`; OANDA missing from the
+  symbols is a `skip` line, not a failure. Replace the hand-written
+  `server/fixtures/ocd-symbols-all-sources.json` with a mechanical `jq` extraction
+  of a real `/api/symbols` response from the box (≤ 12 symbols, whole objects).
+  `config.rs` default `OCD_CRYPTO_SYMBOLS` is BTC, ETH, SOL (and TON wherever the
+  captured instrument lists say it trades) on all four venues, as 25 specified.
+  Repair `docs/OPERATIONS.md` where the smoke section was spliced into a sentence
+  (§ "falls back…"). — `fix(ops): smoke covers every source and fixtures are real`
+- [ ] **26.10** The real websocket code has no tests: `BinanceStream::connect` and
+  `BybitStream::connect` (subscribe, 20 s ping, `TickerMerger` created fresh on
+  every reconnect) run only against the `PriceSource` seam. Add local fake
+  websocket servers and tests for: Binance combined URL and frames parsed into
+  ticks, the 24 h server close ends the feed without an `error` log; Bybit
+  subscribe message, ping every 20 s (paused clock), reconnect → merger state is
+  empty and the first delta alone emits no tick. `ocd-venues.test.ts` must stop
+  hard-coding the 2h 400 response; derive it from the server fixture of 26.8. —
+  `test(server): real stream code against fake websocket servers`
