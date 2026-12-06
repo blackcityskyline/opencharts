@@ -8,12 +8,20 @@
 use std::{
     io::Write,
     net::SocketAddr,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 
 use futures_util::{SinkExt, StreamExt};
-use ocd::pricing::PriceSource;
+use ocd::{
+    db,
+    pricing::{Backoff, LinkState, PriceSource, Pricing},
+    source::SourceId,
+    AppState, ServerEvent,
+};
 use tokio::net::TcpListener;
 use tokio_tungstenite::{
     accept_hdr_async,
@@ -50,11 +58,14 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Logs {
 }
 
 /// A fake venue: records each handshake's path and every text frame the client
-/// sends, and answers with whatever `reply` returns.
+/// sends, answers with whatever `reply` returns, and remembers when the client
+/// closed a connection.
 struct FakeVenue {
     addr: SocketAddr,
     requests: Arc<Mutex<Vec<String>>>,
     received: Arc<Mutex<Vec<String>>>,
+    closed: Arc<Mutex<Vec<usize>>>,
+    hands: Arc<AtomicUsize>,
 }
 
 impl FakeVenue {
@@ -63,14 +74,20 @@ impl FakeVenue {
         let addr = listener.local_addr().expect("addr");
         let requests: Arc<Mutex<Vec<String>>> = Arc::default();
         let received: Arc<Mutex<Vec<String>>> = Arc::default();
+        let closed: Arc<Mutex<Vec<usize>>> = Arc::default();
+        let hands = Arc::new(AtomicUsize::new(0));
         let reply = Arc::new(reply);
 
         let paths = requests.clone();
         let texts = received.clone();
+        let endings = closed.clone();
+        let count = hands.clone();
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
+                let index = count.fetch_add(1, Ordering::SeqCst);
                 let paths = paths.clone();
                 let texts = texts.clone();
+                let endings = endings.clone();
                 let reply = reply.clone();
                 tokio::spawn(async move {
                     let mut socket =
@@ -87,18 +104,29 @@ impl FakeVenue {
                         .await
                         {
                             Ok(socket) => socket,
-                            Err(_) => return,
+                            Err(_) => {
+                                endings.lock().expect("closed").push(index);
+                                return;
+                            }
                         };
-                    while let Some(Ok(message)) = socket.next().await {
-                        let Message::Text(text) = message else {
-                            continue;
+                    loop {
+                        let Some(message) = socket.next().await else {
+                            break;
                         };
-                        let text = text.to_string();
-                        texts.lock().expect("texts").push(text.clone());
-                        if let Some(answer) = reply(&text) {
-                            let _ = socket.send(Message::Text(answer.into())).await;
+                        let Ok(message) = message else { break };
+                        match message {
+                            Message::Close(_) => break,
+                            Message::Text(text) => {
+                                let text = text.to_string();
+                                texts.lock().expect("texts").push(text.clone());
+                                if let Some(answer) = reply(&text) {
+                                    let _ = socket.send(Message::Text(answer.into())).await;
+                                }
+                            }
+                            _ => {}
                         }
                     }
+                    endings.lock().expect("closed").push(index);
                 });
             }
         });
@@ -107,6 +135,8 @@ impl FakeVenue {
             addr,
             requests,
             received,
+            closed,
+            hands,
         }
     }
 
@@ -120,6 +150,15 @@ impl FakeVenue {
 
     fn received(&self) -> Vec<String> {
         self.received.lock().expect("texts").clone()
+    }
+
+    /// One entry per connection the client closed, in accept order.
+    fn closed(&self) -> Vec<usize> {
+        self.closed.lock().expect("closed").clone()
+    }
+
+    fn hands(&self) -> usize {
+        self.hands.load(Ordering::SeqCst)
     }
 }
 
@@ -221,4 +260,124 @@ async fn bybit_subscribes_ten_args_per_message_and_warns_on_a_refused_ack() {
     })
     .await;
     assert!(logs.text().contains("invalid args"), "{}", logs.text());
+}
+
+// ── 26.5: quiet Bybit streams ─────────────────────────────
+
+async fn bybit_state(names: &[&str], base: &str) -> AppState {
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    let instruments: Vec<ocd::oanda::Instrument> = names
+        .iter()
+        .map(|name| ocd::oanda::Instrument {
+            name: (*name).to_owned(),
+            kind: "CRYPTO".to_owned(),
+            display_name: (*name).to_owned(),
+            display_precision: 2,
+            margin_rate: 1.0,
+        })
+        .collect();
+    state
+        .interest()
+        .set_source_instruments(SourceId::BybitSpot, &instruments);
+    state.interest().set_base([base.to_owned()]);
+    state
+}
+
+async fn wait_for_state(
+    events: &mut tokio::sync::broadcast::Receiver<ServerEvent>,
+    want: LinkState,
+) {
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .expect("state event")
+            .expect("channel open");
+        if let ServerEvent::State { sources } = event {
+            if sources
+                .iter()
+                .any(|(id, state)| *id == SourceId::BybitSpot && *state == want)
+            {
+                return;
+            }
+        }
+    }
+}
+
+fn bybit_supervisor(
+    stream: ocd::bybit::BybitStream,
+    state: &AppState,
+    heartbeat: Duration,
+) -> Pricing {
+    Pricing::new(
+        Arc::new(stream),
+        state.clone(),
+        heartbeat,
+        Backoff::new(Duration::from_millis(5), Duration::from_millis(20)),
+    )
+    .with_settle(Duration::from_millis(50))
+}
+
+#[tokio::test]
+async fn a_set_change_closes_the_replaced_bybit_socket() {
+    // No ticks, no pongs: the task used to sit on `socket.next()` and the
+    // dropped feed went unnoticed, so the old socket lingered (26.5).
+    let venue = FakeVenue::start(|_| None).await;
+    let state = bybit_state(&["BTCUSDT", "ETHUSDT"], "bybit:BTCUSDT").await;
+    let mut events = state.subscribe();
+
+    let supervisor = bybit_supervisor(
+        ocd::bybit::BybitStream::spot().with_base(venue.base()),
+        &state,
+        Duration::from_secs(30),
+    );
+    tokio::spawn(supervisor.run());
+
+    wait_for_state(&mut events, LinkState::Connected).await;
+    wait_for("the first connection", || venue.hands() == 1).await;
+
+    state.interest().add(&["bybit:ETHUSDT".to_owned()]);
+
+    wait_for("the old socket is closed", || venue.closed().contains(&0)).await;
+    wait_for("the reconnect opens a second one", || venue.hands() >= 2).await;
+}
+
+#[tokio::test]
+async fn bybit_pongs_keep_a_quiet_stream_alive() {
+    // A quiet book only produces pongs; before 26.5 the task swallowed them,
+    // the 30 s watchdog saw silence and reconnected in a loop.
+    let venue = FakeVenue::start(|text| {
+        text.contains("\"op\":\"ping\"")
+            .then(|| r#"{"success":true,"ret_msg":"pong","conn_id":"test","op":"ping"}"#.to_owned())
+    })
+    .await;
+    let state = bybit_state(&["BTCUSDT"], "bybit:BTCUSDT").await;
+    let mut events = state.subscribe();
+
+    let stream = ocd::bybit::BybitStream::spot()
+        .with_base(venue.base())
+        .with_ping_every(Duration::from_millis(50));
+    let supervisor = bybit_supervisor(stream, &state, Duration::from_millis(300));
+    tokio::spawn(supervisor.run());
+
+    wait_for_state(&mut events, LinkState::Connected).await;
+    // Four heartbeats' worth: without the pongs the supervisor would have
+    // dropped and reconnected several times.
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+
+    assert_eq!(
+        venue.hands(),
+        1,
+        "a quiet book with pongs needs no reconnect"
+    );
+    while let Ok(event) = events.try_recv() {
+        if let ServerEvent::State { sources } = event {
+            assert!(
+                !sources
+                    .iter()
+                    .any(|(id, state)| *id == SourceId::BybitSpot
+                        && *state == LinkState::Reconnecting),
+                "reconnect announced for a quiet stream"
+            );
+        }
+    }
 }

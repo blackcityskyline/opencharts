@@ -708,7 +708,7 @@ output of each new test in the end report.
   websocket servers (`with_base` for streams): 450 Binance symbols → 3 connections;
   35 Bybit symbols → 4 subscribe messages and a failed ack is logged. —
   `fix(server): stream chunking and interest cap`
-- [ ] **26.5** Bybit heartbeat false positives: the Bybit task swallows pongs and
+- [x] **26.5** Bybit heartbeat false positives: the Bybit task swallows pongs and
   acks, so the supervisor's 30 s watchdog sees silence on a quiet book and
   reconnects in a loop; old sockets also linger until the next send fails. Forward
   pongs as liveness lines (not ticks), and close the old socket when the task is

@@ -511,6 +511,7 @@ pub fn parse_tick(line: &str) -> Option<Tick> {
 pub struct BybitStream {
     endpoint: String,
     market: BybitMarket,
+    ping_every: Duration,
 }
 
 impl BybitStream {
@@ -526,12 +527,19 @@ impl BybitStream {
         Self {
             endpoint: market.stream_url().to_owned(),
             market,
+            ping_every: PING_EVERY,
         }
     }
 
     /// Tests point this at a local mock.
     pub fn with_base(mut self, endpoint: impl Into<String>) -> Self {
         self.endpoint = endpoint.into();
+        self
+    }
+
+    /// Tests shorten the 20 s ping so a quiet book is covered in seconds.
+    pub fn with_ping_every(mut self, ping_every: Duration) -> Self {
+        self.ping_every = ping_every;
         self
     }
 }
@@ -552,6 +560,7 @@ impl PriceSource for BybitStream {
     fn connect(&self, instruments: Vec<String>) -> BoxFuture<Result<LineFeed, String>> {
         let url = self.endpoint.clone();
         let market = self.market;
+        let ping_every = self.ping_every;
         Box::pin(async move {
             let connect =
                 tokio::time::timeout(pricing::STREAM_CONNECT_TIMEOUT, connect_async(&url));
@@ -576,10 +585,16 @@ impl PriceSource for BybitStream {
                     }
                 }
                 let mut merger = TickerMerger::default();
-                let mut ping = tokio::time::interval(PING_EVERY);
+                let mut ping = tokio::time::interval(ping_every);
                 ping.tick().await; // the first tick fires immediately
                 loop {
                     tokio::select! {
+                        // The supervisor dropped the feed (interest changed):
+                        // close now instead of lingering until the next send.
+                        _ = sender.closed() => {
+                            let _ = socket.close(None).await;
+                            break;
+                        }
                         _ = ping.tick() => {
                             if socket.send(Message::Text(r#"{"op":"ping"}"#.into())).await.is_err() {
                                 break;
@@ -590,9 +605,19 @@ impl PriceSource for BybitStream {
                                 if let Some(reason) = ack_error(&text) {
                                     tracing::warn!(%reason, "bybit subscribe refused");
                                 }
-                                if let Some(tick) = merger.feed(&text) {
-                                    if sender.send(Ok(tick_line(&tick))).await.is_err() {
-                                        break;
+                                match merger.feed(&text) {
+                                    Some(tick) => {
+                                        if sender.send(Ok(tick_line(&tick))).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                    // Pongs and acks carry no price, but they do
+                                    // prove the socket is alive: the supervisor
+                                    // counts any line as liveness (26.5).
+                                    None => {
+                                        if sender.send(Ok(text.to_string())).await.is_err() {
+                                            break;
+                                        }
                                     }
                                 }
                             }
