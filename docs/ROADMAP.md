@@ -646,7 +646,7 @@ Rules for this section:
   state before emitting a tick, never emit a tick with a missing bid/ask. Test
   with a real captured sample that contains snapshot + deltas. — `feat(server):
   bybit price streams for spot and linear`
-- [ ] **25.8** Routing: `/api/symbols` returns every source (extra `source` and
+- [x] **25.8** Routing: `/api/symbols` returns every source (extra `source` and
   `market` fields; existing clients ignore them); `/api/candles`, `interest` and
   the alert engine pick the source from the resolver; unknown symbols are
   rejected as in 24.4. Real-router and socket tests: interest on
