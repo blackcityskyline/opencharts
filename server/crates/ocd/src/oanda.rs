@@ -226,6 +226,10 @@ pub struct Symbol {
     pub trading_hours_start: Option<String>,
     pub trading_hours_end: Option<String>,
     pub is_active: bool,
+    /// Which venue serves it (`oanda`, `binance`, `bybit`) and which market
+    /// (`fx`, `spot`, `perp`). Clients that predate crypto ignore them.
+    pub source: String,
+    pub market: String,
 }
 
 const CATEGORY_ORDER: [&str; 5] = ["FOREX", "INDICES", "METALS", "COMMODITIES", "BONDS"];
@@ -298,6 +302,8 @@ pub fn symbol(instrument: &Instrument) -> Symbol {
         trading_hours_start: None,
         trading_hours_end: None,
         is_active: true,
+        source: "oanda".to_owned(),
+        market: "fx".to_owned(),
     }
 }
 

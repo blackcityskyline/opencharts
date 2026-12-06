@@ -16,6 +16,7 @@ use tokio_tungstenite::{connect_async, tungstenite::Message};
 use crate::{
     oanda::{Candle, CandleRequest, Instrument, Symbol},
     pricing::{self, BoxFuture, LineFeed, PriceSource, Tick},
+    source::{MarketSource, SourceId},
 };
 
 pub const BASE: &str = "https://api.bybit.com";
@@ -68,6 +69,13 @@ impl BybitMarket {
         match self {
             Self::Spot => "Bybit spot",
             Self::Linear => "Bybit linear",
+        }
+    }
+
+    fn source_id(self) -> SourceId {
+        match self {
+            Self::Spot => SourceId::BybitSpot,
+            Self::Linear => SourceId::BybitLinear,
         }
     }
 }
@@ -174,6 +182,8 @@ pub fn symbols(instruments: &[Instrument], market: BybitMarket) -> Vec<Symbol> {
                 trading_hours_start: None,
                 trading_hours_end: None,
                 is_active: true,
+                source: market.source_id().venue().to_owned(),
+                market: market.source_id().market().to_owned(),
             }
         })
         .collect();
@@ -319,6 +329,86 @@ impl BybitClient {
     }
 }
 
+/// Bybit behind both traits: REST for symbols/candles, the ticker socket for
+/// ticks. One value per market.
+pub struct BybitSource {
+    market: BybitMarket,
+    base: String,
+}
+
+impl BybitSource {
+    pub fn spot() -> Self {
+        Self::new(BybitMarket::Spot)
+    }
+
+    pub fn linear() -> Self {
+        Self::new(BybitMarket::Linear)
+    }
+
+    fn new(market: BybitMarket) -> Self {
+        Self {
+            market,
+            base: BASE.to_owned(),
+        }
+    }
+
+    /// Tests point the REST client at a mock that serves a captured reply.
+    pub fn with_base(mut self, base: impl Into<String>) -> Self {
+        self.base = base.into();
+        self
+    }
+
+    fn client(&self) -> BybitClient {
+        BybitClient::new(self.market).with_base(self.base.clone())
+    }
+}
+
+impl MarketSource for BybitSource {
+    fn id(&self) -> SourceId {
+        self.market.source_id()
+    }
+
+    fn symbols(&self, instruments: &[Instrument]) -> Vec<Symbol> {
+        symbols(instruments, self.market)
+    }
+
+    fn accepts(&self, timeframe: &str) -> bool {
+        interval(timeframe).is_some()
+    }
+
+    fn instruments(&self) -> BoxFuture<Result<Vec<Instrument>, String>> {
+        let client = self.client();
+        Box::pin(async move { client.instruments().await })
+    }
+
+    fn candles(&self, request: CandleRequest) -> BoxFuture<Result<Vec<Candle>, String>> {
+        let client = self.client();
+        Box::pin(async move { client.candles(&request).await })
+    }
+
+    fn stream(&self, symbols: Vec<String>) -> BoxFuture<Result<LineFeed, String>> {
+        BybitStream::new(self.market).connect(symbols)
+    }
+}
+
+impl PriceSource for BybitSource {
+    fn id(&self) -> SourceId {
+        self.market.source_id()
+    }
+
+    fn name(&self) -> &'static str {
+        self.market.label()
+    }
+
+    fn parse(&self, line: &str) -> Option<Tick> {
+        parse_tick(line)
+    }
+
+    fn connect(&self, instruments: Vec<String>) -> BoxFuture<Result<LineFeed, String>> {
+        BybitStream::new(self.market).connect(instruments)
+    }
+}
+
 /// Best price of a one-level book array (`[[price, size]]`).
 fn best_level(levels: Option<&Value>) -> Option<f64> {
     let level = levels?.as_array()?.first()?;
@@ -425,6 +515,10 @@ impl BybitStream {
 }
 
 impl PriceSource for BybitStream {
+    fn id(&self) -> SourceId {
+        self.market.source_id()
+    }
+
     fn name(&self) -> &'static str {
         self.market.label()
     }

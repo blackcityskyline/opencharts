@@ -21,9 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     auth::ApiError,
     notifier::{self, Notification, Notifier},
-    now_seconds,
-    oanda::from_instrument,
-    AppState, ServerEvent,
+    now_seconds, AppState, ServerEvent,
 };
 
 const DRAWING_PREFIX: &str = "oc_drawings_";
@@ -110,7 +108,8 @@ impl Engine {
             .into_iter()
             .filter_map(|(key, value)| {
                 let symbol = drawing_symbol(&key)?;
-                let Some(instrument) = state.interest().instrument(&symbol) else {
+                let Some(instrument) = state.interest().id_of(&symbol) else {
+                    // Unknown, or halted on the venue: same answer (25.8).
                     tracing::warn!(%symbol, "alert ignored: symbol is not tradable");
                     return None;
                 };
@@ -167,7 +166,7 @@ impl Engine {
     }
 
     async fn refresh(&mut self, symbol: &str, key: &str) {
-        let Some(instrument) = self.state.interest().instrument(symbol) else {
+        let Some(instrument) = self.state.interest().id_of(symbol) else {
             tracing::warn!(%symbol, "alert ignored: symbol is not tradable");
             return;
         };
@@ -224,7 +223,7 @@ impl Engine {
     }
 
     async fn record(&self, drawing: &DrawingLine, instrument: &str, price: f64, ts: i64, up: bool) {
-        let symbol = from_instrument(instrument);
+        let symbol = instrument.to_owned();
         let message = drawing
             .alert_message
             .clone()

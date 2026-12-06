@@ -634,7 +634,7 @@ Rules for this section:
   (`bookTicker`), ids `binance:BTCUSDT.P`. Separate probe of `fapi`. Own
   captured fixtures (`binance-perp-*.json`); do not reuse the spot ones. —
   `feat(server): binance perpetuals rest and stream`
-- [ ] **25.6** Bybit REST (v5) for **spot and linear**: `instruments-info?category=`
+- [x] **25.6** Bybit REST (v5) for **spot and linear**: `instruments-info?category=`
   and `kline?category=`. Probe `https://api.bybit.com/v5/market/time`. Note the
   list is paged and the kline list arrives newest-first. Captured fixtures
   `bybit-spot-*.json`, `bybit-linear-*.json`. — `feat(server): bybit rest client

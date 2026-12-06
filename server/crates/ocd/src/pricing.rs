@@ -17,7 +17,11 @@ use std::{
 use serde::Deserialize;
 use tokio::sync::{mpsc, watch};
 
-use crate::{now_seconds, oanda, AppState, ServerEvent};
+use crate::{
+    now_seconds, oanda,
+    source::{MarketSource, SourceId},
+    AppState, ServerEvent,
+};
 
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 /// Lines from the pricing stream; `Err` means the connection died.
@@ -79,27 +83,33 @@ impl Backoff {
 
 // ── Interest ──────────────────────────────────────────────
 
-/// What the instrument list says about one tradable symbol.
+/// What the instrument lists say about one tradable symbol.
 #[derive(Clone)]
 struct Known {
-    source: crate::source::SourceId,
-    instrument: String,
+    source: SourceId,
+    /// The venue's own spelling (`EUR_USD`, `BTCUSDT`): what REST and the
+    /// stream take.
+    native: String,
+    /// The terminal id (`EURUSD`, `binance:BTCUSDT.P`): what clients send and
+    /// what ticks carry.
+    id: String,
     decimals: u32,
 }
 
 #[derive(Default)]
 struct InterestInner {
     base: BTreeSet<String>,
+    /// Terminal id → number of tabs/alert engines holding it.
     clients: HashMap<String, usize>,
-    /// Client symbol or instrument name → OANDA instrument, from `/instruments`.
-    /// Empty until the list lands: without it nothing resolves (no naming rule).
+    /// Client symbol or instrument name → source, from the fetched lists.
+    /// Empty until they land: without them nothing resolves (no naming rule).
     known: HashMap<String, Known>,
 }
 
 impl InterestInner {
-    /// OANDA's instrument for a terminal symbol, or `None` when the fetched
-    /// list does not contain it. There is no naming-rule fallback: without the
-    /// list a guess would make OANDA reject the whole stream (24.4).
+    /// The source and native symbol for a terminal symbol, or `None` when the
+    /// fetched lists do not contain it. There is no naming-rule fallback:
+    /// without the lists a guess would make the venue reject the stream (24.4).
     fn resolve(&self, symbol: &str) -> Option<Known> {
         self.known.get(&symbol.to_uppercase()).cloned()
     }
@@ -139,19 +149,40 @@ impl Interest {
         self.bump();
     }
 
-    /// Teach the set the tradable universe. Called once at startup, so a symbol
+    /// Teach the set an OANDA universe. Called once at startup, so a symbol
     /// such as `DE30EUR` maps to `DE30_EUR` instead of passing through and
     /// making OANDA reject the whole stream request.
     pub fn set_instruments(&self, instruments: &[oanda::Instrument]) {
+        self.set_source_instruments(SourceId::Oanda, instruments);
+    }
+
+    /// Teach the set one venue's universe. OANDA answers to its bare names
+    /// (`EURUSD`, `EUR_USD`, display name); crypto is reachable only by its
+    /// terminal id, because `BTCUSDT` alone is both Binance and Bybit.
+    pub fn set_source_instruments(&self, source: SourceId, instruments: &[oanda::Instrument]) {
         {
             let mut inner = self.inner.lock().expect("interest lock");
-            inner.known = instruments
-                .iter()
-                .flat_map(|instrument| {
-                    let mut keys = vec![
-                        instrument.name.to_uppercase(),
-                        oanda::from_instrument(&instrument.name),
-                    ];
+            for instrument in instruments {
+                let id = if source == SourceId::Oanda {
+                    // OANDA's terminal id drops the underscore (`EUR_USD` →
+                    // `EURUSD`); its stream already speaks the native form.
+                    oanda::from_instrument(&instrument.name)
+                } else {
+                    crate::source::VenueSymbol {
+                        source,
+                        symbol: instrument.name.clone(),
+                    }
+                    .format()
+                };
+                let known = Known {
+                    source,
+                    native: instrument.name.clone(),
+                    id: id.clone(),
+                    decimals: instrument.display_precision,
+                };
+                let mut keys = vec![id];
+                if source == SourceId::Oanda {
+                    keys.push(instrument.name.to_uppercase());
                     let display = instrument
                         .display_name
                         .replace(['/', ' '], "")
@@ -159,14 +190,11 @@ impl Interest {
                     if !display.is_empty() {
                         keys.push(display);
                     }
-                    let known = Known {
-                        source: crate::source::SourceId::Oanda,
-                        instrument: instrument.name.clone(),
-                        decimals: instrument.display_precision,
-                    };
-                    keys.into_iter().map(move |key| (key, known.clone()))
-                })
-                .collect();
+                }
+                for key in keys {
+                    inner.known.insert(key.to_uppercase(), known.clone());
+                }
+            }
         }
         self.bump();
     }
@@ -179,17 +207,36 @@ impl Interest {
 
     /// The source and its native symbol for a terminal symbol, or `None` when
     /// the fetched lists do not contain it (no naming-rule guessing).
-    pub fn source_of(&self, symbol: &str) -> Option<(crate::source::SourceId, String)> {
+    pub fn source_of(&self, symbol: &str) -> Option<(SourceId, String)> {
         self.inner
             .lock()
             .expect("interest lock")
             .resolve(symbol)
-            .map(|known| (known.source, known.instrument))
+            .map(|known| (known.source, known.native))
     }
 
-    /// The instrument for a terminal symbol, or `None` when it is not tradable.
+    /// Source, native symbol and terminal id, in one resolution.
+    pub fn entry(&self, symbol: &str) -> Option<(SourceId, String, String)> {
+        self.inner
+            .lock()
+            .expect("interest lock")
+            .resolve(symbol)
+            .map(|known| (known.source, known.native, known.id))
+    }
+
+    /// The venue's spelling of a terminal symbol, or `None` when it is not
+    /// tradable (not in a fetched list, or halted there).
     pub fn instrument(&self, symbol: &str) -> Option<String> {
         self.source_of(symbol).map(|(_, instrument)| instrument)
+    }
+
+    /// The terminal id for any accepted spelling; this is what ticks carry.
+    pub fn id_of(&self, symbol: &str) -> Option<String> {
+        self.inner
+            .lock()
+            .expect("interest lock")
+            .resolve(symbol)
+            .map(|known| known.id)
     }
 
     /// Price decimals for a symbol, from the instrument list.
@@ -208,9 +255,11 @@ impl Interest {
             for symbol in instruments {
                 match inner.resolve(symbol) {
                     Some(known) => {
-                        *inner.clients.entry(known.instrument).or_default() += 1;
+                        *inner.clients.entry(known.id).or_default() += 1;
                     }
-                    None => tracing::warn!(%symbol, "unknown symbol ignored"),
+                    // A suspended listing (Binance `BREAK`, Bybit `Closed`) is
+                    // not in the list, so it lands here too.
+                    None => tracing::warn!(%symbol, "unknown or halted symbol ignored"),
                 }
             }
         }
@@ -221,7 +270,7 @@ impl Interest {
         {
             let mut inner = self.inner.lock().expect("interest lock");
             for symbol in instruments {
-                let Some(key) = inner.resolve(symbol).map(|known| known.instrument) else {
+                let Some(key) = inner.resolve(symbol).map(|known| known.id) else {
                     continue;
                 };
                 match inner.clients.get_mut(&key) {
@@ -235,33 +284,56 @@ impl Interest {
         self.bump();
     }
 
+    /// Every wanted instrument, native spelling, across sources.
     pub fn all(&self) -> Vec<String> {
         let inner = self.inner.lock().expect("interest lock");
         let mut all = BTreeSet::new();
         for raw in &inner.base {
             if let Some(known) = inner.resolve(raw) {
-                all.insert(known.instrument);
+                all.insert(known.native);
             }
         }
         for key in inner.clients.keys() {
             if let Some(known) = inner.resolve(key) {
-                all.insert(known.instrument);
+                all.insert(known.native);
             }
         }
         all.into_iter().collect()
     }
 
-    /// Whether `OCD_SYMBOLS` asked for this instrument (the M1 cache set).
+    /// The wanted instruments of one source, native spelling. Each venue gets
+    /// its own supervisor, so a Bybit outage cannot touch Binance's stream.
+    pub fn all_for(&self, source: SourceId) -> Vec<String> {
+        let inner = self.inner.lock().expect("interest lock");
+        let mut all = BTreeSet::new();
+        for raw in &inner.base {
+            if let Some(known) = inner.resolve(raw) {
+                if known.source == source {
+                    all.insert(known.native);
+                }
+            }
+        }
+        for key in inner.clients.keys() {
+            if let Some(known) = inner.resolve(key) {
+                if known.source == source {
+                    all.insert(known.native);
+                }
+            }
+        }
+        all.into_iter().collect()
+    }
+
+    /// Whether `OCD_SYMBOLS`/`OCD_CRYPTO_SYMBOLS` asked for this instrument
+    /// (the M1 cache set).
     pub fn is_base(&self, symbol: &str) -> bool {
         let inner = self.inner.lock().expect("interest lock");
         let Some(known) = inner.resolve(symbol) else {
             return false;
         };
-        inner.base.iter().any(|raw| {
-            inner
-                .resolve(raw)
-                .is_some_and(|base| base.instrument == known.instrument)
-        })
+        inner
+            .base
+            .iter()
+            .any(|raw| inner.resolve(raw).is_some_and(|base| base.id == known.id))
     }
 
     /// A receiver whose `changed()` fires only for later changes.
@@ -274,24 +346,27 @@ impl Interest {
     }
 }
 
-/// Fetch the instrument list until it succeeds, with capped backoff. Until it
-/// lands `Interest` resolves nothing, so no guessed symbol reaches OANDA (24.4).
+/// Fetch one source's instrument list until it succeeds, with capped backoff.
+/// Until it lands `Interest` resolves nothing from that source, so no guessed
+/// symbol reaches the venue (24.4).
 pub async fn learn_instruments(
-    client: &oanda::OandaClient,
+    source: &dyn MarketSource,
     interest: &Interest,
     base: Duration,
     cap: Duration,
 ) {
     let mut backoff = Backoff::new(base, cap);
     loop {
-        match client.instruments().await {
+        match source.instruments().await {
             Ok(instruments) => {
-                interest.set_instruments(&instruments);
+                interest.set_source_instruments(source.id(), &instruments);
                 return;
             }
             Err(error) => {
                 let delay = backoff.delay();
                 tracing::warn!(
+                    source = source.id().venue(),
+                    market = source.id().market(),
                     %error,
                     retry_in_secs = delay.as_secs(),
                     "instrument list unavailable"
@@ -305,7 +380,9 @@ pub async fn learn_instruments(
 // ── Stream source ─────────────────────────────────────────
 
 pub trait PriceSource: Send + Sync + 'static {
-    /// Shown in the reconnect warnings: one supervisor per venue.
+    /// Which venue this stream belongs to: one supervisor per source.
+    fn id(&self) -> SourceId;
+    /// Shown in the reconnect warnings.
     fn name(&self) -> &'static str;
     fn connect(&self, instruments: Vec<String>) -> BoxFuture<Result<LineFeed, String>>;
     /// One wire line → a tick, or `None` for heartbeats and other chatter.
@@ -364,6 +441,10 @@ impl OandaPricing {
 }
 
 impl PriceSource for OandaPricing {
+    fn id(&self) -> SourceId {
+        SourceId::Oanda
+    }
+
     fn name(&self) -> &'static str {
         "OANDA"
     }
@@ -506,8 +587,8 @@ const SETTLE: Duration = Duration::from_secs(2);
 /// base delay again instead of inheriting a flapping connection's backoff.
 const HEALTHY_AFTER: Duration = Duration::from_secs(60);
 
-pub struct Pricing<S> {
-    source: S,
+pub struct Pricing {
+    source: std::sync::Arc<dyn PriceSource>,
     state: AppState,
     heartbeat: Duration,
     backoff: Backoff,
@@ -515,8 +596,13 @@ pub struct Pricing<S> {
     healthy_after: Duration,
 }
 
-impl<S: PriceSource> Pricing<S> {
-    pub fn new(source: S, state: AppState, heartbeat: Duration, backoff: Backoff) -> Self {
+impl Pricing {
+    pub fn new(
+        source: std::sync::Arc<dyn PriceSource>,
+        state: AppState,
+        heartbeat: Duration,
+        backoff: Backoff,
+    ) -> Self {
         Self {
             source,
             state,
@@ -540,18 +626,19 @@ impl<S: PriceSource> Pricing<S> {
 
     pub async fn run(mut self) {
         let interest = self.state.interest();
+        let source_id = self.source.id();
         let mut changes = interest.watch();
         loop {
-            let instruments = interest.all();
+            let instruments = interest.all_for(source_id);
             if instruments.is_empty() {
-                self.state.set_oanda_state(LinkState::Down);
+                self.state.set_state(source_id, LinkState::Down);
                 let _ = changes.changed().await;
                 continue;
             }
 
             match self.source.connect(instruments.clone()).await {
                 Ok(mut feed) => {
-                    self.state.set_oanda_state(LinkState::Connected);
+                    self.state.set_state(source_id, LinkState::Connected);
                     let opened = Instant::now();
                     let end = self.consume(&mut feed, &mut changes, &instruments).await;
                     reset_backoff_when_healthy(
@@ -563,7 +650,7 @@ impl<S: PriceSource> Pricing<S> {
                         // A symbol was added or removed: wait for the burst to
                         // finish, then reconnect with the new set. The stream
                         // itself was fine, so no backoff.
-                        self.state.set_oanda_state(LinkState::Reconnecting);
+                        self.state.set_state(source_id, LinkState::Reconnecting);
                         settle(&mut changes, self.settle).await;
                         continue;
                     }
@@ -573,13 +660,26 @@ impl<S: PriceSource> Pricing<S> {
                 }
             }
 
-            self.state.set_oanda_state(LinkState::Reconnecting);
+            self.state.set_state(source_id, LinkState::Reconnecting);
             let delay = self.backoff.delay();
             tokio::select! {
                 _ = tokio::time::sleep(delay) => {}
                 _ = changes.changed() => {}
             }
         }
+    }
+
+    /// Native stream name → terminal id, falling back to the native name for
+    /// anything the list does not know yet.
+    fn identify(&self, native: &str) -> String {
+        if let Some(id) = self.state.interest().id_of(native) {
+            return id;
+        }
+        crate::source::VenueSymbol {
+            source: self.source.id(),
+            symbol: native.to_owned(),
+        }
+        .format()
     }
 
     async fn consume(
@@ -596,15 +696,17 @@ impl<S: PriceSource> Pricing<S> {
                     }
                     // A refcount update can leave the effective set untouched;
                     // reconnecting then would churn the shared stream.
-                    if self.state.interest().all().as_slice() != current {
+                    if self.state.interest().all_for(self.source.id()).as_slice() != current {
                         return StreamEnd::SetChanged;
                     }
                 }
                 line = tokio::time::timeout(self.heartbeat, feed.recv()) => match line {
                     Ok(Some(Ok(line))) => {
                         if let Some(tick) = self.source.parse(&line) {
+                            // Ticks carry the terminal id; native names are
+                            // not unique across venues (`BTCUSDT`).
                             self.state.announce(ServerEvent::Tick {
-                                instrument: tick.instrument,
+                                instrument: self.identify(&tick.instrument),
                                 bid: tick.bid,
                                 ask: tick.ask,
                                 ts: tick.ts,
@@ -742,7 +844,7 @@ mod tests {
         let calls = source.calls.clone();
         let running = tokio::spawn(
             Pricing::new(
-                source,
+                std::sync::Arc::new(source),
                 state,
                 Duration::from_millis(200),
                 Backoff::new(Duration::from_millis(1), Duration::from_millis(5)),
@@ -750,10 +852,15 @@ mod tests {
             .run(),
         );
 
-        next_matching(
-            &mut events,
-            |event| matches!(event, ServerEvent::State { oanda } if *oanda == LinkState::Connected),
-        )
+        next_matching(&mut events, |event| {
+            matches!(
+                event,
+                ServerEvent::State { sources }
+                    if sources.iter().any(|(id, state)| {
+                        *id == SourceId::Oanda && *state == LinkState::Connected
+                    })
+            )
+        })
         .await;
 
         assert_eq!(calls.lock().expect("calls")[0], ["DE30_EUR", "EUR_USD"]);
@@ -795,7 +902,7 @@ mod tests {
 
         let running = tokio::spawn(
             Pricing::new(
-                source,
+                std::sync::Arc::new(source),
                 state.clone(),
                 Duration::from_millis(200),
                 Backoff::new(Duration::from_millis(1), Duration::from_millis(5)),
@@ -804,10 +911,15 @@ mod tests {
             .run(),
         );
 
-        next_matching(
-            &mut events,
-            |event| matches!(event, ServerEvent::State { oanda } if *oanda == LinkState::Connected),
-        )
+        next_matching(&mut events, |event| {
+            matches!(
+                event,
+                ServerEvent::State { sources }
+                    if sources.iter().any(|(id, state)| {
+                        *id == SourceId::Oanda && *state == LinkState::Connected
+                    })
+            )
+        })
         .await;
 
         // The second tab opens and closes the same symbol: the set is unchanged.
@@ -833,7 +945,7 @@ mod tests {
 
         let running = tokio::spawn(
             Pricing::new(
-                source,
+                std::sync::Arc::new(source),
                 state.clone(),
                 Duration::from_millis(200),
                 Backoff::new(Duration::from_millis(1), Duration::from_millis(5)),
@@ -842,10 +954,15 @@ mod tests {
             .run(),
         );
 
-        next_matching(
-            &mut events,
-            |event| matches!(event, ServerEvent::State { oanda } if *oanda == LinkState::Connected),
-        )
+        next_matching(&mut events, |event| {
+            matches!(
+                event,
+                ServerEvent::State { sources }
+                    if sources.iter().any(|(id, state)| {
+                        *id == SourceId::Oanda && *state == LinkState::Connected
+                    })
+            )
+        })
         .await;
 
         // A burst: the real change plus a refcount blip that cancels out.
@@ -853,10 +970,15 @@ mod tests {
         state.interest().add(&["EURUSD".to_owned()]);
         state.interest().remove(&["EURUSD".to_owned()]);
 
-        next_matching(
-            &mut events,
-            |event| matches!(event, ServerEvent::State { oanda } if *oanda == LinkState::Connected),
-        )
+        next_matching(&mut events, |event| {
+            matches!(
+                event,
+                ServerEvent::State { sources }
+                    if sources.iter().any(|(id, state)| {
+                        *id == SourceId::Oanda && *state == LinkState::Connected
+                    })
+            )
+        })
         .await;
 
         let calls = calls.lock().expect("calls");
@@ -873,6 +995,10 @@ mod tests {
     }
 
     impl PriceSource for FakeSource {
+        fn id(&self) -> SourceId {
+            SourceId::Oanda
+        }
+
         fn name(&self) -> &'static str {
             "fake"
         }
@@ -935,7 +1061,7 @@ mod tests {
 
         let running = tokio::spawn(
             Pricing::new(
-                source,
+                std::sync::Arc::new(source),
                 state,
                 Duration::from_millis(200),
                 Backoff::new(Duration::from_millis(1), Duration::from_millis(5)),
@@ -943,10 +1069,15 @@ mod tests {
             .run(),
         );
 
-        next_matching(
-            &mut events,
-            |event| matches!(event, ServerEvent::State { oanda } if *oanda == LinkState::Connected),
-        )
+        next_matching(&mut events, |event| {
+            matches!(
+                event,
+                ServerEvent::State { sources }
+                    if sources.iter().any(|(id, state)| {
+                        *id == SourceId::Oanda && *state == LinkState::Connected
+                    })
+            )
+        })
         .await;
 
         first
@@ -961,13 +1092,24 @@ mod tests {
         // Dropping the sender closes the feed, as a dropped connection would.
         drop(first);
         next_matching(&mut events, |event| {
-            matches!(event, ServerEvent::State { oanda } if *oanda == LinkState::Reconnecting)
+            matches!(
+                event,
+                ServerEvent::State { sources }
+                    if sources.iter().any(|(id, state)| {
+                        *id == SourceId::Oanda && *state == LinkState::Reconnecting
+                    })
+            )
         })
         .await;
-        next_matching(
-            &mut events,
-            |event| matches!(event, ServerEvent::State { oanda } if *oanda == LinkState::Connected),
-        )
+        next_matching(&mut events, |event| {
+            matches!(
+                event,
+                ServerEvent::State { sources }
+                    if sources.iter().any(|(id, state)| {
+                        *id == SourceId::Oanda && *state == LinkState::Connected
+                    })
+            )
+        })
         .await;
 
         let calls = calls.lock().expect("calls");

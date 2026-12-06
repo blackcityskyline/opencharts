@@ -34,6 +34,7 @@ use auth::FailureWindow;
 use notifier::Notifier;
 use oanda::OandaClient;
 use pricing::{Interest, LinkState};
+use source::{MarketSource, SourceId};
 
 /// Everything a `/ws` socket can receive. One channel for kv, ticks and the
 /// upstream state, so a tab sees them in the order they happened.
@@ -49,8 +50,9 @@ pub enum ServerEvent {
         ask: f64,
         ts: i64,
     },
+    /// Every source's link state; one venue going down leaves the rest alone.
     State {
-        oanda: LinkState,
+        sources: Vec<(SourceId, LinkState)>,
     },
     Alert {
         id: i64,
@@ -70,7 +72,8 @@ pub struct AppState {
     pub(crate) password: Arc<str>,
     pub(crate) failures: Arc<Mutex<HashMap<IpAddr, FailureWindow>>>,
     interest: Interest,
-    oanda_state: Arc<Mutex<LinkState>>,
+    sources: Arc<Mutex<HashMap<SourceId, Arc<dyn MarketSource>>>>,
+    states: Arc<Mutex<HashMap<SourceId, LinkState>>>,
     oanda: Arc<Mutex<Option<OandaClient>>>,
     pub(crate) trusted_proxies: Arc<str>,
     /// A `/ws` socket that sends nothing for this long is dropped.
@@ -87,7 +90,8 @@ impl AppState {
             password: password.into().into(),
             failures: Arc::new(Mutex::new(HashMap::new())),
             interest: Interest::default(),
-            oanda_state: Arc::new(Mutex::new(LinkState::Down)),
+            sources: Arc::new(Mutex::new(HashMap::new())),
+            states: Arc::new(Mutex::new(HashMap::new())),
             oanda: Arc::new(Mutex::new(None)),
             trusted_proxies: std::env::var("OCD_TRUSTED_PROXIES")
                 .unwrap_or_else(|_| auth::DEFAULT_TRUSTED_PROXIES.to_owned())
@@ -109,7 +113,28 @@ impl AppState {
     }
 
     pub fn set_oanda(&self, client: OandaClient) {
-        *self.oanda.lock().expect("oanda lock") = Some(client);
+        *self.oanda.lock().expect("oanda lock") = Some(client.clone());
+        self.add_source(Arc::new(source::OandaSource::new(client)));
+    }
+
+    /// Register a REST source; `/api/symbols` and `/api/candles` route by it.
+    pub fn add_source(&self, source: Arc<dyn MarketSource>) {
+        self.sources
+            .lock()
+            .expect("sources lock")
+            .insert(source.id(), source);
+    }
+
+    pub fn source(&self, id: SourceId) -> Option<Arc<dyn MarketSource>> {
+        self.sources.lock().expect("sources lock").get(&id).cloned()
+    }
+
+    /// Installed sources in a stable order: OANDA, then the venues.
+    pub fn sources(&self) -> Vec<Arc<dyn MarketSource>> {
+        let sources = self.sources.lock().expect("sources lock");
+        let mut all: Vec<Arc<dyn MarketSource>> = sources.values().cloned().collect();
+        all.sort_by_key(|source| ORDER.iter().position(|id| *id == source.id()));
+        all
     }
 
     /// How long a websocket may go silent before the server drops it.
@@ -143,13 +168,26 @@ impl AppState {
         self.events.subscribe()
     }
 
-    pub(crate) fn set_oanda_state(&self, state: LinkState) {
-        *self.oanda_state.lock().expect("oanda state lock") = state;
-        self.announce(ServerEvent::State { oanda: state });
+    pub(crate) fn set_state(&self, source: SourceId, state: LinkState) {
+        let mut states = self.states.lock().expect("states lock");
+        if states.get(&source).copied() == Some(state) {
+            return;
+        }
+        states.insert(source, state);
+        let snapshot = Self::snapshot(&states);
+        drop(states);
+        self.announce(ServerEvent::State { sources: snapshot });
     }
 
-    pub(crate) fn oanda_state(&self) -> LinkState {
-        *self.oanda_state.lock().expect("oanda state lock")
+    pub(crate) fn states(&self) -> Vec<(SourceId, LinkState)> {
+        Self::snapshot(&self.states.lock().expect("states lock"))
+    }
+
+    fn snapshot(states: &HashMap<SourceId, LinkState>) -> Vec<(SourceId, LinkState)> {
+        let mut snapshot: Vec<(SourceId, LinkState)> =
+            states.iter().map(|(id, state)| (*id, *state)).collect();
+        snapshot.sort_by_key(|(id, _)| ORDER.iter().position(|order| *order == *id));
+        snapshot
     }
 }
 
@@ -183,6 +221,15 @@ pub fn app(state: AppState) -> Router {
         .nest("/api", protected)
         .with_state(state)
 }
+
+/// Source order everywhere a client sees a list.
+const ORDER: [SourceId; 5] = [
+    SourceId::Oanda,
+    SourceId::BinanceSpot,
+    SourceId::BinancePerp,
+    SourceId::BybitSpot,
+    SourceId::BybitLinear,
+];
 
 async fn health() -> Json<Health> {
     Json(Health {

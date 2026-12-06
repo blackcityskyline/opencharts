@@ -83,6 +83,7 @@ the port follows.
 | `OCD_TRUSTED_PROXIES` | CIDR list whose `X-Real-IP` is honoured; default loopback + docker/private ranges |
 | `OANDA_TOKEN`, `OANDA_ACCOUNT_ID`, `OANDA_ENV` | `practice` only; refuse `live` |
 | `OCD_SYMBOLS` | symbols to stream 24/7 (OANDA form, `EUR_USD,XAU_USD,…`) |
+| `OCD_CRYPTO_SYMBOLS` | crypto always-on set, terminal ids (`binance:BTCUSDT,bybit:BTCUSDT.P`); default `binance:BTCUSDT`, `binance:BTCUSDT.P`, `bybit:BTCUSDT`, `bybit:BTCUSDT.P` |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | notifier; absent = notifier off |
 | `OCD_PUBLIC_URL` | base URL put in notification links |
 | `VAPID_PRIVATE_KEY`, `VAPID_PUBLIC_KEY` | Web Push signing (PEM or base64url); absent = push off |
@@ -152,7 +153,11 @@ this browser, not the account.
 
 ### Market data
 
-- `GET /api/symbols` → the same `Symbol[]` the OANDA adapter returns today
+- `GET /api/symbols` → the same `Symbol[]` the OANDA adapter returns today,
+  unioned over every configured venue and carrying `source` (`oanda`,
+  `binance`, `bybit`) and `market` (`fx`, `spot`, `perp`). A listing the venue
+  reports as not trading is not in the list. One venue failing logs and leaves
+  the others in the reply.
 - The M1 cache stores only closed OANDA bars and answers only when it covers
   the whole requested window; otherwise the request goes upstream. A stream
   reconnect backfills the missed minutes from OANDA.
@@ -168,16 +173,20 @@ One socket per tab, JSON messages, server → client:
 - `{"t":"tick","symbol","bid","ask","ts"}`
 - `{"t":"kv","key","rev"}` — another device changed a key
 - `{"t":"alert","id","symbol","kind","price","ts","message"}`
-- `{"t":"state","oanda":"connected|reconnecting|down"}`
+- `{"t":"state","oanda":"connected|reconnecting|down","sources":{"binance:spot":"connected",…}}`
+  — `oanda` is kept for the client that only knows one venue; `sources` covers
+  every stream, one entry per `venue:market`.
 
 Client → server: `{"t":"interest","symbols":[...]}` (maps
 `setSymbolInterest`). Heartbeat ping every 20 s; the client reconnects with
 backoff and re-sends interest. A socket silent for 60 s, or one that falls
 behind the server's event buffer, is closed: the client reconnects and resyncs
 rather than silently missing a change. The instrument list fetched at startup maps
-terminal symbols to OANDA names (`DE30EUR` → `DE30_EUR`); a symbol missing
-from it is dropped with a warning instead of breaking the stream for every
-tab.
+terminal symbols to the venue's spelling (`DE30EUR` → `DE30_EUR`,
+`bybit:BTCUSDT.P` → `BTCUSDT`); a symbol missing from the lists — unknown, or
+halted at the venue — is dropped with a warning instead of breaking the stream
+for every tab. Ticks and alerts carry the terminal id (`bybit:BTCUSDT.P`), so
+a native `BTCUSDT` never has to be guessed between venues.
 
 ### Alerts
 

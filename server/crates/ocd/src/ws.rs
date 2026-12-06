@@ -22,8 +22,9 @@ use serde::Deserialize;
 use tokio::sync::broadcast::{error::RecvError, Receiver};
 
 use crate::{
-    auth, oanda,
+    auth,
     pricing::{Interest, LinkState},
+    source::SourceId,
     AppState, ServerEvent,
 };
 
@@ -47,9 +48,9 @@ pub async fn handler(
     // first poll is missed (the channel buffers while the callback starts).
     let events = state.subscribe();
     let interest = state.interest();
-    let oanda_state = state.oanda_state();
+    let states = state.states();
     let idle = state.ws_idle;
-    ws.on_upgrade(move |socket| run(socket, events, interest, oanda_state, idle))
+    ws.on_upgrade(move |socket| run(socket, events, interest, states, idle))
 }
 
 /// The session is gone: tell the browser with an application close code so the
@@ -74,11 +75,11 @@ async fn run(
     mut socket: WebSocket,
     mut events: Receiver<ServerEvent>,
     interest: Interest,
-    initial_state: LinkState,
+    initial_states: Vec<(SourceId, LinkState)>,
     idle: Duration,
 ) {
     let mut watched: HashSet<String> = HashSet::new();
-    if !send_state(&mut socket, initial_state).await {
+    if !send_state(&mut socket, &initial_states).await {
         return;
     }
 
@@ -168,13 +169,13 @@ fn outgoing(event: Result<ServerEvent, RecvError>, watched: &HashSet<String>) ->
             }
             Outgoing::Send(serde_json::json!({
                 "t": "tick",
-                "symbol": oanda::from_instrument(&instrument),
+                "symbol": instrument,
                 "bid": bid,
                 "ask": ask,
                 "ts": ts,
             }))
         }
-        Ok(ServerEvent::State { oanda: state }) => Outgoing::Send(state_message(state)),
+        Ok(ServerEvent::State { sources }) => Outgoing::Send(state_message(&sources)),
         Ok(ServerEvent::Alert {
             id,
             symbol,
@@ -206,7 +207,15 @@ fn set_interest(interest: &Interest, watched: &mut HashSet<String>, text: &str) 
     let next: HashSet<String> = message
         .symbols
         .iter()
-        .filter_map(|symbol| interest.instrument(symbol))
+        .filter_map(|symbol| {
+            let id = interest.id_of(symbol);
+            if id.is_none() {
+                // Unknown, or a listing the venue has suspended: same answer
+                // as a symbol that does not exist, and it is not streamed.
+                tracing::warn!(%symbol, "interest ignored: symbol is not tradable");
+            }
+            id
+        })
         .collect();
     let added: Vec<String> = next.difference(watched).cloned().collect();
     let removed: Vec<String> = watched.difference(&next).cloned().collect();
@@ -226,17 +235,35 @@ async fn send(socket: &mut WebSocket, message: serde_json::Value) -> bool {
         .is_ok()
 }
 
-fn state_message(state: LinkState) -> serde_json::Value {
-    serde_json::json!({ "t": "state", "oanda": state.as_str() })
+/// `oanda` stays for the client that only knows one venue; `sources` is keyed
+/// `venue:market` and covers both venues once crypto is on (25.9).
+fn state_message(states: &[(SourceId, LinkState)]) -> serde_json::Value {
+    let mut sources = serde_json::Map::new();
+    for (id, state) in states {
+        sources.insert(
+            format!("{}:{}", id.venue(), id.market()),
+            state.as_str().into(),
+        );
+    }
+    let oanda = states
+        .iter()
+        .find(|(id, _)| *id == SourceId::Oanda)
+        .map_or(LinkState::Down, |(_, state)| *state);
+    serde_json::json!({
+        "t": "state",
+        "oanda": oanda.as_str(),
+        "sources": sources,
+    })
 }
 
-async fn send_state(socket: &mut WebSocket, state: LinkState) -> bool {
-    send(socket, state_message(state)).await
+async fn send_state(socket: &mut WebSocket, states: &[(SourceId, LinkState)]) -> bool {
+    send(socket, state_message(states)).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::oanda;
 
     #[tokio::test]
     async fn a_lagged_receiver_closes_instead_of_skipping() {
@@ -284,8 +311,9 @@ mod tests {
             r#"{"t":"interest","symbols":["DE30EUR","WTICOUSD"]}"#,
         );
 
-        assert!(watched.contains("DE30_EUR"), "DE30EUR → DE30_EUR");
-        assert!(watched.contains("WTICO_USD"), "WTICOUSD → WTICO_USD");
+        // Sockets hold terminal ids; the venue spelling is REST/stream only.
+        assert!(watched.contains("DE30EUR"), "DE30EUR resolves");
+        assert!(watched.contains("WTICOUSD"), "WTICOUSD resolves");
         assert_eq!(interest.all(), ["DE30_EUR", "WTICO_USD"]);
     }
 

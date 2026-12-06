@@ -275,6 +275,17 @@ async fn backfill_gaps(client: OandaClient, state: AppState, instruments: Vec<St
 async fn append_on_close(client: OandaClient, state: AppState, instruments: Vec<String>) {
     let mut events = state.subscribe();
     let mut aggregator = M1Aggregator::default();
+    // Ticks carry terminal ids (`EURUSD`), the cache uses OANDA's spelling
+    // (`EUR_USD`): map one to the other once.
+    let wanted: std::collections::HashMap<String, String> = instruments
+        .iter()
+        .filter_map(|native| {
+            state
+                .interest()
+                .id_of(native)
+                .map(|id| (id, native.clone()))
+        })
+        .collect();
     loop {
         let event = match events.recv().await {
             Ok(event) => event,
@@ -282,10 +293,11 @@ async fn append_on_close(client: OandaClient, state: AppState, instruments: Vec<
             Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
         };
         if matches!(
-            event,
-            ServerEvent::State {
-                oanda: LinkState::Connected
-            }
+            &event,
+            ServerEvent::State { sources }
+                if sources.iter().any(|(id, state)| {
+                    *id == crate::source::SourceId::Oanda && *state == LinkState::Connected
+                })
         ) {
             tokio::spawn(backfill_gaps(
                 client.clone(),
@@ -303,11 +315,11 @@ async fn append_on_close(client: OandaClient, state: AppState, instruments: Vec<
         else {
             continue;
         };
-        if !instruments.contains(&instrument) {
+        let Some(native) = wanted.get(&instrument).cloned() else {
             continue;
-        }
+        };
         let tick = Tick {
-            instrument,
+            instrument: native,
             bid,
             ask,
             ts: if ts > 0 { ts } else { now_seconds() },

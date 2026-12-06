@@ -280,7 +280,7 @@ async fn a_crossing_notifies_with_the_built_rounded_text() {
     for (bid, ts) in [(1.19, 1_000), (1.21, 11 * 3_600 + 32 * 60)] {
         engine
             .handle(ServerEvent::Tick {
-                instrument: "EUR_USD".to_owned(),
+                instrument: "EURUSD".to_owned(),
                 bid,
                 ask: bid,
                 ts,

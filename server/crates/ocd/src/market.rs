@@ -1,8 +1,9 @@
 //! Market-data endpoints (docs/BACKEND.md → Market data).
 //!
-//! `/api/symbols` and `/api/candles` proxy OANDA so the browser never holds the
-//! token. M1 candles for `OCD_SYMBOLS` come from the SQLite cache; everything
-//! else, and any Miss, goes upstream with the same paging rule as the client.
+//! `/api/symbols` and `/api/candles` proxy every configured venue so the
+//! browser never holds a token. M1 candles for the tracked OANDA symbols come
+//! from the SQLite cache; everything else, and any Miss, goes upstream through
+//! the source the resolver picks (docs/ROADMAP.md → 25.8).
 
 use axum::{
     extract::{Query, State},
@@ -29,11 +30,38 @@ pub struct CandleQuery {
 }
 
 pub async fn symbols(State(state): State<AppState>) -> Result<Json<Vec<Symbol>>, ApiError> {
-    let client = state.oanda().ok_or_else(not_configured)?;
-    let symbols = client
-        .symbols()
-        .await
-        .map_err(|error| upstream("symbols", error))?;
+    let sources = state.sources();
+    if sources.is_empty() {
+        return Err(not_configured());
+    }
+    // One venue failing (a regional block, a 5xx) must not empty the list:
+    // log it and serve the rest.
+    let mut symbols = Vec::new();
+    let mut served = 0;
+    let mut last_error = None;
+    for source in sources {
+        match source.instruments().await {
+            Ok(instruments) => {
+                symbols.extend(source.symbols(&instruments));
+                served += 1;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    source = source.id().venue(),
+                    market = source.id().market(),
+                    %error,
+                    "instrument list unavailable"
+                );
+                last_error = Some(error);
+            }
+        }
+    }
+    if served == 0 {
+        return Err(upstream(
+            "symbols",
+            last_error.unwrap_or_else(|| "no source answered".to_owned()),
+        ));
+    }
     Ok(Json(symbols))
 }
 
@@ -44,11 +72,15 @@ pub async fn candles(
     let Some(granularity) = oanda::granularity(&query.timeframe) else {
         return Err(unknown_timeframe(&query.timeframe));
     };
-    let Some(instrument) = state.interest().instrument(&query.symbol) else {
+    // The resolver names the source; a halted listing is not in it, so it is
+    // rejected exactly like a symbol that does not exist (24.4, 25.8).
+    let Some((source_id, instrument, _)) = state.interest().entry(&query.symbol) else {
         return Err(unknown_symbol(&query.symbol));
     };
-
-    if granularity == "M1" && state.interest().is_base(&instrument) {
+    if source_id == crate::source::SourceId::Oanda
+        && granularity == "M1"
+        && state.interest().is_base(&instrument)
+    {
         let cached = candles::read(
             &state.pool,
             &instrument,
@@ -69,7 +101,10 @@ pub async fn candles(
         }
     }
 
-    let client = state.oanda().ok_or_else(not_configured)?;
+    let source = state.source(source_id).ok_or_else(not_configured)?;
+    if !source.accepts(&query.timeframe) {
+        return Err(unknown_timeframe(&query.timeframe));
+    }
     let request = CandleRequest {
         instrument,
         timeframe: query.timeframe,
@@ -77,10 +112,10 @@ pub async fn candles(
         from_ms: query.from_ms,
         to_ms: query.to_ms,
     };
-    let candles = client
-        .candles(&request)
+    let candles = source
+        .candles(request)
         .await
-        .map_err(|error| upstream("candles", error))?;
+        .map_err(|error| upstream("candles", error.to_owned()))?;
     Ok(Json(candles))
 }
 
@@ -88,7 +123,7 @@ fn unknown_symbol(symbol: &str) -> ApiError {
     ApiError::new(
         StatusCode::BAD_REQUEST,
         "unknown_symbol",
-        format!("{symbol} is not in the OANDA instrument list"),
+        format!("{symbol} is not in any instrument list"),
     )
 }
 
@@ -106,16 +141,16 @@ fn unknown_timeframe(timeframe: &str) -> ApiError {
 fn not_configured() -> ApiError {
     ApiError::new(
         StatusCode::SERVICE_UNAVAILABLE,
-        "oanda_not_configured",
-        "OANDA_TOKEN and OANDA_ACCOUNT_ID are not set",
+        "source_not_configured",
+        "no market source is configured for this symbol",
     )
 }
 
-fn upstream(what: &'static str, error: oanda::OandaError) -> ApiError {
-    tracing::error!(%error, "OANDA {what} failed");
+fn upstream(what: &'static str, error: impl std::fmt::Display) -> ApiError {
+    tracing::error!(%error, "market data {what} failed");
     ApiError::new(
         StatusCode::BAD_GATEWAY,
-        "oanda_error",
+        "upstream_error",
         "upstream market data failed",
     )
 }

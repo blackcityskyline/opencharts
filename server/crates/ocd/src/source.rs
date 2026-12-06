@@ -6,11 +6,11 @@
 //! spot, `binance:BTCUSDT.P` is a perpetual (docs/ROADMAP.md → 25.2).
 
 use crate::{
-    oanda::{Candle, CandleRequest, Instrument, OandaClient},
+    oanda::{Candle, CandleRequest, Instrument, OandaClient, Symbol},
     pricing::{BoxFuture, LineFeed, OandaPricing, PriceSource},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SourceId {
     Oanda,
     BinanceSpot,
@@ -98,6 +98,13 @@ impl VenueSymbol {
 pub trait MarketSource: Send + Sync + 'static {
     fn id(&self) -> SourceId;
     fn instruments(&self) -> BoxFuture<Result<Vec<Instrument>, String>>;
+    /// `Instrument` → terminal `Symbol`, decorated with `source` and `market`.
+    fn symbols(&self, instruments: &[Instrument]) -> Vec<Symbol>;
+    /// Whether the venue can serve this chart timeframe. The global list is
+    /// wider: Binance has no `2h`, Bybit has no `3h`.
+    fn accepts(&self, timeframe: &str) -> bool {
+        crate::oanda::granularity(timeframe).is_some()
+    }
     fn candles(&self, request: CandleRequest) -> BoxFuture<Result<Vec<Candle>, String>>;
     fn stream(&self, symbols: Vec<String>) -> BoxFuture<Result<LineFeed, String>>;
 }
@@ -122,6 +129,10 @@ impl OandaSource {
 impl MarketSource for OandaSource {
     fn id(&self) -> SourceId {
         SourceId::Oanda
+    }
+
+    fn symbols(&self, instruments: &[Instrument]) -> Vec<Symbol> {
+        crate::oanda::symbols(instruments)
     }
 
     fn instruments(&self) -> BoxFuture<Result<Vec<Instrument>, String>> {

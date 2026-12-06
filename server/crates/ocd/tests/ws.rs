@@ -281,8 +281,9 @@ async fn a_tab_asking_for_de30_eur_receives_its_ticks() {
     }
     assert_eq!(state.interest().all(), ["DE30_EUR"]);
 
+    // Ticks carry terminal ids; the venue spelling never reaches a socket.
     state.announce(ServerEvent::Tick {
-        instrument: "DE30_EUR".to_owned(),
+        instrument: "DE30EUR".to_owned(),
         bid: 1.0,
         ask: 1.1,
         ts: 5,

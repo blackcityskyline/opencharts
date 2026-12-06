@@ -62,6 +62,7 @@ async fn an_armed_drawing_joins_the_price_stream() {
     store(&state, &horizontal(true)).await;
 
     let engine = Engine::load(state.clone(), vec![]).await.expect("engine");
+    // `all()` is the stream's native set; the engine holds the terminal id.
     assert_eq!(engine_state_symbols(&state), vec!["EUR_USD".to_owned()]);
 
     // Disabling the alert takes the symbol back out.
@@ -86,7 +87,7 @@ async fn a_crossing_is_stored_announced_and_cooled_down() {
     // First tick only primes the previous mid.
     engine
         .handle(ServerEvent::Tick {
-            instrument: "EUR_USD".to_owned(),
+            instrument: "EURUSD".to_owned(),
             bid: 1.19,
             ask: 1.19,
             ts: 1_000,
@@ -96,7 +97,7 @@ async fn a_crossing_is_stored_announced_and_cooled_down() {
     let mut events = state.subscribe();
     engine
         .handle(ServerEvent::Tick {
-            instrument: "EUR_USD".to_owned(),
+            instrument: "EURUSD".to_owned(),
             bid: 1.21,
             ask: 1.21,
             ts: 1_001,
@@ -139,7 +140,7 @@ async fn a_crossing_is_stored_announced_and_cooled_down() {
     // Inside the cooldown the same drawing stays quiet.
     engine
         .handle(ServerEvent::Tick {
-            instrument: "EUR_USD".to_owned(),
+            instrument: "EURUSD".to_owned(),
             bid: 1.19,
             ask: 1.19,
             ts: 1_020,
@@ -147,7 +148,7 @@ async fn a_crossing_is_stored_announced_and_cooled_down() {
         .await;
     engine
         .handle(ServerEvent::Tick {
-            instrument: "EUR_USD".to_owned(),
+            instrument: "EURUSD".to_owned(),
             bid: 1.21,
             ask: 1.21,
             ts: 1_021,
@@ -165,7 +166,7 @@ async fn a_crossing_is_stored_announced_and_cooled_down() {
         .expect("reloaded engine");
     reloaded
         .handle(ServerEvent::Tick {
-            instrument: "EUR_USD".to_owned(),
+            instrument: "EURUSD".to_owned(),
             bid: 1.19,
             ask: 1.19,
             ts: 1_022,
@@ -173,7 +174,7 @@ async fn a_crossing_is_stored_announced_and_cooled_down() {
         .await;
     reloaded
         .handle(ServerEvent::Tick {
-            instrument: "EUR_USD".to_owned(),
+            instrument: "EURUSD".to_owned(),
             bid: 1.21,
             ask: 1.21,
             ts: 1_023,
@@ -188,7 +189,7 @@ async fn a_crossing_is_stored_announced_and_cooled_down() {
     // Past the cooldown it fires again.
     reloaded
         .handle(ServerEvent::Tick {
-            instrument: "EUR_USD".to_owned(),
+            instrument: "EURUSD".to_owned(),
             bid: 1.19,
             ask: 1.19,
             ts: 1_050,
@@ -196,7 +197,7 @@ async fn a_crossing_is_stored_announced_and_cooled_down() {
         .await;
     reloaded
         .handle(ServerEvent::Tick {
-            instrument: "EUR_USD".to_owned(),
+            instrument: "EURUSD".to_owned(),
             bid: 1.21,
             ask: 1.21,
             ts: 1_051,

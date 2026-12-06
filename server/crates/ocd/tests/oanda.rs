@@ -209,8 +209,9 @@ async fn the_instrument_list_is_retried_until_it_arrives() {
     interest.set_base(["DE30EUR".to_owned()]);
     assert!(interest.all().is_empty(), "no fallback before the list");
 
+    let source = ocd::source::OandaSource::new(client);
     ocd::pricing::learn_instruments(
-        &client,
+        &source,
         &interest,
         Duration::from_millis(1),
         Duration::from_millis(5),

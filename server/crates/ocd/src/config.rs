@@ -9,6 +9,25 @@ pub struct Config {
     pub password: String,
     /// `OCD_SYMBOLS`, OANDA form; empty means "only what tabs ask for".
     pub symbols: Vec<String>,
+    /// `OCD_CRYPTO_SYMBOLS`, terminal ids (`binance:BTCUSDT.P`). The default
+    /// lists only contracts that were `TRADING` on the live `exchangeInfo` /
+    /// `instruments-info` on 2026-12-06; a halted one is dropped by the
+    /// resolver anyway because it never enters the fetched list.
+    pub crypto_symbols: Vec<String>,
+}
+
+/// `binance:BTCUSDT`, `bybit:BTCUSDT.P` — the always-on crypto set.
+pub const DEFAULT_CRYPTO_SYMBOLS: &str =
+    "binance:BTCUSDT,binance:BTCUSDT.P,bybit:BTCUSDT,bybit:BTCUSDT.P";
+
+/// Comma-separated, trimmed, empty entries dropped.
+fn list(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|symbol| !symbol.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -38,16 +57,12 @@ impl Config {
                 .unwrap_or_else(|| "/data/ocd.sqlite".to_owned())
                 .into(),
             password,
-            symbols: lookup("OCD_SYMBOLS")
-                .map(|value| {
-                    value
-                        .split(',')
-                        .map(str::trim)
-                        .filter(|symbol| !symbol.is_empty())
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default(),
+            symbols: list(lookup("OCD_SYMBOLS").as_deref().unwrap_or_default()),
+            crypto_symbols: list(
+                lookup("OCD_CRYPTO_SYMBOLS")
+                    .as_deref()
+                    .unwrap_or(DEFAULT_CRYPTO_SYMBOLS),
+            ),
         })
     }
 }
@@ -69,5 +84,29 @@ mod tests {
                 .unwrap();
         assert_eq!(config.bind, "0.0.0.0:8787");
         assert_eq!(config.db, PathBuf::from("/data/ocd.sqlite"));
+        assert!(config.symbols.is_empty());
+        assert_eq!(
+            config.crypto_symbols,
+            [
+                "binance:BTCUSDT",
+                "binance:BTCUSDT.P",
+                "bybit:BTCUSDT",
+                "bybit:BTCUSDT.P"
+            ]
+        );
+    }
+
+    #[test]
+    fn crypto_symbols_are_configurable_and_trimmed() {
+        let config = Config::from_lookup(|key| match key {
+            "OCD_PASSWORD" => Some("secret".to_owned()),
+            "OCD_CRYPTO_SYMBOLS" => Some(" binance:ETHUSDT , ,bybit:ETHUSDT.P ".to_owned()),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(
+            config.crypto_symbols,
+            ["binance:ETHUSDT", "bybit:ETHUSDT.P"]
+        );
     }
 }
