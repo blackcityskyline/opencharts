@@ -18,6 +18,60 @@ use crate::{
 
 pub const SPOT_BASE: &str = "https://api.binance.com";
 pub const SPOT_STREAM: &str = "wss://stream.binance.com:9443";
+pub const PERP_BASE: &str = "https://fapi.binance.com";
+pub const PERP_STREAM: &str = "wss://fstream.binance.com";
+
+/// Spot and USDⓈ-M perpetuals: separate hosts, paths and symbol suffix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinanceMarket {
+    Spot,
+    Perp,
+}
+
+impl BinanceMarket {
+    fn rest_base(self) -> &'static str {
+        match self {
+            Self::Spot => SPOT_BASE,
+            Self::Perp => PERP_BASE,
+        }
+    }
+
+    fn stream_base(self) -> &'static str {
+        match self {
+            Self::Spot => SPOT_STREAM,
+            Self::Perp => PERP_STREAM,
+        }
+    }
+
+    fn exchange_info_path(self) -> &'static str {
+        match self {
+            Self::Spot => "/api/v3/exchangeInfo",
+            Self::Perp => "/fapi/v1/exchangeInfo",
+        }
+    }
+
+    fn klines_path(self) -> &'static str {
+        match self {
+            Self::Spot => "/api/v3/klines",
+            Self::Perp => "/fapi/v1/klines",
+        }
+    }
+
+    /// Perpetual ids carry `.P` (`binance:BTCUSDT.P`).
+    fn suffix(self) -> &'static str {
+        match self {
+            Self::Spot => "",
+            Self::Perp => ".P",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Spot => "Binance spot",
+            Self::Perp => "Binance perp",
+        }
+    }
+}
 
 /// Chart id or OANDA name → the interval Binance spot accepts.
 pub fn interval(timeframe: &str) -> Option<&'static str> {
@@ -89,15 +143,15 @@ fn parse_instruments(body: &str) -> Result<Vec<Instrument>, String> {
         .collect())
 }
 
-/// The terminal `Symbol` for a Binance spot instrument.
-pub fn symbols(instruments: &[Instrument]) -> Vec<Symbol> {
+/// The terminal `Symbol` for a Binance instrument.
+pub fn symbols(instruments: &[Instrument], market: BinanceMarket) -> Vec<Symbol> {
     let mut symbols: Vec<Symbol> = instruments
         .iter()
         .map(|instrument| {
             let tick = 10f64.powi(-(instrument.display_precision as i32));
             Symbol {
-                id: format!("binance:{}", instrument.name),
-                name: format!("binance:{}", instrument.name),
+                id: format!("binance:{}{}", instrument.name, market.suffix()),
+                name: format!("binance:{}{}", instrument.name, market.suffix()),
                 display_name: Some(instrument.display_name.clone()),
                 category: "CRYPTO".to_owned(),
                 contract_size: 1.0,
@@ -157,19 +211,30 @@ fn parse_klines(body: &str) -> Result<Vec<Candle>, String> {
 pub struct BinanceClient {
     http: reqwest::Client,
     base: String,
+    market: BinanceMarket,
 }
 
 impl BinanceClient {
     pub fn spot() -> Self {
-        Self::with_base(SPOT_BASE)
+        Self::new(BinanceMarket::Spot)
+    }
+
+    pub fn perp() -> Self {
+        Self::new(BinanceMarket::Perp)
+    }
+
+    fn new(market: BinanceMarket) -> Self {
+        Self {
+            http: crate::http_client(),
+            base: market.rest_base().to_owned(),
+            market,
+        }
     }
 
     /// Tests point this at a mock instead of the real host.
-    pub fn with_base(base: impl Into<String>) -> Self {
-        Self {
-            http: crate::http_client(),
-            base: base.into(),
-        }
+    pub fn with_base(mut self, base: impl Into<String>) -> Self {
+        self.base = base.into();
+        self
     }
 
     async fn get(&self, path: &str) -> Result<String, String> {
@@ -191,12 +256,12 @@ impl BinanceClient {
     }
 
     pub async fn instruments(&self) -> Result<Vec<Instrument>, String> {
-        let body = self.get("/api/v3/exchangeInfo").await?;
+        let body = self.get(self.market.exchange_info_path()).await?;
         parse_instruments(&body)
     }
 
     pub async fn symbols(&self) -> Result<Vec<Symbol>, String> {
-        Ok(symbols(&self.instruments().await?))
+        Ok(symbols(&self.instruments().await?, self.market))
     }
 
     pub async fn candles(&self, request: &CandleRequest) -> Result<Vec<Candle>, String> {
@@ -204,7 +269,8 @@ impl BinanceClient {
             .ok_or_else(|| format!("binance: unsupported timeframe {}", request.timeframe))?;
         let count = request.limit.unwrap_or(500).clamp(1, 1_000);
         let mut query = format!(
-            "/api/v3/klines?symbol={}&interval={interval}&limit={count}",
+            "{}?symbol={}&interval={interval}&limit={count}",
+            self.market.klines_path(),
             request.instrument
         );
         if let Some(from_ms) = request.from_ms {
@@ -249,27 +315,38 @@ pub fn parse_tick(line: &str) -> Option<Tick> {
     })
 }
 
-/// Binance spot's combined `bookTicker` websocket.
+/// Binance's combined `bookTicker` websocket.
 pub struct BinanceStream {
     endpoint: String,
+    market: BinanceMarket,
 }
 
 impl BinanceStream {
     pub fn spot() -> Self {
-        Self::with_base(SPOT_STREAM)
+        Self::new(BinanceMarket::Spot)
+    }
+
+    pub fn perp() -> Self {
+        Self::new(BinanceMarket::Perp)
+    }
+
+    fn new(market: BinanceMarket) -> Self {
+        Self {
+            endpoint: market.stream_base().to_owned(),
+            market,
+        }
     }
 
     /// Tests point this at a local mock.
-    pub fn with_base(endpoint: impl Into<String>) -> Self {
-        Self {
-            endpoint: endpoint.into(),
-        }
+    pub fn with_base(mut self, endpoint: impl Into<String>) -> Self {
+        self.endpoint = endpoint.into();
+        self
     }
 }
 
 impl PriceSource for BinanceStream {
     fn name(&self) -> &'static str {
-        "Binance spot"
+        self.market.label()
     }
 
     fn parse(&self, line: &str) -> Option<Tick> {
@@ -348,7 +425,7 @@ mod tests {
     #[test]
     fn terminal_symbols_carry_the_venue_prefix() {
         let instruments = parse_instruments(EXCHANGE_INFO).expect("parse");
-        let symbols = symbols(&instruments);
+        let symbols = symbols(&instruments, BinanceMarket::Spot);
         let btc = symbols
             .iter()
             .find(|symbol| symbol.name == "binance:BTCUSDT")
@@ -374,6 +451,50 @@ mod tests {
         assert_eq!(ticks.len(), 6);
         assert!(ticks.iter().any(|tick| tick.instrument == "BTCUSDT"));
         assert!(ticks.iter().any(|tick| tick.instrument == "ETHUSDT"));
+        assert!(ticks
+            .iter()
+            .all(|tick| tick.bid > 0.0 && tick.ask > tick.bid));
+    }
+
+    const PERP_INFO: &str = include_str!("../../../fixtures/binance-perp-exchangeinfo.json");
+    const PERP_KLINES: &str = include_str!("../../../fixtures/binance-perp-klines.json");
+    const PERP_TICKERS: &str = include_str!("../../../fixtures/binance-perp-bookticker.json");
+
+    #[test]
+    fn perp_exchange_info_lists_only_trading_contracts() {
+        let instruments = parse_instruments(PERP_INFO).expect("parse");
+        assert!(instruments.len() > 100);
+        assert!(instruments
+            .iter()
+            .any(|instrument| instrument.name == "BTCUSDT"));
+        // `OMGUSDT` is `SETTLING` in the captured reply.
+        assert!(instruments
+            .iter()
+            .all(|instrument| instrument.name != "OMGUSDT"));
+    }
+
+    #[test]
+    fn perp_symbols_carry_the_perpetual_suffix() {
+        let instruments = parse_instruments(PERP_INFO).expect("parse");
+        let symbols = symbols(&instruments, BinanceMarket::Perp);
+        let btc = symbols
+            .iter()
+            .find(|symbol| symbol.name == "binance:BTCUSDT.P")
+            .expect("binance:BTCUSDT.P");
+        assert_eq!(btc.category, "CRYPTO");
+        assert_eq!(btc.display_name.as_deref(), Some("BTC/USDT"));
+    }
+
+    #[test]
+    fn perp_klines_and_book_tickers_parse() {
+        let candles = parse_klines(PERP_KLINES).expect("parse");
+        assert_eq!(candles.len(), 3);
+        assert_eq!(candles[0].time, 1_796_562_000);
+        assert!(candles[0].open > 0.0);
+
+        let ticks: Vec<Tick> = PERP_TICKERS.lines().filter_map(parse_tick).collect();
+        assert_eq!(ticks.len(), 6);
+        assert!(ticks.iter().any(|tick| tick.instrument == "BTCUSDT"));
         assert!(ticks
             .iter()
             .all(|tick| tick.bid > 0.0 && tick.ask > tick.bid));

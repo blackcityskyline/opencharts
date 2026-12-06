@@ -629,7 +629,7 @@ Rules for this section:
   `server/fixtures/binance-spot-bookticker.json` and parse it in a test. The
   24-hour server-side disconnect is normal and must not log an error. —
   `feat(server): binance spot price stream`
-- [ ] **25.5** Binance **perpetuals** (USDⓈ-M): REST `fapi.binance.com`
+- [x] **25.5** Binance **perpetuals** (USDⓈ-M): REST `fapi.binance.com`
   (`exchangeInfo`, `klines`) and stream `fstream.binance.com`
   (`bookTicker`), ids `binance:BTCUSDT.P`. Separate probe of `fapi`. Own
   captured fixtures (`binance-perp-*.json`); do not reuse the spot ones. —
