@@ -305,12 +305,16 @@ pub async fn learn_instruments(
 // ── Stream source ─────────────────────────────────────────
 
 pub trait PriceSource: Send + Sync + 'static {
+    /// Shown in the reconnect warnings: one supervisor per venue.
+    fn name(&self) -> &'static str;
     fn connect(&self, instruments: Vec<String>) -> BoxFuture<Result<LineFeed, String>>;
+    /// One wire line → a tick, or `None` for heartbeats and other chatter.
+    fn parse(&self, line: &str) -> Option<Tick>;
 }
 
 /// A stream request that waits this long for response headers is dead; the
 /// supervisor reconnects instead of hanging on the old socket (24.7).
-const STREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const STREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Real OANDA `/pricing/stream`.
 pub struct OandaPricing {
@@ -360,6 +364,14 @@ impl OandaPricing {
 }
 
 impl PriceSource for OandaPricing {
+    fn name(&self) -> &'static str {
+        "OANDA"
+    }
+
+    fn parse(&self, line: &str) -> Option<Tick> {
+        parse_line(line)
+    }
+
     fn connect(&self, instruments: Vec<String>) -> BoxFuture<Result<LineFeed, String>> {
         let http = self.http.clone();
         let token = self.token.clone();
@@ -557,7 +569,7 @@ impl<S: PriceSource> Pricing<S> {
                     }
                 }
                 Err(error) => {
-                    tracing::warn!(%error, "OANDA pricing stream did not connect");
+                    tracing::warn!(source = self.source.name(), %error, "pricing stream did not connect");
                 }
             }
 
@@ -590,7 +602,7 @@ impl<S: PriceSource> Pricing<S> {
                 }
                 line = tokio::time::timeout(self.heartbeat, feed.recv()) => match line {
                     Ok(Some(Ok(line))) => {
-                        if let Some(tick) = parse_line(&line) {
+                        if let Some(tick) = self.source.parse(&line) {
                             self.state.announce(ServerEvent::Tick {
                                 instrument: tick.instrument,
                                 bid: tick.bid,
@@ -600,12 +612,12 @@ impl<S: PriceSource> Pricing<S> {
                         }
                     }
                     Ok(Some(Err(error))) => {
-                        tracing::warn!(%error, "OANDA pricing stream dropped");
+                        tracing::warn!(source = self.source.name(), %error, "pricing stream dropped");
                         return StreamEnd::Dropped;
                     }
                     Ok(None) => return StreamEnd::Dropped,
                     Err(_) => {
-                        tracing::warn!("OANDA pricing heartbeat timed out");
+                        tracing::warn!(source = self.source.name(), "pricing heartbeat timed out");
                         return StreamEnd::Dropped;
                     }
                 },
@@ -861,6 +873,14 @@ mod tests {
     }
 
     impl PriceSource for FakeSource {
+        fn name(&self) -> &'static str {
+            "fake"
+        }
+
+        fn parse(&self, line: &str) -> Option<Tick> {
+            parse_line(line)
+        }
+
         fn connect(&self, instruments: Vec<String>) -> BoxFuture<Result<LineFeed, String>> {
             let calls = self.calls.clone();
             let feeds = self.feeds.clone();

@@ -5,12 +5,19 @@
 //! the parsing functions take the raw fixture text so the tests run against a
 //! real captured reply (`server/fixtures/binance-spot-*.json`).
 
+use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::Value;
+use tokio::sync::mpsc;
+use tokio_tungstenite::{connect_async, tungstenite::Message};
 
-use crate::oanda::{Candle, CandleRequest, Instrument, Symbol};
+use crate::{
+    oanda::{Candle, CandleRequest, Instrument, Symbol},
+    pricing::{self, BoxFuture, LineFeed, PriceSource, Tick},
+};
 
 pub const SPOT_BASE: &str = "https://api.binance.com";
+pub const SPOT_STREAM: &str = "wss://stream.binance.com:9443";
 
 /// Chart id or OANDA name → the interval Binance spot accepts.
 pub fn interval(timeframe: &str) -> Option<&'static str> {
@@ -216,6 +223,94 @@ impl BinanceClient {
     }
 }
 
+/// Combined-stream URL: one socket for every symbol.
+pub fn stream_url(endpoint: &str, instruments: &[String]) -> String {
+    let streams: Vec<String> = instruments
+        .iter()
+        .map(|symbol| format!("{}@bookTicker", symbol.to_ascii_lowercase()))
+        .collect();
+    format!("{endpoint}/stream?streams={}", streams.join("/"))
+}
+
+/// One `bookTicker` line (combined or raw) → a tick.
+///
+/// Spot bookTicker carries no event time, so the tick is stamped on arrival.
+pub fn parse_tick(line: &str) -> Option<Tick> {
+    let value: Value = serde_json::from_str(line).ok()?;
+    let data = value.get("data").unwrap_or(&value);
+    let instrument = data.get("s")?.as_str()?.to_owned();
+    let bid = data.get("b")?.as_str()?.parse().ok()?;
+    let ask = data.get("a")?.as_str()?.parse().ok()?;
+    Some(Tick {
+        instrument,
+        bid,
+        ask,
+        ts: crate::now_seconds(),
+    })
+}
+
+/// Binance spot's combined `bookTicker` websocket.
+pub struct BinanceStream {
+    endpoint: String,
+}
+
+impl BinanceStream {
+    pub fn spot() -> Self {
+        Self::with_base(SPOT_STREAM)
+    }
+
+    /// Tests point this at a local mock.
+    pub fn with_base(endpoint: impl Into<String>) -> Self {
+        Self {
+            endpoint: endpoint.into(),
+        }
+    }
+}
+
+impl PriceSource for BinanceStream {
+    fn name(&self) -> &'static str {
+        "Binance spot"
+    }
+
+    fn parse(&self, line: &str) -> Option<Tick> {
+        parse_tick(line)
+    }
+
+    fn connect(&self, instruments: Vec<String>) -> BoxFuture<Result<LineFeed, String>> {
+        let url = stream_url(&self.endpoint, &instruments);
+        Box::pin(async move {
+            let connect =
+                tokio::time::timeout(pricing::STREAM_CONNECT_TIMEOUT, connect_async(&url));
+            let (socket, _) = connect
+                .await
+                .map_err(|_| "Binance stream: no handshake in time".to_owned())?
+                .map_err(|error| format!("Binance stream: {error}"))?;
+            let (sender, receiver) = mpsc::channel(256);
+            tokio::spawn(async move {
+                let mut socket = socket;
+                while let Some(message) = socket.next().await {
+                    match message {
+                        Ok(Message::Text(text)) => {
+                            if sender.send(Ok(text.to_string())).await.is_err() {
+                                break;
+                            }
+                        }
+                        // A server-side close (the 24 h limit) is normal: end the
+                        // feed quietly and let the supervisor reconnect.
+                        Ok(Message::Close(_)) => break,
+                        Ok(_) => {}
+                        Err(error) => {
+                            let _ = sender.send(Err(error.to_string())).await;
+                            break;
+                        }
+                    }
+                }
+            });
+            Ok(receiver)
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,7 +323,9 @@ mod tests {
         let instruments = parse_instruments(EXCHANGE_INFO).expect("parse");
         // The captured reply has TONUSDT halted (`BREAK`): not tradable.
         assert_eq!(instruments.len(), 3);
-        assert!(instruments.iter().all(|instrument| instrument.name != "TONUSDT"));
+        assert!(instruments
+            .iter()
+            .all(|instrument| instrument.name != "TONUSDT"));
         let btc = instruments
             .iter()
             .find(|instrument| instrument.name == "BTCUSDT")
@@ -259,6 +356,27 @@ mod tests {
         assert_eq!(btc.category, "CRYPTO");
         assert_eq!(btc.display_name.as_deref(), Some("BTC/USDT"));
         assert_eq!(btc.tick_size, 0.01);
+    }
+
+    #[test]
+    fn the_combined_url_lists_every_symbol() {
+        let url = stream_url(SPOT_STREAM, &["BTCUSDT".to_owned(), "ethusdt".to_owned()]);
+        assert_eq!(
+            url,
+            "wss://stream.binance.com:9443/stream?streams=btcusdt@bookTicker/ethusdt@bookTicker"
+        );
+    }
+
+    #[test]
+    fn captured_book_ticker_lines_become_ticks() {
+        let sample = include_str!("../../../fixtures/binance-spot-bookticker.json");
+        let ticks: Vec<Tick> = sample.lines().filter_map(parse_tick).collect();
+        assert_eq!(ticks.len(), 6);
+        assert!(ticks.iter().any(|tick| tick.instrument == "BTCUSDT"));
+        assert!(ticks.iter().any(|tick| tick.instrument == "ETHUSDT"));
+        assert!(ticks
+            .iter()
+            .all(|tick| tick.bid > 0.0 && tick.ask > tick.bid));
     }
 
     #[test]

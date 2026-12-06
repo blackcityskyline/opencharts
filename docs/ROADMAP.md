@@ -622,7 +622,7 @@ Rules for this section:
   `server/fixtures/binance-spot-exchangeinfo.json` and `binance-spot-klines.json`
   from the real API, drive the client tests from them. — `feat(server): binance
   spot rest client`
-- [ ] **25.4** Binance **spot** stream: combined `bookTicker` websocket on
+- [x] **25.4** Binance **spot** stream: combined `bookTicker` websocket on
   `stream.binance.com`, same supervisor rules as the OANDA stream (backoff reset
   after 60 s healthy, 15 s connect timeout, reconnect only when the symbol set
   changes, `state` per source on `/ws`). Capture a real 10 s sample into
