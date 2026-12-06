@@ -617,7 +617,7 @@ Rules for this section:
   (parse + format, round-trip test). Existing tests stay green and unchanged;
   kv keys with `:` and `.` get a test. — `refactor(server): market sources
   behind a trait and a venue symbol grammar`
-- [ ] **25.3** Binance **spot** REST: `exchangeInfo` (symbols) and `klines`
+- [x] **25.3** Binance **spot** REST: `exchangeInfo` (symbols) and `klines`
   (candles). Probe `https://api.binance.com/api/v3/ping`. Capture
   `server/fixtures/binance-spot-exchangeinfo.json` and `binance-spot-klines.json`
   from the real API, drive the client tests from them. — `feat(server): binance

@@ -1,0 +1,270 @@
+//! Binance spot REST: instruments (exchangeInfo) and klines
+//! (docs/BACKEND.md → Market data, docs/ROADMAP.md → 25.3).
+//!
+//! Binance sends every number as a string and klines as positional arrays;
+//! the parsing functions take the raw fixture text so the tests run against a
+//! real captured reply (`server/fixtures/binance-spot-*.json`).
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::oanda::{Candle, CandleRequest, Instrument, Symbol};
+
+pub const SPOT_BASE: &str = "https://api.binance.com";
+
+/// Chart id or OANDA name → the interval Binance spot accepts.
+pub fn interval(timeframe: &str) -> Option<&'static str> {
+    Some(match timeframe {
+        "1m" | "M1" => "1m",
+        "5m" | "M5" => "5m",
+        "15m" | "M15" => "15m",
+        "30m" | "M30" => "30m",
+        "1h" | "H1" => "1h",
+        "4h" | "H4" => "4h",
+        "1d" | "D" => "1d",
+        "1w" | "W" => "1w",
+        "1M" => "1M",
+        _ => return None,
+    })
+}
+
+#[derive(Debug, Deserialize)]
+struct ExchangeInfo {
+    symbols: Vec<RawSymbol>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawSymbol {
+    symbol: String,
+    status: String,
+    base_asset: String,
+    quote_asset: String,
+    filters: Vec<RawFilter>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawFilter {
+    filter_type: String,
+    #[serde(default)]
+    tick_size: String,
+}
+
+/// Decimal places in Binance's fixed-point string (`0.01000000` → 2).
+pub fn decimals(tick_size: &str) -> u32 {
+    let trimmed = tick_size.trim_end_matches('0');
+    trimmed
+        .split_once('.')
+        .map(|(_, fraction)| fraction.len() as u32)
+        .unwrap_or(0)
+}
+
+fn parse_instruments(body: &str) -> Result<Vec<Instrument>, String> {
+    let info: ExchangeInfo =
+        serde_json::from_str(body).map_err(|error| format!("binance exchangeInfo: {error}"))?;
+    Ok(info
+        .symbols
+        .into_iter()
+        .filter(|symbol| symbol.status == "TRADING")
+        .map(|symbol| Instrument {
+            name: symbol.symbol,
+            kind: "CRYPTO".to_owned(),
+            display_name: format!("{}/{}", symbol.base_asset, symbol.quote_asset),
+            display_precision: symbol
+                .filters
+                .iter()
+                .find(|filter| filter.filter_type == "PRICE_FILTER")
+                .map(|filter| decimals(&filter.tick_size))
+                .unwrap_or(8),
+            margin_rate: 1.0,
+        })
+        .collect())
+}
+
+/// The terminal `Symbol` for a Binance spot instrument.
+pub fn symbols(instruments: &[Instrument]) -> Vec<Symbol> {
+    let mut symbols: Vec<Symbol> = instruments
+        .iter()
+        .map(|instrument| {
+            let tick = 10f64.powi(-(instrument.display_precision as i32));
+            Symbol {
+                id: format!("binance:{}", instrument.name),
+                name: format!("binance:{}", instrument.name),
+                display_name: Some(instrument.display_name.clone()),
+                category: "CRYPTO".to_owned(),
+                contract_size: 1.0,
+                tick_size: tick,
+                tick_value: tick,
+                margin_percent: 100.0,
+                max_leverage: 1.0,
+                commission: 0.0,
+                swap_long: 0.0,
+                swap_short: 0.0,
+                trading_hours_start: None,
+                trading_hours_end: None,
+                is_active: true,
+            }
+        })
+        .collect();
+    symbols.sort_by(|a, b| a.name.cmp(&b.name));
+    symbols
+}
+
+fn number(value: &Value) -> Option<f64> {
+    match value {
+        Value::String(text) => text.parse().ok(),
+        Value::Number(number) => number.as_f64(),
+        _ => None,
+    }
+}
+
+/// `[openTime, open, high, low, close, volume, …]`, oldest first.
+fn parse_klines(body: &str) -> Result<Vec<Candle>, String> {
+    let rows: Vec<Vec<Value>> =
+        serde_json::from_str(body).map_err(|error| format!("binance klines: {error}"))?;
+    rows.iter()
+        .map(|row| {
+            let time = row
+                .first()
+                .and_then(Value::as_i64)
+                .ok_or_else(|| "kline time".to_owned())?;
+            let price = |index: usize| {
+                row.get(index)
+                    .and_then(number)
+                    .ok_or_else(|| "kline price".to_owned())
+            };
+            Ok(Candle {
+                time: time.div_euclid(1_000),
+                open: price(1)?,
+                high: price(2)?,
+                low: price(3)?,
+                close: price(4)?,
+                // `Candle.volume` is an integer (OANDA sends whole units).
+                volume: price(5)? as i64,
+            })
+        })
+        .collect()
+}
+
+pub struct BinanceClient {
+    http: reqwest::Client,
+    base: String,
+}
+
+impl BinanceClient {
+    pub fn spot() -> Self {
+        Self::with_base(SPOT_BASE)
+    }
+
+    /// Tests point this at a mock instead of the real host.
+    pub fn with_base(base: impl Into<String>) -> Self {
+        Self {
+            http: crate::http_client(),
+            base: base.into(),
+        }
+    }
+
+    async fn get(&self, path: &str) -> Result<String, String> {
+        let response = self
+            .http
+            .get(format!("{}{path}", self.base))
+            .send()
+            .await
+            .map_err(|error| format!("binance: {error}"))?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            return Err(format!("binance {status}: {body}"));
+        }
+        response
+            .text()
+            .await
+            .map_err(|error| format!("binance: {error}"))
+    }
+
+    pub async fn instruments(&self) -> Result<Vec<Instrument>, String> {
+        let body = self.get("/api/v3/exchangeInfo").await?;
+        parse_instruments(&body)
+    }
+
+    pub async fn symbols(&self) -> Result<Vec<Symbol>, String> {
+        Ok(symbols(&self.instruments().await?))
+    }
+
+    pub async fn candles(&self, request: &CandleRequest) -> Result<Vec<Candle>, String> {
+        let interval = interval(&request.timeframe)
+            .ok_or_else(|| format!("binance: unsupported timeframe {}", request.timeframe))?;
+        let count = request.limit.unwrap_or(500).clamp(1, 1_000);
+        let mut query = format!(
+            "/api/v3/klines?symbol={}&interval={interval}&limit={count}",
+            request.instrument
+        );
+        if let Some(from_ms) = request.from_ms {
+            query.push_str(&format!("&startTime={from_ms}"));
+        }
+        if let Some(to_ms) = request.to_ms {
+            query.push_str(&format!("&endTime={to_ms}"));
+        }
+        let body = self.get(&query).await?;
+        let candles = parse_klines(&body)?;
+        Ok(crate::oanda::trim_candles(
+            candles,
+            request.from_ms,
+            request.to_ms,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EXCHANGE_INFO: &str = include_str!("../../../fixtures/binance-spot-exchangeinfo.json");
+    const KLINES: &str = include_str!("../../../fixtures/binance-spot-klines.json");
+
+    #[test]
+    fn exchange_info_becomes_crypto_instruments() {
+        let instruments = parse_instruments(EXCHANGE_INFO).expect("parse");
+        // The captured reply has TONUSDT halted (`BREAK`): not tradable.
+        assert_eq!(instruments.len(), 3);
+        assert!(instruments.iter().all(|instrument| instrument.name != "TONUSDT"));
+        let btc = instruments
+            .iter()
+            .find(|instrument| instrument.name == "BTCUSDT")
+            .expect("BTCUSDT");
+        assert_eq!(btc.kind, "CRYPTO");
+        assert_eq!(btc.display_name, "BTC/USDT");
+        assert_eq!(btc.display_precision, 2);
+    }
+
+    #[test]
+    fn klines_parse_from_the_captured_reply() {
+        let candles = parse_klines(KLINES).expect("parse");
+        assert_eq!(candles.len(), 3);
+        assert_eq!(candles[0].time, 1_796_561_100);
+        assert_eq!(candles[0].open, 47_168.51);
+        assert_eq!(candles[0].close, 46_494.4);
+        assert!(candles[0].time < candles[1].time);
+    }
+
+    #[test]
+    fn terminal_symbols_carry_the_venue_prefix() {
+        let instruments = parse_instruments(EXCHANGE_INFO).expect("parse");
+        let symbols = symbols(&instruments);
+        let btc = symbols
+            .iter()
+            .find(|symbol| symbol.name == "binance:BTCUSDT")
+            .expect("binance:BTCUSDT");
+        assert_eq!(btc.category, "CRYPTO");
+        assert_eq!(btc.display_name.as_deref(), Some("BTC/USDT"));
+        assert_eq!(btc.tick_size, 0.01);
+    }
+
+    #[test]
+    fn intervals_accept_both_spellings() {
+        assert_eq!(interval("15m"), Some("15m"));
+        assert_eq!(interval("M15"), Some("15m"));
+        assert_eq!(interval("3h"), None);
+    }
+}
