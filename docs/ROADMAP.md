@@ -639,7 +639,7 @@ Rules for this section:
   list is paged and the kline list arrives newest-first. Captured fixtures
   `bybit-spot-*.json`, `bybit-linear-*.json`. — `feat(server): bybit rest client
   for spot and linear`
-- [ ] **25.7** Bybit stream: `wss://stream.bybit.com/v5/public/spot` and
+- [x] **25.7** Bybit stream: `wss://stream.bybit.com/v5/public/spot` and
   `/v5/public/linear` (two sockets), topic `tickers.<SYMBOL>`, client ping every
   20 s, resubscribe after reconnect. Linear tickers arrive as a snapshot followed
   by **deltas that carry only the changed fields**: merge them into the last

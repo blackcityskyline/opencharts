@@ -1,6 +1,7 @@
 pub mod alerts;
 pub mod auth;
 pub mod binance;
+pub mod bybit;
 pub mod candles;
 pub mod config;
 pub mod db;

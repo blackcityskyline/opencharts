@@ -1,0 +1,603 @@
+//! Bybit v5 REST: instruments and klines for spot and linear perpetuals
+//! (docs/BACKEND.md → Market data, docs/ROADMAP.md → 25.6).
+//!
+//! Two quirks the fixtures pin: the instrument list is paged and klines
+//! arrive **newest first**. Numbers are strings, as the API sends them.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
+use serde_json::Value;
+use tokio::sync::mpsc;
+use tokio_tungstenite::{connect_async, tungstenite::Message};
+
+use crate::{
+    oanda::{Candle, CandleRequest, Instrument, Symbol},
+    pricing::{self, BoxFuture, LineFeed, PriceSource, Tick},
+};
+
+pub const BASE: &str = "https://api.bybit.com";
+pub const SPOT_STREAM: &str = "wss://stream.bybit.com/v5/public/spot";
+pub const LINEAR_STREAM: &str = "wss://stream.bybit.com/v5/public/linear";
+
+/// Bybit drops a silent socket; ping well inside its window.
+const PING_EVERY: Duration = Duration::from_secs(20);
+
+/// Bybit calls perpetuals "linear"; the terminal calls them perps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BybitMarket {
+    Spot,
+    Linear,
+}
+
+impl BybitMarket {
+    fn category(self) -> &'static str {
+        match self {
+            Self::Spot => "spot",
+            Self::Linear => "linear",
+        }
+    }
+
+    /// Perpetual ids carry `.P` (`bybit:BTCUSDT.P`).
+    fn suffix(self) -> &'static str {
+        match self {
+            Self::Spot => "",
+            Self::Linear => ".P",
+        }
+    }
+
+    /// Spot tickers carry no bid/ask, so spot subscribes to level 1 of the
+    /// book; linear tickers do carry `bid1Price`/`ask1Price`.
+    fn topic(self, symbol: &str) -> String {
+        match self {
+            Self::Spot => format!("orderbook.1.{symbol}"),
+            Self::Linear => format!("tickers.{symbol}"),
+        }
+    }
+
+    fn stream_url(self) -> &'static str {
+        match self {
+            Self::Spot => SPOT_STREAM,
+            Self::Linear => LINEAR_STREAM,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Spot => "Bybit spot",
+            Self::Linear => "Bybit linear",
+        }
+    }
+}
+
+/// Chart id or OANDA name → the Bybit `interval` value.
+pub fn interval(timeframe: &str) -> Option<&'static str> {
+    Some(match timeframe {
+        "1m" | "M1" => "1",
+        "5m" | "M5" => "5",
+        "15m" | "M15" => "15",
+        "30m" | "M30" => "30",
+        "1h" | "H1" => "60",
+        "2h" | "H2" => "120",
+        "4h" | "H4" => "240",
+        "1d" | "D" => "D",
+        "1w" | "W" => "W",
+        "1M" => "M",
+        _ => return None,
+    })
+}
+
+/// Decimal places in Bybit's fixed-point string (`0.10` → 1).
+pub fn decimals(tick_size: &str) -> u32 {
+    let trimmed = tick_size.trim_end_matches('0');
+    trimmed
+        .split_once('.')
+        .map(|(_, fraction)| fraction.len() as u32)
+        .unwrap_or(0)
+}
+
+#[derive(Debug, Deserialize)]
+struct Envelope<T> {
+    #[serde(rename = "retCode")]
+    ret_code: i64,
+    #[serde(rename = "retMsg", default)]
+    ret_msg: String,
+    result: Option<T>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Instruments {
+    list: Vec<RawInstrument>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawInstrument {
+    symbol: String,
+    status: String,
+    base_coin: String,
+    quote_coin: String,
+    price_filter: RawPriceFilter,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawPriceFilter {
+    tick_size: String,
+}
+
+fn parse_instruments(body: &str) -> Result<Vec<Instrument>, String> {
+    let envelope: Envelope<Instruments> =
+        serde_json::from_str(body).map_err(|error| format!("bybit instruments: {error}"))?;
+    if envelope.ret_code != 0 {
+        return Err(format!("bybit {}: {}", envelope.ret_code, envelope.ret_msg));
+    }
+    let Some(instruments) = envelope.result else {
+        return Ok(Vec::new());
+    };
+    Ok(instruments
+        .list
+        .into_iter()
+        .filter(|instrument| instrument.status == "Trading")
+        .map(|instrument| Instrument {
+            name: instrument.symbol,
+            kind: "CRYPTO".to_owned(),
+            display_name: format!("{}/{}", instrument.base_coin, instrument.quote_coin),
+            display_precision: decimals(&instrument.price_filter.tick_size),
+            margin_rate: 1.0,
+        })
+        .collect())
+}
+
+/// The terminal `Symbol` for a Bybit instrument.
+pub fn symbols(instruments: &[Instrument], market: BybitMarket) -> Vec<Symbol> {
+    let mut symbols: Vec<Symbol> = instruments
+        .iter()
+        .map(|instrument| {
+            let tick = 10f64.powi(-(instrument.display_precision as i32));
+            let id = format!("bybit:{}{}", instrument.name, market.suffix());
+            Symbol {
+                id: id.clone(),
+                name: id,
+                display_name: Some(instrument.display_name.clone()),
+                category: "CRYPTO".to_owned(),
+                contract_size: 1.0,
+                tick_size: tick,
+                tick_value: tick,
+                margin_percent: 100.0,
+                max_leverage: 1.0,
+                commission: 0.0,
+                swap_long: 0.0,
+                swap_short: 0.0,
+                trading_hours_start: None,
+                trading_hours_end: None,
+                is_active: true,
+            }
+        })
+        .collect();
+    symbols.sort_by(|a, b| a.name.cmp(&b.name));
+    symbols
+}
+
+#[derive(Debug, Deserialize)]
+struct Klines {
+    /// Newest first, `[start, open, high, low, close, volume, turnover]`.
+    list: Vec<Vec<Value>>,
+}
+
+fn number(value: &Value) -> Option<f64> {
+    match value {
+        Value::String(text) => text.parse().ok(),
+        Value::Number(number) => number.as_f64(),
+        _ => None,
+    }
+}
+
+fn parse_klines(body: &str) -> Result<Vec<Candle>, String> {
+    let envelope: Envelope<Klines> =
+        serde_json::from_str(body).map_err(|error| format!("bybit kline: {error}"))?;
+    if envelope.ret_code != 0 {
+        return Err(format!("bybit {}: {}", envelope.ret_code, envelope.ret_msg));
+    }
+    let Some(klines) = envelope.result else {
+        return Ok(Vec::new());
+    };
+    let mut candles = klines
+        .list
+        .iter()
+        .map(|row| -> Result<Candle, String> {
+            // Bybit sends the start time as a string too.
+            let time = row
+                .first()
+                .and_then(number)
+                .map(|millis| millis as i64)
+                .ok_or_else(|| "kline time".to_owned())?;
+            let price = |index: usize| {
+                row.get(index)
+                    .and_then(number)
+                    .ok_or_else(|| "kline price".to_owned())
+            };
+            Ok(Candle {
+                time: time.div_euclid(1_000),
+                open: price(1)?,
+                high: price(2)?,
+                low: price(3)?,
+                close: price(4)?,
+                volume: price(5)? as i64,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    candles.reverse(); // the API is newest first, the adapter contract oldest first
+    Ok(candles)
+}
+
+pub struct BybitClient {
+    http: reqwest::Client,
+    base: String,
+    market: BybitMarket,
+}
+
+impl BybitClient {
+    pub fn spot() -> Self {
+        Self::new(BybitMarket::Spot)
+    }
+
+    pub fn linear() -> Self {
+        Self::new(BybitMarket::Linear)
+    }
+
+    fn new(market: BybitMarket) -> Self {
+        Self {
+            http: crate::http_client(),
+            base: BASE.to_owned(),
+            market,
+        }
+    }
+
+    /// Tests point this at a mock instead of the real host.
+    pub fn with_base(mut self, base: impl Into<String>) -> Self {
+        self.base = base.into();
+        self
+    }
+
+    async fn get(&self, path: &str) -> Result<String, String> {
+        let response = self
+            .http
+            .get(format!("{}{path}", self.base))
+            .send()
+            .await
+            .map_err(|error| format!("bybit: {error}"))?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            return Err(format!("bybit {status}: {body}"));
+        }
+        response
+            .text()
+            .await
+            .map_err(|error| format!("bybit: {error}"))
+    }
+
+    pub async fn instruments(&self) -> Result<Vec<Instrument>, String> {
+        let body = self
+            .get(&format!(
+                "/v5/market/instruments-info?category={}",
+                self.market.category()
+            ))
+            .await?;
+        parse_instruments(&body)
+    }
+
+    pub async fn symbols(&self) -> Result<Vec<Symbol>, String> {
+        Ok(symbols(&self.instruments().await?, self.market))
+    }
+
+    pub async fn candles(&self, request: &CandleRequest) -> Result<Vec<Candle>, String> {
+        let interval = interval(&request.timeframe)
+            .ok_or_else(|| format!("bybit: unsupported timeframe {}", request.timeframe))?;
+        let count = request.limit.unwrap_or(500).clamp(1, 1_000);
+        let mut query = format!(
+            "/v5/market/kline?category={}&symbol={}&interval={interval}&limit={count}",
+            self.market.category(),
+            request.instrument
+        );
+        if let Some(from_ms) = request.from_ms {
+            query.push_str(&format!("&start={from_ms}"));
+        }
+        if let Some(to_ms) = request.to_ms {
+            query.push_str(&format!("&end={to_ms}"));
+        }
+        let body = self.get(&query).await?;
+        let candles = parse_klines(&body)?;
+        Ok(crate::oanda::trim_candles(
+            candles,
+            request.from_ms,
+            request.to_ms,
+        ))
+    }
+}
+
+/// Best price of a one-level book array (`[[price, size]]`).
+fn best_level(levels: Option<&Value>) -> Option<f64> {
+    let level = levels?.as_array()?.first()?;
+    level.as_array()?.first().and_then(number)
+}
+
+/// Last known bid/ask per symbol. Linear deltas carry only the changed
+/// fields, so a tick is emitted only once both sides are known (25.7).
+#[derive(Default)]
+pub struct TickerMerger {
+    books: HashMap<String, (f64, f64)>,
+}
+
+impl TickerMerger {
+    /// One raw ticker line → a tick, or `None` for acks, pongs and deltas
+    /// that do not complete a book yet.
+    pub fn feed(&mut self, line: &str) -> Option<Tick> {
+        let value: Value = serde_json::from_str(line).ok()?;
+        let data = value.get("data")?;
+        let symbol = data
+            .get("symbol")
+            .or_else(|| data.get("s"))?
+            .as_str()?
+            .to_owned();
+        let book = self.books.entry(symbol.clone()).or_insert((0.0, 0.0));
+        let bid = data
+            .get("bid1Price")
+            .and_then(number)
+            .or_else(|| best_level(data.get("b")));
+        let ask = data
+            .get("ask1Price")
+            .and_then(number)
+            .or_else(|| best_level(data.get("a")));
+        if let Some(bid) = bid {
+            book.0 = bid;
+        }
+        if let Some(ask) = ask {
+            book.1 = ask;
+        }
+        if book.0 <= 0.0 || book.1 <= 0.0 {
+            return None;
+        }
+        let ts = value
+            .get("ts")
+            .and_then(number)
+            .map(|millis| millis as i64 / 1_000)
+            .unwrap_or_else(crate::now_seconds);
+        Some(Tick {
+            instrument: symbol,
+            bid: book.0,
+            ask: book.1,
+            ts,
+        })
+    }
+}
+
+/// A merged tick as the supervisor's line.
+fn tick_line(tick: &Tick) -> String {
+    serde_json::json!({"s": tick.instrument, "b": tick.bid, "a": tick.ask, "ts": tick.ts})
+        .to_string()
+}
+
+/// Parse the merged line this module emits.
+pub fn parse_tick(line: &str) -> Option<Tick> {
+    let value: Value = serde_json::from_str(line).ok()?;
+    Some(Tick {
+        instrument: value.get("s")?.as_str()?.to_owned(),
+        bid: number(value.get("b")?)?,
+        ask: number(value.get("a")?)?,
+        ts: value
+            .get("ts")
+            .and_then(Value::as_i64)
+            .unwrap_or_else(crate::now_seconds),
+    })
+}
+
+/// Bybit's public ticker websocket, one socket per market.
+pub struct BybitStream {
+    endpoint: String,
+    market: BybitMarket,
+}
+
+impl BybitStream {
+    pub fn spot() -> Self {
+        Self::new(BybitMarket::Spot)
+    }
+
+    pub fn linear() -> Self {
+        Self::new(BybitMarket::Linear)
+    }
+
+    fn new(market: BybitMarket) -> Self {
+        Self {
+            endpoint: market.stream_url().to_owned(),
+            market,
+        }
+    }
+
+    /// Tests point this at a local mock.
+    pub fn with_base(mut self, endpoint: impl Into<String>) -> Self {
+        self.endpoint = endpoint.into();
+        self
+    }
+}
+
+impl PriceSource for BybitStream {
+    fn name(&self) -> &'static str {
+        self.market.label()
+    }
+
+    fn parse(&self, line: &str) -> Option<Tick> {
+        parse_tick(line)
+    }
+
+    fn connect(&self, instruments: Vec<String>) -> BoxFuture<Result<LineFeed, String>> {
+        let url = self.endpoint.clone();
+        let market = self.market;
+        Box::pin(async move {
+            let connect =
+                tokio::time::timeout(pricing::STREAM_CONNECT_TIMEOUT, connect_async(&url));
+            let (socket, _) = connect
+                .await
+                .map_err(|_| "Bybit stream: no handshake in time".to_owned())?
+                .map_err(|error| format!("Bybit stream: {error}"))?;
+            let (sender, receiver) = mpsc::channel(256);
+            tokio::spawn(async move {
+                let mut socket = socket;
+                let args: Vec<String> = instruments
+                    .iter()
+                    .map(|symbol| market.topic(symbol))
+                    .collect();
+                let subscribe = serde_json::json!({"op": "subscribe", "args": args}).to_string();
+                if socket.send(Message::Text(subscribe.into())).await.is_err() {
+                    return;
+                }
+                let mut merger = TickerMerger::default();
+                let mut ping = tokio::time::interval(PING_EVERY);
+                ping.tick().await; // the first tick fires immediately
+                loop {
+                    tokio::select! {
+                        _ = ping.tick() => {
+                            if socket.send(Message::Text(r#"{"op":"ping"}"#.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                        message = socket.next() => match message {
+                            Some(Ok(Message::Text(text))) => {
+                                if let Some(tick) = merger.feed(&text) {
+                                    if sender.send(Ok(tick_line(&tick))).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                            Some(Ok(Message::Close(_))) | None => break,
+                            Some(Err(error)) => {
+                                let _ = sender.send(Err(error.to_string())).await;
+                                break;
+                            }
+                            _ => {}
+                        },
+                    }
+                }
+            });
+            Ok(receiver)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SPOT_INFO: &str = include_str!("../../../fixtures/bybit-spot-instruments-info.json");
+    const SPOT_KLINE: &str = include_str!("../../../fixtures/bybit-spot-kline.json");
+    const LINEAR_INFO: &str = include_str!("../../../fixtures/bybit-linear-instruments-info.json");
+    const LINEAR_KLINE: &str = include_str!("../../../fixtures/bybit-linear-kline.json");
+
+    #[test]
+    fn spot_instruments_and_symbols_carry_no_suffix() {
+        let instruments = parse_instruments(SPOT_INFO).expect("parse");
+        assert_eq!(instruments.len(), 1);
+        assert_eq!(instruments[0].name, "BTCUSDT");
+        assert_eq!(instruments[0].display_name, "BTC/USDT");
+        assert_eq!(instruments[0].display_precision, 1);
+
+        let symbols = symbols(&instruments, BybitMarket::Spot);
+        assert_eq!(symbols[0].name, "bybit:BTCUSDT");
+        assert_eq!(symbols[0].category, "CRYPTO");
+    }
+
+    #[test]
+    fn linear_instruments_get_the_perpetual_suffix() {
+        let instruments = parse_instruments(LINEAR_INFO).expect("parse");
+        let symbols = symbols(&instruments, BybitMarket::Linear);
+        assert_eq!(symbols[0].name, "bybit:BTCUSDT.P");
+        assert_eq!(symbols[0].display_name.as_deref(), Some("BTC/USDT"));
+    }
+
+    #[test]
+    fn klines_arrive_newest_first_and_leave_oldest_first() {
+        for reply in [SPOT_KLINE, LINEAR_KLINE] {
+            let candles = parse_klines(reply).expect("parse");
+            assert_eq!(candles.len(), 3);
+            assert!(
+                candles[0].time < candles[1].time && candles[1].time < candles[2].time,
+                "oldest first"
+            );
+            assert_eq!(candles[2].time, 1_796_564_700);
+        }
+    }
+
+    #[test]
+    fn intervals_map_to_bybit_values() {
+        assert_eq!(interval("15m"), Some("15"));
+        assert_eq!(interval("H1"), Some("60"));
+        assert_eq!(interval("1M"), Some("M"));
+        assert_eq!(interval("3h"), None);
+    }
+
+    const LINEAR_TICKERS: &str = include_str!("../../../fixtures/bybit-linear-tickers.json");
+    const SPOT_ORDERBOOK: &str = include_str!("../../../fixtures/bybit-spot-orderbook1.json");
+
+    #[test]
+    fn linear_snapshots_and_deltas_merge_into_ticks() {
+        let file = LINEAR_TICKERS;
+        assert!(file.contains("\"type\":\"snapshot\""));
+        assert!(file.contains("\"type\":\"delta\""));
+        let mut merger = TickerMerger::default();
+        let mut ticks = Vec::new();
+        let mut deltas_before_book = 0;
+        for line in file.lines() {
+            if line.contains("\"type\":\"delta\"") && merger.books.is_empty() {
+                deltas_before_book += 1;
+            }
+            if let Some(tick) = merger.feed(line) {
+                assert!(tick.bid > 0.0 && tick.ask > tick.bid, "{tick:?}");
+                ticks.push(tick);
+            }
+        }
+        assert!(ticks.iter().any(|tick| tick.instrument == "BTCUSDT"));
+        assert!(ticks.iter().any(|tick| tick.instrument == "ETHUSDT"));
+        // Every delta completes a book: nothing is emitted half-built.
+        assert!(merger
+            .books
+            .values()
+            .all(|(bid, ask)| *bid > 0.0 && *ask > 0.0));
+        assert!(deltas_before_book == 0, "fixture starts with snapshots");
+    }
+
+    #[test]
+    fn spot_level_one_book_snapshots_become_ticks() {
+        let mut merger = TickerMerger::default();
+        let mut ticks = 0;
+        for line in SPOT_ORDERBOOK.lines() {
+            if let Some(tick) = merger.feed(line) {
+                assert!(tick.bid > 0.0 && tick.ask > tick.bid, "{tick:?}");
+                ticks += 1;
+            }
+        }
+        assert!(ticks > 0);
+        // An ack/pong line is not a tick.
+        assert_eq!(merger.feed(r#"{"success":true,"ret_msg":"pong"}"#), None);
+    }
+
+    #[test]
+    fn merged_lines_round_trip_through_parse_tick() {
+        let tick = Tick {
+            instrument: "BTCUSDT".to_owned(),
+            bid: 1.5,
+            ask: 1.6,
+            ts: 42,
+        };
+        assert_eq!(parse_tick(&tick_line(&tick)), Some(tick));
+    }
+
+    #[test]
+    fn a_non_zero_ret_code_is_an_error() {
+        let body = r#"{"retCode":10001,"retMsg":"params error","result":{}}"#;
+        assert!(parse_instruments(body).is_err());
+        assert!(parse_klines(body).is_err());
+    }
+}
