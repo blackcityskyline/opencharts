@@ -566,6 +566,10 @@ fail before the fix and must drive the real code path, not a mock of it.
   missing or expired; the client then shows the login form and stops
   reconnecting. Test both ends. — `fix(ocd): expired session closes the socket
   with 4401`
+  > decision (planner): a socket with NO cookie keeps the plain HTTP 401 — the login gate
+  > (23.1) checks /api/me before any socket opens, so only a present-but-expired cookie can
+  > loop. Close code 4401 applies to expired or revoked sessions. Existing test
+  > the_socket_needs_a_session stays as is.
 - [x] **24.6** Alert message is never empty (`alerts.rs:231` fills it with an
   unrounded price), so 23.20's rounding never runs. `message` is set only from
   the drawing's own `alertMessage`; the built text (rounded, `↗ … HH:MM MSK`)
