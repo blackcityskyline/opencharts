@@ -156,8 +156,10 @@ this browser, not the account.
 - `GET /api/symbols` → the same `Symbol[]` the OANDA adapter returns today,
   unioned over every configured venue and carrying `source` (`oanda`,
   `binance`, `bybit`) and `market` (`fx`, `spot`, `perp`). A listing the venue
-  reports as not trading is not in the list. One venue failing logs and leaves
-  the others in the reply.
+  reports as not trading is not in the list, and neither are Binance dated
+  contracts, TradiFi perps (equities, metals) or Bybit `LinearFutures`/USDC
+  contracts: the list is what this terminal can chart. One venue failing logs
+  and leaves the others in the reply.
 - The M1 cache stores only closed OANDA bars and answers only when it covers
   the whole requested window; otherwise the request goes upstream. A stream
   reconnect backfills the missed minutes from OANDA.

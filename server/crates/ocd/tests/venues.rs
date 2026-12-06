@@ -32,6 +32,7 @@ use tower::ServiceExt;
 const SPOT_INFO: &str = include_str!("../../../fixtures/binance-spot-exchangeinfo.json");
 const LINEAR_INFO: &str = include_str!("../../../fixtures/bybit-linear-instruments-info.json");
 const LINEAR_KLINE: &str = include_str!("../../../fixtures/bybit-linear-kline.json");
+const LINEAR_CLOSED: &str = include_str!("../../../fixtures/bybit-linear-closed-ftt.json");
 
 // ── scaffolding ───────────────────────────────────────────
 
@@ -99,6 +100,23 @@ async fn mock_venue() -> SocketAddr {
         axum::serve(listener, axum::Router::new().fallback(get(reply)))
             .await
             .expect("serve");
+    });
+    addr
+}
+
+/// Serves one captured reply for every path (a listing that is all one state).
+async fn mock_body(body: &'static str) -> SocketAddr {
+    use axum::routing::get;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            axum::Router::new().fallback(get(move || async move { body })),
+        )
+        .await
+        .expect("serve");
     });
     addr
 }
@@ -386,6 +404,43 @@ async fn a_halted_listing_cannot_join_stream_or_alerts() {
         .send_text(r#"{"t":"interest","symbols":["binance:TONUSDT"]}"#)
         .await;
     tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(state.interest().all().is_empty());
+}
+
+#[tokio::test]
+async fn a_closed_bybit_listing_is_absent_from_symbols_and_interest() {
+    // Captured `instruments-info?symbol=FTTUSDT`: `Closed`, still in the reply.
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    let base = format!("http://{}", mock_body(LINEAR_CLOSED).await);
+    state.add_source(std::sync::Arc::new(
+        ocd::bybit::BybitSource::linear().with_base(base),
+    ));
+
+    let learned = state.sources().pop().expect("source");
+    ocd::pricing::learn_instruments(
+        learned.as_ref(),
+        &state.interest(),
+        Duration::from_millis(1),
+        Duration::from_millis(5),
+    )
+    .await;
+
+    // `/api/symbols` omits it.
+    let token = login(&state).await;
+    let response = app(state.clone())
+        .oneshot(request(Method::GET, "/api/symbols", None, &token))
+        .await
+        .expect("router");
+    let symbols: Vec<Value> = body_json(response).await;
+    assert!(
+        symbols
+            .iter()
+            .all(|symbol| symbol["name"] != "bybit:FTTUSDT.P"),
+        "{symbols:?}"
+    );
+
+    // And it cannot be subscribed.
+    state.interest().add(&["bybit:FTTUSDT.P".to_owned()]);
     assert!(state.interest().all().is_empty());
 }
 

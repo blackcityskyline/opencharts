@@ -1,0 +1,208 @@
+{
+  "retCode": 0,
+  "retMsg": "OK",
+  "result": {
+    "category": "linear",
+    "list": [
+      {
+        "symbol": "0GUSDT",
+        "contractType": "LinearPerpetual",
+        "status": "Trading",
+        "baseCoin": "0G",
+        "quoteCoin": "USDT",
+        "launchTime": "1758175736000",
+        "deliveryTime": "0",
+        "deliveryFeeRate": "",
+        "priceScale": "4",
+        "leverageFilter": {
+          "minLeverage": "1",
+          "maxLeverage": "50.00",
+          "leverageStep": "0.01"
+        },
+        "priceFilter": {
+          "minPrice": "0.0001",
+          "maxPrice": "1999.9998",
+          "tickSize": "0.0001"
+        },
+        "lotSizeFilter": {
+          "maxOrderQty": "350000.0",
+          "minOrderQty": "0.1",
+          "qtyStep": "0.1",
+          "postOnlyMaxOrderQty": "350000.0",
+          "maxMktOrderQty": "70000.0",
+          "minNotionalValue": "5"
+        },
+        "unifiedMarginTrade": true,
+        "fundingInterval": 240,
+        "settleCoin": "USDT",
+        "copyTrading": "both",
+        "upperFundingRate": "0.005",
+        "lowerFundingRate": "-0.005",
+        "isPreListing": false,
+        "preListingInfo": null,
+        "riskParameters": {
+          "priceLimitRatioX": "0.15",
+          "priceLimitRatioY": "0.3"
+        },
+        "displayName": "0GUSDT",
+        "symbolType": "",
+        "forbidUplWithdrawal": false,
+        "symbolId": 2449,
+        "fullName": "0G",
+        "marketRegion": "",
+        "underlyingTicker": "",
+        "tags": []
+      },
+      {
+        "symbol": "1000000BABYDOGEUSDT",
+        "contractType": "LinearPerpetual",
+        "status": "Trading",
+        "baseCoin": "1000000BABYDOGE",
+        "quoteCoin": "USDT",
+        "launchTime": "1718105652000",
+        "deliveryTime": "0",
+        "deliveryFeeRate": "",
+        "priceScale": "7",
+        "leverageFilter": {
+          "minLeverage": "1",
+          "maxLeverage": "25.00",
+          "leverageStep": "0.01"
+        },
+        "priceFilter": {
+          "minPrice": "0.0000001",
+          "maxPrice": "1.9999998",
+          "tickSize": "0.0000001"
+        },
+        "lotSizeFilter": {
+          "maxOrderQty": "220000000",
+          "minOrderQty": "100",
+          "qtyStep": "100",
+          "postOnlyMaxOrderQty": "220000000",
+          "maxMktOrderQty": "45000000",
+          "minNotionalValue": "5"
+        },
+        "unifiedMarginTrade": true,
+        "fundingInterval": 240,
+        "settleCoin": "USDT",
+        "copyTrading": "both",
+        "upperFundingRate": "0.02",
+        "lowerFundingRate": "-0.02",
+        "isPreListing": false,
+        "preListingInfo": null,
+        "riskParameters": {
+          "priceLimitRatioX": "0.15",
+          "priceLimitRatioY": "0.3"
+        },
+        "displayName": "1000000BABYDOGEUSDT",
+        "symbolType": "",
+        "forbidUplWithdrawal": false,
+        "symbolId": 527,
+        "fullName": "",
+        "marketRegion": "",
+        "underlyingTicker": "",
+        "tags": []
+      },
+      {
+        "symbol": "BTCUSDT-11DEC26",
+        "contractType": "LinearFutures",
+        "status": "Trading",
+        "baseCoin": "BTC",
+        "quoteCoin": "USDT",
+        "launchTime": "1795161600000",
+        "deliveryTime": "1796976000000",
+        "deliveryFeeRate": "0",
+        "priceScale": "1",
+        "leverageFilter": {
+          "minLeverage": "1",
+          "maxLeverage": "50.00",
+          "leverageStep": "0.01"
+        },
+        "priceFilter": {
+          "minPrice": "0.1",
+          "maxPrice": "1999999.8",
+          "tickSize": "0.1"
+        },
+        "lotSizeFilter": {
+          "maxOrderQty": "10.000",
+          "minOrderQty": "0.001",
+          "qtyStep": "0.001",
+          "postOnlyMaxOrderQty": "10.000",
+          "maxMktOrderQty": "10.000",
+          "minNotionalValue": "5"
+        },
+        "unifiedMarginTrade": true,
+        "fundingInterval": 0,
+        "settleCoin": "USDT",
+        "copyTrading": "none",
+        "upperFundingRate": "0",
+        "lowerFundingRate": "0",
+        "isPreListing": false,
+        "preListingInfo": null,
+        "riskParameters": {
+          "priceLimitRatioX": "0.05",
+          "priceLimitRatioY": "0.1"
+        },
+        "displayName": "BTCUSDT-11DEC26",
+        "symbolType": "",
+        "forbidUplWithdrawal": false,
+        "symbolId": 1563,
+        "fullName": "Bitcoin",
+        "marketRegion": "",
+        "underlyingTicker": "",
+        "tags": []
+      },
+      {
+        "symbol": "1000BONKPERP",
+        "contractType": "LinearPerpetual",
+        "status": "Trading",
+        "baseCoin": "1000BONK",
+        "quoteCoin": "USDC",
+        "launchTime": "1732783376000",
+        "deliveryTime": "0",
+        "deliveryFeeRate": "",
+        "priceScale": "6",
+        "leverageFilter": {
+          "minLeverage": "1",
+          "maxLeverage": "75.00",
+          "leverageStep": "0.01"
+        },
+        "priceFilter": {
+          "minPrice": "0.000001",
+          "maxPrice": "19.999998",
+          "tickSize": "0.000001"
+        },
+        "lotSizeFilter": {
+          "maxOrderQty": "23200000",
+          "minOrderQty": "10",
+          "qtyStep": "10",
+          "postOnlyMaxOrderQty": "23200000",
+          "maxMktOrderQty": "5800000",
+          "minNotionalValue": "5"
+        },
+        "unifiedMarginTrade": true,
+        "fundingInterval": 480,
+        "settleCoin": "USDC",
+        "copyTrading": "none",
+        "upperFundingRate": "0.02",
+        "lowerFundingRate": "-0.02",
+        "isPreListing": false,
+        "preListingInfo": null,
+        "riskParameters": {
+          "priceLimitRatioX": "0.05",
+          "priceLimitRatioY": "0.1"
+        },
+        "displayName": "1000BONKUSDC",
+        "symbolType": "",
+        "forbidUplWithdrawal": false,
+        "symbolId": 677,
+        "fullName": "",
+        "marketRegion": "",
+        "underlyingTicker": "",
+        "tags": []
+      }
+    ],
+    "nextPageCursor": "first%3D0GUSDT%26last%3DMAGMAUSDT"
+  },
+  "retExtInfo": {},
+  "time": 1796593573683
+}

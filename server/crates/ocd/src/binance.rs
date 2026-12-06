@@ -109,6 +109,11 @@ struct RawSymbol {
     status: String,
     base_asset: String,
     quote_asset: String,
+    /// Only the futures endpoint sends these. Spot has one kind of symbol.
+    #[serde(default)]
+    contract_type: Option<String>,
+    #[serde(default)]
+    underlying_type: Option<String>,
     filters: Vec<RawFilter>,
 }
 
@@ -129,13 +134,27 @@ pub fn decimals(tick_size: &str) -> u32 {
         .unwrap_or(0)
 }
 
-fn parse_instruments(body: &str) -> Result<Vec<Instrument>, String> {
+/// Whether the terminal can use this listing (26.6): futures answer with
+/// dated contracts (`BTCUSDT_261225`), TradiFi perps on equities and metals,
+/// and index tokens; only coin-margined perpetuals belong in the Crypto list.
+fn tradable(symbol: &RawSymbol, market: BinanceMarket) -> bool {
+    symbol.status == "TRADING"
+        && match market {
+            BinanceMarket::Spot => true,
+            BinanceMarket::Perp => {
+                symbol.contract_type.as_deref() == Some("PERPETUAL")
+                    && symbol.underlying_type.as_deref() == Some("COIN")
+            }
+        }
+}
+
+fn parse_instruments(body: &str, market: BinanceMarket) -> Result<Vec<Instrument>, String> {
     let info: ExchangeInfo =
         serde_json::from_str(body).map_err(|error| format!("binance exchangeInfo: {error}"))?;
     Ok(info
         .symbols
         .into_iter()
-        .filter(|symbol| symbol.status == "TRADING")
+        .filter(|symbol| tradable(symbol, market))
         .map(|symbol| Instrument {
             name: symbol.symbol,
             kind: "CRYPTO".to_owned(),
@@ -267,7 +286,7 @@ impl BinanceClient {
 
     pub async fn instruments(&self) -> Result<Vec<Instrument>, String> {
         let body = self.get(self.market.exchange_info_path()).await?;
-        parse_instruments(&body)
+        parse_instruments(&body, self.market)
     }
 
     pub async fn symbols(&self) -> Result<Vec<Symbol>, String> {
@@ -507,7 +526,7 @@ mod tests {
 
     #[test]
     fn exchange_info_becomes_crypto_instruments() {
-        let instruments = parse_instruments(EXCHANGE_INFO).expect("parse");
+        let instruments = parse_instruments(EXCHANGE_INFO, BinanceMarket::Spot).expect("parse");
         // The captured reply has TONUSDT halted (`BREAK`): not tradable.
         assert_eq!(instruments.len(), 3);
         assert!(instruments
@@ -534,7 +553,7 @@ mod tests {
 
     #[test]
     fn terminal_symbols_carry_the_venue_prefix() {
-        let instruments = parse_instruments(EXCHANGE_INFO).expect("parse");
+        let instruments = parse_instruments(EXCHANGE_INFO, BinanceMarket::Spot).expect("parse");
         let symbols = symbols(&instruments, BinanceMarket::Spot);
         let btc = symbols
             .iter()
@@ -572,20 +591,39 @@ mod tests {
 
     #[test]
     fn perp_exchange_info_lists_only_trading_contracts() {
-        let instruments = parse_instruments(PERP_INFO).expect("parse");
+        let instruments = parse_instruments(PERP_INFO, BinanceMarket::Perp).expect("parse");
         assert!(instruments.len() > 100);
         assert!(instruments
             .iter()
             .any(|instrument| instrument.name == "BTCUSDT"));
-        // `OMGUSDT` is `SETTLING` in the captured reply.
-        assert!(instruments
-            .iter()
-            .all(|instrument| instrument.name != "OMGUSDT"));
+        // Halted, pending and settling listings are all out.
+        for name in ["OMGUSDT", "GAIBUSDT"] {
+            assert!(
+                instruments.iter().all(|instrument| instrument.name != name),
+                "{name}"
+            );
+        }
+        // Dated contracts and TradiFi perps are `TRADING` but not Crypto:
+        // `BTCUSDT_261225` is `CURRENT_QUARTER`, `NUUSDT` is a
+        // `TRADIFI_PERPETUAL` on an equity, `XAUUSDT` is a metal.
+        for name in [
+            "BTCUSDT_261225",
+            "BTCUSDT_270326",
+            "NUUSDT",
+            "XAUUSDT",
+            "TSLAUSDT",
+            "DEFIUSDT",
+        ] {
+            assert!(
+                instruments.iter().all(|instrument| instrument.name != name),
+                "{name}"
+            );
+        }
     }
 
     #[test]
     fn perp_symbols_carry_the_perpetual_suffix() {
-        let instruments = parse_instruments(PERP_INFO).expect("parse");
+        let instruments = parse_instruments(PERP_INFO, BinanceMarket::Perp).expect("parse");
         let symbols = symbols(&instruments, BinanceMarket::Perp);
         let btc = symbols
             .iter()

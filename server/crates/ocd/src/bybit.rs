@@ -26,6 +26,9 @@ pub const LINEAR_STREAM: &str = "wss://stream.bybit.com/v5/public/linear";
 /// Bybit drops a silent socket; ping well inside its window.
 const PING_EVERY: Duration = Duration::from_secs(20);
 
+/// The largest page `instruments-info` serves; the default is 500 (26.6).
+const INSTRUMENTS_PAGE: usize = 1_000;
+
 /// Bybit calls perpetuals "linear"; the terminal calls them perps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BybitMarket {
@@ -118,6 +121,8 @@ struct Envelope<T> {
 #[derive(Debug, Deserialize)]
 struct Instruments {
     list: Vec<RawInstrument>,
+    #[serde(rename = "nextPageCursor", default)]
+    next_page_cursor: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -127,6 +132,9 @@ struct RawInstrument {
     status: String,
     base_coin: String,
     quote_coin: String,
+    /// Absent on spot, `LinearPerpetual`/`LinearFutures` on linear.
+    #[serde(default)]
+    contract_type: Option<String>,
     price_filter: RawPriceFilter,
 }
 
@@ -136,19 +144,35 @@ struct RawPriceFilter {
     tick_size: String,
 }
 
-fn parse_instruments(body: &str) -> Result<Vec<Instrument>, String> {
+/// Whether the terminal can use this listing (26.6): linear answers with
+/// dated `LinearFutures` and USDC-margined contracts; the Crypto list is
+/// USDT perpetuals only.
+fn tradable(instrument: &RawInstrument, market: BybitMarket) -> bool {
+    instrument.status == "Trading"
+        && match market {
+            BybitMarket::Spot => true,
+            BybitMarket::Linear => {
+                instrument.contract_type.as_deref() == Some("LinearPerpetual")
+                    && instrument.quote_coin == "USDT"
+            }
+        }
+}
+
+/// One `instruments-info` page: the tradable instruments and the cursor for
+/// the next one (empty on the last page).
+fn parse_page(body: &str, market: BybitMarket) -> Result<(Vec<Instrument>, String), String> {
     let envelope: Envelope<Instruments> =
         serde_json::from_str(body).map_err(|error| format!("bybit instruments: {error}"))?;
     if envelope.ret_code != 0 {
         return Err(format!("bybit {}: {}", envelope.ret_code, envelope.ret_msg));
     }
     let Some(instruments) = envelope.result else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), String::new()));
     };
-    Ok(instruments
+    let parsed = instruments
         .list
         .into_iter()
-        .filter(|instrument| instrument.status == "Trading")
+        .filter(|instrument| tradable(instrument, market))
         .map(|instrument| Instrument {
             name: instrument.symbol,
             kind: "CRYPTO".to_owned(),
@@ -156,7 +180,13 @@ fn parse_instruments(body: &str) -> Result<Vec<Instrument>, String> {
             display_precision: decimals(&instrument.price_filter.tick_size),
             margin_rate: 1.0,
         })
-        .collect())
+        .collect();
+    Ok((parsed, instruments.next_page_cursor))
+}
+
+#[cfg(test)]
+fn parse_instruments(body: &str, market: BybitMarket) -> Result<Vec<Instrument>, String> {
+    parse_page(body, market).map(|(instruments, _)| instruments)
 }
 
 /// The terminal `Symbol` for a Bybit instrument.
@@ -291,13 +321,27 @@ impl BybitClient {
     }
 
     pub async fn instruments(&self) -> Result<Vec<Instrument>, String> {
-        let body = self
-            .get(&format!(
-                "/v5/market/instruments-info?category={}",
+        // Paged: the default page is 500, so a bigger venue silently lost
+        // half its list. Ask for the maximum and follow the cursor (26.6).
+        let mut all = Vec::new();
+        let mut cursor = String::new();
+        loop {
+            let mut path = format!(
+                "/v5/market/instruments-info?category={}&limit={INSTRUMENTS_PAGE}",
                 self.market.category()
-            ))
-            .await?;
-        parse_instruments(&body)
+            );
+            if !cursor.is_empty() {
+                path.push_str("&cursor=");
+                path.push_str(&cursor);
+            }
+            let body = self.get(&path).await?;
+            let (page, next) = parse_page(&body, self.market)?;
+            all.extend(page);
+            if next.is_empty() {
+                return Ok(all);
+            }
+            cursor = next;
+        }
     }
 
     pub async fn symbols(&self) -> Result<Vec<Symbol>, String> {
@@ -644,10 +688,13 @@ mod tests {
     const SPOT_KLINE: &str = include_str!("../../../fixtures/bybit-spot-kline.json");
     const LINEAR_INFO: &str = include_str!("../../../fixtures/bybit-linear-instruments-info.json");
     const LINEAR_KLINE: &str = include_str!("../../../fixtures/bybit-linear-kline.json");
+    const PAGE1: &str = include_str!("../../../fixtures/bybit-linear-page1.json");
+    const PAGE2: &str = include_str!("../../../fixtures/bybit-linear-page2.json");
+    const CLOSED: &str = include_str!("../../../fixtures/bybit-linear-closed-ftt.json");
 
     #[test]
     fn spot_instruments_and_symbols_carry_no_suffix() {
-        let instruments = parse_instruments(SPOT_INFO).expect("parse");
+        let instruments = parse_instruments(SPOT_INFO, BybitMarket::Spot).expect("parse");
         assert_eq!(instruments.len(), 1);
         assert_eq!(instruments[0].name, "BTCUSDT");
         assert_eq!(instruments[0].display_name, "BTC/USDT");
@@ -660,10 +707,80 @@ mod tests {
 
     #[test]
     fn linear_instruments_get_the_perpetual_suffix() {
-        let instruments = parse_instruments(LINEAR_INFO).expect("parse");
+        let instruments = parse_instruments(LINEAR_INFO, BybitMarket::Linear).expect("parse");
         let symbols = symbols(&instruments, BybitMarket::Linear);
         assert_eq!(symbols[0].name, "bybit:BTCUSDT.P");
         assert_eq!(symbols[0].display_name.as_deref(), Some("BTC/USDT"));
+    }
+
+    #[test]
+    fn linear_keeps_only_trading_usdt_perpetuals() {
+        // The captured page holds a dated `LinearFutures` and a USDC perp:
+        // neither belongs in the Crypto list.
+        let (instruments, cursor) = parse_page(PAGE1, BybitMarket::Linear).expect("parse");
+        let names: Vec<&str> = instruments
+            .iter()
+            .map(|instrument| instrument.name.as_str())
+            .collect();
+        assert_eq!(names, ["0GUSDT", "1000000BABYDOGEUSDT"]);
+        assert!(!cursor.is_empty(), "the first page points at the next one");
+    }
+
+    #[test]
+    fn a_closed_listing_is_not_an_instrument() {
+        // Captured `instruments-info?symbol=FTTUSDT`: `Closed`, still listed.
+        assert!(parse_instruments(CLOSED, BybitMarket::Linear)
+            .expect("parse")
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn instruments_follow_the_page_cursor() {
+        use std::sync::{Arc, Mutex};
+
+        use axum::{extract::State, routing::get, Router};
+
+        #[derive(Clone, Default)]
+        struct Seen(Arc<Mutex<Vec<String>>>);
+
+        async fn reply(uri: axum::http::Uri, State(seen): State<Seen>) -> &'static str {
+            let query = uri.query().unwrap_or_default().to_owned();
+            let page = if query.contains("cursor=") {
+                PAGE2
+            } else {
+                PAGE1
+            };
+            seen.0.lock().expect("seen").push(query);
+            page
+        }
+
+        let seen = Seen::default();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let router = Router::new().fallback(get(reply)).with_state(seen.clone());
+        tokio::spawn(async move { axum::serve(listener, router).await.expect("serve") });
+
+        let client = BybitClient::linear().with_base(format!("http://{addr}"));
+        let instruments = client.instruments().await.expect("list");
+        let names: Vec<&str> = instruments
+            .iter()
+            .map(|instrument| instrument.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            ["0GUSDT", "1000000BABYDOGEUSDT", "MAGSUSDT", "MANAUSDT"]
+        );
+
+        let queries = seen.0.lock().expect("seen").clone();
+        assert_eq!(queries.len(), 2, "one request per page");
+        assert!(queries[0].contains("limit=1000") && !queries[0].contains("cursor="));
+        assert!(
+            queries[1].contains("cursor=first%3D0GUSDT"),
+            "second request carries the captured cursor: {}",
+            queries[1]
+        );
     }
 
     #[test]
@@ -746,7 +863,7 @@ mod tests {
     #[test]
     fn a_non_zero_ret_code_is_an_error() {
         let body = r#"{"retCode":10001,"retMsg":"params error","result":{}}"#;
-        assert!(parse_instruments(body).is_err());
+        assert!(parse_instruments(body, BybitMarket::Spot).is_err());
         assert!(parse_klines(body).is_err());
     }
 }

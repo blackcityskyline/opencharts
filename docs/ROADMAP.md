@@ -715,7 +715,7 @@ output of each new test in the end report.
   dropped (reconnect on `SetChanged`). Test with a fake server that answers only
   pings for 90 s: no reconnect, state stays connected; after a set change the old
   socket sees a close. — `fix(server): quiet bybit streams are not dead`
-- [ ] **26.6** Listings: Binance fapi must be filtered to `contractType ==
+- [x] **26.6** Listings: Binance fapi must be filtered to `contractType ==
   PERPETUAL` and `underlyingType == COIN` (no `CURRENT_QUARTER`/`NEXT_QUARTER`
   `BTCUSDT_261225`, no `TRADIFI_PERPETUAL` equities and metals as "Crypto"). Bybit
   linear: only `contractType == LinearPerpetual` with `quoteCoin == USDT`. Bybit
