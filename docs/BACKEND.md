@@ -83,7 +83,7 @@ the port follows.
 | `OCD_TRUSTED_PROXIES` | CIDR list whose `X-Real-IP` is honoured; default loopback + docker/private ranges |
 | `OANDA_TOKEN`, `OANDA_ACCOUNT_ID`, `OANDA_ENV` | `practice` only; refuse `live` |
 | `OCD_SYMBOLS` | symbols to stream 24/7 (OANDA form, `EUR_USD,XAU_USD,…`) |
-| `OCD_CRYPTO_SYMBOLS` | crypto always-on set, terminal ids (`binance:BTCUSDT,bybit:BTCUSDT.P`); default `binance:BTCUSDT`, `binance:BTCUSDT.P`, `bybit:BTCUSDT`, `bybit:BTCUSDT.P` |
+| `OCD_CRYPTO_SYMBOLS` | crypto always-on set, terminal ids (`binance:BTCUSDT,bybit:BTCUSDT.P`); defaults to BTC, ETH and SOL on Binance and Bybit spot and perp (12 ids) |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | notifier; absent = notifier off |
 | `OCD_PUBLIC_URL` | base URL put in notification links |
 | `VAPID_PRIVATE_KEY`, `VAPID_PUBLIC_KEY` | Web Push signing (PEM or base64url); absent = push off |

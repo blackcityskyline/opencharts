@@ -20,9 +20,13 @@ pub struct Config {
     pub crypto_symbols: Vec<String>,
 }
 
-/// `binance:BTCUSDT`, `bybit:BTCUSDT.P` — the always-on crypto set.
-pub const DEFAULT_CRYPTO_SYMBOLS: &str =
-    "binance:BTCUSDT,binance:BTCUSDT.P,bybit:BTCUSDT,bybit:BTCUSDT.P";
+/// BTC, ETH and SOL on all four venues: the always-on crypto set. TON is
+/// listed nowhere in the captured instrument lists (Binance spot `BREAK`,
+/// perp `SETTLING`, Bybit spot absent, linear `Closed`), so it is not here.
+pub const DEFAULT_CRYPTO_SYMBOLS: &str = "binance:BTCUSDT,binance:BTCUSDT.P,\
+binance:ETHUSDT,binance:ETHUSDT.P,binance:SOLUSDT,binance:SOLUSDT.P,\
+bybit:BTCUSDT,bybit:BTCUSDT.P,bybit:ETHUSDT,bybit:ETHUSDT.P,\
+bybit:SOLUSDT,bybit:SOLUSDT.P";
 
 /// Comma-separated, trimmed, empty entries dropped.
 fn list(value: &str) -> Vec<String> {
@@ -110,8 +114,16 @@ mod tests {
             [
                 "binance:BTCUSDT",
                 "binance:BTCUSDT.P",
+                "binance:ETHUSDT",
+                "binance:ETHUSDT.P",
+                "binance:SOLUSDT",
+                "binance:SOLUSDT.P",
                 "bybit:BTCUSDT",
-                "bybit:BTCUSDT.P"
+                "bybit:BTCUSDT.P",
+                "bybit:ETHUSDT",
+                "bybit:ETHUSDT.P",
+                "bybit:SOLUSDT",
+                "bybit:SOLUSDT.P"
             ]
         );
     }

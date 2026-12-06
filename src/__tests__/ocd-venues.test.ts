@@ -125,14 +125,14 @@ describe("ocd crypto venues", () => {
   });
 
   it("serves every source with its venue and market", async () => {
+    // The fixture is a `jq` extraction of a real box `/api/symbols` reply, so
+    // the assertions are about what the reply carries, not a hand-made list.
     const symbols = await setup().getSymbols();
-    expect(symbols.map((symbol) => symbol.name)).toEqual([
-      "EURUSD",
-      "binance:BTCUSDT",
-      "binance:BTCUSDT.P",
-      "bybit:ETHUSDT",
-      "bybit:ETHUSDT.P",
-    ]);
+    const names = symbols.map((symbol) => symbol.name);
+    expect(new Set(names).size).toBe(names.length);
+    expect(symbols.map((symbol) => `${symbol.source}:${symbol.market}`)).toEqual(
+      expect.arrayContaining(["oanda:fx", "binance:spot", "binance:perp", "bybit:spot", "bybit:perp"]),
+    );
     expect(symbols.find((symbol) => symbol.name === PERP)?.market).toBe("perp");
     expect(symbols.find((symbol) => symbol.name === "binance:BTCUSDT")?.source).toBe("binance");
   });

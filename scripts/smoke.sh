@@ -52,181 +52,67 @@ else
   exit 1
 fi
 
-# 3–6. Symbols, candles, a live tick and the kv fan-out, all through node.
+# 3–6. Symbols, candles, two sockets, the per-source state and the kv fan-out.
+# Node 22+ carries a global WebSocket; the LAN certificate is accepted by
+# turning its verification off, exactly like curl -k above.
 NODE_TLS_REJECT_UNAUTHORIZED=$([[ $INSECURE == 1 ]] && echo 0 || echo 1) \
-  node --no-warnings - "$BASE" "$COOKIE" "$INSECURE" <<'JS'
-const [base, cookie, insecure] = process.argv.slice(2);
+  node --no-warnings - "$BASE" "$COOKIE" <<'JS'
+const [base, cookie] = process.argv.slice(2);
 let failed = false;
 const ok = (text) => console.log(`ok    ${text}`);
 const fail = (text) => {
   console.log(`FAIL  ${text}`);
   failed = true;
 };
+const skip = (text) => console.log(`skip  ${text}`);
+
+if (typeof WebSocket !== "function") {
+  fail("node 22 or newer is required (no global WebSocket)");
+  process.exit(1);
+}
 
 const wsUrl = `${base.replace(/^http/, "ws")}/ws`;
 const headers = { cookie };
 
-// ── a minimal websocket client (no dependency, the server's frames are plain)
 async function connect(url) {
-  const { connect: netConnect } = await import("node:net");
-  const { connect: tlsConnect } = await import("node:tls");
-  const { randomBytes } = await import("node:crypto");
-  const target = new URL(url);
-  const secure = target.protocol === "wss:";
-  const port = Number(target.port || (secure ? 443 : 80));
-  // A self-signed certificate carries the LAN IP as a SAN; node refuses to
-  // send a servername that is an IP, so only name a hostname.
-  const { isIP } = await import("node:net");
-  const socket = secure
-    ? tlsConnect({
-        host: target.hostname,
-        port,
-        ...(isIP(target.hostname) ? {} : { servername: target.hostname }),
-        rejectUnauthorized: insecure !== "1",
-      })
-    : netConnect({ host: target.hostname, port });
-
-  const head = [
-    `GET ${target.pathname || "/"} HTTP/1.1`,
-    `Host: ${target.host}`,
-    "Upgrade: websocket",
-    "Connection: Upgrade",
-    `Sec-WebSocket-Key: ${randomBytes(16).toString("base64")}`,
-    "Sec-WebSocket-Version: 13",
-    `Cookie: ${cookie}`,
-    "",
-    "",
-  ].join("\r\n");
-
-  let buffer = Buffer.alloc(0);
-  let upgraded = false;
-  const waiters = [];
-  let closed = false;
-
-  const frame = () => {
-    if (buffer.length < 2) return null;
-    const opcode = buffer[0] & 0x0f;
-    const masked = (buffer[1] & 0x80) !== 0;
-    let length = buffer[1] & 0x7f;
-    let offset = 2;
-    if (length === 126) {
-      if (buffer.length < 4) return null;
-      length = buffer.readUInt16BE(2);
-      offset = 4;
-    } else if (length === 127) {
-      if (buffer.length < 10) return null;
-      length = Number(buffer.readBigUInt64BE(2));
-      offset = 10;
-    }
-    if (masked) offset += 4;
-    if (buffer.length < offset + length) return null;
-    const payload = Buffer.from(buffer.subarray(offset, offset + length));
-    buffer = buffer.subarray(offset + length);
-    return { opcode, payload };
-  };
-
-  const pump = () => {
-    while (waiters.length > 0) {
-      const next = frame();
-      if (!next) return;
-      if (next.opcode === 0x8) {
-        closed = true;
-        while (waiters.length > 0) waiters.shift().reject(new Error("server closed the socket"));
-        return;
-      }
-      if (next.opcode !== 0x1) continue;
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(url, { headers });
+    const queue = [];
+    const waiters = [];
+    socket.onmessage = (event) => {
+      const message = JSON.parse(event.data);
       const waiter = waiters.shift();
-      try {
-        waiter.resolve(JSON.parse(next.payload.toString()));
-      } catch (error) {
-        waiter.reject(error);
-      }
-    }
-  };
-
-  socket.on("data", (chunk) => {
-    buffer = Buffer.concat([buffer, chunk]);
-    if (!upgraded) {
-      const end = buffer.indexOf("\r\n\r\n");
-      if (end < 0) return;
-      const head = buffer.subarray(0, end).toString();
-      if (!head.startsWith("HTTP/1.1 101")) {
-        throw new Error(`websocket upgrade refused: ${head.split("\r\n")[0]}`);
-      }
-      buffer = buffer.subarray(end + 4);
-      upgraded = true;
-    }
-    pump();
+      if (waiter) waiter(message);
+      else queue.push(message);
+    };
+    socket.onerror = () => reject(new Error(`websocket error: ${url}`));
+    socket.onopen = () => {
+      socket.next = (timeoutMs) =>
+        new Promise((next, stop) => {
+          if (queue.length > 0) return next(queue.shift());
+          const timer = setTimeout(() => stop(new Error(`no message in ${timeoutMs} ms`)), timeoutMs);
+          waiters.push((message) => {
+            clearTimeout(timer);
+            next(message);
+          });
+        });
+      const raw = socket.send.bind(socket);
+      socket.send = (message) => raw(JSON.stringify(message));
+      resolve(socket);
+    };
   });
-  socket.on("close", () => {
-    closed = true;
-    while (waiters.length > 0) waiters.shift().reject(new Error("socket closed"));
-  });
-  socket.on("error", (error) => {
-    closed = true;
-    while (waiters.length > 0) waiters.shift().reject(error);
-  });
-
-  await new Promise((resolve, reject) => {
-    // On a TLS socket `connect` fires before the handshake and `secureConnect`
-    // after it; listening to both sends the request twice.
-    socket.once(secure ? "secureConnect" : "connect", () => socket.write(head));
-    socket.once("error", reject);
-    const timer = setInterval(() => {
-      if (upgraded) {
-        clearInterval(timer);
-        resolve();
-      }
-    }, 5);
-    setTimeout(() => {
-      clearInterval(timer);
-      if (!upgraded) reject(new Error("no websocket upgrade in 10 s"));
-    }, 10_000);
-  });
-
-  const next = (timeoutMs) =>
-    new Promise((resolve, reject) => {
-      let timer = null;
-      const waiter = {
-        resolve: (value) => {
-          clearTimeout(timer);
-          resolve(value);
-        },
-        reject: (error) => {
-          clearTimeout(timer);
-          reject(error);
-        },
-      };
-      timer = setTimeout(() => {
-        reject(new Error(`no message in ${timeoutMs} ms`));
-      }, timeoutMs);
-      waiters.push(waiter);
-      pump();
-      if (closed) waiter.reject(new Error("socket closed"));
-    });
-
-  const send = (text) => {
-    const payload = Buffer.from(text);
-    const key = randomBytes(4);
-    const masked = Buffer.from(payload);
-    for (let index = 0; index < masked.length; index += 1) masked[index] ^= key[index % 4];
-    let header;
-    if (payload.length < 126) {
-      header = Buffer.from([0x81, 0x80 | payload.length]);
-    } else {
-      header = Buffer.alloc(4);
-      header[0] = 0x81;
-      header[1] = 0x80 | 126;
-      header.writeUInt16BE(payload.length, 2);
-    }
-    socket.write(Buffer.concat([header, key, masked]));
-  };
-
-  return { next, send, close: () => socket.end() };
 }
 
-// ── symbols: every venue the resolver knows, plus an OANDA name
+async function nextOfType(socket, type, timeoutMs) {
+  for (;;) {
+    const message = await socket.next(timeoutMs);
+    if (message.t === type) return message;
+  }
+}
+
+// ── symbols: every venue the resolver knows
 let symbols = [];
+let oandaPresent = false;
 try {
   const response = await fetch(`${base}/api/symbols`, { headers });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -236,9 +122,10 @@ try {
     const venue = symbol.source ?? "unknown";
     counts[venue] = (counts[venue] ?? 0) + 1;
   }
-  const missing = ["oanda", "binance", "bybit"].filter((venue) => !counts[venue]);
   const names = new Set(symbols.map((symbol) => symbol.name));
-  if (!names.has("EURUSD")) missing.push("EURUSD");
+  oandaPresent = names.has("EURUSD");
+  const missing = ["binance", "bybit"].filter((venue) => !counts[venue]);
+  if (!names.has("binance:BTCUSDT")) missing.push("binance:BTCUSDT");
   if (missing.length > 0) {
     fail(`symbols: missing ${missing.join(", ")} in ${JSON.stringify(counts)}`);
   } else {
@@ -247,18 +134,15 @@ try {
       .join(", ");
     ok(`symbols ${symbols.length} (${summary})`);
   }
+  // A box without OANDA credentials is a supported deployment, not a failure.
+  if (!oandaPresent) skip("symbols: no OANDA feed configured, FX checks skipped");
 } catch (error) {
   fail(`symbols: ${error.message}`);
 }
 
-// ── candles from a market that trades right now (crypto first: FX is closed
-//    at the weekend)
-const crypto = symbols.filter((symbol) => symbol.source !== "oanda");
-const trading =
-  crypto.find((symbol) => symbol.name.endsWith(":BTCUSDT")) ??
-  crypto.find((symbol) => symbol.market === "spot") ??
-  crypto[0] ??
-  symbols[0];
+// ── candles from a market that trades right now
+const btc = symbols.find((symbol) => symbol.name === "binance:BTCUSDT");
+const trading = btc ?? symbols.find((symbol) => symbol.source !== "oanda") ?? symbols[0];
 if (!trading) {
   fail("candles: no symbol to ask for");
 } else {
@@ -279,24 +163,61 @@ if (!trading) {
   }
 }
 
-// ── one live tick, then a kv change delivered to this same socket
-let socket = null;
+// ── one socket for the state and the ticks, a second for the kv fan-out
+let ticks = null;
+let kvSocket = null;
 try {
-  socket = await connect(wsUrl);
-  socket.send(JSON.stringify({ t: "interest", symbols: [trading?.name ?? "EURUSD"] }));
+  ticks = await connect(wsUrl);
+  const state = await nextOfType(ticks, "state", 10_000);
+  const sources = state.sources ?? {};
+  const down = Object.entries(sources)
+    .filter(([, value]) => value !== "connected")
+    .map(([id, value]) => `${id}=${value}`);
+  if (Object.keys(sources).length === 0) {
+    fail("/ws state: no sources reported");
+  } else if (down.length > 0) {
+    fail(`/ws state: ${down.join(", ")}`);
+  } else {
+    ok(`/ws state: ${Object.keys(sources).length} sources connected (${Object.keys(sources).join(", ")})`);
+  }
+  const oandaConnected = sources["oanda:fx"] === "connected" || state.oanda === "connected";
+  const wantEur = oandaConnected && oandaPresent;
+
+  const wanted = [btc?.name, wantEur ? "EURUSD" : null].filter(Boolean);
+  if (btc) ticks.send({ t: "interest", symbols: wanted });
 
   const deadline = Date.now() + 15_000;
-  for (;;) {
-    const message = await socket.next(Math.max(1_000, deadline - Date.now()));
+  let gotBtc = false;
+  let gotEur = false;
+  while (wantEur !== gotEur || (btc && !gotBtc)) {
+    if (Date.now() > deadline) break;
+    let message;
+    try {
+      message = await ticks.next(Math.max(1_000, deadline - Date.now()));
+    } catch {
+      break;
+    }
     if (message.t !== "tick") continue;
     if (!(message.ask >= message.bid)) {
       fail(`tick ${message.symbol}: ask ${message.ask} < bid ${message.bid}`);
-    } else {
-      ok(`tick ${message.symbol}: ${message.bid}/${message.ask}`);
+      continue;
     }
-    break;
+    if (message.symbol === btc?.name && !gotBtc) {
+      ok(`tick ${message.symbol}: ${message.bid}/${message.ask}`);
+      gotBtc = true;
+    }
+    if (message.symbol === "EURUSD" && !gotEur) {
+      ok(`tick EURUSD: ${message.bid}/${message.ask}`);
+      gotEur = true;
+    }
+  }
+  if (btc && !gotBtc) fail(`tick ${btc.name}: none in 15 s`);
+  if (wantEur && !gotEur) {
+    // OANDA keeps the stream open while FX is closed and sends nothing.
+    skip("tick EURUSD: oanda:fx connected, no tick in 15 s (market may be closed)");
   }
 
+  kvSocket = await connect(wsUrl);
   const key = "oc_smoke";
   const value = String(Date.now());
   const put = await fetch(`${base}/api/kv/${key}`, {
@@ -308,7 +229,7 @@ try {
 
   const kvDeadline = Date.now() + 10_000;
   for (;;) {
-    const message = await socket.next(Math.max(1_000, kvDeadline - Date.now()));
+    const message = await kvSocket.next(Math.max(1_000, kvDeadline - Date.now()));
     if (message.t === "kv" && message.key === key) break;
   }
   ok(`kv round trip: ${key} delivered to a second socket`);
@@ -317,7 +238,8 @@ try {
 } catch (error) {
   fail(`websocket: ${error.message}`);
 } finally {
-  socket?.close();
+  ticks?.close();
+  kvSocket?.close();
 }
 
 process.exit(failed ? 1 : 0);

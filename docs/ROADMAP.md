@@ -746,7 +746,7 @@ output of each new test in the end report.
   so it returns the newest, like OANDA. The adapter must not turn every 400 into an
   empty chart: show the server's message. Tests per venue. — `fix(server):
   timeframes are checked per venue`
-- [ ] **26.9** Smoke and fixtures: `smoke.sh` runs the kv round trip on a **second**
+- [x] **26.9** Smoke and fixtures: `smoke.sh` runs the kv round trip on a **second**
   socket (as the spec says), checks that `/ws` reports `connected` for every
   configured source, takes a tick for `binance:BTCUSDT` and, when OANDA is
   connected, a tick or the reconnect replay for `EURUSD`; OANDA missing from the

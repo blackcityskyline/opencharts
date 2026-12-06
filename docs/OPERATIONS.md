@@ -186,7 +186,8 @@ from then on. If the host's address changes, delete `deploy/certs/` and re-run
 `deploy.sh` so the SAN is regenerated.
 
 Why it exists: `navigator.clipboard` is only defined in a secure context, and
-`http://192.168.x.x` is not one. 
+`http://192.168.x.x` is not one. Chart snapshot → Copy image silently falls back
+to copying the page link there; over HTTPS it writes the PNG.
 
 ## 9. Post-deploy smoke test
 
@@ -204,18 +205,18 @@ shell history shared with others.
 |---|---|
 | health | the API process is up and answers without a session |
 | login | the password works and a session cookie is issued |
-| symbols | `/api/symbols` lists OANDA plus every reachable crypto venue, with `EURUSD` present |
+| symbols | `/api/symbols` lists OANDA plus every reachable crypto venue; each `source:*` count is printed, and `EURUSD` missing is a `skip`, not a failure |
 | candles | a symbol that trades right now serves ascending, positive bars |
-| tick | one live tick arrives on `/ws` for that symbol |
-| kv | a `PUT` reaches a second websocket client (the sync fan-out works) |
+| state | `/ws` reports `connected` for every configured source, printed by id |
+| tick | one live tick arrives for `binance:BTCUSDT` (and for `EURUSD` while OANDA is connected; silence there is a `skip`) |
+| kv | a `PUT` reaches a **second** websocket client (the sync fan-out works) |
 | lockout | five wrong passwords answer 401 and the sixth answers 429 |
 
 One line per check, non-zero exit on any failure, so it doubles as a CI-style
 gate. The candle check picks `BTCUSDT` when the feed offers it (crypto trades
 around the clock; FX is closed at the weekend). The lockout check runs last
 because it locks the caller's IP for 60 seconds; `SMOKE_SKIP_LOCKOUT=1` skips
-it when re-running inside that window.Chart snapshot → Copy image silently falls back
-to copying the page link there; over HTTPS it writes the PNG.
+it when re-running inside that window.
 
 ### ocd API
 
