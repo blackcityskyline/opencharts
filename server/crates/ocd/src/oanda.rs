@@ -403,6 +403,14 @@ impl OandaEnv {
             Self::Practice => "https://api-fxpractice.oanda.com",
         }
     }
+
+    /// The pricing stream lives on its own host: the REST host answers 404 for
+    /// `/v3/accounts/{account}/pricing/stream`.
+    pub(crate) fn stream_base_url(self) -> &'static str {
+        match self {
+            Self::Practice => "https://stream-fxpractice.oanda.com",
+        }
+    }
 }
 
 /// The practice credentials every OANDA client needs, read once per connect.

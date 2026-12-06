@@ -318,7 +318,7 @@ impl OandaPricing {
     pub fn new(token: impl Into<String>, account: impl Into<String>, env: oanda::OandaEnv) -> Self {
         Self {
             http: crate::stream_client(),
-            base: env.base_url().to_owned(),
+            base: env.stream_base_url().to_owned(),
             token: token.into(),
             account: account.into(),
             connect_timeout: STREAM_CONNECT_TIMEOUT,
@@ -616,6 +616,14 @@ mod tests {
         assert_eq!(delays, [100, 200, 400, 800, 800]);
         backoff.reset();
         assert_eq!(backoff.delay(), Duration::from_millis(100));
+    }
+
+    #[test]
+    fn the_pricing_stream_uses_the_stream_host() {
+        // The REST host answers 404 for `/pricing/stream`, so the supervisor
+        // would reconnect forever without ever seeing a tick.
+        let source = OandaPricing::new("token", "account", oanda::OandaEnv::Practice);
+        assert_eq!(source.base, "https://stream-fxpractice.oanda.com");
     }
 
     #[test]
