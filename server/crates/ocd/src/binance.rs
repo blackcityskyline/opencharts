@@ -81,16 +81,27 @@ impl BinanceMarket {
     }
 }
 
-/// Chart id or OANDA name → the interval Binance spot accepts.
+/// Chart ids Binance serves, in chart order (26.8).
+pub const TIMEFRAMES: [&str; 15] = [
+    "1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d", "3d", "1w", "1M",
+];
+
+/// Chart id or OANDA name → the interval Binance accepts.
 pub fn interval(timeframe: &str) -> Option<&'static str> {
     Some(match timeframe {
         "1m" | "M1" => "1m",
+        "3m" | "M3" => "3m",
         "5m" | "M5" => "5m",
         "15m" | "M15" => "15m",
         "30m" | "M30" => "30m",
         "1h" | "H1" => "1h",
+        "2h" | "H2" => "2h",
         "4h" | "H4" => "4h",
+        "6h" | "H6" => "6h",
+        "8h" | "H8" => "8h",
+        "12h" | "H12" => "12h",
         "1d" | "D" => "1d",
+        "3d" | "D3" => "3d",
         "1w" | "W" => "1w",
         "1M" => "1M",
         _ => return None,
@@ -302,11 +313,13 @@ impl BinanceClient {
             self.market.klines_path(),
             request.instrument
         );
-        if let Some(from_ms) = request.from_ms {
-            query.push_str(&format!("&startTime={from_ms}"));
-        }
+        // Both bounds make Binance return the OLDEST bars from `startTime`,
+        // ignoring `limit`; anchor on the end so a chart window gets the
+        // newest bars and `trim_candles` drops what is before `fromMs` (26.8).
         if let Some(to_ms) = request.to_ms {
             query.push_str(&format!("&endTime={to_ms}"));
+        } else if let Some(from_ms) = request.from_ms {
+            query.push_str(&format!("&startTime={from_ms}"));
         }
         let body = self.get(&query).await?;
         let candles = parse_klines(&body)?;
@@ -363,6 +376,10 @@ impl MarketSource for BinanceSource {
 
     fn accepts(&self, timeframe: &str) -> bool {
         interval(timeframe).is_some()
+    }
+
+    fn timeframes(&self) -> Vec<&'static str> {
+        TIMEFRAMES.to_vec()
     }
 
     fn instruments(&self) -> BoxFuture<Result<Vec<Instrument>, String>> {
@@ -562,6 +579,63 @@ mod tests {
         assert_eq!(btc.category, "CRYPTO");
         assert_eq!(btc.display_name.as_deref(), Some("BTC/USDT"));
         assert_eq!(btc.tick_size, 0.01);
+    }
+
+    #[test]
+    fn every_chart_timeframe_maps_and_none_left_over() {
+        for id in TIMEFRAMES {
+            assert!(interval(id).is_some(), "{id}");
+        }
+        // Binance serves the two the roadmap called out; OANDA has no 3m.
+        assert_eq!(interval("3m"), Some("3m"));
+        assert_eq!(interval("2h"), Some("2h"));
+        assert_eq!(interval("8h"), Some("8h"));
+    }
+
+    #[tokio::test]
+    async fn a_window_anchors_on_the_end_time() {
+        use std::sync::{Arc, Mutex};
+
+        use axum::{extract::State, routing::get, Router};
+
+        #[derive(Clone, Default)]
+        struct Seen(Arc<Mutex<Vec<String>>>);
+
+        async fn reply(uri: axum::http::Uri, State(seen): State<Seen>) -> &'static str {
+            seen.0
+                .lock()
+                .expect("seen")
+                .push(uri.query().unwrap_or_default().to_owned());
+            KLINES
+        }
+
+        let seen = Seen::default();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let router = Router::new().fallback(get(reply)).with_state(seen.clone());
+        tokio::spawn(async move { axum::serve(listener, router).await.expect("serve") });
+
+        let client = BinanceClient::spot().with_base(format!("http://{addr}"));
+        client
+            .candles(&CandleRequest {
+                instrument: "BTCUSDT".to_owned(),
+                timeframe: "15m".to_owned(),
+                limit: Some(3),
+                from_ms: Some(0),
+                to_ms: Some(i64::MAX),
+            })
+            .await
+            .expect("candles");
+
+        let queries = seen.0.lock().expect("seen").clone();
+        assert!(queries[0].contains("endTime="), "{}", queries[0]);
+        assert!(
+            !queries[0].contains("startTime="),
+            "both bounds return the oldest bars: {}",
+            queries[0]
+        );
     }
 
     #[test]

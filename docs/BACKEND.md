@@ -168,8 +168,11 @@ this browser, not the account.
   reconnect backfills the missed minutes from OANDA.
 - `GET /api/candles?symbol&timeframe&limit&fromMs&toMs` → `Candle[]`, same
   paging semantics as `oanda-adapter.ts` (never send OANDA both bounds).
-  `timeframe` takes the chart id (`15m`) or the OANDA name (`M15`); anything
-  else is `400 {"error":{"code":"unknown_timeframe",…}}` listing the ids.
+  `timeframe` takes the chart id (`15m`) or the OANDA name (`M15`), and each
+  venue answers for its own intervals (Binance has `3m`/`2h`/`8h`, Bybit has
+  `6h`/`12h`, OANDA has `3h`); anything that venue lacks is `400
+  {"error":{"code":"unknown_timeframe",…}}` naming it and its ids. A reply
+  anchored on `toMs` returns the newest bars, as the chart expects.
 
 ### WebSocket `/ws`
 

@@ -195,7 +195,8 @@ export function createOcdMarketData(baseUrl = ""): MarketDataSource {
     getSymbols: () => loadSymbols(),
 
     getCandles: async (request: CandleRequest): Promise<Candle[]> => {
-      if (!GRANULARITY[request.timeframe]) return [];
+      // No local interval gate: each venue has its own list (Binance has 2h,
+      // Bybit does not), so the server's answer decides (26.8).
       const params = new URLSearchParams({
         symbol: toServerSymbol(request.symbol),
         timeframe: request.timeframe,
@@ -204,13 +205,18 @@ export function createOcdMarketData(baseUrl = ""): MarketDataSource {
       if (request.fromMs != null) params.set("fromMs", String(request.fromMs));
       if (request.toMs != null) params.set("toMs", String(request.toMs));
 
-      // A venue that does not trade this timeframe (Binance has no `2h`)
-      // answers 400 with `unknown_timeframe`; an empty chart beats a error
-      // toast on every interval switch.
       const response = await fetch(`${origin}/api/candles?${params.toString()}`, {
         credentials: "include",
       });
-      if (response.status === 400) return [];
+      if (response.status === 400) {
+        // "unknown timeframe 45m for binance; accepted: …" — an empty chart
+        // hid which venue refused what (26.8).
+        const body = (await response.json().catch(() => null)) as {
+          error?: { message?: string; code?: string };
+        } | null;
+        const reason = body?.error?.message ?? body?.error?.code ?? "bad request";
+        throw new Error(`ocd: ${reason}`);
+      }
       if (!response.ok) throw new Error(`ocd: GET /api/candles → ${response.status}`);
       const candles = (await response.json()) as Candle[];
       // The server trims too; the contract is worth enforcing on this side.

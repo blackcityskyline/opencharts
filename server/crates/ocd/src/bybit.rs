@@ -83,16 +83,24 @@ impl BybitMarket {
     }
 }
 
+/// Chart ids Bybit serves, in chart order (26.8).
+pub const TIMEFRAMES: [&str; 13] = [
+    "1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "12h", "1d", "1w", "1M",
+];
+
 /// Chart id or OANDA name → the Bybit `interval` value.
 pub fn interval(timeframe: &str) -> Option<&'static str> {
     Some(match timeframe {
         "1m" | "M1" => "1",
+        "3m" | "M3" => "3",
         "5m" | "M5" => "5",
         "15m" | "M15" => "15",
         "30m" | "M30" => "30",
         "1h" | "H1" => "60",
         "2h" | "H2" => "120",
         "4h" | "H4" => "240",
+        "6h" | "H6" => "360",
+        "12h" | "H12" => "720",
         "1d" | "D" => "D",
         "1w" | "W" => "W",
         "1M" => "M",
@@ -418,6 +426,10 @@ impl MarketSource for BybitSource {
 
     fn accepts(&self, timeframe: &str) -> bool {
         interval(timeframe).is_some()
+    }
+
+    fn timeframes(&self) -> Vec<&'static str> {
+        TIMEFRAMES.to_vec()
     }
 
     fn instruments(&self) -> BoxFuture<Result<Vec<Instrument>, String>> {
@@ -801,7 +813,15 @@ mod tests {
         assert_eq!(interval("15m"), Some("15"));
         assert_eq!(interval("H1"), Some("60"));
         assert_eq!(interval("1M"), Some("M"));
+        // Bybit has 3m/6h/12h but no 3h or 8h.
+        assert_eq!(interval("3m"), Some("3"));
+        assert_eq!(interval("6h"), Some("360"));
+        assert_eq!(interval("12h"), Some("720"));
         assert_eq!(interval("3h"), None);
+        assert_eq!(interval("8h"), None);
+        for id in TIMEFRAMES {
+            assert!(interval(id).is_some(), "{id}");
+        }
     }
 
     const LINEAR_TICKERS: &str = include_str!("../../../fixtures/bybit-linear-tickers.json");

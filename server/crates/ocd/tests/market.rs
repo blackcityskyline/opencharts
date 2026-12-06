@@ -25,6 +25,29 @@ use ocd::{
 use tokio::net::TcpListener;
 
 const SPOT_INFO: &str = include_str!("../../../fixtures/binance-spot-exchangeinfo.json");
+const SPOT_KLINES: &str = include_str!("../../../fixtures/binance-spot-klines.json");
+
+/// Serves the captured Binance listing and klines by path.
+async fn mock_binance() -> SocketAddr {
+    use axum::{http::Uri, routing::get, Router};
+
+    async fn reply(uri: Uri) -> &'static str {
+        if uri.path().contains("klines") {
+            SPOT_KLINES
+        } else {
+            SPOT_INFO
+        }
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        axum::serve(listener, Router::new().fallback(get(reply)))
+            .await
+            .expect("serve");
+    });
+    addr
+}
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -516,4 +539,58 @@ async fn a_failed_refresh_keeps_the_last_good_list() {
     assert!(symbols
         .iter()
         .any(|symbol| symbol["name"] == "binance:BTCUSDT"));
+}
+
+#[tokio::test]
+async fn each_venue_answers_for_its_own_timeframes() {
+    // `3m`, `2h` and `8h` are Binance charts, but the handler gated on the
+    // OANDA list before it looked at the venue and rejected them (26.8).
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    let source = Arc::new(
+        ocd::binance::BinanceSource::spot().with_base(format!("http://{}", mock_binance().await)),
+    );
+    state.add_source(source.clone());
+    let interest = state.interest();
+    ocd::pricing::learn_instruments(
+        source.as_ref(),
+        &interest,
+        Duration::from_millis(1),
+        Duration::from_millis(5),
+    )
+    .await;
+    assert!(interest.id_of("binance:BTCUSDT").is_some());
+
+    let token = login(&state).await;
+    for timeframe in ["3m", "2h", "8h"] {
+        let response = call(
+            &state,
+            request(
+                Method::GET,
+                &format!("/api/candles?symbol=binance:BTCUSDT&timeframe={timeframe}&limit=3"),
+                None,
+                Some(&token),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK, "{timeframe}");
+        let candles: Vec<Candle> = body_json(response).await;
+        assert_eq!(candles.len(), 3, "{timeframe}");
+    }
+
+    // An interval that venue lacks is a 400 naming the venue.
+    let response = call(
+        &state,
+        request(
+            Method::GET,
+            "/api/candles?symbol=binance:BTCUSDT&timeframe=45m&limit=3",
+            None,
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body: Value = body_json(response).await;
+    assert_eq!(body["error"]["code"], "unknown_timeframe");
+    let message = body["error"]["message"].as_str().expect("message");
+    assert!(message.contains("for binance"), "{message}");
 }

@@ -47,11 +47,16 @@ function stubFetch(): void {
       if (url.pathname !== "/api/candles") return new Response(null, { status: 404 });
       const symbol = url.searchParams.get("symbol") ?? "";
       requested.push(symbol);
-      if (symbol === "binance:BTCUSDT" && url.searchParams.get("timeframe") === "2h") {
-        return new Response(JSON.stringify({ error: { code: "unknown_timeframe" } }), {
-          status: 400,
-          headers: { "content-type": "application/json" },
-        });
+      if (symbol === "binance:BTCUSDT" && url.searchParams.get("timeframe") === "45m") {
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: "unknown_timeframe",
+              message: "unknown timeframe 45m for binance; accepted: 1m, 3m, 5m, 15m, 30m, 1h, 2h",
+            },
+          }),
+          { status: 400, headers: { "content-type": "application/json" } },
+        );
       }
       const fromMs = url.searchParams.get("fromMs");
       const toMs = url.searchParams.get("toMs");
@@ -152,13 +157,17 @@ describe("ocd crypto venues", () => {
     expect(events[0]!.symbol).toBe("EURUSD");
   });
 
-  it("requests candles by the terminal id and hides an unsupported timeframe", async () => {
+  it("requests candles by the terminal id and surfaces a refused timeframe", async () => {
     const marketData = setup();
     const candles = await marketData.getCandles({ symbol: PERP, timeframe: "15m", limit: 10 });
     expect(candles).toHaveLength(10);
     expect(requested).toContain(PERP);
 
-    expect(await marketData.getCandles({ symbol: "binance:BTCUSDT", timeframe: "2h" })).toEqual([]);
+    // The server names the venue and its own intervals; the adapter does not
+    // turn that into a silently empty chart.
+    await expect(
+      marketData.getCandles({ symbol: "binance:BTCUSDT", timeframe: "45m" }),
+    ).rejects.toThrow(/unknown timeframe 45m for binance/);
   });
 
   it("counts one live venue as a connected server", async () => {

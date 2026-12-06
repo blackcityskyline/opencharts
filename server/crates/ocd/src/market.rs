@@ -16,6 +16,7 @@ use crate::{
     auth::ApiError,
     candles, now_seconds,
     oanda::{self, Candle, CandleRequest, Symbol},
+    source::MarketSource,
     AppState,
 };
 
@@ -64,16 +65,13 @@ pub async fn candles(
     State(state): State<AppState>,
     Query(query): Query<CandleQuery>,
 ) -> Result<Json<Vec<Candle>>, ApiError> {
-    let Some(granularity) = oanda::granularity(&query.timeframe) else {
-        return Err(unknown_timeframe(&query.timeframe));
-    };
     // The resolver names the source; a halted listing is not in it, so it is
     // rejected exactly like a symbol that does not exist (24.4, 25.8).
     let Some((source_id, instrument, _)) = state.interest().entry(&query.symbol) else {
         return Err(unknown_symbol(&query.symbol));
     };
     if source_id == crate::source::SourceId::Oanda
-        && granularity == "M1"
+        && oanda::granularity(&query.timeframe) == Some("M1")
         && state.interest().is_base(&instrument)
     {
         let cached = candles::read(
@@ -97,8 +95,10 @@ pub async fn candles(
     }
 
     let source = state.source(source_id).ok_or_else(not_configured)?;
+    // Each venue answers for its own intervals; the global OANDA list used to
+    // reject `3m`/`45m` before the venue was even consulted (26.8).
     if !source.accepts(&query.timeframe) {
-        return Err(unknown_timeframe(&query.timeframe));
+        return Err(unknown_timeframe(&query.timeframe, source.as_ref()));
     }
     let request = CandleRequest {
         instrument,
@@ -122,13 +122,14 @@ fn unknown_symbol(symbol: &str) -> ApiError {
     )
 }
 
-fn unknown_timeframe(timeframe: &str) -> ApiError {
+fn unknown_timeframe(timeframe: &str, source: &dyn MarketSource) -> ApiError {
     ApiError::new(
         StatusCode::BAD_REQUEST,
         "unknown_timeframe",
         format!(
-            "unknown timeframe {timeframe}; accepted: {}",
-            oanda::accepted_timeframes()
+            "unknown timeframe {timeframe} for {}; accepted: {}",
+            source.id().venue(),
+            source.timeframes().join(", ")
         ),
     )
 }

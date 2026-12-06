@@ -39,10 +39,13 @@ pub fn granularity(timeframe: &str) -> Option<&'static str> {
         .map(|(_, name)| *name)
 }
 
-/// `5s, 10s, … 1M` — the ids an unknown-timeframe error lists.
+/// The chart ids an unknown-timeframe error lists.
+pub fn timeframe_ids() -> Vec<&'static str> {
+    TIMEFRAMES.iter().map(|(id, _)| *id).collect()
+}
+
 pub fn accepted_timeframes() -> String {
-    let ids: Vec<&str> = TIMEFRAMES.iter().map(|(id, _)| *id).collect();
-    ids.join(", ")
+    timeframe_ids().join(", ")
 }
 
 pub fn from_instrument(instrument: &str) -> String {

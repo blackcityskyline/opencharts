@@ -736,7 +736,7 @@ output of each new test in the end report.
   and the response says so in an `X-Ocd-Pending` header. Test: a hanging fake
   venue does not delay the response; a failing refresh keeps the old list. —
   `fix(server): symbols are served from the cached lists`
-- [ ] **26.8** Timeframes: `market.rs` gates on `oanda::granularity` before the venue
+- [x] **26.8** Timeframes: `market.rs` gates on `oanda::granularity` before the venue
   check, so `3m` and `45m` are rejected for every venue; Binance rejects `2h` and
   `8h`, which it supports (fix the false comment). Each venue answers for its own
   intervals (Binance 1m 3m 5m 15m 30m 1h 2h 4h 6h 8h 12h 1d 3d 1w 1M; Bybit 1 3 5

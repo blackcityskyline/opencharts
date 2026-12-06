@@ -229,10 +229,13 @@ describe("ocd market data", () => {
     expect(marketData.getConnectionState?.()).toBe("disconnected");
   });
 
-  it("returns nothing for a timeframe the server does not serve", async () => {
+  it("lets the server decide a timeframe the OANDA list lacks", async () => {
+    // The adapter's own list is the OANDA one; Binance and Bybit serve more,
+    // so a local gate would hide a valid chart (26.8).
     const { marketData } = setup();
-    expect(await marketData.getCandles({ symbol: "EURUSD", timeframe: "3m" })).toEqual([]);
-    expect(fetch).not.toHaveBeenCalled();
+    const candles = await marketData.getCandles({ symbol: "EURUSD", timeframe: "3m" });
+    expect(candles.length).toBeGreaterThan(0);
+    expect(fetch).toHaveBeenCalled();
   });
 });
 

@@ -105,6 +105,10 @@ pub trait MarketSource: Send + Sync + 'static {
     fn accepts(&self, timeframe: &str) -> bool {
         crate::oanda::granularity(timeframe).is_some()
     }
+    /// Chart ids this venue serves, for the unknown-timeframe error (26.8).
+    fn timeframes(&self) -> Vec<&'static str> {
+        crate::oanda::timeframe_ids()
+    }
     fn candles(&self, request: CandleRequest) -> BoxFuture<Result<Vec<Candle>, String>>;
     fn stream(&self, symbols: Vec<String>) -> BoxFuture<Result<LineFeed, String>>;
 }
