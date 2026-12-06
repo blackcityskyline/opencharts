@@ -178,6 +178,9 @@ it is a 1.6 GB AMD E1 box that also hosts Nextcloud (deliberately stopped) and A
 
 Verify a deploy with the browser, not curl: `curl` returns 200 for an empty shell. The
 browser console must show no CSP or CORS errors, and the header must show a live bid/ask.
+`SMOKE_INSECURE=1 scripts/smoke.sh https://192.168.1.10:3443 "$OCD_PASSWORD"` is the
+mechanical half of that check (health, login, symbols, candles, a live tick, the kv
+fan-out, the lockout) — see `docs/OPERATIONS.md` §9.
 
 ## Upstream
 

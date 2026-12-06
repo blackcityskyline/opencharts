@@ -186,7 +186,35 @@ from then on. If the host's address changes, delete `deploy/certs/` and re-run
 `deploy.sh` so the SAN is regenerated.
 
 Why it exists: `navigator.clipboard` is only defined in a secure context, and
-`http://192.168.x.x` is not one. Chart snapshot → Copy image silently falls back
+`http://192.168.x.x` is not one. 
+
+## 9. Post-deploy smoke test
+
+Run after every deploy, from any machine that can reach the host:
+
+```bash
+SMOKE_INSECURE=1 scripts/smoke.sh https://192.168.1.10:3443 "$OCD_PASSWORD"
+```
+
+`SMOKE_INSECURE=1` accepts the self-signed certificate; omit it behind a real
+one. Pass the password in the environment, never as a literal that lands in a
+shell history shared with others.
+
+| check | what it proves |
+|---|---|
+| health | the API process is up and answers without a session |
+| login | the password works and a session cookie is issued |
+| symbols | `/api/symbols` lists OANDA plus every reachable crypto venue, with `EURUSD` present |
+| candles | a symbol that trades right now serves ascending, positive bars |
+| tick | one live tick arrives on `/ws` for that symbol |
+| kv | a `PUT` reaches a second websocket client (the sync fan-out works) |
+| lockout | five wrong passwords answer 401 and the sixth answers 429 |
+
+One line per check, non-zero exit on any failure, so it doubles as a CI-style
+gate. The candle check picks `BTCUSDT` when the feed offers it (crypto trades
+around the clock; FX is closed at the weekend). The lockout check runs last
+because it locks the caller's IP for 60 seconds; `SMOKE_SKIP_LOCKOUT=1` skips
+it when re-running inside that window.Chart snapshot → Copy image silently falls back
 to copying the page link there; over HTTPS it writes the PNG.
 
 ### ocd API

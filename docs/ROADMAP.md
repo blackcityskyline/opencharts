@@ -658,7 +658,7 @@ Rules for this section:
   and market label (Binance · Spot, Bybit · Perp, …) and candles and live ticks
   work with `VITE_OCD=1`; a symbols fixture with all sources goes through the
   ocd adapter conformance suite. — `feat(ocd): crypto venues in the terminal`
-- [ ] **25.10** `scripts/smoke.sh <base-url> <password>`: login, health, symbols
+- [x] **25.10** `scripts/smoke.sh <base-url> <password>`: login, health, symbols
   (contains EUR_USD and at least one symbol per reachable venue), candles, one
   ws tick from a symbol that trades right now (crypto if FX is closed), kv round
   trip with a second ws client, the five-failure lockout. One line per check,
