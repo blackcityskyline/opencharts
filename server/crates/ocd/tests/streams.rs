@@ -70,6 +70,17 @@ struct FakeVenue {
 
 impl FakeVenue {
     async fn start(reply: impl Fn(&str) -> Option<String> + Send + Sync + 'static) -> Self {
+        Self::start_with(Vec::new(), false, reply).await
+    }
+
+    /// `greeting` is sent right after the handshake (Binance subscribes in the
+    /// URL, so its test server speaks first) and `close_after` emulates the
+    /// 24 h disconnect.
+    async fn start_with(
+        greeting: Vec<String>,
+        close_after: bool,
+        reply: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
         let requests: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -77,6 +88,7 @@ impl FakeVenue {
         let closed: Arc<Mutex<Vec<usize>>> = Arc::default();
         let hands = Arc::new(AtomicUsize::new(0));
         let reply = Arc::new(reply);
+        let greeting = Arc::new(greeting);
 
         let paths = requests.clone();
         let texts = received.clone();
@@ -89,6 +101,7 @@ impl FakeVenue {
                 let texts = texts.clone();
                 let endings = endings.clone();
                 let reply = reply.clone();
+                let greeting = greeting.clone();
                 tokio::spawn(async move {
                     let mut socket =
                         match accept_hdr_async(stream, move |request: &Request, response| {
@@ -109,6 +122,18 @@ impl FakeVenue {
                                 return;
                             }
                         };
+                    for line in greeting.iter() {
+                        if socket
+                            .send(Message::Text(line.clone().into()))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    if close_after {
+                        let _ = socket.close(None).await;
+                    }
                     loop {
                         let Some(message) = socket.next().await else {
                             break;
@@ -380,4 +405,132 @@ async fn bybit_pongs_keep_a_quiet_stream_alive() {
             );
         }
     }
+}
+
+// ── 26.10: the real connect() paths ──────────────────────
+
+fn capture_logs(level: tracing::Level) -> (Logs, tracing::subscriber::DefaultGuard) {
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(logs.clone())
+        .with_ansi(false)
+        .with_max_level(level)
+        .finish();
+    (logs, tracing::subscriber::set_default(subscriber))
+}
+
+#[tokio::test]
+async fn binance_combined_url_carries_lowercase_streams_and_frames_become_ticks() {
+    use ocd::binance::BinanceStream;
+
+    let venue = FakeVenue::start_with(
+        vec![
+            r#"{"stream":"btcusdt@bookTicker","data":{"s":"BTCUSDT","b":"100.5","a":"100.6","B":"1","A":"1"}}"#
+                .to_owned(),
+        ],
+        false,
+        |_| None,
+    )
+    .await;
+    let stream = BinanceStream::spot().with_base(venue.base());
+    let mut feed = stream
+        .connect(vec!["BTCUSDT".to_owned(), "ETHUSDT".to_owned()])
+        .await
+        .expect("connect");
+
+    let line = feed.recv().await.expect("a line").expect("ok");
+    let tick = stream.parse(&line).expect("a tick");
+    assert_eq!(tick.instrument, "BTCUSDT");
+    assert_eq!(tick.bid, 100.5);
+    assert_eq!(tick.ask, 100.6);
+
+    wait_for("one handshake", || venue.requests().len() == 1).await;
+    assert_eq!(
+        venue.requests()[0],
+        "/stream?streams=btcusdt@bookTicker/ethusdt@bookTicker",
+        "the combined stream names every symbol in lower case"
+    );
+}
+
+#[tokio::test]
+async fn a_server_close_ends_the_binance_feed_without_an_error() {
+    use ocd::binance::BinanceStream;
+
+    let (logs, _guard) = capture_logs(tracing::Level::WARN);
+    let venue = FakeVenue::start_with(
+        vec![
+            r#"{"stream":"btcusdt@bookTicker","data":{"s":"BTCUSDT","b":"1.5","a":"1.6"}}"#
+                .to_owned(),
+        ],
+        true,
+        |_| None,
+    )
+    .await;
+    let stream = BinanceStream::spot().with_base(venue.base());
+    let mut feed = stream
+        .connect(vec!["BTCUSDT".to_owned()])
+        .await
+        .expect("connect");
+
+    assert!(feed.recv().await.expect("the greeting").is_ok());
+    assert!(
+        feed.recv().await.is_none(),
+        "the 24 h server close ends the feed"
+    );
+    assert!(
+        logs.text().is_empty(),
+        "a normal close is not an error: {}",
+        logs.text()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn bybit_pings_every_twenty_seconds_on_a_quiet_book() {
+    use ocd::bybit::BybitStream;
+
+    // The handshake needs real time; freeze it only once the stream is up.
+    tokio::time::resume();
+    let venue = FakeVenue::start(|_| None).await;
+    let _feed = BybitStream::spot()
+        .with_base(venue.base())
+        .connect(vec!["BTCUSDT".to_owned()])
+        .await
+        .expect("connect");
+    wait_for("the subscribe", || {
+        venue
+            .received()
+            .iter()
+            .any(|text| text.contains("\"op\":\"subscribe\""))
+    })
+    .await;
+    assert!(
+        !venue
+            .received()
+            .iter()
+            .any(|text| text.contains("\"op\":\"ping\"")),
+        "nothing is due yet"
+    );
+
+    // Twenty-one virtual seconds later the 20 s interval has fired; no ticks
+    // and no pongs were involved, so the ping is the only thing keeping the
+    // book alive. Real time is back on so the frame can reach the server.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(21)).await;
+    tokio::time::resume();
+    wait_for("a ping after 20 s", || {
+        venue
+            .received()
+            .iter()
+            .any(|text| text.contains("\"op\":\"ping\""))
+    })
+    .await;
+    assert!(
+        venue
+            .received()
+            .iter()
+            .any(|text| text.contains("\"op\":\"ping\"")),
+        "no ping after 20 virtual seconds: {:?}",
+        venue.received()
+    );
+    assert_eq!(venue.hands(), 1, "a ping is not a reconnect");
 }

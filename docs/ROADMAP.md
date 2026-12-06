@@ -757,7 +757,7 @@ output of each new test in the end report.
   captured instrument lists say it trades) on all four venues, as 25 specified.
   Repair `docs/OPERATIONS.md` where the smoke section was spliced into a sentence
   (§ "falls back…"). — `fix(ops): smoke covers every source and fixtures are real`
-- [ ] **26.10** The real websocket code has no tests: `BinanceStream::connect` and
+- [x] **26.10** The real websocket code has no tests: `BinanceStream::connect` and
   `BybitStream::connect` (subscribe, 20 s ping, `TickerMerger` created fresh on
   every reconnect) run only against the `PriceSource` seam. Add local fake
   websocket servers and tests for: Binance combined URL and frames parsed into

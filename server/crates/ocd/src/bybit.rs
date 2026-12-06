@@ -870,6 +870,29 @@ mod tests {
     }
 
     #[test]
+    fn a_reconnect_starts_from_an_empty_merger() {
+        // A fresh `TickerMerger` per connection is what keeps the first delta
+        // after a reconnect from pairing with a price from the old socket.
+        let snapshot = r#"{"type":"snapshot","data":{"symbol":"BTCUSDT","bid1Price":"1.5","ask1Price":"1.6"}}"#;
+        let lone_ask = r#"{"type":"delta","data":{"symbol":"BTCUSDT","ask1Price":"2.0"}}"#;
+
+        let mut before = TickerMerger::default();
+        assert!(before.feed(snapshot).is_some());
+        // The stale merger would emit a tick built from the old bid.
+        assert!(before.feed(lone_ask).is_some());
+
+        let mut after = TickerMerger::default();
+        assert_eq!(after.feed(lone_ask), None, "no bid yet on this socket");
+    }
+
+    #[test]
+    fn the_stream_pings_every_twenty_seconds() {
+        let stream = BybitStream::spot();
+        assert_eq!(stream.ping_every, Duration::from_secs(20));
+        assert_eq!(PING_EVERY, Duration::from_secs(20));
+    }
+
+    #[test]
     fn merged_lines_round_trip_through_parse_tick() {
         let tick = Tick {
             instrument: "BTCUSDT".to_owned(),

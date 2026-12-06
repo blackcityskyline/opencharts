@@ -8,6 +8,7 @@ import {
   toServerSymbol,
 } from "../../examples/ocd-adapter/ocd-adapter.ts";
 import symbolsFixture from "../../server/fixtures/ocd-symbols-all-sources.json";
+import refusedTimeframe from "../../server/fixtures/ocd-unknown-timeframe.json";
 
 /**
  * Every venue behind one ocd (docs/ROADMAP.md → 25.9). The symbols come from a
@@ -47,16 +48,12 @@ function stubFetch(): void {
       if (url.pathname !== "/api/candles") return new Response(null, { status: 404 });
       const symbol = url.searchParams.get("symbol") ?? "";
       requested.push(symbol);
+      // A body captured from the server (26.10): not a hand-written message.
       if (symbol === "binance:BTCUSDT" && url.searchParams.get("timeframe") === "45m") {
-        return new Response(
-          JSON.stringify({
-            error: {
-              code: "unknown_timeframe",
-              message: "unknown timeframe 45m for binance; accepted: 1m, 3m, 5m, 15m, 30m, 1h, 2h",
-            },
-          }),
-          { status: 400, headers: { "content-type": "application/json" } },
-        );
+        return new Response(JSON.stringify(refusedTimeframe), {
+          status: 400,
+          headers: { "content-type": "application/json" },
+        });
       }
       const fromMs = url.searchParams.get("fromMs");
       const toMs = url.searchParams.get("toMs");
@@ -167,7 +164,7 @@ describe("ocd crypto venues", () => {
     // turn that into a silently empty chart.
     await expect(
       marketData.getCandles({ symbol: "binance:BTCUSDT", timeframe: "45m" }),
-    ).rejects.toThrow(/unknown timeframe 45m for binance/);
+    ).rejects.toThrow(refusedTimeframe.error.message);
   });
 
   it("counts one live venue as a connected server", async () => {
