@@ -144,7 +144,15 @@ export function useCandles(
     // limit in the key) is in-flight. Without this, switching from firstPaint
     // → deep limit causes a momentary empty array, which lets a live WS candle
     // paint as the only bar before history arrives.
-    placeholderData: (prev) => prev,
+    //
+    // Only the same symbol AND timeframe may reuse the bars: a switch to a new
+    // view must not paint the previous timeframe's series under the new label
+    // (28.5, docs/diagnostics/2026-12-07-ui.md symptom 4).
+    placeholderData: (prev, prevQuery) => {
+      const key = prevQuery?.queryKey;
+      const sameView = key?.[0] === "candles" && key[1] === symbol && key[2] === timeframe;
+      return sameView ? prev : undefined;
+    },
     // When the server signals the response is partial (backfill queued), poll
     // at 3 s until data fills in. Otherwise use the 5-min safety-net cadence.
     refetchInterval: (query) => (query.state.data?.metadata?.isPartial ? 3_000 : 5 * 60_000),

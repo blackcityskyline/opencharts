@@ -874,7 +874,7 @@ path; paste the failing output in your end report; no weakened assertions.
   adapter without `getQuote` never shows `0.00000` in the legend; with the ocd adapter
   the legend shows the server's last tick within one fetch; router test for the
   endpoint. — `fix(terminal): no zero quotes, quotes primed from the server`
-- [ ] **28.5** Symptom 4: after a timeframe switch the chart shows the previous
+- [x] **28.5** Symptom 4: after a timeframe switch the chart shows the previous
   timeframe's last bar under the new label. Causes in the diagnosis: (1)
   `useCandles` keeps `placeholderData: (prev) => prev`, so the old series stays while
   the new key is fetching; (2) `applyTick`/`buildTickBar` keeps `lastCandle` from the

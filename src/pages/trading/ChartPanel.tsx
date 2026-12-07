@@ -2125,6 +2125,25 @@ export function ChartPanel({
     latestLiveCandleRef.current = liveCandle;
   }, [liveCandle]);
 
+  // A new symbol or timeframe invalidates both the painted series and the bar
+  // ticks smooth from: leaving either behind paints the previous timeframe's
+  // last bar under the new label (28.5). Declared before the setData effect so
+  // a switch served from cache clears first and paints in the same commit.
+  useEffect(() => {
+    const series = candleSeriesRef.current;
+    if (!series) return;
+    series.setData([]);
+    // Bookkeeping for the chart instance, like the setData effect below.
+    // eslint-disable-next-line react-hooks/immutability
+    lastCandleRef.current = null;
+    // eslint-disable-next-line react-hooks/immutability
+    legendVolRef.current = 0;
+    // eslint-disable-next-line react-hooks/immutability
+    liveCandleTsRef.current = 0;
+    latestLiveCandleRef.current = undefined;
+    setLegend(null);
+  }, [selectedSymbol, timeframe]);
+
   // Update candle data from server (historical fetch / periodic sync)
   useEffect(() => {
     const series = candleSeriesRef.current;
