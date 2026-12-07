@@ -6,7 +6,7 @@
 //! two tabs on the same symbol keep it subscribed when either closes.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     time::{Duration, Instant},
 };
 
@@ -19,13 +19,16 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
-use tokio::sync::broadcast::{error::RecvError, Receiver};
+use tokio::sync::{
+    broadcast::{error::RecvError, Receiver},
+    watch,
+};
 
 use crate::{
     auth,
-    pricing::{Interest, LinkState},
+    pricing::{Interest, LinkState, Tick},
     source::SourceId,
-    AppState, ServerEvent,
+    AppState, ServerEvent, TickBus,
 };
 
 pub async fn handler(
@@ -47,10 +50,11 @@ pub async fn handler(
     // Subscribe before the 101 goes out, so no write between handshake and the
     // first poll is missed (the channel buffers while the callback starts).
     let events = state.subscribe();
+    let ticks = state.ticks().clone();
     let interest = state.interest();
     let states = state.states();
     let idle = state.ws_idle;
-    ws.on_upgrade(move |socket| run(socket, events, interest, states, idle))
+    ws.on_upgrade(move |socket| run(socket, events, ticks, interest, states, idle))
 }
 
 /// The session is gone: tell the browser with an application close code so the
@@ -71,14 +75,23 @@ struct ClientMessage {
     symbols: Vec<String>,
 }
 
+/// One watched symbol's latest-value receiver. `dirty` covers the moment a
+/// tab subscribes: the price it will send at the next flush is not a change.
+struct Followed {
+    rx: watch::Receiver<Option<Tick>>,
+    dirty: bool,
+}
+
 async fn run(
     mut socket: WebSocket,
     mut events: Receiver<ServerEvent>,
+    ticks: TickBus,
     interest: Interest,
     initial_states: Vec<(SourceId, LinkState)>,
     idle: Duration,
 ) {
     let mut watched: HashSet<String> = HashSet::new();
+    let mut followed: HashMap<String, Followed> = HashMap::new();
     if !send_state(&mut socket, &initial_states).await {
         return;
     }
@@ -90,9 +103,14 @@ async fn run(
         .max(Duration::from_millis(1));
     let mut ticker = tokio::time::interval(period);
     ticker.tick().await; // the first tick is immediate
+                         // Ticks are conflated: each flush sends the newest value per symbol, at
+                         // most ten times a second, and never queues an old one (28.1).
+    let mut flush = tokio::time::interval(Duration::from_millis(100));
+    flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    flush.tick().await;
     let mut last_seen = Instant::now();
     let mut last_ping = Instant::now();
-    loop {
+    'run: loop {
         tokio::select! {
             incoming = socket.recv() => {
                 if incoming.is_some() {
@@ -106,18 +124,31 @@ async fn run(
                         }
                     }
                     Some(Ok(Message::Text(text))) => {
-                        if let Some(error) = set_interest(&interest, &mut watched, &text) {
-                            if !send(&mut socket, error).await {
-                                break;
+                        match set_interest(&interest, &mut watched, &text) {
+                            Some(error) => {
+                                if !send(&mut socket, error).await {
+                                    break;
+                                }
                             }
+                            None => follow(&ticks, &watched, &mut followed),
                         }
                     }
                     Some(Ok(_)) => {}
                     Some(Err(_)) => break,
                 }
             }
-            event = events.recv() => match outgoing(event, &watched) {
-                Outgoing::Close => break,
+            event = events.recv() => match outgoing(event) {
+                Outgoing::Resync => {
+                    // The tab missed an ordered event (kv): a bare close would
+                    // read as 1006, so name the reason and let it refetch.
+                    let _ = socket
+                        .send(Message::Close(Some(CloseFrame {
+                            code: 4000,
+                            reason: "resync".into(),
+                        })))
+                        .await;
+                    break;
+                }
                 Outgoing::Skip => {}
                 Outgoing::Send(message) => {
                     if !send(&mut socket, message).await {
@@ -125,6 +156,23 @@ async fn run(
                     }
                 }
             },
+            _ = flush.tick() => {
+                for followed in followed.values_mut() {
+                    let changed = followed.rx.has_changed().unwrap_or(false);
+                    if !changed && !followed.dirty {
+                        continue;
+                    }
+                    followed.dirty = false;
+                    // Clone out of the watch borrow before any socket write:
+                    // holding it across the await would block the publisher.
+                    let tick = { followed.rx.borrow_and_update().clone() };
+                    if let Some(tick) = tick {
+                        if !send(&mut socket, tick_message(&tick)).await {
+                            break 'run;
+                        }
+                    }
+                }
+            }
             _ = ticker.tick() => {
                 // Browsers answer a ping with a pong on their own; a client
                 // that does not is gone, and its interest must not leak.
@@ -146,39 +194,46 @@ async fn run(
     }
 }
 
-/// What one broadcast event means for the socket.
+/// Keep exactly one receiver per watched symbol, created on first interest so
+/// the tab gets the last known price at its first flush.
+fn follow(ticks: &TickBus, watched: &HashSet<String>, followed: &mut HashMap<String, Followed>) {
+    followed.retain(|symbol, _| watched.contains(symbol));
+    for symbol in watched {
+        followed.entry(symbol.clone()).or_insert_with(|| Followed {
+            rx: ticks.watch(symbol),
+            dirty: true,
+        });
+    }
+}
+
+fn tick_message(tick: &Tick) -> serde_json::Value {
+    serde_json::json!({
+        "t": "tick",
+        "symbol": tick.instrument,
+        "bid": tick.bid,
+        "ask": tick.ask,
+        "ts": tick.ts,
+    })
+}
+
+/// What one ordered event means for the socket.
 #[derive(Debug)]
 enum Outgoing {
     Send(serde_json::Value),
-    /// A tick for a symbol this tab did not ask for.
+    /// Unreachable today, kept so the match stays exhaustive.
     Skip,
-    /// Close: the socket fell too far behind (`Lagged`) or the channel ended.
-    /// The browser reconnects and resyncs instead of silently missing kv.
-    Close,
+    /// The socket fell behind the ordered channel. The browser reconnects and
+    /// resyncs instead of silently missing kv.
+    Resync,
 }
 
-fn outgoing(event: Result<ServerEvent, RecvError>, watched: &HashSet<String>) -> Outgoing {
+fn outgoing(event: Result<ServerEvent, RecvError>) -> Outgoing {
     match event {
         Ok(ServerEvent::Kv { key, rev }) => {
             Outgoing::Send(serde_json::json!({ "t": "kv", "key": key, "rev": rev }))
         }
-        Ok(ServerEvent::Tick {
-            instrument,
-            bid,
-            ask,
-            ts,
-        }) => {
-            if !watched.contains(&instrument) {
-                return Outgoing::Skip;
-            }
-            Outgoing::Send(serde_json::json!({
-                "t": "tick",
-                "symbol": instrument,
-                "bid": bid,
-                "ask": ask,
-                "ts": ts,
-            }))
-        }
+        // Ticks are on the tick bus; this variant never reaches the channel.
+        Ok(ServerEvent::Tick { .. }) => Outgoing::Skip,
         Ok(ServerEvent::State { sources }) => Outgoing::Send(state_message(&sources)),
         Ok(ServerEvent::Alert {
             id,
@@ -196,7 +251,7 @@ fn outgoing(event: Result<ServerEvent, RecvError>, watched: &HashSet<String>) ->
             "ts": ts,
             "message": message,
         })),
-        Err(RecvError::Lagged(_)) | Err(RecvError::Closed) => Outgoing::Close,
+        Err(RecvError::Lagged(_)) | Err(RecvError::Closed) => Outgoing::Resync,
     }
 }
 
@@ -291,7 +346,7 @@ mod tests {
     use crate::oanda;
 
     #[tokio::test]
-    async fn a_lagged_receiver_closes_instead_of_skipping() {
+    async fn a_lagged_control_receiver_resyncs() {
         let (sender, mut receiver) = tokio::sync::broadcast::channel(1);
         sender
             .send(ServerEvent::Kv {
@@ -308,7 +363,7 @@ mod tests {
 
         let event = receiver.recv().await;
         assert!(matches!(event, Err(RecvError::Lagged(_))));
-        assert!(matches!(outgoing(event, &HashSet::new()), Outgoing::Close));
+        assert!(matches!(outgoing(event), Outgoing::Resync));
     }
 
     fn instrument(name: &str, display_name: &str) -> oanda::Instrument {
@@ -346,24 +401,18 @@ mod tests {
     }
 
     #[test]
-    fn only_watched_ticks_are_sent() {
-        let watched: HashSet<String> = ["EUR_USD".to_owned()].into();
-        let tick = |instrument: &str| {
-            Ok(ServerEvent::Tick {
-                instrument: instrument.to_owned(),
-                bid: 1.0,
-                ask: 1.1,
-                ts: 1,
-            })
+    fn a_tick_names_its_instrument_and_keeps_its_timestamp() {
+        let tick = Tick {
+            instrument: "EURUSD".to_owned(),
+            bid: 1.0,
+            ask: 1.1,
+            ts: 42,
         };
-
-        assert!(matches!(
-            outgoing(tick("EUR_USD"), &watched),
-            Outgoing::Send(_)
-        ));
-        assert!(matches!(
-            outgoing(tick("XAU_USD"), &watched),
-            Outgoing::Skip
-        ));
+        let message = tick_message(&tick);
+        assert_eq!(message["t"], "tick");
+        assert_eq!(message["symbol"], "EURUSD");
+        assert_eq!(message["bid"], 1.0);
+        assert_eq!(message["ask"], 1.1);
+        assert_eq!(message["ts"], 42);
     }
 }

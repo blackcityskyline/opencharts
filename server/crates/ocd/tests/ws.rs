@@ -396,3 +396,221 @@ async fn the_socket_needs_a_session() {
     let (status, _) = Client::connect(addr, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED.as_u16());
 }
+
+/// Opcode, payload, arrival.
+type Frame = (u8, Vec<u8>, std::time::Instant);
+
+/// Reads frames in the background and stamps their arrival, so a test can
+/// flood the server without the socket's own backpressure deciding the outcome.
+struct Drain {
+    frames: std::sync::Arc<std::sync::Mutex<Vec<Frame>>>,
+    closed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+fn drain(mut socket: Client) -> Drain {
+    let frames = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let closed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (seen, gone, halt) = (frames.clone(), closed.clone(), stop.clone());
+    tokio::spawn(async move {
+        loop {
+            if halt.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            let frame = tokio::time::timeout(Duration::from_millis(100), socket.read_frame()).await;
+            match frame {
+                Ok(Some((opcode, payload))) => {
+                    seen.lock()
+                        .expect("frames")
+                        .push((opcode, payload, std::time::Instant::now()));
+                }
+                Ok(None) => {
+                    gone.store(true, std::sync::atomic::Ordering::SeqCst);
+                    return;
+                }
+                Err(_) => {} // idle poll, check the stop flag again
+            }
+        }
+    });
+    Drain {
+        frames,
+        closed,
+        stop,
+    }
+}
+
+fn texts(drain: &Drain) -> Vec<Value> {
+    drain
+        .frames
+        .lock()
+        .expect("frames")
+        .iter()
+        .filter(|(opcode, _, _)| *opcode == 0x1)
+        .map(|(_, payload, _)| serde_json::from_slice(payload).expect("json"))
+        .collect()
+}
+
+/// Ticks of one symbol, with the instant each frame arrived.
+fn arrived(drain: &Drain, symbol: &str) -> Vec<(std::time::Instant, Value)> {
+    drain
+        .frames
+        .lock()
+        .expect("frames")
+        .iter()
+        .filter(|(opcode, _, _)| *opcode == 0x1)
+        .filter_map(|(_, payload, at)| {
+            let message: Value = serde_json::from_slice(payload).expect("json");
+            (message["t"] == "tick" && message["symbol"] == symbol).then_some((*at, message))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_tick_flood_never_closes_a_socket() {
+    use std::sync::atomic::Ordering;
+
+    let (addr, state, token) = start().await;
+    let (_, Some(idle)) = Client::connect(addr, Some(&token)).await else {
+        panic!("idle upgraded");
+    };
+    let (_, Some(mut watcher)) = Client::connect(addr, Some(&token)).await else {
+        panic!("watcher upgraded");
+    };
+    watcher
+        .send_text(r#"{"t":"interest","symbols":["EURUSD"]}"#)
+        .await;
+    for _ in 0..100 {
+        if state.interest().all() == ["EUR_USD"] {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(state.interest().all(), ["EUR_USD"]);
+
+    let idle = drain(idle);
+    let watcher = drain(watcher);
+
+    // 100 000 ticks over 12 symbols, in well under the 2 s the diagnosis
+    // measured; the point is the volume, not a sleep.
+    let symbols = [
+        "EURUSD", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9", "S10", "S11",
+    ];
+    let started = std::time::Instant::now();
+    let mut kv_sent = false;
+    for index in 0..100_000u64 {
+        state.announce(ServerEvent::Tick {
+            instrument: symbols[(index % 12) as usize].to_owned(),
+            bid: 1.0 + index as f64 * 1e-6,
+            ask: 1.1 + index as f64 * 1e-6,
+            ts: 1 + (index / 10) as i64,
+        });
+        if index == 50_000 && !kv_sent {
+            let response = app(state.clone())
+                .oneshot(request(
+                    Method::PUT,
+                    "/api/kv/oc_flood",
+                    Some(json!({ "value": "during" })),
+                    &token,
+                ))
+                .await
+                .expect("router");
+            assert_eq!(response.status(), StatusCode::OK);
+            kv_sent = true;
+        }
+        if index % 2_000 == 0 {
+            tokio::task::yield_now().await;
+        }
+    }
+    let flood = started.elapsed();
+    assert!(flood < Duration::from_secs(10), "flood took {flood:?}");
+
+    // One last, unmistakable tick: the watcher must end on this value.
+    state.announce(ServerEvent::Tick {
+        instrument: "EURUSD".to_owned(),
+        bid: 999.5,
+        ask: 999.6,
+        ts: 10_000,
+    });
+    // Wait for it instead of guessing a sleep: a conflating socket only sends
+    // the newest value at its next flush.
+    for _ in 0..50 {
+        if arrived(&watcher, "EURUSD")
+            .last()
+            .is_some_and(|(_, message)| message["bid"] == 999.5)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let idle_closed = idle.closed.load(Ordering::SeqCst);
+    let watcher_closed = watcher.closed.load(Ordering::SeqCst);
+    idle.stop.store(true, Ordering::SeqCst);
+    watcher.stop.store(true, Ordering::SeqCst);
+    assert!(
+        !idle_closed,
+        "the no-interest socket was closed during the flood"
+    );
+    assert!(
+        !watcher_closed,
+        "the watching socket was closed during the flood"
+    );
+
+    // The kv written in the middle of the flood reached both sockets.
+    for (name, socket) in [("idle", &idle), ("watcher", &watcher)] {
+        assert!(
+            texts(socket)
+                .iter()
+                .any(|message| message["t"] == "kv" && message["key"] == "oc_flood"),
+            "{name} missed the kv event published during the flood: {:?}",
+            texts(socket)
+        );
+    }
+
+    // The newest value, with its own timestamp, arrives last.
+    let ticks = arrived(&watcher, "EURUSD");
+    assert!(!ticks.is_empty(), "the watcher received no EURUSD tick");
+    let (_, last) = ticks.last().expect("last");
+    assert_eq!(last["bid"], 999.5);
+    assert_eq!(last["ask"], 999.6);
+    assert_eq!(last["ts"], 10_000);
+
+    // At most ten per second in any one-second window, measured on arrival.
+    for (index, (from, _)) in ticks.iter().enumerate() {
+        let in_window = ticks[index..]
+            .iter()
+            .take_while(|(at, _)| *at < *from + Duration::from_millis(1_000))
+            .count();
+        assert!(
+            in_window <= 10,
+            "{in_window} ticks in one second is more than 10/s: {:?}",
+            ticks
+                .iter()
+                .map(|(_, m)| m["bid"].clone())
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_control_bus_lag_closes_with_4000_resync() {
+    let (addr, state, token) = start().await;
+    let (_, Some(mut socket)) = Client::connect(addr, Some(&token)).await else {
+        panic!("upgraded");
+    };
+
+    // Big values fill the socket buffer, so the server's own write stalls and
+    // its receiver falls behind the control channel.
+    for index in 0..4_000i64 {
+        state.announce(ServerEvent::Kv {
+            key: "x".repeat(4_000),
+            rev: index,
+        });
+    }
+
+    let code = timeout(Duration::from_secs(10), socket.close_code())
+        .await
+        .expect("a close frame, not a bare EOF");
+    assert_eq!(code, Some(4000));
+}

@@ -29,16 +29,17 @@ use axum::{
 };
 use serde::Serialize;
 use sqlx::SqlitePool;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 use auth::FailureWindow;
 use notifier::Notifier;
 use oanda::OandaClient;
-use pricing::{Interest, LinkState};
+use pricing::{Interest, LinkState, Tick};
 use source::{MarketSource, SourceId};
 
-/// Everything a `/ws` socket can receive. One channel for kv, ticks and the
-/// upstream state, so a tab sees them in the order they happened.
+/// Everything a `/ws` socket can receive. `Kv`, `State` and `Alert` are rare
+/// and ordered, so they share one broadcast channel; a tick does not: it is
+/// the newest value per symbol and nothing else (28.1).
 #[derive(Debug, Clone)]
 pub enum ServerEvent {
     Kv {
@@ -81,11 +82,76 @@ pub struct AppState {
     pub(crate) ws_idle: Duration,
     notifiers: Arc<Vec<Arc<dyn Notifier>>>,
     events: broadcast::Sender<ServerEvent>,
+    ticks: TickBus,
+}
+
+/// The newest tick per symbol, and nothing else. Publishing overwrites, so a
+/// reader that falls behind sees the latest value instead of being told it
+/// lagged: a tick stream is lossy by nature and must never close a socket or
+/// rebuild the alert engine (28.1). `version` wakes subscribers; they then
+/// read `latest` for the symbols they care about.
+#[derive(Clone)]
+pub struct TickBus {
+    latest: Arc<Mutex<HashMap<String, watch::Sender<Option<Tick>>>>>,
+    version: watch::Sender<u64>,
+}
+
+impl Default for TickBus {
+    fn default() -> Self {
+        let (version, _) = watch::channel(0);
+        Self {
+            latest: Arc::new(Mutex::new(HashMap::new())),
+            version,
+        }
+    }
+}
+
+impl TickBus {
+    pub fn publish(&self, tick: Tick) {
+        // Clone the sender out before sending: a reader stuck in a socket
+        // write must not hold the map.
+        let sender = {
+            let mut latest = self.latest.lock().expect("tick bus lock");
+            latest
+                .entry(tick.instrument.clone())
+                .or_insert_with(|| watch::channel(None).0)
+                .clone()
+        };
+        sender.send_replace(Some(tick));
+        self.version
+            .send_modify(|version| *version = version.wrapping_add(1));
+    }
+
+    pub fn latest(&self, symbol: &str) -> Option<Tick> {
+        self.latest
+            .lock()
+            .expect("tick bus lock")
+            .get(symbol)
+            .and_then(|sender| sender.borrow().clone())
+    }
+
+    /// A receiver for one symbol, created on first interest so a fresh tab
+    /// gets the last known price at its first flush.
+    pub fn watch(&self, symbol: &str) -> watch::Receiver<Option<Tick>> {
+        self.latest
+            .lock()
+            .expect("tick bus lock")
+            .entry(symbol.to_owned())
+            .or_insert_with(|| watch::channel(None).0)
+            .subscribe()
+    }
+
+    /// Wake-up only: any change means "read `latest` again".
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.version.subscribe()
+    }
 }
 
 impl AppState {
     pub fn new(pool: SqlitePool, password: impl Into<String>) -> Self {
-        let (events, _) = broadcast::channel(256);
+        // kv/state/alert only: a lag here means the tab missed an ordered
+        // event, so the socket resyncs (close 4000). Ticks are elsewhere.
+        let (events, _) = broadcast::channel(1024);
         Self {
             pool,
             password: password.into().into(),
@@ -100,6 +166,7 @@ impl AppState {
             ws_idle: Duration::from_secs(60),
             notifiers: Arc::new(Vec::new()),
             events,
+            ticks: TickBus::default(),
         }
     }
 
@@ -161,12 +228,33 @@ impl AppState {
     }
 
     pub fn announce(&self, event: ServerEvent) {
+        // Ticks never join the ordered channel: there is one newest value per
+        // symbol, and no reader may be dropped for missing an older one.
+        if let ServerEvent::Tick {
+            instrument,
+            bid,
+            ask,
+            ts,
+        } = &event
+        {
+            self.ticks.publish(Tick {
+                instrument: instrument.clone(),
+                bid: *bid,
+                ask: *ask,
+                ts: *ts,
+            });
+            return;
+        }
         // No receivers is fine: every tab closed, nothing to wake.
         let _ = self.events.send(event);
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<ServerEvent> {
         self.events.subscribe()
+    }
+
+    pub fn ticks(&self) -> &TickBus {
+        &self.ticks
     }
 
     pub(crate) fn set_state(&self, source: SourceId, state: LinkState) {

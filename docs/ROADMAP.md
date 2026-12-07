@@ -819,7 +819,7 @@ Evidence: `docs/diagnostics/2026-12-07-ui.md` (read it first; every step cites i
 Same rules as before: the named test fails before the fix and drives the real code
 path; paste the failing output in your end report; no weakened assertions.
 
-- [ ] **28.1** Symptom 2, root cause. Every tick of every symbol goes through one
+- [x] **28.1** Symptom 2, root cause. Every tick of every symbol goes through one
   `broadcast::channel(256)`; a socket (or the alert engine) that falls 256 events
   behind is dropped (`ws.rs` `Outgoing::Close` on `Lagged`, no close frame → 1006, the
   engine logs `lagged; rebuilding from kv skipped=298`). The tick stream is lossy by

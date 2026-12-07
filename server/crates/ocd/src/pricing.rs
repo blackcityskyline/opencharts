@@ -801,7 +801,7 @@ impl Pricing {
 mod tests {
     use std::{collections::VecDeque, time::Duration};
 
-    use tokio::sync::broadcast;
+    use tokio::{sync::broadcast, time::timeout};
 
     use super::*;
 
@@ -1125,6 +1125,8 @@ mod tests {
             .set_instruments(&[instrument("EUR_USD", "EUR/USD")]);
         state.interest().set_base(["EUR_USD".to_owned()]);
         let mut events = state.subscribe();
+        let mut bus = state.ticks().subscribe();
+        let ticks = state.ticks().clone();
         let (source, first, _second) = fake();
         let calls = source.calls.clone();
 
@@ -1153,10 +1155,16 @@ mod tests {
             .send(Ok(r#"{"type":"PRICE","time":"2024-01-01T00:00:00Z","instrument":"EUR_USD","bids":[{"price":"1.1"}],"asks":[{"price":"1.2"}]}"#.to_owned()))
             .await
             .expect("tick");
-        next_matching(&mut events, |event| {
-            matches!(event, ServerEvent::Tick { .. })
+        timeout(Duration::from_secs(2), async {
+            while bus.changed().await.is_ok() {
+                if ticks.latest("EURUSD").is_some() {
+                    return;
+                }
+            }
         })
-        .await;
+        .await
+        .expect("tick in time");
+        assert_eq!(ticks.latest("EURUSD").expect("tick").bid, 1.1);
 
         // Dropping the sender closes the feed, as a dropped connection would.
         drop(first);

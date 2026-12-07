@@ -345,3 +345,57 @@ async fn the_alert_log_needs_a_session() {
     .await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn an_armed_alert_fires_from_the_tick_bus_during_a_flood() {
+    // The engine must not depend on tick volume: 100 000 ticks of other
+    // symbols cannot drop the one symbol it armed (28.1).
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    learn(&state);
+    store(&state, &horizontal(true)).await;
+    let mut events = state.subscribe();
+    ocd::alerts::spawn(state.clone(), vec![]);
+
+    for _ in 0..200 {
+        if engine_state_symbols(&state) == ["EUR_USD"] {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(engine_state_symbols(&state), ["EUR_USD"]);
+
+    let tick = |instrument: &str, bid: f64, ts: i64| ServerEvent::Tick {
+        instrument: instrument.to_owned(),
+        bid,
+        ask: bid,
+        ts,
+    };
+
+    // Prime the previous mid, then give the engine a moment to observe it.
+    state.announce(tick("EURUSD", 1.19, 1_000));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    for index in 0..100_000u64 {
+        state.announce(tick(
+            &format!("S{}", index % 12),
+            1.0 + index as f64 * 1e-6,
+            1_000 + index as i64,
+        ));
+        if index % 2_000 == 0 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    state.announce(tick("EURUSD", 1.21, 1_001));
+
+    let alert = loop {
+        let event = timeout(Duration::from_secs(5), events.recv())
+            .await
+            .expect("alert in time")
+            .expect("channel open");
+        if matches!(&event, ServerEvent::Alert { symbol, .. } if symbol == "EURUSD") {
+            break event;
+        }
+    };
+    assert!(matches!(alert, ServerEvent::Alert { price, .. } if price == 1.2));
+}

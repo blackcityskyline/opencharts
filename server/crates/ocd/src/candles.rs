@@ -275,6 +275,7 @@ async fn backfill_gaps(client: OandaClient, state: AppState, instruments: Vec<St
 
 async fn append_on_close(client: OandaClient, state: AppState, instruments: Vec<String>) {
     let mut events = state.subscribe();
+    let mut ticks = state.ticks().subscribe();
     let mut aggregator = M1Aggregator::default();
     // Ticks carry terminal ids (`EURUSD`), the cache uses OANDA's spelling
     // (`EUR_USD`): map one to the other once.
@@ -288,46 +289,55 @@ async fn append_on_close(client: OandaClient, state: AppState, instruments: Vec<
         })
         .collect();
     loop {
-        let event = match events.recv().await {
-            Ok(event) => event,
-            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-            Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-        };
-        if matches!(
-            &event,
-            ServerEvent::State { sources }
-                if sources.iter().any(|(id, state)| {
-                    *id == crate::source::SourceId::Oanda && *state == LinkState::Connected
-                })
-        ) {
-            tokio::spawn(backfill_gaps(
-                client.clone(),
-                state.clone(),
-                instruments.clone(),
-            ));
-            continue;
-        }
-        let ServerEvent::Tick {
-            instrument,
-            bid,
-            ask,
-            ts,
-        } = event
-        else {
-            continue;
-        };
-        let Some(native) = wanted.get(&instrument).cloned() else {
-            continue;
-        };
-        let tick = Tick {
-            instrument: native,
-            bid,
-            ask,
-            ts: if ts > 0 { ts } else { now_seconds() },
-        };
-        if let Some(closed) = aggregator.on_tick(&tick) {
-            if let Err(error) = upsert(&state.pool, &closed.instrument, &[closed.candle]).await {
-                tracing::warn!(%error, instrument = %closed.instrument, "M1 append failed");
+        tokio::select! {
+            event = events.recv() => {
+                let event = match event {
+                    Ok(event) => event,
+                    // Only kv/state/alert are on this channel; a minute of
+                    // history is refilled by `backfill_gaps` anyway.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                };
+                if matches!(
+                    &event,
+                    ServerEvent::State { sources }
+                        if sources.iter().any(|(id, state)| {
+                            *id == crate::source::SourceId::Oanda
+                                && *state == LinkState::Connected
+                        })
+                ) {
+                    tokio::spawn(backfill_gaps(
+                        client.clone(),
+                        state.clone(),
+                        instruments.clone(),
+                    ));
+                }
+            }
+            // Conflated: read the newest tick of each cached symbol. A lost
+            // intermediate tick can only cost an M1 wick, and the bar cache is
+            // backfilled from OANDA on every reconnect.
+            changed = ticks.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                for (id, native) in &wanted {
+                    let Some(tick) = state.ticks().latest(id) else {
+                        continue;
+                    };
+                    let tick = Tick {
+                        instrument: native.clone(),
+                        bid: tick.bid,
+                        ask: tick.ask,
+                        ts: if tick.ts > 0 { tick.ts } else { now_seconds() },
+                    };
+                    if let Some(closed) = aggregator.on_tick(&tick) {
+                        if let Err(error) =
+                            upsert(&state.pool, &closed.instrument, &[closed.candle]).await
+                        {
+                            tracing::warn!(%error, instrument = %closed.instrument, "M1 append failed");
+                        }
+                    }
+                }
             }
         }
     }

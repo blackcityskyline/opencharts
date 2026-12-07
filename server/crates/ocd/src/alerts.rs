@@ -368,11 +368,33 @@ pub fn spawn(state: AppState, notifiers: Vec<Arc<dyn Notifier>>) {
             }
         };
         let mut events = state.subscribe();
+        let mut ticks = state.ticks().subscribe();
         let mut changes = state.interest().watch();
         // A list may have landed between the load and this subscription.
         engine.resolve_pending();
         loop {
             tokio::select! {
+                // Conflated: read the newest value of every armed symbol. A
+                // crossing between the previous and the current observation is
+                // still detected, and tick volume can never make this rebuild.
+                changed = ticks.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    let armed: Vec<String> = engine.armed.iter().cloned().collect();
+                    for instrument in armed {
+                        if let Some(tick) = state.ticks().latest(&instrument) {
+                            engine
+                                .handle(ServerEvent::Tick {
+                                    instrument: tick.instrument,
+                                    bid: tick.bid,
+                                    ask: tick.ask,
+                                    ts: tick.ts,
+                                })
+                                .await;
+                        }
+                    }
+                }
                 changed = changes.changed() => {
                     if changed.is_err() {
                         return;
