@@ -32,6 +32,17 @@ FAILED=0
 ok() { printf 'ok    %s\n' "$*"; }
 fail() { printf 'FAIL  %s\n' "$*"; FAILED=1; }
 
+# 0. Plain HTTP on the TLS port redirects instead of answering 400 (27.2).
+PLAIN=${BASE/https:/http:}
+plain_head=$("${CURL[@]}" -I "$PLAIN/" 2>&1)
+plain_code=$(printf '%s\n' "$plain_head" | head -1 | awk '{ print $2 }')
+plain_location=$(printf '%s\n' "$plain_head" | tr -d '\r' | awk 'tolower($1) == "location:" { print $2 }')
+if [[ $plain_code == 301 && $plain_location == https://* ]]; then
+  ok "plain http ${PLAIN}/ -> $plain_location"
+else
+  fail "plain http ${PLAIN}/: HTTP $plain_code, Location '$plain_location'"
+fi
+
 # 1. The API answers without a session.
 if health=$("${CURL[@]}" "$BASE/api/health") && [[ $health == *'"ok":true'* ]]; then
   ok "health ${health//\"/}"
