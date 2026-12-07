@@ -22,6 +22,11 @@ import type { CandleData, IndicatorPoint } from "../../lib/indicators.ts";
 import { compileSource } from "../../lib/indicator-plugins/custom-source.ts";
 import { rootInstance } from "../../lib/indicator-plugins/instances.ts";
 import { findIndicator } from "../../lib/indicator-plugins/registry.ts";
+import {
+  SDK_SCRIPT_ID,
+  scriptSignature,
+  subscribeScripts,
+} from "../../lib/indicator-plugins/sdk-scripts.ts";
 import { levelsLook, markersLook, seriesLook } from "../../lib/indicator-plugins/style.ts";
 import type {
   IndicatorContext,
@@ -99,10 +104,19 @@ function rootOf(instances: IndicatorInstance[], instance: IndicatorInstance): In
   return rootInstance(instances, instance);
 }
 
-/** Structure signature: rebuild panes only when this changes, not per tick. */
+/**
+ * Structure signature: rebuild panes only when this changes, not per tick. A
+ * script instance also brings the shape of its last run (its plot keys), so the
+ * first result creates the series and a later rerun with the same keys does not.
+ */
 function structureKey(instances: IndicatorInstance[], timeframe: Timeframe): string {
   return (
     timeframe +
+    "|" +
+    instances
+      .filter((instance) => instance.type === SDK_SCRIPT_ID)
+      .map((instance) => `${instance.uid}=${scriptSignature(instance.uid)}`)
+      .join(",") +
     "|" +
     instances
       .map((i) =>
@@ -228,6 +242,9 @@ function setSeriesData(api: AnySeries, spec: SeriesSpec, look: SeriesLook): void
 
 /** The instance's edited source when it compiles, otherwise the plugin's own. */
 function computeFor(instance: IndicatorInstance, plugin: IndicatorPlugin) {
+  // A script instance always goes through the sandbox: `source` is its program,
+  // not an edited `compute`.
+  if (instance.type === SDK_SCRIPT_ID) return plugin.compute;
   if (!instance.source) return plugin.compute;
   return compileSource(instance.source) ?? plugin.compute;
 }
@@ -301,7 +318,15 @@ export function useIndicators(
 
   const colors = isDark ? CHART_COLORS.dark : CHART_COLORS.light;
   const ctx: IndicatorContext = { isDark, colors: { up: colors.up, down: colors.down } };
+  const callCtx = (instance: IndicatorInstance): IndicatorContext => ({
+    ...ctx,
+    uid: instance.uid,
+    source: instance.source,
+  });
   const key = structureKey(instances, timeframe);
+  // Every finished script run re-renders, so the data effect pushes its plots.
+  const [scriptsTick, setScriptsTick] = useState(0);
+  useEffect(() => subscribeScripts(() => setScriptsTick((n) => n + 1)), []);
 
   // ── Reconcile panes and series ─────────────────────────────
   useEffect(() => {
@@ -376,7 +401,7 @@ export function useIndicators(
       }
       const paneIndex = group.pane?.paneIndex() ?? 0;
 
-      const output = computeFor(instance, plugin)(candles, instance.params, ctx);
+      const output = computeFor(instance, plugin)(candles, instance.params, callCtx(instance));
       const series: RenderedSeries[] = (output.series ?? []).map((spec) => {
         // A pane of its own uses that pane's right scale, so the library's
         // value-axis drag (price zoom) works there exactly as on the candles.
@@ -523,7 +548,7 @@ export function useIndicators(
       const plugin = findIndicator(instance.type);
       if (!rendered || !plugin) continue;
 
-      const output = computeFor(instance, plugin)(candles, instance.params, ctx);
+      const output = computeFor(instance, plugin)(candles, instance.params, callCtx(instance));
       const specs = output.series ?? [];
       const anchor = rendered.series[0];
 
@@ -558,7 +583,7 @@ export function useIndicators(
     overlayMarkersRef.current?.setMarkers(overlayMarkers);
     // Refs and ctx are derived from the deps; the instance list is the trigger.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chartRef, chartData, volumeData, instances, isDark, timeframe]);
+  }, [chartRef, chartData, volumeData, instances, isDark, timeframe, scriptsTick]);
 
   return anchors;
 }

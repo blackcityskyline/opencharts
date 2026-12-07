@@ -1,4 +1,5 @@
 import { BUILTIN_INDICATORS } from "./builtins.ts";
+import { SDK_SCRIPT_PLUGIN } from "./sdk-scripts.ts";
 import { TRADING_TOOLS_INDICATORS } from "./trading-tools.ts";
 import { defaultsFor, type IndicatorPlugin, type ParamSpec, type StyleSpec } from "./types.ts";
 
@@ -11,6 +12,7 @@ import { defaultsFor, type IndicatorPlugin, type ParamSpec, type StyleSpec } fro
 export const INDICATOR_PLUGINS = [
   ...BUILTIN_INDICATORS,
   ...TRADING_TOOLS_INDICATORS,
+  SDK_SCRIPT_PLUGIN,
 ] as const;
 
 /** Union inferred from the registry — no separate list to keep in sync. */

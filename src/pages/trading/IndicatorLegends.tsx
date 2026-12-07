@@ -27,6 +27,16 @@ import {
 } from "react";
 import type { IChartApi } from "lightweight-charts";
 import { validateSource } from "../../lib/indicator-plugins/custom-source.ts";
+import {
+  SDK_SCRIPT_ID,
+  readScripts,
+  runScript,
+  saveScript,
+  scriptCandles,
+  scriptError,
+  scriptName,
+  subscribeScripts,
+} from "../../lib/indicator-plugins/sdk-scripts.ts";
 import { rootInstance, type ZOrderMove } from "../../lib/indicator-plugins/instances.ts";
 import {
   pushRevision,
@@ -211,19 +221,41 @@ export function SourceDialog({
   onClose: () => void;
 }) {
   const plugin = findIndicator(instance.type);
-  const [text, setText] = useState(() => instance.source ?? plugin?.compute.toString() ?? "");
+  /** A script runs in the sandbox; a built-in's edited `compute` runs in the page. */
+  const isScript = instance.type === SDK_SCRIPT_ID;
+  const [text, setText] = useState(
+    () =>
+      instance.source ??
+      (isScript
+        ? (readScripts().find((item) => item.id === instance.uid)?.source ?? "")
+        : plugin?.compute.toString()) ??
+      "",
+  );
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [revisions, setRevisions] = useState<SourceRevision[]>(() =>
-    plugin ? readRevisions(plugin.id) : [],
+    isScript || !plugin ? [] : readRevisions(plugin.id),
   );
   const gutterInner = useRef<HTMLDivElement>(null);
   if (!plugin) return null;
 
   const lines = text.split("\n").length;
 
+  const store = () => {
+    onUpdate({ source: text });
+    if (isScript) saveScript({ id: instance.uid, name: scriptName(text, plugin.label), source: text });
+    else setRevisions(pushRevision(plugin.id, text));
+    setError(null);
+    setSaved(true);
+  };
+
   const save = () => {
+    if (isScript) {
+      store();
+      setNotice(null);
+      return;
+    }
     const check = validateSource(text);
     if (check.error) {
       setError(check.error);
@@ -231,18 +263,32 @@ export function SourceDialog({
       setSaved(false);
       return;
     }
-    onUpdate({ source: text });
-    setRevisions(pushRevision(plugin.id, text));
-    setError(null);
+    store();
     setNotice(null);
-    setSaved(true);
   };
 
   const validate = () => {
-    const check = validateSource(text);
-    setError(check.error);
-    setNotice(check.error ? null : "The source compiles.");
     setSaved(false);
+    if (!isScript) {
+      const check = validateSource(text);
+      setError(check.error);
+      setNotice(check.error ? null : "The source compiles.");
+      return;
+    }
+    setNotice("Running…");
+    void runScript(text, scriptCandles(instance.uid), instance.params).then((result) => {
+      const failure = result.ok ? null : (result.error ?? { kind: "runtime", message: "failed" });
+      setError(
+        failure
+          ? `${failure.message}${failure.bar === undefined ? "" : ` (bar ${failure.bar})`}`
+          : null,
+      );
+      setNotice(
+        failure
+          ? null
+          : `Ran on ${scriptCandles(instance.uid).length} bars, ${Object.keys(result.plots).length} plot(s).`,
+      );
+    });
   };
 
   const restore = (revision: SourceRevision) => {
@@ -261,7 +307,7 @@ export function SourceDialog({
             onClick={validate}
             className="rounded border border-border px-2 py-1 text-[11px]"
           >
-            Validate
+            {isScript ? "Run" : "Validate"}
           </button>
           <button
             type="button"
@@ -273,10 +319,11 @@ export function SourceDialog({
           <button
             type="button"
             onClick={() => {
-              setText(plugin.compute.toString());
+              setText(isScript ? "" : plugin.compute.toString());
               onUpdate({ source: undefined });
+              if (isScript) saveScript({ id: instance.uid, name: plugin.label, source: "" });
               setError(null);
-              setNotice("Restored the built-in source.");
+              setNotice(isScript ? "Cleared the script." : "Restored the built-in source.");
               setSaved(false);
             }}
             className="rounded border border-border px-2 py-1 text-[11px]"
@@ -554,6 +601,22 @@ function TreeDialog({
   );
 }
 
+/** The legend chip of a script whose last run failed (docs/ROADMAP.md 30.9). */
+function ScriptChip({ uid }: { uid: string }) {
+  const error = scriptError(uid);
+  if (!error) return null;
+  const message = `${error.kind}: ${error.message}${error.bar === undefined ? "" : ` (bar ${error.bar})`}`;
+  return (
+    <span
+      data-script-error={uid}
+      title={message}
+      className="rounded bg-red-500/15 px-1 text-[9px] font-medium uppercase text-red-400"
+    >
+      {error.kind}
+    </span>
+  );
+}
+
 function Modal({
   title,
   onClose,
@@ -606,6 +669,9 @@ export function IndicatorLegends({
 }: IndicatorLegendsProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const tops = usePaneTops(anchors, chartRef, rootRef);
+  // Script runs finish asynchronously; the chip is the only live bit here.
+  const [, setScriptsTick] = useState(0);
+  useEffect(() => subscribeScripts(() => setScriptsTick((n) => n + 1)), []);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [menuUid, setMenuUid] = useState<string | null>(null);
   const [sourceUid, setSourceUid] = useState<string | null>(null);
@@ -852,6 +918,7 @@ export function IndicatorLegends({
                         >
                           {config.label}
                         </button>
+                        {instance.type === SDK_SCRIPT_ID && <ScriptChip uid={instance.uid} />}
                         <span className="hidden items-center gap-0.5 group-hover/row:flex group-focus-within/row:flex">
                           <Glyph
                             title={instance.visible === false ? "Show" : "Hide"}

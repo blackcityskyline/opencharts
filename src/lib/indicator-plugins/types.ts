@@ -98,6 +98,10 @@ export interface IndicatorContext {
   isDark: boolean;
   /** Theme up/down colours, for sign-aware fills and markers. */
   colors: { up: string; down: string };
+  /** Instance being computed; set per call, absent in plugin unit tests. */
+  uid?: string;
+  /** The instance's edited source, when it has one. */
+  source?: string;
 }
 
 export interface IndicatorPlugin {
