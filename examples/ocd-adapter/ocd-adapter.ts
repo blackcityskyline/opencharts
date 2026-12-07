@@ -214,6 +214,28 @@ export function createOcdMarketData(baseUrl = ""): MarketDataSource {
 
     getSymbols: () => loadSymbols(),
 
+    /**
+     * The server's last tick for this symbol, so a switch paints a real quote
+     * immediately instead of `0.00000` (28.4). `null` when nothing is known.
+     */
+    getQuote: async (symbol: string) => {
+      const native = toServerSymbol(symbol);
+      const response = await fetch(
+        `${origin}/api/quotes?symbols=${encodeURIComponent(native)}`,
+        { credentials: "include" },
+      );
+      if (!response.ok) throw new Error(`ocd: GET /api/quotes → ${response.status}`);
+      const quotes = (await response.json()) as {
+        symbol: string;
+        bid: number;
+        ask: number;
+        ts: number;
+      }[];
+      const quote = quotes[0];
+      if (!quote) return null;
+      return { symbol, bid: quote.bid, ask: quote.ask, timestamp: quote.ts * 1000 };
+    },
+
     getCandles: async (request: CandleRequest): Promise<Candle[]> => {
       // No local interval gate: each venue has its own list (Binance has 2h,
       // Bybit does not), so the server's answer decides (26.8).

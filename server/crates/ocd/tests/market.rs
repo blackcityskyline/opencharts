@@ -20,7 +20,7 @@ use ocd::{
     db,
     oanda::{Candle, Instrument},
     source::SourceId,
-    AppState,
+    AppState, ServerEvent,
 };
 use tokio::net::TcpListener;
 
@@ -593,4 +593,46 @@ async fn each_venue_answers_for_its_own_timeframes() {
     assert_eq!(body["error"]["code"], "unknown_timeframe");
     let message = body["error"]["message"].as_str().expect("message");
     assert!(message.contains("for binance"), "{message}");
+}
+
+#[tokio::test]
+async fn quotes_are_the_last_tick_per_symbol_and_unknowns_are_omitted() {
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    learn(&state);
+    let token = login(&state).await;
+
+    state.announce(ServerEvent::Tick {
+        instrument: "EURUSD".to_owned(),
+        bid: 1.1,
+        ask: 1.2,
+        ts: 1_700_000_000,
+    });
+    state.announce(ServerEvent::Tick {
+        instrument: "XAUUSD".to_owned(),
+        bid: 2_400.0,
+        ask: 2_400.5,
+        ts: 1_700_000_001,
+    });
+
+    let response = call(
+        &state,
+        request(
+            Method::GET,
+            "/api/quotes?symbols=EURUSD,NOSUCH,XAUUSD",
+            None,
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await.expect("body"))
+            .expect("json");
+    assert_eq!(
+        body,
+        json!([
+            { "symbol": "EURUSD", "bid": 1.1, "ask": 1.2, "ts": 1_700_000_000 },
+            { "symbol": "XAUUSD", "bid": 2400.0, "ask": 2400.5, "ts": 1_700_000_001 },
+        ])
+    );
 }

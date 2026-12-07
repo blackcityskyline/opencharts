@@ -54,6 +54,14 @@ function stubFetch(): void {
     vi.fn(async (input: string | URL | Request) => {
       const url = new URL(typeof input === "string" ? input : input.toString(), "http://ocd.test");
       if (url.pathname === "/api/symbols") return json([SYMBOL, XAU]);
+      if (url.pathname === "/api/quotes") {
+        // The server omits ids it has no tick for.
+        const wanted = (url.searchParams.get("symbols") ?? "").split(",");
+        const known = wanted.filter((symbol) => symbol === "EUR_USD");
+        return json(
+          known.map((symbol) => ({ symbol, bid: 1.1, ask: 1.2, ts: START })),
+        );
+      }
       if (url.pathname !== "/api/candles") return new Response(null, { status: 404 });
 
       const fromMs = url.searchParams.get("fromMs");
@@ -228,6 +236,19 @@ describe("ocd market data", () => {
     await vi.waitFor(() => expect(marketData.getConnectionState?.()).toBe("connected"));
     marketData.disconnect?.();
     expect(marketData.getConnectionState?.()).toBe("disconnected");
+  });
+
+
+  it("quotes the server's last tick so a symbol switch is primed", async () => {
+    const { marketData } = setup();
+    expect(await marketData.getQuote?.("EURUSD")).toEqual({
+      symbol: "EURUSD",
+      bid: 1.1,
+      ask: 1.2,
+      timestamp: START * 1000,
+    });
+    // An id the server does not know stays missing, never a zero quote.
+    expect(await marketData.getQuote?.("XAUUSD")).toBeNull();
   });
 
   it("lets the server decide a timeframe the OANDA list lacks", async () => {

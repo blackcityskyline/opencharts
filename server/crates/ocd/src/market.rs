@@ -10,7 +10,7 @@ use axum::{
     http::{header::HeaderName, HeaderMap, HeaderValue, StatusCode},
     Json,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     auth::ApiError,
@@ -19,6 +19,50 @@ use crate::{
     source::MarketSource,
     AppState,
 };
+
+/// One symbol's last known top of book.
+#[derive(Debug, Serialize)]
+pub struct Quote {
+    pub symbol: String,
+    pub bid: f64,
+    pub ask: f64,
+    pub ts: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct QuoteQuery {
+    /// Comma-separated terminal ids (`EURUSD`, `bybit:BTCUSDT`).
+    pub symbols: String,
+}
+
+/// Last tick per symbol, from the bus. An unknown id is omitted — answering
+/// zero would be a quote the browser then paints as `0.00000` (28.4).
+pub async fn quotes(
+    State(state): State<AppState>,
+    Query(query): Query<QuoteQuery>,
+) -> Json<Vec<Quote>> {
+    let quotes = query
+        .symbols
+        .split(',')
+        .map(str::trim)
+        .filter(|symbol| !symbol.is_empty())
+        .filter_map(|symbol| {
+            // Accept the venue spelling as well as the terminal id: the bus is
+            // keyed by the id a socket's ticks carry.
+            let id = state
+                .interest()
+                .id_of(symbol)
+                .unwrap_or_else(|| symbol.to_owned());
+            state.ticks().latest(&id).map(|tick| Quote {
+                symbol: symbol.to_owned(),
+                bid: tick.bid,
+                ask: tick.ask,
+                ts: tick.ts,
+            })
+        })
+        .collect();
+    Json(quotes)
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

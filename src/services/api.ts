@@ -244,7 +244,11 @@ export const api = {
 
   getTick: async (symbol: string) => {
     const quote = await getAdapter().marketData.getQuote?.(symbol);
-    return quote ?? { symbol, bid: 0, ask: 0, timestamp: Date.now() };
+    // No quote is not a quote of zero: the terminal leaves the price blank
+    // until a real tick, instead of painting 0.00000 for the switch (28.4).
+    if (!quote) return null;
+    const live = Number.isFinite(quote.bid) && Number.isFinite(quote.ask) && quote.bid > 0 && quote.ask > 0;
+    return live ? quote : null;
   },
 
   getMarketDataHealth: () => Promise.resolve({ status: "ok" as const }),

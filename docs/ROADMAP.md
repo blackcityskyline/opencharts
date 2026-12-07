@@ -862,7 +862,7 @@ path; paste the failing output in your end report; no weakened assertions.
   fails before. If it is external (OANDA closing the stream), write
   `> blocked: <evidence>` under this step and continue. —
   `fix(server): stream drops are logged with a reason`
-- [ ] **28.4** Symptom 3: `getTick` in `src/services/api.ts` returns
+- [x] **28.4** Symptom 3: `getTick` in `src/services/api.ts` returns
   `{bid:0, ask:0}` when the adapter has no `getQuote`, and the terminal writes it into
   the quote store on every symbol switch (`terminal/context.tsx`), so the header and
   the bid/ask plates read `0.00` for up to 2.8 s. (a) `getTick` returns `null` when no

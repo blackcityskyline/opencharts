@@ -1001,13 +1001,15 @@ function OhlcvLegendRow({ legend, pipDigits }: { legend: OhlcvLegend; pipDigits:
 }
 
 function BidAskRow({ tick, pipDigits }: { tick: TickData; pipDigits: number }) {
-  const spread = ((tick.ask - tick.bid) * 10 ** pipDigits).toFixed(1);
+  // A tick with no price is not a price of zero (28.4).
+  const live = Number.isFinite(tick.bid) && Number.isFinite(tick.ask) && tick.bid > 0 && tick.ask > 0;
+  const spread = live ? ((tick.ask - tick.bid) * 10 ** pipDigits).toFixed(1) : "—";
   return (
     <div className="flex items-center gap-2 text-[10px] font-mono">
       <span className="text-muted-foreground/50">Bid</span>
-      <span className="text-[#0ecb81]/80">{tick.bid.toFixed(pipDigits)}</span>
+      <span className="text-[#0ecb81]/80">{live ? tick.bid.toFixed(pipDigits) : "—"}</span>
       <span className="text-muted-foreground/50">Ask</span>
-      <span className="text-[#f6465d]/80">{tick.ask.toFixed(pipDigits)}</span>
+      <span className="text-[#f6465d]/80">{live ? tick.ask.toFixed(pipDigits) : "—"}</span>
       <span className="text-muted-foreground/50">Spread</span>
       <span className="text-foreground/50">{spread}</span>
     </div>

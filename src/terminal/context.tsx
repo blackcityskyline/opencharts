@@ -335,10 +335,14 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
       .getTick(selectedSymbol)
       .then((snapshot) => {
         if (cancelled || !snapshot) return;
+        const bid = Number(snapshot.bid);
+        const ask = Number(snapshot.ask);
+        // A zero or non-finite quote is not written: the stream will fill it.
+        if (!(bid > 0) || !(ask > 0)) return;
         updateTick(
           selectedSymbol,
-          Number(snapshot.bid),
-          Number(snapshot.ask),
+          bid,
+          ask,
           typeof snapshot.timestamp === "number" ? snapshot.timestamp : Date.now(),
         );
       })
