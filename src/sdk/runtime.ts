@@ -34,6 +34,8 @@ export interface AlertEvent {
   bar: number;
 }
 
+export type AlertFrequency = "oncePerBar" | "onBarClose" | "everyTick";
+
 export interface HLine {
   price: number;
   color?: string;
@@ -180,6 +182,29 @@ export const input = {
   }),
 };
 
+export const TIMEFRAME_MS: Record<string, number> = {
+  "1m": 60_000,
+  "3m": 180_000,
+  "5m": 300_000,
+  "15m": 900_000,
+  "30m": 1_800_000,
+  "1h": 3_600_000,
+  "2h": 7_200_000,
+  "4h": 14_400_000,
+  "6h": 21_600_000,
+  "12h": 43_200_000,
+  "1d": 86_400_000,
+};
+
+export interface HigherTimeframe {
+  open: Series;
+  high: Series;
+  low: Series;
+  close: Series;
+  volume: Series;
+  time: Series;
+}
+
 export interface ScriptContext {
   readonly i: number;
   readonly time: number;
@@ -201,6 +226,8 @@ export interface ScriptContext {
   var<T>(initial: T): Var<T>;
   derive(fn: (c: ScriptContext) => number): Series;
   plot(key: string, value: number, opts?: { color?: string }): void;
+  request(timeframe: string, opts?: { forming?: boolean }): HigherTimeframe;
+  alert(key: string, message?: string, opts?: { freq?: AlertFrequency }): void;
   hline(price: number, opts?: Omit<HLine, "price">): void;
   bg(color: string): void;
   mark(opts: Omit<Marker, "time">): void;
@@ -334,9 +361,97 @@ class Derived extends TaSeries {
     super(registry);
   }
 
+  protected override sourceRevision(): number {
+    // Derived values depend on the current bar, so they advance every bar.
+    return this.output.length;
+  }
+
   protected step(): number {
     const value = Number(this.compute(this.context()));
     return Number.isFinite(value) ? value : Number.NaN;
+  }
+}
+
+/**
+ * One higher-timeframe view over the base candles it aggregates itself, so a
+ * script never needs a second data feed. Closed bars only by default; the
+ * bucket that contains the forming base bar is exposed with `forming: true`.
+ */
+class HtfView {
+  readonly series: HigherTimeframe = {
+    open: new Series(),
+    high: new Series(),
+    low: new Series(),
+    close: new Series(),
+    volume: new Series(),
+    time: new Series(),
+  };
+  private buckets: Candle[] = [];
+  private savedLast?: Candle;
+  private savedCount = 0;
+  private savedLengths: number[] = [];
+  private selected = Number.NaN;
+
+  constructor(
+    private readonly ratio: number,
+    private readonly formingAllowed: boolean,
+  ) {}
+
+  checkpoint(): void {
+    this.savedCount = this.buckets.length;
+    this.savedLengths = Object.values(this.series).map((series) => series.length);
+    const last = this.buckets.at(-1);
+    this.savedLast = last ? { ...last } : undefined;
+    this.savedSelected = this.selected;
+  }
+
+  private savedSelected = Number.NaN;
+
+  rollback(): void {
+    Object.values(this.series).forEach((series, index) => series.truncate(this.savedLengths[index] ?? 0));
+    this.buckets.length = this.savedCount;
+    if (this.savedLast) this.buckets[this.savedCount - 1] = this.savedLast;
+    this.selected = this.savedSelected;
+  }
+
+  advance(bar: Candle, closed: boolean, barSpan: number): void {
+    // Data may carry seconds or milliseconds; the bar span is the unit, so a
+    // 1h bucket is exactly 12 five-minute bars either way.
+    if (!barSpan) {
+      // No second bar yet: the data unit is unknown, so no value is safe.
+      for (const series of Object.values(this.series)) series.push(Number.NaN);
+      return;
+    }
+    const ms = this.ratio * barSpan;
+    const start = Math.floor(bar.time / ms) * ms;
+    const last = this.buckets.at(-1);
+    if (last && last.time === start) {
+      last.high = Math.max(last.high, bar.high);
+      last.low = Math.min(last.low, bar.low);
+      last.close = bar.close;
+      last.volume = (last.volume ?? 0) + (bar.volume ?? 0);
+    } else {
+      this.buckets.push({ ...bar, time: start });
+    }
+
+    let index = this.buckets.length - 1;
+    // A bar is usable once it closed: start + length must not exceed the base
+    // bar's close, otherwise the value comes from the future (30.6).
+    const closeTime = bar.time + (closed ? barSpan : 0);
+    if (this.buckets[index]!.time + ms > closeTime) index -= 1;
+    if (!closed && this.formingAllowed) index = this.buckets.length - 1;
+    // One value per HTF bar: a base bar in the middle of the hour carries the
+    // same value, so `at(1)` is the previous 1h bar, not twelve base bars back.
+    const chosen = this.buckets[index];
+    const time = chosen?.time ?? Number.NaN;
+    if (time === this.selected) return;
+    this.selected = time;
+    this.series.time.push(time);
+    this.series.open.push(chosen?.open ?? Number.NaN);
+    this.series.high.push(chosen?.high ?? Number.NaN);
+    this.series.low.push(chosen?.low ?? Number.NaN);
+    this.series.close.push(chosen?.close ?? Number.NaN);
+    this.series.volume.push(chosen?.volume ?? Number.NaN);
   }
 }
 
@@ -351,6 +466,9 @@ export class Runner {
 
   private readonly taSet = new TaSet();
   private readonly ta: Ta;
+  private readonly htfs: HtfView[] = [];
+  private barSpan = 0;
+  private previousBaseTime = Number.NaN;
   private readonly series = {
     open: new Series(),
     high: new Series(),
@@ -367,6 +485,9 @@ export class Runner {
   private frameLogs: string[] = [];
   private committedLogs: string[] = [];
   private alerts: AlertEvent[] = [];
+  private closeQueue = new Map<string, AlertEvent>();
+  private alerted = new Set<string>();
+  private alertBar = -1;
   private hlines: HLine[] = [];
   private hlineKeys = new Set<string>();
   private markers: Marker[] = [];
@@ -417,6 +538,8 @@ export class Runner {
     return this.error === undefined;
   }
 
+
+
   /**
    * Feed the whole candle array; the last bar is forming when `forming` is set,
    * every bar is closed otherwise (a historical run).
@@ -428,6 +551,7 @@ export class Runner {
       candles = candles.slice(-this.limits.maxBars);
     }
     if (candles.length < this.committed) this.reset();
+    this.alerts = [];
 
     const closedTarget = forming ? Math.max(0, candles.length - 1) : candles.length;
     // A first run or a catch-up of several bars is a full run, not a tick.
@@ -442,13 +566,14 @@ export class Runner {
         this.rollbackBar();
       } else {
         this.commitFrame();
+        this.drainCloseAlerts();
         this.committed += 1;
         this.formingOpen = false;
       }
     }
 
     while (this.committed < closedTarget) {
-      this.startBar(candles[this.committed]!);
+      this.startBar(candles[this.committed]!, true);
       this.runBar(false, this.committed);
       if (this.failed) return this.snapshot();
       this.commitFrame();
@@ -456,7 +581,7 @@ export class Runner {
     }
 
     if (forming && this.committed < candles.length) {
-      this.startBar(candles[this.committed]!);
+      this.startBar(candles[this.committed]!, false);
       this.runBar(true, this.committed);
       this.formingOpen = !this.failed;
     }
@@ -474,7 +599,7 @@ export class Runner {
     this.frameLogs = [];
   }
 
-  private startBar(bar: Candle): void {
+  private startBar(bar: Candle, closed = true): void {
     if (Date.now() > this.deadline) throw new LimitError("script exceeded its time budget");
     this.series.open.push(bar.open);
     this.series.high.push(bar.high);
@@ -486,14 +611,36 @@ export class Runner {
     this.series.ohlc4.push((bar.open + bar.high + bar.low + bar.close) / 4);
     this.currentTime = bar.time;
     this.taSet.checkpoint();
+    for (const view of this.htfs) view.checkpoint();
+    if (this.barSpan === 0 && Number.isFinite(this.previousBaseTime)) {
+      this.barSpan = bar.time - this.previousBaseTime;
+    }
+    this.previousBaseTime = bar.time;
+    for (const view of this.htfs) view.advance(bar, closed, this.barSpan);
     this.taSet.advance();
     this.framePlots = new Map();
     this.frameLogs = [];
   }
 
+  /** `onBarClose` events survive the forming re-runs and fire once, on close. */
+  private drainCloseAlerts(): void {
+    if (!this.live) return;
+    for (const alert of this.closeQueue.values()) this.pushAlert(alert);
+    this.closeQueue.clear();
+  }
+
+  private pushAlert(alert: AlertEvent): void {
+    if (this.alerts.length >= 20) {
+      this.warn("alert limit 20 per update: the rest were dropped");
+      return;
+    }
+    this.alerts.push(alert);
+  }
+
   private rollbackBar(): void {
     for (const series of Object.values(this.series)) series.truncate(this.committed);
     this.taSet.rollback();
+    for (const view of this.htfs) view.rollback();
     for (const cell of this.vars) cell.rollback();
     this.framePlots.clear();
     this.frameLogs = [];
@@ -578,18 +725,16 @@ export class Runner {
     if (this.failed) return;
     this.runningIndex = index;
     this.runningForming = forming;
+    if (this.alertBar !== index) {
+      this.alerted.clear();
+      this.alertBar = index;
+    }
     const context = this.context(true, forming, index);
     try {
-      this.fuel = Math.min(this.fuel, this.limits.fuel);
       this.script.bar(context, this.setupState);
-      if (forming && this.live) this.collectAlerts(context);
     } catch (error) {
       this.fail(error instanceof LimitError ? "limit" : "runtime", error, index);
     }
-  }
-
-  private collectAlerts(_context: ScriptContext): void {
-    // Filled in by the alert step (30.5); the hook exists so history never fires.
   }
 
   private context(barMode: boolean, forming: boolean, index: number): ScriptContext {
@@ -626,6 +771,16 @@ export class Runner {
         const cell = new Var<T>(initial);
         this.vars.push(cell as Var<unknown>);
         return cell;
+      },
+      request: (timeframe: string, opts?: { forming?: boolean }): HigherTimeframe => {
+        if (barMode) throw new Error("c.request is only available in setup");
+        const ms = TIMEFRAME_MS[timeframe];
+        const base = TIMEFRAME_MS[this.timeframe];
+        if (ms === undefined) throw new Error(`unsupported timeframe "${timeframe}"`);
+        if (base === undefined) throw new Error(`unknown chart timeframe "${this.timeframe}"`);
+        const view = new HtfView(ms / base, opts?.forming ?? false);
+        this.htfs.push(view);
+        return view.series;
       },
       derive: (fn: (c: ScriptContext) => number): Series => {
         if (barMode) throw new Error("c.derive is only available in setup");
@@ -669,6 +824,31 @@ export class Runner {
           this.check(1);
           return this.drawing(this.labels, { ...opts }, 500, "labels");
         },
+      },
+      alert: (key: string, message?: string, opts?: { freq?: AlertFrequency }): void => {
+        this.check(1);
+        if (!Object.hasOwn(this.script.alerts ?? {}, key)) {
+          throw new Error(`alert "${key}" is not declared`);
+        }
+        // History never fires, and every update is its own event.
+        if (!forming) return;
+        const event: AlertEvent = {
+          key,
+          message: message ?? key,
+          time: this.currentTime,
+          bar: index,
+        };
+        const frequency = opts?.freq ?? "oncePerBar";
+        if (frequency === "onBarClose") {
+          this.closeQueue.set(key, event);
+          return;
+        }
+        if (frequency === "oncePerBar") {
+          if (this.alerted.has(key)) return;
+          this.alerted.add(key);
+          this.closeQueue.delete(key);
+        }
+        this.pushAlert(event);
       },
       log: (...values: unknown[]): void => {
         this.check(1);

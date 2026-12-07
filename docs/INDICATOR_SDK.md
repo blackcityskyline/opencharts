@@ -118,9 +118,11 @@ bar(c, s) { c.plot("h1close", s.h1.close.at(0)); }    // last CLOSED H1 close
 
 `c.request(tf, { forming: true })` also exposes the forming higher-timeframe bar
 (repaints, documented as such). `s.h1` has `open high low close volume time`
-`Series` aligned to the current base bar and **never uses a bar that had not closed
-at the current base bar's time** unless `forming` is set. v1 supports fixed
-timeframes up to `1d`; `1w`/`1M` come later.
+`Series`; `at(0)` is the bar in effect now and **never a bar that had not closed
+at the current base bar's time** unless `forming` is set. The series advances once
+per higher-timeframe bar, so `at(1)` is the previous H1 bar (not twelve 5m bars
+back), and `c.ta.ema(s.h1.close, 9)` is the H1 EMA. v1 supports fixed timeframes up
+to `1d`; `1w`/`1M` come later.
 
 ## Declarations
 

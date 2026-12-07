@@ -35,6 +35,8 @@ export abstract class TaSeries {
   protected state: number[] = [];
   private saved: number[] = [];
   private savedLength = 0;
+  private savedLastRevision = -1;
+  private lastRevision = -1;
 
   constructor(registry: TaRegistry) {
     registry.register(this);
@@ -43,18 +45,36 @@ export abstract class TaSeries {
   checkpoint(): void {
     this.saved = this.state.slice();
     this.savedLength = this.output.length;
+    this.savedLastRevision = this.lastRevision;
   }
 
   rollback(): void {
     this.state = this.saved.slice();
     this.output.truncate(this.savedLength);
+    this.lastRevision = this.savedLastRevision;
   }
 
   advance(): void {
+    // A higher-timeframe source changes once per HTF bar; the indicator then
+    // carries its previous value on the base bars in between, so an EMA over a
+    // 1h series is the 1h EMA, not an EMA over 12 repeated values each hour.
+    const revision = this.sourceRevision();
+    if (revision === this.lastRevision) {
+      this.output.push(this.output.length ? this.output.at(0) : Number.NaN);
+      return;
+    }
+    this.lastRevision = revision;
     this.output.push(this.step());
   }
 
+  /** Sum of the source lengths: any push raises it, a rollback lowers it. */
+  protected abstract sourceRevision(): number;
+
   protected abstract step(): number;
+}
+
+function revisionOf(source: Source): number {
+  return typeof source === "number" ? 0 : source.length;
 }
 
 /** The set of indicators one script run advances, in creation order. */
@@ -79,6 +99,10 @@ export class TaSet implements TaRegistry {
 }
 
 class Sma extends TaSeries {
+  protected override sourceRevision(): number {
+    return revisionOf(this.source);
+  }
+
   constructor(
     registry: TaRegistry,
     private readonly source: Source,
@@ -100,6 +124,10 @@ class Sma extends TaSeries {
 }
 
 class Ema extends TaSeries {
+  protected override sourceRevision(): number {
+    return revisionOf(this.source);
+  }
+
   private readonly alpha: number;
 
   constructor(
@@ -131,6 +159,10 @@ class Ema extends TaSeries {
 }
 
 class Wma extends TaSeries {
+  protected override sourceRevision(): number {
+    return revisionOf(this.source);
+  }
+
   constructor(
     registry: TaRegistry,
     private readonly source: Source,
@@ -163,6 +195,10 @@ function rsiFrom(avgGain: number, avgLoss: number): number {
 }
 
 class Rsi extends TaSeries {
+  protected override sourceRevision(): number {
+    return revisionOf(this.source);
+  }
+
   constructor(
     registry: TaRegistry,
     private readonly source: Source,
@@ -209,6 +245,10 @@ class TrueRange extends TaSeries {
     private readonly close: Source,
   ) {
     super(registry);
+  }
+
+  protected override sourceRevision(): number {
+    return revisionOf(this.high) + revisionOf(this.low) + revisionOf(this.close);
   }
 
   protected trueRange(): number {
@@ -260,6 +300,10 @@ class Atr extends TrueRange {
 }
 
 class Stdev extends TaSeries {
+  protected override sourceRevision(): number {
+    return revisionOf(this.source);
+  }
+
   constructor(
     registry: TaRegistry,
     private readonly source: Source,
@@ -282,6 +326,10 @@ class Stdev extends TaSeries {
 }
 
 class Highest extends TaSeries {
+  protected override sourceRevision(): number {
+    return revisionOf(this.source);
+  }
+
   constructor(
     registry: TaRegistry,
     private readonly source: Source,
@@ -300,6 +348,10 @@ class Highest extends TaSeries {
 }
 
 class Lowest extends TaSeries {
+  protected override sourceRevision(): number {
+    return revisionOf(this.source);
+  }
+
   constructor(
     registry: TaRegistry,
     private readonly source: Source,
@@ -326,6 +378,10 @@ class Change extends TaSeries {
     super(registry);
   }
 
+  protected override sourceRevision(): number {
+    return revisionOf(this.source);
+  }
+
   protected step(): number {
     return value(this.source) - value(this.source, this.period);
   }
@@ -339,6 +395,10 @@ class Cross extends TaSeries {
     private readonly kind: "over" | "under" | "both",
   ) {
     super(registry);
+  }
+
+  protected override sourceRevision(): number {
+    return revisionOf(this.a) + revisionOf(this.b);
   }
 
   protected step(): number {
