@@ -42,6 +42,29 @@ const REV = "ocd.rev:";
 const QUEUE = "ocd.queue";
 const DELETED = "ocd.deleted:";
 
+/**
+ * A 404 is an answer too. Missing keys used to be re-fetched on every read —
+ * 377 GETs in 60 s for a `trader_prefs` that did not exist (28.6) — so a miss
+ * is remembered for a minute. A kv event or a write clears it: the key may
+ * exist by then. Module-level because every driver in the tab (the adapter and
+ * the live-sync socket) must agree.
+ */
+const MISSING_TTL_MS = 60_000;
+const missingUntil = new Map<string, number>();
+
+/** The key may exist now (a `kv` event or a local write): fetch it next time. */
+export function forgetMissing(key: string): void {
+  missingUntil.delete(key);
+}
+
+function isMissing(key: string): boolean {
+  const expires = missingUntil.get(key);
+  if (expires == null) return false;
+  if (expires > Date.now()) return true;
+  missingUntil.delete(key);
+  return false;
+}
+
 const cacheKey = (key: string) => `${CACHE}${key}`;
 const revKey = (key: string) => `${REV}${key}`;
 const deletedKey = (key: string) => `${DELETED}${key}`;
@@ -311,16 +334,19 @@ export function createOcdStorage(baseUrl = ""): StorageDriver {
 
   return {
     async get(key) {
+      if (isMissing(key)) return null;
       await flush();
       try {
         const response = await fetch(url(key), { credentials: "include" });
         if (response.status === 404) {
           forget(key);
+          missingUntil.set(key, Date.now() + MISSING_TTL_MS);
           return null;
         }
         if (!response.ok) throw new Error(`ocd: GET ${key} → ${response.status}`);
         const record = (await response.json()) as KvRecord;
         writeCache(key, record.value, record.rev);
+        missingUntil.delete(key);
         return record.value;
       } catch {
         return safeStorage.getItem(cacheKey(key));
@@ -328,6 +354,7 @@ export function createOcdStorage(baseUrl = ""): StorageDriver {
     },
 
     async set(key, value) {
+      forgetMissing(key);
       // The new value is newer than anything queued for this key: drop it
       // before the network attempt, or a later flush would send it anyway.
       dropQueued(key);
@@ -340,6 +367,7 @@ export function createOcdStorage(baseUrl = ""): StorageDriver {
     },
 
     async remove(key) {
+      forgetMissing(key);
       const baseRev = readRev(key);
       dropQueued(key);
       forget(key);

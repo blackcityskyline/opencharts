@@ -129,6 +129,43 @@ describe("ocd live sync", () => {
     off();
   });
 
+  it("a pull does not tell subscribers to rewrite unchanged keys", async () => {
+    vi.stubEnv("VITE_OCD", "1");
+    vi.stubGlobal("WebSocket", FakeSocket);
+    // The server has the key and the cache already matches it.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const method = init?.method ?? "GET";
+        if (method === "GET" && url.includes("/api/kv?")) {
+          return new Response(JSON.stringify([{ key: "oc_indicators" }]), { status: 200 });
+        }
+        if (method === "GET") {
+          return new Response(
+            JSON.stringify({ key: "oc_indicators", value: "remote", rev: 2, updatedAt: 0 }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ rev: 3 }), { status: 200 });
+      }),
+    );
+    safeStorage.setItem("oc_indicators", "remote");
+    const seen: string[] = [];
+    const off = onKvChange((key) => seen.push(key));
+
+    sync = startOcdSync("http://ocd.test");
+    await sync.ready;
+    FakeSocket.last?.onopen?.();
+    await flush();
+    await flush();
+
+    // Unchanged values caused a subscriber state update, which rewrote the key
+    // and raced another write into a 409 on every reconnect (28.6).
+    expect(seen).toEqual([]);
+    off();
+  });
+
   it("a 4401 close reports the session as gone and stops retrying", async () => {
     vi.stubEnv("VITE_OCD", "1");
     vi.stubGlobal("WebSocket", FakeSocket);

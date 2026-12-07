@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runAdapterConformance } from "@/adapter/conformance";
 import type { OpenChartsAdapter, StorageDriver } from "@/adapter/types";
 import type { Candle, Symbol } from "@/services/schemas";
-import { createOcdStorage } from "../../examples/ocd-adapter/ocd-storage.ts";
+import { createOcdStorage, forgetMissing } from "../../examples/ocd-adapter/ocd-storage.ts";
 import tombstoneConflict from "../../server/fixtures/kv-tombstone-409.json";
 
 interface Saved {
@@ -200,6 +200,24 @@ describe("ocd storage driver", () => {
       { id: "b" },
     ]);
     expect(server.records.get(key)!.rev).toBe(3);
+  });
+
+  it("asks once about a key the server does not have", async () => {
+    const storage = createOcdStorage("http://ocd.test");
+    const fetches = vi.mocked(fetch);
+    const before = fetches.mock.calls.length;
+
+    // The diagnosis recorded 377 GETs for `trader_prefs` in 60 s, all 404:
+    // every render asked again (docs/diagnostics/2026-12-07-ui.md, 28.6).
+    for (let index = 0; index < 100; index += 1) {
+      expect(await storage.get("oc_never_seen")).toBeNull();
+    }
+    expect(fetches.mock.calls.length - before).toBe(1);
+
+    // A kv event (or a local write) says the key may exist now.
+    forgetMissing("oc_never_seen");
+    await storage.get("oc_never_seen");
+    expect(fetches.mock.calls.length - before).toBe(2);
   });
 
   it("queues a write the network refused and flushes it later", async () => {

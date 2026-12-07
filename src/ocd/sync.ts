@@ -1,4 +1,4 @@
-import { createOcdStorage } from "../../examples/ocd-adapter/ocd-storage.ts";
+import { createOcdStorage, forgetMissing } from "../../examples/ocd-adapter/ocd-storage.ts";
 import { sessionExpired } from "./session.ts";
 
 /**
@@ -118,8 +118,12 @@ export function startOcdSync(baseUrl = ""): OcdSync {
     try {
       for (const { key } of await listKeys()) {
         if (!isSyncedKey(key)) continue;
-        await refreshKey(key);
-        publish(key);
+        // Only an actual change is worth telling subscribers about. Reconnecting
+        // used to republish every key, and every subscriber answered by writing
+        // its key back — the oc_indicators 409s (28.6).
+        const before = safeGet(key);
+        const value = await refreshKey(key);
+        if (value !== before) publish(key);
       }
     } catch {
       // Offline: the local cache is what the terminal already runs on.
@@ -147,6 +151,9 @@ export function startOcdSync(baseUrl = ""): OcdSync {
       }
       if (message.t !== "kv" || typeof message.key !== "string") return;
       const key = message.key;
+      // The key exists again (or for the first time): a cached 404 must not
+      // swallow this read (28.6).
+      forgetMissing(key);
       const before = safeGet(key);
       void refreshKey(key).then((value) => {
         // Equal means this tab's own write came back; reloading would drop

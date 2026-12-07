@@ -887,7 +887,7 @@ path; paste the failing output in your end report; no weakened assertions.
   the click and before the fetch resolves the legend never shows the old timeframe's
   OHLC; a tick in that window creates no bar; after the resolve the last bar equals
   the server's. — `fix(chart): a timeframe switch never shows the old series`
-- [ ] **28.6** Request storm: 377 × `GET /api/kv/trader_prefs` and 375 × `…%3Alocal-user`
+- [x] **28.6** Request storm: 377 × `GET /api/kv/trader_prefs` and 375 × `…%3Alocal-user`
   (both 404) in 60 s, i.e. about 12 requests per second for a key that does not
   exist, plus a few 409s on `oc_indicators`. Find the caller (a render loop, an effect
   without a stable dependency, or a `get` that retries on 404) with a failing test,

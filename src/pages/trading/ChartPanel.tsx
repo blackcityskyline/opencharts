@@ -1374,7 +1374,11 @@ export function ChartPanel({
   const magnetRef = useRef(magnetMode);
   const stayInModeRef = useRef(stayInDrawingMode);
   const accountEquityRef = useRef(accountEquity);
-  const styleDefaultsRef = useRef(getStyleDefaults());
+  // Read the drawing defaults once per mount. `useRef(getStyleDefaults())`
+  // evaluated its argument on every render, i.e. two kv reads per tick for a
+  // key that usually does not exist (28.6).
+  const [initialStyleDefaults] = useState(getStyleDefaults);
+  const styleDefaultsRef = useRef(initialStyleDefaults);
   const onAddDrawingRef = useRef(onAddDrawing);
   const onUpdateDrawingRef = useRef(onUpdateDrawing);
   const onRemoveDrawingRef = useRef(onRemoveDrawing);

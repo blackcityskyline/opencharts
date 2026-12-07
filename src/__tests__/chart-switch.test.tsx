@@ -113,6 +113,33 @@ const hourCandles: Candle[] = [
 /** One resolve handle per requested timeframe. */
 const pending = new Map<string, (candles: Candle[]) => void>();
 
+function installAdapter(reads?: string[]) {
+  const demo = createDemoAdapter();
+  setAdapter({
+    ...demo,
+    ...(reads
+      ? {
+          storage: {
+            get: async (key: string) => {
+              reads.push(key);
+              return null;
+            },
+            set: async () => {},
+            remove: async () => {},
+          },
+        }
+      : {}),
+    marketData: {
+      ...demo.marketData,
+      supportedIntervals: ["1m", "5m", "1h"],
+      getCandles: (request) =>
+        new Promise<Candle[]>((resolve) => {
+          pending.set(request.timeframe, resolve);
+        }),
+    },
+  });
+}
+
 beforeEach(() => {
   vi.stubGlobal(
     "ResizeObserver",
@@ -132,21 +159,11 @@ beforeEach(() => {
   }));
   chart.series.length = 0;
   pending.clear();
-  const demo = createDemoAdapter();
-  setAdapter({
-    ...demo,
-    marketData: {
-      ...demo.marketData,
-      supportedIntervals: ["1m", "5m", "1h"],
-      getCandles: (request) =>
-        new Promise<Candle[]>((resolve) => {
-          pending.set(request.timeframe, resolve);
-        }),
-    },
-  });
+  installAdapter();
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   setAdapter(createDemoAdapter());
 });
 
@@ -228,6 +245,33 @@ describe("a timeframe switch never shows the previous timeframe's bar", () => {
     pending.get("1h")!(hourCandles);
     await waitFor(() => expect(screen.getByText("240.00000")).toBeInTheDocument());
     expect(screen.getByText("200.00000")).toBeInTheDocument();
+  });
+
+  it("reads drawing defaults once, not on every tick", async () => {
+    vi.stubEnv("VITE_OCD", "1");
+    const reads: string[] = [];
+    installAdapter(reads);
+
+    const { rerender, wrap } = renderHarness(<Harness timeframe="5m" />);
+    await waitFor(() => expect(pending.has("5m")).toBe(true));
+    pending.get("5m")!(fiveMinuteCandles);
+    await waitFor(() => expect(screen.getByText("110.00000")).toBeInTheDocument());
+    const afterMount = reads.length;
+
+    // Each tick re-renders the panel. `useRef(getStyleDefaults())` read the kv
+    // store on every one of those renders: 377 GETs for a missing key in 60 s
+    // (docs/diagnostics/2026-12-07-ui.md, 28.6).
+    for (let index = 0; index < 5; index += 1) {
+      rerender(
+        wrap(
+          <Harness
+            timeframe="5m"
+            tick={{ bid: 100 + index, ask: 101 + index, timestamp: 1_700_000_400_000 + index }}
+          />,
+        ),
+      );
+    }
+    expect(reads).toHaveLength(afterMount);
   });
 
   it("keeps the bars while a deeper window of the same view loads", async () => {
