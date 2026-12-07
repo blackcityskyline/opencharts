@@ -31,6 +31,7 @@ FAILED=0
 
 ok() { printf 'ok    %s\n' "$*"; }
 fail() { printf 'FAIL  %s\n' "$*"; FAILED=1; }
+skip() { printf 'skip  %s\n' "$*"; }
 
 # 0. Plain HTTP on the TLS port redirects instead of answering 400 (27.2).
 PLAIN=${BASE/https:/http:}
@@ -48,6 +49,16 @@ if health=$("${CURL[@]}" "$BASE/api/health") && [[ $health == *'"ok":true'* ]]; 
   ok "health ${health//\"/}"
 else
   fail "health: $health"
+fi
+
+# 1b. An open network needs no login (29.3). Only meaningful when the machine
+# running this script is inside OCD_OPEN_NETS — usually the box itself.
+me_code=$("${CURL[@]}" -o "$TMP/me.json" -w '%{http_code}' "$BASE/api/me")
+me_body=$(cat "$TMP/me.json")
+if [[ $me_code == 200 && $me_body == *'"auth":"network"'* ]]; then
+  ok "open network needs no login ${me_body//\"/}"
+else
+  skip "open network needs no login (this client is outside OCD_OPEN_NETS)"
 fi
 
 # 2. Login and the session cookie every other check needs.

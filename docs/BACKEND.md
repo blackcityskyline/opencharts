@@ -81,6 +81,7 @@ the port follows.
 | `OCD_DB` | SQLite path, default `/data/ocd.sqlite` |
 | `OCD_PASSWORD` | login password; server refuses to start without it |
 | `OCD_TRUSTED_PROXIES` | CIDR list whose `X-Real-IP` is honoured; default loopback + docker/private ranges |
+| `OCD_OPEN_NETS` | CIDR list that needs no login; empty by default (29.3). Only private ranges the owner trusts, never `0.0.0.0/0` |
 | `OANDA_TOKEN`, `OANDA_ACCOUNT_ID`, `OANDA_ENV` | `practice` only; refuse `live` |
 | `OCD_SYMBOLS` | symbols to stream 24/7 (OANDA form, `EUR_USD,XAU_USD,…`) |
 | `OCD_CRYPTO_SYMBOLS` | crypto always-on set, terminal ids (`binance:BTCUSDT,bybit:BTCUSDT.P`); defaults to BTC, ETH and SOL on Binance and Bybit spot and perp (12 ids) |
@@ -99,7 +100,26 @@ All under `/api`, JSON, cookie session after login. Errors are
 - `POST /api/login {password}` → sets `ocd_session` (HttpOnly, Secure,
   SameSite=Strict, 30 days). Constant-time compare; 5 failures per minute per
   IP → 429.
-- `POST /api/logout`. `GET /api/me` → 200 or 401.
+- `POST /api/logout`. `GET /api/me` → 200 or 401. The body says how the request
+  authenticated: `{"ok":true,"auth":"network","ip":"192.168.1.42"}` inside
+  `OCD_OPEN_NETS`, `{"ok":true,"auth":"session"}` with a cookie.
+
+**Open networks (29.3, owner's decision).** Typing a password on a phone is not
+wanted. A request whose real client IP is in `OCD_OPEN_NETS` (nginx forwards it
+as `X-Real-IP`, honoured only from `OCD_TRUSTED_PROXIES`) is authenticated
+without a cookie: the guarded routes and the `/ws` upgrade accept it and the
+client never sees the login form. Outside those CIDRs nothing changes —
+password, cookie, rate limit. The accepted risk is that any device on the trusted
+networks can read and change drawings, fire test notifications and use the
+market-data proxy; the list therefore holds only the LAN and ZeroTier ranges and
+is never `0.0.0.0/0`.
+
+Because there is no SameSite cookie to lean on for those clients, a same-origin
+guard replaces it: `PUT`/`POST`/`DELETE` are refused with
+`403 {"error":{"code":"cross_origin"}}` when `Origin` names a foreign host or
+`Sec-Fetch-Site: cross-site`; requests without `Origin` (curl, smoke, the
+notifier) pass, and the `/ws` upgrade is refused the same way.
+`POST /api/notify/test` is limited to one call per 10 s (429 otherwise).
 
 ### Push
 
