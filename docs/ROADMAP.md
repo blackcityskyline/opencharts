@@ -904,3 +904,46 @@ path; paste the failing output in your end report; no weakened assertions.
   timeframe's OHLC, `kv` GETs for missing keys < 5/min, `scripts/smoke.sh` green.
   Anything that misses: `ЭСКАЛАЦИЯ 28.7` with the numbers. —
   `docs(diagnostics): after section 28`
+
+## 29. No password on the home network
+
+Owner decision (2026-12-07): typing a password on the phone is not wanted. The
+server stays password-protected for everything **outside** the trusted networks, so
+a future exposure (port forward, other overlay) is not wide open. Risk accepted by
+the owner: any device on the trusted networks can read and change drawings, trigger
+test notifications and use the market-data proxy. The steps below keep the cheap
+protections that remain (same-origin checks) so that a web page opened on any LAN
+device cannot drive the API.
+
+- [ ] **29.1** `OCD_OPEN_NETS` (comma-separated CIDRs, default empty = today's
+  behaviour). A request whose real client IP is inside one of them is authenticated
+  without a cookie: guarded routes and the `/ws` upgrade accept it, `GET /api/me`
+  answers `200 {"auth":"network","ip":"<client ip>"}`, and the client never shows
+  the login form. The real client IP is derived exactly as in 23.3
+  (`X-Real-IP` honoured only from `OCD_TRUSTED_PROXIES`, else the TCP peer). Outside
+  the networks nothing changes (password, cookie, rate limit). Tests on the real
+  router: in-net client without cookie → 200 on `GET /api/kv`, out-of-net → 401, a
+  spoofed `X-Real-IP` from an untrusted peer is ignored, `/ws` opens for an in-net
+  client, `/api/me` carries the ip, the login-gate test (23.1) still passes for an
+  out-of-net client. — `feat(server): trusted networks need no login`
+- [ ] **29.2** Same-origin guard (there is no SameSite cookie to lean on for open
+  networks). State-changing methods (`PUT`, `POST`, `DELETE`) are refused with
+  `403 {"error":{"code":"cross_origin"}}` when `Origin` is present and its host
+  differs from `Host`, or when `Sec-Fetch-Site` is `cross-site`; requests without
+  `Origin` (curl, smoke, the notifier) pass. The `/ws` upgrade is refused (403) when
+  `Origin` is present and its host differs from `Host`. `POST /api/notify/test` is
+  limited to one call per 10 s. Tests: forged `Origin: https://evil.example` on a
+  kv PUT and on `/ws` → 403; same-origin and no-Origin → ok; two test notifications
+  in 3 s → the second is 429. — `fix(server): cross-origin requests cannot drive
+  the api`
+- [ ] **29.3** Config, docs, box. Add `OCD_OPEN_NETS` to `deploy/.env.api.example`
+  with a comment; document the trade-off in `docs/BACKEND.md` → Auth. On the box:
+  detect the LAN and ZeroTier ranges (`ip -o -4 addr`, `zerotier-cli listnetworks` /
+  `ip -o -4 addr show` for the `zt*` interface), set `OCD_OPEN_NETS` to those CIDRs
+  only (never `0.0.0.0/0`, never a public range; stop and report if a range is
+  public), redeploy, and add to `scripts/smoke.sh` a check "open network needs no
+  login" that runs when `OCD_OPEN_NETS` covers the box's own address. Report the
+  CIDRs you set and the `/api/me` reply from the box itself. The owner then opens the
+  site from his phone: `/api/me` must answer `auth: network` with his phone's IP; if
+  it shows the docker gateway (172.x) instead, the proxy chain loses the client IP —
+  fix that before anything else. — `feat(deploy): trusted networks on the box`
