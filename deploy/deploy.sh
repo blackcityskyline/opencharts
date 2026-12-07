@@ -37,6 +37,10 @@ fi
 cd "$SRC/deploy"
 docker compose pull
 SITE_DIR="$SITE" docker compose up -d
+# nginx.conf is a single-file bind mount: the container keeps the inode it
+# started with, and `git reset --hard` replaces the file. Without the restart a
+# config-only change would deploy nothing.
+docker compose restart web
 
 echo "deployed: http://${IP:-localhost}:3001 (301s to https://${IP:-localhost}:3443)"
 echo "deployed: https://${IP:-localhost}:3443 (self-signed certificate)"
