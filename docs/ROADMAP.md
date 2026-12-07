@@ -806,7 +806,7 @@ candle). The planner has NOT identified the cause of 2–4; do not assume it.
   differs between EURUSD and the crypto ids, and your hypothesis with the evidence for
   it. Commit it, then **stop and report** — the planner writes the fixes from your data.
   — `docs(diagnostics): ui findings from a real browser`
-- [ ] **27.2** Symptom 1: when a plain-HTTP request reaches the TLS port, nginx answers
+- [x] **27.2** Symptom 1: when a plain-HTTP request reaches the TLS port, nginx answers
   `301` to `https://$host:3443$request_uri` instead of 400 (`error_page 497 =301 ...`
   in the 443 server block; keep `X-Real-IP` and the rest unchanged). Add a check to
   `scripts/smoke.sh`: `curl -sI http://<host>:3443/` → `301` with an `https://`
