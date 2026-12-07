@@ -63,6 +63,43 @@ export default tseslint.config(
     },
   },
   {
+    // The SDK runtime runs inside a sandbox (docs/EXTENSIBILITY.md): no DOM, no
+    // network, no React, no terminal code. A bundler alias would hide the
+    // mistake until the script runs in an opaque origin; lint catches it now.
+    // `src/sdk/host/**` is the browser side and may use Worker globals.
+    files: ["src/sdk/**/*.{ts,tsx}"],
+    ignores: ["src/sdk/host/**"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            { name: "react", message: "the SDK runtime has no DOM or React" },
+            { name: "react-dom", message: "the SDK runtime has no DOM or React" },
+            {
+              name: "lightweight-charts",
+              message: "scripts produce data; the host draws",
+            },
+          ],
+          patterns: [
+            {
+              group: ["**/pages/**", "**/services/**"],
+              message: "the SDK runtime must not import terminal code",
+            },
+          ],
+        },
+      ],
+      "no-restricted-globals": [
+        "error",
+        { name: "window", message: "the SDK runtime has no DOM" },
+        { name: "document", message: "the SDK runtime has no DOM" },
+        { name: "fetch", message: "the SDK runtime has no network" },
+        { name: "localStorage", message: "the SDK runtime has no storage" },
+        { name: "importScripts", message: "the SDK runtime loads no remote code" },
+      ],
+    },
+  },
+  {
     // Tests may reach for looser types when building fixtures.
     files: ["src/__tests__/**/*.{ts,tsx}"],
     languageOptions: { globals: { ...globals.node } },
