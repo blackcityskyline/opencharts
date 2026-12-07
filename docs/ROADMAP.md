@@ -766,3 +766,49 @@ output of each new test in the end report.
   empty and the first delta alone emits no tick. `ocd-venues.test.ts` must stop
   hard-coding the 2h 400 response; derive it from the server fixture of 26.8. —
   `test(server): real stream code against fake websocket servers`
+
+## 27. First real-device findings (2026-12-07)
+
+The owner's first use on real devices. The alert path works end to end (Telegram
+received `bybit:BTCUSDT ↗ crossed horizontal 46636.6`). Four defects were seen:
+
+1. Phone: `400 Bad Request — The plain HTTP request was sent to HTTPS port` (nginx,
+   the owner opened `http://192.168.1.10:3443` or typed the address without a scheme).
+2. The "feed data disconnected" banner flashes for a fraction of a second, repeatedly.
+3. Chart on `bybit:BTCUSDT` (5 min): the bid/ask plates at the bottom of the price
+   scale read `0.00 / 0.00` next to a ticking candle countdown, and the header
+   shows `Ask 0.00  Spread 0.0` — the chart has candles but no live quote.
+4. Switching timeframes makes a large red **last** candle appear that exists in
+   neither the old nor the new timeframe.
+
+Symptoms 3 and 4 may share a cause (a zero or missing quote reaching the forming
+candle). The planner has NOT identified the cause of 2–4; do not assume it.
+
+- [ ] **27.1** Diagnosis only — **no code change**. Headless Chromium against the box,
+  driven by a script kept **outside the repo** (`/tmp/ui-diag/`, Playwright installed
+  there, nothing added to `package.json`). Log in with the box password, then for each
+  of `EURUSD` (FX is open now), `binance:BTCUSDT`, `bybit:BTCUSDT`, `bybit:BTCUSDT.P`:
+  open the chart at 5m and record for 60 s
+  (a) every ws frame received (type counts; the first 5 `tick` frames in full; every
+  `state` frame with a timestamp) and every frame sent (`interest`);
+  (b) the DOM text of the Bid/Ask/Spread row and of the bid/ask price plates, once per
+  second, and the console errors/warnings;
+  (c) how many times the "feed data disconnected" banner appears and its duration, with
+  the `state` frame that preceded each appearance;
+  (d) switch 5m → 15m → 5m → 1h → 5m: after each switch, the OHLC of the last 3 bars
+  as the chart shows them (read from the chart's data store or by screenshot + the
+  header values) next to `GET /api/candles?symbol=…&timeframe=…&limit=3` for the same
+  interval and next to the venue's own public REST (Bybit `/v5/market/kline`, Binance
+  `/api/v3/klines`) for the same interval and time. Take a screenshot at the moment the
+  big red candle appears.
+  Write the result to `docs/diagnostics/2026-12-07-ui.md` (tables, the raw frames that
+  matter, screenshots in `docs/diagnostics/img/`), with one paragraph per symptom: what
+  differs between EURUSD and the crypto ids, and your hypothesis with the evidence for
+  it. Commit it, then **stop and report** — the planner writes the fixes from your data.
+  — `docs(diagnostics): ui findings from a real browser`
+- [ ] **27.2** Symptom 1: when a plain-HTTP request reaches the TLS port, nginx answers
+  `301` to `https://$host:3443$request_uri` instead of 400 (`error_page 497 =301 ...`
+  in the 443 server block; keep `X-Real-IP` and the rest unchanged). Add a check to
+  `scripts/smoke.sh`: `curl -sI http://<host>:3443/` → `301` with an `https://`
+  Location. Verify on the box after the deploy and quote the curl output. —
+  `fix(deploy): plain http on the tls port redirects to https`
