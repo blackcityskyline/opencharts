@@ -80,6 +80,8 @@ pub struct AppState {
     pub(crate) trusted_proxies: Arc<str>,
     /// Client networks that need no cookie (`OCD_OPEN_NETS`), empty by default.
     pub(crate) open_nets: Arc<str>,
+    /// When `POST /api/notify/test` last ran, for its 10 s cooldown.
+    pub(crate) last_test_notification: Arc<Mutex<i64>>,
     /// A `/ws` socket that sends nothing for this long is dropped.
     pub(crate) ws_idle: Duration,
     notifiers: Arc<Vec<Arc<dyn Notifier>>>,
@@ -166,6 +168,7 @@ impl AppState {
                 .unwrap_or_else(|_| auth::DEFAULT_TRUSTED_PROXIES.to_owned())
                 .into(),
             open_nets: std::env::var("OCD_OPEN_NETS").unwrap_or_default().into(),
+            last_test_notification: Arc::new(Mutex::new(0)),
             ws_idle: Duration::from_secs(60),
             notifiers: Arc::new(Vec::new()),
             events,
@@ -323,6 +326,9 @@ pub fn app(state: AppState) -> Router {
         .route("/api/login", post(auth::login))
         .route("/ws", get(ws::handler))
         .nest("/api", protected)
+        // Everything: a page from another origin may not write, and may not
+        // open the socket (29.2). GET reads are unchanged.
+        .layer(middleware::from_fn(auth::require_same_origin))
         .with_state(state)
 }
 

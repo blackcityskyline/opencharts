@@ -421,3 +421,23 @@ async fn the_test_endpoint_needs_a_session() {
     .await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn two_test_notifications_within_ten_seconds_are_refused() {
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    let token = login(&state).await;
+
+    let first = call(
+        &state,
+        request(Method::POST, "/api/notify/test", None, Some(&token)),
+    )
+    .await;
+    assert_eq!(first.status(), StatusCode::OK);
+
+    let second = call(
+        &state,
+        request(Method::POST, "/api/notify/test", None, Some(&token)),
+    )
+    .await;
+    assert_eq!(second.status(), StatusCode::TOO_MANY_REQUESTS);
+}

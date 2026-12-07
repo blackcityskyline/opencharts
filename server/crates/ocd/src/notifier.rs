@@ -20,7 +20,10 @@ use std::{
 use serde::Serialize;
 use sqlx::SqlitePool;
 
-use crate::{webpush::WebPush, AppState};
+use crate::{auth::ApiError, webpush::WebPush, AppState};
+
+/// One test notification per this many seconds (29.2).
+const TEST_COOLDOWN_SECONDS: i64 = 10;
 
 /// Result of `POST /api/notify/test`.
 #[derive(Debug, Serialize)]
@@ -31,7 +34,22 @@ pub struct TestReply {
 /// Send one message through every configured channel, on demand.
 pub async fn test(
     axum::extract::State(state): axum::extract::State<AppState>,
-) -> axum::Json<TestReply> {
+) -> Result<axum::Json<TestReply>, ApiError> {
+    let now = crate::now_seconds();
+    {
+        let mut last = state
+            .last_test_notification
+            .lock()
+            .expect("test notification lock");
+        if now - *last < TEST_COOLDOWN_SECONDS {
+            return Err(ApiError::new(
+                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                "too_many_requests",
+                "one test notification per 10 s",
+            ));
+        }
+        *last = now;
+    }
     let notifiers = state.notifiers();
     let notification = Notification {
         symbol: "TEST".to_owned(),
@@ -43,9 +61,9 @@ pub async fn test(
         decimals: 2,
     };
     notify_all(&notifiers, &notification).await;
-    axum::Json(TestReply {
+    Ok(axum::Json(TestReply {
         sent: notifiers.len(),
-    })
+    }))
 }
 
 /// What a channel is told about a fired alert.

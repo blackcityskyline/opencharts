@@ -282,3 +282,83 @@ async fn only_a_trusted_proxy_can_claim_an_open_network_address() {
     .await;
     assert_eq!(spoofed.status(), StatusCode::UNAUTHORIZED);
 }
+
+fn with_headers(mut request: Request<Body>, headers: &[(&str, &str)]) -> Request<Body> {
+    for (name, value) in headers {
+        request.headers_mut().insert(
+            header::HeaderName::from_bytes(name.as_bytes()).expect("header name"),
+            value.parse().expect("header value"),
+        );
+    }
+    request
+}
+
+#[tokio::test]
+async fn a_forged_origin_cannot_write() {
+    let state = state().await;
+    let token = session_token(&login(&state, "secret").await);
+
+    let forged = with_headers(
+        request(
+            Method::PUT,
+            "/api/kv/oc_test",
+            Some(json!({ "value": "x" })),
+            Some(&token),
+        ),
+        &[
+            ("host", "192.168.1.10:3001"),
+            ("origin", "https://evil.example"),
+        ],
+    );
+    let response = call(&state, forged).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(json_body(response).await["error"]["code"], "cross_origin");
+
+    let same_origin = with_headers(
+        request(
+            Method::PUT,
+            "/api/kv/oc_test",
+            Some(json!({ "value": "x" })),
+            Some(&token),
+        ),
+        &[
+            ("host", "192.168.1.10:3001"),
+            ("origin", "http://192.168.1.10:3001"),
+        ],
+    );
+    assert_eq!(
+        call(&state, same_origin).await.status(),
+        StatusCode::OK,
+        "same-origin writes pass"
+    );
+
+    let no_origin = request(
+        Method::PUT,
+        "/api/kv/oc_test",
+        Some(json!({ "value": "y" })),
+        Some(&token),
+    );
+    assert_eq!(
+        call(&state, no_origin).await.status(),
+        StatusCode::OK,
+        "curl and smoke send no Origin"
+    );
+}
+
+#[tokio::test]
+async fn cross_site_fetch_metadata_is_refused() {
+    let state = state().await;
+    let token = session_token(&login(&state, "secret").await);
+    let cross_site = with_headers(
+        request(
+            Method::POST,
+            "/api/kv",
+            Some(json!({ "value": "x" })),
+            Some(&token),
+        ),
+        &[("sec-fetch-site", "cross-site")],
+    );
+    let response = call(&state, cross_site).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(json_body(response).await["error"]["code"], "cross_origin");
+}

@@ -433,6 +433,29 @@ async fn a_socket_outside_the_open_networks_still_needs_a_session() {
     assert_eq!(status, StatusCode::UNAUTHORIZED.as_u16());
 }
 
+#[tokio::test]
+async fn a_socket_opened_from_a_foreign_origin_is_refused() {
+    let (addr, _, token) = start().await;
+    let mut stream = TcpStream::connect(addr).await.expect("connect");
+    let request = format!(
+        "GET /ws HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\
+         Origin: https://evil.example\r\nCookie: ocd_session={token}\r\n\r\n"
+    );
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .expect("handshake");
+    let head = read_head(&mut stream).await;
+    let status: u16 = head
+        .split_whitespace()
+        .nth(1)
+        .expect("status")
+        .parse()
+        .expect("status code");
+    assert_eq!(status, StatusCode::FORBIDDEN.as_u16());
+}
+
 /// Opcode, payload, arrival.
 type Frame = (u8, Vec<u8>, std::time::Instant);
 

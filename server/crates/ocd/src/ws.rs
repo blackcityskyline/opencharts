@@ -17,6 +17,7 @@ use axum::{
         ConnectInfo, State,
     },
     http::HeaderMap,
+    http::StatusCode,
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
@@ -38,6 +39,15 @@ pub async fn handler(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
+    // A page from another origin may not open a socket to us (29.2).
+    if auth::cross_origin(&headers) {
+        return auth::ApiError::new(
+            StatusCode::FORBIDDEN,
+            "cross_origin",
+            "cross-origin request",
+        )
+        .into_response();
+    }
     // A client from `OCD_OPEN_NETS` skips the cookie entirely (29.1).
     let ip = auth::request_ip(addr.ip(), &headers, &state.trusted_proxies);
     if !state.is_open(ip) {

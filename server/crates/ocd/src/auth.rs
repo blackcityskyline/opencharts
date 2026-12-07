@@ -14,7 +14,7 @@ use std::{
 
 use axum::{
     extract::{rejection::JsonRejection, ConnectInfo, Request, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{header, HeaderMap, Method, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
     Extension, Json,
@@ -244,6 +244,51 @@ pub async fn me(Extension(auth): Extension<AuthInfo>) -> Json<serde_json::Value>
         body["ip"] = json!(ip.to_string());
     }
     Json(body)
+}
+
+/// State-changing requests must come from this site. An open network has no
+/// SameSite cookie to lean on, so a page on any LAN device could otherwise
+/// drive the API with the browser's ambient trust (29.2).
+pub async fn require_same_origin(request: Request, next: Next) -> Response {
+    let state_changing = matches!(
+        *request.method(),
+        Method::PUT | Method::POST | Method::DELETE
+    );
+    if state_changing && cross_origin(request.headers()) {
+        return ApiError::new(
+            StatusCode::FORBIDDEN,
+            "cross_origin",
+            "cross-origin request",
+        )
+        .into_response();
+    }
+    next.run(request).await
+}
+
+/// True when a browser says the request came from another site: `Origin` with
+/// a foreign host, or `Sec-Fetch-Site: cross-site`. Requests with neither
+/// header (curl, smoke, the notifier) pass.
+pub(crate) fn cross_origin(headers: &HeaderMap) -> bool {
+    if headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) == Some("cross-site") {
+        return true;
+    }
+    let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    match (
+        origin_host(origin),
+        headers.get(header::HOST).and_then(|v| v.to_str().ok()),
+    ) {
+        (Some(origin), Some(host)) => !origin.eq_ignore_ascii_case(host),
+        _ => true,
+    }
+}
+
+/// `https://host:port/path` → `host:port`; `null` and garbage → `None`.
+fn origin_host(origin: &str) -> Option<&str> {
+    let (_, rest) = origin.split_once("://")?;
+    let host = rest.split('/').next()?;
+    (!host.is_empty()).then_some(host)
 }
 
 /// Guards everything behind login: an open-network client, or a valid,
