@@ -1,0 +1,174 @@
+# Indicator SDK — API v1
+
+The precise contract of an indicator script. Written for people **and for LLMs
+that translate Pine or write new indicators**: keep this file the single source of
+truth and copy it whole into a prompt. Runtime: `src/sdk/` (pure TypeScript, no DOM).
+
+## A complete example
+
+```js
+indicator({
+  id: "tt.ema-cross",
+  name: "EMA cross",
+  version: "1.0.0",
+  overlay: true,
+  inputs: {
+    fast: input.int(9, { min: 1, label: "Fast" }),
+    slow: input.int(21, { min: 2, label: "Slow" }),
+    up: input.color("#0ecb81"),
+    down: input.color("#f6465d"),
+  },
+  plots: {
+    fast: { title: "Fast EMA", kind: "line", color: "#f0b90b", width: 1 },
+    slow: { title: "Slow EMA", kind: "line", color: "#2962ff", width: 2 },
+  },
+  alerts: { cross: { title: "EMA cross" } },
+
+  setup(c) {                                  // once per full run
+    return {
+      fast: c.ta.ema(c.close, c.inputs.fast),
+      slow: c.ta.ema(c.close, c.inputs.slow),
+    };
+  },
+  bar(c, s) {                                 // once per bar, oldest → newest
+    c.plot("fast", s.fast.at(0));
+    c.plot("slow", s.slow.at(0));
+    const up = c.ta.crossover(s.fast, s.slow);   // a Series of 0/1
+    if (up.at(0) === 1) {
+      c.mark({ shape: "arrowUp", position: "belowBar", color: c.inputs.up });
+      c.alert("cross", "Fast EMA crossed above slow EMA");
+    }
+  },
+});
+```
+
+Rules the example shows: `indicator(...)` is the only top-level call; derived series
+and `c.ta.*` are created in `setup` and read in `bar`; every per-bar output goes
+through `c.*`; a script has **no other globals** (no `window`, `fetch`, `Date`,
+`Math.random`, `setTimeout`).
+
+## Execution model
+
+- Bars are processed oldest → newest. `bar(c, s)` runs once per bar.
+- **The last bar may still be forming.** Each update of it re-runs `bar` for that
+  bar after the runtime has **rolled back** everything the previous run of that bar
+  did: series values, `c.var` cells, plots, markers, drawings. When the next bar
+  opens, the previous one is committed. Scripts never see their own earlier
+  provisional values.
+- **History never fires alerts.** The initial run over history returns no alert
+  events; only updates of the live bar can.
+- There is no way to read the future: `at(k)` for `k > 0` is `k` bars **back**,
+  `at(0)` is the current bar, anything not available is `NaN`.
+- `NaN` is the gap value: plots skip it, `ta` functions propagate it as Pine's `na`
+  does (documented per function).
+
+## Context `c`
+
+| member | meaning |
+|---|---|
+| `c.i`, `c.time` | bar index (0 = oldest loaded) and bar open time, epoch ms |
+| `c.open .high .low .close .volume .hl2 .hlc3 .ohlc4` | `Series` |
+| `c.isLast`, `c.isForming` | this is the newest bar / the newest bar is not closed yet |
+| `c.symbol`, `c.timeframe`, `c.tickSize` | read-only chart facts |
+| `c.inputs` | resolved input values (validated, defaults applied) |
+| `c.ta.*` | stateful indicators, **`setup` only**, return a `Series` |
+| `c.derive(fn)` | `setup` only: a `Series` whose value per bar is `fn(c)` (a number) |
+| `c.var(initial)` | `setup` only: `{ value }` that survives bars, committed/rolled back as above |
+| `c.request(tf, opts?)` | `setup` only: higher-timeframe series (below) |
+| `c.plot(key, value, opts?)` | value for a declared plot at this bar; `opts.color` overrides |
+| `c.hline(price, opts?)` | horizontal level (`color`, `title`, `lineStyle`) |
+| `c.bg(color)` | background colour of this bar |
+| `c.mark(opts)` | marker: `shape`, `position`, `color`, `text`, `size` |
+| `c.draw.box/line/label(opts)` | drawing object; returns a handle with `.set(opts)` and `.remove()` |
+| `c.alert(key, message?, opts?)` | fire a declared alert; `opts.freq`: `"oncePerBar"` (default), `"onBarClose"`, `"everyTick"` |
+| `c.log(...)` | bounded debug log (kept in the result, never printed) |
+
+### Series
+
+`s.at(k=0)`, `s.length`, plus `s.min(n)` / `s.max(n)` helpers over the last `n`
+bars (NaN-aware). Series are read-only for scripts.
+
+### `ta` (v1)
+
+`sma ema rma wma rsi atr tr stdev highest lowest change crossover crossunder
+cross` — each takes a `Series` (or a number where it makes sense) and a length and
+returns a `Series`. Semantics match `src/lib/indicators.ts` on committed bars, which
+is also the golden oracle for the tests. `crossover/crossunder/cross` return 1 or 0.
+
+### Drawings
+
+```js
+const zone = c.draw.box({ time1, price1, time2, price2, color: "#0ecb8133",
+  borderColor: "#0ecb81", extendRight: true, text: "FVG" });
+zone.set({ time2: c.time });   // update later
+zone.remove();
+```
+
+`line`: `time1 price1 time2 price2 color width lineStyle extendRight`.
+`label`: `time price text color position`. Limit: 500 objects per kind; the oldest
+are evicted first. Objects created or changed in a bar that is re-run are undone
+first.
+
+### Higher timeframes
+
+```js
+setup(c) { return { h1: c.request("1h") }; }          // closed H1 bars only
+bar(c, s) { c.plot("h1close", s.h1.close.at(0)); }    // last CLOSED H1 close
+```
+
+`c.request(tf, { forming: true })` also exposes the forming higher-timeframe bar
+(repaints, documented as such). `s.h1` has `open high low close volume time`
+`Series` aligned to the current base bar and **never uses a bar that had not closed
+at the current base bar's time** unless `forming` is set. v1 supports fixed
+timeframes up to `1d`; `1w`/`1M` come later.
+
+## Declarations
+
+- `inputs`: `input.int(def, {min,max,step,label})`, `input.float(...)`,
+  `input.bool(def, {label})`, `input.string(def, {options:[…], label})`,
+  `input.color(def, {label})`, `input.timeframe(def, {label})`,
+  `input.source(def, {label})` (`"close" "open" "high" "low" "hl2" "hlc3" "ohlc4"`).
+- `plots`: key → `{ title, kind: "line"|"histogram"|"columns", color, width,
+  lineStyle }`. Declared plots get a Style tab for free in the terminal.
+- `alerts`: key → `{ title }`. `c.alert` with an undeclared key is an error.
+- `overlay: true` draws on the price pane, otherwise in its own pane below.
+
+## Limits (defaults, per script instance)
+
+| | |
+|---|---|
+| history | 5000 bars (`maxBars` up to 20000) |
+| time | 1000 ms for a full run, 50 ms for an update |
+| memory | 64 MB (server host) |
+| plots | 32; objects per drawing kind 500; markers 2000; alerts per update 20 |
+| log | 200 lines of 200 chars |
+
+A breach stops the script with a `limit` error (`{kind, message, line?, bar?}`); a
+compile or runtime exception gives `{kind:"compile"|"runtime", message, line,
+column, bar}`. The terminal shows the error on the indicator and does not re-run
+until the source or inputs change.
+
+## Result shape (host side)
+
+```ts
+interface ScriptResult {
+  plots: Record<string, Array<[time: number, value: number, color?: string]>>;
+  hlines: Level[]; markers: Marker[]; bg: Array<[time: number, color: string]>;
+  boxes: Box[]; lines: Line[]; labels: Label[];
+  alerts: AlertEvent[];     // only from live updates
+  logs: string[]; error?: ScriptError;
+}
+```
+
+## Translating from Pine (for LLMs)
+
+- `ta.ema(close, 14)` → `c.ta.ema(c.close, 14)` created once in `setup`.
+- `close[1]` → `c.close.at(1)`; `na` → `NaN`; `nz(x)` → `Number.isNaN(x) ? 0 : x`.
+- `var x = 0` → `const x = c.var(0)` in `setup`, then `x.value`.
+- `plot(x, "title")` → declare in `plots`, then `c.plot("key", x)`.
+- `box.new/line.new/label.new` → `c.draw.box/line/label`; `box.delete` → `handle.remove()`.
+- `request.security(sym, "60", close)` → `c.request("1h")`, `.close.at(0)`
+  (closed bars; pass `{forming:true}` to repaint like Pine's default).
+- `alertcondition(cond, "t")` → declare the alert, `if (cond) c.alert("key")`.
+- `strategy.*` has no equivalent in v1.
+- Always validate a translation: run both on the same candles and compare plots.

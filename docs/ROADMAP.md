@@ -947,3 +947,129 @@ device cannot drive the API.
   site from his phone: `/api/me` must answer `auth: network` with his phone's IP; if
   it shows the docker gateway (172.x) instead, the proxy chain loses the client IP —
   fix that before anything else. — `feat(deploy): trusted networks on the box`
+
+## 30. Indicator SDK (design: `docs/EXTENSIBILITY.md`, `docs/INDICATOR_SDK.md`)
+
+Goal: user and third-party indicators written in a small JS SDK (Pine-like
+bar-by-bar model), run by one pure-TS runtime that has no DOM and no network. Read
+both docs before step 30.1. The SDK doc is the spec: when a step and the doc
+disagree, block, do not guess. Every step is test-first; golden values come from
+the oracle `src/lib/indicators.ts` or from a real captured candle fixture
+(`server/fixtures/`), never from numbers typed by hand.
+
+- [ ] **30.1** Core. `src/sdk/series.ts`, `src/sdk/var.ts`: `Series` (`at(k)`,
+  `length`, `min`, `max`, NaN for missing), `Var` with `commit()` / `rollback()` for
+  the forming bar. Add an ESLint rule (`no-restricted-imports`) so `src/sdk/**`
+  imports nothing from `react`, `lightweight-charts`, `src/pages`, `src/services` and
+  uses no `window`/`document`/`fetch` globals. Tests: rollback restores the exact
+  previous state after N forming updates; `at(k)` beyond history is NaN; a file in
+  `src/sdk/` importing `react` fails lint (test the rule with a fixture file). —
+  `feat(sdk): series and rollbackable state`
+- [ ] **30.2** `ta`. `src/sdk/ta.ts`: `sma ema rma wma rsi atr tr stdev highest
+  lowest change crossover crossunder cross`, stateful, created in `setup`, updated
+  once per bar, rollback-safe. Capture one real fixture of 2000 BTCUSDT 5m candles
+  from the live Binance API into `server/fixtures/sdk/btcusdt-5m.json` (decimals as
+  strings). Tests: for every function the SDK result equals `src/lib/indicators.ts`
+  on the fixture (tolerance 1e-9, warm-up NaN identical); feeding a forming bar 10
+  times and then closing it equals feeding the closed bar once. — `feat(sdk): ta
+  library pinned to the existing indicators`
+- [ ] **30.3** Runtime. `src/sdk/runtime.ts`: `Runner` loads a script object
+  (`indicator({...})`), validates the declaration (inputs, plots, alerts, overlay) and
+  its inputs, runs `setup` once and `bar` per candle, returns `ScriptResult` as in the
+  doc. Limits from the doc (bars, wall time, plots) enforced by a budget counter, not
+  by trust. Errors are values: `{ok:false, error:{phase,message,bar}}`. Tests:
+  an invalid declaration is rejected with a precise message; a script that loops
+  forever is stopped by the budget; a throw in bar 100 reports bar 100; NaN gaps
+  are preserved. — `feat(sdk): runner with validation and limits`
+- [ ] **30.4** Outputs. `plot`, `hline`, `bg`, `mark`, `draw.box/line/label` with the
+  per-kind caps and rollback of objects created on a forming bar. Tests: 501st box
+  is dropped with a warning in the result; objects made on a forming bar vanish on
+  rollback and are not duplicated on the next update. — `feat(sdk): plots and
+  drawings`
+- [ ] **30.5** Alerts. `c.alert` with `oncePerBar | onBarClose | everyTick`, history
+  never fires, no repeat after a forming-bar rollback, cap of 20 per update. Tests per
+  frequency over a replay of the fixture where a crossover is known. —
+  `feat(sdk): script alerts`
+- [ ] **30.6** Higher timeframes. `c.request(tf)` for fixed timeframes ≤ 1d, closed
+  bars only unless `forming:true`, no lookahead. Test: a 1h EMA requested from 5m
+  at every 5m bar equals the 1h EMA computed on 1h candles at the last *closed* 1h
+  bar (never a value from the future); the same script with `forming:true` repaints
+  and the test shows it. — `feat(sdk): higher timeframe requests`
+- [ ] **30.7** Examples as goldens: `examples/sdk/` with `ema-cross`, `rsi`,
+  `bollinger`, plus `fvg` (3-bar gap, boxes until filled) and `fractals` (5-bar
+  Williams) as plain scripts, no special support in the runtime. Golden JSON in
+  `src/sdk/__golden__/` produced by a first run **and reviewed against the oracle**
+  (for the three classics, equal to `src/lib/indicators.ts`; for fvg/fractals the
+  test lists the expected bar indices that the step author derives with a separate
+  brute-force loop in the test itself). — `feat(sdk): example scripts and goldens`
+- [ ] **30.8** Browser host. `public/sandbox/host.html` + `src/sdk/host/worker.ts`:
+  the runner in a Worker inside `<iframe sandbox="allow-scripts">` (opaque origin),
+  postMessage with schema validation on both sides, `worker.terminate()` after the
+  time limit, nginx location for `/sandbox/` with the CSP from
+  `docs/EXTENSIBILITY.md` (`deploy/nginx`). Tests: a script reading `document.cookie`,
+  calling `fetch`, `importScripts` of a remote URL, or `parent.localStorage` fails and
+  the host reports it; a `while(true)` script is killed and the page stays responsive;
+  e2e (Playwright) check that the response of `/sandbox/host.html` carries the CSP
+  header. — `feat(sdk): sandboxed worker host`
+- [ ] **30.9** Integration. Register SDK scripts as indicator plugins next to the
+  built-ins (`src/lib/indicator-plugins/`): a script becomes an `IndicatorPlugin`
+  whose `compute` calls the host; instances keep their uid/params/style; a failing
+  script shows an error chip on the indicator, never breaks the chart. Minimal editor:
+  a textarea modal with Run / Save, errors with the bar number. Scripts are stored in
+  the `oc_scripts` kv key (revision-safe). Tests: adding the ema-cross script draws
+  two lines on the real chart component; a throwing script shows the chip and the
+  rest of the indicators still render. — `feat(chart): sdk scripts as indicators`
+- [ ] **30.10** `ScriptDrawingsPrimitive`: draws boxes, lines, labels and `bg` from
+  `ScriptResult` through a lightweight-charts primitive, clipped to the pane, no
+  per-tick allocation. Test with the real chart on the fvg example: boxes land on the
+  expected time/price rectangles. — `feat(chart): script drawings primitive`
+- [ ] **30.11** Spike, report only, no product code: `rquickjs` in a throwaway crate
+  `server/spikes/quickjs/` running the same runtime bundle on the 2000-bar fixture;
+  numbers: binary size delta, ms for ema-cross, memory limit and interrupt handler
+  working. Write `docs/spikes/quickjs.md` with the numbers and a go/no-go for running
+  scripts inside `ocd` (24/7 script alerts). — `docs(spike): quickjs for server-side scripts`
+
+## 31. Pepperstone (cTrader Open API) data feed
+
+Read-only quotes and candles for FX/indices/metals from the owner's Pepperstone
+demo account. Symbols `ctrader:EURUSD`. Needs from the owner (do not start 31.2
+until they are in `deploy/.env.api` on the box; stop with `> blocked:` if missing):
+`OCD_CTRADER_CLIENT_ID`, `OCD_CTRADER_SECRET`, `OCD_CTRADER_ACCESS_TOKEN`,
+`OCD_CTRADER_REFRESH_TOKEN`, `OCD_CTRADER_ACCOUNT_LOGIN=4292228`. No trading
+messages are ever sent.
+
+- [ ] **31.1** Protocol spike, report only. cTrader Open API: protobuf over TCP/TLS
+  (`demo.ctraderapi.com:5035`) or the JSON-over-WebSocket endpoint (`:5036`). Read the
+  public docs at `help.ctrader.com/open-api`, choose the JSON/WebSocket route if it
+  covers app auth, account auth, symbol list, spots subscribe and trendbars (it
+  avoids a protobuf build step), and write `docs/CTRADER.md`: message names and
+  payload types we use, price scaling (integer / 100000), reconnect and heartbeat
+  rules, token refresh, rate limits. No code. — `docs(ctrader): protocol notes`
+- [ ] **31.2** Client in `server/crates/ocd/src/ctrader.rs`: connect, application
+  auth, `GetAccountListByAccessToken`, pick the account by login, account auth,
+  heartbeat, refresh of the token on `CH_ACCESS_TOKEN_INVALID` with the refresh token
+  persisted in the sqlite db (not the env). Fixtures for every response are
+  captured from the real demo server into `server/fixtures/ctrader/` (tokens
+  redacted). Tests parse the fixtures; a fake WebSocket server test covers auth order
+  and the refresh path. — `feat(ocd): ctrader client`
+- [ ] **31.3** Symbols and candles: `GetSymbolsList` mapped to our `VenueSymbol`
+  (id `ctrader:<name>`, tick size from digits), `GetTrendbars` → candles for the
+  timeframes we serve, history paging, scaling checked against a fixture. Test: the
+  returned candles of EURUSD H1 from the fixture match the scaled raw values and the
+  timeframe validation from 25.x applies. — `feat(ocd): ctrader candles`
+- [ ] **31.4** Live: `SubscribeSpots` for the symbols in `OCD_CTRADER_SYMBOLS` (default
+  `EURUSD,GBPUSD,USDJPY,XAUUSD,US500`), spot events (bid/ask deltas, merge with the
+  last full quote like `TickerMerger`) published to the tick bus, supervisor with
+  backoff and the 2 s banner rule from 28.2, source state in `state` frames. Tests:
+  delta merge; a drop and reconnect resubscribes; wiring test that a spot event
+  reaches the alert engine. — `feat(ocd): ctrader live ticks`
+- [ ] **31.5** Config, docs, deploy, acceptance: env vars in `deploy/.env.api.example`,
+  `docs/BACKEND.md`, `scripts/smoke.sh` check for `ctrader:EURUSD` quote and 100
+  candles (skipped when not configured). On the box report: the symbol count, a
+  quote of `ctrader:EURUSD` next to `EURUSD` from OANDA at the same second (the
+  difference in pips), and the candle count. — `feat(deploy): pepperstone feed on the box`
+
+## 32. Automation API (planned, steps written after section 30 review)
+Public REST + webhooks for scripts and bots: tokens with scopes, create/list/delete
+alerts, inbound webhook alerts, outbound webhooks, OpenAPI document. See
+`docs/EXTENSIBILITY.md`.
