@@ -78,6 +78,8 @@ pub struct AppState {
     states: Arc<Mutex<HashMap<SourceId, LinkState>>>,
     oanda: Arc<Mutex<Option<OandaClient>>>,
     pub(crate) trusted_proxies: Arc<str>,
+    /// Client networks that need no cookie (`OCD_OPEN_NETS`), empty by default.
+    pub(crate) open_nets: Arc<str>,
     /// A `/ws` socket that sends nothing for this long is dropped.
     pub(crate) ws_idle: Duration,
     notifiers: Arc<Vec<Arc<dyn Notifier>>>,
@@ -163,6 +165,7 @@ impl AppState {
             trusted_proxies: std::env::var("OCD_TRUSTED_PROXIES")
                 .unwrap_or_else(|_| auth::DEFAULT_TRUSTED_PROXIES.to_owned())
                 .into(),
+            open_nets: std::env::var("OCD_OPEN_NETS").unwrap_or_default().into(),
             ws_idle: Duration::from_secs(60),
             notifiers: Arc::new(Vec::new()),
             events,
@@ -215,6 +218,17 @@ impl AppState {
     pub fn with_trusted_proxies(mut self, spec: impl Into<String>) -> Self {
         self.trusted_proxies = spec.into().into();
         self
+    }
+
+    /// Override the cookie-free client networks (tests, odd setups).
+    pub fn with_open_nets(mut self, spec: impl Into<String>) -> Self {
+        self.open_nets = spec.into().into();
+        self
+    }
+
+    /// A client from one of `OCD_OPEN_NETS` is authenticated without a cookie.
+    pub(crate) fn is_open(&self, ip: IpAddr) -> bool {
+        auth::nets_contain(&self.open_nets, ip)
     }
 
     /// Configured notification channels; installed once at startup.

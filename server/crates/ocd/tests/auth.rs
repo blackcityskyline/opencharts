@@ -11,6 +11,18 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 
 fn request(method: Method, uri: &str, body: Option<Value>, cookie: Option<&str>) -> Request<Body> {
+    request_as("127.0.0.1", method, uri, body, cookie, None)
+}
+
+/// The same request from a chosen TCP peer, optionally carrying `X-Real-IP`.
+fn request_as(
+    peer: &str,
+    method: Method,
+    uri: &str,
+    body: Option<Value>,
+    cookie: Option<&str>,
+    real_ip: Option<&str>,
+) -> Request<Body> {
     let mut builder = Request::builder().method(method).uri(uri);
     if body.is_some() {
         builder = builder.header(header::CONTENT_TYPE, "application/json");
@@ -18,11 +30,16 @@ fn request(method: Method, uri: &str, body: Option<Value>, cookie: Option<&str>)
     if let Some(token) = cookie {
         builder = builder.header(header::COOKIE, format!("ocd_session={token}"));
     }
+    if let Some(real_ip) = real_ip {
+        builder = builder.header("x-real-ip", real_ip);
+    }
     let body = body.map_or_else(Body::empty, |value| Body::from(value.to_string()));
     let mut request = builder.body(body).expect("request");
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
+    request.extensions_mut().insert(ConnectInfo(
+        format!("{peer}:40000")
+            .parse::<SocketAddr>()
+            .expect("peer address"),
+    ));
     request
 }
 
@@ -170,4 +187,98 @@ async fn logout_ends_the_session() {
     assert_eq!(out.status(), StatusCode::NO_CONTENT);
     let after = call(&state, request(Method::GET, "/api/me", None, Some(&token))).await;
     assert_eq!(after.status(), StatusCode::UNAUTHORIZED);
+}
+
+async fn json_body(response: Response) -> Value {
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .expect("body");
+    serde_json::from_slice(&bytes).expect("json")
+}
+
+#[tokio::test]
+async fn an_open_network_client_needs_no_cookie() {
+    let state = state().await.with_open_nets("192.168.1.0/24");
+
+    let inside = call(
+        &state,
+        request_as("192.168.1.10", Method::GET, "/api/kv", None, None, None),
+    )
+    .await;
+    assert_eq!(inside.status(), StatusCode::OK);
+
+    // Outside the networks the login gate is unchanged (23.1).
+    let outside = call(
+        &state,
+        request_as("198.51.100.7", Method::GET, "/api/me", None, None, None),
+    )
+    .await;
+    assert_eq!(outside.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn me_says_who_authenticated_and_from_where() {
+    let state = state().await.with_open_nets("192.168.1.0/24");
+
+    let response = call(
+        &state,
+        request_as("192.168.1.10", Method::GET, "/api/me", None, None, None),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["auth"], "network");
+    assert_eq!(body["ip"], "192.168.1.10");
+
+    let token = session_token(&login(&state, "secret").await);
+    let response = call(
+        &state,
+        request_as(
+            "198.51.100.7",
+            Method::GET,
+            "/api/me",
+            None,
+            Some(&token),
+            None,
+        ),
+    )
+    .await;
+    let body = json_body(response).await;
+    assert_eq!(body["auth"], "session");
+}
+
+#[tokio::test]
+async fn only_a_trusted_proxy_can_claim_an_open_network_address() {
+    let state = state().await.with_open_nets("192.168.1.0/24");
+
+    // nginx on the box: the peer is loopback, the header carries the client.
+    let behind_proxy = call(
+        &state,
+        request_as(
+            "127.0.0.1",
+            Method::GET,
+            "/api/me",
+            None,
+            None,
+            Some("192.168.1.42"),
+        ),
+    )
+    .await;
+    assert_eq!(behind_proxy.status(), StatusCode::OK);
+    assert_eq!(json_body(behind_proxy).await["ip"], "192.168.1.42");
+
+    // An internet peer cannot spoof its way in with the same header.
+    let spoofed = call(
+        &state,
+        request_as(
+            "198.51.100.7",
+            Method::GET,
+            "/api/kv",
+            None,
+            None,
+            Some("192.168.1.42"),
+        ),
+    )
+    .await;
+    assert_eq!(spoofed.status(), StatusCode::UNAUTHORIZED);
 }

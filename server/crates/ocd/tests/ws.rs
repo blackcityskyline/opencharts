@@ -196,7 +196,12 @@ async fn start_with(idle: Option<Duration>) -> (SocketAddr, AppState, String) {
     let addr = listener.local_addr().expect("addr");
     let served = state.clone();
     tokio::spawn(async move {
-        axum::serve(listener, app(served)).await.expect("serve");
+        axum::serve(
+            listener,
+            app(served).into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .expect("serve");
     });
     (addr, state, token)
 }
@@ -393,6 +398,37 @@ async fn an_unknown_session_token_closes_the_upgraded_socket_with_4401() {
 #[tokio::test]
 async fn the_socket_needs_a_session() {
     let (addr, _, _) = start().await;
+    let (status, _) = Client::connect(addr, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED.as_u16());
+}
+
+/// A server whose cookie-free networks are `spec`, with no session anywhere.
+async fn start_open_nets(spec: &str) -> SocketAddr {
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret").with_open_nets(spec);
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app(state).into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .expect("serve");
+    });
+    addr
+}
+
+#[tokio::test]
+async fn a_socket_from_an_open_network_needs_no_session() {
+    let addr = start_open_nets("127.0.0.0/8").await;
+    let (status, socket) = Client::connect(addr, None).await;
+    assert_eq!(status, 101);
+    assert!(socket.is_some(), "the upgrade must reach the client");
+}
+
+#[tokio::test]
+async fn a_socket_outside_the_open_networks_still_needs_a_session() {
+    let addr = start_open_nets("10.0.0.0/8").await;
     let (status, _) = Client::connect(addr, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED.as_u16());
 }

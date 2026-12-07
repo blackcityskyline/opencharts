@@ -76,19 +76,30 @@ impl Net {
 /// only when the peer is one of `OCD_TRUSTED_PROXIES`; anything else is a
 /// spoofable header and is ignored.
 pub fn client_ip(peer: IpAddr, forwarded: Option<&str>, trusted: &str) -> IpAddr {
-    let trusted = |peer: IpAddr| {
-        trusted
-            .split(',')
-            .filter_map(Net::parse)
-            .any(|net| net.contains(peer))
-    };
-    if !trusted(peer) {
+    if !nets_contain(trusted, peer) {
         return peer;
     }
     forwarded
         .and_then(|value| value.split(',').next())
         .and_then(|value| value.trim().parse::<IpAddr>().ok())
         .unwrap_or(peer)
+}
+
+/// True when `ip` falls inside one of the comma-separated CIDRs. An empty
+/// spec matches nothing, which is the default: every request needs a session.
+pub(crate) fn nets_contain(spec: &str, ip: IpAddr) -> bool {
+    spec.split(',')
+        .filter_map(Net::parse)
+        .any(|net| net.contains(ip))
+}
+
+/// The client's address for this request, derived the same way the login
+/// throttle derives it (23.3): `X-Real-IP` only from a trusted proxy.
+pub(crate) fn request_ip(peer: IpAddr, headers: &HeaderMap, trusted: &str) -> IpAddr {
+    let forwarded = headers
+        .get("x-real-ip")
+        .and_then(|value| value.to_str().ok());
+    client_ip(peer, forwarded, trusted)
 }
 
 pub(crate) struct FailureWindow {
@@ -104,6 +115,13 @@ pub struct LoginRequest {
 /// The token the middleware proved; handlers use it to end the session.
 #[derive(Clone)]
 pub struct SessionToken(pub String);
+
+/// How a request authenticated, for `GET /api/me`.
+#[derive(Clone)]
+pub struct AuthInfo {
+    kind: &'static str,
+    ip: Option<IpAddr>,
+}
 
 pub struct ApiError {
     status: StatusCode,
@@ -159,10 +177,7 @@ pub async fn login(
             r#"expected {"password": "..."}"#,
         )
     })?;
-    let forwarded = headers
-        .get("x-real-ip")
-        .and_then(|value| value.to_str().ok());
-    let ip = client_ip(addr.ip(), forwarded, &state.trusted_proxies);
+    let ip = request_ip(addr.ip(), &headers, &state.trusted_proxies);
     let now = now_seconds();
 
     if is_locked(&state.failures, ip, now) {
@@ -210,27 +225,45 @@ pub async fn login(
 
 pub async fn logout(
     State(state): State<AppState>,
-    Extension(SessionToken(token)): Extension<SessionToken>,
+    session: Option<Extension<SessionToken>>,
 ) -> Result<Response, ApiError> {
-    sqlx::query("DELETE FROM sessions WHERE token = ?")
-        .bind(token)
-        .execute(&state.pool)
-        .await
-        .map_err(ApiError::internal)?;
+    if let Some(Extension(SessionToken(token))) = session {
+        sqlx::query("DELETE FROM sessions WHERE token = ?")
+            .bind(token)
+            .execute(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
+    }
     let cookie = format!("{COOKIE}=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0");
     Ok(([(header::SET_COOKIE, cookie)], StatusCode::NO_CONTENT).into_response())
 }
 
-pub async fn me() -> Json<serde_json::Value> {
-    Json(json!({ "ok": true }))
+pub async fn me(Extension(auth): Extension<AuthInfo>) -> Json<serde_json::Value> {
+    let mut body = json!({ "ok": true, "auth": auth.kind });
+    if let Some(ip) = auth.ip {
+        body["ip"] = json!(ip.to_string());
+    }
+    Json(body)
 }
 
-/// Guards everything behind login: no valid, unexpired session → 401.
+/// Guards everything behind login: an open-network client, or a valid,
+/// unexpired session. A network client carries no cookie and no token.
 pub async fn require_session(
     State(state): State<AppState>,
     mut request: Request,
     next: Next,
 ) -> Response {
+    let ip = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(addr)| request_ip(addr.ip(), request.headers(), &state.trusted_proxies));
+    if let Some(ip) = ip.filter(|ip| state.is_open(*ip)) {
+        request.extensions_mut().insert(AuthInfo {
+            kind: "network",
+            ip: Some(ip),
+        });
+        return next.run(request).await;
+    }
     let Some(token) = cookie_token(request.headers()) else {
         return ApiError::unauthorized().into_response();
     };
@@ -238,6 +271,10 @@ pub async fn require_session(
         return error.into_response();
     }
     request.extensions_mut().insert(SessionToken(token));
+    request.extensions_mut().insert(AuthInfo {
+        kind: "session",
+        ip: None,
+    });
     next.run(request).await
 }
 
