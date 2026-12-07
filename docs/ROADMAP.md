@@ -784,7 +784,7 @@ received `bybit:BTCUSDT ↗ crossed horizontal 46636.6`). Four defects were seen
 Symptoms 3 and 4 may share a cause (a zero or missing quote reaching the forming
 candle). The planner has NOT identified the cause of 2–4; do not assume it.
 
-- [ ] **27.1** Diagnosis only — **no code change**. Headless Chromium against the box,
+- [x] **27.1** Diagnosis only — **no code change**. Headless Chromium against the box,
   driven by a script kept **outside the repo** (`/tmp/ui-diag/`, Playwright installed
   there, nothing added to `package.json`). Log in with the box password, then for each
   of `EURUSD` (FX is open now), `binance:BTCUSDT`, `bybit:BTCUSDT`, `bybit:BTCUSDT.P`:
