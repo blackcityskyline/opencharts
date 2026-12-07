@@ -102,7 +102,7 @@ export function buildCsp(opts: CspOptions = {}): string {
     "img-src 'self' data:",
     "font-src 'self'",
     `connect-src ${[...new Set(connect)].join(" ")}`,
-    `frame-src ${tv ? "https://*.tradingview.com https://*.tradingview-widget.com" : "'none'"}`,
+    `frame-src ${tv ? "https://*.tradingview.com https://*.tradingview-widget.com" : "'self'"}`,
     "worker-src 'self'",
     "manifest-src 'self'",
     "media-src 'self'",
@@ -114,6 +114,14 @@ export function buildCsp(opts: CspOptions = {}): string {
   if (opts.header) directives.push("frame-ancestors 'none'");
   return directives.join("; ");
 }
+
+/**
+ * CSP of `/sandbox/host.html` (`docs/EXTENSIBILITY.md` → Browser sandbox).
+ * Served by nginx for that path and by the Vite dev middleware, so the page is
+ * exercised under the same policy in the e2e run.
+ */
+export const SANDBOX_CSP =
+  "default-src 'none'; script-src 'self' 'unsafe-eval' blob:; worker-src blob:";
 
 export const SECURITY_HEADERS: Readonly<Record<string, string>> = {
   "Referrer-Policy": "no-referrer",

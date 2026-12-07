@@ -89,7 +89,8 @@ export interface DrawingHandle<T> {
 }
 
 export interface ScriptError {
-  phase: "declaration" | "inputs" | "setup" | "runtime" | "limit";
+  /** `compile` covers a bad declaration or input value; `host` a protocol error. */
+  kind: "compile" | "runtime" | "limit" | "host";
   message: string;
   bar?: number;
 }
@@ -303,6 +304,49 @@ export function validateScript(declaration: unknown): string[] {
 }
 
 /**
+ * Names a script must not reach. They are passed to the compiled function as
+ * parameters, so touching one throws inside the script; the sandbox (no DOM,
+ * opaque origin, `default-src 'none'`) is the real boundary, this just turns a
+ * sandbox violation into a plain runtime error instead of a silent success.
+ */
+const SANDBOXED_GLOBALS = [
+  "window",
+  "document",
+  "parent",
+  "top",
+  "self",
+  "globalThis",
+  "fetch",
+  "XMLHttpRequest",
+  "WebSocket",
+  "importScripts",
+  "localStorage",
+  "sessionStorage",
+  "indexedDB",
+  "caches",
+  "navigator",
+  "location",
+  "Worker",
+  "SharedWorker",
+  "postMessage",
+  "process",
+  "require",
+] as const;
+
+/** Any property access, call or construction names the blocked global. */
+function blocked(name: string): unknown {
+  const message = `${name} is not available in the sandbox`;
+  const fail = (): never => {
+    throw new Error(message);
+  };
+  return new Proxy(fail, {
+    get: fail,
+    apply: fail,
+    construct: fail,
+  });
+}
+
+/**
  * Runs a plain script source (`indicator({ ... })`) in the current realm.
  * Only the browser host uses it behind the sandbox; tests use it directly.
  */
@@ -312,7 +356,11 @@ export function loadScript(source: string): ScriptDeclaration {
     loaded = declaration;
     return declaration;
   };
-  new Function("indicator", "input", source)(indicator, input);
+  new Function("indicator", "input", ...SANDBOXED_GLOBALS, source)(
+    indicator,
+    input,
+    ...SANDBOXED_GLOBALS.map(blocked),
+  );
   if (!loaded) throw new DeclarationError("script did not call indicator({ ... })");
   return loaded;
 }
@@ -527,7 +575,7 @@ export class Runner {
     try {
       this.setupState = this.runSetup() ?? {};
     } catch (error) {
-      this.fail("setup", error, undefined);
+      this.fail("runtime", error, undefined);
     }
     // What setup created is permanent, not the forming bar's to undo.
     this.frameUndo = [];
@@ -866,9 +914,9 @@ export class Runner {
     }
   }
 
-  private fail(phase: ScriptError["phase"], error: unknown, bar: number | undefined): void {
+  private fail(kind: ScriptError["kind"], error: unknown, bar: number | undefined): void {
     const message = error instanceof Error ? error.message : String(error);
-    this.error = { phase, message, ...(bar === undefined ? {} : { bar }) };
+    this.error = { kind, message, ...(bar === undefined ? {} : { bar }) };
     this.failed = true;
   }
 

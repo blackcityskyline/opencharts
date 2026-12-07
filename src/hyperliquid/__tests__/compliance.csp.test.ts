@@ -13,7 +13,7 @@ describe("csp", () => {
     expect(directive(csp, "object-src")).toEqual(["'none'"]);
     expect(directive(csp, "base-uri")).toEqual(["'self'"]);
     expect(directive(csp, "form-action")).toEqual(["'none'"]);
-    expect(directive(csp, "frame-src")).toEqual(["'none'"]);
+    expect(directive(csp, "frame-src")).toEqual(["'self'"]);
     expect(csp).not.toMatch(/unsafe-eval|script-src[^;]*unsafe-inline/);
   });
 

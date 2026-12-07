@@ -85,7 +85,7 @@ describe("limits and errors are values", () => {
     const started = Date.now();
     const result = new Runner(script).run(synthetic(3));
     expect(result.ok).toBe(false);
-    expect(result.error?.phase).toBe("limit");
+    expect(result.error?.kind).toBe("limit");
     expect(Date.now() - started).toBeLessThan(2000);
   });
 
@@ -99,7 +99,7 @@ describe("limits and errors are values", () => {
     };
     const result = new Runner(script).run(synthetic(150));
     expect(result.ok).toBe(false);
-    expect(result.error).toEqual({ phase: "runtime", message: "boom", bar: 100 });
+    expect(result.error).toEqual({ kind: "runtime", message: "boom", bar: 100 });
     // Everything before the throw stays usable.
     expect(result.logs).toEqual([]);
   });

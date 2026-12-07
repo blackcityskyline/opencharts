@@ -55,8 +55,11 @@
     "./package.json": "./package.json"
   },
   "scripts": {
+    "predev": "node scripts/build-sandbox-worker.mjs",
     "dev": "vite",
     "dev:ci": "vite --host 0.0.0.0 --port 5173",
+    "prebuild": "node scripts/build-sandbox-worker.mjs",
+    "sandbox:build": "node scripts/build-sandbox-worker.mjs",
     "build": "vite build",
     "check:size": "node scripts/check-bundle-size.mjs",
     "build:lib": "vite build --config vite.lib.config.ts && node scripts/build-lib-css.mjs",

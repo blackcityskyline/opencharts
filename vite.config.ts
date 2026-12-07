@@ -2,7 +2,12 @@ import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import fs from "fs";
 import path from "path";
-import { buildCsp, buildHeadersFile, extraConnectFromEnv } from "./src/hyperliquid/compliance/csp.ts";
+import {
+  buildCsp,
+  buildHeadersFile,
+  extraConnectFromEnv,
+  SANDBOX_CSP,
+} from "./src/hyperliquid/compliance/csp.ts";
 
 /**
  * Production-only security headers. The strict CSP is injected as a <meta> tag
@@ -40,6 +45,36 @@ function securityHeaders(): Plugin {
   };
 }
 
+/**
+ * The sandbox page needs its own CSP, and nginx sets it in production. Serving
+ * the same header from `vite` keeps the e2e run honest and lets `npm run dev`
+ * reproduce a CSP failure instead of hiding it until deploy.
+ */
+function sandboxHeaders(): Plugin {
+  type Middleware = (
+    req: { url?: string },
+    res: { setHeader(name: string, value: string): void },
+    next: () => void,
+  ) => void;
+  const middleware: Middleware = (req, res, next) => {
+    if (req.url?.startsWith("/sandbox/")) {
+      res.setHeader("Content-Security-Policy", SANDBOX_CSP);
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+    }
+    next();
+  };
+  return {
+    name: "opencharts-sandbox-headers",
+    configureServer(server) {
+      server.middlewares.use(middleware as Parameters<typeof server.middlewares.use>[0]);
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(middleware as Parameters<typeof server.middlewares.use>[0]);
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, __dirname, ["VITE_"]);
   // `VITE_*` lands in the public bundle. In an ocd build the browser must not
@@ -54,7 +89,7 @@ export default defineConfig(({ mode }) => {
   // GitHub Pages serves a project site from /<repo>/, so the demo workflow sets
   // BASE_PATH. Local builds and self-hosting stay at the domain root.
   base: process.env.BASE_PATH ?? "/",
-  plugins: [react(), securityHeaders()],
+  plugins: [react(), securityHeaders(), sandboxHeaders()],
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),
