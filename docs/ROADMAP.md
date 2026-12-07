@@ -812,3 +812,95 @@ candle). The planner has NOT identified the cause of 2–4; do not assume it.
   `scripts/smoke.sh`: `curl -sI http://<host>:3443/` → `301` with an `https://`
   Location. Verify on the box after the deploy and quote the curl output. —
   `fix(deploy): plain http on the tls port redirects to https`
+
+## 28. Fixes from the section 27 diagnosis
+
+Evidence: `docs/diagnostics/2026-12-07-ui.md` (read it first; every step cites it).
+Same rules as before: the named test fails before the fix and drives the real code
+path; paste the failing output in your end report; no weakened assertions.
+
+- [ ] **28.1** Symptom 2, root cause. Every tick of every symbol goes through one
+  `broadcast::channel(256)`; a socket (or the alert engine) that falls 256 events
+  behind is dropped (`ws.rs` `Outgoing::Close` on `Lagged`, no close frame → 1006, the
+  engine logs `lagged; rebuilding from kv skipped=298`). The tick stream is lossy by
+  nature, so it must never be a reason to close or rebuild anything.
+  Contract: (a) ticks leave the shared event bus. A `TickBus` keeps the **latest tick
+  per symbol id** (e.g. `tokio::sync::watch` per symbol); publishing overwrites. The
+  bus carries no history, so nothing can lag. (b) `/ws` sockets read the latest tick
+  of each watched symbol and send at most **10 per second per symbol** (a 100 ms
+  flush; always the newest value, `ts` preserved). (c) `kv`, `state` and `alert`
+  events stay on a separate low-volume broadcast (capacity ≥ 1024); lag on that one
+  closes the socket **with a close frame** (code 4000, reason `resync`), never a bare
+  drop. (d) the alert engine evaluates from the tick bus (latest-value; crossing
+  detection compares previous and current, so a crossing between two observed values
+  is still detected); it never rebuilds because of tick volume, and the
+  `lagged; rebuilding` path is removed for ticks. Tests on the real socket and real
+  router with a fake source: flood 100 000 ticks over 12 symbols in 2 s while a
+  socket with no interest and a socket watching one symbol stay open for the whole
+  run (fails today: closed with 1006), the watching socket receives ≤ 10 messages per
+  second for that symbol and its last message equals the last flooded tick, a `kv` PUT
+  during the flood is delivered, an armed horizontal alert fires during the flood and
+  no rebuild is logged, a control-bus lag produces a close frame 4000. —
+  `fix(server): ticks are conflated per symbol and never close a socket`
+- [ ] **28.2** Client banner and reconnect. The banner follows the socket's own close
+  (diagnosis, symptom 2) and shows after 1 s of retry delay. (a) A first reconnect
+  after an unexpected close is immediate, then backoff 1 s, 2 s, 4 s … cap 30 s,
+  reset on a healthy `open`. (b) The "Data Feed Disconnected" banner appears only when
+  the state has been non-connected for **2 s** (and disappears at once on connected);
+  shorter gaps (phone network blips, a close with code 4000) never paint it. Tests
+  with fake timers on the adapter and on the banner component: a close + reopen within
+  500 ms never shows the banner; 2.5 s of disconnection shows it; reconnect attempt
+  times follow the sequence. — `fix(ocd): short feed gaps never show the banner`
+- [ ] **28.3** Why OANDA flaps. During the diagnosis `oanda:fx` was `reconnecting` in
+  most `state` frames while FX was open. First log the reason of every stream drop
+  with the source id (`warn`, one line: source, reason class — heartbeat timeout,
+  http status, connect error, set change, server close — and seconds since connect),
+  deploy it, read `docker compose logs api --since 20m` and report the counts per
+  reason in the end report. If the cause is in our code (for example the 30 s
+  heartbeat watchdog against the OANDA heartbeat of 5 s, a reconnect on a set change
+  that did not change the set, backoff that never resets) fix it with a test that
+  fails before. If it is external (OANDA closing the stream), write
+  `> blocked: <evidence>` under this step and continue. —
+  `fix(server): stream drops are logged with a reason`
+- [ ] **28.4** Symptom 3: `getTick` in `src/services/api.ts` returns
+  `{bid:0, ask:0}` when the adapter has no `getQuote`, and the terminal writes it into
+  the quote store on every symbol switch (`terminal/context.tsx`), so the header and
+  the bid/ask plates read `0.00` for up to 2.8 s. (a) `getTick` returns `null` when no
+  quote is known, and the terminal never writes a null or zero quote; the header and
+  plates show `—` until the first real tick. (b) The server answers `GET /api/quotes?
+  symbols=a,b` from the tick bus (latest known tick per id, unknown ids omitted), the
+  ocd adapter implements `getQuote` with it, so a symbol switch is primed with a real
+  quote at once. Tests: a render test of the real terminal switching to a symbol on an
+  adapter without `getQuote` never shows `0.00000` in the legend; with the ocd adapter
+  the legend shows the server's last tick within one fetch; router test for the
+  endpoint. — `fix(terminal): no zero quotes, quotes primed from the server`
+- [ ] **28.5** Symptom 4: after a timeframe switch the chart shows the previous
+  timeframe's last bar under the new label. Causes in the diagnosis: (1)
+  `useCandles` keeps `placeholderData: (prev) => prev`, so the old series stays while
+  the new key is fetching; (2) `applyTick`/`buildTickBar` keeps `lastCandle` from the
+  old timeframe and opens the new bucket at that `prev.close`. Fix: placeholder data
+  is kept only when symbol AND timeframe are unchanged (a `limit` change keeps it);
+  on a timeframe or symbol change the old series is cleared (or a loading state
+  shown) and `lastCandle` is reset; ticks arriving before the new series has loaded
+  are ignored, and the first bar built after the load starts from the new series'
+  last candle. Tests on the real chart component with a deferred `getCandles`: after
+  the click and before the fetch resolves the legend never shows the old timeframe's
+  OHLC; a tick in that window creates no bar; after the resolve the last bar equals
+  the server's. — `fix(chart): a timeframe switch never shows the old series`
+- [ ] **28.6** Request storm: 377 × `GET /api/kv/trader_prefs` and 375 × `…%3Alocal-user`
+  (both 404) in 60 s, i.e. about 12 requests per second for a key that does not
+  exist, plus a few 409s on `oc_indicators`. Find the caller (a render loop, an effect
+  without a stable dependency, or a `get` that retries on 404) with a failing test,
+  fix it, and make the ocd storage driver cache "missing" for a key until a `kv` event
+  for it arrives or 60 s pass. Test: 100 consecutive `get("trader_prefs")` on a missing
+  key → one request; a `kv` event for that key makes the next `get` fetch again. Report
+  what the 409s on `oc_indicators` were (two tabs, or a stale `baseRev`) and fix it if
+  it is a bug. — `fix(ocd): missing keys are not polled`
+- [ ] **28.7** Acceptance. Deploy, then rerun the diagnosis driver in `/tmp/ui-diag/`
+  (it is still on the box) with the same four symbols, 60 s each, and append a section
+  "After section 28" to `docs/diagnostics/2026-12-07-ui.md` with the same tables.
+  Required: 0 `close 1006` on every symbol, 0 banner shows, 0 zero-quote samples on
+  `EURUSD`, after every timeframe switch the legend never shows the previous
+  timeframe's OHLC, `kv` GETs for missing keys < 5/min, `scripts/smoke.sh` green.
+  Anything that misses: `ЭСКАЛАЦИЯ 28.7` with the numbers. —
+  `docs(diagnostics): after section 28`
