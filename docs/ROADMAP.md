@@ -896,7 +896,7 @@ path; paste the failing output in your end report; no weakened assertions.
   key → one request; a `kv` event for that key makes the next `get` fetch again. Report
   what the 409s on `oc_indicators` were (two tabs, or a stale `baseRev`) and fix it if
   it is a bug. — `fix(ocd): missing keys are not polled`
-- [ ] **28.7** Acceptance. Deploy, then rerun the diagnosis driver in `/tmp/ui-diag/`
+- [x] **28.7** Acceptance. Deploy, then rerun the diagnosis driver in `/tmp/ui-diag/`
   (it is still on the box) with the same four symbols, 60 s each, and append a section
   "After section 28" to `docs/diagnostics/2026-12-07-ui.md` with the same tables.
   Required: 0 `close 1006` on every symbol, 0 banner shows, 0 zero-quote samples on
