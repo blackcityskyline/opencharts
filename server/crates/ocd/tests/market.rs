@@ -625,9 +625,12 @@ async fn quotes_are_the_last_tick_per_symbol_and_unknowns_are_omitted() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
-    let body: Value =
-        serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await.expect("body"))
-            .expect("json");
+    let body: Value = serde_json::from_slice(
+        &to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body"),
+    )
+    .expect("json");
     assert_eq!(
         body,
         json!([
