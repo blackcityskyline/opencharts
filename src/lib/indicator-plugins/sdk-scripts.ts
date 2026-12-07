@@ -3,6 +3,7 @@ import type { RunOptions } from "../../sdk/host/protocol";
 import type { Candle, ScriptError, ScriptResult } from "../../sdk/runtime";
 import { userData } from "../user-data.ts";
 import type {
+  DrawingsSpec,
   IndicatorContext,
   IndicatorOutput,
   IndicatorPlugin,
@@ -233,7 +234,40 @@ function lineStyle(value: string | undefined): LineStyleName | undefined {
   return value && LINE_STYLES.has(value as LineStyleName) ? (value as LineStyleName) : undefined;
 }
 
-/** `ScriptResult` → what the renderer draws. Drawings (30.10) are not here yet. */
+/** What the drawings primitive paints: zones, trend lines, labels, bands. */
+export function toDrawings(result: ScriptResult): DrawingsSpec {
+  return {
+    boxes: (result.boxes ?? []).map((box) => ({
+      time1: box.time1,
+      time2: box.time2,
+      price1: box.price1,
+      price2: box.price2,
+      color: box.color,
+      borderColor: box.borderColor,
+      extendRight: box.extendRight,
+      text: box.text,
+    })),
+    lines: (result.lines ?? []).map((line) => ({
+      time1: line.time1,
+      time2: line.time2,
+      price1: line.price1,
+      price2: line.price2,
+      color: line.color,
+      width: line.width,
+      lineStyle: lineStyle(line.lineStyle),
+      extendRight: line.extendRight,
+    })),
+    labels: (result.labels ?? []).map((label) => ({
+      time: label.time,
+      price: label.price,
+      text: label.text,
+      color: label.color,
+    })),
+    bg: (result.bg ?? []).map(([time, color]) => ({ time, color })),
+  };
+}
+
+/** `ScriptResult` → what the renderer draws. */
 function toOutput(result: ScriptResult | undefined): IndicatorOutput {
   if (!result?.ok) return { series: [] };
 
@@ -266,7 +300,7 @@ function toOutput(result: ScriptResult | undefined): IndicatorOutput {
     size: marker.size,
   }));
 
-  return { series, levels, markers };
+  return { series, levels, markers, drawings: toDrawings(result) };
 }
 
 function toCandles(candles: readonly Candle[]): Candle[] {
@@ -295,7 +329,9 @@ export function scriptOutput(
 export const SDK_SCRIPT_PLUGIN: IndicatorPlugin = {
   id: SDK_SCRIPT_ID,
   label: "Script",
-  pane: "below",
+  // Scripts draw on the price pane by default; the editor moves a
+  // non-overlay declaration to a panel, and the menu can move it any time.
+  pane: "overlay",
   color: PALETTE[0]!,
   // ponytail: inputs stay at the script's declared defaults; a settings panel
   // generated from `declaration.inputs` is the next step, when someone asks.

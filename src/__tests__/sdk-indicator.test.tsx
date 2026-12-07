@@ -4,6 +4,7 @@ import { createRef } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import fixture from "../../server/fixtures/sdk/btcusdt-5m.json";
 import emaCrossSource from "../../examples/sdk/ema-cross.js?raw";
+import fvgSource from "../../examples/sdk/fvg.js?raw";
 import { createInstance } from "../lib/indicator-plugins/instances.ts";
 import { findIndicator } from "../lib/indicator-plugins/registry.ts";
 import {
@@ -55,7 +56,12 @@ const bars: CandlestickData<Time>[] = fixture.slice(0, 300).map((row) => ({
 }));
 
 function fakeChart() {
-  const candles = { createPriceLine: vi.fn(), removePriceLine: vi.fn() };
+  const candles = {
+    createPriceLine: vi.fn(),
+    removePriceLine: vi.fn(),
+    attachPrimitive: vi.fn(),
+    detachPrimitive: vi.fn(),
+  };
   const panes: Array<{
     getHeight: () => number;
     setHeight: ReturnType<typeof vi.fn>;
@@ -100,6 +106,8 @@ function fakeChart() {
         setData: vi.fn(),
         createPriceLine: vi.fn(),
         removePriceLine: vi.fn(),
+        attachPrimitive: vi.fn(),
+        detachPrimitive: vi.fn(),
       };
       created.push(api);
       return api;
@@ -152,17 +160,21 @@ describe("sdk scripts as indicators", () => {
       expect(last.time).toBe(bars.at(-1)!.time);
       expect(Number.isFinite(last.value)).toBe(true);
     }
-    // The script declares a pane of its own, so it does not touch the candles.
-    expect(chart.addPane).toHaveBeenCalled();
-    expect(created.every((series) => series.paneIndex === 1)).toBe(true);
+    // An `overlay` script draws on the price pane and adds no pane of its own.
+    expect(chart.addPane).not.toHaveBeenCalled();
+    expect(created.every((series) => series.paneIndex === 0)).toBe(true);
     expect(scriptError("ema")).toBeNull();
   });
 
   it("shows a chip for a throwing script and keeps the other indicators", async () => {
-    const script = scriptInstance(
-      "bad",
-      'indicator({ id: "bad", name: "Bad", plots: {}, bar(c) { throw new Error("boom"); } });',
-    );
+    const script = {
+      ...scriptInstance(
+        "bad",
+        'indicator({ id: "bad", name: "Bad", plots: {}, bar(c) { throw new Error("boom"); } });',
+      ),
+      // A panel of its own, so the legend row has an anchor to sit under.
+      pane: "below" as const,
+    };
     const rsi = createInstance("RSI")!;
     const { created } = mount([script, rsi]);
 
@@ -232,6 +244,21 @@ describe("sdk scripts as indicators", () => {
     await waitFor(() => expect(calls).toBe(2));
   });
 
+  it("paints an overlay script's zones on the candle series", async () => {
+    const { candles, created } = mount([scriptInstance("fvg", fvgSource)]);
+    // fvg declares no plots: its output is boxes only, which is why the
+    // primitive hangs off the shared price series.
+    await waitFor(() => expect(candles.attachPrimitive).toHaveBeenCalledTimes(1));
+    expect(created).toHaveLength(0);
+    const primitive = candles.attachPrimitive.mock.calls[0]![0] as {
+      paneViews: () => unknown[];
+      setDrawings: (spec: unknown) => void;
+    };
+    expect(primitive.paneViews()).toHaveLength(1);
+    expect(typeof primitive.setDrawings).toBe("function");
+    expect(scriptError("fvg")).toBeNull();
+  });
+
   it("stores scripts in oc_scripts, keyed by id", () => {
     expect(readScripts()).toEqual([]);
     saveScript({ id: "a", name: "EMA cross", source: emaCrossSource });
@@ -268,6 +295,6 @@ describe("sdk scripts as indicators", () => {
   it("registers the script plugin so it reaches the indicator menu", () => {
     const plugin = findIndicator(SDK_SCRIPT_ID);
     expect(plugin?.label).toBe("Script");
-    expect(plugin?.pane).toBe("below");
+    expect(plugin?.pane).toBe("overlay");
   });
 });

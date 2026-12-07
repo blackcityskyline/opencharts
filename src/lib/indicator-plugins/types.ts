@@ -88,10 +88,59 @@ export interface MarkerSpec {
   size?: number;
 }
 
+/** A rectangle between two time/price anchors (fair value gap, session box…). */
+export interface DrawingBox {
+  time1: number;
+  price1: number;
+  time2: number;
+  price2: number;
+  color?: string;
+  borderColor?: string;
+  /** Ignore `time2` and run to the right edge, like a trade zone. */
+  extendRight?: boolean;
+  text?: string;
+}
+
+export interface DrawingLine {
+  time1: number;
+  price1: number;
+  time2: number;
+  price2: number;
+  color?: string;
+  width?: number;
+  lineStyle?: LineStyleName;
+  extendRight?: boolean;
+}
+
+export interface DrawingLabel {
+  time: number;
+  price: number;
+  text: string;
+  color?: string;
+}
+
+/** A vertical band over one bar (an event, a session, an alert bar). */
+export interface DrawingBand {
+  time: number;
+  color: string;
+}
+
+/**
+ * Everything a plugin wants painted on its pane outside the series: zones,
+ * trend lines, text. Rendered by `ScriptDrawingsPrimitive`.
+ */
+export interface DrawingsSpec {
+  boxes: DrawingBox[];
+  lines: DrawingLine[];
+  labels: DrawingLabel[];
+  bg: DrawingBand[];
+}
+
 export interface IndicatorOutput {
   series?: SeriesSpec[];
   levels?: LevelSpec[];
   markers?: MarkerSpec[];
+  drawings?: DrawingsSpec;
 }
 
 export interface IndicatorContext {

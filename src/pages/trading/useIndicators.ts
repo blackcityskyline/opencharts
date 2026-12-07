@@ -18,6 +18,7 @@ import {
   LineStyle,
 } from "lightweight-charts";
 import { playAlertBeep } from "../../lib/chart-plugins/drawing-tools/line-alerts.ts";
+import { ScriptDrawingsPrimitive } from "../../lib/chart-plugins/script-drawings/script-drawings.ts";
 import type { CandleData, IndicatorPoint } from "../../lib/indicators.ts";
 import { compileSource } from "../../lib/indicator-plugins/custom-source.ts";
 import { rootInstance } from "../../lib/indicator-plugins/instances.ts";
@@ -97,6 +98,8 @@ interface RenderedInstance {
   series: RenderedSeries[];
   /** Markers of a pane plugin ride its own series; overlays share the candles. */
   markers: ISeriesMarkersPluginApi<Time> | null;
+  /** Zones/lines/labels the plugin wants painted on its pane. */
+  drawings: ScriptDrawingsPrimitive | null;
 }
 
 /** The instance at the top of a child chain. */
@@ -347,6 +350,15 @@ export function useIndicators(
     }
 
     for (const rendered of renderedRef.current) {
+      // A drawing primitive on the shared candle series outlives its own
+      // series, so it has to be detached by hand.
+      if (rendered.drawings && rendered.placement === "overlay") {
+        try {
+          candleSeriesRef.current?.detachPrimitive(rendered.drawings);
+        } catch {
+          /* already gone with the chart */
+        }
+      }
       for (const series of rendered.series) {
         try {
           chart.removeSeries(series.api);
@@ -425,7 +437,15 @@ export function useIndicators(
         placement,
         series,
         markers: null,
+        drawings: null,
       };
+
+      const drawingTarget = placement === "overlay" ? candleSeries : series[0]?.api;
+      if (output.drawings && drawingTarget) {
+        entry.drawings = new ScriptDrawingsPrimitive();
+        entry.drawings.setDrawings(output.drawings);
+        drawingTarget.attachPrimitive(entry.drawings);
+      }
 
       if (entry.placement !== "overlay" && series[0]) {
         entry.markers = createSeriesMarkers(series[0].api, []);
@@ -575,6 +595,7 @@ export function useIndicators(
 
       if (rendered.placement !== "overlay") rendered.markers?.setMarkers(markers);
       else overlayMarkers.push(...markers);
+      rendered.drawings?.setDrawings(output.drawings);
 
       fireAlerts(instance, specs, timeframe, firedRef.current);
     }

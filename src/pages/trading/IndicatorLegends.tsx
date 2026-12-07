@@ -27,6 +27,7 @@ import {
 } from "react";
 import type { IChartApi } from "lightweight-charts";
 import { validateSource } from "../../lib/indicator-plugins/custom-source.ts";
+import { loadScript } from "../../sdk/runtime.ts";
 import {
   SDK_SCRIPT_ID,
   readScripts,
@@ -242,8 +243,22 @@ export function SourceDialog({
 
   const lines = text.split("\n").length;
 
+  /** A script's own `overlay` flag decides the pane; null means it does not parse. */
+  const declaredPane = (source: string): "below" | undefined | null => {
+    try {
+      return loadScript(source).overlay ? undefined : "below";
+    } catch {
+      return null;
+    }
+  };
+
   const store = () => {
-    onUpdate({ source: text });
+    if (isScript) {
+      const pane = declaredPane(text);
+      onUpdate(pane === null ? { source: text } : { source: text, pane });
+    } else {
+      onUpdate({ source: text });
+    }
     if (isScript) saveScript({ id: instance.uid, name: scriptName(text, plugin.label), source: text });
     else setRevisions(pushRevision(plugin.id, text));
     setError(null);
