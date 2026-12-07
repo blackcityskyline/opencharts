@@ -211,7 +211,8 @@ describe("ocd market data", () => {
     stop();
   });
 
-  it("reports the upstream state and reconnects after the socket drops", async () => {    const { marketData, sockets } = setup();
+  it("reports the upstream state and reconnects after the socket drops", async () => {
+    const { marketData, sockets } = setup();
     marketData.connect?.();
     await vi.waitFor(() => expect(marketData.getConnectionState?.()).toBe("connected"));
 
@@ -221,10 +222,10 @@ describe("ocd market data", () => {
     expect(marketData.getConnectionState?.()).toBe("disconnected");
 
     sockets[0]!.close();
-    await vi.waitFor(() =>
-      expect(marketData.getConnectionState?.()).toBe("reconnecting"),
-    );
+    // The first retry is immediate, so the tab may never be observed in
+    // "reconnecting": the second socket is the proof it reconnected (28.2).
     await vi.waitFor(() => expect(sockets).toHaveLength(2), { timeout: 3_000 });
+    await vi.waitFor(() => expect(marketData.getConnectionState?.()).toBe("connected"));
     marketData.disconnect?.();
     expect(marketData.getConnectionState?.()).toBe("disconnected");
   });
@@ -237,6 +238,60 @@ describe("ocd market data", () => {
     expect(candles.length).toBeGreaterThan(0);
     expect(fetch).toHaveBeenCalled();
   });
+
+  it("reconnects at once, then 1 s, 2 s, 4 s, and resets on a healthy open", async () => {
+    const { marketData } = setup();
+    marketData.connect?.();
+    await vi.waitFor(() => expect(FakeSocket.all[0]?.readyState).toBe(1));
+
+    vi.useFakeTimers();
+    // A microtask flush: the fake socket opens (and resets `attempt`) off the
+    // constructor, and the close handler runs off `close()`.
+    const settle = async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+
+    // An unexpected close retries immediately, not after a full second.
+    FakeSocket.all[0]!.close();
+    await settle();
+    await vi.advanceTimersByTimeAsync(0);
+    await settle();
+    expect(FakeSocket.all).toHaveLength(2);
+
+    // Then 1 s, 2 s, 4 s.
+    FakeSocket.all[1]!.close();
+    await settle();
+    await vi.advanceTimersByTimeAsync(999);
+    await settle();
+    expect(FakeSocket.all).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    await settle();
+    expect(FakeSocket.all).toHaveLength(3);
+
+    FakeSocket.all[2]!.close();
+    await settle();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await settle();
+    expect(FakeSocket.all).toHaveLength(4);
+
+    FakeSocket.all[3]!.close();
+    await settle();
+    await vi.advanceTimersByTimeAsync(4_000);
+    await settle();
+    expect(FakeSocket.all).toHaveLength(5);
+
+    // Staying up past the healthy threshold resets the sequence: the next
+    // close retries at once. A socket that dies sooner keeps backing off.
+    await settle();
+    await vi.advanceTimersByTimeAsync(5_000);
+    FakeSocket.all[4]!.close();
+    await settle();
+    await vi.advanceTimersByTimeAsync(0);
+    await settle();
+    expect(FakeSocket.all).toHaveLength(6);
+  });
 });
+
 
 runAdapterConformance("ocd-market-data", () => ({ marketData: setup().marketData }), { tickTimeoutMs: 2_000 });

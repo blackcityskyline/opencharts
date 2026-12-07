@@ -842,7 +842,7 @@ path; paste the failing output in your end report; no weakened assertions.
   during the flood is delivered, an armed horizontal alert fires during the flood and
   no rebuild is logged, a control-bus lag produces a close frame 4000. —
   `fix(server): ticks are conflated per symbol and never close a socket`
-- [ ] **28.2** Client banner and reconnect. The banner follows the socket's own close
+- [x] **28.2** Client banner and reconnect. The banner follows the socket's own close
   (diagnosis, symptom 2) and shows after 1 s of retry delay. (a) A first reconnect
   after an unexpected close is immediate, then backoff 1 s, 2 s, 4 s … cap 30 s,
   reset on a healthy `open`. (b) The "Data Feed Disconnected" banner appears only when

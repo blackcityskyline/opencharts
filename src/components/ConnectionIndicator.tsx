@@ -38,6 +38,35 @@ export function useIsFeedConnected(): boolean {
   return state === "connected";
 }
 
+/**
+ * True only once the feed has been away for `delayMs` (2 s by default), and
+ * false at once when it returns. A short gap — a phone network blip, a socket
+ * closed with 4000 and reopened — must never paint a banner: the diagnosis
+ * showed the tab reconnecting within a second and the banner still flashing.
+ */
+export function useFeedDown(delayMs = 2_000): boolean {
+  const state = useConnectionState();
+  const connected = state === "connected";
+  const [down, setDown] = useState(false);
+
+  // Recovery clears during render (React's documented "adjust state when a
+  // prop changes" pattern), so the banner goes in the commit that reports the
+  // feed healthy — same as `useStaleData` below.
+  const [wasConnected, setWasConnected] = useState(connected);
+  if (wasConnected !== connected) {
+    setWasConnected(connected);
+    setDown(false);
+  }
+
+  useEffect(() => {
+    if (connected) return;
+    const timer = setTimeout(() => setDown(true), delayMs);
+    return () => clearTimeout(timer);
+  }, [connected, delayMs]);
+
+  return !connected && down;
+}
+
 // ── Stale data banner (>10s disconnected) ───────────────
 export function useStaleData(): boolean {
   const state = useConnectionState();

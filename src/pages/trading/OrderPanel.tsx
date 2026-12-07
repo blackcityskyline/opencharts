@@ -13,7 +13,10 @@ import { useAuthStore } from "../../services/store.tsx";
 import { usePlaceOrder } from "../../services/queries.ts";
 import { readTraderPrefs } from "../../hooks/useTraderPreferences.ts";
 import { Button } from "../../components/ui/button.tsx";
-import { DisconnectedTradingBanner } from "../../components/ConnectionIndicator.tsx";
+import {
+  DisconnectedTradingBanner,
+  useFeedDown,
+} from "../../components/ConnectionIndicator.tsx";
 import type { PlaceOrderInput } from "../../services/schemas.ts";
 import { toast } from "../../services/toast.ts";
 import { formatCurrency, formatNumber, cn } from "../../lib/utils.ts";
@@ -80,6 +83,9 @@ function GenericOrderPanel({
   onOrderSuccess,
 }: OrderPanelProps) {
   const isDemo = useAuthStore((s) => s.isDemo);
+  // The banner follows a 2 s debounce; the trade button follows the socket
+  // itself, so a blip never paints "Data Feed Disconnected" (28.2).
+  const feedDown = useFeedDown();
   const [side, setSide] = useState<"BUY" | "SELL">("BUY");
   const [orderType, setOrderType] = useState<"MARKET" | "LIMIT" | "STOP">("MARKET");
   const [quantity, setQuantity] = useState(() => {
@@ -491,7 +497,7 @@ function GenericOrderPanel({
             </p>
           </div>
         )}
-        {!isDemo && !isFeedConnected && <DisconnectedTradingBanner />}
+        {!isDemo && feedDown && <DisconnectedTradingBanner />}
         <Button
           variant={side === "BUY" ? "buy" : "sell"}
           className="w-full"

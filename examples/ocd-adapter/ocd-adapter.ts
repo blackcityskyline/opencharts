@@ -46,6 +46,8 @@ type ServerMessage = TickMessage | StateMessage | { t: string };
 
 const RECONNECT_BASE_MS = 1_000;
 const RECONNECT_CAP_MS = 30_000;
+/// A socket that stayed up this long was healthy: the next close starts over.
+const HEALTHY_MS = 5_000;
 
 function websocketUrl(origin: string): string {
   if (!origin) {
@@ -95,6 +97,7 @@ export function createOcdMarketData(baseUrl = ""): MarketDataSource {
   let stopped = false;
   let attempt = 0;
   let retry: ReturnType<typeof setTimeout> | null = null;
+  let healthy: ReturnType<typeof setTimeout> | null = null;
   let state: ConnectionState = "disconnected";
   let interest: string[] = [];
 
@@ -146,9 +149,16 @@ export function createOcdMarketData(baseUrl = ""): MarketDataSource {
     socket = next;
 
     next.onopen = () => {
-      attempt = 0;
       setState("connected");
       sendInterest(next);
+      // Reset the backoff only once the socket has stayed up. Resetting on
+      // `open` alone let a server that accepts and immediately drops keep the
+      // client on the fastest retry forever.
+      if (healthy != null) clearTimeout(healthy);
+      healthy = setTimeout(() => {
+        healthy = null;
+        attempt = 0;
+      }, HEALTHY_MS);
     };
 
     next.onmessage = (event) => {
@@ -180,10 +190,20 @@ export function createOcdMarketData(baseUrl = ""): MarketDataSource {
     };
 
     next.onclose = () => {
+      if (healthy != null) {
+        clearTimeout(healthy);
+        healthy = null;
+      }
       if (socket === next) socket = null;
       if (stopped) return;
       setState("reconnecting");
-      const delay = Math.min(RECONNECT_CAP_MS, RECONNECT_BASE_MS * 2 ** attempt);
+      // The first retry is immediate: a phone-network blip or a 4000 resync
+      // should not cost a full second of paused prices. Then 1 s, 2 s, 4 s …
+      // capped, and a socket that stays up resets it.
+      const delay =
+        attempt === 0
+          ? 0
+          : Math.min(RECONNECT_CAP_MS, RECONNECT_BASE_MS * 2 ** (attempt - 1));
       attempt += 1;
       retry = setTimeout(open, delay);
     };
@@ -238,6 +258,7 @@ export function createOcdMarketData(baseUrl = ""): MarketDataSource {
     // one; two is two connections, not two bugs.
     connect: () => {
       stopped = false;
+      attempt = 0;
       open();
     },
 
@@ -245,6 +266,8 @@ export function createOcdMarketData(baseUrl = ""): MarketDataSource {
       stopped = true;
       if (retry != null) clearTimeout(retry);
       retry = null;
+      if (healthy != null) clearTimeout(healthy);
+      healthy = null;
       socket?.close();
       socket = null;
       setState("disconnected");

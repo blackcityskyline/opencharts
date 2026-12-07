@@ -1,7 +1,10 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { TrendingDown, TrendingUp, Zap, Volume2, VolumeX, AlertTriangle } from "lucide-react";
 import { Button } from "../../components/ui/button.tsx";
-import { DisconnectedTradingBanner } from "../../components/ConnectionIndicator.tsx";
+import {
+  DisconnectedTradingBanner,
+  useFeedDown,
+} from "../../components/ConnectionIndicator.tsx";
 import { usePlaceOrder } from "../../services/queries.ts";
 import { toast } from "../../services/toast.ts";
 import { cn, formatCurrency } from "../../lib/utils.ts";
@@ -168,6 +171,7 @@ export function HlOrderPanel({
   onOrderSuccess,
 }: OrderPanelProps) {
   const uid = useId();
+  const feedDown = useFeedDown();
   const status = useHlSession((s) => s.status);
   const openSetup = useHlUi((s) => s.openSetup);
   const market = useMarket(symbol);
@@ -633,7 +637,7 @@ export function HlOrderPanel({
           </p>
         )}
 
-        {!isFeedConnected && <DisconnectedTradingBanner />}
+        {feedDown && <DisconnectedTradingBanner />}
         {primary}
       </div>
     </div>
