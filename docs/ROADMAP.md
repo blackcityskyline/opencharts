@@ -851,7 +851,7 @@ path; paste the failing output in your end report; no weakened assertions.
   with fake timers on the adapter and on the banner component: a close + reopen within
   500 ms never shows the banner; 2.5 s of disconnection shows it; reconnect attempt
   times follow the sequence. — `fix(ocd): short feed gaps never show the banner`
-- [ ] **28.3** Why OANDA flaps. During the diagnosis `oanda:fx` was `reconnecting` in
+- [x] **28.3** Why OANDA flaps. During the diagnosis `oanda:fx` was `reconnecting` in
   most `state` frames while FX was open. First log the reason of every stream drop
   with the source id (`warn`, one line: source, reason class — heartbeat timeout,
   http status, connect error, set change, server close — and seconds since connect),

@@ -617,7 +617,33 @@ enum StreamEnd {
     /// Subscriptions changed; reconnect with the new set.
     SetChanged,
     /// The connection died or went silent; back off.
-    Dropped,
+    Dropped(DropReason),
+}
+
+/// Why a stream ended, in the one vocabulary an operator greps for (28.3).
+/// The diagnosis could not tell a venue close from our own heartbeat timeout,
+/// so every reconnect now says which one it was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DropReason {
+    /// No line within the heartbeat window.
+    Heartbeat,
+    /// The body ended (or a close frame arrived): the venue closed us.
+    ServerClose,
+    /// The stream task reported a transport error.
+    Socket,
+    /// `connect` failed before the stream opened.
+    Connect,
+}
+
+impl DropReason {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Heartbeat => "heartbeat",
+            Self::ServerClose => "server_close",
+            Self::Socket => "socket",
+            Self::Connect => "connect",
+        }
+    }
 }
 
 fn reset_backoff_when_healthy(backoff: &mut Backoff, lived: Duration, after: Duration) {
@@ -715,17 +741,44 @@ impl Pricing {
                         opened.elapsed(),
                         self.healthy_after,
                     );
+                    let lived = opened.elapsed();
                     if end == StreamEnd::SetChanged {
                         // A symbol was added or removed: wait for the burst to
                         // finish, then reconnect with the new set. The stream
                         // itself was fine, so no backoff.
+                        tracing::info!(
+                            source = self.source.name(),
+                            venue = source_id.venue(),
+                            market = source_id.market(),
+                            reason = "set_change",
+                            since_connect_secs = lived.as_secs(),
+                            "pricing stream reconnected for a new set"
+                        );
                         self.state.set_state(source_id, LinkState::Reconnecting);
                         settle(&mut changes, self.settle).await;
                         continue;
                     }
+                    if let StreamEnd::Dropped(reason) = end {
+                        tracing::warn!(
+                            source = self.source.name(),
+                            venue = source_id.venue(),
+                            market = source_id.market(),
+                            reason = reason.as_str(),
+                            since_connect_secs = lived.as_secs(),
+                            "pricing stream dropped"
+                        );
+                    }
                 }
                 Err(error) => {
-                    tracing::warn!(source = self.source.name(), %error, "pricing stream did not connect");
+                    tracing::warn!(
+                        source = self.source.name(),
+                        venue = source_id.venue(),
+                        market = source_id.market(),
+                        reason = DropReason::Connect.as_str(),
+                        since_connect_secs = 0,
+                        %error,
+                        "pricing stream dropped"
+                    );
                 }
             }
 
@@ -761,7 +814,7 @@ impl Pricing {
             tokio::select! {
                 changed = changes.changed() => {
                     if changed.is_err() {
-                        return StreamEnd::Dropped;
+                        return StreamEnd::Dropped(DropReason::Socket);
                     }
                     // A refcount update can leave the effective set untouched;
                     // reconnecting then would churn the shared stream.
@@ -783,14 +836,11 @@ impl Pricing {
                         }
                     }
                     Ok(Some(Err(error))) => {
-                        tracing::warn!(source = self.source.name(), %error, "pricing stream dropped");
-                        return StreamEnd::Dropped;
+                        tracing::warn!(source = self.source.name(), %error, "pricing stream error");
+                        return StreamEnd::Dropped(DropReason::Socket);
                     }
-                    Ok(None) => return StreamEnd::Dropped,
-                    Err(_) => {
-                        tracing::warn!(source = self.source.name(), "pricing heartbeat timed out");
-                        return StreamEnd::Dropped;
-                    }
+                    Ok(None) => return StreamEnd::Dropped(DropReason::ServerClose),
+                    Err(_) => return StreamEnd::Dropped(DropReason::Heartbeat),
                 },
             }
         }
@@ -1194,5 +1244,111 @@ mod tests {
         assert_eq!(calls[0], ["EUR_USD"]);
         assert_eq!(calls[0], calls[1]);
         running.abort();
+    }
+
+    /// Collects `tracing` output so a drop can be asserted.
+    #[derive(Clone, Default)]
+    struct Logs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl Logs {
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().expect("logs")).into_owned()
+        }
+    }
+
+    impl std::io::Write for Logs {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("logs").extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Logs {
+        type Writer = Logs;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    async fn dropped_log(logs: &Logs) -> String {
+        loop {
+            let text = logs.text();
+            if text.contains("pricing stream dropped") {
+                return text;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_dropped_stream_logs_its_reason_and_age() {
+        let state = AppState::new(crate::db::open_memory().await.expect("db"), "secret");
+        state
+            .interest()
+            .set_instruments(&[instrument("EUR_USD", "EUR/USD")]);
+        state.interest().set_base(["EUR_USD".to_owned()]);
+
+        let logs = Logs::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(logs.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let mut events = state.subscribe();
+        let (source, first, _second) = fake();
+
+        // Same task as the subscriber: `set_default` is thread-local, and the
+        // supervisor must run where the log is collected.
+        let watched = async {
+            next_matching(&mut events, |event| {
+                matches!(
+                    event,
+                    ServerEvent::State { sources }
+                        if sources.iter().any(|(id, state)| {
+                            *id == SourceId::Oanda && *state == LinkState::Connected
+                        })
+                )
+            })
+            .await;
+            // A dropped upstream feed: the line has to name the cause and how
+            // long the connection had lived (28.3).
+            drop(first);
+            dropped_log(&logs).await
+        };
+
+        let text = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::select! {
+                _ = Pricing::new(
+                    std::sync::Arc::new(source),
+                    state,
+                    Duration::from_millis(200),
+                    Backoff::new(Duration::from_millis(1), Duration::from_millis(5)),
+                )
+                .run() => panic!("the supervisor must keep retrying"),
+                text = watched => text,
+            }
+        })
+        .await
+        .expect("a drop is logged");
+
+        assert!(
+            text.contains("reason=\"server_close\""),
+            "the reason class is missing: {text}"
+        );
+        assert!(
+            text.contains("source=\"fake\""),
+            "the source is missing: {text}"
+        );
+        assert!(
+            text.contains("since_connect_secs="),
+            "the connection age is missing: {text}"
+        );
     }
 }
