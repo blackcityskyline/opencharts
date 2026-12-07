@@ -34,6 +34,58 @@ export interface AlertEvent {
   bar: number;
 }
 
+export interface HLine {
+  price: number;
+  color?: string;
+  title?: string;
+  lineStyle?: string;
+}
+
+export interface Marker {
+  time: number;
+  shape: string;
+  position: string;
+  color?: string;
+  text?: string;
+  size?: number;
+}
+
+export interface Box {
+  time1: number;
+  price1: number;
+  time2: number;
+  price2: number;
+  color?: string;
+  borderColor?: string;
+  extendRight?: boolean;
+  text?: string;
+}
+
+export interface LineShape {
+  time1: number;
+  price1: number;
+  time2: number;
+  price2: number;
+  color?: string;
+  width?: number;
+  lineStyle?: string;
+  extendRight?: boolean;
+}
+
+export interface LabelShape {
+  time: number;
+  price: number;
+  text: string;
+  color?: string;
+  position?: string;
+}
+
+/** A drawing the script created; `set` updates it, `remove` deletes it. */
+export interface DrawingHandle<T> {
+  set(opts: Partial<T>): void;
+  remove(): void;
+}
+
 export interface ScriptError {
   phase: "declaration" | "inputs" | "setup" | "runtime" | "limit";
   message: string;
@@ -43,14 +95,15 @@ export interface ScriptError {
 export interface ScriptResult {
   ok: boolean;
   plots: Record<string, PlotPoint[]>;
-  hlines: never[];
-  markers: never[];
+  hlines: HLine[];
+  markers: Marker[];
   bg: Array<[number, string]>;
-  boxes: never[];
-  lines: never[];
-  labels: never[];
+  boxes: Box[];
+  lines: LineShape[];
+  labels: LabelShape[];
   alerts: AlertEvent[];
   logs: string[];
+  warnings: string[];
   error?: ScriptError;
 }
 
@@ -148,6 +201,14 @@ export interface ScriptContext {
   var<T>(initial: T): Var<T>;
   derive(fn: (c: ScriptContext) => number): Series;
   plot(key: string, value: number, opts?: { color?: string }): void;
+  hline(price: number, opts?: Omit<HLine, "price">): void;
+  bg(color: string): void;
+  mark(opts: Omit<Marker, "time">): void;
+  draw: {
+    box(opts: Box): DrawingHandle<Box>;
+    line(opts: LineShape): DrawingHandle<LineShape>;
+    label(opts: LabelShape): DrawingHandle<LabelShape>;
+  };
   log(...values: unknown[]): void;
 }
 
@@ -306,6 +367,15 @@ export class Runner {
   private frameLogs: string[] = [];
   private committedLogs: string[] = [];
   private alerts: AlertEvent[] = [];
+  private hlines: HLine[] = [];
+  private hlineKeys = new Set<string>();
+  private markers: Marker[] = [];
+  private boxes: Box[] = [];
+  private lines: LineShape[] = [];
+  private labels: LabelShape[] = [];
+  private backgrounds = new Map<number, string>();
+  private warnings: string[] = [];
+  private frameUndo: Array<() => void> = [];
   private setupState: Record<string, unknown> = {};
 
   private currentTime = Number.NaN;
@@ -330,11 +400,17 @@ export class Runner {
     this.timeframe = options.timeframe ?? "";
     this.tickSize = options.tickSize ?? 0;
     this.ta = createTa(this.taSet);
+    // setup draws and reads inputs; give it the full-run budget.
+    this.fuel = this.limits.fuel;
+    this.deadline = Date.now() + this.limits.runMs;
     try {
       this.setupState = this.runSetup() ?? {};
     } catch (error) {
       this.fail("setup", error, undefined);
     }
+    // What setup created is permanent, not the forming bar's to undo.
+    this.frameUndo = [];
+    this.framePlots.clear();
   }
 
   get ok(): boolean {
@@ -421,7 +497,60 @@ export class Runner {
     for (const cell of this.vars) cell.rollback();
     this.framePlots.clear();
     this.frameLogs = [];
+    this.undoFrame();
+    this.backgrounds.delete(this.currentTime);
     this.formingOpen = false;
+  }
+
+  /** Reverts everything the current bar run added or changed, newest first. */
+  private undoFrame(): void {
+    for (let index = this.frameUndo.length - 1; index >= 0; index--) {
+      this.frameUndo[index]!();
+    }
+    this.frameUndo = [];
+  }
+
+  private warn(message: string): void {
+    if (this.warnings.length < 20) this.warnings.push(message);
+    else if (this.warnings.length === 20) this.warnings.push("…");
+  }
+
+  /** Appends and evicts the oldest past the cap; both are undone on rollback. */
+  private cap<T>(list: T[], item: T, limit: number, label: string): void {
+    if (list.length >= limit) {
+      const dropped = list.shift()!;
+      this.frameUndo.push(() => list.unshift(dropped));
+      this.warn(`${label} limit ${limit}: the oldest was dropped`);
+    }
+    list.push(item);
+    this.frameUndo.push(() => {
+      const index = list.indexOf(item);
+      if (index >= 0) list.splice(index, 1);
+    });
+  }
+
+  private drawing<T extends object>(
+    list: T[],
+    item: T,
+    limit: number,
+    label: string,
+  ): DrawingHandle<T> {
+    this.cap(list, item, limit, label);
+    return {
+      set: (opts: Partial<T>): void => {
+        this.check(1);
+        const previous = { ...item };
+        Object.assign(item, opts);
+        this.frameUndo.push(() => Object.assign(item, previous));
+      },
+      remove: (): void => {
+        this.check(1);
+        const index = list.indexOf(item);
+        if (index < 0) return;
+        list.splice(index, 1);
+        this.frameUndo.push(() => list.splice(index, 0, item));
+      },
+    };
   }
 
   private commitFrame(): void {
@@ -436,6 +565,7 @@ export class Runner {
     }
     this.framePlots.clear();
     this.frameLogs = [];
+    this.frameUndo = [];
     for (const cell of this.vars) cell.commit();
   }
 
@@ -511,6 +641,35 @@ export class Runner {
         if (!Number.isFinite(value)) return;
         this.framePlots.set(key, { time: this.currentTime, value, color: opts?.color });
       },
+      hline: (price: number, opts?: Omit<HLine, "price">): void => {
+        this.check(1);
+        const key = `${price}|${opts?.title ?? ""}`;
+        if (this.hlineKeys.has(key)) return;
+        this.hlineKeys.add(key);
+        this.hlines.push({ price, ...opts });
+      },
+      bg: (color: string): void => {
+        this.check(1);
+        this.backgrounds.set(this.currentTime, String(color));
+      },
+      mark: (opts: Omit<Marker, "time">): void => {
+        this.check(1);
+        this.cap(this.markers, { ...opts, time: this.currentTime }, 2000, "markers");
+      },
+      draw: {
+        box: (opts: Box): DrawingHandle<Box> => {
+          this.check(1);
+          return this.drawing(this.boxes, { ...opts }, 500, "boxes");
+        },
+        line: (opts: LineShape): DrawingHandle<LineShape> => {
+          this.check(1);
+          return this.drawing(this.lines, { ...opts }, 500, "lines");
+        },
+        label: (opts: LabelShape): DrawingHandle<LabelShape> => {
+          this.check(1);
+          return this.drawing(this.labels, { ...opts }, 500, "labels");
+        },
+      },
       log: (...values: unknown[]): void => {
         this.check(1);
         if (this.frameLogs.length >= this.limits.logLines) return;
@@ -544,14 +703,15 @@ export class Runner {
     return {
       ok: this.error === undefined,
       plots,
-      hlines: [],
-      markers: [],
-      bg: [],
-      boxes: [],
-      lines: [],
-      labels: [],
+      hlines: [...this.hlines],
+      markers: [...this.markers],
+      bg: [...this.backgrounds.entries()],
+      boxes: [...this.boxes],
+      lines: [...this.lines],
+      labels: [...this.labels],
       alerts: this.alerts,
       logs: this.committedLogs,
+      warnings: this.warnings,
       ...(this.error ? { error: this.error } : {}),
     };
   }
