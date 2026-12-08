@@ -1123,3 +1123,44 @@ alerts, inbound webhook alerts, outbound webhooks, OpenAPI document. See
   390 px, and the Lighthouse accessibility + performance numbers for the terminal
   page. Facts and numbers only, no redesign proposals — the planner makes the UX
   spec from this. — `docs(ui): audit screenshots and measurements`
+
+## 34. Quick wins (owner's list, 2026-12-08; design in `docs/PRODUCT_ROADMAP.md`, phase 0)
+
+Before each step: read the code named; reproduce the bug or the missing behaviour in a
+test that fails first. Real chart component tests, not helper-only tests.
+
+- [ ] **34.1** Replay cut is dead: clicking a bar does nothing. Replay start code lives
+  in `src/pages/trading/replay-start.ts`, `replay-actions.ts`, `ReplayTransport.tsx`
+  and the `replayArming` flow in `ChartPanel.tsx`; `src/__tests__/replay-toolbar.test.tsx`
+  exists. First find why a click does not start replay (write the failing test on the
+  real chart with a stubbed lightweight-charts click event) and report the cause in
+  the end report. Required behaviour (all of it, with tests): (a) while armed, the
+  cursor is a scissors glyph; (b) a thick vertical line follows the pointer, snapped to
+  the centre of the bar under the pointer's x (the y position is irrelevant); (c) the
+  part of the chart right of the line is dimmed; (d) a click on a bar trims the series
+  to that bar and starts replay from it (same as the existing replay start); (e) Escape
+  or a second click on the replay button disarms and removes line, glyph and dimming;
+  (f) the same works on touch (tap). — `fix(replay): cut line, scissors cursor and
+  start on click`
+- [ ] **34.2** Watchlist from the symbol search. In the symbol search dialog every
+  result row shows a star/plus control that adds the symbol to the active watchlist
+  and a minus when it is already in it (same interaction as the interval favourites in
+  `timeframe-favorites.ts`: toggle without closing the dialog); the watchlist panel
+  rows get a remove control on hover. Tests: toggling adds and removes in the store and
+  persists through the kv driver; the control state follows the store; keyboard
+  (Enter on the control) works. — `feat(watchlist): add and remove from symbol search`
+- [ ] **34.3** Alerts tab in the side panel next to Order and Watchlist: one row per
+  alert with symbol, condition, interval, status (active, triggered, paused, error),
+  created and last-fired time; edit and delete buttons appear on row hover and on
+  keyboard focus; a button in the panel header opens the settings. Data comes from
+  the existing alert store (server alerts included). Tests: rows render from a fixture
+  of mixed alerts; delete asks nothing for one alert but is undoable for 5 s;
+  edit opens the existing alert dialog prefilled. — `feat(alerts): side panel tab`
+- [ ] **34.4** Clock at the bottom right of the chart: current time with seconds and
+  the timezone label (e.g. `14:03:27 UTC+3`); a click opens a dropdown to choose the
+  timezone (UTC, exchange time, local, and a searchable IANA list); the choice is
+  stored in the user prefs and drives the time axis and the crosshair time label.
+  Snapshots (`chart-snapshot.ts`) include time, date and timezone. Tests with fake
+  timers: the clock ticks every second; a DST boundary is displayed with the right
+  offset; the snapshot footer contains the three values. — `feat(chart): clock and
+  timezone selector`
