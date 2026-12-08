@@ -111,7 +111,13 @@ if (typeof WebSocket !== "function") {
 
 const wsUrl = `${base.replace(/^http/, "ws")}/ws`;
 // No cookie on an open network: `/ws` and the REST calls accept the address.
-const headers = cookie ? { cookie } : {};
+// `Origin` is what a browser always sends; the proxy must forward a `Host`
+// that matches it, or the API refuses the socket as cross-origin (the whole
+// terminal then stays disconnected while every other check still passes).
+const headers = {
+  ...(cookie ? { cookie } : {}),
+  origin: new URL(base).origin,
+};
 
 async function connect(url) {
   return new Promise((resolve, reject) => {
