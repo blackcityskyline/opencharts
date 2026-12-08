@@ -351,6 +351,17 @@ describe("ocd storage driver", () => {
     expect(server.records.get(key)).toEqual({ value: "new", rev: 1 });
   });
 
+  it("a stale read cannot undo a newer write", async () => {
+    const storage = createOcdStorage("http://ocd.test");
+    const key = "oc_indicators";
+    await storage.set(key, "new");
+    expect(server.records.get(key)?.rev).toBe(1);
+
+    // A GET that started before the write answers afterwards with the old body.
+    server.records.set(key, { value: "old", rev: 0 });
+    expect(await storage.get(key)).toBe("new");
+  });
+
   it("serves the cache when the server is unreachable", async () => {
     const storage = createOcdStorage("http://ocd.test");
     const key = "oc_indicators";
