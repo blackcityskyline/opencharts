@@ -1,0 +1,843 @@
+//! `BrokerAdapter`: everything a trading platform must answer, and a paper
+//! implementation of it (docs/ROADMAP.md → 36.1).
+//!
+//! The trait is deliberately small and synchronous: accounts, balance,
+//! positions, orders, place/modify/cancel/close, ticks in and events out. A real
+//! adapter owns its I/O (HTTP, websocket, token refresh); the server wraps it
+//! and persists what this crate computes. `PaperBroker` fills against the same
+//! tick the chart shows, so the trading UI and the trade manager can be built
+//! before any platform account exists.
+//!
+//! Scope: execution and bookkeeping of lots. Realised PnL, margin and equity
+//! stay at the starting balance — the trade journal and the account metrics of
+//! a real platform are the source of truth for money.
+
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+
+pub type AccountId = String;
+pub type PositionId = String;
+pub type OrderId = String;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    Buy,
+    Sell,
+}
+
+impl Side {
+    pub fn opposite(self) -> Side {
+        match self {
+            Side::Buy => Side::Sell,
+            Side::Sell => Side::Buy,
+        }
+    }
+
+    /// The price a position of this side closes at: a long sells the bid.
+    fn close_price(self, bid: f64, ask: f64) -> f64 {
+        match self {
+            Side::Buy => bid,
+            Side::Sell => ask,
+        }
+    }
+}
+
+/// One position per symbol (netting) or one per fill (hedging).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AccountingMode {
+    Hedging,
+    Netting,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OrderType {
+    Market,
+    Limit,
+    Stop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OrderStatus {
+    Working,
+    Filled,
+    Cancelled,
+    Rejected,
+}
+
+/// Whether quotes arrive by themselves or the server has to poll.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Delivery {
+    Stream,
+    Poll,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RateLimits {
+    pub per_second: u32,
+    pub per_minute: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Capabilities {
+    pub mode: AccountingMode,
+    pub partial_close: bool,
+    pub modify_sl_tp: bool,
+    pub delivery: Delivery,
+    /// How far back the platform serves candles, in days.
+    pub history_depth_days: u32,
+    pub rate_limits: RateLimits,
+    /// Equity, drawdown and margin come from the platform, not from us.
+    pub account_metrics: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Account {
+    pub id: AccountId,
+    pub label: String,
+    pub currency: String,
+    pub mode: AccountingMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Balance {
+    pub balance: f64,
+    pub equity: f64,
+    pub margin_used: f64,
+    pub free_margin: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Position {
+    pub id: PositionId,
+    pub symbol: String,
+    pub side: Side,
+    pub lots: f64,
+    pub entry: f64,
+    pub stop: Option<f64>,
+    pub take: Option<f64>,
+    pub opened_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Order {
+    pub id: OrderId,
+    pub symbol: String,
+    pub side: Side,
+    pub kind: OrderType,
+    pub lots: f64,
+    pub price: Option<f64>,
+    pub stop: Option<f64>,
+    pub take: Option<f64>,
+    pub status: OrderStatus,
+    pub created_at: i64,
+    pub filled_at: Option<i64>,
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OrderIntent {
+    pub symbol: String,
+    pub side: Side,
+    pub kind: OrderType,
+    pub lots: f64,
+    pub price: Option<f64>,
+    pub stop: Option<f64>,
+    pub take: Option<f64>,
+}
+
+/// Only the fields that are set change; the rest stay as they were.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct OrderPatch {
+    pub price: Option<f64>,
+    pub stop: Option<f64>,
+    pub take: Option<f64>,
+    pub lots: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PartClose {
+    pub position_id: PositionId,
+    pub lots: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlaceAck {
+    pub order_id: OrderId,
+    pub status: OrderStatus,
+    /// Set when the order filled at once (a market order on a known quote).
+    pub filled_price: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BrokerError {
+    UnknownAccount,
+    UnknownOrder,
+    /// The key was already used for a different intent.
+    IdempotencyReuseMismatch,
+    TooLarge,
+    NotSupported,
+    /// The platform (or the paper broker's own rules) refused the order.
+    Rejected(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CloseReason {
+    Partial,
+    Full,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum BrokerEvent {
+    Filled {
+        order_id: OrderId,
+        symbol: String,
+        side: Side,
+        price: f64,
+        lots: f64,
+        ts: i64,
+    },
+    Closed {
+        position_id: PositionId,
+        price: f64,
+        lots: f64,
+        reason: CloseReason,
+        ts: i64,
+    },
+    Cancelled {
+        order_id: OrderId,
+        ts: i64,
+    },
+    /// A refusal is a fact to report, never a panic.
+    Rejected {
+        idempotency_key: String,
+        reason: String,
+        ts: i64,
+    },
+    Disconnected {
+        reason: String,
+        ts: i64,
+    },
+}
+
+pub trait BrokerAdapter {
+    fn capabilities(&self) -> Capabilities;
+    fn accounts(&self) -> Vec<Account>;
+    fn balance(&self, account: &str) -> Option<Balance>;
+    fn positions(&self, account: &str) -> Vec<Position>;
+    fn orders(&self, account: &str) -> Vec<Order>;
+    fn place(
+        &mut self,
+        account: &str,
+        intent: &OrderIntent,
+        idempotency_key: &str,
+    ) -> Result<PlaceAck, BrokerError>;
+    fn modify(&mut self, account: &str, id: &str, patch: &OrderPatch) -> Result<(), BrokerError>;
+    fn cancel(&mut self, account: &str, id: &str) -> Result<(), BrokerError>;
+    fn close(&mut self, account: &str, part: &PartClose) -> Result<(), BrokerError>;
+    /// Everything that happened since the last call, oldest first.
+    fn events(&mut self) -> Vec<BrokerEvent>;
+    /// A new quote: fills working orders. Ignored by a polling adapter whose
+    /// server does the polling itself.
+    fn on_tick(&mut self, symbol: &str, bid: f64, ask: f64);
+}
+
+/// In-memory broker that fills on the tick bus. State serialises to JSON, so
+/// `ocd` can keep it in sqlite and survive a restart.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaperBroker {
+    capabilities: Capabilities,
+    account: Account,
+    balance: Balance,
+    orders: Vec<Order>,
+    positions: Vec<Position>,
+    events: Vec<BrokerEvent>,
+    /// idempotency key → order id.
+    seen: HashMap<String, String>,
+    /// symbol → (bid, ask).
+    quotes: HashMap<String, (f64, f64)>,
+    now: i64,
+    next_id: u64,
+}
+
+impl PaperBroker {
+    fn new(mode: AccountingMode, id: &str, label: &str, balance: f64) -> Self {
+        PaperBroker {
+            capabilities: Capabilities {
+                mode,
+                partial_close: true,
+                modify_sl_tp: true,
+                delivery: Delivery::Stream,
+                history_depth_days: 3650,
+                rate_limits: RateLimits {
+                    per_second: 0,
+                    per_minute: 0,
+                },
+                account_metrics: true,
+            },
+            account: Account {
+                id: id.to_owned(),
+                label: label.to_owned(),
+                currency: "USD".to_owned(),
+                mode,
+            },
+            balance: Balance {
+                balance,
+                equity: balance,
+                margin_used: 0.0,
+                free_margin: balance,
+            },
+            orders: Vec::new(),
+            positions: Vec::new(),
+            events: Vec::new(),
+            seen: HashMap::new(),
+            quotes: HashMap::new(),
+            now: 0,
+            next_id: 0,
+        }
+    }
+
+    pub fn hedging(id: &str, label: &str, balance: f64) -> Self {
+        Self::new(AccountingMode::Hedging, id, label, balance)
+    }
+
+    pub fn netting(id: &str, label: &str, balance: f64) -> Self {
+        Self::new(AccountingMode::Netting, id, label, balance)
+    }
+
+    /// The clock the events carry. Tests and the server set it from the tick.
+    pub fn set_time(&mut self, ts: i64) {
+        self.now = ts;
+    }
+
+    /// A dropped connection: report it, keep the book.
+    pub fn simulate_disconnect(&mut self, reason: &str) {
+        self.events.push(BrokerEvent::Disconnected {
+            reason: reason.to_owned(),
+            ts: self.now,
+        });
+    }
+
+    fn id(&mut self, prefix: &str) -> String {
+        self.next_id += 1;
+        format!("{prefix}{}", self.next_id)
+    }
+
+    fn quote(&self, symbol: &str) -> Option<(f64, f64)> {
+        self.quotes.get(symbol).copied()
+    }
+
+    fn reject(&mut self, key: &str, reason: impl Into<String>) -> BrokerError {
+        let reason = reason.into();
+        self.events.push(BrokerEvent::Rejected {
+            idempotency_key: key.to_owned(),
+            reason: reason.clone(),
+            ts: self.now,
+        });
+        BrokerError::Rejected(reason)
+    }
+
+    /// The price this order would fill at right now, when the market has
+    /// reached it: a buy pays the ask, a sell hits the bid. A market order is
+    /// always reached, so one that arrived before the first quote fills on it.
+    fn fill_price(&self, order: &Order) -> Option<f64> {
+        if order.kind == OrderType::Market {
+            return self.market_price(order.side, &order.symbol);
+        }
+        let (bid, ask) = self.quote(&order.symbol)?;
+        let (market, wanted) = match (order.side, order.kind) {
+            (Side::Buy, OrderType::Limit) => (ask, order.price?),
+            (Side::Sell, OrderType::Limit) => (bid, order.price?),
+            (Side::Buy, OrderType::Stop) => (ask, order.price?),
+            (Side::Sell, OrderType::Stop) => (bid, order.price?),
+            (_, OrderType::Market) => (0.0, 0.0),
+        };
+        let reached = match (order.kind, order.side) {
+            (OrderType::Limit, Side::Buy) => ask <= wanted,
+            (OrderType::Limit, Side::Sell) => bid >= wanted,
+            (OrderType::Stop, Side::Buy) => ask >= wanted,
+            (OrderType::Stop, Side::Sell) => bid <= wanted,
+            _ => false,
+        };
+        reached.then_some(market)
+    }
+
+    fn market_price(&self, side: Side, symbol: &str) -> Option<f64> {
+        let (bid, ask) = self.quote(symbol)?;
+        Some(match side {
+            Side::Buy => ask,
+            Side::Sell => bid,
+        })
+    }
+
+    /// Apply a fill: hedging opens a new position, netting grows, reduces or
+    /// flips the one position of that symbol.
+    fn apply_fill(&mut self, order: &Order, price: f64) {
+        if self.capabilities.mode == AccountingMode::Hedging {
+            let id = self.id("p");
+            self.positions.push(Position {
+                id,
+                symbol: order.symbol.clone(),
+                side: order.side,
+                lots: order.lots,
+                entry: price,
+                stop: order.stop,
+                take: order.take,
+                opened_at: self.now,
+            });
+            return;
+        }
+
+        let Some(index) = self
+            .positions
+            .iter()
+            .position(|position| position.symbol == order.symbol)
+        else {
+            let id = self.id("p");
+            self.positions.push(Position {
+                id,
+                symbol: order.symbol.clone(),
+                side: order.side,
+                lots: order.lots,
+                entry: price,
+                stop: order.stop,
+                take: order.take,
+                opened_at: self.now,
+            });
+            return;
+        };
+
+        let (closed, position_id, empty) = {
+            let position = &mut self.positions[index];
+            if position.side == order.side {
+                let total = position.lots + order.lots;
+                position.entry = (position.entry * position.lots + price * order.lots) / total;
+                position.lots = total;
+                return;
+            }
+            // Opposite side: close as much as there is, then flip the rest.
+            let closed = position.lots.min(order.lots);
+            position.lots -= closed;
+            (closed, position.id.clone(), position.lots <= 1e-9)
+        };
+        self.events.push(BrokerEvent::Closed {
+            position_id,
+            price,
+            lots: closed,
+            reason: CloseReason::Partial,
+            ts: self.now,
+        });
+        if empty {
+            self.positions.remove(index);
+        }
+        let remainder = order.lots - closed;
+        if remainder > 1e-9 {
+            let id = self.id("p");
+            self.positions.push(Position {
+                id,
+                symbol: order.symbol.clone(),
+                side: order.side,
+                lots: remainder,
+                entry: price,
+                stop: order.stop,
+                take: order.take,
+                opened_at: self.now,
+            });
+        }
+    }
+
+    fn fill(&mut self, order_id: &str, price: f64) {
+        let Some(order) = self
+            .orders
+            .iter_mut()
+            .find(|order| order.id == order_id && order.status == OrderStatus::Working)
+        else {
+            return;
+        };
+        order.status = OrderStatus::Filled;
+        order.filled_at = Some(self.now);
+        let filled = order.clone();
+        self.events.push(BrokerEvent::Filled {
+            order_id: filled.id.clone(),
+            symbol: filled.symbol.clone(),
+            side: filled.side,
+            price,
+            lots: filled.lots,
+            ts: self.now,
+        });
+        self.apply_fill(&filled, price);
+    }
+
+    fn account_ok(&self, account: &str) -> bool {
+        account == self.account.id
+    }
+}
+
+impl BrokerAdapter for PaperBroker {
+    fn capabilities(&self) -> Capabilities {
+        self.capabilities
+    }
+
+    fn accounts(&self) -> Vec<Account> {
+        vec![self.account.clone()]
+    }
+
+    fn balance(&self, account: &str) -> Option<Balance> {
+        self.account_ok(account).then(|| self.balance.clone())
+    }
+
+    fn positions(&self, account: &str) -> Vec<Position> {
+        if self.account_ok(account) {
+            self.positions.clone()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn orders(&self, account: &str) -> Vec<Order> {
+        if self.account_ok(account) {
+            self.orders.clone()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn place(
+        &mut self,
+        account: &str,
+        intent: &OrderIntent,
+        idempotency_key: &str,
+    ) -> Result<PlaceAck, BrokerError> {
+        if !self.account_ok(account) {
+            return Err(BrokerError::UnknownAccount);
+        }
+        if let Some(order_id) = self.seen.get(idempotency_key) {
+            let order = self
+                .orders
+                .iter()
+                .find(|order| &order.id == order_id)
+                .ok_or(BrokerError::UnknownOrder)?;
+            return Ok(PlaceAck {
+                order_id: order.id.clone(),
+                status: order.status,
+                filled_price: None,
+            });
+        }
+        if !intent.lots.is_finite() || intent.lots <= 0.0 {
+            return Err(self.reject(idempotency_key, "lots must be positive"));
+        }
+        if intent.kind != OrderType::Market && intent.price.is_none() {
+            return Err(self.reject(idempotency_key, "a working order needs a price"));
+        }
+
+        let order_id = self.id("o");
+        let order = Order {
+            id: order_id.clone(),
+            symbol: intent.symbol.clone(),
+            side: intent.side,
+            kind: intent.kind,
+            lots: intent.lots,
+            price: intent.price,
+            stop: intent.stop,
+            take: intent.take,
+            status: OrderStatus::Working,
+            created_at: self.now,
+            filled_at: None,
+            idempotency_key: idempotency_key.to_owned(),
+        };
+
+        let immediate = self.fill_price(&order);
+        if let Some(price) = immediate {
+            // Push it as working and let `fill` own the transition, so the
+            // fill event and the position come from one code path.
+            self.orders.push(order);
+            self.seen
+                .insert(idempotency_key.to_owned(), order_id.clone());
+            self.fill(&order_id, price);
+            return Ok(PlaceAck {
+                order_id,
+                status: OrderStatus::Filled,
+                filled_price: Some(price),
+            });
+        }
+
+        self.orders.push(order);
+        self.seen
+            .insert(idempotency_key.to_owned(), order_id.clone());
+        Ok(PlaceAck {
+            order_id,
+            status: OrderStatus::Working,
+            filled_price: None,
+        })
+    }
+
+    fn modify(&mut self, account: &str, id: &str, patch: &OrderPatch) -> Result<(), BrokerError> {
+        if !self.account_ok(account) {
+            return Err(BrokerError::UnknownAccount);
+        }
+        if let Some(lots) = patch.lots {
+            if lots <= 0.0 {
+                return Err(self.reject(id, "lots must be positive"));
+            }
+        }
+        if let Some(order) = self
+            .orders
+            .iter_mut()
+            .find(|order| order.id == id && order.status == OrderStatus::Working)
+        {
+            if let Some(price) = patch.price {
+                order.price = Some(price);
+            }
+            if patch.stop.is_some() {
+                order.stop = patch.stop;
+            }
+            if patch.take.is_some() {
+                order.take = patch.take;
+            }
+            if let Some(lots) = patch.lots {
+                order.lots = lots;
+            }
+            return Ok(());
+        }
+        if let Some(position) = self.positions.iter_mut().find(|position| position.id == id) {
+            if patch.stop.is_some() {
+                position.stop = patch.stop;
+            }
+            if patch.take.is_some() {
+                position.take = patch.take;
+            }
+            return Ok(());
+        }
+        Err(BrokerError::UnknownOrder)
+    }
+
+    fn cancel(&mut self, account: &str, id: &str) -> Result<(), BrokerError> {
+        if !self.account_ok(account) {
+            return Err(BrokerError::UnknownAccount);
+        }
+        let Some(order) = self
+            .orders
+            .iter_mut()
+            .find(|order| order.id == id && order.status == OrderStatus::Working)
+        else {
+            return Err(BrokerError::UnknownOrder);
+        };
+        order.status = OrderStatus::Cancelled;
+        self.events.push(BrokerEvent::Cancelled {
+            order_id: id.to_owned(),
+            ts: self.now,
+        });
+        Ok(())
+    }
+
+    fn close(&mut self, account: &str, part: &PartClose) -> Result<(), BrokerError> {
+        if !self.account_ok(account) {
+            return Err(BrokerError::UnknownAccount);
+        }
+        let Some(index) = self
+            .positions
+            .iter()
+            .position(|position| position.id == part.position_id)
+        else {
+            return Err(BrokerError::UnknownOrder);
+        };
+        let (side, symbol, open, entry) = {
+            let position = &self.positions[index];
+            (
+                position.side,
+                position.symbol.clone(),
+                position.lots,
+                position.entry,
+            )
+        };
+        if part.lots <= 0.0 || part.lots > open + 1e-9 {
+            // A refusal is still an event: the UI shows it, the book is intact.
+            self.events.push(BrokerEvent::Rejected {
+                idempotency_key: format!("close:{}", part.position_id),
+                reason: "the close is larger than the position".to_owned(),
+                ts: self.now,
+            });
+            return Err(BrokerError::TooLarge);
+        }
+        let (bid, ask) = self.quote(&symbol).unwrap_or((entry, entry));
+        let price = side.close_price(bid, ask);
+        let lots = part.lots.min(open);
+        let position_id = part.position_id.clone();
+        self.positions[index].lots -= lots;
+        let reason = if self.positions[index].lots <= 1e-9 {
+            self.positions.remove(index);
+            CloseReason::Full
+        } else {
+            CloseReason::Partial
+        };
+        self.events.push(BrokerEvent::Closed {
+            position_id,
+            price,
+            lots,
+            reason,
+            ts: self.now,
+        });
+        Ok(())
+    }
+
+    fn events(&mut self) -> Vec<BrokerEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    fn on_tick(&mut self, symbol: &str, bid: f64, ask: f64) {
+        self.quotes.insert(symbol.to_owned(), (bid, ask));
+        let ready: Vec<(String, f64)> = self
+            .orders
+            .iter()
+            .filter(|order| order.status == OrderStatus::Working)
+            .filter_map(|order| {
+                self.fill_price(order)
+                    .map(|price| (order.id.clone(), price))
+            })
+            .collect();
+        for (order_id, price) in ready {
+            self.fill(&order_id, price);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_buy_pays_the_ask_and_a_sell_hits_the_bid() {
+        let mut broker = PaperBroker::hedging("demo", "Demo", 10_000.0);
+        broker.on_tick("EURUSD", 1.1000, 1.1002);
+        let buy = broker
+            .place(
+                "demo",
+                &OrderIntent {
+                    symbol: "EURUSD".into(),
+                    side: Side::Buy,
+                    kind: OrderType::Market,
+                    lots: 1.0,
+                    price: None,
+                    stop: None,
+                    take: None,
+                },
+                "b",
+            )
+            .unwrap();
+        assert_eq!(buy.filled_price, Some(1.1002));
+        let sell = broker
+            .place(
+                "demo",
+                &OrderIntent {
+                    symbol: "EURUSD".into(),
+                    side: Side::Sell,
+                    kind: OrderType::Market,
+                    lots: 1.0,
+                    price: None,
+                    stop: None,
+                    take: None,
+                },
+                "s",
+            )
+            .unwrap();
+        assert_eq!(sell.filled_price, Some(1.1000));
+    }
+
+    #[test]
+    fn a_market_order_before_the_first_tick_waits_for_one() {
+        let mut broker = PaperBroker::netting("demo", "Demo", 10_000.0);
+        let ack = broker
+            .place(
+                "demo",
+                &OrderIntent {
+                    symbol: "EURUSD".into(),
+                    side: Side::Buy,
+                    kind: OrderType::Market,
+                    lots: 1.0,
+                    price: None,
+                    stop: None,
+                    take: None,
+                },
+                "wait",
+            )
+            .unwrap();
+        assert_eq!(ack.status, OrderStatus::Working);
+        broker.on_tick("EURUSD", 1.1, 1.1001);
+        assert_eq!(broker.positions("demo")[0].entry, 1.1001);
+        assert!(broker
+            .events()
+            .iter()
+            .any(|event| matches!(event, BrokerEvent::Filled { .. })));
+    }
+
+    #[test]
+    fn state_round_trips_through_json() {
+        let mut broker = PaperBroker::netting("demo", "Demo", 10_000.0);
+        broker.on_tick("EURUSD", 1.1, 1.1001);
+        broker
+            .place(
+                "demo",
+                &OrderIntent {
+                    symbol: "EURUSD".into(),
+                    side: Side::Buy,
+                    kind: OrderType::Market,
+                    lots: 0.5,
+                    price: None,
+                    stop: None,
+                    take: None,
+                },
+                "persist",
+            )
+            .unwrap();
+        let json = serde_json::to_string(&broker).unwrap();
+        let mut restored: PaperBroker = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.positions("demo").len(), 1);
+        // The idempotency table survived: a replay still does not duplicate.
+        let replay = restored
+            .place(
+                "demo",
+                &OrderIntent {
+                    symbol: "EURUSD".into(),
+                    side: Side::Buy,
+                    kind: OrderType::Market,
+                    lots: 0.5,
+                    price: None,
+                    stop: None,
+                    take: None,
+                },
+                "persist",
+            )
+            .unwrap();
+        assert_eq!(replay.order_id, "o1");
+        assert_eq!(restored.positions("demo")[0].lots, 0.5);
+    }
+
+    #[test]
+    fn a_netting_sell_beyond_the_position_flips_it() {
+        let mut broker = PaperBroker::netting("demo", "Demo", 10_000.0);
+        broker.on_tick("EURUSD", 1.1, 1.1001);
+        let intent = |side: Side, lots: f64| OrderIntent {
+            symbol: "EURUSD".into(),
+            side,
+            kind: OrderType::Market,
+            lots,
+            price: None,
+            stop: None,
+            take: None,
+        };
+        broker.place("demo", &intent(Side::Buy, 1.0), "a").unwrap();
+        broker.place("demo", &intent(Side::Sell, 1.5), "b").unwrap();
+        let positions = broker.positions("demo");
+        assert_eq!(positions.len(), 1);
+        assert_eq!(positions[0].side, Side::Sell);
+        assert_eq!(positions[0].lots, 0.5);
+    }
+}
