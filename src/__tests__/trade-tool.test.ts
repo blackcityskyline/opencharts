@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { DEFAULT_TRADE_PLAN } from "../lib/trade-plan.ts";
 import {
   initialTradeToolState,
   reduceTradeTool,
@@ -207,5 +208,89 @@ describe("RR and risk", () => {
     expect(snapToTick(1.09534, 0.0001)).toBe(1.0953);
     expect(snapToTick(2650.0149, 0.01)).toBe(2650.01);
     expect(snapToTick(60000.3, 0.5)).toBe(60000.5);
+  });
+});
+
+describe("a plan removes the take click", () => {
+  const PLAN_CONFIG: TradeToolConfig = { ...CONFIG, plan: DEFAULT_TRADE_PLAN };
+
+  it("takes one click for a planned market order", () => {
+    let state = run([{ type: "arm", kind: "market" }, { type: "price", price: 1.095 }], PLAN_CONFIG);
+    expect(state.phase).toBe("armed");
+
+    state = reduceTradeTool(state, { type: "click" }, PLAN_CONFIG);
+    expect(state.phase).toBe("ready");
+    // 3R from 1.1000: 1.1000 + 3 x 0.0050 = 1.1150.
+    expect(state.intent).toEqual({ side: "long", type: "market", stop: 1.095, take: 1.115, lots: 0.2 });
+  });
+
+  it("takes two clicks for a planned limit order", () => {
+    let state = run(
+      [
+        { type: "arm", kind: "limit" },
+        { type: "price", price: 1.098 },
+        { type: "click" },
+      ],
+      PLAN_CONFIG,
+    );
+    expect(state.phase).toBe("entry");
+
+    state = reduceTradeTool(state, { type: "price", price: 1.093 }, PLAN_CONFIG);
+    state = reduceTradeTool(state, { type: "click" }, PLAN_CONFIG);
+    expect(state.phase).toBe("ready");
+    expect(state.intent).toEqual({
+      side: "long",
+      type: "limit",
+      entry: 1.098,
+      stop: 1.093,
+      take: 1.113,
+      lots: 0.2,
+    });
+  });
+
+  it("mirrors the plan take for a short", () => {
+    const state = run(
+      [{ type: "arm", kind: "market" }, { type: "price", price: 1.105 }, { type: "click" }],
+      PLAN_CONFIG,
+    );
+    expect(state.intent).toMatchObject({ side: "short", stop: 1.105, take: 1.085 });
+  });
+
+  it("still needs two and three clicks without a plan", () => {
+    let market = run([{ type: "arm", kind: "market" }, { type: "price", price: 1.095 }, { type: "click" }]);
+    expect(market.phase).toBe("stop");
+    market = reduceTradeTool(market, { type: "price", price: 1.11 }, CONFIG);
+    market = reduceTradeTool(market, { type: "click" }, CONFIG);
+    expect(market.phase).toBe("ready");
+
+    let limit = run([
+      { type: "arm", kind: "limit" },
+      { type: "price", price: 1.098 },
+      { type: "click" },
+    ]);
+    expect(limit.phase).toBe("entry");
+    limit = reduceTradeTool(limit, { type: "price", price: 1.093 }, CONFIG);
+    limit = reduceTradeTool(limit, { type: "click" }, CONFIG);
+    expect(limit.phase).toBe("stop");
+    limit = reduceTradeTool(limit, { type: "price", price: 1.108 }, CONFIG);
+    limit = reduceTradeTool(limit, { type: "click" }, CONFIG);
+    expect(limit.phase).toBe("ready");
+  });
+});
+
+describe("fixed lots", () => {
+  it("previews the real risk of the chosen size", () => {
+    let state = run([{ type: "arm", kind: "market" }, { type: "price", price: 1.095 }]);
+    state = reduceTradeTool(
+      state,
+      { type: "setRisk", risk: { kind: "fixedLots", value: 0.5, base: "balance" } },
+      CONFIG,
+    );
+    // 0.5 lots x 50 ticks x $10 = $250, and that is the risk shown.
+    expect(state.preview).toMatchObject({
+      lots: 0.5,
+      riskAmount: 250,
+      actualRisk: 250,
+    });
   });
 });

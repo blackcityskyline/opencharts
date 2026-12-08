@@ -11,6 +11,9 @@ use serde::Deserialize;
 pub enum RiskKind {
     Percent,
     Amount,
+    /// `value` is the lot size; the real risk is what it reports.
+    #[serde(rename = "fixedLots")]
+    FixedLots,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -126,20 +129,6 @@ pub fn size_position(input: &SizingInput) -> SizingResult {
     }
     let stop_ticks = round6(ticks) + input.spread_ticks.unwrap_or(0.0);
 
-    let risk_amount = match input.risk.kind {
-        RiskKind::Percent => {
-            let base = match input.risk.base {
-                RiskBase::Equity => input.equity,
-                RiskBase::Balance => input.balance,
-            };
-            input.risk.value / 100.0 * base
-        }
-        RiskKind::Amount => input.risk.value,
-    };
-    if !risk_amount.is_finite() {
-        return SizingResult::Err(SizingError::InvalidSpec);
-    }
-
     let risk_per_lot =
         stop_ticks * spec.tick_value + input.commission_per_lot_round_turn.unwrap_or(0.0);
     if !risk_per_lot.is_finite() || risk_per_lot <= 0.0 {
@@ -149,11 +138,38 @@ pub fn size_position(input: &SizingInput) -> SizingResult {
         return SizingResult::Err(SizingError::InvalidSpec);
     }
 
-    // Floor, not round: the epsilon only undoes binary noise on a whole step.
-    let steps = (risk_amount / risk_per_lot / spec.lot_step + 1e-9).floor();
     let decimals = step_decimals(spec.lot_step);
     let scale = 10f64.powi(decimals);
-    let lots = round6((steps * spec.lot_step * scale).round() / scale);
+    let to_step = |raw: f64| round6((raw * scale).round() / scale);
+
+    let (lots, risk_amount) = match input.risk.kind {
+        RiskKind::FixedLots => {
+            // The trader picked the size; the preview reports what it risks.
+            if !input.risk.value.is_finite() || input.risk.value <= 0.0 {
+                return SizingResult::Err(SizingError::InvalidSpec);
+            }
+            let lots = to_step((input.risk.value / spec.lot_step + 1e-9).floor() * spec.lot_step);
+            (lots, lots * risk_per_lot)
+        }
+        RiskKind::Percent | RiskKind::Amount => {
+            let risk_amount = match input.risk.kind {
+                RiskKind::Percent => {
+                    let base = match input.risk.base {
+                        RiskBase::Equity => input.equity,
+                        RiskBase::Balance => input.balance,
+                    };
+                    input.risk.value / 100.0 * base
+                }
+                _ => input.risk.value,
+            };
+            if !risk_amount.is_finite() {
+                return SizingResult::Err(SizingError::InvalidSpec);
+            }
+            // Floor, not round: the epsilon only undoes binary noise on a step.
+            let steps = (risk_amount / risk_per_lot / spec.lot_step + 1e-9).floor();
+            (to_step(steps * spec.lot_step), risk_amount)
+        }
+    };
 
     if lots + 1e-12 < spec.min_lot {
         return SizingResult::Err(SizingError::BelowMinLot);

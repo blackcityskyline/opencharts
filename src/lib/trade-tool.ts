@@ -5,6 +5,7 @@ import {
   type SizingErrorCode,
   type SizingRisk,
 } from "./sizing.ts";
+import { planLevels, type TradePlan } from "./trade-plan.ts";
 
 /**
  * Magic entry: the chart-side state machine, no React, no chart.
@@ -53,6 +54,11 @@ export interface TradeToolConfig {
   accountCurrency: string;
   spreadTicks?: number;
   commissionPerLotRoundTurn?: number;
+  /**
+   * A saved scheme: its take replaces the take click, so a market order needs
+   * one click and a limit two. Partials and BE belong to the server manager.
+   */
+  plan?: TradePlan;
 }
 
 export interface TradeToolState {
@@ -274,10 +280,20 @@ export function reduceTradeTool(
             error: "wrong_side",
           };
         }
-        return refresh(
-          { ...state, stop: pointer, phase: "stop", level: "take", error: null },
-          cfg,
-        );
+        const next = { ...state, stop: pointer, phase: "stop" as const, level: "take" as const, error: null };
+        if (!cfg.plan) return refresh(next, cfg);
+        // The plan owns the take: no extra click, and its R decides the price.
+        const sized = previewOf(entry, pointer, null, state.risk, cfg);
+        if (sized.lots != null) {
+          next.take = planLevels(cfg.plan, {
+            side: derived.side,
+            entry,
+            stop: pointer,
+            lots: sized.lots,
+            spec: cfg.spec,
+          }).take.price;
+        }
+        return finish(refresh(next, cfg), cfg);
       }
 
       if (state.level === "take") {

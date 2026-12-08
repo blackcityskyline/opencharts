@@ -9,12 +9,15 @@
  * than the budget but never higher.
  */
 
-export type RiskKind = "percent" | "amount";
+export type RiskKind = "percent" | "amount" | "fixedLots";
 export type RiskBase = "balance" | "equity";
 
 export interface SizingRisk {
   kind: RiskKind;
-  /** Percent of the base, or an amount in the account currency. */
+  /**
+   * Percent of the base, an amount in the account currency, or — for
+   * `fixedLots` — the lot size itself, whose real risk is reported back.
+   */
   value: number;
   /** Only read for `percent`. */
   base: RiskBase;
@@ -99,12 +102,6 @@ export function sizePosition(input: SizingInput): SizingResult {
   }
   const stopTicks = round6(ticks) + (input.spreadTicks ?? 0);
 
-  const riskAmount =
-    risk.kind === "percent"
-      ? (risk.value / 100) * (risk.base === "equity" ? input.equity : input.balance)
-      : risk.value;
-  if (!Number.isFinite(riskAmount)) return { ok: false, error: "invalid_spec" };
-
   const riskPerLot =
     stopTicks * spec.tickValue + (input.commissionPerLotRoundTurn ?? 0);
   if (!(riskPerLot > 0) || !Number.isFinite(riskPerLot)) {
@@ -114,11 +111,29 @@ export function sizePosition(input: SizingInput): SizingResult {
     return { ok: false, error: "invalid_spec" };
   }
 
-  // Floor, not round: the epsilon only undoes binary noise on a whole step.
-  const steps = Math.floor(riskAmount / riskPerLot / spec.lotStep + 1e-9);
   const decimals = stepDecimals(spec.lotStep);
   const scale = 10 ** decimals;
-  const lots = round6((Math.round(steps * spec.lotStep * scale) / scale));
+  const toStep = (raw: number) => round6(Math.round(raw * scale) / scale);
+
+  let lots: number;
+  let riskAmount: number;
+  if (risk.kind === "fixedLots") {
+    // The trader picked the size; the preview reports what it really risks.
+    if (!(risk.value > 0) || !Number.isFinite(risk.value)) {
+      return { ok: false, error: "invalid_spec" };
+    }
+    lots = toStep(Math.floor(risk.value / spec.lotStep + 1e-9) * spec.lotStep);
+    riskAmount = lots * riskPerLot;
+  } else {
+    riskAmount =
+      risk.kind === "percent"
+        ? (risk.value / 100) * (risk.base === "equity" ? input.equity : input.balance)
+        : risk.value;
+    if (!Number.isFinite(riskAmount)) return { ok: false, error: "invalid_spec" };
+    // Floor, not round: the epsilon only undoes binary noise on a whole step.
+    const steps = Math.floor(riskAmount / riskPerLot / spec.lotStep + 1e-9);
+    lots = toStep(steps * spec.lotStep);
+  }
 
   if (lots + 1e-12 < spec.minLot) return { ok: false, error: "below_min_lot" };
   if (lots > spec.maxLot + 1e-12) return { ok: false, error: "above_max_lot" };
