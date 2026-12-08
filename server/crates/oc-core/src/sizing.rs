@@ -100,12 +100,12 @@ pub enum SizingResult {
 }
 
 /// Six decimals is plenty for money and keeps both languages bit-equal.
-fn round6(value: f64) -> f64 {
+pub(crate) fn round6(value: f64) -> f64 {
     (value * 1e6).round() / 1e6
 }
 
 /// Decimal places of a lot step (0.001 → 3), by repeated scaling.
-fn step_decimals(step: f64) -> i32 {
+pub(crate) fn step_decimals(step: f64) -> i32 {
     let mut decimals = 0;
     let mut scaled = step;
     while decimals < 8 && (scaled.round() - scaled).abs() > 1e-9 {

@@ -3,3 +3,4 @@
 
 pub mod alerts;
 pub mod sizing;
+pub mod tradeplan;
