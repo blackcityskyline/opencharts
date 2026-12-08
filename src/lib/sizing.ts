@@ -79,7 +79,7 @@ function round6(value: number): number {
 }
 
 /** Decimal places of a lot step (0.001 → 3), by repeated scaling. */
-function stepDecimals(step: number): number {
+export function stepDecimals(step: number): number {
   let decimals = 0;
   let scaled = step;
   while (decimals < 8 && Math.abs(Math.round(scaled) - scaled) > 1e-9) {
