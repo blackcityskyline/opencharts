@@ -1219,3 +1219,41 @@ test that fails first. Real chart component tests, not helper-only tests.
   MARKET needs two clicks (stop, take) and LIMIT three. `sizing.mode: "fixedLots"` added to
   35.1 and 35.2 (the preview shows the real risk of the fixed size). Tests for every click
   count above. — `feat(trading): plan-aware magic entry`
+
+## 36. Broker contract and platform spikes (design: `docs/PLATFORMS.md`)
+
+Spikes use a real demo or trial account per platform. Credentials go to `deploy/.env.api`
+on the box as `OCD_SPIKE_<PLATFORM>_*` and never into the repo, logs or fixtures. A
+spike step that finds the variables missing writes `> blocked:` and the agent moves on.
+
+- [ ] **36.1** `BrokerAdapter` contract, no platform needed. In `oc-core`/`ocd`: trait
+  with `capabilities()` (`hedging|netting`, `partial_close`, `modify_sl_tp`, `stream`
+  or `poll`, `history_depth`, `rate_limits`, `account_metrics`), `accounts()`, `balance()`,
+  `positions()`, `orders()`, `place(intent, idempotency_key)`, `modify`, `cancel`,
+  `close(part)`, and an event stream (fills, closes, rejections, disconnects). A
+  `PaperBroker` implements it (in memory plus sqlite), fills on the tick bus with the
+  spread, supports both hedging and netting modes. Tests: the contract is exercised by
+  one shared suite run against `PaperBroker`; idempotency key reuse never duplicates an
+  order; a rejection is an event, not a panic. — `feat(ocd): broker adapter contract and
+  paper broker`
+- [ ] **36.2** TradeLocker read-only spike (needs `OCD_SPIKE_TRADELOCKER_{EMAIL,PASSWORD,
+  SERVER,ENV}`): login and refresh, `all-accounts`, balance, symbols, `/trade/history` for
+  EURUSD M5, `/trade/quotes`, `/trade/config` limits; try the Streams API socket with the
+  same token and report whether it works for this account. Capture real responses into
+  `server/fixtures/tradelocker/` (secrets redacted, decimals as they come). Update
+  `docs/PLATFORMS.md` with facts and the capability flags. No trading calls. —
+  `docs(tradelocker): read-only spike`
+- [ ] **36.3** DXtrade read-only spike (`OCD_SPIKE_DXTRADE_{LOGIN,PASSWORD,BASE_URL}`):
+  login, ping keep-alive, accounts and metrics, the `/md` WebSocket and the account
+  metrics push (equity, drawdown, margin), history query, observed rate limits.
+  Fixtures and `docs/PLATFORMS.md` as above. — `docs(dxtrade): read-only spike`
+- [ ] **36.4** Match-Trader read-only spike (`OCD_SPIKE_MATCHTRADER_*`): the real login
+  form (what the credentials are), `Get Platform Details`, `Market Watch`, `Get Symbols`,
+  `Get Candles`, balance, positions; report whether the account has API access at all and
+  whether any quote stream exists. Fixtures and `docs/PLATFORMS.md` as above. —
+  `docs(matchtrader): read-only spike`
+- [ ] **36.5** After each spike that works: implement its `BrokerAdapter` read side
+  (accounts, balance, positions, orders, candles, quotes by streaming or budgeted
+  polling) against the fixtures, in its own commit per platform. Trading calls come only
+  after the trading-safety foundation (`PRODUCT_ROADMAP.md`, phase 1) exists. —
+  `feat(ocd): <platform> read-only adapter`
