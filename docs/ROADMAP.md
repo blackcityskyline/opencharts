@@ -915,7 +915,7 @@ test notifications and use the market-data proxy. The steps below keep the cheap
 protections that remain (same-origin checks) so that a web page opened on any LAN
 device cannot drive the API.
 
-- [ ] **29.1** `OCD_OPEN_NETS` (comma-separated CIDRs, default empty = today's
+- [x] **29.1** `OCD_OPEN_NETS` (comma-separated CIDRs, default empty = today's
   behaviour). A request whose real client IP is inside one of them is authenticated
   without a cookie: guarded routes and the `/ws` upgrade accept it, `GET /api/me`
   answers `200 {"auth":"network","ip":"<client ip>"}`, and the client never shows
@@ -926,7 +926,7 @@ device cannot drive the API.
   spoofed `X-Real-IP` from an untrusted peer is ignored, `/ws` opens for an in-net
   client, `/api/me` carries the ip, the login-gate test (23.1) still passes for an
   out-of-net client. — `feat(server): trusted networks need no login`
-- [ ] **29.2** Same-origin guard (there is no SameSite cookie to lean on for open
+- [x] **29.2** Same-origin guard (there is no SameSite cookie to lean on for open
   networks). State-changing methods (`PUT`, `POST`, `DELETE`) are refused with
   `403 {"error":{"code":"cross_origin"}}` when `Origin` is present and its host
   differs from `Host`, or when `Sec-Fetch-Site` is `cross-site`; requests without
@@ -936,7 +936,7 @@ device cannot drive the API.
   kv PUT and on `/ws` → 403; same-origin and no-Origin → ok; two test notifications
   in 3 s → the second is 429. — `fix(server): cross-origin requests cannot drive
   the api`
-- [ ] **29.3** Config, docs, box. Add `OCD_OPEN_NETS` to `deploy/.env.api.example`
+- [x] **29.3** Config, docs, box. Add `OCD_OPEN_NETS` to `deploy/.env.api.example`
   with a comment; document the trade-off in `docs/BACKEND.md` → Auth. On the box:
   detect the LAN and ZeroTier ranges (`ip -o -4 addr`, `zerotier-cli listnetworks` /
   `ip -o -4 addr show` for the `zt*` interface), set `OCD_OPEN_NETS` to those CIDRs
@@ -957,7 +957,7 @@ disagree, block, do not guess. Every step is test-first; golden values come from
 the oracle `src/lib/indicators.ts` or from a real captured candle fixture
 (`server/fixtures/`), never from numbers typed by hand.
 
-- [ ] **30.1** Core. `src/sdk/series.ts`, `src/sdk/var.ts`: `Series` (`at(k)`,
+- [x] **30.1** Core. `src/sdk/series.ts`, `src/sdk/var.ts`: `Series` (`at(k)`,
   `length`, `min`, `max`, NaN for missing), `Var` with `commit()` / `rollback()` for
   the forming bar. Add an ESLint rule (`no-restricted-imports`) so `src/sdk/**`
   imports nothing from `react`, `lightweight-charts`, `src/pages`, `src/services` and
@@ -965,7 +965,7 @@ the oracle `src/lib/indicators.ts` or from a real captured candle fixture
   previous state after N forming updates; `at(k)` beyond history is NaN; a file in
   `src/sdk/` importing `react` fails lint (test the rule with a fixture file). —
   `feat(sdk): series and rollbackable state`
-- [ ] **30.2** `ta`. `src/sdk/ta.ts`: `sma ema rma wma rsi atr tr stdev highest
+- [x] **30.2** `ta`. `src/sdk/ta.ts`: `sma ema rma wma rsi atr tr stdev highest
   lowest change crossover crossunder cross`, stateful, created in `setup`, updated
   once per bar, rollback-safe. Capture one real fixture of 2000 BTCUSDT 5m candles
   from the live Binance API into `server/fixtures/sdk/btcusdt-5m.json` (decimals as
@@ -973,7 +973,7 @@ the oracle `src/lib/indicators.ts` or from a real captured candle fixture
   on the fixture (tolerance 1e-9, warm-up NaN identical); feeding a forming bar 10
   times and then closing it equals feeding the closed bar once. — `feat(sdk): ta
   library pinned to the existing indicators`
-- [ ] **30.3** Runtime. `src/sdk/runtime.ts`: `Runner` loads a script object
+- [x] **30.3** Runtime. `src/sdk/runtime.ts`: `Runner` loads a script object
   (`indicator({...})`), validates the declaration (inputs, plots, alerts, overlay) and
   its inputs, runs `setup` once and `bar` per candle, returns `ScriptResult` as in the
   doc. Limits from the doc (bars, wall time, plots) enforced by a budget counter, not
@@ -981,28 +981,28 @@ the oracle `src/lib/indicators.ts` or from a real captured candle fixture
   an invalid declaration is rejected with a precise message; a script that loops
   forever is stopped by the budget; a throw in bar 100 reports bar 100; NaN gaps
   are preserved. — `feat(sdk): runner with validation and limits`
-- [ ] **30.4** Outputs. `plot`, `hline`, `bg`, `mark`, `draw.box/line/label` with the
+- [x] **30.4** Outputs. `plot`, `hline`, `bg`, `mark`, `draw.box/line/label` with the
   per-kind caps and rollback of objects created on a forming bar. Tests: 501st box
   is dropped with a warning in the result; objects made on a forming bar vanish on
   rollback and are not duplicated on the next update. — `feat(sdk): plots and
   drawings`
-- [ ] **30.5** Alerts. `c.alert` with `oncePerBar | onBarClose | everyTick`, history
+- [x] **30.5** Alerts. `c.alert` with `oncePerBar | onBarClose | everyTick`, history
   never fires, no repeat after a forming-bar rollback, cap of 20 per update. Tests per
   frequency over a replay of the fixture where a crossover is known. —
   `feat(sdk): script alerts`
-- [ ] **30.6** Higher timeframes. `c.request(tf)` for fixed timeframes ≤ 1d, closed
+- [x] **30.6** Higher timeframes. `c.request(tf)` for fixed timeframes ≤ 1d, closed
   bars only unless `forming:true`, no lookahead. Test: a 1h EMA requested from 5m
   at every 5m bar equals the 1h EMA computed on 1h candles at the last *closed* 1h
   bar (never a value from the future); the same script with `forming:true` repaints
   and the test shows it. — `feat(sdk): higher timeframe requests`
-- [ ] **30.7** Examples as goldens: `examples/sdk/` with `ema-cross`, `rsi`,
+- [x] **30.7** Examples as goldens: `examples/sdk/` with `ema-cross`, `rsi`,
   `bollinger`, plus `fvg` (3-bar gap, boxes until filled) and `fractals` (5-bar
   Williams) as plain scripts, no special support in the runtime. Golden JSON in
   `src/sdk/__golden__/` produced by a first run **and reviewed against the oracle**
   (for the three classics, equal to `src/lib/indicators.ts`; for fvg/fractals the
   test lists the expected bar indices that the step author derives with a separate
   brute-force loop in the test itself). — `feat(sdk): example scripts and goldens`
-- [ ] **30.8** Browser host. `public/sandbox/host.html` + `src/sdk/host/worker.ts`:
+- [x] **30.8** Browser host. `public/sandbox/host.html` + `src/sdk/host/worker.ts`:
   the runner in a Worker inside `<iframe sandbox="allow-scripts">` (opaque origin),
   postMessage with schema validation on both sides, `worker.terminate()` after the
   time limit, nginx location for `/sandbox/` with the CSP from
@@ -1011,7 +1011,7 @@ the oracle `src/lib/indicators.ts` or from a real captured candle fixture
   the host reports it; a `while(true)` script is killed and the page stays responsive;
   e2e (Playwright) check that the response of `/sandbox/host.html` carries the CSP
   header. — `feat(sdk): sandboxed worker host`
-- [ ] **30.9** Integration. Register SDK scripts as indicator plugins next to the
+- [x] **30.9** Integration. Register SDK scripts as indicator plugins next to the
   built-ins (`src/lib/indicator-plugins/`): a script becomes an `IndicatorPlugin`
   whose `compute` calls the host; instances keep their uid/params/style; a failing
   script shows an error chip on the indicator, never breaks the chart. Minimal editor:
@@ -1019,11 +1019,11 @@ the oracle `src/lib/indicators.ts` or from a real captured candle fixture
   the `oc_scripts` kv key (revision-safe). Tests: adding the ema-cross script draws
   two lines on the real chart component; a throwing script shows the chip and the
   rest of the indicators still render. — `feat(chart): sdk scripts as indicators`
-- [ ] **30.10** `ScriptDrawingsPrimitive`: draws boxes, lines, labels and `bg` from
+- [x] **30.10** `ScriptDrawingsPrimitive`: draws boxes, lines, labels and `bg` from
   `ScriptResult` through a lightweight-charts primitive, clipped to the pane, no
   per-tick allocation. Test with the real chart on the fvg example: boxes land on the
   expected time/price rectangles. — `feat(chart): script drawings primitive`
-- [ ] **30.11** Spike, report only, no product code: `rquickjs` in a throwaway crate
+- [x] **30.11** Spike, report only, no product code: `rquickjs` in a throwaway crate
   `server/spikes/quickjs/` running the same runtime bundle on the 2000-bar fixture;
   numbers: binary size delta, ms for ema-cross, memory limit and interrupt handler
   working. Write `docs/spikes/quickjs.md` with the numbers and a go/no-go for running
@@ -1038,7 +1038,7 @@ until they are in `deploy/.env.api` on the box; stop with `> blocked:` if missin
 `OCD_CTRADER_REFRESH_TOKEN`, `OCD_CTRADER_ACCOUNT_LOGIN=4292228`. No trading
 messages are ever sent.
 
-- [ ] **31.1** Protocol spike, report only. cTrader Open API: protobuf over TCP/TLS
+- [x] **31.1** Protocol spike, report only. cTrader Open API: protobuf over TCP/TLS
   (`demo.ctraderapi.com:5035`) or the JSON-over-WebSocket endpoint (`:5036`). Read the
   public docs at `help.ctrader.com/open-api`, choose the JSON/WebSocket route if it
   covers app auth, account auth, symbol list, spots subscribe and trendbars (it
