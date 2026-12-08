@@ -1054,7 +1054,7 @@ fails **open** if the header ever goes missing (a bad nginx edit). Fix:
   header (a second route in the e2e server) answers `sandbox csp missing` to a run.
   The name shadowing stays as the friendly error, and a comment in `worker.ts` says it
   is not the security boundary. — `fix(sdk): the sandbox fails closed without its csp`
-- [ ] **30.13** `scripts/smoke.sh` must not need `OCD_PASSWORD` when the server says
+- [x] **30.13** `scripts/smoke.sh` must not need `OCD_PASSWORD` when the server says
   `/api/me` → `auth: network` for the box's own address (section 29); with a password
   set it keeps using it. Report: smoke output on the box. — `fix(smoke): no password
   on an open network`
