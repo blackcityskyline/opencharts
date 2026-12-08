@@ -1041,7 +1041,7 @@ with the CSP header 0 requests reached a listener server, without the header eve
 bypass got through. So the boundary is the CSP header plus the opaque origin, and it
 fails **open** if the header ever goes missing (a bad nginx edit). Fix:
 
-- [ ] **30.12** Fail closed. In `public/sandbox/host.js`, before the first run, a
+- [x] **30.12** Fail closed. In `public/sandbox/host.js`, before the first run, a
   self-test: from inside the iframe call `fetch(location.href)` (and open a
   `WebSocket` to `location.origin`); if either is **not** refused by the CSP (the
   promise resolves, or the socket opens), the host answers every run with

@@ -62,7 +62,14 @@ interface WorkerScope {
   addEventListener(type: "message", listener: (event: { data: unknown }) => void): void;
 }
 
-/** Wires the worker to its message port. Called from the bundled entry. */
+/**
+ * Wires the worker to its message port. Called from the bundled entry.
+ *
+ * The blocked global names in `runtime.ts` are a friendly error, not the
+ * security boundary: this Worker inherits the sandbox page's CSP, the page's
+ * origin is opaque, and `public/sandbox/host.js` refuses to start a Worker at
+ * all when its probe finds the CSP header missing (30.12).
+ */
 export function startWorker(scope: WorkerScope): void {
   scope.addEventListener("message", (event) => {
     const reply = handleRun(event.data);

@@ -2,6 +2,10 @@ import { expect, test } from "./support/fixtures.ts";
 import type { Page } from "@playwright/test";
 import { SANDBOX_CSP } from "../src/hyperliquid/compliance/csp.ts";
 
+// Booting the app once per case dominates the budget; the sandbox itself answers
+// in milliseconds. Generous so a loaded CI runner does not fail on the boot.
+test.describe.configure({ timeout: 120_000 });
+
 /**
  * The real boundary (`docs/EXTENSIBILITY.md` → Browser sandbox): a Worker inside
  * `<iframe sandbox="allow-scripts">` on an opaque origin, under the CSP nginx
@@ -17,14 +21,14 @@ interface Reply {
 
 const FRAME = "oc-sandbox";
 
-async function openSandbox(page: Page): Promise<void> {
+async function openSandbox(page: Page, src = "/sandbox/host.html"): Promise<void> {
   await page.evaluate(
-    (frameId) =>
+    ({ frameId, src }) =>
       new Promise<void>((resolve, reject) => {
         const frame = document.createElement("iframe");
         frame.id = frameId;
         frame.setAttribute("sandbox", "allow-scripts");
-        frame.src = "/sandbox/host.html";
+        frame.src = src;
         frame.style.display = "none";
         const timer = setTimeout(() => reject(new Error("the sandbox never became ready")), 10_000);
         const onMessage = (event: MessageEvent) => {
@@ -38,7 +42,7 @@ async function openSandbox(page: Page): Promise<void> {
         window.addEventListener("message", onMessage);
         document.body.append(frame);
       }),
-    FRAME,
+    { frameId: FRAME, src },
   );
 }
 
@@ -109,6 +113,69 @@ test("a script cannot reach the DOM, the network, importScripts or its parent", 
     expect(reply.result?.ok, name).toBe(false);
     expect(reply.result?.error?.message, name).toBe(message);
   }
+});
+
+/** Every way around the parameter shadowing that a script could try. */
+const BYPASSES: Array<[string, string]> = [
+  ["globalThis", "(function(){return this})().fetch('/__hits/global-this');"],
+  ["self", "(function(){return this})().self.fetch('/__hits/self');"],
+  ["function constructor", "(function(){}).constructor('return fetch')()('/__hits/function');"],
+  ["indirect eval", `(0, eval)("fetch('/__hits/eval')");`],
+  [
+    "xhr",
+    "var g = (function(){return this})(); var x = new g.XMLHttpRequest(); x.open('GET', '/__hits/xhr'); x.send();",
+  ],
+  [
+    "websocket",
+    "var g = (function(){return this})(); new g.WebSocket('ws://' + g.location.host + '/__hits/ws');",
+  ],
+  [
+    "sendBeacon",
+    "var g = (function(){return this})(); g.navigator.sendBeacon('/__hits/beacon', 'x');",
+  ],
+  ["nested worker", "var g = (function(){return this})(); new g.Worker('/__hits/worker.js');"],
+];
+
+/** Counts requests that actually leave the browser; a CSP refusal never arrives. */
+async function countHits(page: Page): Promise<{ hits: () => number; reset: () => void }> {
+  let seen = 0;
+  await page.route("**/__hits/**", (route) => {
+    seen += 1;
+    return route.fulfill({
+      status: 200,
+      headers: { "access-control-allow-origin": "*", "content-type": "text/plain" },
+      body: "hit",
+    });
+  });
+  return { hits: () => seen, reset: () => (seen = 0) };
+}
+
+test("the csp, not the name shadowing, stops every bypass", async ({ page, hl }) => {
+  await hl.open();
+  const counter = await countHits(page);
+  // The counter itself must work, or "0 hits" proves nothing.
+  await page.evaluate(() => fetch("/__hits/sanity"));
+  expect(counter.hits()).toBe(1);
+  counter.reset();
+
+  await openSandbox(page);
+  for (const [name, body] of BYPASSES) {
+    const reply = await run(page, body);
+    // The script may throw (a TypeError raised by the CSP); that is fine. What
+    // matters is that no request left the browser.
+    expect(reply.error, `${name}: ${JSON.stringify(reply)}`).toBeUndefined();
+    expect(counter.hits(), name).toBe(0);
+  }
+  expect(counter.hits()).toBe(0);
+});
+
+test("without the csp header the host refuses every run", async ({ page, hl }) => {
+  await hl.open();
+  await openSandbox(page, "/__nocsp/host.html");
+  const reply = await run(page, "c.plot('line', c.close.at(0));");
+  expect(reply.result).toBeUndefined();
+  expect(reply.error?.kind).toBe("host");
+  expect(reply.error?.message).toBe("sandbox csp missing");
 });
 
 test("a runaway script is killed and the page stays responsive", async ({ page, hl }) => {

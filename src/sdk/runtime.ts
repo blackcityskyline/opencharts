@@ -305,9 +305,13 @@ export function validateScript(declaration: unknown): string[] {
 
 /**
  * Names a script must not reach. They are passed to the compiled function as
- * parameters, so touching one throws inside the script; the sandbox (no DOM,
- * opaque origin, `default-src 'none'`) is the real boundary, this just turns a
- * sandbox violation into a plain runtime error instead of a silent success.
+ * parameters, so touching one throws inside the script.
+ *
+ * This is NOT the security boundary: `globalThis.fetch`, the `Function`
+ * constructor and indirect `eval` reach around it. The boundary is the sandbox
+ * page's CSP (`SANDBOX_CSP`) plus its opaque origin, and `public/sandbox/host.js`
+ * refuses to run anything when a probe shows the header is missing (30.12).
+ * Keeping the names here only turns the common mistake into a plain error.
  */
 const SANDBOXED_GLOBALS = [
   "window",

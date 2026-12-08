@@ -57,6 +57,16 @@ function sandboxHeaders(): Plugin {
     next: () => void,
   ) => void;
   const middleware: Middleware = (req, res, next) => {
+    // Test-only route (30.12): the sandbox page as a host that never has the CSP
+    // header would serve it, so the fail-closed self-test can be exercised. Dev
+    // only — `dist/` never contains it.
+    if (req.url?.startsWith("/__nocsp/host.html")) {
+      const body = fs.readFileSync(path.resolve(__dirname, "public/sandbox/host.html"));
+      (res as unknown as { setHeader(name: string, value: string): void; end(body: Buffer): void })
+        .setHeader("Content-Type", "text/html; charset=utf-8");
+      (res as unknown as { end(body: Buffer): void }).end(body);
+      return;
+    }
     if (req.url?.startsWith("/sandbox/")) {
       res.setHeader("Content-Security-Policy", SANDBOX_CSP);
       res.setHeader("Cache-Control", "no-store");

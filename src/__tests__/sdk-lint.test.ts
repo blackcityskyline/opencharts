@@ -13,7 +13,9 @@ async function rules(code: string, filePath = "src/sdk/__fixture__.ts") {
 }
 
 describe("the src/sdk lint boundary", () => {
-  it("refuses the terminal and React imports", async () => {
+  // ESLint boots its own parser pool; on a loaded 2-core box that alone can pass
+  // the default 15 s. Nothing to do with the rule under test.
+  it("refuses the terminal and React imports", { timeout: 60_000 }, async () => {
     expect(await rules(`import { useState } from "react";\nvoid useState;`)).toContain(
       "no-restricted-imports",
     );
