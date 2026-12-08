@@ -9,12 +9,16 @@ import { useAlertLog } from "../ocd/alerts.ts";
 import { useTradingStore } from "../services/store.tsx";
 import { useTerminal } from "../terminal/use-terminal.ts";
 import { BottomPanel } from "./trading/BottomPanel.tsx";
-import { ChartPanel } from "./trading/ChartPanel.tsx";
+import { ChartPanel, OPEN_CHART_SETTINGS } from "./trading/ChartPanel.tsx";
 import { ChartToolbar, ChartToolbarTools, type ChartToolbarProps } from "./trading/ChartToolbar.tsx";
 import { chartThemeFor, REPLAY_ENABLED } from "./trading/constants.ts";
 import { DOMPanel } from "./trading/DOMPanel.tsx";
 import { MarketClosedBanner } from "./trading/MarketClosedBanner.tsx";
 import { OrderPanel } from "./trading/OrderPanel.tsx";
+import { AlertsPanel } from "./trading/AlertsPanel.tsx";
+import { collectAlerts, withoutAlert } from "./trading/alerts-view.ts";
+import { AlertDialog } from "./trading/IndicatorLegends.tsx";
+import { toggleReplayArming } from "./trading/replay-actions.ts";
 import { ReplayTransport } from "./trading/ReplayTransport.tsx";
 import { WatchlistPanel } from "./trading/WatchlistPanel.tsx";
 import { hexToHslTriplet } from "./trading/utils.ts";
@@ -124,8 +128,10 @@ export function TradingPage() {
     "positions" | "orders" | "history" | "journal" | "calendar" | "news"
   >("positions");
   const [rightPanel, setRightPanel] = useState<
-    "order" | "dom" | "watchlist" | "news" | "tv-analysis"
+    "order" | "dom" | "watchlist" | "alerts" | "news" | "tv-analysis"
   >("order");
+  /** Alert the side panel is editing; the dialog is shared with the legend. */
+  const [editingAlert, setEditingAlert] = useState<{ uid: string; id: string } | null>(null);
   const [showRightPanel, setShowRightPanel] = useState(true);
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
   const alertLog = useAlertLog();
@@ -210,7 +216,11 @@ export function TradingPage() {
     isReplaying,
     replayAccountId: activeAccountId,
     replaySetupOpen,
-    onToggleReplaySetup: () => setReplaySetupOpen((open) => !open),
+    onToggleReplaySetup: () => {
+      setReplaySetupOpen((open) => !open);
+      // The same glyph arms the cut; a second click puts the scissors away.
+      toggleReplayArming();
+    },
     activePlugins,
     onTogglePlugin: handleTogglePlugin,
     onSetIndicators: setIndicators,
@@ -361,6 +371,29 @@ export function TradingPage() {
                 isFeedConnected={isFeedConnected}
               />
             )}
+            {rightPanel === "alerts" && (
+              <AlertsPanel
+                alerts={collectAlerts(activeIndicators, alertLog, selectedSymbol)}
+                onEdit={(row) => {
+                  if (row.instanceUid) setEditingAlert({ uid: row.instanceUid, id: row.id });
+                }}
+                onDelete={(row) => {
+                  const instance = activeIndicators.find((i) => i.uid === row.instanceUid);
+                  if (!instance) return;
+                  updateIndicator(instance.uid, { alerts: withoutAlert(instance, row.id) });
+                }}
+                onUndo={(row) => {
+                  const instance = activeIndicators.find((i) => i.uid === row.instanceUid);
+                  if (!instance || !row.alert) return;
+                  updateIndicator(instance.uid, {
+                    alerts: [...(instance.alerts ?? []), row.alert],
+                  });
+                }}
+                onOpenSettings={() =>
+                  window.dispatchEvent(new Event(OPEN_CHART_SETTINGS))
+                }
+              />
+            )}
             {rightPanel === "news" && (
               <div className="flex-1 overflow-y-auto p-2 space-y-2">
                 <MarketNewsFeed symbol={selectedSymbol} />
@@ -434,6 +467,22 @@ export function TradingPage() {
         )}
       </div>
 
+      {/* Editing an alert from the panel reuses the legend's dialog. */}
+      {(() => {
+        if (!editingAlert) return null;
+        const instance = activeIndicators.find((i) => i.uid === editingAlert.uid);
+        const alert = instance?.alerts?.find((a) => a.id === editingAlert.id);
+        if (!instance || !alert) return null;
+        return (
+          <AlertDialog
+            instance={instance}
+            alert={alert}
+            timeframe={timeframe}
+            onUpdate={(patch) => updateIndicator(instance.uid, patch)}
+            onClose={() => setEditingAlert(null)}
+          />
+        );
+      })()}
     </div>
   );
 }

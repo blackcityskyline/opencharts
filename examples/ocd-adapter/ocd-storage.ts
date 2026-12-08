@@ -76,9 +76,21 @@ function readRev(key: string): number | undefined {
   return Number.isFinite(rev) ? rev : undefined;
 }
 
-function writeCache(key: string, value: string, rev?: number): void {
+/**
+ * Cache write, ordered by revision.
+ *
+ * A GET issued before a PUT can answer after it. Writing that answer as-is puts
+ * the previous list in front of the terminal, whose kv listener then reloads it
+ * and the indicator just added disappears. A response older than the revision
+ * already cached is dropped; the same revision still overwrites (idempotent),
+ * so reconnects behave as before.
+ */
+function writeCache(key: string, value: string, rev?: number): boolean {
+  const known = readRev(key);
+  if (rev != null && known != null && rev < known) return false;
   safeStorage.setItem(cacheKey(key), value);
   if (rev != null) safeStorage.setItem(revKey(key), String(rev));
+  return true;
 }
 
 function forget(key: string): void {
@@ -345,9 +357,10 @@ export function createOcdStorage(baseUrl = ""): StorageDriver {
         }
         if (!response.ok) throw new Error(`ocd: GET ${key} → ${response.status}`);
         const record = (await response.json()) as KvRecord;
-        writeCache(key, record.value, record.rev);
+        const fresh = writeCache(key, record.value, record.rev);
         missingUntil.delete(key);
-        return record.value;
+        // A stale answer must not step back over a newer local write.
+        return fresh ? record.value : (safeStorage.getItem(cacheKey(key)) ?? record.value);
       } catch {
         return safeStorage.getItem(cacheKey(key));
       }

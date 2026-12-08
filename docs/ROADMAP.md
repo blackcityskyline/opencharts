@@ -1041,7 +1041,7 @@ with the CSP header 0 requests reached a listener server, without the header eve
 bypass got through. So the boundary is the CSP header plus the opaque origin, and it
 fails **open** if the header ever goes missing (a bad nginx edit). Fix:
 
-- [ ] **30.12** Fail closed. In `public/sandbox/host.js`, before the first run, a
+- [x] **30.12** Fail closed. In `public/sandbox/host.js`, before the first run, a
   self-test: from inside the iframe call `fetch(location.href)` (and open a
   `WebSocket` to `location.origin`); if either is **not** refused by the CSP (the
   promise resolves, or the socket opens), the host answers every run with
@@ -1054,7 +1054,7 @@ fails **open** if the header ever goes missing (a bad nginx edit). Fix:
   header (a second route in the e2e server) answers `sandbox csp missing` to a run.
   The name shadowing stays as the friendly error, and a comment in `worker.ts` says it
   is not the security boundary. — `fix(sdk): the sandbox fails closed without its csp`
-- [ ] **30.13** `scripts/smoke.sh` must not need `OCD_PASSWORD` when the server says
+- [x] **30.13** `scripts/smoke.sh` must not need `OCD_PASSWORD` when the server says
   `/api/me` → `auth: network` for the box's own address (section 29); with a password
   set it keeps using it. Report: smoke output on the box. — `fix(smoke): no password
   on an open network`
@@ -1110,7 +1110,7 @@ alerts, inbound webhook alerts, outbound webhooks, OpenAPI document. See
 
 ## 33. UI audit (diagnosis only, the owner wants a minimal, uncluttered TradingView-like terminal)
 
-- [ ] **33.1** No code changes. With Playwright (the box's Chromium or a local one),
+- [x] **33.1** No code changes. With Playwright (the box's Chromium or a local one),
   open `https://192.168.1.10:3443` (ignore the self-signed certificate in the
   harness only) at three sizes: 1440×900, 1024×768, 390×844 (phone). For each, take
   screenshots of: the empty terminal, a chart with two indicators, the symbol search,
@@ -1129,7 +1129,7 @@ alerts, inbound webhook alerts, outbound webhooks, OpenAPI document. See
 Before each step: read the code named; reproduce the bug or the missing behaviour in a
 test that fails first. Real chart component tests, not helper-only tests.
 
-- [ ] **34.1** Replay cut is dead: clicking a bar does nothing. Replay start code lives
+- [x] **34.1** Replay cut is dead: clicking a bar does nothing. Replay start code lives
   in `src/pages/trading/replay-start.ts`, `replay-actions.ts`, `ReplayTransport.tsx`
   and the `replayArming` flow in `ChartPanel.tsx`; `src/__tests__/replay-toolbar.test.tsx`
   exists. First find why a click does not start replay (write the failing test on the
@@ -1142,21 +1142,21 @@ test that fails first. Real chart component tests, not helper-only tests.
   or a second click on the replay button disarms and removes line, glyph and dimming;
   (f) the same works on touch (tap). — `fix(replay): cut line, scissors cursor and
   start on click`
-- [ ] **34.2** Watchlist from the symbol search. In the symbol search dialog every
+- [x] **34.2** Watchlist from the symbol search. In the symbol search dialog every
   result row shows a star/plus control that adds the symbol to the active watchlist
   and a minus when it is already in it (same interaction as the interval favourites in
   `timeframe-favorites.ts`: toggle without closing the dialog); the watchlist panel
   rows get a remove control on hover. Tests: toggling adds and removes in the store and
   persists through the kv driver; the control state follows the store; keyboard
   (Enter on the control) works. — `feat(watchlist): add and remove from symbol search`
-- [ ] **34.3** Alerts tab in the side panel next to Order and Watchlist: one row per
+- [x] **34.3** Alerts tab in the side panel next to Order and Watchlist: one row per
   alert with symbol, condition, interval, status (active, triggered, paused, error),
   created and last-fired time; edit and delete buttons appear on row hover and on
   keyboard focus; a button in the panel header opens the settings. Data comes from
   the existing alert store (server alerts included). Tests: rows render from a fixture
   of mixed alerts; delete asks nothing for one alert but is undoable for 5 s;
   edit opens the existing alert dialog prefilled. — `feat(alerts): side panel tab`
-- [ ] **34.4** Clock at the bottom right of the chart: current time with seconds and
+- [x] **34.4** Clock at the bottom right of the chart: current time with seconds and
   the timezone label (e.g. `14:03:27 UTC+3`); a click opens a dropdown to choose the
   timezone (UTC, exchange time, local, and a searchable IANA list); the choice is
   stored in the user prefs and drives the time axis and the crosshair time label.
@@ -1167,7 +1167,7 @@ test that fails first. Real chart component tests, not helper-only tests.
 
 ## 35. Sizing core (design: `docs/TRADE_TOOL.md`; no broker needed)
 
-- [ ] **35.1** Position sizing as a pure function, once in `server/crates/oc-core`
+- [x] **35.1** Position sizing as a pure function, once in `server/crates/oc-core`
   and once in TS (`src/lib/sizing.ts`), both read `server/fixtures/sizing/*.json`.
   Input: risk (`{kind:"percent"|"amount", value, base:"balance"|"equity"}`), account
   balance/equity and currency, entry, stop, instrument spec `{tickSize, tickValue (in
@@ -1179,7 +1179,7 @@ test that fails first. Real chart component tests, not helper-only tests.
   XAUUSD, an index CFD, a crypto perp with lot step 0.001, an EUR account, with and
   without spread and commission, a case that falls under `minLot`. Tests fail first in
   both languages. — `feat(sizing): position size from risk`
-- [ ] **35.2** Magic-entry state machine, pure TS reducer `src/lib/trade-tool.ts`, no
+- [x] **35.2** Magic-entry state machine, pure TS reducer `src/lib/trade-tool.ts`, no
   React, no chart: states `idle → armed(market|limit|stop) → entry? → stop → take →
   ready`, events `arm`, `price(p)` (pointer, snapped to `tickSize`), `click`, `skip`,
   `rr(n)`, `escape`, `setRisk`. Derives side and order type (market / limit / stop)
@@ -1193,7 +1193,7 @@ test that fails first. Real chart component tests, not helper-only tests.
 
 ### 35 addendum (after the HINN Magic Entry description; see `docs/TRADE_TOOL.md` → "Сверка")
 
-- [ ] **35.3** `TradePlan`: model and levels, once in `oc-core` and once in TS, shared
+- [x] **35.3** `TradePlan`: model and levels, once in `oc-core` and once in TS, shared
   fixtures `server/fixtures/tradeplan/`. A plan = named scheme `{take:{r}, partials:[{r,
   share}], be:{triggerR, moveToR|ticks}, trailStop?, trailTake?}` (default scheme
   DEFAULTS: take 3R, partials 1R and 2R at 1/3 each, BE trigger 0.8R). Function
@@ -1203,7 +1203,7 @@ test that fails first. Real chart component tests, not helper-only tests.
   Cases: EURUSD long and short, XAUUSD, 0.02 lots split in three, 0.01 lots (no split
   possible), a plan without partials, BE with a tick offset. — `feat(trading): trade plan
   levels`
-- [ ] **35.4** Trade manager as a pure tick-driven state machine in
+- [x] **35.4** Trade manager as a pure tick-driven state machine in
   `server/crates/oc-core/src/manage.rs` (no I/O): input = plan state + tick (bid, ask,
   time) → output = actions `ClosePart{lots}`, `MoveStop{price}`, `MoveTake{price}`,
   `Done`, each with an idempotency key `trade-id:step`. State is serializable to JSON
@@ -1214,7 +1214,7 @@ test that fails first. Real chart component tests, not helper-only tests.
   bid and short on ask; user moved the stop manually (the plan stops touching it); restart
   mid-trade; a broker rejection (stop too close) is reported back as `Rejected` and
   retried only after the next tick. — `feat(oc-core): trade manager state machine`
-- [ ] **35.5** Extend the 35.2 state machine: with a plan enabled, MARKET needs one
+- [x] **35.5** Extend the 35.2 state machine: with a plan enabled, MARKET needs one
   click (stop) and LIMIT two (price, stop), the take comes from the plan; without a plan
   MARKET needs two clicks (stop, take) and LIMIT three. `sizing.mode: "fixedLots"` added to
   35.1 and 35.2 (the preview shows the real risk of the fixed size). Tests for every click

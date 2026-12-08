@@ -18,6 +18,12 @@
   var MAX_CANDLES = 20000;
   var GRACE_MS = 500;
 
+  // The CSP header plus the opaque origin is the boundary (30.12); the name
+  // shadowing inside the runtime is only a friendly error. Prove the header is
+  // there before any script runs, and refuse every run when it is not.
+  var CSP_MISSING = "sandbox csp missing";
+  var csp = "checking";
+
   var worker = null;
   var busy = false;
   var currentId = 0;
@@ -76,6 +82,79 @@
     reply(id, result, error);
   }
 
+  /** A refused probe is the evidence we want; only success or an open socket flips it. */
+  function probe(run) {
+    return new Promise(function (resolve) {
+      var settled = false;
+      function done(refused) {
+        if (settled) return;
+        settled = true;
+        resolve(refused);
+      }
+      run(done);
+      setTimeout(function () {
+        // No evidence either way: keep the friendly-error path, not a silent bypass.
+        done(true);
+      }, 1500);
+    });
+  }
+
+  function probeFetch() {
+    return probe(function (done) {
+      try {
+        // `no-cors` so the answer is about the CSP, not about CORS: the request
+        // is cross-origin (the document's origin is opaque), and a missing
+        // `Access-Control-Allow-Origin` would otherwise look like a refusal.
+        fetch(location.href, { mode: "no-cors" }).then(
+          function () {
+            done(false);
+          },
+          function () {
+            done(true);
+          },
+        );
+      } catch (error) {
+        void error;
+        done(true);
+      }
+    });
+  }
+
+  function probeSocket() {
+    return probe(function (done) {
+      var url = String(location.href).replace(/^http/, "ws");
+      try {
+        var socket = new WebSocket(url);
+        socket.onopen = function () {
+          done(false);
+          try {
+            socket.close();
+          } catch (error) {
+            void error;
+          }
+        };
+        socket.onerror = function () {
+          done(true);
+        };
+      } catch (error) {
+        void error;
+        done(true);
+      }
+    });
+  }
+
+  function selfTest() {
+    return Promise.all([probeFetch(), probeSocket()]).then(function (results) {
+      csp = results[0] && results[1] ? "ok" : "missing";
+      if (csp === "missing") {
+        send({ type: "ready", protocol: PROTOCOL, csp: "missing" });
+        return;
+      }
+      spawn();
+      send({ type: "ready", protocol: PROTOCOL });
+    });
+  }
+
   function dispatch(message) {
     busy = true;
     currentId = message.id;
@@ -106,6 +185,10 @@
       hostError(message && typeof message.id === "number" ? message.id : 0, problem);
       return;
     }
+    if (csp !== "ok") {
+      hostError(message.id, csp === "missing" ? CSP_MISSING : "the sandbox is starting");
+      return;
+    }
     if (busy) {
       hostError(message.id, "the sandbox is busy");
       return;
@@ -118,6 +201,5 @@
     dispatch(message);
   });
 
-  spawn();
-  send({ type: "ready", protocol: PROTOCOL });
+  selfTest();
 })();

@@ -28,6 +28,15 @@ const SNAP_ANCHOR_PX = 8;
 // Touch input gets fat-finger-friendly hit tolerances and a long-press menu.
 const TOUCH_HIT_SCALE = 2;
 const LONG_PRESS_MS = 500;
+
+/**
+ * Cursor while the replay cut is armed: a scissors glyph (Lucide `scissors`,
+ * white, 24×24, hotspot at the centre) over a crosshair fallback. The manager
+ * owns `container.style.cursor`, so it also has to stop clearing this one.
+ */
+export const REPLAY_ARM_CURSOR = `url("data:image/svg+xml;utf8,${encodeURIComponent(
+  "<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><circle cx='6' cy='6' r='3'/><path d='M8.12 8.12 12 12'/><path d='M20 4 8.12 15.88'/><circle cx='6' cy='18' r='3'/><path d='M14.8 14.8 20 20'/></svg>",
+)}") 12 12, crosshair`;
 const LONG_PRESS_CANCEL_PX = 10;
 
 // TradingView keyboard shortcuts (Alt+key, matched on physical key code).
@@ -1017,6 +1026,11 @@ export class DrawingToolsManager {
   }
 
   private applyCursor(cursor: string | null): void {
+    // The replay cut outranks tools and hover: it is a one-click mode.
+    if (this.container.dataset?.replayArmed === "true") {
+      this.container.style.cursor = REPLAY_ARM_CURSOR;
+      return;
+    }
     if (cursor) {
       this.container.style.cursor = cursor;
       return;

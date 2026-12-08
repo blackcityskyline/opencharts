@@ -1,9 +1,9 @@
-import { lazy, Suspense, useState, useCallback, useMemo } from "react";
-import { Star } from "lucide-react";
+import { lazy, Suspense, useState, useMemo } from "react";
+import { Star, X } from "lucide-react";
 import { usePlaceOrder } from "../../services/queries.ts";
 import { formatNumber, cn } from "../../lib/utils.ts";
 import { toast } from "../../services/toast.ts";
-import { userData } from "../../lib/user-data.ts";
+import { useWatchlistFavorites } from "./watchlist-favorites.ts";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
 import { ScrollHint } from "../../components/ScrollHint.tsx";
 
@@ -54,24 +54,7 @@ function GenericWatchlistPanel({
   const [filter, setFilter] = useState("");
   const placeOrder = usePlaceOrder();
 
-  const [favorites, setFavorites] = useState<Set<string>>(() => {
-    try {
-      const saved = userData.get("watchlist_favorites");
-      return saved ? new Set(JSON.parse(saved)) : new Set<string>();
-    } catch {
-      return new Set<string>();
-    }
-  });
-
-  const toggleFavorite = useCallback((name: string) => {
-    setFavorites((prev) => {
-      const next = new Set(prev);
-      if (next.has(name)) next.delete(name);
-      else next.add(name);
-      userData.set("watchlist_favorites", JSON.stringify([...next]));
-      return next;
-    });
-  }, []);
+  const [favorites, toggleFavorite] = useWatchlistFavorites();
 
   const categories = useMemo(() => {
     const cats = new Set(symbols.map((s) => s.category || "Other"));
@@ -188,6 +171,7 @@ function GenericWatchlistPanel({
                   e.stopPropagation();
                   toggleFavorite(s.name);
                 }}
+                aria-label={isFav ? `Unstar ${s.name}` : `Star ${s.name}`}
                 className={cn(
                   "shrink-0 mr-1",
                   isFav ? "text-yellow-400" : "text-muted-foreground/20 hover:text-yellow-400/60",
@@ -195,6 +179,19 @@ function GenericWatchlistPanel({
               >
                 <Star className="h-3 w-3" fill={isFav ? "currentColor" : "none"} />
               </button>
+              {/* Removing is a hover/focus affordance; the star stays the toggle. */}
+              {isFav && (
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleFavorite(s.name);
+                  }}
+                  aria-label={`Remove ${s.name} from watchlist`}
+                  className="shrink-0 mr-1 rounded p-0.5 text-muted-foreground opacity-0 transition-opacity hover:bg-destructive/20 hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
               <button onClick={() => onSelect(s.name)} className="text-left flex-1 min-w-0">
                 <div className="font-semibold">{s.name}</div>
                 <div className="text-[10px] text-muted-foreground">{s.category}</div>

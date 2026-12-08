@@ -32,7 +32,10 @@ import {
   useRef,
   useState,
 } from "react";
-import { useChartPreferences } from "../../hooks/useChartPreferences.ts";
+import {
+  updateChartPreferences,
+  useChartPreferences,
+} from "../../hooks/useChartPreferences.ts";
 import { BandsIndicator } from "../../lib/chart-plugins/bands-indicator/bands-indicator.ts";
 import {
   type PricePlate,
@@ -43,7 +46,10 @@ import {
   detectCrossings,
   playAlertBeep,
 } from "../../lib/chart-plugins/drawing-tools/line-alerts.ts";
-import { DrawingToolsManager } from "../../lib/chart-plugins/drawing-tools/manager.ts";
+import {
+  DrawingToolsManager,
+  REPLAY_ARM_CURSOR,
+} from "../../lib/chart-plugins/drawing-tools/manager.ts";
 import { localAlertsEnabled } from "../../ocd/alerts.ts";
 import { CrosshairHighlightPrimitive } from "../../lib/chart-plugins/highlight-bar-crosshair/highlight-bar-crosshair.ts";
 import { SessionBreaks } from "../../lib/chart-plugins/session-breaks/session-breaks.ts";
@@ -74,6 +80,8 @@ import {
 } from "./constants.ts";
 import { ChartContextMenu } from "./ChartContextMenu.tsx";
 import { ChartSettingsDialog } from "./ChartSettingsDialog.tsx";
+import { clockText, resolveZone } from "./chart-timezone.ts";
+import { TimezoneClock } from "./TimezoneClock.tsx";
 import { setActiveChart } from "./chart-snapshot.ts";
 import { IndicatorLegends } from "./IndicatorLegends.tsx";
 import type { VolumeSeriesPair } from "./useIndicators.ts";
@@ -1188,6 +1196,9 @@ function ObjectTreeOverlay({
 // Mid-price plate, used when bid and ask lines are both hidden.
 const MID_LABEL_BG = "#3b5ab5";
 
+/** Another surface (the alerts panel) asks for the chart settings dialog. */
+export const OPEN_CHART_SETTINGS = "oc:open-chart-settings";
+
 export function ChartPanel({
   candles,
   selectedSymbol,
@@ -1236,8 +1247,10 @@ export function ChartPanel({
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   // The tick formatter is installed at chart creation but must read the live
-  // step preference, so the step lives in a ref.
+  // step preference, so the step lives in a ref. The crosshair reads the zone
+  // the same way, because the library caches its localization options.
   const axisStepRef = useRef(0);
+  const timezoneRef = useRef("UTC");
 
   // Scroll-triggered historical extension — older bars prepended as the user
   // scrolls left past what the initial deep-fetch already loaded.
@@ -1262,9 +1275,31 @@ export function ChartPanel({
   const replayRandomRequest = useTradingStore((s) => s.replayRandomRequest);
   const armingRef = useRef(replayArming);
   const [armingX, setArmingX] = useState<number | null>(null);
+  /** The snap only exists while armed; a stale x from the last cut never paints. */
+  const cutX = replayArming ? armingX : null;
 
   useEffect(() => {
     armingRef.current = replayArming;
+    const container = containerRef.current;
+    if (container) {
+      container.dataset.replayArmed = replayArming ? "true" : "false";
+      if (replayArming) {
+        container.style.cursor = REPLAY_ARM_CURSOR;
+      } else if (container.style.cursor === REPLAY_ARM_CURSOR) {
+        container.style.cursor = "";
+      }
+    }
+  }, [replayArming]);
+
+  // Escape leaves the cut without starting replay.
+  useEffect(() => {
+    if (!replayArming) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      useTradingStore.getState().setReplayArming(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
   }, [replayArming]);
   const priceLineRef = useRef<IPriceLine[]>([]);
   const drawingManagerRef = useRef<DrawingToolsManager | null>(null);
@@ -1345,6 +1380,12 @@ export function ChartPanel({
     null,
   );
   const [showChartSettings, setShowChartSettings] = useState(false);
+  // The alerts panel's gear opens the settings dialog that lives here.
+  useEffect(() => {
+    const open = () => setShowChartSettings(true);
+    window.addEventListener(OPEN_CHART_SETTINGS, open);
+    return () => window.removeEventListener(OPEN_CHART_SETTINGS, open);
+  }, []);
   // The style toolbar / settings dialog only apply to a single selection.
   const selectedDrawing = useMemo(
     () =>
@@ -1679,6 +1720,10 @@ export function ChartPanel({
         : appBackground;
 
     const chart = createChart(containerRef.current, {
+      // The crosshair's time tag follows the corner clock's zone.
+      localization: {
+        timeFormatter: (time: Time) => clockText(Number(time) * 1000, timezoneRef.current),
+      },
       layout: {
         // No TradingView attribution logo in the bottom-left corner.
         attributionLogo: false,
@@ -1742,7 +1787,9 @@ export function ChartPanel({
         // A custom step blanks the library's labels; the primitive draws its
         // own. With no step the library formats exactly as before.
         tickMarkFormatter: (time: Time, type: TickMarkType) =>
-          axisStepRef.current > 0 ? "" : defaultTimeAxisLabel(Number(time), type),
+          axisStepRef.current > 0
+            ? ""
+            : defaultTimeAxisLabel(Number(time), type, timezoneRef.current),
       },
       handleScroll: {
         mouseWheel: true,
@@ -1825,6 +1872,8 @@ export function ChartPanel({
       const activeId = useTradingStore.getState().activeAccountId;
       if (barSec == null || !activeId) return;
       startReplayAtBar(activeId, barSec);
+      // One cut per arming: the line, dimming and glyph go as replay starts.
+      useTradingStore.getState().setReplayArming(false);
     });
 
     // Handle resize
@@ -2018,16 +2067,18 @@ export function ChartPanel({
     const chart = chartRef.current;
     const series = candleSeriesRef.current;
     const step = chartPrefs.timeAxisStepMinutes;
+    const timeZone = resolveZone(chartPrefs.timezone);
     axisStepRef.current = step;
+    timezoneRef.current = timeZone;
     if (!chart || !series) return;
 
+    const axisLabel = (time: Time, type: TickMarkType) =>
+      defaultTimeAxisLabel(Number(time), type, timeZone);
     chart.applyOptions({
-      timeScale: {
-        tickMarkFormatter:
-          step > 0
-            ? () => ""
-            : (time: Time, type: TickMarkType) => defaultTimeAxisLabel(Number(time), type),
+      localization: {
+        timeFormatter: (time: Time) => clockText(Number(time) * 1000, timeZone),
       },
+      timeScale: { tickMarkFormatter: step > 0 ? () => "" : axisLabel },
     });
     if (step <= 0) return;
 
@@ -2036,21 +2087,17 @@ export function ChartPanel({
     // series owns it.
     series.attachPrimitive(marks);
     marks.setTextColor(colors.text);
+    marks.setTimeZone(timeZone);
     marks.setStepMinutes(step);
     return () => {
       try {
         series.detachPrimitive(marks);
-        chart.applyOptions({
-          timeScale: {
-            tickMarkFormatter: (time: Time, type: TickMarkType) =>
-              defaultTimeAxisLabel(Number(time), type),
-          },
-        });
+        chart.applyOptions({ timeScale: { tickMarkFormatter: axisLabel } });
       } catch {
         /* the chart is already gone */
       }
     };
-  }, [chartEpoch, chartPrefs.timeAxisStepMinutes, colors.text]);
+  }, [chartEpoch, chartPrefs.timeAxisStepMinutes, chartPrefs.timezone, colors.text]);
 
   // Timeframe change — the chart instance is NOT recreated (so drawings stay
   // attached); instead we update the persistent chart's options and re-point
@@ -2483,14 +2530,35 @@ export function ChartPanel({
       />
 
       {/* Chart container — cursor is managed imperatively by DrawingToolsManager */}
-      <div ref={containerRef} className="w-full h-full" onContextMenu={handleChartContextMenu} />
+      <div
+        ref={containerRef}
+        className="w-full h-full"
+        data-chart-surface
+        onContextMenu={handleChartContextMenu}
+      />
+
+      {/* Corner clock: the zone drives the axis and the crosshair too. */}
+      <TimezoneClock
+        zoneId={chartPrefs.timezone}
+        onZoneChange={(id) => updateChartPreferences({ timezone: id })}
+      />
+
+      {/* Replay Mode cut: everything right of the line is dimmed until the
+          click that starts replay there. */}
+      {cutX != null && (
+        <div
+          data-replay-dim
+          className="pointer-events-none absolute inset-y-0 right-0 z-20 bg-black/35"
+          style={{ left: cutX }}
+        />
+      )}
 
       {/* Replay Mode start line — thick, full height, snapped to a bar. A
           click on it starts replay at that bar. */}
-      {replayArming && armingX != null && (
+      {cutX != null && (
         <div
           className="pointer-events-none absolute inset-y-0 z-20 w-1 -translate-x-1/2 rounded bg-red-500/80 shadow-[0_0_0_1px_rgba(255,255,255,0.15)]"
-          style={{ left: armingX }}
+          style={{ left: cutX }}
           data-replay-start-line
         />
       )}

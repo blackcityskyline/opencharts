@@ -5,6 +5,7 @@ import {
   ArrowRight,
   ArrowUpDown,
   ArrowUpRight,
+  Bell,
   CalendarDays,
   ChevronDown,
   Circle,
@@ -96,7 +97,7 @@ export interface ChartToolbarProps {
   drawings: DrawingLine[];
   onClearDrawings: () => void;
   rightPanel: string;
-  onRightPanel: (p: "order" | "dom" | "watchlist" | "news" | "tv-analysis") => void;
+  onRightPanel: (p: "order" | "dom" | "watchlist" | "alerts" | "news" | "tv-analysis") => void;
   showRightPanel: boolean;
   onToggleRightPanel: () => void;
   tick?: { bid: number; ask: number; timestamp: number };
@@ -473,7 +474,9 @@ export function ChartToolbarTools({
 }: ChartToolbarProps) {
   // Choosing a panel must also show it: with the side panel hidden these
   // buttons used to set the selection and change nothing on screen.
-  const pickPanel = (panel: "order" | "dom" | "watchlist" | "news" | "tv-analysis") => {
+  const pickPanel = (
+    panel: "order" | "dom" | "watchlist" | "alerts" | "news" | "tv-analysis",
+  ) => {
     onRightPanel(panel);
     if (!showRightPanel) onToggleRightPanel();
   };
@@ -570,6 +573,12 @@ export function ChartToolbarTools({
         tooltip="Watchlist"
         active={showRightPanel && rightPanel === "watchlist"}
         onClick={() => pickPanel("watchlist")}
+      />
+      <ToolButton
+        icon={Bell}
+        tooltip="Alerts"
+        active={showRightPanel && rightPanel === "alerts"}
+        onClick={() => pickPanel("alerts")}
       />
       {/* The news panel is sample data; a live broker must not show it. */}
       {!isHyperliquidMode() && (

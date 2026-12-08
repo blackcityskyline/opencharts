@@ -1,0 +1,715 @@
+{
+  "cases": [
+    {
+      "name": "all partials then the take",
+      "note": "1R = 0.0050; 1.106 bids through BE 0.8R = 1.1040 (stop to 1.1000) and PT1 1R = 1.1050 (close 0.33); 1.111 reaches PT2 2R = 1.1100 (0.33); 1.116 reaches the 3R take = 1.1150 and closes the remaining 0.34, then Done.",
+      "tradeId": "t1",
+      "plan": {
+        "take": {
+          "r": 3
+        },
+        "partials": [
+          {
+            "r": 1,
+            "share": 0.3333333333333333
+          },
+          {
+            "r": 2,
+            "share": 0.3333333333333333
+          }
+        ],
+        "be": {
+          "triggerR": 0.8,
+          "moveToR": 0
+        }
+      },
+      "input": {
+        "side": "long",
+        "entry": 1.1,
+        "stop": 1.095,
+        "lots": 1,
+        "spec": {
+          "tickSize": 0.0001,
+          "tickValue": 10,
+          "lotStep": 0.01,
+          "minLot": 0.01,
+          "maxLot": 100
+        }
+      },
+      "steps": [
+        {
+          "tick": {
+            "bid": 1.106,
+            "ask": 1.1061,
+            "time": 1
+          },
+          "expect": [
+            {
+              "kind": "MoveStop",
+              "price": 1.1
+            },
+            {
+              "kind": "ClosePart",
+              "lots": 0.33
+            }
+          ]
+        },
+        {
+          "ack": true,
+          "expect": []
+        },
+        {
+          "tick": {
+            "bid": 1.111,
+            "ask": 1.1111,
+            "time": 2
+          },
+          "expect": [
+            {
+              "kind": "ClosePart",
+              "lots": 0.33
+            }
+          ]
+        },
+        {
+          "tick": {
+            "bid": 1.116,
+            "ask": 1.1161,
+            "time": 3
+          },
+          "expect": [
+            {
+              "kind": "ClosePart",
+              "lots": 0.34
+            },
+            {
+              "kind": "Done"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "BE trigger then the stop is hit",
+      "note": "1.1045 bids past 0.8R = 1.1040, moving the stop 1.0950 -> 1.1000; the next bid 1.0999 is under the new stop, so the position is closed outside the plan: Done, and no partial fires.",
+      "tradeId": "t1",
+      "plan": {
+        "take": {
+          "r": 3
+        },
+        "partials": [],
+        "be": {
+          "triggerR": 0.8,
+          "moveToR": 0
+        }
+      },
+      "input": {
+        "side": "long",
+        "entry": 1.1,
+        "stop": 1.095,
+        "lots": 1,
+        "spec": {
+          "tickSize": 0.0001,
+          "tickValue": 10,
+          "lotStep": 0.01,
+          "minLot": 0.01,
+          "maxLot": 100
+        }
+      },
+      "steps": [
+        {
+          "tick": {
+            "bid": 1.1045,
+            "ask": 1.1046,
+            "time": 1
+          },
+          "expect": [
+            {
+              "kind": "MoveStop",
+              "price": 1.1
+            }
+          ]
+        },
+        {
+          "ack": true,
+          "expect": []
+        },
+        {
+          "tick": {
+            "bid": 1.0999,
+            "ask": 1.1,
+            "time": 2
+          },
+          "expect": [
+            {
+              "kind": "Done"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "trailing stop follows and never loosens",
+      "note": "stepR 1 = 0.0050; at bid 1.106 the stop trails to 1.1060 - 0.0050 = 1.1010; at 1.1050 the candidate is still 1.1010 so nothing moves; at 1.1080 it trails to 1.1030; a pullback to 1.1070 suggests 1.1020, under the live stop, so it stays at 1.1030.",
+      "tradeId": "t1",
+      "plan": {
+        "take": {
+          "r": 100
+        },
+        "partials": [],
+        "be": {
+          "triggerR": 100,
+          "moveToR": 0
+        },
+        "trailStop": {
+          "stepR": 1
+        }
+      },
+      "input": {
+        "side": "long",
+        "entry": 1.1,
+        "stop": 1.095,
+        "lots": 1,
+        "spec": {
+          "tickSize": 0.0001,
+          "tickValue": 10,
+          "lotStep": 0.01,
+          "minLot": 0.01,
+          "maxLot": 100
+        }
+      },
+      "steps": [
+        {
+          "tick": {
+            "bid": 1.106,
+            "ask": 1.1061,
+            "time": 1
+          },
+          "expect": [
+            {
+              "kind": "MoveStop",
+              "price": 1.101
+            }
+          ]
+        },
+        {
+          "ack": true,
+          "expect": []
+        },
+        {
+          "tick": {
+            "bid": 1.105,
+            "ask": 1.1051,
+            "time": 2
+          },
+          "expect": []
+        },
+        {
+          "tick": {
+            "bid": 1.108,
+            "ask": 1.1081,
+            "time": 3
+          },
+          "expect": [
+            {
+              "kind": "MoveStop",
+              "price": 1.103
+            }
+          ]
+        },
+        {
+          "ack": true,
+          "expect": []
+        },
+        {
+          "tick": {
+            "bid": 1.107,
+            "ask": 1.1071,
+            "time": 4
+          },
+          "expect": []
+        }
+      ]
+    },
+    {
+      "name": "a gap through two partials fires both in order",
+      "note": "one bid at 1.1120 jumps past PT1 1R = 1.1050 and PT2 2R = 1.1100 at once, so both thirds close on the same tick in plan order (0.33 then 0.33); the 3R take 1.1150 is not reached and stays open.",
+      "tradeId": "t1",
+      "plan": {
+        "take": {
+          "r": 3
+        },
+        "partials": [
+          {
+            "r": 1,
+            "share": 0.3333333333333333
+          },
+          {
+            "r": 2,
+            "share": 0.3333333333333333
+          }
+        ],
+        "be": {
+          "triggerR": 10,
+          "moveToR": 0
+        }
+      },
+      "input": {
+        "side": "long",
+        "entry": 1.1,
+        "stop": 1.095,
+        "lots": 1,
+        "spec": {
+          "tickSize": 0.0001,
+          "tickValue": 10,
+          "lotStep": 0.01,
+          "minLot": 0.01,
+          "maxLot": 100
+        }
+      },
+      "steps": [
+        {
+          "tick": {
+            "bid": 1.112,
+            "ask": 1.1121,
+            "time": 1
+          },
+          "expect": [
+            {
+              "kind": "ClosePart",
+              "lots": 0.33
+            },
+            {
+              "kind": "ClosePart",
+              "lots": 0.33
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a long closes on the bid",
+      "note": "take 2R = 1.1100; the first tick's ask 1.1120 is through it but the bid 1.1095 is not, and a long is valued at the bid, so nothing fires; the next bid 1.1101 closes the whole lot and finishes.",
+      "tradeId": "t1",
+      "plan": {
+        "take": {
+          "r": 2
+        },
+        "partials": [],
+        "be": {
+          "triggerR": 10,
+          "moveToR": 0
+        }
+      },
+      "input": {
+        "side": "long",
+        "entry": 1.1,
+        "stop": 1.095,
+        "lots": 1,
+        "spec": {
+          "tickSize": 0.0001,
+          "tickValue": 10,
+          "lotStep": 0.01,
+          "minLot": 0.01,
+          "maxLot": 100
+        }
+      },
+      "steps": [
+        {
+          "tick": {
+            "bid": 1.1095,
+            "ask": 1.112,
+            "time": 1
+          },
+          "expect": []
+        },
+        {
+          "tick": {
+            "bid": 1.1101,
+            "ask": 1.1126,
+            "time": 2
+          },
+          "expect": [
+            {
+              "kind": "ClosePart",
+              "lots": 1
+            },
+            {
+              "kind": "Done"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a short closes on the ask",
+      "note": "short entry 1.1000, stop 1.1050, take 2R = 1.0900; the first tick's bid 1.0890 is through the take but the ask 1.0915 is not, and a short is bought back at the ask, so nothing fires; the next ask 1.0899 closes the lot and finishes.",
+      "tradeId": "t1",
+      "plan": {
+        "take": {
+          "r": 2
+        },
+        "partials": [],
+        "be": {
+          "triggerR": 10,
+          "moveToR": 0
+        }
+      },
+      "input": {
+        "side": "short",
+        "entry": 1.1,
+        "stop": 1.105,
+        "lots": 1,
+        "spec": {
+          "tickSize": 0.0001,
+          "tickValue": 10,
+          "lotStep": 0.01,
+          "minLot": 0.01,
+          "maxLot": 100
+        }
+      },
+      "steps": [
+        {
+          "tick": {
+            "bid": 1.089,
+            "ask": 1.0915,
+            "time": 1
+          },
+          "expect": []
+        },
+        {
+          "tick": {
+            "bid": 1.088,
+            "ask": 1.0899,
+            "time": 2
+          },
+          "expect": [
+            {
+              "kind": "ClosePart",
+              "lots": 1
+            },
+            {
+              "kind": "Done"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a manual stop freezes the plan",
+      "note": "BE moved the stop to 1.1000, then the trader dragged it to 1.0980; at 1.1100 the trail would normally suggest 1.1100 - 0.0025 = 1.1075, but a manually moved stop is the trader's, so the plan emits nothing.",
+      "tradeId": "t1",
+      "plan": {
+        "take": {
+          "r": 100
+        },
+        "partials": [],
+        "be": {
+          "triggerR": 0.8,
+          "moveToR": 0
+        },
+        "trailStop": {
+          "stepR": 0.5
+        }
+      },
+      "input": {
+        "side": "long",
+        "entry": 1.1,
+        "stop": 1.095,
+        "lots": 1,
+        "spec": {
+          "tickSize": 0.0001,
+          "tickValue": 10,
+          "lotStep": 0.01,
+          "minLot": 0.01,
+          "maxLot": 100
+        }
+      },
+      "steps": [
+        {
+          "tick": {
+            "bid": 1.1045,
+            "ask": 1.1046,
+            "time": 1
+          },
+          "expect": [
+            {
+              "kind": "MoveStop",
+              "price": 1.1
+            }
+          ]
+        },
+        {
+          "ack": true,
+          "expect": []
+        },
+        {
+          "manualStop": 1.098,
+          "expect": []
+        },
+        {
+          "tick": {
+            "bid": 1.11,
+            "ask": 1.1101,
+            "time": 2
+          },
+          "expect": []
+        }
+      ]
+    },
+    {
+      "name": "restart mid-trade does not repeat an action",
+      "note": "PT1 closed 0.33 at 1.1060 (keys t1:1 and t1:2 = MoveStop then 0.33 of 1 lot); the manager restarts from its JSON state and the same 1.1060 tick emits nothing because PT1 is already done; PT2 at 1.1100 then takes t1:3 and the 3R take t1:4, t1:5.",
+      "tradeId": "t1",
+      "plan": {
+        "take": {
+          "r": 3
+        },
+        "partials": [
+          {
+            "r": 1,
+            "share": 0.3333333333333333
+          },
+          {
+            "r": 2,
+            "share": 0.3333333333333333
+          }
+        ],
+        "be": {
+          "triggerR": 0.8,
+          "moveToR": 0
+        }
+      },
+      "input": {
+        "side": "long",
+        "entry": 1.1,
+        "stop": 1.095,
+        "lots": 1,
+        "spec": {
+          "tickSize": 0.0001,
+          "tickValue": 10,
+          "lotStep": 0.01,
+          "minLot": 0.01,
+          "maxLot": 100
+        }
+      },
+      "steps": [
+        {
+          "tick": {
+            "bid": 1.106,
+            "ask": 1.1061,
+            "time": 1
+          },
+          "expect": [
+            {
+              "kind": "MoveStop",
+              "price": 1.1
+            },
+            {
+              "kind": "ClosePart",
+              "lots": 0.33
+            }
+          ]
+        },
+        {
+          "ack": true,
+          "expect": []
+        },
+        {
+          "restart": true,
+          "expect": []
+        },
+        {
+          "tick": {
+            "bid": 1.106,
+            "ask": 1.1061,
+            "time": 1
+          },
+          "expect": []
+        },
+        {
+          "tick": {
+            "bid": 1.111,
+            "ask": 1.1111,
+            "time": 2
+          },
+          "expect": [
+            {
+              "kind": "ClosePart",
+              "lots": 0.33
+            }
+          ]
+        },
+        {
+          "tick": {
+            "bid": 1.116,
+            "ask": 1.1161,
+            "time": 3
+          },
+          "expect": [
+            {
+              "kind": "ClosePart",
+              "lots": 0.34
+            },
+            {
+              "kind": "Done"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a rejected stop move is retried only after the next tick",
+      "note": "the BE move to 1.1000 = 1.0950 + 0.8 x 0.0050 is refused as too close (Rejected names t1:1); no retry happens in the reject event itself, and the next tick at the same 1.1045 emits the move again as t1:3, which is then accepted, so the following tick adds nothing.",
+      "tradeId": "t1",
+      "plan": {
+        "take": {
+          "r": 100
+        },
+        "partials": [],
+        "be": {
+          "triggerR": 0.8,
+          "moveToR": 0
+        }
+      },
+      "input": {
+        "side": "long",
+        "entry": 1.1,
+        "stop": 1.095,
+        "lots": 1,
+        "spec": {
+          "tickSize": 0.0001,
+          "tickValue": 10,
+          "lotStep": 0.01,
+          "minLot": 0.01,
+          "maxLot": 100
+        }
+      },
+      "steps": [
+        {
+          "tick": {
+            "bid": 1.1045,
+            "ask": 1.1046,
+            "time": 1
+          },
+          "expect": [
+            {
+              "kind": "MoveStop",
+              "price": 1.1
+            }
+          ]
+        },
+        {
+          "reject": "stop too close",
+          "expect": [
+            {
+              "kind": "Rejected",
+              "of": "t1:1",
+              "reason": "stop too close"
+            }
+          ]
+        },
+        {
+          "tick": {
+            "bid": 1.1045,
+            "ask": 1.1046,
+            "time": 1
+          },
+          "expect": [
+            {
+              "kind": "MoveStop",
+              "price": 1.1
+            }
+          ]
+        },
+        {
+          "ack": true,
+          "expect": []
+        },
+        {
+          "tick": {
+            "bid": 1.1046,
+            "ask": 1.1047,
+            "time": 2
+          },
+          "expect": []
+        }
+      ]
+    },
+    {
+      "name": "a trailing take follows the best and closes on a retrace",
+      "note": "stepR 0.5 x 0.0050 = 0.0025; bid 1.1070 gives take 1.1070 - 0.0025 = 1.1045 and arms it (>= entry 1.1000); bid 1.1100 raises it to 1.1075; the retrace to 1.1040 <= 1.1075 closes the whole lot and finishes.",
+      "tradeId": "t1",
+      "plan": {
+        "take": {
+          "r": 10
+        },
+        "partials": [],
+        "be": {
+          "triggerR": 10,
+          "moveToR": 0
+        },
+        "trailTake": {
+          "stepR": 0.5
+        }
+      },
+      "input": {
+        "side": "long",
+        "entry": 1.1,
+        "stop": 1.095,
+        "lots": 1,
+        "spec": {
+          "tickSize": 0.0001,
+          "tickValue": 10,
+          "lotStep": 0.01,
+          "minLot": 0.01,
+          "maxLot": 100
+        }
+      },
+      "steps": [
+        {
+          "tick": {
+            "bid": 1.107,
+            "ask": 1.1071,
+            "time": 1
+          },
+          "expect": [
+            {
+              "kind": "MoveTake",
+              "price": 1.1045
+            }
+          ]
+        },
+        {
+          "tick": {
+            "bid": 1.11,
+            "ask": 1.1101,
+            "time": 2
+          },
+          "expect": [
+            {
+              "kind": "MoveTake",
+              "price": 1.1075
+            }
+          ]
+        },
+        {
+          "tick": {
+            "bid": 1.104,
+            "ask": 1.1041,
+            "time": 3
+          },
+          "expect": [
+            {
+              "kind": "ClosePart",
+              "lots": 1
+            },
+            {
+              "kind": "Done"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

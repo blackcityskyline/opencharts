@@ -2,3 +2,6 @@
 //! crate also builds for `wasm32`.
 
 pub mod alerts;
+pub mod manage;
+pub mod sizing;
+pub mod tradeplan;

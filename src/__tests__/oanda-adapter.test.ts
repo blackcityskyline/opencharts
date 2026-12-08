@@ -85,6 +85,27 @@ describe("getCandles paging", () => {
     expect(q.get("from") === null).toBe(!wanted.from);
   });
 
+  it("never asks for a `to` in the future", async () => {
+    // An open session ends now, not at its nominal close: OANDA answers a
+    // future `to` with 400 "Time is in the future" and replay never starts.
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-08T12:00:00Z"));
+    const fetchMock = mockCandles([]);
+    const md = createOandaMarketData(["EURUSD"]);
+
+    await md.getCandles({
+      symbol: "EURUSD",
+      timeframe: "15m",
+      limit: 100,
+      toMs: Date.now() + 24 * 60 * 60 * 1000,
+    });
+
+    const to = new URL(String(fetchMock.mock.calls[0]?.[0])).searchParams.get("to");
+    expect(to).not.toBeNull();
+    expect(Date.parse(to!)).toBeLessThanOrEqual(Date.now());
+    vi.useRealTimers();
+  });
+
   it("trims the answer to the requested window, oldest first", async () => {
     const { timeframe, fromMs, toMs, rows, expectCloses } = fixture.paging.trim;
     const fetchMock = mockCandles(rows);

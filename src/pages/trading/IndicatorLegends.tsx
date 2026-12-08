@@ -60,6 +60,7 @@ import { uid } from "../../lib/uid.ts";
 import { cn } from "../../lib/utils.ts";
 import { TIMEFRAMES, type Timeframe } from "./constants.ts";
 import { visibleOnInterval } from "./indicator-visibility.ts";
+import { CONDITION_LABELS } from "./alerts-view.ts";
 import type { PaneLegendAnchor } from "./useIndicators.ts";
 
 /**
@@ -101,13 +102,6 @@ const PIN_LABELS: Record<PinScale, string> = {
   newRight: "new right scale",
   newLeft: "new left scale",
   none: "no scale",
-};
-
-const CONDITION_LABELS: Record<AlertCondition, string> = {
-  crossingUp: "Crossing up",
-  crossingDown: "Crossing down",
-  greater: "Greater than",
-  less: "Less than",
 };
 
 function usePaneTops(
@@ -456,35 +450,53 @@ export function SourceDialog({
   );
 }
 
-function AlertDialog({
+/** `datetime-local` wants local `YYYY-MM-DDTHH:mm`; an epoch is UTC. */
+function localInput(ms: number | null | undefined): string {
+  if (ms == null) return "";
+  const date = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
+    date.getHours(),
+  )}:${pad(date.getMinutes())}`;
+}
+
+/**
+ * The one alert dialog: adds a new alert, or edits `alert` in place when one
+ * is passed (the alerts panel opens it that way).
+ */
+export function AlertDialog({
   instance,
   timeframe,
   onUpdate,
   onClose,
+  alert: editing,
 }: {
   instance: IndicatorInstance;
   timeframe: Timeframe;
   onUpdate: (patch: Patch) => void;
   onClose: () => void;
+  alert?: IndicatorAlert;
 }) {
   const plugin = findIndicator(instance.type);
-  const [condition, setCondition] = useState<AlertCondition>("crossingUp");
-  const [value, setValue] = useState(0);
-  const [interval, setInterval_] = useState<string>(timeframe);
-  const [expiration, setExpiration] = useState("");
-  const [message, setMessage] = useState("");
+  const [condition, setCondition] = useState<AlertCondition>(editing?.condition ?? "crossingUp");
+  const [value, setValue] = useState(editing?.value ?? 0);
+  const [interval, setInterval_] = useState<string>(editing?.interval ?? timeframe);
+  const [expiration, setExpiration] = useState(localInput(editing?.expiration));
+  const [message, setMessage] = useState(editing?.message ?? "");
   if (!plugin) return null;
 
-  const create = () => {
+  const save = () => {
     const alert: IndicatorAlert = {
-      id: uid(),
+      id: editing?.id ?? uid(),
       condition,
       value,
       interval,
       expiration: expiration ? new Date(expiration).getTime() : null,
       message,
+      createdAt: editing?.createdAt ?? Date.now(),
     };
-    onUpdate({ alerts: [...(instance.alerts ?? []), alert] });
+    const others = (instance.alerts ?? []).filter((entry) => entry.id !== alert.id);
+    onUpdate({ alerts: [...others, alert] });
     onClose();
   };
 
@@ -556,10 +568,10 @@ function AlertDialog({
         </button>
         <button
           type="button"
-          onClick={create}
+          onClick={save}
           className="rounded bg-primary px-2 py-1 text-[11px] font-medium text-primary-foreground"
         >
-          Create
+          {editing ? "Save" : "Create"}
         </button>
       </div>
     </Modal>

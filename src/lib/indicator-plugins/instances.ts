@@ -58,6 +58,12 @@ function sanitizeAlerts(raw: unknown): IndicatorAlert[] | undefined {
       expiration:
         typeof a.expiration === "number" && Number.isFinite(a.expiration) ? a.expiration : null,
       message: typeof a.message === "string" ? a.message : "",
+      ...(typeof a.createdAt === "number" && Number.isFinite(a.createdAt)
+        ? { createdAt: a.createdAt }
+        : {}),
+      ...(a.status === "triggered" || a.status === "paused" || a.status === "error"
+        ? { status: a.status }
+        : {}),
     });
   }
   return alerts.length > 0 ? alerts : undefined;

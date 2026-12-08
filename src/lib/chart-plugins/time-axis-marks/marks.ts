@@ -22,6 +22,7 @@ export function selectTimeAxisMarks(
   widthPx: number,
   stepMinutes: number,
   minSpacingPx = MIN_MARK_SPACING_PX,
+  timeZone = "UTC",
 ): TimeAxisMark[] {
   if (!(stepMinutes > 0) || !(toSec > fromSec) || !(widthPx > 0)) return [];
   const step = Math.round(stepMinutes * 60);
@@ -36,26 +37,36 @@ export function selectTimeAxisMarks(
   const marks: TimeAxisMark[] = [];
   for (let i = 0; i < count; i += stride) {
     const time = first + i * step;
-    marks.push({ time, label: formatTimeAxisMark(time, step) });
+    marks.push({ time, label: formatTimeAxisMark(time, step, timeZone) });
   }
   return marks;
 }
 
-/** `HH:MM` (or `HH:MM:SS` below a minute) in UTC, like the library's labels. */
-export function formatTimeAxisMark(time: number, stepSec: number): string {
-  const date = new Date(time * 1000);
-  const hh = String(date.getUTCHours()).padStart(2, "0");
-  const mm = String(date.getUTCMinutes()).padStart(2, "0");
-  if (stepSec < 60) return `${hh}:${mm}:${String(date.getUTCSeconds()).padStart(2, "0")}`;
-  return `${hh}:${mm}`;
+/**
+ * `HH:MM` (or `HH:MM:SS` below a minute) in the chart's timezone, like the
+ * library's labels.
+ */
+export function formatTimeAxisMark(time: number, stepSec: number, timeZone = "UTC"): string {
+  const options: Intl.DateTimeFormatOptions = {
+    timeZone,
+    hourCycle: "h23",
+    hour: "2-digit",
+    minute: "2-digit",
+  };
+  if (stepSec < 60) options.second = "2-digit";
+  return new Intl.DateTimeFormat("en-GB", options).format(new Date(time * 1000));
 }
 
 /**
  * The library's label for an automatic tick, reproduced so a custom step can
  * replace the axis without changing how dates look when the step is "auto".
  */
-export function defaultTimeAxisLabel(time: number, type: TickMarkType): string {
-  const options: Intl.DateTimeFormatOptions = { timeZone: "UTC" };
+export function defaultTimeAxisLabel(
+  time: number,
+  type: TickMarkType,
+  timeZone = "UTC",
+): string {
+  const options: Intl.DateTimeFormatOptions = { timeZone };
   switch (type) {
     case TickMarkType.Year:
       options.year = "numeric";
@@ -78,5 +89,5 @@ export function defaultTimeAxisLabel(time: number, type: TickMarkType): string {
       options.second = "2-digit";
       break;
   }
-  return new Date(time * 1000).toLocaleString(undefined, options);
+  return new Intl.DateTimeFormat(undefined, options).format(new Date(time * 1000));
 }

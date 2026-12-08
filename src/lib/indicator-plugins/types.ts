@@ -180,6 +180,8 @@ export type PinScale = "right" | "newRight" | "newLeft" | "none";
 export type AlertCondition = "crossingUp" | "crossingDown" | "greater" | "less";
 
 /** One alert on an indicator's first series. Mirrors TradingView's fields. */
+export type AlertStatus = "active" | "triggered" | "paused" | "error";
+
 export interface IndicatorAlert {
   id: string;
   condition: AlertCondition;
@@ -189,6 +191,10 @@ export interface IndicatorAlert {
   /** Epoch ms, or null for open-ended. */
   expiration: number | null;
   message: string;
+  /** Epoch ms the alert was armed; absent on alerts saved before it existed. */
+  createdAt?: number | null;
+  /** Runtime state; the server can report a fired or failed alert. */
+  status?: AlertStatus;
 }
 
 /**

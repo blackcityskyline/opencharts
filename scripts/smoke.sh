@@ -3,6 +3,7 @@
 # One line per check, non-zero exit if any fails. Run it after every deploy:
 #
 #   scripts/smoke.sh https://192.168.1.10:3443 "$OCD_PASSWORD"
+#   scripts/smoke.sh https://192.168.1.10:3443          # open network, no password
 #
 #   SMOKE_INSECURE=1     accept the self-signed certificate (the LAN default)
 #   SMOKE_SKIP_LOCKOUT=1 skip the five-failure check when re-running inside the
@@ -10,9 +11,12 @@
 set -uo pipefail
 
 BASE=${1:-}
+# 30.13: a client inside OCD_OPEN_NETS is authenticated by its address, so the
+# password is only needed from outside it. Whether this client is inside is
+# answered by `/api/me` below, not guessed here.
 PASSWORD=${2:-}
-if [[ -z $BASE || -z $PASSWORD ]]; then
-  echo "usage: scripts/smoke.sh <base-url> <password>" >&2
+if [[ -z $BASE ]]; then
+  echo "usage: scripts/smoke.sh <base-url> [password]" >&2
   exit 2
 fi
 BASE=${BASE%/}
@@ -55,23 +59,35 @@ fi
 # running this script is inside OCD_OPEN_NETS — usually the box itself.
 me_code=$("${CURL[@]}" -o "$TMP/me.json" -w '%{http_code}' "$BASE/api/me")
 me_body=$(cat "$TMP/me.json")
+OPEN_NETWORK=0
 if [[ $me_code == 200 && $me_body == *'"auth":"network"'* ]]; then
+  OPEN_NETWORK=1
   ok "open network needs no login ${me_body//\"/}"
 else
   skip "open network needs no login (this client is outside OCD_OPEN_NETS)"
 fi
+if [[ -z $PASSWORD && $OPEN_NETWORK == 0 ]]; then
+  echo "smoke: no password and this client is not on an open network (\`/api/me\` has no network auth)" >&2
+  exit 2
+fi
 
-# 2. Login and the session cookie every other check needs.
-LOGIN_JSON=$(node -e 'process.stdout.write(JSON.stringify({ password: process.argv[1] }))' "$PASSWORD")
-code=$("${CURL[@]}" -o "$TMP/login.json" -w '%{http_code}' -c "$JAR" \
-  -H 'content-type: application/json' -d "$LOGIN_JSON" "$BASE/api/login")
-COOKIE=$(awk '$6 == "ocd_session" { print $6"="$7 }' "$JAR")
-if [[ $code == 200 && -n $COOKIE ]]; then
-  ok "login (200 + session cookie)"
+# 2. Login and the session cookie every other check needs — skipped on an open
+# network when no password was given, because the address is the credential.
+COOKIE=""
+if [[ -z $PASSWORD ]]; then
+  ok "login skipped: open network, no password given"
 else
-  fail "login: HTTP $code $(head -c 200 "$TMP/login.json")"
-  echo "smoke: stopping, nothing else can be checked without a session" >&2
-  exit 1
+  LOGIN_JSON=$(node -e 'process.stdout.write(JSON.stringify({ password: process.argv[1] }))' "$PASSWORD")
+  code=$("${CURL[@]}" -o "$TMP/login.json" -w '%{http_code}' -c "$JAR" \
+    -H 'content-type: application/json' -d "$LOGIN_JSON" "$BASE/api/login")
+  COOKIE=$(awk '$6 == "ocd_session" { print $6"="$7 }' "$JAR")
+  if [[ $code == 200 && -n $COOKIE ]]; then
+    ok "login (200 + session cookie)"
+  else
+    fail "login: HTTP $code $(head -c 200 "$TMP/login.json")"
+    echo "smoke: stopping, nothing else can be checked without a session" >&2
+    exit 1
+  fi
 fi
 
 # 3–6. Symbols, candles, two sockets, the per-source state and the kv fan-out.
@@ -94,11 +110,18 @@ if (typeof WebSocket !== "function") {
 }
 
 const wsUrl = `${base.replace(/^http/, "ws")}/ws`;
-const headers = { cookie };
+// No cookie on an open network: `/ws` and the REST calls accept the address.
+// `Origin` is what a browser always sends; the proxy must forward a `Host`
+// that matches it, or the API refuses the socket as cross-origin (the whole
+// terminal then stays disconnected while every other check still passes).
+const headers = {
+  ...(cookie ? { cookie } : {}),
+  origin: new URL(base).origin,
+};
 
 async function connect(url) {
   return new Promise((resolve, reject) => {
-    const socket = new WebSocket(url, { headers });
+    const socket = new WebSocket(url, Object.keys(headers).length > 0 ? { headers } : undefined);
     const queue = [];
     const waiters = [];
     socket.onmessage = (event) => {

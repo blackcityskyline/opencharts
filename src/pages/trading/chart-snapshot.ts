@@ -1,4 +1,6 @@
 import type { IChartApi } from "lightweight-charts";
+import { getChartPreferencesFromStorage } from "../../hooks/useChartPreferences.ts";
+import { resolveZone, snapshotFooter } from "./chart-timezone.ts";
 
 /**
  * Chart snapshot: canvas → PNG blob → download or clipboard.
@@ -67,10 +69,39 @@ export function snapshotCapabilities(): SnapshotCapabilities {
   };
 }
 
+const FOOTER_HEIGHT = 20;
+
+/**
+ * The chart canvas plus a one-line footer: date, time and the zone the clock
+ * is set to. The screenshot outlives the tab, so the reading needs its clock.
+ */
+function stampFooter(source: HTMLCanvasElement, footer: string): HTMLCanvasElement {
+  if (typeof document === "undefined" || !(source.width > 0)) return source;
+  const out = document.createElement("canvas");
+  out.width = source.width;
+  out.height = source.height + FOOTER_HEIGHT;
+  const ctx = out.getContext("2d");
+  if (!ctx) return source;
+  ctx.fillStyle = "#131722";
+  ctx.fillRect(0, 0, out.width, out.height);
+  ctx.drawImage(source, 0, 0);
+  ctx.fillStyle = "#b2b5be";
+  ctx.font = "12px monospace";
+  ctx.textBaseline = "middle";
+  ctx.fillText(footer, 8, source.height + FOOTER_HEIGHT / 2);
+  return out;
+}
+
+/** The footer line the next snapshot will carry. */
+export function currentSnapshotFooter(): string {
+  const { timezone } = getChartPreferencesFromStorage();
+  return snapshotFooter(Date.now(), resolveZone(timezone));
+}
+
 function chartCanvas(): HTMLCanvasElement | null {
   const chart = getActiveChart();
   if (!chart || typeof chart.takeScreenshot !== "function") return null;
-  return chart.takeScreenshot();
+  return stampFooter(chart.takeScreenshot(), currentSnapshotFooter());
 }
 
 function canvasBlob(canvas: HTMLCanvasElement): Promise<Blob | null> {
