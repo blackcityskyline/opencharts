@@ -12,6 +12,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sqlx::SqlitePool;
 
 use crate::{auth::ApiError, now_seconds, AppState, ServerEvent};
 
@@ -76,6 +77,16 @@ pub async fn list(
             })
             .collect(),
     ))
+}
+
+/// The stored value of one key, for the server's own reads (sessions, 38.4).
+pub async fn get_value(pool: &SqlitePool, key: &str) -> Result<Option<String>, sqlx::Error> {
+    let row: Option<(String,)> =
+        sqlx::query_as("SELECT value FROM kv WHERE key = ? AND deleted = 0")
+            .bind(key)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row.map(|(value,)| value))
 }
 
 pub async fn get(

@@ -76,6 +76,7 @@ mod tests {
             password: "secret".to_owned(),
             symbols: Vec::new(),
             crypto_symbols: Vec::new(),
+            sessions: oc_core::sessions::Sessions::defaults(),
             oanda,
         }
     }

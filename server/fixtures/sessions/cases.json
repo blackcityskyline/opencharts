@@ -1,0 +1,58 @@
+{
+  "note": "Shared by server/crates/oc-core/src/sessions.rs and src/lib/sessions.ts (ROADMAP 38.1). Times are UTC ISO-8601; a window's `date` is the session's local date. DST in 2026: London starts 2026-03-29 01:00 UTC and ends 2026-10-25 01:00 UTC; New York starts 2026-03-08 07:00 UTC and ends 2026-11-01 06:00 UTC; Sydney starts 2026-10-04 02:00 local and ends 2026-04-05 03:00 local.",
+  "sessions": [
+    { "id": "asia", "label": "Asia", "start": "09:00", "end": "18:00", "tz": "Asia/Tokyo" },
+    { "id": "london", "label": "London", "start": "08:00", "end": "17:00", "tz": "Europe/London" },
+    { "id": "newyork", "label": "New York", "start": "08:00", "end": "17:00", "tz": "America/New_York" },
+    { "id": "sydney", "label": "Sydney", "start": "08:00", "end": "17:00", "tz": "Australia/Sydney" }
+  ],
+  "windows": [
+    { "session": "asia", "date": "2026-06-01", "start": "2026-06-01T00:00:00Z", "end": "2026-06-01T09:00:00Z" },
+    { "session": "london", "date": "2026-03-27", "start": "2026-03-27T08:00:00Z", "end": "2026-03-27T17:00:00Z" },
+    { "session": "london", "date": "2026-03-29", "start": "2026-03-29T07:00:00Z", "end": "2026-03-29T16:00:00Z" },
+    { "session": "london", "date": "2026-03-30", "start": "2026-03-30T07:00:00Z", "end": "2026-03-30T16:00:00Z" },
+    { "session": "london", "date": "2026-10-23", "start": "2026-10-23T07:00:00Z", "end": "2026-10-23T16:00:00Z" },
+    { "session": "london", "date": "2026-10-25", "start": "2026-10-25T08:00:00Z", "end": "2026-10-25T17:00:00Z" },
+    { "session": "london", "date": "2026-10-26", "start": "2026-10-26T08:00:00Z", "end": "2026-10-26T17:00:00Z" },
+    { "session": "newyork", "date": "2026-03-06", "start": "2026-03-06T13:00:00Z", "end": "2026-03-06T22:00:00Z" },
+    { "session": "newyork", "date": "2026-03-08", "start": "2026-03-08T12:00:00Z", "end": "2026-03-08T21:00:00Z" },
+    { "session": "newyork", "date": "2026-03-09", "start": "2026-03-09T12:00:00Z", "end": "2026-03-09T21:00:00Z" },
+    { "session": "newyork", "date": "2026-10-30", "start": "2026-10-30T12:00:00Z", "end": "2026-10-30T21:00:00Z" },
+    { "session": "newyork", "date": "2026-11-01", "start": "2026-11-01T13:00:00Z", "end": "2026-11-01T22:00:00Z" },
+    { "session": "newyork", "date": "2026-11-02", "start": "2026-11-02T13:00:00Z", "end": "2026-11-02T22:00:00Z" },
+    { "session": "sydney", "date": "2026-05-31", "start": "2026-05-30T22:00:00Z", "end": "2026-05-31T07:00:00Z" },
+    { "session": "sydney", "date": "2026-10-02", "start": "2026-10-01T22:00:00Z", "end": "2026-10-02T07:00:00Z" },
+    { "session": "sydney", "date": "2026-10-05", "start": "2026-10-04T21:00:00Z", "end": "2026-10-05T06:00:00Z" }
+  ],
+  "contains": [
+    { "session": "asia", "ts": "2026-06-01T00:00:00Z", "inside": true },
+    { "session": "asia", "ts": "2026-06-01T08:59:59Z", "inside": true },
+    { "session": "asia", "ts": "2026-06-01T09:00:00Z", "inside": false },
+    { "session": "london", "ts": "2026-03-27T07:59:59Z", "inside": false },
+    { "session": "london", "ts": "2026-03-27T08:00:00Z", "inside": true },
+    { "session": "london", "ts": "2026-03-30T06:59:59Z", "inside": false },
+    { "session": "london", "ts": "2026-03-30T07:00:00Z", "inside": true },
+    { "session": "london", "ts": "2026-03-30T16:00:00Z", "inside": false },
+    { "session": "newyork", "ts": "2026-03-09T11:59:59Z", "inside": false },
+    { "session": "newyork", "ts": "2026-03-09T12:00:00Z", "inside": true },
+    { "session": "newyork", "ts": "2026-11-02T12:59:59Z", "inside": false },
+    { "session": "newyork", "ts": "2026-11-02T13:00:00Z", "inside": true },
+    { "session": "sydney", "ts": "2026-05-30T21:59:59Z", "inside": false },
+    { "session": "sydney", "ts": "2026-05-30T22:00:00Z", "inside": true },
+    { "session": "sydney", "ts": "2026-05-31T06:59:59Z", "inside": true },
+    { "session": "sydney", "ts": "2026-05-31T07:00:00Z", "inside": false }
+  ],
+  "hours": [
+    { "session": "asia", "ts": "2026-06-01T00:00:00Z", "hour": 0 },
+    { "session": "asia", "ts": "2026-06-01T08:59:59Z", "hour": 8 },
+    { "session": "asia", "ts": "2026-06-01T09:00:00Z", "hour": null },
+    { "session": "london", "ts": "2026-03-27T08:00:00Z", "hour": 0 },
+    { "session": "london", "ts": "2026-03-27T16:30:00Z", "hour": 8 },
+    { "session": "london", "ts": "2026-03-30T07:00:00Z", "hour": 0 },
+    { "session": "london", "ts": "2026-03-30T15:59:59Z", "hour": 8 },
+    { "session": "newyork", "ts": "2026-03-09T12:00:00Z", "hour": 0 },
+    { "session": "newyork", "ts": "2026-11-01T13:00:00Z", "hour": 0 },
+    { "session": "sydney", "ts": "2026-05-30T22:00:00Z", "hour": 0 },
+    { "session": "sydney", "ts": "2026-05-31T06:00:00Z", "hour": 8 }
+  ]
+}

@@ -11,6 +11,7 @@ pub mod market;
 pub mod notifier;
 pub mod oanda;
 pub mod pricing;
+pub mod sessions;
 pub mod source;
 pub mod webpush;
 pub mod wiring;

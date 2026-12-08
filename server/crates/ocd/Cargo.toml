@@ -8,6 +8,7 @@ license.workspace = true
 axum = { version = "0.8", features = ["ws"] }
 futures-util = "0.3"
 oc-core = { path = "../oc-core" }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 reqwest = { version = "0.12", default-features = false, features = [
     "json",
     "rustls-tls",

@@ -2,6 +2,8 @@
 
 use std::{fmt, path::PathBuf};
 
+use oc_core::sessions::{Sessions, DEFAULT_SESSIONS};
+
 use crate::oanda::{Credentials, OandaEnv};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +20,9 @@ pub struct Config {
     /// `instruments-info` on 2026-12-06; a halted one is dropped by the
     /// resolver anyway because it never enters the fetched list.
     pub crypto_symbols: Vec<String>,
+    /// `OCD_SESSIONS`, the same JSON the kv key `oc_sessions` holds. The kv
+    /// key wins over this at read time (38.1).
+    pub sessions: Sessions,
 }
 
 /// BTC, ETH and SOL on all four venues: the always-on crypto set. TON is
@@ -86,6 +91,11 @@ impl Config {
                     .as_deref()
                     .unwrap_or(DEFAULT_CRYPTO_SYMBOLS),
             ),
+            sessions: match lookup("OCD_SESSIONS").filter(|value| !value.is_empty()) {
+                Some(json) => Sessions::parse(&json)
+                    .map_err(|_| ConfigError("OCD_SESSIONS is not a session list"))?,
+                None => Sessions::parse(DEFAULT_SESSIONS).expect("the built-in sessions are valid"),
+            },
         })
     }
 }

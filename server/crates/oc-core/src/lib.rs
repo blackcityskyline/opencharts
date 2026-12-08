@@ -4,5 +4,6 @@
 pub mod alerts;
 pub mod broker;
 pub mod manage;
+pub mod sessions;
 pub mod sizing;
 pub mod tradeplan;
