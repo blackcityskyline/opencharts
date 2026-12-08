@@ -1029,6 +1029,36 @@ the oracle `src/lib/indicators.ts` or from a real captured candle fixture
   working. Write `docs/spikes/quickjs.md` with the numbers and a go/no-go for running
   scripts inside `ocd` (24/7 script alerts). — `docs(spike): quickjs for server-side scripts`
 
+### 30 review fix-ups
+
+Review of 30.1–30.11: algorithms, alerts (in 5a7e02b with 30.6, accepted), the
+spec edit of the higher-timeframe `at(k)` semantics (accepted) and the QuickJS numbers
+are fine. One real finding: the sandbox tests only prove that the *names* `fetch`,
+`document`, `importScripts`, `parent` are shadowed. That list is bypassable
+(`globalThis.fetch`, `(function(){}).constructor('return fetch')()`, `(0,eval)(...)`).
+The planner ran those bypasses in a real Chromium against the real iframe + CSP:
+with the CSP header 0 requests reached a listener server, without the header every
+bypass got through. So the boundary is the CSP header plus the opaque origin, and it
+fails **open** if the header ever goes missing (a bad nginx edit). Fix:
+
+- [ ] **30.12** Fail closed. In `public/sandbox/host.js`, before the first run, a
+  self-test: from inside the iframe call `fetch(location.href)` (and open a
+  `WebSocket` to `location.origin`); if either is **not** refused by the CSP (the
+  promise resolves, or the socket opens), the host answers every run with
+  `{kind:"host", message:"sandbox csp missing"}` and never starts the Worker. e2e
+  (`e2e/sandbox.spec.ts`): (a) the existing cases stay; (b) new cases that bypass the
+  name shadowing — `globalThis.fetch`, `self.fetch`, the `Function`-constructor trick,
+  indirect `eval`, `XMLHttpRequest`, `WebSocket`, `navigator.sendBeacon`, a nested
+  `Worker` — each pointed at a counter route of the e2e server (`/__hits`); after all
+  of them the counter is **0**; (c) a variant of the page served *without* the CSP
+  header (a second route in the e2e server) answers `sandbox csp missing` to a run.
+  The name shadowing stays as the friendly error, and a comment in `worker.ts` says it
+  is not the security boundary. — `fix(sdk): the sandbox fails closed without its csp`
+- [ ] **30.13** `scripts/smoke.sh` must not need `OCD_PASSWORD` when the server says
+  `/api/me` → `auth: network` for the box's own address (section 29); with a password
+  set it keeps using it. Report: smoke output on the box. — `fix(smoke): no password
+  on an open network`
+
 ## 31. Pepperstone (cTrader Open API) data feed
 
 Read-only quotes and candles for FX/indices/metals from the owner's Pepperstone
@@ -1077,3 +1107,19 @@ messages are ever sent.
 Public REST + webhooks for scripts and bots: tokens with scopes, create/list/delete
 alerts, inbound webhook alerts, outbound webhooks, OpenAPI document. See
 `docs/EXTENSIBILITY.md`.
+
+## 33. UI audit (diagnosis only, the owner wants a minimal, uncluttered TradingView-like terminal)
+
+- [ ] **33.1** No code changes. With Playwright (the box's Chromium or a local one),
+  open `https://192.168.1.10:3443` (ignore the self-signed certificate in the
+  harness only) at three sizes: 1440×900, 1024×768, 390×844 (phone). For each, take
+  screenshots of: the empty terminal, a chart with two indicators, the symbol search,
+  the indicator dialog, the alert dialog, the watchlist, a script indicator (the
+  `ema-cross` example from 30.9) and the settings page. Save them in
+  `docs/diagnostics/2026-12-ui-audit/` (png, ≤ 400 KB each, no secrets on screen).
+  Write `docs/diagnostics/2026-12-ui-audit/README.md`: for each screen a table of
+  what is on it (count of visible controls, panels and text sizes below 12 px), the
+  sizes of the toolbar, side panels and header in px, what overflows or is cut at
+  390 px, and the Lighthouse accessibility + performance numbers for the terminal
+  page. Facts and numbers only, no redesign proposals — the planner makes the UX
+  spec from this. — `docs(ui): audit screenshots and measurements`
