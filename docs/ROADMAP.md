@@ -1190,3 +1190,32 @@ test that fails first. Real chart component tests, not helper-only tests.
   stop on the wrong side of a limit entry is rejected, `rr(2)` puts the take at
   exactly 2R, the same stop distance always yields the same risk. — `feat(trading): magic
   entry state machine`
+
+### 35 addendum (after the HINN Magic Entry description; see `docs/TRADE_TOOL.md` → "Сверка")
+
+- [ ] **35.3** `TradePlan`: model and levels, once in `oc-core` and once in TS, shared
+  fixtures `server/fixtures/tradeplan/`. A plan = named scheme `{take:{r}, partials:[{r,
+  share}], be:{triggerR, moveToR|ticks}, trailStop?, trailTake?}` (default scheme
+  DEFAULTS: take 3R, partials 1R and 2R at 1/3 each, BE trigger 0.8R). Function
+  `levels(plan, side, entry, stop, lots, spec)` → absolute prices and the volume of
+  every part, floored to `lotStep`; when a part would be below `minLot` it is merged into
+  its neighbour and the result says so; the parts always add up to the position.
+  Cases: EURUSD long and short, XAUUSD, 0.02 lots split in three, 0.01 lots (no split
+  possible), a plan without partials, BE with a tick offset. — `feat(trading): trade plan
+  levels`
+- [ ] **35.4** Trade manager as a pure tick-driven state machine in
+  `server/crates/oc-core/src/manage.rs` (no I/O): input = plan state + tick (bid, ask,
+  time) → output = actions `ClosePart{lots}`, `MoveStop{price}`, `MoveTake{price}`,
+  `Done`, each with an idempotency key `trade-id:step`. State is serializable to JSON
+  and a restart in the middle of a trade continues without repeating an action. Tests from
+  tick-sequence fixtures (`server/fixtures/manage/*.json`: ticks in, expected actions out):
+  all partials then take; BE trigger then stop hit; trailing stop follows and never
+  loosens; a gap through two partial levels in one tick fires both, in order; long closes on
+  bid and short on ask; user moved the stop manually (the plan stops touching it); restart
+  mid-trade; a broker rejection (stop too close) is reported back as `Rejected` and
+  retried only after the next tick. — `feat(oc-core): trade manager state machine`
+- [ ] **35.5** Extend the 35.2 state machine: with a plan enabled, MARKET needs one
+  click (stop) and LIMIT two (price, stop), the take comes from the plan; without a plan
+  MARKET needs two clicks (stop, take) and LIMIT three. `sizing.mode: "fixedLots"` added to
+  35.1 and 35.2 (the preview shows the real risk of the fixed size). Tests for every click
+  count above. — `feat(trading): plan-aware magic entry`
