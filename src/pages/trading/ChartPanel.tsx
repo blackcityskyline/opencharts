@@ -1191,6 +1191,9 @@ function ObjectTreeOverlay({
 // Mid-price plate, used when bid and ask lines are both hidden.
 const MID_LABEL_BG = "#3b5ab5";
 
+/** Another surface (the alerts panel) asks for the chart settings dialog. */
+export const OPEN_CHART_SETTINGS = "oc:open-chart-settings";
+
 export function ChartPanel({
   candles,
   selectedSymbol,
@@ -1370,6 +1373,12 @@ export function ChartPanel({
     null,
   );
   const [showChartSettings, setShowChartSettings] = useState(false);
+  // The alerts panel's gear opens the settings dialog that lives here.
+  useEffect(() => {
+    const open = () => setShowChartSettings(true);
+    window.addEventListener(OPEN_CHART_SETTINGS, open);
+    return () => window.removeEventListener(OPEN_CHART_SETTINGS, open);
+  }, []);
   // The style toolbar / settings dialog only apply to a single selection.
   const selectedDrawing = useMemo(
     () =>
