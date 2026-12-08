@@ -188,11 +188,26 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
   const [activeIndicators, setActiveIndicators] = useState<IndicatorInstance[]>(
     loadStoredIndicators,
   );
-  useEffect(() => {
-    userData.set(INDICATORS_KEY, JSON.stringify(serializeInstances(activeIndicators)));
-  }, [activeIndicators]);
 
-  // Another device changed the placed indicators or the Volume toggle.
+  /**
+   * Every indicator change goes through here: the next list is derived from the
+   * latest *stored* list, never from the React snapshot of the render that made
+   * the click. A `kv` event (another tab, or this tab's own write echoed back)
+   * can land between the two, and writing the snapshot back would overwrite the
+   * newer list — the added indicator disappeared about 400 ms after the click.
+   */
+  const commitIndicators = useCallback(
+    (mutate: (latest: IndicatorInstance[]) => IndicatorInstance[]) => {
+      const next = mutate(loadStoredIndicators());
+      userData.set(INDICATORS_KEY, JSON.stringify(serializeInstances(next)));
+      setActiveIndicators(next);
+    },
+    [],
+  );
+
+  // Another device changed the placed indicators or the Volume toggle. Adopt
+  // the stored value; do not write it back — that write would race the writer
+  // that produced it.
   useEffect(
     () =>
       onKvChange((key) => {
@@ -203,68 +218,91 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
     [],
   );
 
-  const toggleIndicator = useCallback((type: IndicatorType) => {
-    setActiveIndicators((prev) => {
-      const next = toggleInstance(prev, type);
-      // Toggling Volume off must survive a reload too, not just removal by uid.
-      if (type === "VOL") {
-        if (next.some((instance) => instance.type === "VOL")) {
-          userData.remove(VOLUME_REMOVED_KEY);
-        } else {
+  const toggleIndicator = useCallback(
+    (type: IndicatorType) => {
+      commitIndicators((prev) => {
+        const next = toggleInstance(prev, type);
+        // Toggling Volume off must survive a reload too, not just removal by uid.
+        if (type === "VOL") {
+          if (next.some((instance) => instance.type === "VOL")) {
+            userData.remove(VOLUME_REMOVED_KEY);
+          } else {
+            userData.set(VOLUME_REMOVED_KEY, "1");
+          }
+        }
+        return next;
+      });
+    },
+    [commitIndicators],
+  );
+  const removeIndicator = useCallback(
+    (uid: string) => {
+      commitIndicators((prev) => {
+        if (prev.some((instance) => instance.uid === uid && instance.type === "VOL")) {
           userData.set(VOLUME_REMOVED_KEY, "1");
         }
-      }
-      return next;
-    });
-  }, []);
-  const removeIndicator = useCallback((uid: string) => {
-    setActiveIndicators((prev) => {
-      if (prev.some((instance) => instance.uid === uid && instance.type === "VOL")) {
-        userData.set(VOLUME_REMOVED_KEY, "1");
-      }
-      return removeInstance(prev, uid);
-    });
-  }, []);
+        return removeInstance(prev, uid);
+      });
+    },
+    [commitIndicators],
+  );
   const updateIndicatorParams = useCallback(
     (uid: string, patch: Record<string, number>) => {
-      setActiveIndicators((prev) => updateInstanceParams(prev, uid, patch));
+      commitIndicators((prev) => updateInstanceParams(prev, uid, patch));
     },
-    [],
+    [commitIndicators],
   );
-  const updateIndicatorPane = useCallback((uid: string, pane: "above" | "below") => {
-    setActiveIndicators((prev) => updateInstancePane(prev, uid, pane));
-  }, []);
+  const updateIndicatorPane = useCallback(
+    (uid: string, pane: "above" | "below") => {
+      commitIndicators((prev) => updateInstancePane(prev, uid, pane));
+    },
+    [commitIndicators],
+  );
   const updateIndicator = useCallback(
     (uid: string, patch: Partial<Omit<IndicatorInstance, "uid" | "type">>) => {
-      setActiveIndicators((prev) => updateInstance(prev, uid, patch));
+      commitIndicators((prev) => updateInstance(prev, uid, patch));
     },
-    [],
+    [commitIndicators],
   );
-  const addIndicator = useCallback((type: IndicatorType, parentUid?: string) => {
-    if (type === "VOL") userData.remove(VOLUME_REMOVED_KEY);
-    setActiveIndicators((prev) => addInstance(prev, type, parentUid));
-  }, []);
-  const duplicateIndicator = useCallback((uid: string) => {
-    setActiveIndicators((prev) => duplicateInstance(prev, uid));
-  }, []);
-  const reorderIndicator = useCallback((uid: string, move: ZOrderMove) => {
-    setActiveIndicators((prev) => reorderInstance(prev, uid, move));
-  }, []);
-  const setIndicators = useCallback((instances: IndicatorInstance[]) => {
-    const next = sanitizeInstances(instances);
-    // A loaded template defines the layout, Volume included or excluded.
-    if (next.some((instance) => instance.type === "VOL")) {
-      userData.remove(VOLUME_REMOVED_KEY);
-    } else {
-      userData.set(VOLUME_REMOVED_KEY, "1");
-    }
-    setActiveIndicators(next);
-  }, []);
+  const addIndicator = useCallback(
+    (type: IndicatorType, parentUid?: string) => {
+      commitIndicators((prev) => {
+        if (type === "VOL") userData.remove(VOLUME_REMOVED_KEY);
+        return addInstance(prev, type, parentUid);
+      });
+    },
+    [commitIndicators],
+  );
+  const duplicateIndicator = useCallback(
+    (uid: string) => {
+      commitIndicators((prev) => duplicateInstance(prev, uid));
+    },
+    [commitIndicators],
+  );
+  const reorderIndicator = useCallback(
+    (uid: string, move: ZOrderMove) => {
+      commitIndicators((prev) => reorderInstance(prev, uid, move));
+    },
+    [commitIndicators],
+  );
+  const setIndicators = useCallback(
+    (instances: IndicatorInstance[]) => {
+      // A loaded template defines the layout, Volume included or excluded.
+      const next = sanitizeInstances(instances);
+      commitIndicators(() => next);
+      if (next.some((instance) => instance.type === "VOL")) {
+        userData.remove(VOLUME_REMOVED_KEY);
+      } else {
+        userData.set(VOLUME_REMOVED_KEY, "1");
+      }
+    },
+    [commitIndicators],
+  );
   const clearIndicators = useCallback(() => {
     // Clearing means clearing: Volume must not reappear on the next load.
+    commitIndicators(() => []);
     userData.set(VOLUME_REMOVED_KEY, "1");
-    setActiveIndicators([]);
-  }, []);
+  }, [commitIndicators]);
 
   const [activePlugins, setActivePlugins] = useState<string[]>(
     () => getChartPreferencesFromStorage().activePlugins,

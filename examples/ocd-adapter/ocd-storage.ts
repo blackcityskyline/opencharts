@@ -52,6 +52,29 @@ const DELETED = "ocd.deleted:";
 const MISSING_TTL_MS = 60_000;
 const missingUntil = new Map<string, number>();
 
+/**
+ * Writes for one key run one after another.
+ *
+ * Two writers can be in flight at once (the mount upload and the click, a
+ * template and a settings change). Without this order, the older payload's
+ * 409-retry lands *after* the newer write with a freshly read revision and
+ * replaces it — the added indicator disappeared about 400 ms after the click.
+ */
+const writeChains = new Map<string, Promise<void>>();
+
+function serialized<T>(key: string, run: () => Promise<T>): Promise<T> {
+  const previous = writeChains.get(key) ?? Promise.resolve();
+  const next = previous.then(run, run);
+  writeChains.set(
+    key,
+    next.then(
+      () => undefined,
+      () => undefined,
+    ),
+  );
+  return next;
+}
+
 /** The key may exist now (a `kv` event or a local write): fetch it next time. */
 export function forgetMissing(key: string): void {
   missingUntil.delete(key);
@@ -103,7 +126,9 @@ function rowIds(value: string | null): string[] | null {
   if (value == null) return null;
   try {
     const parsed: unknown = JSON.parse(value);
-    return Array.isArray(parsed) && parsed.every(isRow) ? parsed.map((row) => row.id) : null;
+    return Array.isArray(parsed) && parsed.every(isRow)
+      ? parsed.map((row) => rowId(row) as string)
+      : null;
   } catch {
     return null;
   }
@@ -172,11 +197,12 @@ export function mergeValues(
       local.every(isRow)
     ) {
       const dropped = new Set(deleted);
-      const byId = new Map<string, { id: string }>();
+      const byId = new Map<string, { id?: string; uid?: string }>();
       for (const row of server) {
-        if (!dropped.has(row.id)) byId.set(row.id, row);
+        const id = rowId(row) as string;
+        if (!dropped.has(id)) byId.set(id, row);
       }
-      for (const row of local) byId.set(row.id, row);
+      for (const row of local) byId.set(rowId(row) as string, row);
       return JSON.stringify([...byId.values()]);
     }
   } catch {
@@ -207,21 +233,25 @@ export function mergeForNewDevice(
     ) {
       return null;
     }
-    const ids = new Set(server.map((row) => row.id));
-    const added = local.filter((row) => !ids.has(row.id));
+    const ids = new Set(server.map((row) => rowId(row)));
+    const added = local.filter((row) => !ids.has(rowId(row)));
     return added.length === 0 ? null : JSON.stringify([...server, ...added]);
   } catch {
     return null;
   }
 }
 
-function isRow(value: unknown): value is { id: string } {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "id" in value &&
-    typeof (value as { id?: unknown }).id === "string"
-  );
+function isRow(value: unknown): value is { id?: string; uid?: string } {
+  return typeof value === "object" && value !== null && rowId(value) != null;
+}
+
+/** Drawings are keyed `id`, the stored indicator list by its `uid`. */
+function rowId(value: unknown): string | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const row = value as { id?: unknown; uid?: unknown };
+  if (typeof row.id === "string") return row.id;
+  if (typeof row.uid === "string") return row.uid;
+  return undefined;
 }
 
 export function createOcdStorage(baseUrl = ""): StorageDriver {
@@ -336,10 +366,9 @@ export function createOcdStorage(baseUrl = ""): StorageDriver {
     // Failed entries stay queued; delivered ones remove themselves, so the
     // snapshot is never written back over a newer entry (24.1).
     for (const entry of readQueue()) {
-      const done =
-        entry.op === "set"
-          ? await syncSet(entry.key, entry.value)
-          : await syncRemove(entry.key);
+      const done = await serialized(entry.key, () =>
+        entry.op === "set" ? syncSet(entry.key, entry.value) : syncRemove(entry.key),
+      );
       if (done) dropQueuedEntry(entry);
     }
   }
@@ -374,9 +403,11 @@ export function createOcdStorage(baseUrl = ""): StorageDriver {
       // Write-through first: a closed tab must not lose the drawing.
       rememberDeleted(key, safeStorage.getItem(cacheKey(key)), value);
       writeCache(key, value);
-      if (!(await syncSet(key, value))) {
-        enqueue({ op: "set", key, value });
-      }
+      await serialized(key, async () => {
+        if (!(await syncSet(key, value))) {
+          enqueue({ op: "set", key, value });
+        }
+      });
     },
 
     async remove(key) {
@@ -384,9 +415,11 @@ export function createOcdStorage(baseUrl = ""): StorageDriver {
       const baseRev = readRev(key);
       dropQueued(key);
       forget(key);
-      if (!(await syncRemove(key, baseRev))) {
-        enqueue({ op: "remove", key });
-      }
+      await serialized(key, async () => {
+        if (!(await syncRemove(key, baseRev))) {
+          enqueue({ op: "remove", key });
+        }
+      });
     },
   };
 }

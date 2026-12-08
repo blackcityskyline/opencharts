@@ -72,8 +72,9 @@ function sanitizeAlerts(raw: unknown): IndicatorAlert[] | undefined {
 export function sanitizeInstance(raw: unknown): IndicatorInstance | null {
   if (typeof raw === "string") raw = { type: raw };
   if (!raw || typeof raw !== "object") return null;
-  const { type, params: saved, pane, visible, parentUid, source, intervals, pinScale, alerts: rawAlerts } =
+  const { uid: savedUid, type, params: saved, pane, visible, parentUid, source, intervals, pinScale, alerts: rawAlerts } =
     raw as {
+      uid?: unknown;
       type?: unknown;
       params?: unknown;
       pane?: unknown;
@@ -108,7 +109,9 @@ export function sanitizeInstance(raw: unknown): IndicatorInstance | null {
       : undefined;
   const alerts = sanitizeAlerts(rawAlerts);
   return {
-    uid: uid(),
+    // A stored list carries its uid, so two devices merging a conflict keep
+    // the same row instead of duplicating it. A template keeps the uid too.
+    uid: typeof savedUid === "string" && savedUid ? savedUid : uid(),
     type: plugin.id,
     params,
     ...(side ? { pane: side } : {}),
@@ -250,9 +253,11 @@ export function sanitizeInstances(raw: unknown): IndicatorInstance[] {
     .filter((i): i is IndicatorInstance => i !== null);
 }
 
-/** Chart-template shape: no uids, but every user choice survives a save. */
-export function serializeInstances(list: IndicatorInstance[]): Array<
-  Omit<IndicatorInstance, "uid">
-> {
-  return list.map(({ uid: _ignored, ...rest }) => rest);
+/**
+ * Storage shape. The uid stays: the server merges a write conflict row by row
+ * and needs the same identity on both sides (37.1). A template keeps it too,
+ * which is harmless — loading a template replaces the whole list.
+ */
+export function serializeInstances(list: IndicatorInstance[]): IndicatorInstance[] {
+  return list;
 }
