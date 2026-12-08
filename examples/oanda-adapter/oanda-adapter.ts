@@ -325,7 +325,9 @@ export function createOandaMarketData(symbols?: string[]): MarketDataSource {
       // ("Maximum value for 'count' exceeded"). The chart pages backwards, so
       // anchor on `to` and trim to the requested window below.
       if (request.toMs != null) {
-        params.set("to", new Date(request.toMs).toISOString());
+        // An open session ends now, not at its nominal close: OANDA answers a
+        // future `to` with 400 "Time is in the future" and replay never starts.
+        params.set("to", new Date(Math.min(request.toMs, Date.now())).toISOString());
       } else if (request.fromMs != null) {
         params.set("from", new Date(request.fromMs).toISOString());
       }
