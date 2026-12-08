@@ -20,3 +20,5 @@ scripts/agent-loop/config.env
 
 # rust
 server/target/
+server/spikes/quickjs/target/
+server/spikes/quickjs/bundle.js
