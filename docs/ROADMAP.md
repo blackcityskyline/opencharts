@@ -1164,3 +1164,29 @@ test that fails first. Real chart component tests, not helper-only tests.
   timers: the clock ticks every second; a DST boundary is displayed with the right
   offset; the snapshot footer contains the three values. — `feat(chart): clock and
   timezone selector`
+
+## 35. Sizing core (design: `docs/TRADE_TOOL.md`; no broker needed)
+
+- [ ] **35.1** Position sizing as a pure function, once in `server/crates/oc-core`
+  and once in TS (`src/lib/sizing.ts`), both read `server/fixtures/sizing/*.json`.
+  Input: risk (`{kind:"percent"|"amount", value, base:"balance"|"equity"}`), account
+  balance/equity and currency, entry, stop, instrument spec `{tickSize, tickValue (in
+  account currency), lotStep, minLot, maxLot}`, optional `spreadTicks`,
+  `commissionPerLotRoundTurn`. Output: `{lots, riskAmount, stopTicks, rr?}` or a
+  typed error (`below_min_lot`, `zero_distance`, `above_max_lot`). Floor to `lotStep`,
+  never round up; the real risk never exceeds the requested one. Fixtures (hand
+  reviewed with the arithmetic shown in a `note` field of each case): EURUSD, USDJPY,
+  XAUUSD, an index CFD, a crypto perp with lot step 0.001, an EUR account, with and
+  without spread and commission, a case that falls under `minLot`. Tests fail first in
+  both languages. — `feat(sizing): position size from risk`
+- [ ] **35.2** Magic-entry state machine, pure TS reducer `src/lib/trade-tool.ts`, no
+  React, no chart: states `idle → armed(market|limit|stop) → entry? → stop → take →
+  ready`, events `arm`, `price(p)` (pointer, snapped to `tickSize`), `click`, `skip`,
+  `rr(n)`, `escape`, `setRisk`. Derives side and order type (market / limit / stop)
+  from the stop and entry relative to the last price, computes the preview with
+  35.1 on every price event (lots, risk amount, R, errors). Output on `ready` is an
+  *order intent* `{side, type, entry?, stop, take?, lots}` and nothing else (no
+  sending). Tests: the full market flow, the limit flow, `Escape` at every state, a
+  stop on the wrong side of a limit entry is rejected, `rr(2)` puts the take at
+  exactly 2R, the same stop distance always yields the same risk. — `feat(trading): magic
+  entry state machine`
