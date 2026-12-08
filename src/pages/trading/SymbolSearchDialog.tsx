@@ -1,4 +1,4 @@
-import { Search, X } from "lucide-react";
+import { Search, Star, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { cn } from "../../lib/utils.ts";
 import {
@@ -8,6 +8,7 @@ import {
   type SearchableSymbol,
   type SymbolTabId,
 } from "./symbol-search.ts";
+import { useWatchlistFavorites } from "./watchlist-favorites.ts";
 
 export interface SymbolSearchDialogProps {
   open: boolean;
@@ -32,6 +33,7 @@ export function SymbolSearchDialog({
   const [tab, setTab] = useState<SymbolTabId>("all");
   const [query, setQuery] = useState("");
   const rows = useMemo(() => filterSymbols(symbols, tab, query), [symbols, tab, query]);
+  const [watchlist, toggleWatchlist] = useWatchlistFavorites();
 
   if (!open) return null;
 
@@ -95,26 +97,53 @@ export function SymbolSearchDialog({
               {query ? `No symbols match “${query}”` : "No symbols in this category"}
             </div>
           ) : (
-            rows.map((s) => (
-              <button
-                key={s.id || s.name}
-                onClick={() => choose(s.name)}
-                className={cn(
-                  "flex w-full items-center justify-between gap-3 border-b border-border/40 px-4 py-2.5 text-left text-sm hover:bg-secondary",
-                  s.name === selectedSymbol && "bg-secondary",
-                )}
-              >
-                <span className="flex min-w-0 flex-col">
-                  <span className="truncate font-semibold">{s.name}</span>
-                  {s.displayName && s.displayName !== s.name && (
-                    <span className="truncate text-xs text-muted-foreground">{s.displayName}</span>
+            rows.map((s) => {
+              const starred = watchlist.has(s.name);
+              return (
+                <div
+                  key={s.id || s.name}
+                  className={cn(
+                    "flex w-full items-center gap-2 border-b border-border/40 px-4 py-2.5 text-sm hover:bg-secondary",
+                    s.name === selectedSymbol && "bg-secondary",
                   )}
-                </span>
-                <span className="shrink-0 text-[10px] uppercase tracking-wide text-muted-foreground">
-                  {venueLabel(s) || s.category || s.assetClass}
-                </span>
-              </button>
-            ))
+                >
+                  <button
+                    onClick={() => choose(s.name)}
+                    className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left"
+                  >
+                    <span className="flex min-w-0 flex-col">
+                      <span className="truncate font-semibold">{s.name}</span>
+                      {s.displayName && s.displayName !== s.name && (
+                        <span className="truncate text-xs text-muted-foreground">
+                          {s.displayName}
+                        </span>
+                      )}
+                    </span>
+                    <span className="shrink-0 text-[10px] uppercase tracking-wide text-muted-foreground">
+                      {venueLabel(s) || s.category || s.assetClass}
+                    </span>
+                  </button>
+                  {/* Adds to the watchlist without picking the symbol. */}
+                  <button
+                    onClick={() => toggleWatchlist(s.name)}
+                    aria-label={
+                      starred
+                        ? `Remove ${s.name} from watchlist`
+                        : `Add ${s.name} to watchlist`
+                    }
+                    aria-pressed={starred}
+                    className={cn(
+                      "shrink-0 rounded p-1 transition-colors hover:bg-secondary",
+                      starred
+                        ? "text-yellow-400"
+                        : "text-muted-foreground/40 hover:text-yellow-400",
+                    )}
+                  >
+                    <Star className="h-3.5 w-3.5" fill={starred ? "currentColor" : "none"} />
+                  </button>
+                </div>
+              );
+            })
           )}
         </div>
 
