@@ -39,6 +39,7 @@ class MarkView implements ISeriesPrimitiveAxisView {
  */
 export class TimeAxisMarks extends PluginBase {
   private stepMinutes = 0;
+  private timeZone = "UTC";
   private textColorValue = "#787b86";
   private views: ISeriesPrimitiveAxisView[] = [];
   private readonly onRangeChange = () => this.rebuild(false);
@@ -56,6 +57,11 @@ export class TimeAxisMarks extends PluginBase {
 
   setStepMinutes(minutes: number): void {
     this.stepMinutes = minutes;
+    this.rebuild(true);
+  }
+
+  setTimeZone(timeZone: string): void {
+    this.timeZone = timeZone;
     this.rebuild(true);
   }
 
@@ -89,6 +95,8 @@ export class TimeAxisMarks extends PluginBase {
         Number(range.to),
         scale.width(),
         this.stepMinutes,
+        undefined,
+        this.timeZone,
       )
         .map((mark) => {
           const x = scale.timeToCoordinate(mark.time as Time);

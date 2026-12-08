@@ -20,6 +20,9 @@ export interface ChartPreferences {
   stayInDrawingMode: boolean;
   /** Time-axis label step in minutes; 0 = the library's automatic marks. */
   timeAxisStepMinutes: number;
+  /** Clock the axis, crosshair, corner clock and snapshot read: `local`,
+   *  `utc`, `exchange` or an IANA id. */
+  timezone: string;
   /** Plugin IDs that are currently active (persisted across page loads). */
   activePlugins: string[];
   // ── Appearance (Chart Settings dialog) ──
@@ -78,6 +81,7 @@ const DEFAULT_CHART_PREFS: ChartPreferences = {
   magnetMode: "none",
   stayInDrawingMode: false,
   timeAxisStepMinutes: 0,
+  timezone: "local",
   activePlugins: [],
   themeId: "",
   candleUpColor: "",
@@ -134,6 +138,7 @@ const BOOL_PREF_KEYS = [
 
 /** String preference keys stored raw (empty string allowed). */
 const STRING_PREF_KEYS = [
+  "timezone",
   "themeId",
   "candleUpColor",
   "candleDownColor",

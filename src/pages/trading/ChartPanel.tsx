@@ -32,7 +32,10 @@ import {
   useRef,
   useState,
 } from "react";
-import { useChartPreferences } from "../../hooks/useChartPreferences.ts";
+import {
+  updateChartPreferences,
+  useChartPreferences,
+} from "../../hooks/useChartPreferences.ts";
 import { BandsIndicator } from "../../lib/chart-plugins/bands-indicator/bands-indicator.ts";
 import {
   type PricePlate,
@@ -77,6 +80,8 @@ import {
 } from "./constants.ts";
 import { ChartContextMenu } from "./ChartContextMenu.tsx";
 import { ChartSettingsDialog } from "./ChartSettingsDialog.tsx";
+import { clockText, resolveZone } from "./chart-timezone.ts";
+import { TimezoneClock } from "./TimezoneClock.tsx";
 import { setActiveChart } from "./chart-snapshot.ts";
 import { IndicatorLegends } from "./IndicatorLegends.tsx";
 import type { VolumeSeriesPair } from "./useIndicators.ts";
@@ -1242,8 +1247,10 @@ export function ChartPanel({
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   // The tick formatter is installed at chart creation but must read the live
-  // step preference, so the step lives in a ref.
+  // step preference, so the step lives in a ref. The crosshair reads the zone
+  // the same way, because the library caches its localization options.
   const axisStepRef = useRef(0);
+  const timezoneRef = useRef("UTC");
 
   // Scroll-triggered historical extension — older bars prepended as the user
   // scrolls left past what the initial deep-fetch already loaded.
@@ -1713,6 +1720,10 @@ export function ChartPanel({
         : appBackground;
 
     const chart = createChart(containerRef.current, {
+      // The crosshair's time tag follows the corner clock's zone.
+      localization: {
+        timeFormatter: (time: Time) => clockText(Number(time) * 1000, timezoneRef.current),
+      },
       layout: {
         // No TradingView attribution logo in the bottom-left corner.
         attributionLogo: false,
@@ -1776,7 +1787,9 @@ export function ChartPanel({
         // A custom step blanks the library's labels; the primitive draws its
         // own. With no step the library formats exactly as before.
         tickMarkFormatter: (time: Time, type: TickMarkType) =>
-          axisStepRef.current > 0 ? "" : defaultTimeAxisLabel(Number(time), type),
+          axisStepRef.current > 0
+            ? ""
+            : defaultTimeAxisLabel(Number(time), type, timezoneRef.current),
       },
       handleScroll: {
         mouseWheel: true,
@@ -2054,16 +2067,18 @@ export function ChartPanel({
     const chart = chartRef.current;
     const series = candleSeriesRef.current;
     const step = chartPrefs.timeAxisStepMinutes;
+    const timeZone = resolveZone(chartPrefs.timezone);
     axisStepRef.current = step;
+    timezoneRef.current = timeZone;
     if (!chart || !series) return;
 
+    const axisLabel = (time: Time, type: TickMarkType) =>
+      defaultTimeAxisLabel(Number(time), type, timeZone);
     chart.applyOptions({
-      timeScale: {
-        tickMarkFormatter:
-          step > 0
-            ? () => ""
-            : (time: Time, type: TickMarkType) => defaultTimeAxisLabel(Number(time), type),
+      localization: {
+        timeFormatter: (time: Time) => clockText(Number(time) * 1000, timeZone),
       },
+      timeScale: { tickMarkFormatter: step > 0 ? () => "" : axisLabel },
     });
     if (step <= 0) return;
 
@@ -2072,21 +2087,17 @@ export function ChartPanel({
     // series owns it.
     series.attachPrimitive(marks);
     marks.setTextColor(colors.text);
+    marks.setTimeZone(timeZone);
     marks.setStepMinutes(step);
     return () => {
       try {
         series.detachPrimitive(marks);
-        chart.applyOptions({
-          timeScale: {
-            tickMarkFormatter: (time: Time, type: TickMarkType) =>
-              defaultTimeAxisLabel(Number(time), type),
-          },
-        });
+        chart.applyOptions({ timeScale: { tickMarkFormatter: axisLabel } });
       } catch {
         /* the chart is already gone */
       }
     };
-  }, [chartEpoch, chartPrefs.timeAxisStepMinutes, colors.text]);
+  }, [chartEpoch, chartPrefs.timeAxisStepMinutes, chartPrefs.timezone, colors.text]);
 
   // Timeframe change — the chart instance is NOT recreated (so drawings stay
   // attached); instead we update the persistent chart's options and re-point
@@ -2524,6 +2535,12 @@ export function ChartPanel({
         className="w-full h-full"
         data-chart-surface
         onContextMenu={handleChartContextMenu}
+      />
+
+      {/* Corner clock: the zone drives the axis and the crosshair too. */}
+      <TimezoneClock
+        zoneId={chartPrefs.timezone}
+        onZoneChange={(id) => updateChartPreferences({ timezone: id })}
       />
 
       {/* Replay Mode cut: everything right of the line is dimmed until the
