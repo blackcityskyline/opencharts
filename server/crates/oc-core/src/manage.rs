@@ -3,9 +3,9 @@
 //! the state serialises to JSON so a restart in the middle of a trade resumes
 //! where it stopped instead of closing the same part twice.
 //!
-//! The stop sits at the broker; this machine only *moves* it (BE, trailing) and
-//! closes the partials and the final take. Every action carries an idempotency
-//! key `trade-id:step`.
+//! The stop sits at the broker; this machine only *moves* it (BE, trailing),
+//! trails the take when the plan says so, and closes the partials and the final
+//! take. Every action carries an idempotency key `trade-id:step`.
 
 use serde::{Deserialize, Serialize};
 
@@ -35,8 +35,9 @@ pub struct BeState {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TrailState {
     pub step_r: f64,
-    /// Best price seen so far (highest bid for a long, lowest ask for a short).
-    pub best: f64,
+    /// The take has moved at least once; only then can a retrace close.
+    #[serde(default)]
+    pub armed: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -69,7 +70,12 @@ pub struct ManagerState {
     pub partials: Vec<PartState>,
     pub take: PartState,
     pub be: BeState,
+    /// Best price seen so far: highest bid for a long, lowest ask for a short.
+    pub best: f64,
     pub trail: Option<TrailState>,
+    /// A trailing take: once the price is `step_r` R in profit the take follows
+    /// the best price and a retrace to it closes the remainder.
+    pub trail_take: Option<TrailState>,
     /// The trader moved the stop: from then on the plan leaves it alone.
     pub stop_manual: bool,
     pub pending: Option<PendingStop>,
@@ -85,6 +91,9 @@ pub enum Action {
         lots: f64,
     },
     MoveStop {
+        price: f64,
+    },
+    MoveTake {
         price: f64,
     },
     /// Emitted by `reject`, naming the move the broker refused.
@@ -138,9 +147,14 @@ impl ManagerState {
                 stop_price: levels.be.stop_price,
                 done: false,
             },
+            best: input.entry,
             trail: plan.trail_stop.map(|trail| TrailState {
                 step_r: trail.step_r,
-                best: input.entry,
+                armed: false,
+            }),
+            trail_take: plan.trail_take.map(|trail| TrailState {
+                step_r: trail.step_r,
+                armed: false,
             }),
             stop_manual: false,
             pending: None,
@@ -240,6 +254,13 @@ pub fn on_tick(state: &mut ManagerState, tick: &Tick) -> Vec<ManagerAction> {
         return out;
     }
 
+    // The best price so far drives both trails.
+    state.best = match state.side {
+        PlanSide::Long => state.best.max(price),
+        PlanSide::Short => state.best.min(price),
+    };
+    let best = state.best;
+
     let stop_blocked = state.pending.is_some();
 
     // BE first: it fires below the partials, so a gap through both orders the
@@ -277,8 +298,47 @@ pub fn on_tick(state: &mut ManagerState, tick: &Tick) -> Vec<ManagerAction> {
         out.push(state.emit(Action::ClosePart { lots }));
     }
 
-    // The final take closes whatever is left.
-    if !state.take.done && state.reached(price, state.take.price) {
+    // A trailing take replaces the fixed one: it arms once the price is
+    // `step_r` R in profit, follows the best, never loosens, and closes the
+    // remainder on a retrace.
+    if let Some(trail) = state.trail_take.as_ref() {
+        let step_r = trail.step_r;
+        let mut armed = trail.armed;
+        let candidate = match state.side {
+            PlanSide::Long => best - step_r * state.risk,
+            PlanSide::Short => best + step_r * state.risk,
+        };
+        let in_profit = match state.side {
+            PlanSide::Long => candidate >= state.entry,
+            PlanSide::Short => candidate <= state.entry,
+        };
+        let improves = match state.side {
+            PlanSide::Long => candidate > state.take.price,
+            PlanSide::Short => candidate < state.take.price,
+        };
+        // The first move arms the trail and takes over from the fixed take;
+        // after that it only follows the best price.
+        let moves = in_profit && (!armed || improves);
+        if moves {
+            state.take.price = candidate;
+            armed = true;
+        }
+        let retraced = match state.side {
+            PlanSide::Long => price <= state.take.price,
+            PlanSide::Short => price >= state.take.price,
+        };
+        if armed && retraced && !state.take.done {
+            state.take.done = true;
+            let lots = state.open_lots;
+            state.open_lots -= lots;
+            out.push(state.emit(Action::ClosePart { lots }));
+        } else if moves {
+            out.push(state.emit(Action::MoveTake { price: candidate }));
+        }
+        if let Some(trail) = state.trail_take.as_mut() {
+            trail.armed = armed;
+        }
+    } else if !state.take.done && state.reached(price, state.take.price) {
         state.take.done = true;
         let lots = state.open_lots;
         state.open_lots -= lots;
@@ -288,11 +348,6 @@ pub fn on_tick(state: &mut ManagerState, tick: &Tick) -> Vec<ManagerAction> {
     // Trailing stop: follow the best price, never loosen.
     if let Some(trail) = state.trail.as_ref() {
         let step_r = trail.step_r;
-        let old_best = trail.best;
-        let best = match state.side {
-            PlanSide::Long => old_best.max(price),
-            PlanSide::Short => old_best.min(price),
-        };
         let candidate = match state.side {
             PlanSide::Long => best - step_r * state.risk,
             PlanSide::Short => best + step_r * state.risk,
@@ -301,9 +356,6 @@ pub fn on_tick(state: &mut ManagerState, tick: &Tick) -> Vec<ManagerAction> {
             PlanSide::Long => candidate > state.stop,
             PlanSide::Short => candidate < state.stop,
         };
-        if let Some(trail) = state.trail.as_mut() {
-            trail.best = best;
-        }
         if improves && !state.stop_manual && state.pending.is_none() {
             let key = state.next_key();
             out.push(ManagerAction {
@@ -394,6 +446,9 @@ mod tests {
                 }
                 (Action::MoveStop { price }, "MoveStop") => {
                     assert!(close(*price, wanted.price.unwrap()), "{case}: stop price")
+                }
+                (Action::MoveTake { price }, "MoveTake") => {
+                    assert!(close(*price, wanted.price.unwrap()), "{case}: take price")
                 }
                 (Action::Rejected { of, reason }, "Rejected") => {
                     assert_eq!(Some(of), wanted.of.as_ref(), "{case}: rejected of");
