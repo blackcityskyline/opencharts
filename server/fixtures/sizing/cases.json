@@ -1,0 +1,278 @@
+{
+  "cases": [
+    {
+      "name": "EURUSD, 1% of balance, no costs",
+      "note": "100/0.0100 = 50 ticks; 50 ticks x $10 = $500 risk per lot; 1% of $10,000 balance = $100; 100/500 = 0.2 lots, already on the 0.01 step.",
+      "input": {
+        "risk": { "kind": "percent", "value": 1, "base": "balance" },
+        "balance": 10000,
+        "equity": 12000,
+        "accountCurrency": "USD",
+        "entry": 1.1,
+        "stop": 1.095,
+        "spec": { "tickSize": 0.0001, "tickValue": 10, "lotStep": 0.01, "minLot": 0.01, "maxLot": 100 }
+      },
+      "expect": {
+        "lots": 0.2,
+        "riskAmount": 100,
+        "stopTicks": 50,
+        "riskPerLot": 500,
+        "actualRisk": 100
+      }
+    },
+    {
+      "name": "USDJPY, 0.5% of balance, floors down",
+      "note": "150.5000 - 150.0000 = 0.500 / 0.001 = 500 ticks; 500 x $0.67 = $335 per lot; 0.5% of $5,000 = $25; 25/335 = 0.0746, floored to the 0.01 step = 0.07 lots, real risk $23.45 (never above $25).",
+      "input": {
+        "risk": { "kind": "percent", "value": 0.5, "base": "balance" },
+        "balance": 5000,
+        "equity": 5000,
+        "accountCurrency": "USD",
+        "entry": 150,
+        "stop": 150.5,
+        "spec": { "tickSize": 0.001, "tickValue": 0.67, "lotStep": 0.01, "minLot": 0.01, "maxLot": 100 }
+      },
+      "expect": {
+        "lots": 0.07,
+        "riskAmount": 25,
+        "stopTicks": 500,
+        "riskPerLot": 335,
+        "actualRisk": 23.45
+      }
+    },
+    {
+      "name": "XAUUSD, 1% of balance",
+      "note": "2650.00 - 2645.00 = $5.00 / 0.01 = 500 ticks; 500 x $1 = $500 per lot; 1% of $20,000 = $200; 200/500 = 0.4 lots.",
+      "input": {
+        "risk": { "kind": "percent", "value": 1, "base": "balance" },
+        "balance": 20000,
+        "equity": 20000,
+        "accountCurrency": "USD",
+        "entry": 2650,
+        "stop": 2645,
+        "spec": { "tickSize": 0.01, "tickValue": 1, "lotStep": 0.01, "minLot": 0.01, "maxLot": 100 }
+      },
+      "expect": {
+        "lots": 0.4,
+        "riskAmount": 200,
+        "stopTicks": 500,
+        "riskPerLot": 500,
+        "actualRisk": 200
+      }
+    },
+    {
+      "name": "Index CFD, 2% of balance",
+      "note": "42000 - 41900 = 100 index points / 1 = 100 ticks; 100 x $1 = $100 per lot; 2% of $50,000 = $1,000; 1000/100 = 10 lots, on the 0.1 step.",
+      "input": {
+        "risk": { "kind": "percent", "value": 2, "base": "balance" },
+        "balance": 50000,
+        "equity": 50000,
+        "accountCurrency": "USD",
+        "entry": 42000,
+        "stop": 41900,
+        "spec": { "tickSize": 1, "tickValue": 1, "lotStep": 0.1, "minLot": 0.1, "maxLot": 50 }
+      },
+      "expect": {
+        "lots": 10,
+        "riskAmount": 1000,
+        "stopTicks": 100,
+        "riskPerLot": 100,
+        "actualRisk": 1000
+      }
+    },
+    {
+      "name": "Crypto perp, lot step 0.001, fixed $150",
+      "note": "60000 - 59000 = 1000 / 0.5 = 2000 ticks; 2000 x $0.5 = $1,000 per lot; risk is a fixed $150; 150/1000 = 0.15 lots, already on the 0.001 step.",
+      "input": {
+        "risk": { "kind": "amount", "value": 150, "base": "balance" },
+        "balance": 8000,
+        "equity": 8000,
+        "accountCurrency": "USD",
+        "entry": 60000,
+        "stop": 59000,
+        "spec": { "tickSize": 0.5, "tickValue": 0.5, "lotStep": 0.001, "minLot": 0.001, "maxLot": 100 }
+      },
+      "expect": {
+        "lots": 0.15,
+        "riskAmount": 150,
+        "stopTicks": 2000,
+        "riskPerLot": 1000,
+        "actualRisk": 150
+      }
+    },
+    {
+      "name": "EUR account, 1% of a EUR balance",
+      "note": "1.1000 - 1.0950 = 50 ticks; 50 x EUR 10 = EUR 500 per lot; 1% of EUR 5,000 = EUR 50; 50/500 = 0.1 lots. tickValue is already in the account currency, so no FX conversion.",
+      "input": {
+        "risk": { "kind": "percent", "value": 1, "base": "balance" },
+        "balance": 5000,
+        "equity": 5000,
+        "accountCurrency": "EUR",
+        "entry": 1.1,
+        "stop": 1.095,
+        "spec": { "tickSize": 0.0001, "tickValue": 10, "lotStep": 0.01, "minLot": 0.01, "maxLot": 100 }
+      },
+      "expect": {
+        "lots": 0.1,
+        "riskAmount": 50,
+        "stopTicks": 50,
+        "riskPerLot": 500,
+        "actualRisk": 50
+      }
+    },
+    {
+      "name": "EURUSD with a 2-tick spread and $7 commission",
+      "note": "50 price ticks + 2 spread ticks = 52 stop ticks; 52 x $10 + $7 commission = $527 per lot; 1% of $10,000 = $100; 100/527 = 0.1898, floored to 0.18 lots, real risk $94.86.",
+      "input": {
+        "risk": { "kind": "percent", "value": 1, "base": "balance" },
+        "balance": 10000,
+        "equity": 10000,
+        "accountCurrency": "USD",
+        "entry": 1.1,
+        "stop": 1.095,
+        "spec": { "tickSize": 0.0001, "tickValue": 10, "lotStep": 0.01, "minLot": 0.01, "maxLot": 100 },
+        "spreadTicks": 2,
+        "commissionPerLotRoundTurn": 7
+      },
+      "expect": {
+        "lots": 0.18,
+        "riskAmount": 100,
+        "stopTicks": 52,
+        "riskPerLot": 527,
+        "actualRisk": 94.86
+      }
+    },
+    {
+      "name": "below min lot",
+      "note": "50 ticks x $10 = $500 per lot; 1% of $200 = $2; 2/500 = 0.004 lots, floors to 0 on the 0.01 step and 0 is below the 0.01 minimum, so the order is refused instead of rounded up.",
+      "input": {
+        "risk": { "kind": "percent", "value": 1, "base": "balance" },
+        "balance": 200,
+        "equity": 200,
+        "accountCurrency": "USD",
+        "entry": 1.1,
+        "stop": 1.095,
+        "spec": { "tickSize": 0.0001, "tickValue": 10, "lotStep": 0.01, "minLot": 0.01, "maxLot": 100 }
+      },
+      "expect": { "error": "below_min_lot" }
+    },
+    {
+      "name": "above max lot",
+      "note": "50 ticks x $10 = $500 per lot; 10% of $1,000,000 = $100,000; 100000/500 = 200 lots, above the account's 100-lot ceiling.",
+      "input": {
+        "risk": { "kind": "percent", "value": 10, "base": "balance" },
+        "balance": 1000000,
+        "equity": 1000000,
+        "accountCurrency": "USD",
+        "entry": 1.1,
+        "stop": 1.095,
+        "spec": { "tickSize": 0.0001, "tickValue": 10, "lotStep": 0.01, "minLot": 0.01, "maxLot": 100 }
+      },
+      "expect": { "error": "above_max_lot" }
+    },
+    {
+      "name": "zero distance",
+      "note": "entry = stop = 1.1000, so the distance is 0 and there is no risk to size; divides by zero otherwise.",
+      "input": {
+        "risk": { "kind": "percent", "value": 1, "base": "balance" },
+        "balance": 10000,
+        "equity": 10000,
+        "accountCurrency": "USD",
+        "entry": 1.1,
+        "stop": 1.1,
+        "spec": { "tickSize": 0.0001, "tickValue": 10, "lotStep": 0.01, "minLot": 0.01, "maxLot": 100 }
+      },
+      "expect": { "error": "zero_distance" }
+    },
+    {
+      "name": "R multiple from a take price",
+      "note": "entry 1.1000, stop 1.0950, take 1.1100; reward 0.0100 / risk 0.0050 = 2.0R. Same size as the plain EURUSD case: 100/500 = 0.2 lots.",
+      "input": {
+        "risk": { "kind": "amount", "value": 100, "base": "balance" },
+        "balance": 10000,
+        "equity": 10000,
+        "accountCurrency": "USD",
+        "entry": 1.1,
+        "stop": 1.095,
+        "take": 1.11,
+        "spec": { "tickSize": 0.0001, "tickValue": 10, "lotStep": 0.01, "minLot": 0.01, "maxLot": 100 }
+      },
+      "expect": {
+        "lots": 0.2,
+        "riskAmount": 100,
+        "stopTicks": 50,
+        "riskPerLot": 500,
+        "actualRisk": 100,
+        "rr": 2
+      }
+    },
+    {
+      "name": "1% of equity, not balance",
+      "note": "1% of the $8,000 equity (not the $10,000 balance) = $80; 50 ticks x $10 = $500 per lot; 80/500 = 0.16 lots.",
+      "input": {
+        "risk": { "kind": "percent", "value": 1, "base": "equity" },
+        "balance": 10000,
+        "equity": 8000,
+        "accountCurrency": "USD",
+        "entry": 1.1,
+        "stop": 1.095,
+        "spec": { "tickSize": 0.0001, "tickValue": 10, "lotStep": 0.01, "minLot": 0.01, "maxLot": 100 }
+      },
+      "expect": {
+        "lots": 0.16,
+        "riskAmount": 80,
+        "stopTicks": 50,
+        "riskPerLot": 500,
+        "actualRisk": 80
+      }
+    },
+    {
+      "name": "floor is not a round",
+      "note": "50 ticks x $10 = $500 per lot; a fixed $9.90 risk gives 9.9/500 = 0.0198 lots; floor to 0.01 (never 0.02), so the real risk is $5, below the $9.90 asked for.",
+      "input": {
+        "risk": { "kind": "amount", "value": 9.9, "base": "balance" },
+        "balance": 10000,
+        "equity": 10000,
+        "accountCurrency": "USD",
+        "entry": 1.1,
+        "stop": 1.095,
+        "spec": { "tickSize": 0.0001, "tickValue": 10, "lotStep": 0.01, "minLot": 0.01, "maxLot": 100 }
+      },
+      "expect": {
+        "lots": 0.01,
+        "riskAmount": 9.9,
+        "stopTicks": 50,
+        "riskPerLot": 500,
+        "actualRisk": 5
+      }
+    },
+    {
+      "name": "a zero tick size cannot be sized",
+      "note": "0.0050 / 0 = infinity ticks; that is an undefined distance, so it is refused rather than producing an infinite lot.",
+      "input": {
+        "risk": { "kind": "amount", "value": 100, "base": "balance" },
+        "balance": 10000,
+        "equity": 10000,
+        "accountCurrency": "USD",
+        "entry": 1.1,
+        "stop": 1.095,
+        "spec": { "tickSize": 0, "tickValue": 10, "lotStep": 0.01, "minLot": 0.01, "maxLot": 100 }
+      },
+      "expect": { "error": "zero_distance" }
+    },
+    {
+      "name": "a zero tick value cannot be sized",
+      "note": "50 ticks x $0 = $0 risk per lot, so risk/lot = 100/0 = infinity; the spec is refused instead of every size 'fitting'.",
+      "input": {
+        "risk": { "kind": "amount", "value": 100, "base": "balance" },
+        "balance": 10000,
+        "equity": 10000,
+        "accountCurrency": "USD",
+        "entry": 1.1,
+        "stop": 1.095,
+        "spec": { "tickSize": 0.0001, "tickValue": 0, "lotStep": 0.01, "minLot": 0.01, "maxLot": 100 }
+      },
+      "expect": { "error": "invalid_spec" }
+    }
+  ]
+}
