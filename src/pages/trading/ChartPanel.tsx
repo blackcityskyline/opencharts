@@ -43,7 +43,10 @@ import {
   detectCrossings,
   playAlertBeep,
 } from "../../lib/chart-plugins/drawing-tools/line-alerts.ts";
-import { DrawingToolsManager } from "../../lib/chart-plugins/drawing-tools/manager.ts";
+import {
+  DrawingToolsManager,
+  REPLAY_ARM_CURSOR,
+} from "../../lib/chart-plugins/drawing-tools/manager.ts";
 import { localAlertsEnabled } from "../../ocd/alerts.ts";
 import { CrosshairHighlightPrimitive } from "../../lib/chart-plugins/highlight-bar-crosshair/highlight-bar-crosshair.ts";
 import { SessionBreaks } from "../../lib/chart-plugins/session-breaks/session-breaks.ts";
@@ -1262,9 +1265,31 @@ export function ChartPanel({
   const replayRandomRequest = useTradingStore((s) => s.replayRandomRequest);
   const armingRef = useRef(replayArming);
   const [armingX, setArmingX] = useState<number | null>(null);
+  /** The snap only exists while armed; a stale x from the last cut never paints. */
+  const cutX = replayArming ? armingX : null;
 
   useEffect(() => {
     armingRef.current = replayArming;
+    const container = containerRef.current;
+    if (container) {
+      container.dataset.replayArmed = replayArming ? "true" : "false";
+      if (replayArming) {
+        container.style.cursor = REPLAY_ARM_CURSOR;
+      } else if (container.style.cursor === REPLAY_ARM_CURSOR) {
+        container.style.cursor = "";
+      }
+    }
+  }, [replayArming]);
+
+  // Escape leaves the cut without starting replay.
+  useEffect(() => {
+    if (!replayArming) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      useTradingStore.getState().setReplayArming(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
   }, [replayArming]);
   const priceLineRef = useRef<IPriceLine[]>([]);
   const drawingManagerRef = useRef<DrawingToolsManager | null>(null);
@@ -1825,6 +1850,8 @@ export function ChartPanel({
       const activeId = useTradingStore.getState().activeAccountId;
       if (barSec == null || !activeId) return;
       startReplayAtBar(activeId, barSec);
+      // One cut per arming: the line, dimming and glyph go as replay starts.
+      useTradingStore.getState().setReplayArming(false);
     });
 
     // Handle resize
@@ -2483,14 +2510,29 @@ export function ChartPanel({
       />
 
       {/* Chart container — cursor is managed imperatively by DrawingToolsManager */}
-      <div ref={containerRef} className="w-full h-full" onContextMenu={handleChartContextMenu} />
+      <div
+        ref={containerRef}
+        className="w-full h-full"
+        data-chart-surface
+        onContextMenu={handleChartContextMenu}
+      />
+
+      {/* Replay Mode cut: everything right of the line is dimmed until the
+          click that starts replay there. */}
+      {cutX != null && (
+        <div
+          data-replay-dim
+          className="pointer-events-none absolute inset-y-0 right-0 z-20 bg-black/35"
+          style={{ left: cutX }}
+        />
+      )}
 
       {/* Replay Mode start line — thick, full height, snapped to a bar. A
           click on it starts replay at that bar. */}
-      {replayArming && armingX != null && (
+      {cutX != null && (
         <div
           className="pointer-events-none absolute inset-y-0 z-20 w-1 -translate-x-1/2 rounded bg-red-500/80 shadow-[0_0_0_1px_rgba(255,255,255,0.15)]"
-          style={{ left: armingX }}
+          style={{ left: cutX }}
           data-replay-start-line
         />
       )}

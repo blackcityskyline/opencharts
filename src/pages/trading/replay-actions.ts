@@ -31,6 +31,17 @@ export function startReplayAtBar(accountId: string, barSec: number): void {
 }
 
 /**
+ * The replay glyph: arm or disarm the cut. A second click on it disarms, and
+ * a running replay cannot be armed over. Returns the state left behind.
+ */
+export function toggleReplayArming(): boolean {
+  const { replayArming, isReplaying, setReplayArming } = useTradingStore.getState();
+  const next = !replayArming && !isReplaying;
+  setReplayArming(next);
+  return next;
+}
+
+/**
  * Move exactly one replay bar, forward or back; works while paused and while
  * playing. The cursor never goes below the start of the session.
  */

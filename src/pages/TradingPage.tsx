@@ -15,6 +15,7 @@ import { chartThemeFor, REPLAY_ENABLED } from "./trading/constants.ts";
 import { DOMPanel } from "./trading/DOMPanel.tsx";
 import { MarketClosedBanner } from "./trading/MarketClosedBanner.tsx";
 import { OrderPanel } from "./trading/OrderPanel.tsx";
+import { toggleReplayArming } from "./trading/replay-actions.ts";
 import { ReplayTransport } from "./trading/ReplayTransport.tsx";
 import { WatchlistPanel } from "./trading/WatchlistPanel.tsx";
 import { hexToHslTriplet } from "./trading/utils.ts";
@@ -210,7 +211,11 @@ export function TradingPage() {
     isReplaying,
     replayAccountId: activeAccountId,
     replaySetupOpen,
-    onToggleReplaySetup: () => setReplaySetupOpen((open) => !open),
+    onToggleReplaySetup: () => {
+      setReplaySetupOpen((open) => !open);
+      // The same glyph arms the cut; a second click puts the scissors away.
+      toggleReplayArming();
+    },
     activePlugins,
     onTogglePlugin: handleTogglePlugin,
     onSetIndicators: setIndicators,
