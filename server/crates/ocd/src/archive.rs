@@ -737,13 +737,18 @@ impl Backfiller {
                     .source(source)
                     .ok_or_else(|| format!("{} is not configured", source.venue()))?;
                 let count = (((to - from) / 60).max(1)) as usize;
+                // Anchor on `from`, not `to`: Binance and Bybit read `end` as
+                // an inclusive minute, so a `to`-anchored request returns the
+                // bar *at* `to`, which the write path then trims away, and the
+                // window's first minute is lost. Every venue honours
+                // `start` + `count` and returns the window oldest first.
                 let bars = market
                     .candles(CandleRequest {
                         instrument: native,
                         timeframe: "M1".to_owned(),
                         limit: Some(count),
-                        from_ms: None,
-                        to_ms: Some(to * 1_000),
+                        from_ms: Some(from * 1_000),
+                        to_ms: None,
                     })
                     .await?;
                 // `oanda::Candle` keeps a whole-number volume; the archive
@@ -2047,9 +2052,9 @@ mod backfill_tests {
             ) -> BoxFuture<Result<Vec<OandaCandle>, String>> {
                 let price = own_price(&request.instrument);
                 Box::pin(async move {
-                    let to = request.to_ms.unwrap_or_default() / 1_000;
+                    let from = request.from_ms.unwrap_or_default() / 1_000;
                     let count = request.limit.unwrap_or(1) as i64;
-                    Ok((to - count * 60..to)
+                    Ok((from..from + count * 60)
                         .step_by(60)
                         .map(|time| OandaCandle {
                             time,
