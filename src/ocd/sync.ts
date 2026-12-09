@@ -40,7 +40,8 @@ export function isSyncedKey(key: string): boolean {
   return key.startsWith("oc_") || key === "watchlist_favorites" || key.startsWith("trader_prefs");
 }
 
-function websocketUrl(baseUrl: string): string {
+/** `https://host:3443` → `wss://host:3443/ws`; empty means the page's origin. */
+export function websocketUrl(baseUrl: string): string {
   const origin = baseUrl.trim().replace(/\/+$/, "");
   if (!origin) {
     const secure = window.location.protocol === "https:";
