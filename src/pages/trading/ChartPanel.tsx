@@ -2527,6 +2527,12 @@ export function ChartPanel({
         onTogglePlugin={onTogglePlugin}
         onOpenNewsConfig={() => setShowNewsConfigDialog(true)}
         hasAccount={!!accountId}
+        journal={{
+          symbol: selectedSymbol,
+          candles,
+          drawings: visibleDrawings,
+          indicators: activeIndicators,
+        }}
       />
 
       {/* Chart container — cursor is managed imperatively by DrawingToolsManager */}

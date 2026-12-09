@@ -1,4 +1,5 @@
 import {
+  Camera,
   CandlestickChart,
   Crosshair,
   Database,
@@ -11,7 +12,18 @@ import {
 } from "lucide-react";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
 import { sendTestNotification } from "../../ocd/alerts.ts";
+import type { Candle } from "../../adapter/types.ts";
 import { fetchArchiveStatus, type ArchiveStatus } from "../../ocd/archive.ts";
+import {
+  MAX_TIMEFRAMES,
+  normalizeTimeframe,
+  readJournalSettings,
+  saveJournalSettings,
+  timeframeProblem,
+  type JournalSettings,
+} from "../../ocd/journal-settings.ts";
+import type { IndicatorInstance } from "../../lib/indicator-plugins/types.ts";
+import type { DrawingLine } from "./constants.ts";
 import { enablePush, isPushSupported } from "../../ocd/push.ts";
 import { toast } from "../../services/toast.ts";
 import { useEffect, useState, type ReactNode } from "react";
@@ -36,9 +48,11 @@ export interface ChartSettingsDialogProps {
   onOpenNewsConfig: () => void;
   /** Whether the account has challenge metrics (controls the Challenge tab note). */
   hasAccount: boolean;
+  /** The visible chart, for the Journal tab's test screenshots (42.9a). */
+  journal?: JournalTabProps;
 }
 
-type TabId = "appearance" | "colors" | "trading" | "events" | "challenge" | "data";
+type TabId = "appearance" | "colors" | "trading" | "events" | "challenge" | "data" | "journal";
 
 const TABS: Array<{ id: TabId; label: string; icon: ReactNode }> = [
   { id: "appearance", label: "Appearance", icon: <CandlestickChart className="h-3.5 w-3.5" /> },
@@ -47,6 +61,7 @@ const TABS: Array<{ id: TabId; label: string; icon: ReactNode }> = [
   { id: "events", label: "Events", icon: <Newspaper className="h-3.5 w-3.5" /> },
   { id: "challenge", label: "Challenge", icon: <Target className="h-3.5 w-3.5" /> },
   { id: "data", label: "Data", icon: <Database className="h-3.5 w-3.5" /> },
+  { id: "journal", label: "Journal", icon: <Camera className="h-3.5 w-3.5" /> },
 ];
 
 /** Per-tab "Reset to defaults" payloads. Events tab has none (plugin-driven). */
@@ -719,13 +734,20 @@ function TabBody({
   tab: TabId;
   props: Pick<
     ChartSettingsDialogProps,
-    "prefs" | "isDark" | "activePlugins" | "onTogglePlugin" | "onOpenNewsConfig" | "hasAccount"
+    | "prefs"
+    | "isDark"
+    | "activePlugins"
+    | "onTogglePlugin"
+    | "onOpenNewsConfig"
+    | "hasAccount"
+    | "journal"
   > & { onClose: () => void };
 }) {
   if (tab === "appearance") return <AppearanceTab prefs={props.prefs} />;
   if (tab === "colors") return <ColorsTab prefs={props.prefs} isDark={props.isDark} />;
   if (tab === "trading") return <TradingTab prefs={props.prefs} />;
   if (tab === "data") return <DataTab />;
+  if (tab === "journal") return <JournalTab {...props.journal} />;
   if (tab === "events") {
     return (
       <EventsTab
@@ -737,6 +759,294 @@ function TabBody({
     );
   }
   return <ChallengeTab prefs={props.prefs} hasAccount={props.hasAccount} />;
+}
+
+export interface JournalTabProps {
+  symbol?: string;
+  candles?: readonly Candle[];
+  drawings?: DrawingLine[];
+  indicators?: IndicatorInstance[];
+  baseUrl?: string;
+}
+
+/**
+ * Settings → Journal → Screenshots (42.9a). The list is edited as rows; Save
+ * normalises (`5` → `5m`) and writes `oc_journal_settings` through the same
+ * revision-safe storage as every other per-user key.
+ */
+export function JournalTab({
+  symbol,
+  candles = [],
+  drawings = [],
+  indicators = [],
+  baseUrl = "",
+}: JournalTabProps) {
+  const [settings, setSettings] = useState<JournalSettings>(() => readJournalSettings());
+  const [rows, setRows] = useState<string[]>(() => readJournalSettings().tfs);
+  const [draft, setDraft] = useState("");
+  const [notice, setNotice] = useState<string | null>(null);
+  const [previews, setPreviews] = useState<Array<{ tf: string; url: string }> | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const problems = rows.map((row, index) => timeframeProblem(row, rows, index));
+  const valid =
+    rows.length >= 1 &&
+    rows.length <= MAX_TIMEFRAMES &&
+    problems.every((problem) => problem === null);
+  const draftProblem = draft.trim()
+    ? timeframeProblem(draft, [...rows, draft], rows.length)
+    : null;
+  const canAdd = rows.length < MAX_TIMEFRAMES && draftProblem === null;
+
+  const save = () => {
+    if (!valid) {
+      setNotice("Fix the flagged rows first.");
+      return;
+    }
+    const next: JournalSettings = {
+      ...settings,
+      tfs: rows.map((row) => normalizeTimeframe(row)!),
+    };
+    saveJournalSettings(next);
+    setSettings(next);
+    setRows(next.tfs);
+    setNotice("Saved");
+  };
+
+  const add = () => {
+    if (!canAdd) return;
+    setRows([...rows, draft.trim()]);
+    setDraft("");
+    setNotice(null);
+  };
+
+  const remove = (index: number) => {
+    // The last row cannot be removed; a settings list is never empty.
+    if (rows.length <= 1) return;
+    setRows(rows.filter((_, other) => other !== index));
+  };
+
+  const toggleEvent = (event: "entry" | "exit") => {
+    const events = settings.events.includes(event)
+      ? settings.events.filter((name) => name !== event)
+      : [...settings.events, event];
+    // No event means no capture; the server refuses an empty list too.
+    if (events.length === 0) return;
+    setSettings({ ...settings, events });
+  };
+
+  const takeTest = async () => {
+    if (!symbol || busy) return;
+    setBusy(true);
+    setNotice(null);
+    // The button runs the saved list, not the unsaved draft.
+    const saved = readJournalSettings();
+    try {
+      const [{ renderTradeImage }, { fetchCaptureCandles }] = await Promise.all([
+        import("../../lib/trade-capture.ts"),
+        import("../../ocd/captures.ts"),
+      ]);
+      const now = Math.floor(Date.now() / 1000);
+      const shots: Array<{ tf: string; url: string }> = [];
+      for (const tf of saved.tfs) {
+        const bars = await fetchCaptureCandles(baseUrl, symbol, tf, now, saved.window + 5);
+        const last = bars[bars.length - 1];
+        const at = last?.time ?? now;
+        const blob = await renderTradeImage({
+          symbol,
+          tf,
+          candles: bars,
+          viewState: { drawings, indicators },
+          levels: { entry: last?.close ?? candles[candles.length - 1]?.close ?? 0 },
+          size: { width: 800, height: 450 },
+          timezone: saved.timezone,
+          at,
+          window: saved.window,
+        });
+        shots.push({ tf, url: URL.createObjectURL(blob) });
+      }
+      setPreviews(shots);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const closePreviews = () => {
+    for (const shot of previews ?? []) URL.revokeObjectURL(shot.url);
+    setPreviews(null);
+  };
+
+  return (
+    <div>
+      <SectionTitle>Automatic screenshots</SectionTitle>
+      <ToggleRow
+        label="Capture trades"
+        hint="Entry and exit images, drawn with the chart as it was then."
+        checked={settings.autoShots}
+        onChange={(autoShots) => setSettings({ ...settings, autoShots })}
+      />
+      <div className="flex items-center justify-between gap-4 py-2">
+        <div className="text-xs text-foreground">Events</div>
+        <div className="flex gap-2">
+          {(["entry", "exit"] as const).map((event) => (
+            <button
+              key={event}
+              type="button"
+              aria-pressed={settings.events.includes(event)}
+              onClick={() => toggleEvent(event)}
+              className={cn(
+                "rounded border px-2 py-0.5 text-[11px] capitalize",
+                settings.events.includes(event)
+                  ? "border-primary bg-primary/15 text-primary"
+                  : "border-border text-muted-foreground",
+              )}
+            >
+              {event}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="flex items-center justify-between gap-4 py-2">
+        <label htmlFor="journal-window" className="text-xs text-foreground">
+          Bars before the trade
+        </label>
+        <input
+          id="journal-window"
+          type="number"
+          min={1}
+          max={10_000}
+          value={settings.window}
+          onChange={(event) => {
+            const window = Number(event.target.value);
+            if (Number.isFinite(window)) setSettings({ ...settings, window });
+          }}
+          className="w-20 rounded-md border border-border bg-transparent px-2 py-1 text-right text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+        />
+      </div>
+      <div className="flex items-center justify-between gap-4 py-2">
+        <label htmlFor="journal-timezone" className="text-xs text-foreground">
+          Timezone
+        </label>
+        <input
+          id="journal-timezone"
+          value={settings.timezone}
+          onChange={(event) => setSettings({ ...settings, timezone: event.target.value })}
+          className="w-32 rounded-md border border-border bg-transparent px-2 py-1 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+        />
+      </div>
+
+      <div className="mt-3">
+        <div className="mb-1 flex items-center justify-between">
+          <div className="text-xs text-foreground">Timeframes</div>
+          <span className="text-[10px] text-muted-foreground">
+            {rows.length} of {MAX_TIMEFRAMES}
+          </span>
+        </div>
+        {rows.map((row, index) => (
+          <div key={index} className="mb-1">
+            <div className="flex items-center gap-2">
+              <input
+                aria-label={`timeframe ${index + 1}`}
+                value={row}
+                onChange={(event) => {
+                  const next = [...rows];
+                  next[index] = event.target.value;
+                  setRows(next);
+                  setNotice(null);
+                }}
+                className={cn(
+                  "w-28 rounded-md border bg-transparent px-2 py-1 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1",
+                  problems[index]
+                    ? "border-destructive focus-visible:ring-destructive"
+                    : "border-border focus-visible:ring-primary",
+                )}
+              />
+              <button
+                type="button"
+                onClick={() => remove(index)}
+                disabled={rows.length <= 1}
+                className="rounded border border-border px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground disabled:opacity-40"
+              >
+                Remove
+              </button>
+              {problems[index] && (
+                <span role="alert" className="text-[10px] text-destructive">
+                  {problems[index]}
+                </span>
+              )}
+            </div>
+          </div>
+        ))}
+        <div className="mt-2 flex items-center gap-2">
+          <input
+            aria-label="new timeframe"
+            placeholder="5m"
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            className="w-28 rounded-md border border-border bg-transparent px-2 py-1 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+          />
+          <button
+            type="button"
+            onClick={add}
+            disabled={!canAdd}
+            className="rounded border border-border px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground disabled:opacity-40"
+          >
+            Add
+          </button>
+          {draft.trim() && draftProblem && (
+            <span role="alert" className="text-[10px] text-destructive">
+              {draftProblem}
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div className="mt-3 flex items-center gap-2">
+        <button
+          type="button"
+          onClick={save}
+          disabled={!valid}
+          className="rounded bg-primary px-3 py-1 text-[11px] text-primary-foreground disabled:opacity-40"
+        >
+          Save
+        </button>
+        <button
+          type="button"
+          onClick={() => void takeTest()}
+          disabled={!symbol || busy}
+          className="rounded border border-border px-3 py-1 text-[11px] text-foreground hover:bg-secondary disabled:opacity-40"
+        >
+          Take test screenshots of the current chart
+        </button>
+      </div>
+      {notice && <p className="mt-2 text-[10px] text-muted-foreground">{notice}</p>}
+
+      {previews && (
+        <div
+          role="dialog"
+          aria-label="Screenshot preview"
+          className="fixed inset-0 z-[60] flex flex-col items-center justify-center gap-3 overflow-y-auto bg-black/70 p-4"
+          onClick={closePreviews}
+        >
+          {previews.map((shot) => (
+            <figure key={shot.tf} className="max-w-full" onClick={(event) => event.stopPropagation()}>
+              <img src={shot.url} alt={`${shot.tf} capture`} className="max-w-full rounded border border-border" />
+              <figcaption className="mt-1 text-center text-[11px] text-white">{shot.tf}</figcaption>
+            </figure>
+          ))}
+          <button
+            type="button"
+            onClick={closePreviews}
+            className="rounded bg-white/90 px-3 py-1 text-xs text-black"
+          >
+            Close
+          </button>
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function ChartSettingsDialog(props: ChartSettingsDialogProps) {
@@ -754,7 +1064,10 @@ export function ChartSettingsDialog(props: ChartSettingsDialogProps) {
   // none. Archive progress only exists in an ocd build.
   const isOcd = import.meta.env.VITE_OCD === "1";
   const tabs = TABS.filter(
-    (t) => (t.id !== "challenge" || !isHyperliquidMode()) && (t.id !== "data" || isOcd),
+    (t) =>
+      (t.id !== "challenge" || !isHyperliquidMode()) &&
+      (t.id !== "data" || isOcd) &&
+      (t.id !== "journal" || isOcd),
   );
 
   return (

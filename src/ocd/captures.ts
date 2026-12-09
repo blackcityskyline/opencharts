@@ -35,7 +35,7 @@ export interface CaptureRequest {
   trade?: CaptureTrade | null;
 }
 
-interface ServerCandle {
+export interface ServerCandle {
   time: number;
   open: number;
   high: number;
@@ -46,7 +46,8 @@ interface ServerCandle {
 
 export const CAPTURE_SIZE = { width: 1280, height: 720 } as const;
 
-async function fetchCandles(
+/** Candles up to `toSeconds` (inclusive) through the server's proxy. */
+export async function fetchCaptureCandles(
   baseUrl: string,
   symbol: string,
   tf: string,
@@ -105,7 +106,7 @@ async function attemptCapture(request: CaptureRequest, baseUrl: string): Promise
     const window = request.window ?? 120;
     // The API's `toMs` is exclusive, so one second past the event admits the
     // bar that opened exactly at it.
-    const candles = await fetchCandles(
+    const candles = await fetchCaptureCandles(
       baseUrl,
       request.symbol,
       request.tf,
