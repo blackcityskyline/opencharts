@@ -1,4 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
+import { TradeRiskBar } from "../../components/trading/TradeRiskBar";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
 import {
   type CandlestickData,
@@ -2383,6 +2384,12 @@ export function ChartPanel({
             setNewsPopup(null);
           },
         }}
+      />
+
+      <TradeRiskBar
+        symbol={selectedSymbol}
+        lastPrice={tick ? (tick.bid + tick.ask) / 2 : (candles.at(-1)?.close ?? null)}
+        symbolInfo={symbolInfo}
       />
 
       <IndicatorLegends

@@ -380,6 +380,15 @@ export function createTradingStore(baseUrl = ""): TradingStore {
       try {
         const accounts = await loadAccounts();
         set({ accounts, error: null });
+        // Nothing selected yet (first run): the first trading account is the
+        // sensible default, the panel can change it later.
+        if (state.selected.length === 0) {
+          const first = accounts.find((account) => account.tradingEnabled) ?? accounts[0];
+          if (first) {
+            safeStorage.setJSON(SELECTION_KEY, [first.id]);
+            set({ selected: [first.id] });
+          }
+        }
       } catch (error) {
         set({ error: error instanceof Error ? error.message : String(error) });
       }
