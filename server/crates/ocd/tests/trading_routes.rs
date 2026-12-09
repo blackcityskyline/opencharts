@@ -1,0 +1,477 @@
+//! 44.2 — the trading routes on the paper broker.
+
+use std::net::SocketAddr;
+
+use axum::{
+    body::{to_bytes, Body},
+    extract::ConnectInfo,
+    http::{header, Method, Request, StatusCode},
+    response::Response,
+};
+use oc_core::journal::SymbolSpec;
+use ocd::{db::open_memory, paper, AppState, ServerEvent};
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+const SPEC: SymbolSpec = SymbolSpec {
+    tick_size: 0.0001,
+    tick_value: 10.0,
+    contract_size: 100_000.0,
+};
+
+fn request(method: Method, uri: &str, body: Option<Value>, token: Option<&str>) -> Request<Body> {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if body.is_some() {
+        builder = builder.header(header::CONTENT_TYPE, "application/json");
+    }
+    if let Some(token) = token {
+        builder = builder.header(header::COOKIE, format!("ocd_session={token}"));
+    }
+    let body = body.map_or_else(Body::empty, |value| Body::from(value.to_string()));
+    let mut request = builder.body(body).expect("request");
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
+    request
+}
+
+async fn call(state: &AppState, request: Request<Body>) -> Response {
+    ocd::app(state.clone())
+        .oneshot(request)
+        .await
+        .expect("router")
+}
+
+async fn body(response: Response) -> Value {
+    let bytes = to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .expect("body");
+    serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+}
+
+fn cookie(response: &Response, name: &str) -> Option<String> {
+    response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find_map(|value| {
+            let pair = value.split(';').next()?;
+            let (key, value) = pair.split_once('=')?;
+            (key == name && !value.is_empty()).then(|| value.to_owned())
+        })
+}
+
+async fn state() -> AppState {
+    AppState::new(open_memory().await.expect("db"), "secret")
+        .with_trading_idle(60)
+        .with_symbol_spec("EURUSD", SPEC)
+        .with_symbol_spec("GBPUSD", SPEC)
+}
+
+async fn login(state: &AppState) -> String {
+    let response = call(
+        state,
+        request(
+            Method::POST,
+            "/api/login",
+            Some(json!({"password": "secret"})),
+            None,
+        ),
+    )
+    .await;
+    cookie(&response, "ocd_session").expect("session")
+}
+
+async fn create_account(
+    state: &AppState,
+    session: &str,
+    platform: &str,
+    mode: &str,
+    extra: Value,
+) -> (StatusCode, Value) {
+    let mut payload = json!({"label": "Account", "platform": platform, "mode": mode});
+    for (key, value) in extra.as_object().expect("object") {
+        payload[key] = value.clone();
+    }
+    let response = call(
+        state,
+        request(Method::POST, "/api/accounts", Some(payload), Some(session)),
+    )
+    .await;
+    let status = response.status();
+    (status, body(response).await)
+}
+
+async fn create_paper(state: &AppState, session: &str) -> String {
+    let (status, created) = create_account(
+        state,
+        session,
+        "paper",
+        "demo",
+        json!({"startingBalance": 10_000.0, "currency": "USD", "accounting": "hedging"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    created["id"].as_str().expect("account id").to_owned()
+}
+
+fn quote(state: &AppState, symbol: &str, bid: f64, ask: f64) {
+    state.announce(ServerEvent::Tick {
+        instrument: symbol.to_owned(),
+        bid,
+        ask,
+        ts: 1_000,
+    });
+}
+
+fn order(token: Option<&str>, key: &str, account: &str, symbol: &str, lots: f64) -> Request<Body> {
+    let mut request = request(
+        Method::POST,
+        "/api/trading/orders",
+        Some(json!({
+            "idempotencyKey": key,
+            "symbol": symbol,
+            "side": "buy",
+            "kind": "market",
+            "lots": lots,
+            "stop": 1.09
+        })),
+        token,
+    );
+    request
+        .headers_mut()
+        .insert("x-ocd-account", account.parse().expect("header"));
+    request
+}
+
+fn bearer(request: &mut Request<Body>, token: &str) {
+    request.headers_mut().insert(
+        header::AUTHORIZATION,
+        format!("Bearer {token}").parse().expect("header"),
+    );
+}
+
+async fn pin_and_unlock(state: &AppState, session: &str) -> String {
+    let set = call(
+        state,
+        request(
+            Method::POST,
+            "/api/trading/pin",
+            Some(json!({"pin": "123456"})),
+            Some(session),
+        ),
+    )
+    .await;
+    assert_eq!(set.status(), StatusCode::OK);
+    let unlocked = call(
+        state,
+        request(
+            Method::POST,
+            "/api/trading/unlock",
+            Some(json!({"pin": "123456"})),
+            Some(session),
+        ),
+    )
+    .await;
+    assert_eq!(unlocked.status(), StatusCode::OK);
+    cookie(&unlocked, "ocd_trading").expect("unlock cookie")
+}
+
+#[tokio::test]
+async fn every_guard_refuses_with_its_own_code() {
+    let state = state().await;
+    let session = login(&state).await;
+    let (_, off) = create_account(&state, &session, "fake", "demo", json!({})).await;
+    let off = off["id"].as_str().expect("id").to_owned();
+    let (_, live) = create_account(
+        &state,
+        &session,
+        "fake",
+        "live",
+        json!({"tradingEnabled": true, "confirmLive": true}),
+    )
+    .await;
+    let live = live["id"].as_str().expect("id").to_owned();
+    let paper = create_paper(&state, &session).await;
+
+    // No auth at all.
+    let response = call(&state, order(None, "g1", &paper, "EURUSD", 0.1)).await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    // An open-network client is authenticated but never trades.
+    let open = state.clone().with_open_nets("127.0.0.0/8");
+    let mut req = order(None, "g2", &paper, "EURUSD", 0.1);
+    req.extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
+    let response = call(&open, req).await;
+    let payload = body(response).await;
+    assert_eq!(payload["error"]["code"], "open_network");
+
+    // Trading off.
+    let response = call(&state, order(Some(&session), "g3", &off, "EURUSD", 0.1)).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(body(response).await["error"]["code"], "account_disabled");
+
+    // Non-paper accounts need the unlock; paper does not.
+    let response = call(&state, order(Some(&session), "g4", &live, "EURUSD", 0.1)).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(body(response).await["error"]["code"], "locked");
+
+    // Kill switch beats the unlock.
+    let killed = call(
+        &state,
+        request(Method::POST, "/api/trading/kill", None, Some(&session)),
+    )
+    .await;
+    assert_eq!(killed.status(), StatusCode::OK);
+    let response = call(&state, order(Some(&session), "g5", &paper, "EURUSD", 0.1)).await;
+    assert_eq!(body(response).await["error"]["code"], "kill_switch");
+}
+
+#[tokio::test]
+async fn paper_is_exempt_from_the_unlock_and_a_repeat_key_never_doubles() {
+    let state = state().await;
+    let session = login(&state).await;
+    let paper = create_paper(&state, &session).await;
+    quote(&state, "EURUSD", 1.1000, 1.1002);
+
+    let first = call(&state, order(Some(&session), "same", &paper, "EURUSD", 0.5)).await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let ack = body(first).await;
+    let order_id = ack["order"]["order_id"].as_str().expect("order").to_owned();
+
+    let second = call(&state, order(Some(&session), "same", &paper, "EURUSD", 0.5)).await;
+    assert_eq!(second.status(), StatusCode::OK);
+    assert_eq!(body(second).await["order"]["order_id"], order_id);
+
+    let positions = call(&state, {
+        let mut req = request(
+            Method::GET,
+            &format!("/api/trading/accounts/{paper}/positions"),
+            None,
+            Some(&session),
+        );
+        req.headers_mut()
+            .insert("x-ocd-account", paper.parse().expect("header"));
+        req
+    })
+    .await;
+    let payload = body(positions).await;
+    assert_eq!(payload["positions"].as_array().expect("positions").len(), 1);
+    assert_eq!(payload["positions"][0]["lots"], 0.5);
+
+    // The balance read is available too.
+    let balance = call(&state, {
+        let mut req = request(
+            Method::GET,
+            &format!("/api/trading/accounts/{paper}/balance"),
+            None,
+            Some(&session),
+        );
+        req.headers_mut()
+            .insert("x-ocd-account", paper.parse().expect("header"));
+        req
+    })
+    .await;
+    assert_eq!(body(balance).await["balance"]["balance"], 10_000.0);
+
+    // Every action wrote an audit row.
+    let actions: Vec<String> =
+        sqlx::query_scalar("SELECT action FROM audit WHERE account_id = ? ORDER BY id")
+            .bind(&paper)
+            .fetch_all(&state.pool)
+            .await
+            .expect("audit");
+    assert_eq!(
+        actions,
+        vec!["account.create", "trade.place", "trade.place"]
+    );
+}
+
+#[tokio::test]
+async fn a_restart_restores_positions_and_the_idempotency_table() {
+    let state = state().await;
+    let session = login(&state).await;
+    let paper = create_paper(&state, &session).await;
+    quote(&state, "EURUSD", 1.1000, 1.1002);
+    let placed = call(&state, order(Some(&session), "keep", &paper, "EURUSD", 0.5)).await;
+    assert_eq!(placed.status(), StatusCode::OK);
+
+    // A new process on the same database: the broker is reloaded from sqlite.
+    let restarted = AppState::new(state.pool.clone(), "secret").with_symbol_spec("EURUSD", SPEC);
+    let positions = call(&restarted, {
+        let mut req = request(
+            Method::GET,
+            &format!("/api/trading/accounts/{paper}/positions"),
+            None,
+            Some(&session),
+        );
+        req.headers_mut()
+            .insert("x-ocd-account", paper.parse().expect("header"));
+        req
+    })
+    .await;
+    assert_eq!(
+        body(positions).await["positions"]
+            .as_array()
+            .expect("array")
+            .len(),
+        1
+    );
+    let replay = call(
+        &restarted,
+        order(Some(&session), "keep", &paper, "EURUSD", 0.5),
+    )
+    .await;
+    assert_eq!(replay.status(), StatusCode::OK);
+    let again = call(&restarted, {
+        let mut req = request(
+            Method::GET,
+            &format!("/api/trading/accounts/{paper}/positions"),
+            None,
+            Some(&session),
+        );
+        req.headers_mut()
+            .insert("x-ocd-account", paper.parse().expect("header"));
+        req
+    })
+    .await;
+    assert_eq!(
+        body(again).await["positions"]
+            .as_array()
+            .expect("array")
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_stop_hit_closes_once_and_joins_the_journal() {
+    let state = state().await;
+    let session = login(&state).await;
+    let paper = create_paper(&state, &session).await;
+    quote(&state, "EURUSD", 1.1000, 1.1002);
+    let mut events = state.subscribe();
+
+    let placed = call(&state, order(Some(&session), "stop", &paper, "EURUSD", 1.0)).await;
+    assert_eq!(placed.status(), StatusCode::OK);
+
+    paper::tick(&state, "EURUSD", 1.089, 1.0892, 2_000).await;
+
+    let statuses: Vec<String> =
+        sqlx::query_scalar("SELECT status FROM trades WHERE account_id = ?")
+            .bind(&paper)
+            .fetch_all(&state.pool)
+            .await
+            .expect("journal");
+    assert_eq!(statuses, vec!["closed"]);
+
+    let positions = call(&state, {
+        let mut req = request(
+            Method::GET,
+            &format!("/api/trading/accounts/{paper}/positions"),
+            None,
+            Some(&session),
+        );
+        req.headers_mut()
+            .insert("x-ocd-account", paper.parse().expect("header"));
+        req
+    })
+    .await;
+    assert!(body(positions).await["positions"]
+        .as_array()
+        .expect("array")
+        .is_empty());
+
+    // The place announced one fill; the stop announced one close, never more.
+    let mut filled = 0;
+    let mut closed = 0;
+    while let Ok(event) = events.try_recv() {
+        if let ServerEvent::Trade { account, event } = event {
+            assert_eq!(account, paper);
+            match event["type"].as_str().expect("type") {
+                "filled" => filled += 1,
+                "closed" => closed += 1,
+                _ => {}
+            }
+        }
+    }
+    assert_eq!((filled, closed), (1, 1));
+    let fills: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM trade_fills WHERE trade_id IN \
+         (SELECT id FROM trades WHERE account_id = ?) AND kind = 'exit'",
+    )
+    .bind(&paper)
+    .fetch_one(&state.pool)
+    .await
+    .expect("fills");
+    assert_eq!(fills, 1);
+}
+
+#[tokio::test]
+async fn a_trade_token_enforces_its_scope_limits_and_symbols() {
+    let state = state().await;
+    let session = login(&state).await;
+    let unlock = pin_and_unlock(&state, &session).await;
+    let paper = create_paper(&state, &session).await;
+    quote(&state, "EURUSD", 1.1000, 1.1002);
+
+    let create = |scopes: Value, max_lots: Value, symbols: Value| {
+        let mut req = request(
+            Method::POST,
+            "/api/api-tokens",
+            Some(json!({
+                "label": "bot",
+                "scopes": scopes,
+                "maxLots": max_lots,
+                "symbols": symbols
+            })),
+            Some(&session),
+        );
+        req.headers_mut().append(
+            header::COOKIE,
+            format!("ocd_trading={unlock}").parse().expect("cookie"),
+        );
+        req
+    };
+    let read_only = call(&state, create(json!(["read"]), Value::Null, json!([]))).await;
+    let read_token = body(read_only).await["token"]
+        .as_str()
+        .expect("token")
+        .to_owned();
+    let mut req = order(None, "t0", &paper, "EURUSD", 0.1);
+    bearer(&mut req, &read_token);
+    assert_eq!(
+        body(call(&state, req).await).await["error"]["code"],
+        "scope"
+    );
+
+    let trade_token = call(
+        &state,
+        create(json!(["trade"]), json!(0.5), json!(["EURUSD"])),
+    )
+    .await;
+    let trade_token = body(trade_token).await["token"]
+        .as_str()
+        .expect("token")
+        .to_owned();
+
+    let mut too_large = order(None, "t1", &paper, "EURUSD", 1.0);
+    bearer(&mut too_large, &trade_token);
+    assert_eq!(
+        body(call(&state, too_large).await).await["error"]["code"],
+        "max_lots"
+    );
+
+    let mut other_symbol = order(None, "t2", &paper, "GBPUSD", 0.1);
+    bearer(&mut other_symbol, &trade_token);
+    assert_eq!(
+        body(call(&state, other_symbol).await).await["error"]["code"],
+        "symbol_not_allowed"
+    );
+
+    let mut allowed = order(None, "t3", &paper, "EURUSD", 0.1);
+    bearer(&mut allowed, &trade_token);
+    assert_eq!(call(&state, allowed).await.status(), StatusCode::OK);
+}

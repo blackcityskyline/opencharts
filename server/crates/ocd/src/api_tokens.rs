@@ -136,6 +136,14 @@ impl From<TokenRow> for TokenView {
     }
 }
 
+/// What the route handlers need to enforce beyond the route-wide scope: a
+/// `trade` token's own limits (44.2).
+#[derive(Clone, Debug)]
+pub struct TokenPolicy {
+    pub max_lots: Option<f64>,
+    pub symbols: Vec<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateBody {
@@ -327,7 +335,7 @@ async fn lookup(pool: &SqlitePool, hash: &str) -> Result<Option<TokenRow>, sqlx:
 /// untouched. A bearer header must name a live token whose scope covers the
 /// route; a `trade` token additionally needs the kill switch off and a
 /// trading-enabled account in `X-OCD-Account`.
-pub async fn require(State(state): State<AppState>, request: Request, next: Next) -> Response {
+pub async fn require(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
     let Some(plaintext) = bearer(request.headers()) else {
         return next.run(request).await;
     };
@@ -346,6 +354,10 @@ pub async fn require(State(state): State<AppState>, request: Request, next: Next
             .into_response();
     }
     if scope == "trade" {
+        request.extensions_mut().insert(TokenPolicy {
+            max_lots: token.max_lots,
+            symbols: token.symbols.clone(),
+        });
         match trading::kill_switch(&state).await {
             Ok(false) => {}
             Ok(true) => return forbidden("kill_switch", "the kill switch is on").into_response(),

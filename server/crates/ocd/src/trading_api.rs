@@ -1,0 +1,523 @@
+//! Trading routes on the paper broker (docs/ROADMAP.md → 44.2).
+//!
+//! Every route layers the same guard: an authenticated caller, the token's
+//! `trade` scope (a session counts), the account's `trading_enabled`, the
+//! global kill switch off, and the PIN unlock except for `paper` accounts,
+//! where nothing is at stake. `trading::require_trading` is the contract for
+//! the browser; this module is the one place that knows the paper exemption.
+//!
+//! A trade token's `maxLots` and symbol list are enforced here, because the
+//! route-wide middleware (`api_tokens::require`) cannot see the order body.
+
+use std::sync::Arc;
+
+use axum::{
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    Extension, Json,
+};
+use oc_core::broker::{
+    BrokerAdapter, BrokerError, OrderIntent, OrderPatch, OrderType, PaperBroker, PartClose, Side,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tokio::sync::Mutex;
+
+use crate::{
+    api_tokens::TokenPolicy,
+    audit,
+    auth::{ApiError, AuthInfo},
+    broker::BrokerStore,
+    paper, trading, AppState,
+};
+
+fn bad(message: impl Into<String>) -> ApiError {
+    ApiError::new(StatusCode::BAD_REQUEST, "bad_request", message)
+}
+
+fn forbidden(code: &'static str, message: &'static str) -> ApiError {
+    ApiError::new(StatusCode::FORBIDDEN, code, message)
+}
+
+/// One audit row per action; a failed write never undoes the action.
+async fn log(
+    state: &AppState,
+    auth: Option<&AuthInfo>,
+    action: &str,
+    account: &str,
+    detail: Value,
+    result: &str,
+) {
+    if let Err(error) = audit::record(
+        &state.pool,
+        &audit::actor(auth),
+        action,
+        Some(account),
+        detail,
+        result,
+    )
+    .await
+    {
+        tracing::warn!("audit write failed for {action}: {error}");
+    }
+}
+
+fn header_account(headers: &HeaderMap) -> Result<String, ApiError> {
+    headers
+        .get("x-ocd-account")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
+        .ok_or_else(|| forbidden("account_required", "X-OCD-Account is required"))
+}
+
+/// The five conditions, in the order the UI explains them. `path` is set for
+/// the `/accounts/:id/...` reads and must agree with the header.
+async fn authorize(
+    state: &AppState,
+    auth: Option<&AuthInfo>,
+    headers: &HeaderMap,
+    path: Option<&str>,
+) -> Result<(), ApiError> {
+    let Some(auth) = auth else {
+        return Err(ApiError::unauthorized());
+    };
+    if auth.is_network() {
+        return Err(forbidden(
+            "open_network",
+            "open-network access never trades",
+        ));
+    }
+    let account = header_account(headers)?;
+    if path.is_some_and(|path| path != account) {
+        return Err(bad("`X-OCD-Account` must name the account in the path"));
+    }
+    let row: Option<(String, i64)> =
+        sqlx::query_as("SELECT platform, trading_enabled FROM accounts WHERE id = ?")
+            .bind(&account)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
+    let Some((platform, enabled)) = row else {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "no such account",
+        ));
+    };
+    if enabled == 0 {
+        return Err(forbidden(
+            "account_disabled",
+            "trading is disabled for this account",
+        ));
+    }
+    if trading::kill_switch(state).await? {
+        return Err(forbidden("kill_switch", "the kill switch is on"));
+    }
+    // Nothing is at stake on paper: no PIN, no idle timeout. Live and prop
+    // still need the unlock.
+    if auth.is_session() && platform != "paper" && !trading::is_unlocked(state, headers).await? {
+        return Err(forbidden("locked", "trading is locked"));
+    }
+    Ok(())
+}
+
+fn enforce(policy: Option<&TokenPolicy>, symbol: &str, lots: f64) -> Result<(), ApiError> {
+    let Some(policy) = policy else {
+        return Ok(());
+    };
+    if !policy.symbols.iter().any(|allowed| allowed == symbol) {
+        return Err(forbidden(
+            "symbol_not_allowed",
+            "the API token does not allow this symbol",
+        ));
+    }
+    if policy.max_lots.is_some_and(|max| lots > max + 1e-9) {
+        return Err(forbidden(
+            "max_lots",
+            "the order is larger than the API token allows",
+        ));
+    }
+    Ok(())
+}
+
+fn broker_error(error: BrokerError) -> ApiError {
+    match error {
+        BrokerError::UnknownAccount => ApiError::new(
+            StatusCode::NOT_FOUND,
+            "unknown_account",
+            "the broker does not know this account",
+        ),
+        BrokerError::UnknownOrder => ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "no such order or position",
+        ),
+        BrokerError::IdempotencyReuseMismatch => ApiError::new(
+            StatusCode::CONFLICT,
+            "idempotency_mismatch",
+            "this idempotency key belongs to a different order",
+        ),
+        BrokerError::TooLarge => bad("the close is larger than the position"),
+        BrokerError::NotSupported => bad("the broker does not support this action"),
+        BrokerError::Rejected(reason) => bad(reason),
+    }
+}
+
+async fn cell(
+    state: &AppState,
+    account: &str,
+) -> Result<(BrokerStore, Arc<Mutex<PaperBroker>>), ApiError> {
+    let store = BrokerStore::new(state.pool.clone());
+    let cell = state.paper().broker(&store, account).await?;
+    Ok((store, cell))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaceBody {
+    pub idempotency_key: String,
+    pub symbol: String,
+    pub side: Side,
+    pub kind: OrderType,
+    pub lots: f64,
+    #[serde(default)]
+    pub price: Option<f64>,
+    #[serde(default)]
+    pub stop: Option<f64>,
+    #[serde(default)]
+    pub take: Option<f64>,
+}
+
+/// `POST /api/trading/orders`. The key is required, so a retried request is
+/// the same order; the broker's own idempotency table enforces it.
+pub async fn place(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+    policy: Option<Extension<TokenPolicy>>,
+    headers: HeaderMap,
+    Json(body): Json<PlaceBody>,
+) -> Result<Json<Value>, ApiError> {
+    let auth = auth.as_ref().map(|Extension(info)| info);
+    let policy = policy.as_ref().map(|Extension(policy)| policy);
+    authorize(&state, auth, &headers, None).await?;
+    let account = header_account(&headers)?;
+
+    let symbol = body.symbol.trim().to_uppercase();
+    if symbol.is_empty() {
+        return Err(bad("`symbol` is required"));
+    }
+    if body.idempotency_key.trim().is_empty() {
+        return Err(bad("`idempotencyKey` is required"));
+    }
+    if !body.lots.is_finite() || body.lots <= 0.0 {
+        return Err(bad("`lots` must be positive"));
+    }
+    enforce(policy, &symbol, body.lots)?;
+    let spec = paper::symbol_spec(&state, &symbol)
+        .ok_or_else(|| bad(format!("no contract spec for {symbol}")))?;
+
+    let intent = OrderIntent {
+        symbol: symbol.clone(),
+        side: body.side,
+        kind: body.kind,
+        lots: body.lots,
+        price: body.price,
+        stop: body.stop,
+        take: body.take,
+    };
+    let (store, cell) = cell(&state, &account).await?;
+    let (result, events, snapshot) = {
+        let mut broker = cell.lock().await;
+        broker.set_symbol_spec(&symbol, spec);
+        // The newest quote is what a market order fills at; the tick bus may
+        // have moved on since this broker last saw it.
+        if let Some(tick) = state.ticks().latest(&symbol) {
+            broker.set_time(tick.ts);
+            broker.on_tick(&symbol, tick.bid, tick.ask);
+        }
+        let result = broker.place(&account, &intent, body.idempotency_key.trim());
+        let events = broker.events();
+        (result, events, broker.clone())
+    };
+
+    let ack = match result {
+        Ok(ack) => ack,
+        Err(error) => {
+            log(
+                &state,
+                auth,
+                "trade.place",
+                &account,
+                json!({ "symbol": symbol, "lots": body.lots, "key": body.idempotency_key }),
+                "refused",
+            )
+            .await;
+            return Err(broker_error(error));
+        }
+    };
+    store
+        .save(&account, &snapshot)
+        .await
+        .map_err(ApiError::internal)?;
+    paper::deliver(&state, &account, &snapshot, &events).await;
+    log(
+        &state,
+        auth,
+        "trade.place",
+        &account,
+        json!({
+            "symbol": symbol,
+            "lots": body.lots,
+            "key": body.idempotency_key,
+            "order": ack.order_id,
+        }),
+        "ok",
+    )
+    .await;
+    Ok(Json(json!({ "order": ack })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatchBody {
+    #[serde(default)]
+    pub price: Option<f64>,
+    #[serde(default)]
+    pub stop: Option<f64>,
+    #[serde(default)]
+    pub take: Option<f64>,
+    #[serde(default)]
+    pub lots: Option<f64>,
+}
+
+/// `PATCH /api/trading/orders/{id}`: a price, a stop, a take or the lots of a
+/// working order, and the stop/take of an open position.
+pub async fn modify(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+    policy: Option<Extension<TokenPolicy>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<PatchBody>,
+) -> Result<Json<Value>, ApiError> {
+    let auth = auth.as_ref().map(|Extension(info)| info);
+    let policy = policy.as_ref().map(|Extension(policy)| policy);
+    authorize(&state, auth, &headers, None).await?;
+    let account = header_account(&headers)?;
+
+    let (store, cell) = cell(&state, &account).await?;
+    let (result, events, snapshot) = {
+        let mut broker = cell.lock().await;
+        let symbol = broker
+            .orders(&account)
+            .into_iter()
+            .find(|order| order.id == id)
+            .map(|order| order.symbol)
+            .or_else(|| {
+                broker
+                    .positions(&account)
+                    .into_iter()
+                    .find(|position| position.id == id)
+                    .map(|position| position.symbol)
+            });
+        if let Some(symbol) = &symbol {
+            enforce(policy, symbol, body.lots.unwrap_or(0.0))?;
+        }
+        let patch = OrderPatch {
+            price: body.price,
+            stop: body.stop,
+            take: body.take,
+            lots: body.lots,
+        };
+        let result = broker.modify(&account, &id, &patch);
+        (result, broker.events(), broker.clone())
+    };
+    if let Err(error) = result {
+        log(
+            &state,
+            auth,
+            "trade.modify",
+            &account,
+            json!({ "id": id }),
+            "refused",
+        )
+        .await;
+        return Err(broker_error(error));
+    }
+    store
+        .save(&account, &snapshot)
+        .await
+        .map_err(ApiError::internal)?;
+    paper::deliver(&state, &account, &snapshot, &events).await;
+    log(
+        &state,
+        auth,
+        "trade.modify",
+        &account,
+        json!({ "id": id, "stop": body.stop, "take": body.take, "lots": body.lots }),
+        "ok",
+    )
+    .await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// `DELETE /api/trading/orders/{id}`: cancel a working order.
+pub async fn cancel(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let auth = auth.as_ref().map(|Extension(info)| info);
+    authorize(&state, auth, &headers, None).await?;
+    let account = header_account(&headers)?;
+
+    let (store, cell) = cell(&state, &account).await?;
+    let (result, events, snapshot) = {
+        let mut broker = cell.lock().await;
+        let result = broker.cancel(&account, &id);
+        (result, broker.events(), broker.clone())
+    };
+    if let Err(error) = result {
+        log(
+            &state,
+            auth,
+            "trade.cancel",
+            &account,
+            json!({ "id": id }),
+            "refused",
+        )
+        .await;
+        return Err(broker_error(error));
+    }
+    store
+        .save(&account, &snapshot)
+        .await
+        .map_err(ApiError::internal)?;
+    paper::deliver(&state, &account, &snapshot, &events).await;
+    log(
+        &state,
+        auth,
+        "trade.cancel",
+        &account,
+        json!({ "id": id }),
+        "ok",
+    )
+    .await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloseBody {
+    #[serde(default)]
+    pub lots: Option<f64>,
+}
+
+/// `POST /api/trading/positions/{id}/close {lots?}`; without `lots` the whole
+/// position closes.
+pub async fn close(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+    policy: Option<Extension<TokenPolicy>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<CloseBody>,
+) -> Result<Json<Value>, ApiError> {
+    let auth = auth.as_ref().map(|Extension(info)| info);
+    let policy = policy.as_ref().map(|Extension(policy)| policy);
+    authorize(&state, auth, &headers, None).await?;
+    let account = header_account(&headers)?;
+
+    let (store, cell) = cell(&state, &account).await?;
+    let (result, events, snapshot, lots) = {
+        let mut broker = cell.lock().await;
+        let position = broker
+            .positions(&account)
+            .into_iter()
+            .find(|position| position.id == id);
+        let Some(position) = position else {
+            return Err(ApiError::new(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "no such position",
+            ));
+        };
+        let lots = body.lots.unwrap_or(position.lots);
+        enforce(policy, &position.symbol, lots)?;
+        let result = broker.close(
+            &account,
+            &PartClose {
+                position_id: id.clone(),
+                lots,
+            },
+        );
+        (result, broker.events(), broker.clone(), lots)
+    };
+    if let Err(error) = result {
+        log(
+            &state,
+            auth,
+            "trade.close",
+            &account,
+            json!({ "id": id, "lots": lots }),
+            "refused",
+        )
+        .await;
+        return Err(broker_error(error));
+    }
+    store
+        .save(&account, &snapshot)
+        .await
+        .map_err(ApiError::internal)?;
+    paper::deliver(&state, &account, &snapshot, &events).await;
+    log(
+        &state,
+        auth,
+        "trade.close",
+        &account,
+        json!({ "id": id, "lots": lots }),
+        "ok",
+    )
+    .await;
+    Ok(Json(json!({ "ok": true, "lots": lots })))
+}
+
+pub async fn positions(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let auth = auth.as_ref().map(|Extension(info)| info);
+    authorize(&state, auth, &headers, Some(&id)).await?;
+    let (_store, cell) = cell(&state, &id).await?;
+    let broker = cell.lock().await;
+    Ok(Json(json!({ "positions": broker.positions(&id) })))
+}
+
+pub async fn orders(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let auth = auth.as_ref().map(|Extension(info)| info);
+    authorize(&state, auth, &headers, Some(&id)).await?;
+    let (_store, cell) = cell(&state, &id).await?;
+    let broker = cell.lock().await;
+    Ok(Json(json!({ "orders": broker.orders(&id) })))
+}
+
+pub async fn balance(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let auth = auth.as_ref().map(|Extension(info)| info);
+    authorize(&state, auth, &headers, Some(&id)).await?;
+    let (_store, cell) = cell(&state, &id).await?;
+    let broker = cell.lock().await;
+    Ok(Json(json!({ "balance": broker.balance(&id) })))
+}

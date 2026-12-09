@@ -377,6 +377,81 @@ impl PaperBroker {
         self.now = ts;
     }
 
+    /// The paper broker starts in USD; a paper account created with another
+    /// currency keeps its balance in that currency (44.2).
+    pub fn set_currency(&mut self, currency: &str) {
+        self.account.currency = currency.to_owned();
+    }
+
+    /// Close a position in full at `price`: one `Exit` deal, one `Closed`.
+    fn exit(&mut self, index: usize, price: f64) -> BrokerEvent {
+        let position = self.positions.remove(index);
+        let gross = self.deal_gross(
+            &position.symbol,
+            position.side,
+            position.entry,
+            price,
+            position.lots,
+        );
+        self.deals.push(Deal {
+            position_id: position.id.clone(),
+            symbol: position.symbol,
+            ts: self.now,
+            kind: FillKind::Exit,
+            side: position.side.opposite(),
+            price,
+            lots: position.lots,
+            gross,
+            commission: 0.0,
+            swap: 0.0,
+        });
+        let event = BrokerEvent::Closed {
+            position_id: position.id,
+            price,
+            lots: position.lots,
+            reason: CloseReason::Full,
+            ts: self.now,
+        };
+        self.events.push(event.clone());
+        event
+    }
+
+    /// A stop or a take the market has reached: a long closes at the bid, a
+    /// short at the ask, exactly like a manual close. No event when neither is
+    /// hit, and a position with no protective order is never touched.
+    fn check_protective(&mut self) {
+        let reached: Vec<String> = self
+            .positions
+            .iter()
+            .filter_map(|position| {
+                let (bid, ask) = self.quote(&position.symbol)?;
+                let price = position.side.close_price(bid, ask);
+                let stop = position.stop.is_some_and(|stop| match position.side {
+                    Side::Buy => price <= stop,
+                    Side::Sell => price >= stop,
+                });
+                let take = position.take.is_some_and(|take| match position.side {
+                    Side::Buy => price >= take,
+                    Side::Sell => price <= take,
+                });
+                (stop || take).then_some(position.id.clone())
+            })
+            .collect();
+        for id in reached {
+            if let Some(index) = self.positions.iter().position(|position| position.id == id) {
+                self.exit(index, self.close_price_of(index));
+            }
+        }
+    }
+
+    fn close_price_of(&self, index: usize) -> f64 {
+        let position = &self.positions[index];
+        let (bid, ask) = self
+            .quote(&position.symbol)
+            .unwrap_or((position.entry, position.entry));
+        position.side.close_price(bid, ask)
+    }
+
     /// A dropped connection: report it, keep the book.
     pub fn simulate_disconnect(&mut self, reason: &str) {
         self.events.push(BrokerEvent::Disconnected {
@@ -871,6 +946,7 @@ impl BrokerAdapter for PaperBroker {
         for (order_id, price) in ready {
             self.fill(&order_id, price);
         }
+        self.check_protective();
     }
 }
 
@@ -983,6 +1059,50 @@ mod tests {
             .unwrap();
         assert_eq!(replay.order_id, "o1");
         assert_eq!(restored.positions("demo")[0].lots, 0.5);
+    }
+
+    #[test]
+    fn a_stop_hit_closes_the_position_once() {
+        let mut broker = PaperBroker::hedging("demo", "Demo", 10_000.0);
+        broker.set_currency("EUR");
+        broker.on_tick("EURUSD", 1.1, 1.1001);
+        broker
+            .place(
+                "demo",
+                &OrderIntent {
+                    symbol: "EURUSD".into(),
+                    side: Side::Buy,
+                    kind: OrderType::Market,
+                    lots: 1.0,
+                    price: None,
+                    stop: Some(1.095),
+                    take: None,
+                },
+                "stop",
+            )
+            .unwrap();
+        assert!(broker
+            .events()
+            .iter()
+            .any(|event| matches!(event, BrokerEvent::Filled { .. })));
+        // Above the stop: still open, no event.
+        broker.on_tick("EURUSD", 1.097, 1.0972);
+        assert!(broker.positions("demo").len() == 1);
+        assert!(broker.events().is_empty());
+        // Through the stop: one Closed, one deal, and the position is gone.
+        broker.on_tick("EURUSD", 1.094, 1.0942);
+        let events = broker.events();
+        assert_eq!(events.len(), 1);
+        assert!(matches!(
+            events[0],
+            BrokerEvent::Closed {
+                reason: CloseReason::Full,
+                ..
+            }
+        ));
+        assert!(broker.positions("demo").is_empty());
+        assert_eq!(broker.deals("demo", 0).last().unwrap().kind, FillKind::Exit);
+        assert_eq!(broker.accounts()[0].currency, "EUR");
     }
 
     #[test]

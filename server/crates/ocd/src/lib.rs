@@ -20,12 +20,14 @@ pub mod kv;
 pub mod market;
 pub mod notifier;
 pub mod oanda;
+pub mod paper;
 pub mod pricing;
 pub mod secrets;
 pub mod sessions;
 pub mod source;
 pub mod stats;
 pub mod trading;
+pub mod trading_api;
 pub mod webpush;
 pub mod wiring;
 pub mod ws;
@@ -39,7 +41,7 @@ use std::{
 
 use axum::{
     middleware,
-    routing::{delete, get, post, put},
+    routing::{delete, get, patch, post, put},
     Json, Router,
 };
 use serde::Serialize;
@@ -79,6 +81,11 @@ pub enum ServerEvent {
         ts: i64,
         message: String,
     },
+    /// A paper broker action: the `/ws` `trade` channel (44.2).
+    Trade {
+        account: String,
+        event: serde_json::Value,
+    },
 }
 
 /// Everything a handler needs: the database, the one password, the login
@@ -117,6 +124,11 @@ pub struct AppState {
     trading_idle: i64,
     /// Connected tabs for the automatic trade screenshots (42.9).
     captures: Arc<captures::CaptureHub>,
+    /// The live paper brokers; sqlite holds the truth (44.2).
+    paper: paper::PaperDesk,
+    /// Contract specs the server trades with, when no venue list is at hand
+    /// (tests, and symbols a paper account already holds).
+    trading_specs: Arc<Mutex<HashMap<String, oc_core::journal::SymbolSpec>>>,
 }
 
 /// The newest tick per symbol, and nothing else. Publishing overwrites, so a
@@ -212,7 +224,31 @@ impl AppState {
             pin_failures: Arc::new(Mutex::new(HashMap::new())),
             trading_idle: 900,
             captures: Arc::new(captures::CaptureHub::new()),
+            paper: paper::PaperDesk::default(),
+            trading_specs: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    pub fn paper(&self) -> paper::PaperDesk {
+        self.paper.clone()
+    }
+
+    /// A contract spec the paper routes value orders with. Tests stub it;
+    /// `main` leaves the map empty and uses `/api/symbols`.
+    pub fn with_symbol_spec(self, symbol: &str, spec: oc_core::journal::SymbolSpec) -> Self {
+        self.trading_specs
+            .lock()
+            .expect("trading specs lock")
+            .insert(symbol.to_owned(), spec);
+        self
+    }
+
+    pub(crate) fn symbol_spec(&self, symbol: &str) -> Option<oc_core::journal::SymbolSpec> {
+        self.trading_specs
+            .lock()
+            .expect("trading specs lock")
+            .get(symbol)
+            .copied()
     }
 
     pub fn captures(&self) -> Arc<captures::CaptureHub> {
@@ -441,6 +477,18 @@ pub fn app(state: AppState) -> Router {
         .route("/trading/lock", post(trading::lock))
         .route("/trading/kill", post(trading::kill))
         .route("/trading/state", get(trading::state_of))
+        .route("/trading/orders", post(trading_api::place))
+        .route(
+            "/trading/orders/{id}",
+            patch(trading_api::modify).delete(trading_api::cancel),
+        )
+        .route("/trading/positions/{id}/close", post(trading_api::close))
+        .route(
+            "/trading/accounts/{id}/positions",
+            get(trading_api::positions),
+        )
+        .route("/trading/accounts/{id}/orders", get(trading_api::orders))
+        .route("/trading/accounts/{id}/balance", get(trading_api::balance))
         .route("/symbols", get(market::symbols))
         .route("/candles", get(market::candles))
         .route("/archive/candles", get(archive::candles))

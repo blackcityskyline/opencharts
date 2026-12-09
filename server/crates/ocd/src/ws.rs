@@ -298,6 +298,11 @@ fn outgoing(event: Result<ServerEvent, RecvError>) -> Outgoing {
         // Ticks are on the tick bus; this variant never reaches the channel.
         Ok(ServerEvent::Tick { .. }) => Outgoing::Skip,
         Ok(ServerEvent::State { sources }) => Outgoing::Send(state_message(&sources)),
+        Ok(ServerEvent::Trade { account, event }) => Outgoing::Send(serde_json::json!({
+            "t": "trade",
+            "account": account,
+            "event": event,
+        })),
         Ok(ServerEvent::Alert {
             id,
             symbol,

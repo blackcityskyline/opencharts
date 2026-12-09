@@ -153,6 +153,11 @@ impl AuthInfo {
         self.kind == "session"
     }
 
+    /// An open-network client: authenticated but never a trader (39.3).
+    pub fn is_network(&self) -> bool {
+        self.kind == "network"
+    }
+
     /// The `actor` column of the audit log (39.4).
     pub fn actor(&self) -> String {
         match self.ip {

@@ -17,9 +17,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::SqlitePool;
 
+use oc_core::broker::{AccountingMode, PaperBroker};
+
 use crate::{
     audit,
     auth::{ApiError, AuthInfo},
+    broker::BrokerStore,
     now_seconds, AppState,
 };
 
@@ -166,6 +169,13 @@ pub struct CreateBody {
     /// An explicit acknowledgement is required to enable trading on `live`.
     #[serde(default)]
     pub confirm_live: bool,
+    /// Paper accounts (44.2): starting balance, currency and accounting mode.
+    #[serde(default)]
+    pub starting_balance: Option<f64>,
+    #[serde(default)]
+    pub currency: Option<String>,
+    #[serde(default)]
+    pub accounting: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -275,13 +285,45 @@ pub async fn get_one(
     Ok(Json(AccountView::from(require(&state.pool, &id).await?)))
 }
 
+/// The paper broker a `platform: "paper"` account starts with (44.2).
+fn paper_broker(
+    id: &str,
+    label: &str,
+    balance: Option<f64>,
+    currency: Option<&str>,
+    accounting: Option<&str>,
+) -> Result<PaperBroker, ApiError> {
+    let balance = balance
+        .filter(|balance| balance.is_finite() && *balance > 0.0)
+        .ok_or_else(|| bad("a paper account needs a positive `startingBalance`"))?;
+    let mode = match accounting.unwrap_or("netting") {
+        "hedging" => AccountingMode::Hedging,
+        "netting" => AccountingMode::Netting,
+        other => {
+            return Err(bad(format!(
+                "`accounting` must be hedging or netting, not {other:?}"
+            )))
+        }
+    };
+    let mut broker = match mode {
+        AccountingMode::Hedging => PaperBroker::hedging(id, label, balance),
+        AccountingMode::Netting => PaperBroker::netting(id, label, balance),
+    };
+    broker.set_currency(currency.unwrap_or("USD").trim().to_uppercase().as_str());
+    Ok(broker)
+}
+
 pub async fn create(
     State(state): State<AppState>,
     auth: Option<Extension<AuthInfo>>,
     Json(body): Json<CreateBody>,
 ) -> Result<Json<AccountView>, ApiError> {
     validate(&body.label, &body.platform, &body.mode)?;
-    live_guard(&body.mode, body.trading_enabled, body.confirm_live)?;
+    let paper = body.platform.trim() == "paper";
+    // A paper account is a trading account by definition; live still needs the
+    // explicit acknowledgement.
+    let trading_enabled = body.trading_enabled || paper;
+    live_guard(&body.mode, trading_enabled, body.confirm_live)?;
 
     let secret_id = match body.credential.as_deref() {
         Some(credential) => {
@@ -294,6 +336,20 @@ pub async fn create(
     };
 
     let id = new_id();
+    // Validate and build the broker before the account row exists, so a bad
+    // starting balance or accounting mode leaves nothing behind.
+    let broker = paper
+        .then(|| {
+            paper_broker(
+                &id,
+                body.label.trim(),
+                body.starting_balance,
+                body.currency.as_deref(),
+                body.accounting.as_deref(),
+            )
+        })
+        .transpose()?;
+
     let tags = serde_json::to_string(&body.tags).expect("tags serialise");
     sqlx::query(
         "INSERT INTO accounts (id, label, platform, mode, group_name, tags, policy_note, \
@@ -307,11 +363,21 @@ pub async fn create(
     .bind(tags)
     .bind(&body.policy_note)
     .bind(&secret_id)
-    .bind(i64::from(body.trading_enabled))
+    .bind(i64::from(trading_enabled))
     .bind(now_seconds())
     .execute(&state.pool)
     .await
     .map_err(ApiError::internal)?;
+
+    if let Some(broker) = broker {
+        // The broker row id and the account row id agree: one JSON row per
+        // account is what a restart restores from.
+        BrokerStore::new(state.pool.clone())
+            .save(&id, &broker)
+            .await
+            .map_err(ApiError::internal)?;
+        state.paper().insert(&id, broker).await;
+    }
 
     log(
         &state,
