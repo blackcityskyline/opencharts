@@ -1,12 +1,10 @@
 /** The risk bar of the terminal, over the chart (docs/ROADMAP.md → 44.5). */
 
 import { useEffect, useMemo } from "react";
-import { createTradingStore } from "../../lib/trading-store.ts";
+import { tradingStore } from "../../lib/trading-store.ts";
 import type { Symbol } from "../../services/schemas.ts";
 import { RiskBar } from "./RiskBar.tsx";
-
-/** One store per tab: the bar, the chart and the panels read the same rows. */
-const store = createTradingStore("");
+import { SendTradePrompt } from "./SendTradePrompt.tsx";
 
 export interface TradeRiskBarProps {
   symbol: string;
@@ -16,8 +14,8 @@ export interface TradeRiskBarProps {
 
 export function TradeRiskBar({ symbol, lastPrice, symbolInfo }: TradeRiskBarProps) {
   useEffect(() => {
-    void store.start();
-    return () => store.stop();
+    void tradingStore.start();
+    return () => tradingStore.stop();
   }, []);
 
   const spec = useMemo(
@@ -38,7 +36,8 @@ export function TradeRiskBar({ symbol, lastPrice, symbolInfo }: TradeRiskBarProp
 
   return (
     <div className="absolute left-2 top-9 z-30">
-      <RiskBar store={store} symbol={symbol} lastPrice={lastPrice} spec={spec} />
+      <RiskBar store={tradingStore} symbol={symbol} lastPrice={lastPrice} spec={spec} />
+      <SendTradePrompt />
     </div>
   );
 }

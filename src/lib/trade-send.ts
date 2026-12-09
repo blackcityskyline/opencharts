@@ -1,0 +1,146 @@
+/**
+ * Sending a staged trade (docs/ROADMAP.md → 44.7).
+ *
+ * One set of lines, one size per selected account: balance and equity are the
+ * account's own, the contract spec is the symbol's, and the risk is the bar's
+ * setting. A refused account is reported beside the accepted ones — a failure
+ * never hides its neighbours.
+ */
+
+import { sizePosition, type InstrumentSpec, type SizingRisk } from "./sizing.ts";
+import type { OrderIntent } from "./trade-tool.ts";
+import { uid } from "./uid.ts";
+
+export interface TargetAccount {
+  id: string;
+  label: string;
+  balance: number;
+  equity: number;
+  /** A per-account override (a multiplier or a different %) when the owner set one. */
+  risk?: SizingRisk;
+}
+
+export interface SizedLeg {
+  account: string;
+  label: string;
+  lots: number;
+  riskAmount: number;
+  actualRisk: number;
+  /** Set when this account cannot take the trade at all. */
+  error: string | null;
+}
+
+/** Size the same lines for every selected account. */
+export function sizeLegs(
+  intent: OrderIntent,
+  lastPrice: number,
+  accounts: TargetAccount[],
+  risk: SizingRisk,
+  spec: InstrumentSpec,
+  currency = "USD",
+): SizedLeg[] {
+  const entry = intent.entry ?? lastPrice;
+  return accounts.map((account) => {
+    const sized = sizePosition({
+      risk: account.risk ?? risk,
+      balance: account.balance,
+      equity: account.equity,
+      accountCurrency: currency,
+      entry,
+      stop: intent.stop,
+      ...(intent.take != null ? { take: intent.take } : {}),
+      spec,
+    });
+    if (!sized.ok) {
+      return {
+        account: account.id,
+        label: account.label,
+        lots: 0,
+        riskAmount: 0,
+        actualRisk: 0,
+        error: sized.error,
+      };
+    }
+    return {
+      account: account.id,
+      label: account.label,
+      lots: sized.lots,
+      riskAmount: sized.riskAmount,
+      actualRisk: sized.actualRisk,
+      error: null,
+    };
+  });
+}
+
+export interface SendResult {
+  account: string;
+  label: string;
+  ok: boolean;
+  message: string;
+}
+
+export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+
+/**
+ * `POST /api/trading/orders` per leg. The idempotency key is minted once per
+ * leg, so a retried request cannot double an order. `client` is the tab that
+ * placed it, which the audit row keeps for 42.9.
+ */
+export async function sendLegs(
+  baseUrl: string,
+  client: string,
+  symbol: string,
+  intent: OrderIntent,
+  legs: SizedLeg[],
+  fetchImpl: FetchLike = fetch,
+): Promise<SendResult[]> {
+  const root = baseUrl.replace(/\/+$/, "");
+  return Promise.all(
+    legs.map(async (leg): Promise<SendResult> => {
+      if (leg.error) {
+        return { account: leg.account, label: leg.label, ok: false, message: leg.error };
+      }
+      const body = {
+        idempotencyKey: `${client}:${uid()}`,
+        symbol,
+        side: intent.side === "long" ? "buy" : "sell",
+        kind: intent.type,
+        lots: leg.lots,
+        ...(intent.entry != null ? { price: intent.entry } : {}),
+        stop: intent.stop,
+        ...(intent.take != null ? { take: intent.take } : {}),
+      };
+      try {
+        const response = await fetchImpl(`${root}/api/trading/orders`, {
+          method: "POST",
+          credentials: "include",
+          headers: {
+            "content-type": "application/json",
+            "x-ocd-account": leg.account,
+            "x-ocd-client": client,
+          },
+          body: JSON.stringify(body),
+        });
+        const payload = (await response.json().catch(() => null)) as
+          | { error?: { message?: string } }
+          | null;
+        if (!response.ok) {
+          return {
+            account: leg.account,
+            label: leg.label,
+            ok: false,
+            message: payload?.error?.message ?? `Request failed (${response.status})`,
+          };
+        }
+        return { account: leg.account, label: leg.label, ok: true, message: "placed" };
+      } catch (error) {
+        return {
+          account: leg.account,
+          label: leg.label,
+          ok: false,
+          message: error instanceof Error ? error.message : String(error),
+        };
+      }
+    }),
+  );
+}

@@ -26,6 +26,8 @@ export interface TradingPrefs {
   step: number;
   /** A saved plan name, or "" for none. */
   plan: string;
+  /** Show the order table before sending, even for one account. */
+  confirm: boolean;
 }
 
 export const DEFAULT_PREFS: TradingPrefs = {
@@ -36,6 +38,7 @@ export const DEFAULT_PREFS: TradingPrefs = {
   riskBase: "balance",
   step: 0.5,
   plan: "",
+  confirm: true,
 };
 
 /** The default step for a risk mode: percent points, currency, or lots. */

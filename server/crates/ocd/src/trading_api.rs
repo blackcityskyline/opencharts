@@ -208,6 +208,12 @@ pub async fn place(
     let policy = policy.as_ref().map(|Extension(policy)| policy);
     authorize(&state, auth, &headers, None).await?;
     let account = header_account(&headers)?;
+    // The tab that placed it (44.7): 42.9 may ask that client for screenshots.
+    let client = headers
+        .get("x-ocd-client")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
 
     let symbol = body.symbol.trim().to_uppercase();
     if symbol.is_empty() {
@@ -340,6 +346,7 @@ pub async fn place(
             "lots": body.lots,
             "key": body.idempotency_key,
             "order": ack.order_id,
+            "client": client,
         }),
         "ok",
     )

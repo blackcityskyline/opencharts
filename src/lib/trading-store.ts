@@ -426,3 +426,6 @@ export function createTradingStore(baseUrl = ""): TradingStore {
     resync,
   };
 }
+
+/** One store per tab: the bar, the chart layer and the panels read it. */
+export const tradingStore = createTradingStore("");

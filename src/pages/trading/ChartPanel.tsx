@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { TradeRiskBar } from "../../components/trading/TradeRiskBar";
-import { MagicEntryOverlay } from "../../lib/chart-plugins/magic-entry/overlay.ts";
+import { attachTradeLayer, type TradeLayer } from "../../components/trading/trade-chart-layer.ts";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
 import {
   type CandlestickData,
@@ -1305,6 +1305,7 @@ export function ChartPanel({
   }, [replayArming]);
   const priceLineRef = useRef<IPriceLine[]>([]);
   const drawingManagerRef = useRef<DrawingToolsManager | null>(null);
+  const tradeLayerRef = useRef<TradeLayer | null>(null);
   // Current timeframe mirrored in a ref so the persistent chart's history
   // loader always fetches the active TF (the chart is no longer recreated on
   // TF change — see the TF-change effect below).
@@ -1928,19 +1929,15 @@ export function ChartPanel({
     drawingManager.setStayInDrawingMode(stayInModeRef.current);
     drawingManagerRef.current = drawingManager;
 
-    // Magic entry (44.6): the pointer stages the trade, the Position renderer
-    // draws it. 44.7 replaces the toast with the actual send.
-    const magicEntry = new MagicEntryOverlay({
+    // Magic entry and the open-position lines (44.6/44.7); the layer owns the
+    // send wiring, so this panel only mounts it.
+    const tradeLayer = attachTradeLayer({
       chart,
       series: candleSeries,
       container: containerRef.current,
-      onState: (state) => {
-        if (state.error) toast.error("Trade", state.error);
-      },
-      onIntent: (intent) => {
-        toast.info("Trade staged", `${intent.type} ${intent.side} ${intent.lots} lots`);
-      },
+      symbol: selectedSymbol,
     });
+    tradeLayerRef.current = tradeLayer;
 
     // Subscribe to time-scale scrolling so we can load older bars when the
     // user scrolls past the leftmost loaded candle (infinite history pattern).
@@ -1974,7 +1971,8 @@ export function ChartPanel({
       historyLoadCancelled = true;
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(handleRangeChange);
       ro.disconnect();
-      magicEntry.destroy();
+      tradeLayer.destroy();
+      tradeLayerRef.current = null;
       drawingManager.destroy();
       drawingManagerRef.current = null;
       setSelectedDrawingIds([]);
@@ -2187,6 +2185,10 @@ export function ChartPanel({
     }),
     [colors, timeframe, selectedSymbol, queryClient],
   );
+
+  useEffect(() => {
+    tradeLayerRef.current?.setSymbol(selectedSymbol);
+  }, [selectedSymbol]);
 
   // Keep latest live candle in a ref (avoids stale closure in setData effect)
   useEffect(() => {
