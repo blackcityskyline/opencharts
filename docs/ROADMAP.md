@@ -1332,7 +1332,7 @@ needs nothing from the owner.
   days, with a DST change inside the range) must equal the endpoint; days with missing
   data are excluded and counted in `skipped`; unknown session or symbol is a 400. —
   `feat(ocd): range statistics by session hour`
-- [ ] **38.5** What starts a backfill. Three triggers only, all visible in
+- [x] **38.5** What starts a backfill. Three triggers only, all visible in
   `GET /api/archive/status` as `reason`: (1) server start: for every symbol in the archive
   set, a job for each gap; (2) the archive set changes: `PUT /api/archive/symbols` (list
   with optional `days` per symbol, default `OCD_ARCHIVE_DAYS`) starts jobs for new symbols
