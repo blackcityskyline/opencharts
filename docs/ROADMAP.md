@@ -1399,3 +1399,41 @@ Design: `docs/PRODUCT_ROADMAP.md` (security of trading). The open networks of se
   Settings → API tokens. No order UI yet. Tests on the real components with a fake server
   (locked header, unlock, kill, add account hides the password field after save). —
   `feat(ui): accounts, unlock and kill switch`
+
+## 40. Review of sections 36–39 (planner, 2026-12-09)
+
+Reviewed from the report and the code: 36.1, 37.1 (root cause confirmed in the diff:
+per-key write ordering plus the `id`/`uid` mismatch in the merge), 38.1–38.5, 39.1–39.6 all
+look right. The report's commit table mislabels the steps (for example it lists the
+sessions commit 7663f65 as "38.1 archive storage" and the audit log as 39.3); the
+commits themselves match the steps, so nothing is redone, but reports must use the
+roadmap's step numbers. Findings that need work:
+
+- [ ] **40.1** Archive integrity. aa9a383 says the box had filled BTCUSDT with another
+  pair's prices (the instrument was found by its index in a list that `symbols()` had
+  sorted). The fix is right, but rows written before it are still wrong and nothing says
+  they were removed. (a) Purge and refill every archived symbol of every source once
+  (`DELETE` rows and ranges, then the normal backfill), as a one-off migration that runs
+  only when the fix's marker is missing in a `meta` table, so a fresh box never runs it.
+  (b) Add an integrity check to the archive: per symbol, every 6 h, fetch 20 random
+  closed minutes of the last 30 days from the source and compare with the stored rows
+  (all four prices, exact in ticks); `GET /api/archive/status` shows `checked`,
+  `mismatches` and `lastCheck` per symbol, a mismatch writes a `warn` log with the
+  symbol and the minute and queues a refetch of that hour. (c) A test with a fake
+  source that returns shuffled instrument lists for every source type (OANDA, Binance
+  spot and perp, Bybit spot and linear): after a backfill the stored rows of each
+  symbol equal that symbol's own candles. (d) On the box report: before the purge, 20
+  random BTCUSDT minutes compared to Binance (how many were wrong), after the refill the
+  same check (must be 0 wrong), `dbBytes`, rows per symbol, the free space on the data
+  disk (`df -h` of the docker data directory) and the projected size for the configured
+  symbols at 365 days. — `fix(ocd): archive rebuilt after the id fix and verified
+  against the sources`
+- [ ] **40.2** Report hygiene, no code. In the end report of every later section: use the
+  roadmap's step numbers and titles verbatim; for each step with a measurement in its text
+  paste the number or write `NOT MEASURED` (the report for 38.3 and 39.1 omitted the box
+  numbers and the key file path and mode that those steps asked for). Provide them now:
+  `ls -l` of the master key file (mode and owner only, never its content), the free disk
+  figures from 40.1, and the file and function that wrote the stale indicator list in
+  37.1 (the diff points at `src/terminal/context.tsx` and the `ocd-storage` merge; name the
+  exact functions). Write them into `docs/diagnostics/2026-12-09-sections-36-39.md`. —
+  `docs(diagnostics): sections 36-39 acceptance numbers`

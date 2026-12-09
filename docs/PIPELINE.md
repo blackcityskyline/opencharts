@@ -76,3 +76,10 @@ static site; the server image is only rebuilt when `server/**` changes.
   fixture in `server/fixtures/` that both test suites read.
 - No step deploys. No step touches secrets. No step raises the bundle budget
   without saying why.
+
+## History on `main` is never rewritten
+
+No `--force`, no `--force-with-lease`, no amend of a pushed commit on `main`. A wrong
+commit is fixed by a new commit. (Section 38.5 was amended and force-pushed after a deploy;
+CI and the box were rerun, so it did no harm, but the box had already pulled the
+earlier commit.)
