@@ -10,6 +10,7 @@ pub mod bybit;
 pub mod candles;
 pub mod config;
 pub mod db;
+pub mod journal;
 pub mod kv;
 pub mod market;
 pub mod notifier;

@@ -16,6 +16,8 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::journal::{FillKind, SymbolSpec};
+
 pub type AccountId = String;
 pub type PositionId = String;
 pub type OrderId = String;
@@ -195,10 +197,29 @@ pub enum CloseReason {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Deal {
+    pub position_id: PositionId,
+    pub symbol: String,
+    pub ts: i64,
+    pub kind: FillKind,
+    /// The side of this execution: a buy position closes with a sell.
+    pub side: Side,
+    pub price: f64,
+    pub lots: f64,
+    /// The venue's own gross for this execution, when it gave one.
+    pub gross: Option<f64>,
+    pub commission: f64,
+    pub swap: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum BrokerEvent {
     Filled {
         order_id: OrderId,
+        /// The position this execution touched, when the adapter knows it.
+        #[serde(default)]
+        position_id: Option<PositionId>,
         symbol: String,
         side: Side,
         price: f64,
@@ -249,6 +270,11 @@ pub trait BrokerAdapter {
     fn close(&mut self, account: &str, part: &PartClose) -> Result<(), BrokerError>;
     /// Everything that happened since the last call, oldest first.
     fn events(&mut self) -> Vec<BrokerEvent>;
+    /// Executions since `since`, for backfill and reconciliation. The journal
+    /// stores them idempotently, so a wider window is safe.
+    fn deals(&self, _account: &str, _since: i64) -> Vec<Deal> {
+        Vec::new()
+    }
     /// A new quote: fills working orders. Ignored by a polling adapter whose
     /// server does the polling itself.
     fn on_tick(&mut self, symbol: &str, bid: f64, ask: f64);
@@ -268,6 +294,11 @@ pub struct PaperBroker {
     seen: HashMap<String, String>,
     /// symbol → (bid, ask).
     quotes: HashMap<String, (f64, f64)>,
+    /// symbol → contract spec, used to value a closing deal.
+    #[serde(default)]
+    specs: HashMap<String, SymbolSpec>,
+    #[serde(default)]
+    deals: Vec<Deal>,
     now: i64,
     next_id: u64,
 }
@@ -304,9 +335,33 @@ impl PaperBroker {
             events: Vec::new(),
             seen: HashMap::new(),
             quotes: HashMap::new(),
+            specs: HashMap::new(),
+            deals: Vec::new(),
             now: 0,
             next_id: 0,
         }
+    }
+
+    /// The journal values a closing deal with this spec; without one the deal
+    /// carries no gross and the journal's own spec is used.
+    pub fn set_symbol_spec(&mut self, symbol: &str, spec: SymbolSpec) {
+        self.specs.insert(symbol.to_owned(), spec);
+    }
+
+    fn deal_gross(
+        &self,
+        symbol: &str,
+        side: Side,
+        entry: f64,
+        exit: f64,
+        lots: f64,
+    ) -> Option<f64> {
+        let spec = self.specs.get(symbol)?;
+        let ticks = match side {
+            Side::Buy => (exit - entry) / spec.tick_size,
+            Side::Sell => (entry - exit) / spec.tick_size,
+        };
+        Some(ticks * spec.tick_value * lots)
     }
 
     pub fn hedging(id: &str, label: &str, balance: f64) -> Self {
@@ -384,20 +439,56 @@ impl PaperBroker {
 
     /// Apply a fill: hedging opens a new position, netting grows, reduces or
     /// flips the one position of that symbol.
-    fn apply_fill(&mut self, order: &Order, price: f64) {
+    /// Open one position and record its entry deal. The deal id is the
+    /// position id, so the journal groups executions without a second table.
+    fn open_position(
+        &mut self,
+        side: Side,
+        symbol: &str,
+        lots: f64,
+        price: f64,
+        stop: Option<f64>,
+        take: Option<f64>,
+    ) -> PositionId {
+        let id = self.id("p");
+        self.positions.push(Position {
+            id: id.clone(),
+            symbol: symbol.to_owned(),
+            side,
+            lots,
+            entry: price,
+            stop,
+            take,
+            opened_at: self.now,
+        });
+        self.deals.push(Deal {
+            position_id: id.clone(),
+            symbol: symbol.to_owned(),
+            ts: self.now,
+            kind: FillKind::Entry,
+            side,
+            price,
+            lots,
+            gross: None,
+            commission: 0.0,
+            swap: 0.0,
+        });
+        id
+    }
+
+    /// Apply a fill and return the position it touched. Hedging opens a new
+    /// position per fill; netting grows, reduces or flips the one position of
+    /// that symbol.
+    fn apply_fill(&mut self, order: &Order, price: f64) -> PositionId {
         if self.capabilities.mode == AccountingMode::Hedging {
-            let id = self.id("p");
-            self.positions.push(Position {
-                id,
-                symbol: order.symbol.clone(),
-                side: order.side,
-                lots: order.lots,
-                entry: price,
-                stop: order.stop,
-                take: order.take,
-                opened_at: self.now,
-            });
-            return;
+            return self.open_position(
+                order.side,
+                &order.symbol,
+                order.lots,
+                price,
+                order.stop,
+                order.take,
+            );
         }
 
         let Some(index) = self
@@ -405,38 +496,76 @@ impl PaperBroker {
             .iter()
             .position(|position| position.symbol == order.symbol)
         else {
-            let id = self.id("p");
-            self.positions.push(Position {
-                id,
-                symbol: order.symbol.clone(),
-                side: order.side,
-                lots: order.lots,
-                entry: price,
-                stop: order.stop,
-                take: order.take,
-                opened_at: self.now,
-            });
-            return;
+            return self.open_position(
+                order.side,
+                &order.symbol,
+                order.lots,
+                price,
+                order.stop,
+                order.take,
+            );
         };
 
-        let (closed, position_id, empty) = {
+        if self.positions[index].side == order.side {
             let position = &mut self.positions[index];
-            if position.side == order.side {
-                let total = position.lots + order.lots;
-                position.entry = (position.entry * position.lots + price * order.lots) / total;
-                position.lots = total;
-                return;
-            }
-            // Opposite side: close as much as there is, then flip the rest.
+            let total = position.lots + order.lots;
+            position.entry = (position.entry * position.lots + price * order.lots) / total;
+            position.lots = total;
+            let position_id = position.id.clone();
+            self.deals.push(Deal {
+                position_id: position_id.clone(),
+                symbol: order.symbol.clone(),
+                ts: self.now,
+                kind: FillKind::Add,
+                side: order.side,
+                price,
+                lots: order.lots,
+                gross: None,
+                commission: 0.0,
+                swap: 0.0,
+            });
+            return position_id;
+        }
+
+        // Opposite side: close as much as there is, then flip the rest.
+        let (closed, position_id, entry, empty) = {
+            let position = &mut self.positions[index];
             let closed = position.lots.min(order.lots);
             position.lots -= closed;
-            (closed, position.id.clone(), position.lots <= 1e-9)
+            (
+                closed,
+                position.id.clone(),
+                position.entry,
+                position.lots <= 1e-9,
+            )
         };
-        self.events.push(BrokerEvent::Closed {
-            position_id,
+        let reason = if empty {
+            CloseReason::Full
+        } else {
+            CloseReason::Partial
+        };
+        let gross = self.deal_gross(&order.symbol, order.side.opposite(), entry, price, closed);
+        self.deals.push(Deal {
+            position_id: position_id.clone(),
+            symbol: order.symbol.clone(),
+            ts: self.now,
+            kind: if empty {
+                FillKind::Exit
+            } else {
+                FillKind::Partial
+            },
+            side: order.side,
             price,
             lots: closed,
-            reason: CloseReason::Partial,
+            gross,
+            commission: 0.0,
+            swap: 0.0,
+        });
+        self.events.push(BrokerEvent::Closed {
+            position_id: position_id.clone(),
+            price,
+            lots: closed,
+            reason,
             ts: self.now,
         });
         if empty {
@@ -444,18 +573,16 @@ impl PaperBroker {
         }
         let remainder = order.lots - closed;
         if remainder > 1e-9 {
-            let id = self.id("p");
-            self.positions.push(Position {
-                id,
-                symbol: order.symbol.clone(),
-                side: order.side,
-                lots: remainder,
-                entry: price,
-                stop: order.stop,
-                take: order.take,
-                opened_at: self.now,
-            });
+            self.open_position(
+                order.side,
+                &order.symbol,
+                remainder,
+                price,
+                order.stop,
+                order.take,
+            );
         }
+        position_id
     }
 
     fn fill(&mut self, order_id: &str, price: f64) {
@@ -469,15 +596,16 @@ impl PaperBroker {
         order.status = OrderStatus::Filled;
         order.filled_at = Some(self.now);
         let filled = order.clone();
+        let position_id = self.apply_fill(&filled, price);
         self.events.push(BrokerEvent::Filled {
             order_id: filled.id.clone(),
+            position_id: Some(position_id),
             symbol: filled.symbol.clone(),
             side: filled.side,
             price,
             lots: filled.lots,
             ts: self.now,
         });
-        self.apply_fill(&filled, price);
     }
 
     fn account_ok(&self, account: &str) -> bool {
@@ -687,6 +815,23 @@ impl BrokerAdapter for PaperBroker {
         } else {
             CloseReason::Partial
         };
+        let gross = self.deal_gross(&symbol, side, entry, price, lots);
+        self.deals.push(Deal {
+            position_id: position_id.clone(),
+            symbol,
+            ts: self.now,
+            kind: if reason == CloseReason::Full {
+                FillKind::Exit
+            } else {
+                FillKind::Partial
+            },
+            side: side.opposite(),
+            price,
+            lots,
+            gross,
+            commission: 0.0,
+            swap: 0.0,
+        });
         self.events.push(BrokerEvent::Closed {
             position_id,
             price,
@@ -699,6 +844,17 @@ impl BrokerAdapter for PaperBroker {
 
     fn events(&mut self) -> Vec<BrokerEvent> {
         std::mem::take(&mut self.events)
+    }
+
+    fn deals(&self, account: &str, since: i64) -> Vec<Deal> {
+        if !self.account_ok(account) {
+            return Vec::new();
+        }
+        self.deals
+            .iter()
+            .filter(|deal| deal.ts >= since)
+            .cloned()
+            .collect()
     }
 
     fn on_tick(&mut self, symbol: &str, bid: f64, ask: f64) {
