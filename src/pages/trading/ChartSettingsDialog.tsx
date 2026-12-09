@@ -1,6 +1,7 @@
 import {
   CandlestickChart,
   Crosshair,
+  Database,
   GripVertical,
   Newspaper,
   Palette,
@@ -10,9 +11,10 @@ import {
 } from "lucide-react";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
 import { sendTestNotification } from "../../ocd/alerts.ts";
+import { fetchArchiveStatus, type ArchiveStatus } from "../../ocd/archive.ts";
 import { enablePush, isPushSupported } from "../../ocd/push.ts";
 import { toast } from "../../services/toast.ts";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { type ChartPreferences, updateChartPreferences } from "../../hooks/useChartPreferences.ts";
 import { useDragOffset } from "../../hooks/useDragOffset.ts";
 import { cn } from "../../lib/utils.ts";
@@ -36,7 +38,7 @@ export interface ChartSettingsDialogProps {
   hasAccount: boolean;
 }
 
-type TabId = "appearance" | "colors" | "trading" | "events" | "challenge";
+type TabId = "appearance" | "colors" | "trading" | "events" | "challenge" | "data";
 
 const TABS: Array<{ id: TabId; label: string; icon: ReactNode }> = [
   { id: "appearance", label: "Appearance", icon: <CandlestickChart className="h-3.5 w-3.5" /> },
@@ -44,6 +46,7 @@ const TABS: Array<{ id: TabId; label: string; icon: ReactNode }> = [
   { id: "trading", label: "Trading", icon: <Crosshair className="h-3.5 w-3.5" /> },
   { id: "events", label: "Events", icon: <Newspaper className="h-3.5 w-3.5" /> },
   { id: "challenge", label: "Challenge", icon: <Target className="h-3.5 w-3.5" /> },
+  { id: "data", label: "Data", icon: <Database className="h-3.5 w-3.5" /> },
 ];
 
 /** Per-tab "Reset to defaults" payloads. Events tab has none (plugin-driven). */
@@ -616,6 +619,95 @@ function ChallengeTab({ prefs, hasAccount }: { prefs: ChartPreferences; hasAccou
   );
 }
 
+/**
+ * Settings → Data: what the server has archived (38.5). Read-only on purpose;
+ * the only backfill triggers live on the server.
+ */
+export function DataTab() {
+  const [status, setStatus] = useState<ArchiveStatus | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = () => {
+      void fetchArchiveStatus()
+        .then((next) => {
+          if (cancelled) return;
+          setStatus(next);
+          setError(null);
+        })
+        .catch((problem: unknown) => {
+          if (cancelled) return;
+          setError(problem instanceof Error ? problem.message : "archive unavailable");
+        });
+    };
+    load();
+    const timer = window.setInterval(load, 5_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  if (error) return <p className="text-xs text-muted-foreground">{error}</p>;
+  if (!status) return <p className="text-xs text-muted-foreground">Loading archive…</p>;
+
+  const day = (seconds: number | null) =>
+    seconds === null ? "—" : new Date(seconds * 1_000).toISOString().slice(0, 10);
+
+  return (
+    <div>
+      <SectionTitle>Archive</SectionTitle>
+      <p className="mb-2 text-[10px] text-muted-foreground">
+        {status.symbols.length} symbol{status.symbols.length === 1 ? "" : "s"} ·{" "}
+        {(status.dbBytes / 1024 / 1024).toFixed(1)} MB on disk
+      </p>
+      <div className="overflow-x-auto">
+        <table className="w-full text-[11px]">
+          <thead className="text-muted-foreground">
+            <tr className="text-left">
+              <th className="py-1 pr-2 font-medium">Symbol</th>
+              <th className="py-1 pr-2 font-medium">Rows</th>
+              <th className="py-1 pr-2 font-medium">Range</th>
+              <th className="py-1 pr-2 font-medium">Gaps</th>
+              <th className="py-1 font-medium">Job</th>
+            </tr>
+          </thead>
+          <tbody>
+            {status.symbols.map((symbol) => (
+              <tr key={symbol.symbol} className="border-t border-border/60">
+                <td className="py-1 pr-2 text-foreground">{symbol.symbol}</td>
+                <td className="py-1 pr-2 tabular-nums">{symbol.rows.toLocaleString()}</td>
+                <td className="py-1 pr-2 tabular-nums">
+                  {day(symbol.from)} → {day(symbol.to)}
+                </td>
+                <td className="py-1 pr-2 tabular-nums">{symbol.gaps}</td>
+                <td className="py-1">
+                  {symbol.reason
+                    ? `${symbol.reason}${symbol.running ? " · running" : " · queued"}`
+                    : "idle"}
+                </td>
+              </tr>
+            ))}
+            {status.symbols.length === 0 && (
+              <tr>
+                <td colSpan={5} className="py-2 text-muted-foreground">
+                  The archive set is empty.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      <p className="mt-3 text-[10px] leading-relaxed text-muted-foreground">
+        {status.symbols[0]?.days
+          ? `Reaching back ${status.symbols[0].days} days per symbol (configured).`
+          : "No symbols configured (OCD_ARCHIVE_SYMBOLS)."}
+      </p>
+    </div>
+  );
+}
+
 function TabBody({
   tab,
   props,
@@ -629,6 +721,7 @@ function TabBody({
   if (tab === "appearance") return <AppearanceTab prefs={props.prefs} />;
   if (tab === "colors") return <ColorsTab prefs={props.prefs} isDark={props.isDark} />;
   if (tab === "trading") return <TradingTab prefs={props.prefs} />;
+  if (tab === "data") return <DataTab />;
   if (tab === "events") {
     return (
       <EventsTab
@@ -653,8 +746,12 @@ export function ChartSettingsDialog(props: ChartSettingsDialogProps) {
     onClose();
   };
   const resetPayload = RESET_BY_TAB[tab];
-  // Challenge-rule levels belong to prop-firm accounts; a brokerage account has none.
-  const tabs = isHyperliquidMode() ? TABS.filter((t) => t.id !== "challenge") : TABS;
+  // Challenge-rule levels belong to prop-firm accounts; a brokerage account has
+  // none. Archive progress only exists in an ocd build.
+  const isOcd = import.meta.env.VITE_OCD === "1";
+  const tabs = TABS.filter(
+    (t) => (t.id !== "challenge" || !isHyperliquidMode()) && (t.id !== "data" || isOcd),
+  );
 
   return (
     <div

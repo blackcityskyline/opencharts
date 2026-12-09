@@ -265,3 +265,30 @@ API at start with a message naming `OCD_MASTER_KEY_FILE`; every secret stored
 under a different key fails authentication rather than decrypting to garbage.
 Back the key up with the volume: losing it loses the stored account secrets,
 not the market data or the kv rows.
+
+### Archive (candles and statistics)
+
+`opencharts-api` archives M1 bars into the same SQLite file (`archive_candles`),
+for charts (`/api/archive/candles`), statistics (`/api/stats/range`) and nothing
+else. `OCD_ARCHIVE_SYMBOLS` picks the set (default: configured crypto plus
+`EURUSD`, `GBPUSD`, `XAUUSD`, `NAS100_USD`) and `OCD_ARCHIVE_DAYS` the depth
+(default 365). A backfill never starts from the terminal; the only triggers are
+the server start, a set change and an explicit request:
+
+```bash
+# replace the set (string = OCD_ARCHIVE_DAYS, object = own depth)
+curl -fsSk -b "$JAR" -H 'content-type: application/json' \
+  -d '{"symbols":[{"symbol":"binance:BTCUSDT","days":730},"EURUSD"]}' \
+  https://<host>:3443/api/archive/symbols
+# drop a removed symbol's rows instead of keeping them
+curl -fsSk -b "$JAR" -X PUT '.../api/archive/symbols?purge=1' -d '{"symbols":[]}' ...
+# one symbol, from a given UTC second (default: its configured days)
+curl -fsSk -b "$JAR" -H 'content-type: application/json' \
+  -d '{"symbol":"EURUSD","from":1767225600}' https://<host>:3443/api/archive/backfill
+# progress: rows, range, gaps, and why a job is queued/running
+curl -fsSk -b "$JAR" https://<host>:3443/api/archive/status
+```
+
+Jobs take at most half of each venue's request rate and run one at a time,
+oldest hole first; live candles and the terminal keep the other half. Settings →
+Data in the terminal shows the same status.

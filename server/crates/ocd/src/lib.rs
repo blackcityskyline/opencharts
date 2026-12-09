@@ -33,7 +33,7 @@ use std::{
 
 use axum::{
     middleware,
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
     Json, Router,
 };
 use serde::Serialize;
@@ -96,8 +96,8 @@ pub struct AppState {
     notifiers: Arc<Vec<Arc<dyn Notifier>>>,
     events: broadcast::Sender<ServerEvent>,
     ticks: TickBus,
-    /// What the archive task should cover; empty until `main` fills it in.
-    archive: archive::BackfillConfig,
+    /// The archive set, its job queue and the per-source budgets (38.5).
+    archive: Arc<archive::ArchiveService>,
     /// `OCD_SESSIONS`, before the kv override is applied at read time.
     sessions: oc_core::sessions::Sessions,
     /// `None` until `main` opens `OCD_MASTER_KEY_FILE` (39.1).
@@ -195,7 +195,9 @@ impl AppState {
             notifiers: Arc::new(Vec::new()),
             events,
             ticks: TickBus::default(),
-            archive: archive::BackfillConfig::default(),
+            archive: Arc::new(archive::ArchiveService::new(
+                archive::BackfillConfig::default(),
+            )),
             sessions: oc_core::sessions::Sessions::defaults(),
             secrets: None,
             adapters: None,
@@ -206,11 +208,15 @@ impl AppState {
 
     /// `OCD_ARCHIVE_SYMBOLS` / `OCD_ARCHIVE_DAYS`, resolved by `main`.
     pub fn with_archive(mut self, config: archive::BackfillConfig) -> Self {
-        self.archive = config;
+        self.archive = Arc::new(archive::ArchiveService::new(config));
         self
     }
 
     pub fn archive_config(&self) -> archive::BackfillConfig {
+        self.archive.config()
+    }
+
+    pub fn archive(&self) -> Arc<archive::ArchiveService> {
         self.archive.clone()
     }
 
@@ -404,6 +410,8 @@ pub fn app(state: AppState) -> Router {
         .route("/archive/candles", get(archive::candles))
         .route("/archive/gaps", get(archive::gaps))
         .route("/archive/status", get(archive::status))
+        .route("/archive/symbols", put(archive::put_symbols))
+        .route("/archive/backfill", post(archive::backfill))
         .route("/stats/range", get(stats::range))
         .route("/audit", get(audit::list))
         .route(

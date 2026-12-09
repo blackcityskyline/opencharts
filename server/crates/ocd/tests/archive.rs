@@ -127,6 +127,14 @@ async fn writing_the_same_minute_twice_keeps_one_row() {
         .await
         .expect("count");
     assert_eq!(rows.0, 60);
+    // The counter the status endpoint reads must not grow on a rewrite.
+    let counted: (i64,) = sqlx::query_as(
+        "SELECT rows FROM archive_counts WHERE source = 'binance' AND symbol = 'BTCUSDT'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("counter");
+    assert_eq!(counted.0, 60);
 }
 
 #[tokio::test]
@@ -338,4 +346,160 @@ async fn status_reports_coverage_rows_and_database_size() {
     assert_eq!(symbol["to"], to);
     // One range in the middle of the year-long window: a hole before and after.
     assert_eq!(symbol["gaps"], 2);
+}
+
+#[tokio::test]
+async fn the_archive_set_starts_jobs_and_purge_drops_rows() {
+    let pool = db::open_memory().await.expect("db");
+    let config = BackfillConfig {
+        symbols: vec!["binance:BTCUSDT".to_owned()],
+        days: 30,
+        ..BackfillConfig::default()
+    };
+    let state = AppState::new(pool.clone(), "secret").with_archive(config);
+    let m1 = fixture(M1);
+    let tick = tick_size(M1);
+    Archive::new(pool.clone())
+        .write_m1("binance", "BTCUSDT", &tick, &m1)
+        .await
+        .expect("write");
+    let token = login(&state).await;
+
+    // A deeper window and a new symbol: both visible as `set` jobs at once.
+    let response = call(
+        &state,
+        request(
+            Method::PUT,
+            "/api/archive/symbols",
+            Some(json!({ "symbols": [
+                { "symbol": "binance:BTCUSDT", "days": 3650 },
+                { "symbol": "EURUSD", "days": 7 }
+            ] })),
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json(response).await;
+    let symbols = body["symbols"].as_array().expect("symbols");
+    assert_eq!(symbols.len(), 2);
+    let binance = symbols
+        .iter()
+        .find(|symbol| symbol["symbol"] == "binance:BTCUSDT")
+        .expect("binance");
+    assert_eq!(binance["days"], 3650);
+    assert_eq!(binance["reason"], "set");
+    assert_eq!(binance["running"], false);
+    let eur = symbols
+        .iter()
+        .find(|symbol| symbol["symbol"] == "EURUSD")
+        .expect("eurusd");
+    assert_eq!(eur["days"], 7);
+    assert_eq!(eur["reason"], "set");
+
+    // Removing a symbol stops its job but keeps the rows.
+    let response = call(
+        &state,
+        request(
+            Method::PUT,
+            "/api/archive/symbols",
+            Some(json!({ "symbols": ["EURUSD"] })),
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        json(response).await["symbols"]
+            .as_array()
+            .expect("symbols")
+            .len(),
+        1
+    );
+    let rows: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM archive_candles")
+        .fetch_one(&pool)
+        .await
+        .expect("rows");
+    assert_eq!(rows.0, 60, "a removed symbol keeps its rows");
+
+    // Re-add it and purge: rows and ranges go, the set stays empty.
+    let _ = call(
+        &state,
+        request(
+            Method::PUT,
+            "/api/archive/symbols",
+            Some(json!({ "symbols": ["binance:BTCUSDT"] })),
+            Some(&token),
+        ),
+    )
+    .await;
+    let response = call(
+        &state,
+        request(
+            Method::PUT,
+            "/api/archive/symbols?purge=1",
+            Some(json!({ "symbols": [] })),
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        json(response).await["symbols"]
+            .as_array()
+            .expect("symbols")
+            .len(),
+        0
+    );
+    let rows: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM archive_candles")
+        .fetch_one(&pool)
+        .await
+        .expect("rows");
+    assert_eq!(rows.0, 0, "purge drops the symbol's rows");
+    let ranges: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM archive_ranges")
+        .fetch_one(&pool)
+        .await
+        .expect("ranges");
+    assert_eq!(ranges.0, 0);
+}
+
+#[tokio::test]
+async fn manual_backfill_queues_one_job_and_rejects_an_unknown_symbol() {
+    let pool = db::open_memory().await.expect("db");
+    let config = BackfillConfig {
+        symbols: vec!["binance:BTCUSDT".to_owned()],
+        ..BackfillConfig::default()
+    };
+    let state = AppState::new(pool.clone(), "secret").with_archive(config);
+    let token = login(&state).await;
+
+    let response = call(
+        &state,
+        request(
+            Method::POST,
+            "/api/archive/backfill",
+            Some(json!({ "symbol": "binance:BTCUSDT" })),
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json(response).await;
+    let symbol = &body["symbols"][0];
+    assert_eq!(symbol["symbol"], "binance:BTCUSDT");
+    assert_eq!(symbol["reason"], "manual");
+    assert_eq!(symbol["running"], false);
+
+    let response = call(
+        &state,
+        request(
+            Method::POST,
+            "/api/archive/backfill",
+            Some(json!({ "symbol": "SOLUSD" })),
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(json(response).await["error"]["code"], "bad_request");
 }
