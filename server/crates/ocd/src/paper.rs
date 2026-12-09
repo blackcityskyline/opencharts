@@ -159,6 +159,8 @@ pub async fn tick(state: &AppState, symbol: &str, bid: f64, ask: f64, ts: i64) {
         }
         deliver(state, &id, &snapshot, &events).await;
     }
+    // The plan manager sees the same tick after the broker's own stops.
+    crate::manager::tick(state, symbol, bid, ask, ts).await;
 }
 
 /// Feed paper accounts from the tick bus until the process exits.

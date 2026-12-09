@@ -17,6 +17,7 @@ pub mod journal_attachments;
 pub mod journal_export;
 pub mod journal_import;
 pub mod kv;
+pub mod manager;
 pub mod market;
 pub mod notifier;
 pub mod oanda;
@@ -478,6 +479,7 @@ pub fn app(state: AppState) -> Router {
         .route("/trading/kill", post(trading::kill))
         .route("/trading/state", get(trading::state_of))
         .route("/trading/orders", post(trading_api::place))
+        .route("/trading/manager", get(trading_api::manager))
         .route(
             "/trading/orders/{id}",
             patch(trading_api::modify).delete(trading_api::cancel),

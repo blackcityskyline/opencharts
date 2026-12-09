@@ -16,8 +16,12 @@ use axum::{
     http::{HeaderMap, StatusCode},
     Extension, Json,
 };
-use oc_core::broker::{
-    BrokerAdapter, BrokerError, OrderIntent, OrderPatch, OrderType, PaperBroker, PartClose, Side,
+use oc_core::{
+    broker::{
+        BrokerAdapter, BrokerError, OrderIntent, OrderPatch, OrderType, PaperBroker, PartClose,
+        Side,
+    },
+    tradeplan::{PlanSide, TradePlan},
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -186,6 +190,9 @@ pub struct PlaceBody {
     pub stop: Option<f64>,
     #[serde(default)]
     pub take: Option<f64>,
+    /// A `TradePlan` to manage the trade after the fill (44.3).
+    #[serde(default)]
+    pub plan: Option<Value>,
 }
 
 /// `POST /api/trading/orders`. The key is required, so a retried request is
@@ -215,6 +222,20 @@ pub async fn place(
     enforce(policy, &symbol, body.lots)?;
     let spec = paper::symbol_spec(&state, &symbol)
         .ok_or_else(|| bad(format!("no contract spec for {symbol}")))?;
+    let plan = match body.plan.as_ref() {
+        Some(value) => {
+            let plan: TradePlan = serde_json::from_value(value.clone())
+                .map_err(|error| bad(format!("invalid plan: {error}")))?;
+            if body.kind != OrderType::Market {
+                return Err(bad("a managed plan needs a market order for now"));
+            }
+            if body.stop.is_none() {
+                return Err(bad("a managed plan needs a stop"));
+            }
+            Some(plan)
+        }
+        None => None,
+    };
 
     let intent = OrderIntent {
         symbol: symbol.clone(),
@@ -260,6 +281,55 @@ pub async fn place(
         .await
         .map_err(ApiError::internal)?;
     paper::deliver(&state, &account, &snapshot, &events).await;
+
+    if let Some(plan) = plan {
+        let fill = events.iter().find_map(|event| match event {
+            oc_core::broker::BrokerEvent::Filled {
+                position_id: Some(position_id),
+                price,
+                ..
+            } => Some((position_id.clone(), *price)),
+            _ => None,
+        });
+        if let Some((position_id, price)) = fill {
+            let trade_id: Option<String> = sqlx::query_scalar(
+                "SELECT id FROM trades WHERE account_id = ? AND external_ref = ?",
+            )
+            .bind(&account)
+            .bind(&position_id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
+            if let Some(trade_id) = trade_id {
+                let side = match body.side {
+                    Side::Buy => PlanSide::Long,
+                    Side::Sell => PlanSide::Short,
+                };
+                let manager = crate::manager::start(
+                    &trade_id,
+                    &plan,
+                    side,
+                    price,
+                    body.stop.expect("validated above"),
+                    body.lots,
+                    spec,
+                );
+                crate::manager::attach(
+                    &state,
+                    &account,
+                    &trade_id,
+                    &position_id,
+                    body.plan.as_ref().expect("plan present"),
+                    &manager,
+                )
+                .await
+                .map_err(ApiError::internal)?;
+            }
+        } else {
+            tracing::warn!(%account, "plan given for an order that did not fill");
+        }
+    }
+
     log(
         &state,
         auth,
@@ -481,6 +551,30 @@ pub async fn close(
     )
     .await;
     Ok(Json(json!({ "ok": true, "lots": lots })))
+}
+
+/// `GET /api/trading/manager`: the active managed trades.
+pub async fn manager(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+) -> Result<Json<Value>, ApiError> {
+    let Some(auth) = auth.as_ref().map(|Extension(info)| info) else {
+        return Err(ApiError::unauthorized());
+    };
+    if auth.is_network() {
+        return Err(forbidden(
+            "open_network",
+            "open-network access never trades",
+        ));
+    }
+    if trading::kill_switch(&state).await? {
+        return Err(forbidden("kill_switch", "the kill switch is on"));
+    }
+    Ok(Json(
+        crate::manager::active(&state)
+            .await
+            .map_err(ApiError::internal)?,
+    ))
 }
 
 pub async fn positions(
