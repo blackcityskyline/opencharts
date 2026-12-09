@@ -309,10 +309,11 @@ function renderPosition(
   info: DrawCtxInfo,
 ): void {
   const { x1, x2, y1, yStop, yTarget } = e;
-  if (x1 === null || x2 === null || y1 === null || yStop == null || yTarget == null) return;
+  if (x1 === null || x2 === null || y1 === null || yStop == null) return;
   const xa = Math.min(x1, x2);
   const xb = Math.max(x1, x2);
-  posZone(scope, xa, xb, y1, yTarget, POS_GREEN);
+  // A trade with no take has one zone only, and no ratio in the readout.
+  if (yTarget != null) posZone(scope, xa, xb, y1, yTarget, POS_GREEN);
   posZone(scope, xa, xb, y1, yStop, POS_RED);
   strokeLine(scope, toBitmap(scope, xa, y1), toBitmap(scope, xb, y1), "#d1d4dc", 1.5, [5, 3]);
   if (showHandles(e)) renderPositionHandles(scope, e, xa, xb, y1);
@@ -357,21 +358,39 @@ function renderPositionHandles(
   drawHandle(scope, toBitmap(scope, xb, y1), e.d.color);
 }
 
-function positionReadout(d: DrawingLine, info: DrawCtxInfo): string[] {
-  if (d.stopPrice == null || d.targetPrice == null) return [];
-  const reward = Math.abs(d.targetPrice - d.price);
-  const risk = Math.abs(d.price - d.stopPrice);
-  const rr = risk > 0 ? reward / risk : 0;
+/// Reward-to-risk, exactly `(take - entry) / (entry - stop)`. The sign falls
+/// out for both sides: a short's take and stop are on the opposite sides of
+/// the entry, so the quotient is positive. `null` without a take or a stop.
+export function positionRatio(d: DrawingLine): number | null {
+  if (d.targetPrice == null || d.stopPrice == null) return null;
+  const risk = d.price - d.stopPrice;
+  if (risk === 0) return null;
+  return (d.targetPrice - d.price) / risk;
+}
+
+export function positionReadout(d: DrawingLine, info: DrawCtxInfo): string[] {
+  if (d.stopPrice == null) return [];
+  const ratio = positionRatio(d);
   const side = d.side === "short" ? "Short" : "Long";
-  const lines = [
-    `${side}  RR ${rr.toFixed(2)}`,
-    `T ${info.priceFormat(d.targetPrice)}  ${signPct(d.targetPrice, d.price)}`,
-    `S ${info.priceFormat(d.stopPrice)}  ${signPct(d.stopPrice, d.price)}`,
-  ];
-  if (info.accountEquity > 0 && risk > 0) {
-    const riskAmt = (info.accountEquity * (d.riskPct ?? 1)) / 100;
-    const qty = riskAmt / risk;
-    lines.push(`Risk $${riskAmt.toFixed(0)} · Qty ${qty >= 100 ? qty.toFixed(0) : qty.toFixed(2)}`);
+  const lines = [`${side}${ratio == null ? "" : `  ${ratio.toFixed(1)}R`}`];
+  if (d.targetPrice != null) {
+    lines.push(`T ${info.priceFormat(d.targetPrice)}  ${signPct(d.targetPrice, d.price)}`);
+  }
+  lines.push(`S ${info.priceFormat(d.stopPrice)}  ${signPct(d.stopPrice, d.price)}`);
+  if (d.lots != null) {
+    const parts = [`${d.lots} lots`];
+    if (d.riskMoney != null) parts.push(`Risk $${Math.round(d.riskMoney)}`);
+    if (d.rewardMoney != null) parts.push(`Reward $${Math.round(d.rewardMoney)}`);
+    lines.push(parts.join(" · "));
+  } else if (info.accountEquity > 0 && d.stopPrice != null) {
+    const risk = Math.abs(d.price - d.stopPrice);
+    if (risk > 0) {
+      const riskAmt = (info.accountEquity * (d.riskPct ?? 1)) / 100;
+      const qty = riskAmt / risk;
+      lines.push(
+        `Risk $${riskAmt.toFixed(0)} · Qty ${qty >= 100 ? qty.toFixed(0) : qty.toFixed(2)}`,
+      );
+    }
   }
   return lines;
 }

@@ -516,6 +516,12 @@ export interface DrawingLine {
   targetPrice?: number;
   /** % of account equity risked — drives size/$ readout (default 1). */
   riskPct?: number;
+  /** Trade capture (42.8): lots and money at risk / at stake. */
+  lots?: number;
+  riskMoney?: number;
+  rewardMoney?: number;
+  /** A closed trade's exit price, marked on the captured image. */
+  exitPrice?: number;
   // ── Price alerts on lines ──
   /** When set, the platform alerts when price crosses this line. */
   alertEnabled?: boolean;
