@@ -1525,18 +1525,22 @@ with `/api/symbols`; the journal uses them to value fills when a deal has no pnl
   timezone, at}) → Blob (png)` using the real chart code (the same series, primitives,
   drawing manager, indicator pipeline and SDK host as the visible chart) in a detached
   container of a fixed size, devicePixelRatio 2, candles cut at the trade time `at` so the
-  image shows what was visible then, with horizontal lines and labels for entry, stop and
-  take, and a footer stamp `SYMBOL TF  YYYY-MM-DD HH:MM:SS  UTC±hh:mm` from the arguments
+  image shows what was visible then, with the trade's levels drawn **as the existing Position
+  tool** (the long/short risk-reward drawing, `renderers.ts` "Position tool"): a zone from
+  entry to take, a zone from entry to stop, with the reward-to-risk ratio on it
+  (`2.4R`), the size in lots and the money at risk and at stake, and the exit as a marker
+  when the trade is closed; the drawing is built from the trade's own numbers by the same
+  renderer, never a second implementation; and a footer stamp `SYMBOL TF  YYYY-MM-DD HH:MM:SS  UTC±hh:mm` from the arguments
   (never the browser clock). Drawings are anchored by time and price, so they render on
   every timeframe. Tests on the real components: a view state with one trend line, one
   rectangle, an SMA and an SDK script gives an offscreen chart holding exactly those
-  objects on M5 and on H1; the levels appear at the right prices; the blob is a valid PNG of
+  objects on M5 and on H1; the zones sit at the right prices and the ratio label equals (take-entry)/(entry-stop) for a long and the mirror for a short, also for a trade with no take (no ratio shown); the blob is a valid PNG of
   the requested size; the container is removed afterwards (no leaked DOM). Playwright e2e
   with a golden image per timeframe (tolerance per pixel, goldens reviewed by looking at
   them). Report the time of one render and the PNG size. — `feat(chart): offscreen trade
   capture`
 - [ ] **42.9** Capture orchestration. Settings in kv `oc_journal_settings`: `autoShots`
-  (default off), `tfs` (2 to 4 timeframes, default M5, M15, H1), `events` (entry, exit;
+  (default off), `tfs` (a list of 1 to 6 timeframes chosen by the owner, default M5, M15, H1; each entry is validated with the same interval parser the chart uses, custom intervals included, no duplicates), `events` (entry, exit;
   default entry), `window` (bars, default 120), `timezone`; validated. When a trade opens
   (and closes, if enabled) the server creates a capture request per trade
   (`pending`, with the TF list and the frozen view state) and sends a `capture` message
@@ -1551,6 +1555,16 @@ with `/api/symbols`; the journal uses them to value fills when a deal has no pnl
   accounts, one entry → one set of files and two sets of rows; no client → pending, then
   served on connect; an expired request is not served; a failing render marks `failed`
   and the trade is intact. — `feat(journal): automatic trade screenshots`
+- [ ] **42.9a** Settings → Journal → Screenshots. An on/off switch, the events (entry,
+  exit), the window, the timezone, and the timeframe list as rows: each row has a text
+  field (accepts `5`, `5m`, `1h`, `4H`, custom intervals) with live validation and a
+  **Remove** button, and a row of one empty field with an **Add** button appends a row; the
+  last row cannot be removed, the seventh cannot be added; saving writes `oc_journal_settings`
+  (revision-safe). A "Take test screenshots of the current chart" button runs 42.8 on the
+  visible symbol with the saved list and shows the result in a lightbox. Tests on the real
+  components: invalid input is flagged and not saved, add and remove keep the order, the
+  limits above, the test button calls the capture with the saved list. — `feat(ui):
+  screenshot settings`
 - [ ] **42.10** Journal UI, list and stats. Bottom-panel tab "Journal": an account
   selector (one, a group, all), filters from 42.3, a table (time, account, symbol, side,
   lots, entry, exit, net, R, tags, setup, rating), a stats strip from 42.5 with a small
