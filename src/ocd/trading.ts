@@ -1,0 +1,112 @@
+/**
+ * Trading-protection and account API for the ocd build (docs/ROADMAP.md → 39.6).
+ *
+ * Everything here is a thin `fetch` wrapper: the server owns the rules, the UI
+ * only shows what `/api/trading/state` says and sends the owner's intent. A
+ * failure carries the server's message, never a credential.
+ */
+
+export interface TradingState {
+  pinSet: boolean;
+  unlocked: boolean;
+  killSwitch: boolean;
+  idleSecs: number;
+}
+
+export interface OcdAccount {
+  id: string;
+  label: string;
+  platform: string;
+  mode: "demo" | "live" | "prop";
+  groupName: string;
+  tags: string[];
+  policyNote: string;
+  hasSecret: boolean;
+  tradingEnabled: boolean;
+  createdAt: number;
+}
+
+export interface OcdToken {
+  id: string;
+  label: string;
+  prefix: string;
+  scopes: string[];
+  maxLots: number | null;
+  symbols: string[];
+  createdAt: number;
+  lastUsedAt: number | null;
+}
+
+/** One password dialog: the first PIN, then a new one. */
+async function call<T>(baseUrl: string, path: string, init: RequestInit = {}): Promise<T> {
+  const response = await fetch(`${baseUrl}/api${path}`, {
+    credentials: "include",
+    headers: init.body ? { "content-type": "application/json" } : undefined,
+    ...init,
+  });
+  const payload = (await response.json().catch(() => null)) as
+    | (T & { error?: { message?: string } })
+    | null;
+  if (!response.ok) {
+    throw new Error(payload?.error?.message ?? `Request failed (${response.status})`);
+  }
+  return payload as T;
+}
+
+export const tradingApi = {
+  state: (baseUrl: string) => call<TradingState>(baseUrl, "/trading/state"),
+  setPin: (baseUrl: string, pin: string, currentPin?: string) =>
+    call<{ ok: true }>(baseUrl, "/trading/pin", {
+      method: "POST",
+      body: JSON.stringify(currentPin ? { pin, currentPin } : { pin }),
+    }),
+  unlock: (baseUrl: string, pin: string) =>
+    call<{ ok: true; idleSecs: number }>(baseUrl, "/trading/unlock", {
+      method: "POST",
+      body: JSON.stringify({ pin }),
+    }),
+  lock: (baseUrl: string) => call<{ ok: true }>(baseUrl, "/trading/lock", { method: "POST" }),
+  kill: (baseUrl: string) => call<{ ok: true }>(baseUrl, "/trading/kill", { method: "POST" }),
+};
+
+export interface NewAccount {
+  label: string;
+  platform: string;
+  mode: OcdAccount["mode"];
+  credential?: string;
+  tradingEnabled?: boolean;
+  confirmLive?: boolean;
+}
+
+export const accountsApi = {
+  list: (baseUrl: string) => call<OcdAccount[]>(baseUrl, "/accounts"),
+  create: (baseUrl: string, body: NewAccount) =>
+    call<OcdAccount>(baseUrl, "/accounts", { method: "POST", body: JSON.stringify(body) }),
+  patch: (baseUrl: string, id: string, body: Partial<NewAccount>) =>
+    call<OcdAccount>(baseUrl, `/accounts/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  remove: (baseUrl: string, id: string) =>
+    call<{ ok: true }>(baseUrl, `/accounts/${id}`, { method: "DELETE" }),
+  test: (baseUrl: string, id: string) =>
+    call<{ ok: boolean; error?: string }>(baseUrl, `/accounts/${id}/test`, { method: "POST" }),
+};
+
+export interface NewToken {
+  label: string;
+  scopes: string[];
+  maxLots?: number;
+  symbols?: string[];
+}
+
+export const tokensApi = {
+  list: (baseUrl: string) => call<OcdToken[]>(baseUrl, "/api-tokens"),
+  create: (baseUrl: string, body: NewToken) =>
+    call<{ token: string; tokenInfo: OcdToken }>(baseUrl, "/api-tokens", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  revoke: (baseUrl: string, id: string) =>
+    call<{ ok: true }>(baseUrl, `/api-tokens/${id}`, { method: "DELETE" }),
+};

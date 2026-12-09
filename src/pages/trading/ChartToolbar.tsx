@@ -45,6 +45,7 @@ import type { IndicatorType } from "../../lib/indicator-plugins/registry.ts";
 import type { IndicatorInstance } from "../../lib/indicator-plugins/types.ts";
 import { cn, formatNumber } from "../../lib/utils.ts";
 import { onKvChange } from "../../ocd/sync.ts";
+import { TradingGuard } from "../../ocd/TradingGuard.tsx";
 import { addCustomInterval, loadCustomIntervals, saveCustomIntervals, CUSTOM_INTERVALS_KEY } from "./custom-intervals.ts";
 import {
   type DrawingLine,
@@ -283,6 +284,8 @@ export function ChartToolbar({
             <History className="h-4 w-4" />
           </button>
         )}
+
+        <TradingGuard />
 
         <ChartSnapshotMenu symbol={selectedSymbol} timeframe={timeframe} />
       </div>
