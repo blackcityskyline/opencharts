@@ -1,5 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { TradeRiskBar } from "../../components/trading/TradeRiskBar";
+import { MagicEntryOverlay } from "../../lib/chart-plugins/magic-entry/overlay.ts";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
 import {
   type CandlestickData,
@@ -1927,6 +1928,20 @@ export function ChartPanel({
     drawingManager.setStayInDrawingMode(stayInModeRef.current);
     drawingManagerRef.current = drawingManager;
 
+    // Magic entry (44.6): the pointer stages the trade, the Position renderer
+    // draws it. 44.7 replaces the toast with the actual send.
+    const magicEntry = new MagicEntryOverlay({
+      chart,
+      series: candleSeries,
+      container: containerRef.current,
+      onState: (state) => {
+        if (state.error) toast.error("Trade", state.error);
+      },
+      onIntent: (intent) => {
+        toast.info("Trade staged", `${intent.type} ${intent.side} ${intent.lots} lots`);
+      },
+    });
+
     // Subscribe to time-scale scrolling so we can load older bars when the
     // user scrolls past the leftmost loaded candle (infinite history pattern).
     // `historyLoadCancelled` guards against a stale fetch resolving after a
@@ -1959,6 +1974,7 @@ export function ChartPanel({
       historyLoadCancelled = true;
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(handleRangeChange);
       ro.disconnect();
+      magicEntry.destroy();
       drawingManager.destroy();
       drawingManagerRef.current = null;
       setSelectedDrawingIds([]);

@@ -8,7 +8,7 @@
  * collapsible after that.
  */
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { registerCommand, unregisterCommand } from "../../lib/commands.ts";
 import type { InstrumentSpec, RiskBase, RiskKind, SizingRisk } from "../../lib/sizing.ts";
 import {
@@ -21,17 +21,18 @@ import {
 } from "../../lib/trading-prefs.ts";
 import type { TradingStore } from "../../lib/trading-store.ts";
 import {
-  initialTradeToolState,
-  reduceTradeTool,
-  type TradeToolConfig,
-  type TradeToolEvent,
-  type TradeToolState,
-} from "../../lib/trade-tool.ts";
+  armTrade,
+  cancelTrade,
+  dispatchTrade,
+  getTradeConfig,
+  getTradeState,
+  setTradeConfig,
+  subscribeTradeSession,
+  type TradeToolHandle,
+} from "../../lib/trade-session.ts";
+import type { TradeToolConfig } from "../../lib/trade-tool.ts";
 
-export interface RiskBarHandle {
-  /** The chart's pointer click/price events go here. */
-  dispatch: (event: TradeToolEvent) => void;
-}
+export type RiskBarHandle = TradeToolHandle;
 
 export interface RiskBarProps {
   /** Only the readable half is needed; tests pass a fake. */
@@ -95,59 +96,50 @@ export function RiskBar({
     [spec, lastPrice, account, balance, equity, accountCurrency, plan],
   );
 
-  const [tool, setTool] = useState<TradeToolState>(() => initialTradeToolState(risk));
-  const configRef = useRef(config);
-  const toolStateRef = useRef(tool);
-  const enabledRef = useRef(prefs.enabled);
-  // Refs feed the command callbacks, which outlive a render; written in effects
-  // so the render pass never touches them (React Compiler rule).
+  const tool = useSyncExternalStore(subscribeTradeSession, getTradeState, getTradeState);
+  const dispatch = (event: Parameters<typeof dispatchTrade>[0]) => {
+    dispatchTrade(event);
+  };
+
   useEffect(() => {
-    configRef.current = config;
+    setTradeConfig(config);
   }, [config]);
-  useEffect(() => {
-    toolStateRef.current = tool;
-  }, [tool]);
-  useEffect(() => {
-    enabledRef.current = prefs.enabled;
-  }, [prefs.enabled]);
 
-  const [dispatch] = useState(
-    () => (event: TradeToolEvent) =>
-      setTool((previous) => {
-        const current = configRef.current;
-        if (!current) return previous;
-        return reduceTradeTool(previous, event, current);
-      }),
-  );
+  // The stored budget wins over whatever a previous mount left in the session.
+  useEffect(() => {
+    dispatchTrade({ type: "setRisk", risk: riskOf(prefs) });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prefs.riskMode, prefs.riskValue, prefs.riskBase]);
 
+  // The command callbacks live outside React's render pass and read the
+  // current session, so one registration serves every render.
   useEffect(() => {
     if (!toolRef) return;
-    toolRef({ dispatch });
+    toolRef({ dispatch: dispatchTrade });
     return () => toolRef(null);
-  }, [toolRef, dispatch]);
+  }, [toolRef]);
 
   useEffect(() => {
-    const arm = (kind: "market" | "limit") => dispatch({ type: "arm", kind });
     registerCommand({
       id: "trade.market",
       title: "Trade: market entry",
       defaultKey: "w",
-      enabled: () => enabledRef.current && configRef.current != null,
-      run: () => arm("market"),
+      enabled: () => readTradingPrefs().enabled && getTradeConfig() != null,
+      run: () => armTrade("market"),
     });
     registerCommand({
       id: "trade.limit",
       title: "Trade: limit entry",
       defaultKey: "q",
-      enabled: () => enabledRef.current && configRef.current != null,
-      run: () => arm("limit"),
+      enabled: () => readTradingPrefs().enabled && getTradeConfig() != null,
+      run: () => armTrade("limit"),
     });
     registerCommand({
       id: "trade.cancel",
       title: "Trade: cancel the staged entry",
       defaultKey: "escape",
-      enabled: () => toolStateRef.current.phase !== "idle",
-      run: () => dispatch({ type: "escape" }),
+      enabled: () => getTradeState().phase !== "idle",
+      run: () => cancelTrade(),
     });
     registerCommand({
       id: "trade.bar",
@@ -162,8 +154,9 @@ export function RiskBar({
       unregisterCommand("trade.limit");
       unregisterCommand("trade.cancel");
       unregisterCommand("trade.bar");
+      setTradeConfig(null);
     };
-  }, [dispatch]);
+  }, []);
 
   if (!prefs.enabled) return null;
 
