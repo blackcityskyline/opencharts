@@ -1454,3 +1454,111 @@ roadmap's step numbers. Findings that need work:
   an Open API application is required, and a recommendation: second route for trading,
   reference for our own MCP surface, or ignore. No credentials needed; if something
   requires them, state exactly what and stop there. — `docs(spike): ctrader mcp servers`
+
+## 42. Trade journal (design: `docs/JOURNAL.md`)
+
+Works on paper accounts now and on real brokers later through the same
+`BrokerAdapter`. Contract specs (`tick_size`, `tick_value`, `contract_size`) already come
+with `/api/symbols`; the journal uses them to value fills when a deal has no pnl of its own.
+
+- [ ] **42.1** Schema and the pure builder. Migration `0017_journal.sql` with `trades`,
+  `trade_fills`, `tags`, `trade_tags`, `notes`, `attachments` exactly as in
+  `docs/JOURNAL.md`. In `oc-core::journal`: `build_trade(fills, spec, initial_stop?)` →
+  average entry and exit, gross, commission, swap, net, `risk_amount`, `r_multiple`, hold
+  time, status. Fixtures `server/fixtures/journal/*.json` (inputs and expected, each with a
+  `note` showing the arithmetic): one-fill long and short, partial exits, scale-in, a
+  loser and a winner, a USDJPY case with `tick_value` 0.67, open trade (no exit), a trade
+  without a stop (`r_multiple` absent, not zero). Tests fail first. — `feat(oc-core):
+  trade builder`
+- [ ] **42.2** Ingest from the broker. Extend the `BrokerAdapter` contract (36.1) with
+  `deals(account, since) -> Vec<Deal>` (position id, ts, kind, price, lots, gross,
+  commission, swap; `PaperBroker` fills them from its closes using the symbol spec) so
+  real adapters can backfill and reconcile. A journal service in `ocd` consumes
+  `BrokerEvent::Filled` and `Closed` live and the deals on start and every hour, groups by
+  `(account, position id)`, writes fills and rebuilds the trade with 42.1. Idempotent by
+  `(account, position id, ts, kind)`; a restart replays nothing twice. Tests with a
+  `PaperBroker` script (open, add, partial close, full close, close from a stop hit):
+  one trade, correct numbers; replaying the same events changes nothing; a deal arriving
+  late updates the trade. — `feat(ocd): journal ingest`
+- [ ] **42.3** API. `GET /api/journal/trades` (filters: `accounts` list or `group` or
+  all, `symbol`, `tag`, `from`, `to`, `side`, `result` win|loss|be, `source`, `setup`,
+  `starred`, paging), `GET /api/journal/trades/:id` (with fills, notes, tags, attachments),
+  `PATCH` (setup, rating, starred, tags), `POST /notes`, `DELETE /notes/:id`, `POST
+  /api/journal/trades` (manual: fills given by hand, `source=manual`), `DELETE` (manual and
+  import only), `GET/POST/DELETE /api/journal/tags`. Scopes: read routes need `read` or
+  `journal`, writes need `journal` or a session. Tests: each filter, paging stability,
+  scope enforcement (a `read` token cannot write), a broker trade cannot be deleted. —
+  `feat(ocd): journal api`
+- [ ] **42.4** Context fields. MAE and MFE from the archive M1 candles between open and
+  close (price, ticks, and in R when the risk is known), `session` by 38.1 at entry,
+  `weekday` in the account's configured timezone. Recomputed when the archive fills
+  a gap that touches the trade. Tests with a brute-force reference loop written in the
+  test; a trade in a gap gets `mae` absent and a `pending_context` flag, not zeros. —
+  `feat(ocd): trade context mae mfe session`
+- [ ] **42.5** Statistics. `GET /api/journal/stats?` same filters plus
+  `group_by=tag|session|weekday|hour|symbol|setup|account|month` → count, wins, win rate,
+  average win and loss, average R, expectancy, profit factor, gross, net, max drawdown on
+  the closed-trade sequence, best and worst trade, and `equity` points. Pure functions in
+  `oc-core::journal_stats` with fixtures and a brute-force comparison in tests; empty sets
+  return zeros with `count: 0`, never NaN. — `feat(ocd): journal statistics`
+- [ ] **42.6** Attachments. `OCD_DATA_DIR/attachments/yyyy/mm/<uuid>.<ext>`; `POST
+  /api/journal/trades/:id/attachments` (raw body or multipart, max 10 MB, png/jpeg/webp
+  checked by magic bytes, never by the client's content type), `GET /api/journal/
+  attachments/:id` (auth, `X-Content-Type-Options: nosniff`, no directory listing),
+  `DELETE`, `PATCH` (caption, pinned), `GET /api/journal/storage` (bytes, count, limit).
+  `OCD_SHOTS_MAX_GB` (default 5): when exceeded, delete the oldest unpinned attachments of
+  trades that are not starred until under the limit, and write an audit row. Tests: a text
+  file renamed `.png` is refused; a `../` in any field cannot leave the directory; the
+  eviction order; the files and rows delete together. — `feat(ocd): journal attachments`
+- [ ] **42.7** Snapshot renderer, part 1 (new crate `server/crates/oc-render`; new
+  dependencies `tiny-skia`, `resvg` with its text support, `png` allowed by this step;
+  a font under SIL OFL committed with its license file in `server/assets/fonts/`).
+  `render_candles(candles, size, theme) -> Vec<u8>` (PNG): candles, price axis with nice
+  ticks, time axis labels in the given timezone. Deterministic golden tests: the output
+  for a captured BTCUSDT M5 fixture equals a committed golden PNG within a per-pixel
+  tolerance; sizes 1280×720 and 640×360. Report the PNG sizes in bytes and the peak
+  resident memory of one render. — `feat(render): candle chart png`
+- [ ] **42.8** Snapshot renderer, part 2. Overlays: entry, exit, SL, TP as horizontal
+  lines with labels and a marker on the entry and exit bars; footer `SYMBOL TF  YYYY-MM-DD
+  HH:MM:SS  UTC±hh:mm` from the arguments (never the server clock); an option for a fixed
+  window of N bars around the trade. Goldens for a long winner, a short loser and a trade
+  still open. If a PNG exceeds 120 KB at 1280×720, switch the encoder to a reduced palette
+  or JPEG (new dependency `image` allowed) and say which in the report. — `feat(render):
+  trade overlays and stamp`
+- [ ] **42.9** Auto-capture. Settings in kv `oc_journal_settings`: `autoShots` (default
+  off), `tfs` (default M5, M15, H1), `events` (entry, exit; default both), `window` (bars,
+  default 120), `timezone`, passed through validation. On a trade open and on close the
+  service renders each TF from the archive, falling back to a live candle fetch when the
+  archive misses the latest minutes, stores them as `kind=auto` attachments with `tf`
+  and `taken_at`; **one file per (symbol, tf, event time) shared by every account's trade**
+  (rows point to the same file; deleting a row never deletes a file another row uses). A
+  failed render never blocks the journal and is retried 3 times, then logged. Tests: two
+  accounts, one entry → 3 files, 6 rows; setting off → none; the stamp contains the
+  configured timezone; a render error leaves the trade intact. On the box report the time
+  and memory of one capture. — `feat(ocd): automatic trade screenshots`
+- [ ] **42.10** Journal UI, list and stats. Bottom-panel tab "Journal": an account
+  selector (one, a group, all), filters from 42.3, a table (time, account, symbol, side,
+  lots, entry, exit, net, R, tags, setup, rating), a stats strip from 42.5 with a small
+  equity line, `group_by` switch. Keyboard friendly, no extra chrome, follows the global
+  theme. Tests on the real components with a fake server: filters change the request,
+  the stats strip renders, empty state, an error state. — `feat(ui): journal table and
+  stats`
+- [ ] **42.11** Journal UI, trade detail. Click a row: a drawer with the fills, a markdown
+  note editor (autosave, undo), tag chips with autocomplete, setup, rating, star,
+  attachments gallery (auto and uploaded; paste from the clipboard and drag and drop
+  upload; a lightbox; pin; delete), and MAE/MFE with the context fields. Tests: note
+  autosave debounce, paste of an image uploads once, delete asks for confirmation. —
+  `feat(ui): trade detail drawer`
+- [ ] **42.12** Export. `POST /api/journal/export {format:"obsidian"|"csv", filters}` →
+  a zip (Obsidian: one markdown per trade with the frontmatter and links as in
+  `docs/JOURNAL.md`, `assets/` with the attachments, `index.md`; CSV: one flat file). No
+  secrets or account credentials anywhere in the output; a test greps the zip for the
+  account secret and the PIN hash: 0 hits. A button in the Journal tab. —
+  `feat(ocd): journal export`
+- [ ] **42.13** CSV import: upload, a preview of the first rows with column mapping, a
+  saved mapping preset per file shape, a generic preset (time, symbol, side, lots, entry,
+  exit, pnl, commission), `source=import`, idempotent by a hash of the row plus the
+  account (importing twice adds nothing), a report of imported, skipped and failed rows. A
+  preset for MT5 history reports needs a real sample file: write `> blocked: need a sample
+  MT5 history export from the owner` under this note for that part only and finish the
+  generic importer. — `feat(ocd): journal csv import`
