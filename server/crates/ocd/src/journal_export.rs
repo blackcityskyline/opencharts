@@ -79,21 +79,35 @@ fn number(value: Option<f64>) -> String {
     value.map(|value| format!("{value:.5}")).unwrap_or_default()
 }
 
-fn csv_field(value: &str) -> String {
-    if value.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", value.replace('"', "\"\""))
+/// Text that a spreadsheet would evaluate as a formula. The `'` prefix makes
+/// Excel and LibreOffice render it as text; numeric columns never go through
+/// here, so a negative number stays a number (43.1).
+fn csv_text(value: &str) -> String {
+    let neutralised = if value.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{value}")
     } else {
         value.to_owned()
+    };
+    if neutralised.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", neutralised.replace('"', "\"\""))
+    } else {
+        neutralised
     }
+}
+
+/// A string as JSON: valid YAML, so `: `, `#`, a comma or a newline in a
+/// label, symbol, setup or tag cannot break the frontmatter (43.1).
+fn yaml_string(value: &str) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_owned())
 }
 
 fn markdown(trade: &ExportTrade, assets: &[String]) -> String {
     let mut out = String::new();
     out.push_str("---\n");
-    out.push_str(&format!("id: {}\n", trade.id));
-    out.push_str(&format!("account: {}\n", trade.account));
-    out.push_str(&format!("symbol: {}\n", trade.symbol));
-    out.push_str(&format!("side: {}\n", trade.side));
+    out.push_str(&format!("id: {}\n", yaml_string(&trade.id)));
+    out.push_str(&format!("account: {}\n", yaml_string(&trade.account)));
+    out.push_str(&format!("symbol: {}\n", yaml_string(&trade.symbol)));
+    out.push_str(&format!("side: {}\n", yaml_string(&trade.side)));
     out.push_str(&format!("opened: {}\n", iso(Some(trade.opened_at))));
     out.push_str(&format!("closed: {}\n", iso(trade.closed_at)));
     out.push_str(&format!("lots: {:.2}\n", trade.lots));
@@ -110,7 +124,7 @@ fn markdown(trade: &ExportTrade, assets: &[String]) -> String {
     out.push_str(&format!("mfe: {}\n", number(trade.mfe)));
     out.push_str(&format!(
         "session: {}\n",
-        trade.session.as_deref().unwrap_or("")
+        yaml_string(trade.session.as_deref().unwrap_or(""))
     ));
     out.push_str(&format!(
         "weekday: {}\n",
@@ -118,8 +132,7 @@ fn markdown(trade: &ExportTrade, assets: &[String]) -> String {
     ));
     out.push_str(&format!(
         "setup: {}\n",
-        serde_json::to_string(trade.setup.as_deref().unwrap_or(""))
-            .unwrap_or_else(|_| "\"\"".to_owned())
+        yaml_string(trade.setup.as_deref().unwrap_or(""))
     ));
     out.push_str(&format!(
         "rating: {}\n",
@@ -129,8 +142,11 @@ fn markdown(trade: &ExportTrade, assets: &[String]) -> String {
             .unwrap_or_default()
     ));
     out.push_str(&format!("starred: {}\n", trade.starred));
-    out.push_str(&format!("source: {}\n", trade.source));
-    out.push_str(&format!("tags: [{}]\n", trade.tags.join(", ")));
+    out.push_str(&format!("source: {}\n", yaml_string(&trade.source)));
+    out.push_str(&format!(
+        "tags: {}\n",
+        serde_json::to_string(&trade.tags).unwrap_or_else(|_| "[]".to_owned())
+    ));
     out.push_str("---\n\n");
     out.push_str(&format!(
         "# {} {} — {}\n\n",
@@ -166,44 +182,54 @@ fn csv(trades: &[ExportTrade]) -> String {
         "id,account,symbol,side,opened,closed,lots,entry,exit,stop,take,gross,commission,swap,net,r,mae,mfe,session,weekday,setup,rating,starred,source,tags,notes\n",
     );
     for trade in trades {
-        let fields = [
-            trade.id.clone(),
-            trade.account.clone(),
-            trade.symbol.clone(),
-            trade.side.clone(),
-            iso(Some(trade.opened_at)),
-            iso(trade.closed_at),
-            format!("{:.2}", trade.lots),
-            format!("{:.5}", trade.entry),
-            number(trade.exit),
-            number(trade.stop),
-            number(trade.take),
-            format!("{:.2}", trade.gross),
-            format!("{:.2}", trade.commission),
-            format!("{:.2}", trade.swap),
-            format!("{:.2}", trade.net),
-            number(trade.r),
-            number(trade.mae),
-            number(trade.mfe),
-            trade.session.clone().unwrap_or_default(),
-            trade.weekday.map(|day| day.to_string()).unwrap_or_default(),
-            trade.setup.clone().unwrap_or_default(),
-            trade
-                .rating
-                .map(|rating| rating.to_string())
-                .unwrap_or_default(),
-            trade.starred.to_string(),
-            trade.source.clone(),
-            trade.tags.join("; "),
-            trade.notes.join("\n\n"),
+        // (value, is text): only text is neutralised, numeric columns keep
+        // their sign and are never prefixed.
+        let fields: Vec<(String, bool)> = vec![
+            (trade.id.clone(), true),
+            (trade.account.clone(), true),
+            (trade.symbol.clone(), true),
+            (trade.side.clone(), true),
+            (iso(Some(trade.opened_at)), true),
+            (iso(trade.closed_at), true),
+            (format!("{:.2}", trade.lots), false),
+            (format!("{:.5}", trade.entry), false),
+            (number(trade.exit), false),
+            (number(trade.stop), false),
+            (number(trade.take), false),
+            (format!("{:.2}", trade.gross), false),
+            (format!("{:.2}", trade.commission), false),
+            (format!("{:.2}", trade.swap), false),
+            (format!("{:.2}", trade.net), false),
+            (number(trade.r), false),
+            (number(trade.mae), false),
+            (number(trade.mfe), false),
+            (trade.session.clone().unwrap_or_default(), true),
+            (
+                trade.weekday.map(|day| day.to_string()).unwrap_or_default(),
+                false,
+            ),
+            (trade.setup.clone().unwrap_or_default(), true),
+            (
+                trade
+                    .rating
+                    .map(|rating| rating.to_string())
+                    .unwrap_or_default(),
+                false,
+            ),
+            (trade.starred.to_string(), false),
+            (trade.source.clone(), true),
+            (trade.tags.join("; "), true),
+            (trade.notes.join("\n\n"), true),
         ];
-        out.push_str(
-            &fields
-                .iter()
-                .map(|field| csv_field(field))
-                .collect::<Vec<_>>()
-                .join(","),
-        );
+        let mut cells = Vec::with_capacity(fields.len());
+        for (value, text) in &fields {
+            cells.push(if *text {
+                csv_text(value)
+            } else {
+                value.clone()
+            });
+        }
+        out.push_str(&cells.join(","));
         out.push('\n');
     }
     out
@@ -464,11 +490,79 @@ mod tests {
         assert_eq!(crc32(b"hello"), 0x3610_A686);
     }
 
+    fn sample() -> ExportTrade {
+        ExportTrade {
+            id: "t1".to_owned(),
+            account: "Prop: \"FTMO\" #2".to_owned(),
+            symbol: "EURUSD".to_owned(),
+            side: "buy".to_owned(),
+            opened_at: 1_700_000_000,
+            closed_at: Some(1_700_100_000),
+            lots: 1.0,
+            entry: 1.1,
+            exit: Some(1.12),
+            stop: Some(-1.09),
+            take: None,
+            gross: 300.0,
+            commission: -2.0,
+            swap: 0.0,
+            net: 298.0,
+            r: Some(2.98),
+            mae: None,
+            mfe: None,
+            session: Some("london".to_owned()),
+            weekday: Some(1),
+            setup: Some("=HYPERLINK(\"http://x\",\"y\")".to_owned()),
+            rating: Some(4),
+            starred: true,
+            source: "import".to_owned(),
+            tags: vec!["a, b]".to_owned()],
+            notes: vec!["+cmd|' /C calc'!A0".to_owned()],
+            attachments: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_text_columns_are_neutralised_and_numbers_are_not() {
+        let csv = csv(&[sample()]);
+        let line = csv.lines().nth(1).expect("one row");
+        // setup, tags and notes were quoted; the negative commission is intact.
+        assert!(line.contains("'=HYPERLINK("), "{line}");
+        assert!(line.contains("'+cmd|' /C calc'!A0"), "{line}");
+        assert!(line.contains(",-2.00,"), "{line}");
+        assert!(line.contains("\"a, b]\""), "{line}");
+    }
+
+    #[test]
+    fn the_frontmatter_round_trips_through_yaml() {
+        let trade = sample();
+        let text = markdown(&trade, &[]);
+        let frontmatter = text
+            .strip_prefix("---\n")
+            .and_then(|rest| rest.split_once("\n---\n"))
+            .map(|(yaml, _)| yaml)
+            .expect("frontmatter");
+        let parsed: serde_json::Value = serde_yaml_ng::from_str(frontmatter).expect("valid YAML");
+        assert_eq!(parsed["account"], trade.account);
+        assert_eq!(parsed["symbol"], trade.symbol);
+        assert_eq!(parsed["setup"], trade.setup.clone().unwrap());
+        assert_eq!(parsed["tags"], serde_json::json!(trade.tags));
+        assert_eq!(parsed["commission"], -2.0);
+    }
+
     #[test]
     fn csv_quotes_commas_and_newlines() {
-        assert_eq!(csv_field("plain"), "plain");
-        assert_eq!(csv_field("a,b"), "\"a,b\"");
-        assert_eq!(csv_field("say \"hi\""), "\"say \"\"hi\"\"\"");
-        assert_eq!(csv_field("two\nlines"), "\"two\nlines\"");
+        assert_eq!(csv_text("plain"), "plain");
+        assert_eq!(csv_text("a,b"), "\"a,b\"");
+        assert_eq!(csv_text("say \"hi\""), "\"say \"\"hi\"\"\"");
+        assert_eq!(csv_text("two\nlines"), "\"two\nlines\"");
+        // Formula-neutralised only for text; a negative number never is.
+        assert_eq!(
+            csv_text("=HYPERLINK(\"http://x\",\"y\")"),
+            "\"'=HYPERLINK(\"\"http://x\"\",\"\"y\"\")\""
+        );
+        assert_eq!(csv_text("+cmd|' /C calc'!A0"), "'+cmd|' /C calc'!A0");
+        assert_eq!(csv_text("-42"), "'-42");
+        assert_eq!(csv_text("@SUM(A1)"), "'@SUM(A1)");
     }
 }

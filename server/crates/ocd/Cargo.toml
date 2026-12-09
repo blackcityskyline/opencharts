@@ -49,3 +49,4 @@ openssl = { version = "0.10", features = ["vendored"] }
 tower = { version = "0.5", features = ["util"] }
 # A paused clock lets the stream tests walk 20 s of Bybit ping in milliseconds.
 tokio = { version = "1", features = ["test-util"] }
+serde_yaml_ng = "0.10.0"
