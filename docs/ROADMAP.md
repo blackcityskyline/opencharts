@@ -1226,7 +1226,7 @@ Spikes use a real demo or trial account per platform. Credentials go to `deploy/
 on the box as `OCD_SPIKE_<PLATFORM>_*` and never into the repo, logs or fixtures. A
 spike step that finds the variables missing writes `> blocked:` and the agent moves on.
 
-- [ ] **36.1** `BrokerAdapter` contract, no platform needed. In `oc-core`/`ocd`: trait
+- [x] **36.1** `BrokerAdapter` contract, no platform needed. In `oc-core`/`ocd`: trait
   with `capabilities()` (`hedging|netting`, `partial_close`, `modify_sl_tp`, `stream`
   or `poll`, `history_depth`, `rate_limits`, `account_metrics`), `accounts()`, `balance()`,
   `positions()`, `orders()`, `place(intent, idempotency_key)`, `modify`, `cancel`,
@@ -1243,24 +1243,32 @@ spike step that finds the variables missing writes `> blocked:` and the agent mo
   `server/fixtures/tradelocker/` (secrets redacted, decimals as they come). Update
   `docs/PLATFORMS.md` with facts and the capability flags. No trading calls. —
   `docs(tradelocker): read-only spike`
+
+  > blocked: `deploy/.env.api` has no `OCD_SPIKE_TRADELOCKER_*`; the owner must supply them.
 - [ ] **36.3** DXtrade read-only spike (`OCD_SPIKE_DXTRADE_{LOGIN,PASSWORD,BASE_URL}`):
   login, ping keep-alive, accounts and metrics, the `/md` WebSocket and the account
   metrics push (equity, drawdown, margin), history query, observed rate limits.
   Fixtures and `docs/PLATFORMS.md` as above. — `docs(dxtrade): read-only spike`
+
+  > blocked: `deploy/.env.api` has no `OCD_SPIKE_DXTRADE_*`; the owner must supply them.
 - [ ] **36.4** Match-Trader read-only spike (`OCD_SPIKE_MATCHTRADER_*`): the real login
   form (what the credentials are), `Get Platform Details`, `Market Watch`, `Get Symbols`,
   `Get Candles`, balance, positions; report whether the account has API access at all and
   whether any quote stream exists. Fixtures and `docs/PLATFORMS.md` as above. —
   `docs(matchtrader): read-only spike`
+
+  > blocked: `deploy/.env.api` has no `OCD_SPIKE_MATCHTRADER_*`; the owner must supply them.
 - [ ] **36.5** After each spike that works: implement its `BrokerAdapter` read side
   (accounts, balance, positions, orders, candles, quotes by streaming or budgeted
   polling) against the fixtures, in its own commit per platform. Trading calls come only
   after the trading-safety foundation (`PRODUCT_ROADMAP.md`, phase 1) exists. —
   `feat(ocd): <platform> read-only adapter`
 
+  > blocked: follows the spikes; no working platform adapter to build from yet.
+
 ## 37. Indicator overwrite race (found by the agent after section 35)
 
-- [ ] **37.1** On the box, an indicator added in the UI is overwritten about 400 ms later
+- [x] **37.1** On the box, an indicator added in the UI is overwritten about 400 ms later
   by a `PUT /api/kv/oc_indicators` that carries the previous list with a newer `baseRev`.
   8b2f5e2 fixed one cause (stale GET answering after a PUT) but not this one. Find the
   writer: reproduce with a test on the real indicator hook and the ocd storage driver
@@ -1282,7 +1290,7 @@ spike step that finds the variables missing writes `> blocked:` and the agent mo
 Design: `docs/PRODUCT_ROADMAP.md` (phase 1 and 5). Everything here is server-side and
 needs nothing from the owner.
 
-- [ ] **38.1** Sessions as data. `server/crates/oc-core/src/sessions.rs` (new dependency
+- [x] **38.1** Sessions as data. `server/crates/oc-core/src/sessions.rs` (new dependency
   `chrono-tz`, allowed by this step) and `src/lib/sessions.ts`, same JSON fixtures in
   `server/fixtures/sessions/`. Default config: `asia` 09:00–18:00 `Asia/Tokyo`, `london`
   08:00–17:00 `Europe/London`, `newyork` 08:00–17:00 `America/New_York`, editable
@@ -1293,7 +1301,7 @@ needs nothing from the owner.
   where the two offsets differ (the London session start in UTC moves on a different date
   than the New York one); a session that crosses UTC midnight (Asia in UTC+9 starts the
   previous UTC day). — `feat(sessions): sessions with daylight saving`
-- [ ] **38.2** Candle archive. SQLite table `candles(source, symbol, ts, open, high,
+- [x] **38.2** Candle archive. SQLite table `candles(source, symbol, ts, open, high,
   low, close, volume)` primary key `(source, symbol, ts)`, base granularity M1, stored as
   integer ticks plus the instrument's `tick_size` (no float drift), table
   `archive_ranges(source, symbol, from_ts, to_ts)` of what is known complete. Reads
@@ -1303,7 +1311,7 @@ needs nothing from the owner.
   BTCUSDT M1 from Binance (fixture, decimals as strings) aggregated to M5 equals the real
   M5 candles captured at the same time (fixture); a gap in `archive_ranges` is reported
   by `GET /api/archive/gaps`. — `feat(ocd): candle archive with m1 base`
-- [ ] **38.3** Backfill and keep-up. A supervised task fills the archive for the symbols in
+- [x] **38.3** Backfill and keep-up. A supervised task fills the archive for the symbols in
   `OCD_ARCHIVE_SYMBOLS` (default: the configured crypto symbols plus `EURUSD`, `GBPUSD`,
   `XAUUSD`, `NAS100_USD`-style OANDA ids that exist) back to `OCD_ARCHIVE_DAYS` (default
   365), oldest gaps first, respecting each source's rate limits (reuse the client's),
@@ -1314,7 +1322,7 @@ needs nothing from the owner.
   On the box report: rows, DB size on disk, time to first full year for one symbol and
   the free disk space; stop and write `> blocked:` if the projection for all configured
   symbols exceeds 2 GB. — `feat(ocd): archive backfill and keep-up`
-- [ ] **38.4** First statistics endpoint, the owner's own example. `GET
+- [x] **38.4** First statistics endpoint, the owner's own example. `GET
   /api/stats/range?symbols=EURUSD,GBPUSD&from=2026-01-01&to=2026-12-01&weekday=wed&session=
   london&bucket=hour&tz=Europe/London` → per symbol and per session hour: count of days,
   min, max, mean and median of `high-low` of the M1-based hourly bucket in pips/ticks and
@@ -1330,7 +1338,7 @@ needs nothing from the owner.
 Design: `docs/PRODUCT_ROADMAP.md` (security of trading). The open networks of section
 29 never unlock trading. Defaults decided by the planner: PIN (argon2id) now, TOTP later.
 
-- [ ] **39.1** Secret store. Master key from `OCD_MASTER_KEY_FILE` (32 random bytes, file
+- [x] **39.1** Secret store. Master key from `OCD_MASTER_KEY_FILE` (32 random bytes, file
   mode 0600, outside the database and outside git; the step documents how to create it on
   the box and the agent creates it there), XChaCha20-Poly1305 (`chacha20poly1305`, allowed
   by this step), table `secrets(id, nonce, ciphertext, created_at)`. API only inside the
@@ -1339,7 +1347,7 @@ Design: `docs/PRODUCT_ROADMAP.md` (security of trading). The open networks of se
   server at start with a clear message; a test that runs the whole router with a secret
   stored and greps every response body and every log line of the run for the plaintext:
   0 hits. — `feat(ocd): encrypted secret store`
-- [ ] **39.2** Accounts. Table `accounts(id, label, platform, mode (demo|live|prop),
+- [x] **39.2** Accounts. Table `accounts(id, label, platform, mode (demo|live|prop),
   group_name, tags, policy_note, secret_id, trading_enabled default 0, created_at)`;
   routes `GET/POST/PATCH/DELETE /api/accounts` (list and get never include secrets or the
   secret id's content); `POST /api/accounts/:id/test` calls the platform adapter's
@@ -1347,7 +1355,7 @@ Design: `docs/PRODUCT_ROADMAP.md` (security of trading). The open networks of se
   accounts cannot be set `trading_enabled=1` unless the request carries `confirm_live:true`.
   Tests: CRUD; secrets never appear in any response; test-connection failure is reported
   without leaking the credential text. — `feat(ocd): accounts`
-- [ ] **39.3** Trading unlock and kill switch. First run: `POST /api/trading/pin` sets the
+- [x] **39.3** Trading unlock and kill switch. First run: `POST /api/trading/pin` sets the
   PIN (argon2id, 6+ digits), only from an authenticated session. `POST /api/trading/unlock
   {pin}` returns an unlock token held in an httpOnly cookie, with an idle timeout
   (`OCD_TRADING_IDLE_SECS`, default 900) and a lock after 5 wrong PINs in 10 minutes
@@ -1358,21 +1366,21 @@ Design: `docs/PRODUCT_ROADMAP.md` (security of trading). The open networks of se
   guarded dummy route returns 401/403 in each missing condition; idle expiry (fake clock);
   five wrong PINs lock; kill switch from a trusted network without PIN works and the next
   trade call fails until unlock. — `feat(ocd): trading unlock and kill switch`
-- [ ] **39.4** Audit log. Append-only table `audit(id, ts, actor, action, account_id,
+- [x] **39.4** Audit log. Append-only table `audit(id, ts, actor, action, account_id,
   detail_json, result)`; written by unlock, lock, kill, PIN change, account changes and
   (later) every order. `detail_json` passes a redactor that drops fields named like
   `password`, `pin`, `token`, `secret`, `key`. `GET /api/audit?from=&limit=` newest first.
   Tests: each action writes exactly one row; the redactor on nested objects; the table has
   no update or delete route and the code path has no `UPDATE`/`DELETE` on it (a source
   scan test). — `feat(ocd): audit log`
-- [ ] **39.5** API tokens with scopes `read`, `journal`, `trade`: created only while
+- [x] **39.5** API tokens with scopes `read`, `journal`, `trade`: created only while
   unlocked, shown once, stored as a hash, listed without the value, revocable; `trade`
   tokens carry `max_lots` and an allowed-symbols list and still require the global kill
   switch off and the account's `trading_enabled`; AI tokens are created without `trade`
   by default. Middleware enforces scopes per route class. Tests: a `read` token on a write
   route is 403; a revoked token is 401; the plaintext token is not in the database; creating
   a token while locked is refused. — `feat(ocd): scoped api tokens`
-- [ ] **39.6** Minimal UI. Settings → Accounts (list, add with a platform template and a
+- [x] **39.6** Minimal UI. Settings → Accounts (list, add with a platform template and a
   test button, enable trading with a confirmation, delete), an unlock dialog with the PIN,
   a visible lock state in the header and a kill-switch button that works at any time,
   Settings → API tokens. No order UI yet. Tests on the real components with a fake server
