@@ -1,0 +1,287 @@
+//! The trade journal's pure half (docs/ROADMAP.md → 42.1, docs/JOURNAL.md).
+//!
+//! One trade is a set of fills: entries, adds, partial exits and the final exit.
+//! `build_trade` folds them into the row the journal stores. It is pure so the
+//! same arithmetic runs in a test, in the server and — later — in the browser
+//! preview of an import.
+//!
+//! Money is the account currency; prices are display prices here and ticks in
+//! the table. A fill that carries the venue's own gross keeps it: the venue
+//! knows its contract size and rounding better than tick arithmetic does.
+
+use serde::{Deserialize, Serialize};
+
+use crate::broker::Side;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FillKind {
+    Entry,
+    Add,
+    Partial,
+    Exit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TradeStatus {
+    Open,
+    Closed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Fill {
+    pub ts: i64,
+    pub kind: FillKind,
+    /// The side of this execution: an exit of a buy is a sell.
+    pub side: Side,
+    pub price: f64,
+    pub lots: f64,
+    /// The venue's gross for this fill, when it gave one.
+    #[serde(default)]
+    pub gross: Option<f64>,
+    #[serde(default)]
+    pub commission: f64,
+    #[serde(default)]
+    pub swap: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SymbolSpec {
+    pub tick_size: f64,
+    /// Money per tick per lot, as `/api/symbols` serves it.
+    pub tick_value: f64,
+    pub contract_size: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BuiltTrade {
+    pub side: Side,
+    pub opened_at: i64,
+    pub closed_at: Option<i64>,
+    pub status: TradeStatus,
+    pub hold_seconds: Option<i64>,
+    pub lots_total: f64,
+    pub entry_avg: f64,
+    pub exit_avg: Option<f64>,
+    pub gross: f64,
+    pub commission: f64,
+    pub swap: f64,
+    pub net: f64,
+    pub risk_amount: Option<f64>,
+    pub r_multiple: Option<f64>,
+}
+
+/// Fold fills into one trade. Fills may arrive out of order; the first by time
+/// decides the side. `initial_stop` is the stop the trade was planned with.
+pub fn build_trade(
+    fills: &[Fill],
+    spec: &SymbolSpec,
+    initial_stop: Option<f64>,
+) -> Result<BuiltTrade, String> {
+    if fills.is_empty() {
+        return Err("a trade needs at least one fill".into());
+    }
+    if spec.tick_size <= 0.0 || spec.tick_value <= 0.0 {
+        return Err("symbol spec needs a positive tick size and tick value".into());
+    }
+    let mut ordered: Vec<&Fill> = fills.iter().collect();
+    ordered.sort_by_key(|fill| fill.ts);
+
+    let entry = ordered
+        .iter()
+        .find(|fill| matches!(fill.kind, FillKind::Entry))
+        .ok_or_else(|| "a trade needs an entry fill".to_string())?;
+    let side = entry.side;
+
+    let mut lots_in = 0.0;
+    let mut notional_in = 0.0;
+    let mut lots_out = 0.0;
+    let mut notional_out = 0.0;
+    let mut closed_at: Option<i64> = None;
+    let mut commission = 0.0;
+    let mut swap = 0.0;
+    let mut gross = 0.0;
+    let entry_avg = {
+        for fill in &ordered {
+            if matches!(fill.kind, FillKind::Entry | FillKind::Add) {
+                lots_in += fill.lots;
+                notional_in += fill.price * fill.lots;
+            }
+        }
+        if lots_in <= 0.0 {
+            return Err("a trade needs a positive entry size".into());
+        }
+        notional_in / lots_in
+    };
+
+    for fill in &ordered {
+        commission += fill.commission;
+        swap += fill.swap;
+        if !matches!(fill.kind, FillKind::Partial | FillKind::Exit) {
+            continue;
+        }
+        lots_out += fill.lots;
+        notional_out += fill.price * fill.lots;
+        closed_at = Some(fill.ts);
+        gross += match fill.gross {
+            Some(gross) => gross,
+            None => {
+                let ticks = match side {
+                    Side::Buy => (fill.price - entry_avg) / spec.tick_size,
+                    Side::Sell => (entry_avg - fill.price) / spec.tick_size,
+                };
+                ticks * spec.tick_value * fill.lots
+            }
+        };
+    }
+
+    let is_closed = lots_out >= lots_in - 1e-9;
+    let (status, closed_at) = if is_closed {
+        (TradeStatus::Closed, closed_at)
+    } else {
+        (TradeStatus::Open, None)
+    };
+    let opened_at = entry.ts;
+    let hold_seconds = closed_at.map(|closed_at| closed_at - opened_at);
+    let exit_avg = (lots_out > 0.0).then(|| notional_out / lots_out);
+    let net = gross + commission + swap;
+
+    let (risk_amount, r_multiple) = match initial_stop {
+        Some(stop) => {
+            let ticks = (entry_avg - stop).abs() / spec.tick_size;
+            let risk = ticks * spec.tick_value * lots_in;
+            let r = (status == TradeStatus::Closed && risk > 0.0).then(|| net / risk);
+            (Some(risk), r)
+        }
+        None => (None, None),
+    };
+
+    Ok(BuiltTrade {
+        side,
+        opened_at,
+        closed_at,
+        status,
+        hold_seconds,
+        lots_total: lots_in,
+        entry_avg,
+        exit_avg,
+        gross,
+        commission,
+        swap,
+        net,
+        risk_amount,
+        r_multiple,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Deserialize)]
+    struct Case {
+        name: String,
+        note: String,
+        spec: SymbolSpec,
+        initial_stop: Option<f64>,
+        fills: Vec<Fill>,
+        expected: Expected,
+    }
+
+    #[derive(Deserialize)]
+    struct Expected {
+        side: Side,
+        status: TradeStatus,
+        opened_at: i64,
+        closed_at: Option<i64>,
+        hold_seconds: Option<i64>,
+        lots_total: f64,
+        entry_avg: f64,
+        exit_avg: Option<f64>,
+        gross: f64,
+        commission: f64,
+        swap: f64,
+        net: f64,
+        risk_amount: Option<f64>,
+        r_multiple: Option<f64>,
+    }
+
+    #[derive(Deserialize)]
+    struct Fixtures {
+        cases: Vec<Case>,
+    }
+
+    fn close(left: f64, right: f64, case: &str, field: &str) {
+        assert!(
+            (left - right).abs() < 1e-6,
+            "{case}: {field} is {left}, expected {right}"
+        );
+    }
+
+    fn close_opt(left: Option<f64>, right: Option<f64>, case: &str, field: &str) {
+        match (left, right) {
+            (Some(left), Some(right)) => close(left, right, case, field),
+            (None, None) => {}
+            _ => panic!("{case}: {field} is {left:?}, expected {right:?}"),
+        }
+    }
+
+    #[test]
+    fn the_fixtures_hold() {
+        let fixtures: Fixtures =
+            serde_json::from_str(include_str!("../../../fixtures/journal/cases.json"))
+                .expect("fixtures");
+        assert_eq!(fixtures.cases.len(), 10);
+        for case in &fixtures.cases {
+            assert!(!case.note.trim().is_empty(), "{} has no note", case.name);
+            let built = build_trade(&case.fills, &case.spec, case.initial_stop)
+                .unwrap_or_else(|error| panic!("{}: {error}", case.name));
+            let want = &case.expected;
+            assert_eq!(built.side, want.side, "{}: side", case.name);
+            assert_eq!(built.status, want.status, "{}: status", case.name);
+            assert_eq!(built.opened_at, want.opened_at, "{}: opened_at", case.name);
+            assert_eq!(built.closed_at, want.closed_at, "{}: closed_at", case.name);
+            assert_eq!(
+                built.hold_seconds, want.hold_seconds,
+                "{}: hold_seconds",
+                case.name
+            );
+            close(built.lots_total, want.lots_total, &case.name, "lots_total");
+            close(built.entry_avg, want.entry_avg, &case.name, "entry_avg");
+            close_opt(built.exit_avg, want.exit_avg, &case.name, "exit_avg");
+            close(built.gross, want.gross, &case.name, "gross");
+            close(built.commission, want.commission, &case.name, "commission");
+            close(built.swap, want.swap, &case.name, "swap");
+            close(built.net, want.net, &case.name, "net");
+            close_opt(
+                built.risk_amount,
+                want.risk_amount,
+                &case.name,
+                "risk_amount",
+            );
+            close_opt(built.r_multiple, want.r_multiple, &case.name, "r_multiple");
+        }
+    }
+
+    #[test]
+    fn a_trade_needs_a_fill_and_an_entry() {
+        let spec = SymbolSpec {
+            tick_size: 0.0001,
+            tick_value: 10.0,
+            contract_size: 100_000.0,
+        };
+        assert!(build_trade(&[], &spec, None).is_err());
+        let exit_only = Fill {
+            ts: 1,
+            kind: FillKind::Exit,
+            side: Side::Sell,
+            price: 1.1,
+            lots: 1.0,
+            gross: None,
+            commission: 0.0,
+            swap: 0.0,
+        };
+        assert!(build_trade(&[exit_only], &spec, None).is_err());
+    }
+}
