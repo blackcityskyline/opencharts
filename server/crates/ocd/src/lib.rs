@@ -1,4 +1,5 @@
 pub mod alerts;
+pub mod archive;
 pub mod auth;
 pub mod binance;
 pub mod broker;
@@ -313,6 +314,8 @@ pub fn app(state: AppState) -> Router {
         .route("/kv/{key}", get(kv::get).put(kv::put).delete(kv::delete))
         .route("/symbols", get(market::symbols))
         .route("/candles", get(market::candles))
+        .route("/archive/candles", get(archive::candles))
+        .route("/archive/gaps", get(archive::gaps))
         .route("/quotes", get(market::quotes))
         .route("/alerts/events", get(alerts::events))
         .route("/notify/test", post(notifier::test))
