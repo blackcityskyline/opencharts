@@ -8,6 +8,7 @@ pub mod binance;
 pub mod broker;
 pub mod bybit;
 pub mod candles;
+pub mod captures;
 pub mod config;
 pub mod db;
 pub mod journal;
@@ -112,6 +113,8 @@ pub struct AppState {
     pub(crate) pin_failures: Arc<Mutex<HashMap<IpAddr, auth::FailureWindow>>>,
     /// `OCD_TRADING_IDLE_SECS`, default 900.
     trading_idle: i64,
+    /// Connected tabs for the automatic trade screenshots (42.9).
+    captures: Arc<captures::CaptureHub>,
 }
 
 /// The newest tick per symbol, and nothing else. Publishing overwrites, so a
@@ -206,7 +209,16 @@ impl AppState {
             adapters: None,
             pin_failures: Arc::new(Mutex::new(HashMap::new())),
             trading_idle: 900,
+            captures: Arc::new(captures::CaptureHub::new()),
         }
+    }
+
+    pub fn captures(&self) -> Arc<captures::CaptureHub> {
+        self.captures.clone()
+    }
+
+    pub fn capture_service(&self) -> captures::CaptureService {
+        captures::CaptureService::new(self.pool.clone(), self.captures.clone())
     }
 
     /// `OCD_ARCHIVE_SYMBOLS` / `OCD_ARCHIVE_DAYS`, resolved by `main`.
@@ -459,6 +471,14 @@ pub fn app(state: AppState) -> Router {
                 .delete(journal_attachments::delete),
         )
         .route("/journal/storage", get(journal_attachments::storage))
+        .route(
+            "/journal/captures/{id}",
+            post(journal_attachments::upload_capture),
+        )
+        .route(
+            "/journal/captures/{id}/fail",
+            post(journal_attachments::fail_capture),
+        )
         .route(
             "/journal/tags",
             get(journal_api::list_tags).post(journal_api::create_tag),

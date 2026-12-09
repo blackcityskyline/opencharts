@@ -143,10 +143,17 @@ export function startOcdSync(baseUrl = ""): OcdSync {
       void pull();
     };
     socket.onmessage = (event) => {
-      let message: { t?: unknown; key?: unknown };
+      let message: { t?: unknown; key?: unknown; request?: unknown };
       try {
         message = JSON.parse(String(event.data)) as typeof message;
       } catch {
+        return;
+      }
+      if (message.t === "capture" && message.request != null) {
+        // The server picks one tab; the renderer is lazy (42.9).
+        void import("./captures.ts")
+          .then((module) => module.handleCapture(message.request as never, baseUrl))
+          .catch((err) => console.error("[ocd] capture", err));
         return;
       }
       if (message.t !== "kv" || typeof message.key !== "string") return;

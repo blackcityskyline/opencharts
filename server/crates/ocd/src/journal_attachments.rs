@@ -53,6 +53,9 @@ pub struct UploadQuery {
     /// `auto` for a capture, `upload` for a person's file.
     #[serde(default)]
     pub kind: Option<String>,
+    /// `full` (a finished capture) or `preview`; uploads are full.
+    #[serde(default)]
+    pub fidelity: Option<String>,
 }
 
 /// Pull the file out of a multipart body, or take the whole body as the file.
@@ -147,6 +150,106 @@ async fn evict(state: &AppState, mut bytes: i64) -> Result<usize, ApiError> {
     Ok(removed)
 }
 
+/// What a 42.9 capture adds to an upload: the request it settles and the
+/// timeframe/event time the server already knows. `None` for a plain upload.
+#[derive(Default)]
+struct Capture<'a> {
+    id: Option<&'a str>,
+    tf: Option<&'a str>,
+    taken_at: Option<i64>,
+}
+
+/// Everything after the bytes are in hand: validate, write the file, insert
+/// the row. `capture_id` is set when the file belongs to a 42.9 request, which
+/// makes it shared by every trade linked to that request.
+async fn save_attachment(
+    state: &AppState,
+    trade_id: &str,
+    capture: &Capture<'_>,
+    query: &UploadQuery,
+    bytes: &[u8],
+) -> Result<Value, ApiError> {
+    if bytes.is_empty() {
+        return Err(bad("the file is empty"));
+    }
+    if bytes.len() > MAX_BYTES {
+        return Err(bad("the file is larger than 10 MB"));
+    }
+    let Some((mime, extension)) = kind_of(bytes) else {
+        return Err(bad("only png, jpeg and webp are accepted"));
+    };
+    let kind = match (query.kind.as_deref(), capture.id.is_some()) {
+        (_, true) => "auto",
+        (None | Some("upload"), false) => "upload",
+        (Some("auto"), false) => "auto",
+        (Some(_), false) => return Err(bad("kind must be `auto` or `upload`")),
+    };
+    let fidelity = match query.fidelity.as_deref() {
+        None | Some("full") => "full",
+        Some("preview") => "preview",
+        Some(_) => return Err(bad("fidelity must be `full` or `preview`")),
+    };
+    // The client need not repeat the capture's own timeframe and time, and a
+    // stale value would be worse than the server's.
+    let tf = capture.tf.or(query.tf.as_deref());
+    let taken_at = capture
+        .taken_at
+        .or(query.taken_at)
+        .unwrap_or_else(now_seconds);
+    let id: String = sqlx::query_scalar("SELECT lower(hex(randomblob(16)))")
+        .fetch_one(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    let dir = attachment_dir(state, taken_at).await;
+    std::fs::create_dir_all(&dir).map_err(ApiError::internal)?;
+    let relative = format!(
+        "attachments/{}/{}/{}.{extension}",
+        chrono::DateTime::<chrono::Utc>::from_timestamp(taken_at, 0)
+            .unwrap_or_else(chrono::Utc::now)
+            .format("%Y"),
+        chrono::DateTime::<chrono::Utc>::from_timestamp(taken_at, 0)
+            .unwrap_or_else(chrono::Utc::now)
+            .format("%m"),
+        id,
+    );
+    std::fs::write(state.data_dir().join(&relative), bytes).map_err(ApiError::internal)?;
+
+    sqlx::query(
+        "INSERT INTO attachments (id, trade_id, kind, path, tf, taken_at, mime, bytes, caption, \
+         pinned, capture_id, fidelity) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
+    )
+    .bind(&id)
+    .bind(trade_id)
+    .bind(kind)
+    .bind(&relative)
+    .bind(tf)
+    .bind(taken_at)
+    .bind(mime)
+    .bind(bytes.len() as i64)
+    .bind(&query.caption)
+    .bind(capture.id)
+    .bind(fidelity)
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+
+    let total = total_bytes(state).await?;
+    evict(state, total).await?;
+
+    Ok(json!({
+        "id": id,
+        "kind": kind,
+        "tf": tf,
+        "takenAt": taken_at,
+        "mime": mime,
+        "bytes": bytes.len(),
+        "caption": query.caption,
+        "pinned": false,
+        "fidelity": fidelity,
+        "url": format!("/api/journal/attachments/{id}"),
+    }))
+}
+
 /// `POST /api/journal/trades/:id/attachments`.
 pub async fn upload(
     State(state): State<AppState>,
@@ -167,75 +270,88 @@ pub async fn upload(
         ));
     }
     let bytes = body_bytes(request).await?;
-    if bytes.is_empty() {
-        return Err(bad("the file is empty"));
-    }
-    if bytes.len() > MAX_BYTES {
-        return Err(bad("the file is larger than 10 MB"));
-    }
-    let Some((mime, extension)) = kind_of(&bytes) else {
-        return Err(bad("only png, jpeg and webp are accepted"));
-    };
-    let kind = match query.kind.as_deref() {
-        None | Some("upload") => "upload",
-        Some("auto") => "auto",
-        Some(_) => return Err(bad("kind must be `auto` or `upload`")),
-    };
-    let taken_at = query.taken_at.unwrap_or_else(now_seconds);
-    let id: String = sqlx::query_scalar("SELECT lower(hex(randomblob(16)))")
-        .fetch_one(&state.pool)
-        .await
-        .map_err(ApiError::internal)?;
-    let dir = attachment_dir(&state, taken_at).await;
-    std::fs::create_dir_all(&dir).map_err(ApiError::internal)?;
-    let relative = format!(
-        "attachments/{}/{}/{}.{extension}",
-        chrono::DateTime::<chrono::Utc>::from_timestamp(taken_at, 0)
-            .unwrap_or_else(chrono::Utc::now)
-            .format("%Y"),
-        chrono::DateTime::<chrono::Utc>::from_timestamp(taken_at, 0)
-            .unwrap_or_else(chrono::Utc::now)
-            .format("%m"),
-        id,
-    );
-    std::fs::write(state.data_dir().join(&relative), &bytes).map_err(ApiError::internal)?;
+    let saved = save_attachment(&state, &trade, &Capture::default(), &query, &bytes).await?;
+    Ok((StatusCode::CREATED, Json(saved)))
+}
 
-    let pinned = 0_i64;
-    sqlx::query(
-        "INSERT INTO attachments (id, trade_id, kind, path, tf, taken_at, mime, bytes, caption, \
-         pinned) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+/// `POST /api/journal/captures/:id`: the client's rendered PNG (42.9). One
+/// file serves every trade linked to the request; the first is the owner.
+pub async fn upload_capture(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<UploadQuery>,
+    request: Request,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let row: Option<(String, String, String, i64)> = sqlx::query_as(
+        "SELECT c.status, COALESCE(t.trade_id, ''), c.tf, c.event_at \
+         FROM capture_requests c \
+         LEFT JOIN trade_captures t ON t.request_id = c.id WHERE c.id = ? LIMIT 1",
     )
     .bind(&id)
-    .bind(&trade)
-    .bind(kind)
-    .bind(&relative)
-    .bind(&query.tf)
-    .bind(taken_at)
-    .bind(mime)
-    .bind(bytes.len() as i64)
-    .bind(&query.caption)
-    .bind(pinned)
-    .execute(&state.pool)
+    .fetch_optional(&state.pool)
     .await
     .map_err(ApiError::internal)?;
+    let Some((status, trade, tf, event_at)) = row else {
+        return Err(not_found());
+    };
+    if trade.is_empty() {
+        return Err(not_found());
+    }
+    if status == "done" || status == "failed" || status == "expired" {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "conflict",
+            "this capture is already settled",
+        ));
+    }
+    let bytes = body_bytes(request).await?;
+    let saved = save_attachment(
+        &state,
+        &trade,
+        &Capture {
+            id: Some(&id),
+            tf: Some(&tf),
+            taken_at: Some(event_at),
+        },
+        &query,
+        &bytes,
+    )
+    .await?;
+    let attachment = saved["id"].as_str().unwrap_or_default().to_owned();
+    sqlx::query("UPDATE capture_requests SET status = 'done', attachment_id = ? WHERE id = ?")
+        .bind(&attachment)
+        .bind(&id)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    Ok((StatusCode::CREATED, Json(saved)))
+}
 
-    let total = total_bytes(&state).await?;
-    evict(&state, total).await?;
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FailBody {
+    pub reason: String,
+}
 
-    Ok((
-        StatusCode::CREATED,
-        Json(json!({
-            "id": id,
-            "kind": kind,
-            "tf": query.tf,
-            "takenAt": taken_at,
-            "mime": mime,
-            "bytes": bytes.len(),
-            "caption": query.caption,
-            "pinned": false,
-            "url": format!("/api/journal/attachments/{id}"),
-        })),
-    ))
+/// `POST /api/journal/captures/:id/fail`: retry twice, then `failed`.
+pub async fn fail_capture(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<FailBody>,
+) -> Result<Json<Value>, ApiError> {
+    let reason = body.reason.trim();
+    if reason.is_empty() {
+        return Err(bad("a failure needs a reason"));
+    }
+    let service = crate::captures::CaptureService::new(state.pool.clone(), state.captures());
+    let (status, attempts) = service.fail(&id, reason).await.map_err(|error| {
+        if error == "no such capture" {
+            not_found()
+        } else {
+            ApiError::internal(error)
+        }
+    })?;
+    Ok(Json(json!({ "status": status, "attempts": attempts })))
 }
 
 /// `GET /api/journal/attachments/:id`: the bytes, after the session check.

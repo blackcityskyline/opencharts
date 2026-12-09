@@ -29,6 +29,8 @@ pub struct JournalService {
     pool: SqlitePool,
     specs: HashMap<String, SymbolSpec>,
     sessions: oc_core::sessions::Sessions,
+    /// Connected tabs for 42.9; `None` in the context-only callers.
+    captures: Option<std::sync::Arc<crate::captures::CaptureHub>>,
 }
 
 impl JournalService {
@@ -37,6 +39,25 @@ impl JournalService {
             pool,
             specs: HashMap::new(),
             sessions: oc_core::sessions::Sessions::defaults(),
+            captures: None,
+        }
+    }
+
+    pub fn with_captures(mut self, hub: std::sync::Arc<crate::captures::CaptureHub>) -> Self {
+        self.captures = Some(hub);
+        self
+    }
+
+    /// Ask for the automatic screenshots of this trade event (42.9). A capture
+    /// failure is logged, never allowed to undo the trade.
+    async fn notify_capture(&self, trade_id: &str, event: &str) {
+        let Some(hub) = &self.captures else {
+            return;
+        };
+        let service = crate::captures::CaptureService::new(self.pool.clone(), hub.clone());
+        match service.on_event(trade_id, event).await {
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, trade = %trade_id, event, "capture request"),
         }
     }
 
@@ -330,6 +351,7 @@ impl JournalService {
         if let Err(error) = self.freeze_view_state(&row.id, symbol).await {
             tracing::warn!(%error, "view state capture");
         }
+        self.notify_capture(&row.id, "entry").await;
         Ok(row)
     }
 
@@ -376,6 +398,17 @@ impl JournalService {
         // Context is derived, so a failure here must not undo the fill.
         if let Err(error) = self.refresh_trade(trade_id, None).await {
             tracing::warn!(%error, "trade context refresh");
+        }
+        if matches!(fill.kind, FillKind::Exit | FillKind::Partial) {
+            let status: Option<String> =
+                sqlx::query_scalar("SELECT status FROM trades WHERE id = ?")
+                    .bind(trade_id)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(|error| error.to_string())?;
+            if status.as_deref() == Some("closed") {
+                self.notify_capture(trade_id, "exit").await;
+            }
         }
         Ok(1)
     }
@@ -579,6 +612,10 @@ impl JournalService {
         }
         if let Err(error) = self.freeze_view_state(&id, &input.symbol).await {
             tracing::warn!(%error, "view state capture");
+        }
+        self.notify_capture(&id, "entry").await;
+        if built.closed_at.is_some() {
+            self.notify_capture(&id, "exit").await;
         }
         self.set_tags(&id, &input.tags).await?;
         if let Err(error) = self.refresh_trade(&id, None).await {

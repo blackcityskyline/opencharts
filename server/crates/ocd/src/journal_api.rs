@@ -20,6 +20,10 @@ use crate::{
     now_seconds, AppState,
 };
 
+fn journal(state: &AppState) -> JournalService {
+    JournalService::new(state.pool.clone()).with_captures(state.captures())
+}
+
 fn bad(message: impl Into<String>) -> ApiError {
     ApiError::new(StatusCode::BAD_REQUEST, "bad_request", message)
 }
@@ -116,6 +120,7 @@ pub struct AttachmentView {
     bytes: i64,
     caption: Option<String>,
     pinned: bool,
+    fidelity: String,
     url: String,
 }
 
@@ -426,10 +431,15 @@ pub async fn get_trade(
         })
         .collect();
 
+    // A capture is shared by every trade linked to its request (42.9).
     let attachments = sqlx::query(
-        "SELECT id, kind, tf, taken_at, mime, bytes, caption, pinned FROM attachments \
-         WHERE trade_id = ? ORDER BY pinned DESC, taken_at, id",
+        "SELECT a.id, a.kind, a.tf, a.taken_at, a.mime, a.bytes, a.caption, a.pinned, \
+         a.fidelity FROM attachments a \
+         LEFT JOIN trade_captures tc ON tc.request_id = a.capture_id \
+         WHERE a.trade_id = ? OR tc.trade_id = ? \
+         GROUP BY a.id ORDER BY a.pinned DESC, a.taken_at, a.id",
     )
+    .bind(&id)
     .bind(&id)
     .fetch_all(&state.pool)
     .await
@@ -447,6 +457,7 @@ pub async fn get_trade(
             bytes: row.get(5),
             caption: row.get(6),
             pinned: row.get::<i64, _>(7) != 0,
+            fidelity: row.get(8),
         }
     })
     .collect();
@@ -653,10 +664,7 @@ pub async fn patch_trade(
             .map_err(ApiError::internal)?;
     }
     if let Some(tags) = &body.tags {
-        JournalService::new(state.pool.clone())
-            .set_tags(&id, tags)
-            .await
-            .map_err(bad)?;
+        journal(&state).set_tags(&id, tags).await.map_err(bad)?;
     }
     let trade = load(&state.pool, &id).await?.ok_or_else(not_found)?;
     Ok(Json(json!({ "trade": trade })))
@@ -720,10 +728,7 @@ pub async fn create_trade(
     State(state): State<AppState>,
     Json(body): Json<ManualTrade>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let id = JournalService::new(state.pool.clone())
-        .add_manual(&body)
-        .await
-        .map_err(bad)?;
+    let id = journal(&state).add_manual(&body).await.map_err(bad)?;
     let trade = load(&state.pool, &id).await?.ok_or_else(not_found)?;
     Ok((StatusCode::CREATED, Json(json!({ "trade": trade }))))
 }

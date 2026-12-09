@@ -8,6 +8,10 @@
 use std::{
     collections::{HashMap, HashSet},
     net::SocketAddr,
+    sync::{
+        atomic::{AtomicI64, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
@@ -23,11 +27,12 @@ use axum::{
 use serde::Deserialize;
 use tokio::sync::{
     broadcast::{error::RecvError, Receiver},
-    watch,
+    mpsc, watch,
 };
 
 use crate::{
     auth,
+    captures::{CaptureHub, CaptureService},
     pricing::{Interest, LinkState, Tick},
     source::SourceId,
     AppState, ServerEvent, TickBus,
@@ -70,7 +75,35 @@ pub async fn handler(
     let interest = state.interest();
     let states = state.states();
     let idle = state.ws_idle;
-    ws.on_upgrade(move |socket| run(socket, events, ticks, interest, states, idle))
+    let hub = state.captures();
+    let service = state.capture_service();
+    let (client, capture_rx, last_active) = hub.register();
+    ws.on_upgrade(move |socket| {
+        run(
+            socket,
+            events,
+            ticks,
+            interest,
+            states,
+            idle,
+            Sockets {
+                captures: capture_rx,
+                last_active,
+                hub,
+                client,
+                service,
+            },
+        )
+    })
+}
+
+/// What the capture queue and its registry need while the socket lives.
+struct Sockets {
+    captures: mpsc::Receiver<String>,
+    last_active: Arc<AtomicI64>,
+    hub: Arc<CaptureHub>,
+    client: u64,
+    service: CaptureService,
 }
 
 /// The session is gone: tell the browser with an application close code so the
@@ -105,7 +138,10 @@ async fn run(
     interest: Interest,
     initial_states: Vec<(SourceId, LinkState)>,
     idle: Duration,
+    mut sockets: Sockets,
 ) {
+    // A tab that just connected takes whatever waited for one (42.9).
+    let _ = sockets.service.serve_pending().await;
     let mut watched: HashSet<String> = HashSet::new();
     let mut followed: HashMap<String, Followed> = HashMap::new();
     if !send_state(&mut socket, &initial_states).await {
@@ -131,6 +167,9 @@ async fn run(
             incoming = socket.recv() => {
                 if incoming.is_some() {
                     last_seen = Instant::now();
+                    sockets
+                        .last_active
+                        .store(crate::now_seconds(), Ordering::Relaxed);
                 }
                 match incoming {
                     Some(Ok(Message::Close(_))) | None => break,
@@ -172,6 +211,13 @@ async fn run(
                     }
                 }
             },
+            captured = sockets.captures.recv() => {
+                if let Some(message) = captured {
+                    if socket.send(Message::Text(message.into())).await.is_err() {
+                        break;
+                    }
+                }
+            }
             _ = flush.tick() => {
                 for followed in followed.values_mut() {
                     let changed = followed.rx.has_changed().unwrap_or(false);
@@ -208,6 +254,7 @@ async fn run(
     if !watched.is_empty() {
         interest.remove(&watched.into_iter().collect::<Vec<_>>());
     }
+    sockets.hub.unregister(sockets.client);
 }
 
 /// Keep exactly one receiver per watched symbol, created on first interest so
