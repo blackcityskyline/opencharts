@@ -20,13 +20,23 @@ use crate::{auth::ApiError, journal_api::bad, now_seconds, AppState};
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Mapping {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub time: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub symbol: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub side: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub lots: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub entry: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub exit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub closed: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pnl: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub commission: Option<String>,
 }
 
@@ -47,6 +57,7 @@ impl Mapping {
             ("lots".to_owned(), self.lots.clone()),
             ("entry".to_owned(), self.entry.clone()),
             ("exit".to_owned(), self.exit.clone()),
+            ("closed".to_owned(), self.closed.clone()),
             ("pnl".to_owned(), self.pnl.clone()),
             ("commission".to_owned(), self.commission.clone()),
         ]
@@ -131,6 +142,7 @@ fn guess(headers: &[String]) -> Mapping {
         lots: find(&["lots", "volume", "size", "qty", "quantity"]),
         entry: find(&["entry", "entry_price", "open", "open_price", "price"]),
         exit: find(&["exit", "exit_price", "close", "close_price"]),
+        closed: find(&["closed", "close_time", "closed_at", "exit_time"]),
         pnl: find(&["pnl", "profit", "net", "profit_loss"]),
         commission: find(&["commission", "fee", "fees", "comm"]),
     }
@@ -327,6 +339,7 @@ pub async fn import(
         let lots_raw = cell(Some(lots_col));
         let entry_raw = cell(Some(entry_col));
         let exit_raw = cell(index("exit"));
+        let closed_raw = cell(index("closed"));
         let pnl_raw = cell(index("pnl"));
         let commission_raw = cell(index("commission"));
 
@@ -393,6 +406,21 @@ pub async fn import(
                 }
             }
         };
+        let closed_at = if closed_raw.is_empty() {
+            None
+        } else {
+            match parse_time(&closed_raw) {
+                Some(closed_at) => Some(closed_at),
+                None => {
+                    report.failed += 1;
+                    report.errors.push(RowError {
+                        row: line,
+                        message: format!("cannot read the close time `{closed_raw}`"),
+                    });
+                    continue;
+                }
+            }
+        };
         let pnl = if pnl_raw.is_empty() {
             None
         } else {
@@ -425,8 +453,9 @@ pub async fn import(
         };
 
         let hash = sha256(&format!(
-            "{account}\u{1}{opened_at}\u{1}{symbol}\u{1}{side}\u{1}{lots}\u{1}{entry}\u{1}{}\u{1}{}\u{1}{commission}",
+            "{account}\u{1}{opened_at}\u{1}{symbol}\u{1}{side}\u{1}{lots}\u{1}{entry}\u{1}{}\u{1}{}\u{1}{}\u{1}{commission}",
             exit.map(|value| value.to_string()).unwrap_or_default(),
+            closed_at.map(|value| value.to_string()).unwrap_or_default(),
             pnl.map(|value| value.to_string()).unwrap_or_default(),
         ));
         let exists: Option<String> = sqlx::query_scalar(
@@ -448,7 +477,9 @@ pub async fn import(
             .await
             .map_err(ApiError::internal)?;
         let now = now_seconds();
-        let closed_at = exit.map(|_| opened_at);
+        // A closed row without a close-time column keeps it unknown; the flag
+        // makes 42.4 skip it and the UI show "?", never a guessed hold.
+        let close_time_unknown = exit.is_some() && closed_at.is_none();
         let gross = pnl.unwrap_or(0.0);
         let net = gross + commission;
         let weekday = chrono::DateTime::<chrono::Utc>::from_timestamp(opened_at, 0)
@@ -457,9 +488,10 @@ pub async fn import(
             "INSERT INTO trades (id, account_id, external_ref, symbol, side, opened_at, \
              closed_at, status, tick_size, lots_total, entry_avg, exit_avg, initial_stop, \
              initial_take, risk_amount, gross, commission, swap, net, r_multiple, mae, mfe, \
-             session, weekday, setup, rating, starred, source, created_at, updated_at) \
+             session, weekday, setup, rating, starred, source, close_time_unknown, \
+             created_at, updated_at) \
              VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, 0, ?, \
-             NULL, NULL, NULL, NULL, ?, NULL, NULL, 0, 'import', ?, ?)",
+             NULL, NULL, NULL, NULL, ?, NULL, NULL, 0, 'import', ?, ?, ?)",
         )
         .bind(&id)
         .bind(if account.is_empty() {
@@ -471,11 +503,7 @@ pub async fn import(
         .bind(side)
         .bind(opened_at)
         .bind(closed_at)
-        .bind(if closed_at.is_some() {
-            "closed"
-        } else {
-            "open"
-        })
+        .bind(if exit.is_some() { "closed" } else { "open" })
         .bind(tick.to_string())
         .bind(lots)
         .bind((entry / tick).round() as i64)
@@ -484,6 +512,7 @@ pub async fn import(
         .bind(commission)
         .bind(net)
         .bind(weekday)
+        .bind(i64::from(close_time_unknown))
         .bind(now)
         .bind(now)
         .execute(&mut *transaction)

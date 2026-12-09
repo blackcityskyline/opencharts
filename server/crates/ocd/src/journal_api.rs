@@ -39,7 +39,7 @@ fn conflict(message: &'static str) -> ApiError {
 const TRADE_COLUMNS: &str = "id, account_id, symbol, side, opened_at, closed_at, status, \
      tick_size, lots_total, entry_avg, exit_avg, initial_stop, initial_take, risk_amount, \
      gross, commission, swap, net, r_multiple, mae, mfe, pending_context, session, weekday, \
-     setup, rating, starred, source, created_at, updated_at";
+     setup, rating, starred, source, close_time_unknown, created_at, updated_at";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -75,6 +75,7 @@ pub struct TradeView {
     pub rating: Option<i64>,
     pub starred: bool,
     pub source: String,
+    pub close_time_unknown: bool,
     pub created_at: i64,
     pub updated_at: i64,
     pub tags: Vec<TagView>,
@@ -184,6 +185,7 @@ fn trade_view(row: &sqlx::sqlite::SqliteRow, tick: f64) -> TradeView {
         rating: row.get("rating"),
         starred: row.get::<i64, _>("starred") != 0,
         source: row.get("source"),
+        close_time_unknown: row.get::<i64, _>("close_time_unknown") != 0,
         created_at: row.get("created_at"),
         updated_at: row.get("updated_at"),
         tags: Vec::new(),
@@ -497,7 +499,8 @@ pub async fn stats(
     let (where_sql, binds) = where_of(&query)?;
     let rows_sql = format!(
         "SELECT id, account_id, opened_at, closed_at, gross, net, r_multiple, session, \
-         weekday, setup, symbol FROM trades WHERE {where_sql} ORDER BY opened_at, id"
+         weekday, setup, symbol, close_time_unknown FROM trades WHERE {where_sql} \
+         ORDER BY opened_at, id"
     );
     let mut select = sqlx::query(&rows_sql);
     for bind in &binds {
@@ -550,6 +553,7 @@ pub async fn stats(
         let result = oc_core::journal_stats::TradeResult {
             opened_at,
             closed_at: row.get("closed_at"),
+            close_time_unknown: row.get::<i64, _>("close_time_unknown") != 0,
             gross: row.get("gross"),
             net: row.get("net"),
             r_multiple: row.get("r_multiple"),

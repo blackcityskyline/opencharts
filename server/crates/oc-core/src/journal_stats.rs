@@ -11,6 +11,10 @@ use serde::{Deserialize, Serialize};
 pub struct TradeResult {
     pub opened_at: i64,
     pub closed_at: Option<i64>,
+    /// Closed, but the import had no close-time column (43.2): counted, never
+    /// placed in a hold-time statistic.
+    #[serde(default)]
+    pub close_time_unknown: bool,
     pub gross: f64,
     pub net: f64,
     pub r_multiple: Option<f64>,
@@ -72,9 +76,9 @@ impl Stats {
 pub fn summarize(trades: &[TradeResult]) -> Stats {
     let mut closed: Vec<&TradeResult> = trades
         .iter()
-        .filter(|trade| trade.closed_at.is_some())
+        .filter(|trade| trade.closed_at.is_some() || trade.close_time_unknown)
         .collect();
-    closed.sort_by_key(|trade| (trade.closed_at, trade.opened_at));
+    closed.sort_by_key(|trade| (trade.closed_at.unwrap_or(trade.opened_at), trade.opened_at));
     if closed.is_empty() {
         return Stats::empty();
     }
@@ -151,6 +155,7 @@ mod tests {
         TradeResult {
             opened_at: closed_at - 60,
             closed_at: Some(closed_at),
+            close_time_unknown: false,
             gross: net,
             net,
             r_multiple: r,

@@ -52,6 +52,7 @@ const TRADE = {
   rating: 4,
   starred: true,
   source: "broker",
+  closeTimeUnknown: false,
   createdAt: 1,
   updatedAt: 2,
   tags: [{ id: "tag-1", name: "A+", color: null }],
@@ -132,6 +133,7 @@ it("renders the stats strip and the trade table", async () => {
   expect(await screen.findByText("EURUSD")).toBeTruthy();
   expect(screen.getByText("50.0%")).toBeTruthy();
   expect(screen.getByText("$298.00")).toBeTruthy();
+  expect(screen.getByText("1d 3h")).toBeTruthy();
   expect(within(screen.getByRole("table")).getByText("Practice")).toBeTruthy();
   expect(screen.getByText("Breakout")).toBeTruthy();
   expect(within(screen.getByRole("table")).getByText("A+")).toBeTruthy();

@@ -39,6 +39,16 @@ function percent(value: number): string {
   return `${(value * 100).toFixed(1)}%`;
 }
 
+function hold(trade: JournalTrade): string {
+  if (trade.status !== "closed") return "—";
+  if (trade.closeTimeUnknown || trade.closedAt == null) return "?";
+  const seconds = trade.closedAt - trade.openedAt;
+  const days = Math.floor(seconds / 86_400);
+  const hours = Math.floor((seconds % 86_400) / 3_600);
+  const minutes = Math.floor((seconds % 3_600) / 60);
+  return days > 0 ? `${days}d ${hours}h` : hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
+}
+
 function day(seconds: number): string {
   return new Date(seconds * 1000).toISOString().slice(0, 16).replace("T", " ");
 }
@@ -384,6 +394,7 @@ export function OcdJournalPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }
             <thead className="sticky top-0 bg-card text-muted-foreground">
               <tr className="text-left">
                 <th className="py-1 pl-3 pr-2 font-medium">Time</th>
+                <th className="py-1 pr-2 font-medium">Hold</th>
                 <th className="py-1 pr-2 font-medium">Account</th>
                 <th className="py-1 pr-2 font-medium">Symbol</th>
                 <th className="py-1 pr-2 font-medium">Side</th>
@@ -412,6 +423,7 @@ export function OcdJournalPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }
                   className="cursor-pointer border-t border-border/60 hover:bg-secondary/40 focus-visible:bg-secondary/60 focus-visible:outline-none"
                 >
                   <td className="py-0.5 pl-3 pr-2 tabular-nums">{day(trade.openedAt)}</td>
+                  <td className="py-0.5 pr-2 tabular-nums">{hold(trade)}</td>
                   <td className="py-0.5 pr-2">{labels.get(trade.accountId ?? "") ?? "—"}</td>
                   <td className="py-0.5 pr-2">{trade.symbol}</td>
                   <td className={cn("py-0.5 pr-2 capitalize", trade.side === "buy" ? "text-emerald-500" : "text-red-500")}>

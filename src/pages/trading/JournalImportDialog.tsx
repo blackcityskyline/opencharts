@@ -24,6 +24,7 @@ const FIELDS: Array<{ key: keyof ImportMapping; label: string; required: boolean
   { key: "lots", label: "Lots", required: true },
   { key: "entry", label: "Entry", required: true },
   { key: "exit", label: "Exit", required: false },
+  { key: "closed", label: "Close time", required: false },
   { key: "pnl", label: "PnL", required: false },
   { key: "commission", label: "Commission", required: false },
 ];

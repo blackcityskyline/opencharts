@@ -632,7 +632,8 @@ impl JournalService {
             None => (None, archive_symbol),
         };
         let ids: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM trades WHERE symbol = ? AND (status = 'open' OR pending_context = 1)",
+            "SELECT id FROM trades WHERE symbol = ? AND close_time_unknown = 0 \
+             AND (status = 'open' OR pending_context = 1)",
         )
         .bind(symbol)
         .fetch_all(&self.pool)
@@ -649,8 +650,8 @@ impl JournalService {
     /// excursions absent and the trade pending, never zero.
     pub async fn refresh_trade(&self, trade_id: &str, source: Option<&str>) -> Result<(), String> {
         let row = sqlx::query(
-            "SELECT symbol, side, opened_at, closed_at, tick_size, entry_avg, account_id \
-             FROM trades WHERE id = ?",
+            "SELECT symbol, side, opened_at, closed_at, tick_size, entry_avg, account_id, \
+             close_time_unknown FROM trades WHERE id = ?",
         )
         .bind(trade_id)
         .fetch_optional(&self.pool)
@@ -665,6 +666,11 @@ impl JournalService {
         let closed_at: Option<i64> = row.get(3);
         let tick: f64 = row.get::<String, _>(4).parse().unwrap_or(1e-5);
         let account_id: Option<String> = row.get(6);
+        // A closed trade imported without a close time has no window to scan;
+        // MAE/MFE stay absent instead of being computed over zero seconds.
+        if closed_at.is_none() && row.get::<i64, _>(7) != 0 {
+            return Ok(());
+        }
         let from = opened_at;
         let to = closed_at.unwrap_or_else(now_seconds).max(from + 60);
 

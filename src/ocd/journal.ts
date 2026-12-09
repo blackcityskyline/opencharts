@@ -45,6 +45,7 @@ export interface JournalTrade {
   rating: number | null;
   starred: boolean;
   source: string;
+  closeTimeUnknown: boolean;
   createdAt: number;
   updatedAt: number;
   tags: JournalTag[];
@@ -223,6 +224,7 @@ export interface ImportMapping {
   lots?: string;
   entry?: string;
   exit?: string;
+  closed?: string;
   pnl?: string;
   commission?: string;
 }

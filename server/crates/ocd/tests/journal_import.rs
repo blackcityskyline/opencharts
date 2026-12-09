@@ -160,11 +160,32 @@ async fn importing_twice_adds_nothing_and_keeps_the_preset() {
         assert_eq!(trade["status"], "closed");
         let entry = trade["entryAvg"].as_f64().expect("entry");
         assert!((entry - 1.1).abs() < 1e-9);
+        // The generic preset has no close-time column: unknown, never guessed.
+        assert_eq!(trade["closedAt"], Value::Null);
+        assert_eq!(trade["closeTimeUnknown"], true);
         let net = trade["net"].as_f64().expect("net");
         let gross = trade["gross"].as_f64().expect("gross");
         let commission = trade["commission"].as_f64().expect("commission");
         assert!((net - (gross + commission)).abs() < 1e-9);
     }
+
+    let first_id = list["trades"][0]["id"].as_str().expect("id").to_owned();
+    let service = ocd::journal::JournalService::new(state.pool.clone());
+    service
+        .refresh_trade(&first_id, None)
+        .await
+        .expect("refresh");
+    let (mae, pending): (Option<i64>, i64) =
+        sqlx::query_as("SELECT mae, pending_context FROM trades WHERE id = ?")
+            .bind(&first_id)
+            .fetch_one(&state.pool)
+            .await
+            .expect("row");
+    assert_eq!(
+        (mae, pending),
+        (None, 0),
+        "a flagged row is skipped, not zeroed"
+    );
 
     let (status, second) = post(
         &state,
@@ -217,6 +238,43 @@ not a time,EURUSD,buy,1.0,1.10000,1.12000,300,0\n\
         .as_str()
         .expect("message")
         .contains("time"));
+}
+
+#[tokio::test]
+async fn a_closed_column_gives_the_real_hold_time() {
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    let session = login(&state).await;
+    let csv = "time,symbol,side,lots,entry,exit,closed,pnl,commission\n\
+2023-11-14 22:13:20,EURUSD,buy,1.0,1.10000,1.12000,2023-11-14 23:13:20,300,0\n";
+    let (status, report) = post(
+        &state,
+        "/api/journal/import",
+        json!({
+            "csv": csv,
+            "mapping": {
+                "time": "time", "symbol": "symbol", "side": "side", "lots": "lots",
+                "entry": "entry", "exit": "exit", "closed": "closed", "pnl": "pnl",
+                "commission": "commission"
+            }
+        }),
+        &session,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    let (_, list) = json(
+        call(
+            &state,
+            request(Method::GET, "/api/journal/trades", None, Some(&session)),
+        )
+        .await,
+    )
+    .await;
+    let trade = &list["trades"][0];
+    assert_eq!(trade["closeTimeUnknown"], false);
+    assert_eq!(
+        trade["closedAt"].as_i64().expect("closed") - trade["openedAt"].as_i64().expect("open"),
+        3600
+    );
 }
 
 #[tokio::test]
