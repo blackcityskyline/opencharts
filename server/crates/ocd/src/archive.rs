@@ -676,17 +676,20 @@ async fn resolve_instrument(
         .source(source)
         .ok_or_else(|| format!("{} is not configured", source.venue()))?;
     let instruments = market.instruments().await?;
-    let symbols = market.symbols(&instruments);
     let wanted = VenueSymbol::parse(id)?.format();
-    let index = symbols
-        .iter()
-        .position(|symbol| symbol.id == wanted)
-        .ok_or_else(|| format!("{id} is not listed"))?;
-    let instrument = &instruments[index];
-    Ok((
-        instrument.name.clone(),
-        format!("1e-{}", instrument.display_precision),
-    ))
+    // `symbols()` may reorder: Binance sorts by name, so a position in that
+    // list is not a position in `instruments`. Map one instrument at a time
+    // and keep the instrument whose derived id matches.
+    for instrument in &instruments {
+        let derived = market.symbols(std::slice::from_ref(instrument));
+        if derived.first().is_some_and(|symbol| symbol.id == wanted) {
+            return Ok((
+                instrument.name.clone(),
+                format!("1e-{}", instrument.display_precision),
+            ));
+        }
+    }
+    Err(format!("{id} is not listed"))
 }
 
 /// Keep the archive filling: one bounded pass, wait `interval`, repeat. A
@@ -890,5 +893,90 @@ mod backfill_tests {
         let ranges = archive.ranges("binance", "BTCUSDT").await.expect("ranges");
         assert_eq!(ranges.len(), 1);
         assert!(ranges[0].0 <= retried[0] && retried[0] < ranges[0].1);
+    }
+
+    /// The box filled BTCUSDT with another pair's prices because Binance
+    /// returns `symbols()` sorted by name while `instruments` keeps the venue
+    /// order; an index from one list addressed the other.
+    #[tokio::test]
+    async fn the_instrument_is_found_by_id_not_by_the_sorted_list_position() {
+        use crate::{
+            oanda::{Candle, CandleRequest, Instrument, Symbol},
+            pricing::{BoxFuture, LineFeed},
+            source::{MarketSource, SourceId},
+        };
+
+        struct SortedSource {
+            instruments: Vec<Instrument>,
+        }
+
+        impl MarketSource for SortedSource {
+            fn id(&self) -> SourceId {
+                SourceId::BinanceSpot
+            }
+            fn instruments(&self) -> BoxFuture<Result<Vec<Instrument>, String>> {
+                let instruments = self.instruments.clone();
+                Box::pin(async move { Ok(instruments) })
+            }
+            fn symbols(&self, instruments: &[Instrument]) -> Vec<Symbol> {
+                let mut symbols: Vec<Symbol> = instruments
+                    .iter()
+                    .map(|instrument| Symbol {
+                        id: format!("binance:{}", instrument.name),
+                        name: format!("binance:{}", instrument.name),
+                        display_name: Some(instrument.display_name.clone()),
+                        category: "CRYPTO".to_owned(),
+                        contract_size: 1.0,
+                        tick_size: 0.01,
+                        tick_value: 0.01,
+                        margin_percent: 100.0,
+                        max_leverage: 1.0,
+                        commission: 0.0,
+                        swap_long: 0.0,
+                        swap_short: 0.0,
+                        trading_hours_start: None,
+                        trading_hours_end: None,
+                        is_active: true,
+                        source: "binance".to_owned(),
+                        market: "spot".to_owned(),
+                    })
+                    .collect();
+                symbols.sort_by(|a, b| a.name.cmp(&b.name));
+                symbols
+            }
+            fn candles(&self, _: CandleRequest) -> BoxFuture<Result<Vec<Candle>, String>> {
+                Box::pin(async { Err("unused".to_owned()) })
+            }
+            fn stream(&self, _: Vec<String>) -> BoxFuture<Result<LineFeed, String>> {
+                Box::pin(async { Err("unused".to_owned()) })
+            }
+        }
+
+        fn instrument(name: &str, precision: u32) -> Instrument {
+            Instrument {
+                name: name.to_owned(),
+                kind: "CRYPTO".to_owned(),
+                display_name: name.to_owned(),
+                display_precision: precision,
+                margin_rate: 1.0,
+            }
+        }
+
+        // Venue order: the wanted instrument is not at the sorted position.
+        let state = crate::AppState::new(crate::db::open_memory().await.expect("db"), "secret");
+        state.add_source(Arc::new(SortedSource {
+            instruments: vec![
+                instrument("BTCUSDT", 2),
+                instrument("0GUSDT", 6),
+                instrument("ETHUSDT", 2),
+            ],
+        }));
+
+        let (native, tick_size) =
+            resolve_instrument(&state, SourceId::BinanceSpot, "binance:BTCUSDT")
+                .await
+                .expect("resolved");
+        assert_eq!(native, "BTCUSDT");
+        assert_eq!(tick_size, "1e-2");
     }
 }
