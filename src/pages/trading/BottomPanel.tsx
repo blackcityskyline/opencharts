@@ -16,6 +16,7 @@ import type {
 import type { Account, ClosedPosition, Order, Position } from "../../services/schemas.ts";
 import { Button } from "../../components/ui/button.tsx";
 import { TradeJournalPanel } from "../../components/TradingDialogs.tsx";
+import { OcdJournalPanel } from "./OcdJournalPanel.tsx";
 import {
   TradingViewEconomicCalendar,
   isTradingViewAllowed,
@@ -324,7 +325,8 @@ export function BottomPanel({
           />
         )}
         {tab === "history" && <TradeHistoryTable accountId={accountId} />}
-        {tab === "journal" && (
+        {tab === "journal" && import.meta.env.VITE_OCD === "1" && <OcdJournalPanel />}
+        {tab === "journal" && import.meta.env.VITE_OCD !== "1" && (
           <TradeJournalPanel
             entries={journalEntries}
             isLoading={journalLoading}
