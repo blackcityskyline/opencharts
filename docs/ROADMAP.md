@@ -1510,32 +1510,47 @@ with `/api/symbols`; the journal uses them to value fills when a deal has no pnl
   trades that are not starred until under the limit, and write an audit row. Tests: a text
   file renamed `.png` is refused; a `../` in any field cannot leave the directory; the
   eviction order; the files and rows delete together. — `feat(ocd): journal attachments`
-- [ ] **42.7** Snapshot renderer, part 1 (new crate `server/crates/oc-render`; new
-  dependencies `tiny-skia`, `resvg` with its text support, `png` allowed by this step;
-  a font under SIL OFL committed with its license file in `server/assets/fonts/`).
-  `render_candles(candles, size, theme) -> Vec<u8>` (PNG): candles, price axis with nice
-  ticks, time axis labels in the given timezone. Deterministic golden tests: the output
-  for a captured BTCUSDT M5 fixture equals a committed golden PNG within a per-pixel
-  tolerance; sizes 1280×720 and 640×360. Report the PNG sizes in bytes and the peak
-  resident memory of one render. — `feat(render): candle chart png`
-- [ ] **42.8** Snapshot renderer, part 2. Overlays: entry, exit, SL, TP as horizontal
-  lines with labels and a marker on the entry and exit bars; footer `SYMBOL TF  YYYY-MM-DD
-  HH:MM:SS  UTC±hh:mm` from the arguments (never the server clock); an option for a fixed
-  window of N bars around the trade. Goldens for a long winner, a short loser and a trade
-  still open. If a PNG exceeds 120 KB at 1280×720, switch the encoder to a reduced palette
-  or JPEG (new dependency `image` allowed) and say which in the report. — `feat(render):
-  trade overlays and stamp`
-- [ ] **42.9** Auto-capture. Settings in kv `oc_journal_settings`: `autoShots` (default
-  off), `tfs` (default M5, M15, H1), `events` (entry, exit; default both), `window` (bars,
-  default 120), `timezone`, passed through validation. On a trade open and on close the
-  service renders each TF from the archive, falling back to a live candle fetch when the
-  archive misses the latest minutes, stores them as `kind=auto` attachments with `tf`
-  and `taken_at`; **one file per (symbol, tf, event time) shared by every account's trade**
-  (rows point to the same file; deleting a row never deletes a file another row uses). A
-  failed render never blocks the journal and is retried 3 times, then logged. Tests: two
-  accounts, one entry → 3 files, 6 rows; setting off → none; the stamp contains the
-  configured timezone; a render error leaves the trade intact. On the box report the time
-  and memory of one capture. — `feat(ocd): automatic trade screenshots`
+- [ ] **42.7** Frozen view state. The owner wants the screenshot to show what he saw: his
+  drawings and indicators, plus entry, take and stop. Drawings and indicator instances live
+  in the synced kv store (find the keys: `useChartDrawings.ts`, `instances.ts`); at the
+  moment a trade opens the server copies, as JSON into a new `trades.view_state` column
+  (migration `0018_view_state.sql`), the drawings of that symbol, the indicator instances
+  with their params, style, script source ids and intervals, the chart type, theme and
+  timezone. Max 256 KB, larger is truncated with a flag. Later edits of the live drawings
+  never change a stored view state. Tests: a trade stores the state; changing a drawing
+  afterwards leaves the stored state as it was; the size cap. — `feat(ocd): trade view
+  state frozen at entry`
+- [ ] **42.8** Offscreen chart capture in the browser. `src/lib/trade-capture.ts`:
+  `renderTradeImage({candles, tf, viewState, levels:{entry,stop?,take?,exit?}, size,
+  timezone, at}) → Blob (png)` using the real chart code (the same series, primitives,
+  drawing manager, indicator pipeline and SDK host as the visible chart) in a detached
+  container of a fixed size, devicePixelRatio 2, candles cut at the trade time `at` so the
+  image shows what was visible then, with horizontal lines and labels for entry, stop and
+  take, and a footer stamp `SYMBOL TF  YYYY-MM-DD HH:MM:SS  UTC±hh:mm` from the arguments
+  (never the browser clock). Drawings are anchored by time and price, so they render on
+  every timeframe. Tests on the real components: a view state with one trend line, one
+  rectangle, an SMA and an SDK script gives an offscreen chart holding exactly those
+  objects on M5 and on H1; the levels appear at the right prices; the blob is a valid PNG of
+  the requested size; the container is removed afterwards (no leaked DOM). Playwright e2e
+  with a golden image per timeframe (tolerance per pixel, goldens reviewed by looking at
+  them). Report the time of one render and the PNG size. — `feat(chart): offscreen trade
+  capture`
+- [ ] **42.9** Capture orchestration. Settings in kv `oc_journal_settings`: `autoShots`
+  (default off), `tfs` (2 to 4 timeframes, default M5, M15, H1), `events` (entry, exit;
+  default entry), `window` (bars, default 120), `timezone`; validated. When a trade opens
+  (and closes, if enabled) the server creates a capture request per trade
+  (`pending`, with the TF list and the frozen view state) and sends a `capture` message
+  over `/ws` to the client that placed the order, or else to the most recently active
+  client; the client renders each TF with 42.8 (candles from the archive or the candles
+  API) and uploads `kind=auto` attachments (`tf`, `taken_at`, `fidelity: "full"`).
+  **If no client is connected the request stays pending and is served when a client next
+  connects** (max age 48 h, then `expired`), using the stored view state, so the image still
+  shows the drawings as they were at entry. One file per (symbol, tf, event time) is shared
+  by all accounts' trades. A failed render is retried 3 times, then `failed` with the reason
+  in the journal. Tests with a fake ws client: the request reaches the active client; two
+  accounts, one entry → one set of files and two sets of rows; no client → pending, then
+  served on connect; an expired request is not served; a failing render marks `failed`
+  and the trade is intact. — `feat(journal): automatic trade screenshots`
 - [ ] **42.10** Journal UI, list and stats. Bottom-panel tab "Journal": an account
   selector (one, a group, all), filters from 42.3, a table (time, account, symbol, side,
   lots, entry, exit, net, R, tags, setup, rating), a stats strip from 42.5 with a small
@@ -1562,3 +1577,18 @@ with `/api/symbols`; the journal uses them to value fills when a deal has no pnl
   preset for MT5 history reports needs a real sample file: write `> blocked: need a sample
   MT5 history export from the owner` under this note for that part only and finish the
   generic importer. — `feat(ocd): journal csv import`
+- [ ] **42.14** Fallback snapshot renderer, part 1 (later; only for trades that no open terminal could capture) (new crate `server/crates/oc-render`; new
+  dependencies `tiny-skia`, `resvg` with its text support, `png` allowed by this step;
+  a font under SIL OFL committed with its license file in `server/assets/fonts/`).
+  `render_candles(candles, size, theme) -> Vec<u8>` (PNG): candles, price axis with nice
+  ticks, time axis labels in the given timezone. Deterministic golden tests: the output
+  for a captured BTCUSDT M5 fixture equals a committed golden PNG within a per-pixel
+  tolerance; sizes 1280×720 and 640×360. Report the PNG sizes in bytes and the peak
+  resident memory of one render. — `feat(render): candle chart png`
+- [ ] **42.15** Fallback snapshot renderer, part 2. Overlays: entry, exit, SL, TP as horizontal
+  lines with labels and a marker on the entry and exit bars; footer `SYMBOL TF  YYYY-MM-DD
+  HH:MM:SS  UTC±hh:mm` from the arguments (never the server clock); an option for a fixed
+  window of N bars around the trade. Goldens for a long winner, a short loser and a trade
+  still open. If a PNG exceeds 120 KB at 1280×720, switch the encoder to a reduced palette
+  or JPEG (new dependency `image` allowed) and say which in the report. — `feat(render):
+  trade overlays and stamp`
