@@ -11,7 +11,9 @@
 
 use std::str::FromStr;
 
-use chrono::{DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveTime, TimeZone, Utc};
+use chrono::{
+    DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveTime, TimeZone, Timelike, Utc,
+};
 use chrono_tz::Tz;
 use serde::Deserialize;
 
@@ -128,9 +130,25 @@ impl Session {
 /// Day of the week (0 = Monday) at `ts` in a named timezone. An unknown name
 /// falls back to UTC rather than failing the journal write. 42.4.
 pub fn weekday_in(timezone: &str, ts: i64) -> Option<i64> {
+    let at = local(timezone, ts)?;
+    Some(at.weekday().num_days_from_monday() as i64)
+}
+
+/// The local hour (0..23) at `ts`, for the journal's hour grouping. 42.5.
+pub fn hour_of_day_in(timezone: &str, ts: i64) -> Option<i64> {
+    let at = local(timezone, ts)?;
+    Some(at.hour() as i64)
+}
+
+/// The local month `YYYY-MM` at `ts`, for the journal's month grouping. 42.5.
+pub fn month_in(timezone: &str, ts: i64) -> Option<String> {
+    let at = local(timezone, ts)?;
+    Some(at.format("%Y-%m").to_string())
+}
+
+fn local(timezone: &str, ts: i64) -> Option<chrono::DateTime<chrono_tz::Tz>> {
     let tz: chrono_tz::Tz = timezone.parse().unwrap_or(chrono_tz::UTC);
-    let at = chrono::DateTime::<chrono::Utc>::from_timestamp(ts, 0)?;
-    Some(at.with_timezone(&tz).weekday().num_days_from_monday() as i64)
+    Some(chrono::DateTime::<chrono::Utc>::from_timestamp(ts, 0)?.with_timezone(&tz))
 }
 
 /// The configured sessions, in display order.

@@ -4,6 +4,7 @@
 pub mod alerts;
 pub mod broker;
 pub mod journal;
+pub mod journal_stats;
 pub mod manage;
 pub mod sessions;
 pub mod sizing;

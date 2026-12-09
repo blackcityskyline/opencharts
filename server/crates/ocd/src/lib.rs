@@ -427,6 +427,7 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/journal/trades/{id}/notes", post(journal_api::add_note))
         .route("/journal/notes/{id}", delete(journal_api::delete_note))
+        .route("/journal/stats", get(journal_api::stats))
         .route(
             "/journal/tags",
             get(journal_api::list_tags).post(journal_api::create_tag),

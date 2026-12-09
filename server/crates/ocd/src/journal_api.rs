@@ -238,6 +238,9 @@ pub struct TradeQuery {
     pub starred: Option<bool>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
+    /// `tag`, `session`, `weekday`, `hour`, `symbol`, `setup`, `account` or
+    /// `month`. Only `/stats` reads it.
+    pub group_by: Option<String>,
 }
 
 const SOURCES: [&str; 4] = ["broker", "manual", "import", "backtest"];
@@ -452,6 +455,138 @@ pub async fn get_trade(
         notes,
         attachments,
     }))
+}
+
+const GROUPS: [&str; 8] = [
+    "tag", "session", "weekday", "hour", "symbol", "setup", "account", "month",
+];
+
+/// `GET /api/journal/stats`: the same filters as the list, summarised, and
+/// optionally grouped. Open trades are excluded by `summarize`.
+pub async fn stats(
+    State(state): State<AppState>,
+    Query(query): Query<TradeQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let group_by = query.group_by.as_deref();
+    if let Some(group) = group_by {
+        if !GROUPS.contains(&group) {
+            return Err(bad("unknown groupBy"));
+        }
+    }
+    let (where_sql, binds) = where_of(&query)?;
+    let rows_sql = format!(
+        "SELECT id, account_id, opened_at, closed_at, gross, net, r_multiple, session, \
+         weekday, setup, symbol FROM trades WHERE {where_sql} ORDER BY opened_at, id"
+    );
+    let mut select = sqlx::query(&rows_sql);
+    for bind in &binds {
+        select = select.bind(bind);
+    }
+    let rows = select
+        .fetch_all(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+
+    // account id → timezone, for hour/month grouping.
+    let accounts: std::collections::HashMap<String, String> =
+        sqlx::query_as("SELECT id, timezone FROM accounts")
+            .fetch_all(&state.pool)
+            .await
+            .map_err(ApiError::internal)?
+            .into_iter()
+            .collect();
+    let tags: std::collections::HashMap<String, Vec<String>> = if group_by == Some("tag") {
+        let mut map: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        for row in sqlx::query(
+            "SELECT tt.trade_id, t.name FROM trade_tags tt JOIN tags t ON t.id = tt.tag_id",
+        )
+        .fetch_all(&state.pool)
+        .await
+        .map_err(ApiError::internal)?
+        {
+            map.entry(row.get::<String, _>(0))
+                .or_default()
+                .push(row.get::<String, _>(1));
+        }
+        map
+    } else {
+        std::collections::HashMap::new()
+    };
+
+    let mut trades = Vec::with_capacity(rows.len());
+    let mut grouped: std::collections::BTreeMap<String, Vec<oc_core::journal_stats::TradeResult>> =
+        std::collections::BTreeMap::new();
+    for row in rows {
+        let id: String = row.get("id");
+        let account: Option<String> = row.get("account_id");
+        let opened_at: i64 = row.get("opened_at");
+        let timezone = account
+            .as_deref()
+            .and_then(|account| accounts.get(account))
+            .map(String::as_str)
+            .unwrap_or("UTC");
+        let result = oc_core::journal_stats::TradeResult {
+            opened_at,
+            closed_at: row.get("closed_at"),
+            gross: row.get("gross"),
+            net: row.get("net"),
+            r_multiple: row.get("r_multiple"),
+        };
+        if let Some(group) = group_by {
+            let key = match group {
+                "tag" => {
+                    for tag in tags.get(&id).into_iter().flatten() {
+                        grouped.entry(tag.clone()).or_default().push(result.clone());
+                    }
+                    None
+                }
+                "account" => Some(account.clone().unwrap_or_else(|| "none".to_owned())),
+                "session" => Some(
+                    row.get::<Option<String>, _>("session")
+                        .unwrap_or_else(|| "none".to_owned()),
+                ),
+                "setup" => Some(
+                    row.get::<Option<String>, _>("setup")
+                        .unwrap_or_else(|| "none".to_owned()),
+                ),
+                "weekday" => Some(
+                    row.get::<Option<i64>, _>("weekday")
+                        .or_else(|| oc_core::sessions::weekday_in(timezone, opened_at))
+                        .map(|day| day.to_string())
+                        .unwrap_or_else(|| "none".to_owned()),
+                ),
+                "hour" => Some(
+                    oc_core::sessions::hour_of_day_in(timezone, opened_at)
+                        .map(|hour| hour.to_string())
+                        .unwrap_or_else(|| "none".to_owned()),
+                ),
+                "month" => Some(
+                    oc_core::sessions::month_in(timezone, opened_at)
+                        .unwrap_or_else(|| "none".to_owned()),
+                ),
+                _ => Some(row.get::<String, _>("symbol")),
+            };
+            if let Some(key) = key {
+                grouped.entry(key).or_default().push(result.clone());
+            }
+        }
+        trades.push(result);
+    }
+
+    let overall = oc_core::journal_stats::summarize(&trades);
+    let mut body = json!({ "stats": overall });
+    if let Some(group) = group_by {
+        let groups: Vec<Value> = grouped
+            .into_iter()
+            .map(|(key, trades)| {
+                json!({ "key": key, "stats": oc_core::journal_stats::summarize(&trades) })
+            })
+            .collect();
+        body["groupBy"] = json!(group);
+        body["groups"] = json!(groups);
+    }
+    Ok(Json(body))
 }
 
 #[derive(Deserialize)]

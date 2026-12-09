@@ -449,3 +449,98 @@ impl Bearer for Request<Body> {
         self
     }
 }
+
+#[tokio::test]
+async fn stats_summarise_the_filtered_trades_and_group_them() {
+    let (state, session) = seeded().await;
+    let body = list(&state, &session, "").await;
+    assert_eq!(body["total"], 5);
+
+    let stats = json(
+        call(
+            &state,
+            request(
+                Method::GET,
+                "/api/journal/stats?symbol=EURUSD",
+                None,
+                Some(&session),
+            ),
+        )
+        .await,
+    )
+    .await;
+    let stats = &stats["stats"];
+    assert_eq!(stats["count"], 2, "the open trade is not counted");
+    assert_eq!(stats["wins"], 1);
+    assert_eq!(stats["losses"], 1);
+    assert_eq!(stats["winRate"], 0.5);
+    let number = |value: &Value| value.as_f64().expect("number");
+    let near = |value: &Value, want: f64, field: &str| {
+        assert!(
+            (number(value) - want).abs() < 1e-6,
+            "{field} is {value}, expected {want}"
+        );
+    };
+    near(&stats["avgWin"], 500.0, "avgWin");
+    near(&stats["avgLoss"], -500.0, "avgLoss");
+    near(&stats["net"], 0.0, "net");
+    near(&stats["profitFactor"], 1.0, "profitFactor");
+    near(&stats["expectancy"], 0.0, "expectancy");
+    near(&stats["maxDrawdown"], 500.0, "maxDrawdown");
+    near(&stats["best"], 500.0, "best");
+    near(&stats["worst"], -500.0, "worst");
+    assert_eq!(stats["equity"].as_array().unwrap().len(), 2);
+
+    let grouped = json(
+        call(
+            &state,
+            request(
+                Method::GET,
+                "/api/journal/stats?groupBy=account",
+                None,
+                Some(&session),
+            ),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(grouped["groupBy"], "account");
+    let groups = grouped["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 3);
+    let acc_a = groups
+        .iter()
+        .find(|group| group["key"] == "acc-a")
+        .expect("acc-a");
+    assert_eq!(acc_a["stats"]["count"], 2);
+    assert_eq!(grouped["stats"]["count"], 4, "one trade is still open");
+
+    let empty = json(
+        call(
+            &state,
+            request(
+                Method::GET,
+                "/api/journal/stats?symbol=NAS100",
+                None,
+                Some(&session),
+            ),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(empty["stats"]["count"], 0);
+    assert_eq!(empty["stats"]["net"], 0.0);
+    assert_eq!(empty["stats"]["best"], Value::Null);
+    assert!(empty["stats"]["equity"].as_array().unwrap().is_empty());
+
+    let bad_group = call(
+        &state,
+        request(
+            Method::GET,
+            "/api/journal/stats?groupBy=colour",
+            None,
+            Some(&session),
+        ),
+    )
+    .await;
+    assert_eq!(bad_group.status(), StatusCode::BAD_REQUEST);
+}

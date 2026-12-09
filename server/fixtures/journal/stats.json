@@ -1,0 +1,77 @@
+{
+  "cases": [
+    {
+      "name": "mixed winners and losers",
+      "note": "Three closed trades: +300, -100, +50. Win rate 2/3, average win 175, average loss -100, net 250, expectancy 250/3 = 83.333333, profit factor 350/100 = 3.5. Equity after each close: 300, 200, 250; the trough is 200, so drawdown is 300 - 200 = 100.",
+      "trades": [
+        { "opened_at": 1, "closed_at": 10, "gross": 300.0, "net": 300.0, "r_multiple": 3.0 },
+        { "opened_at": 2, "closed_at": 20, "gross": -100.0, "net": -100.0, "r_multiple": -1.0 },
+        { "opened_at": 3, "closed_at": 30, "gross": 50.0, "net": 50.0, "r_multiple": 0.5 }
+      ],
+      "expected": {
+        "count": 3, "wins": 2, "losses": 1, "winRate": 0.6666666666666666,
+        "avgWin": 175.0, "avgLoss": -100.0, "avgR": 0.8333333333333334,
+        "expectancy": 83.33333333333333, "profitFactor": 3.5,
+        "gross": 250.0, "net": 250.0, "maxDrawdown": 100.0,
+        "best": 300.0, "worst": -100.0
+      }
+    },
+    {
+      "name": "all winners",
+      "note": "+10 and +20: win rate 1, average win 15, net 30, no losing trade so profit factor is absent, drawdown 0, best 20, worst 10.",
+      "trades": [
+        { "opened_at": 1, "closed_at": 10, "gross": 10.0, "net": 10.0, "r_multiple": 1.0 },
+        { "opened_at": 2, "closed_at": 20, "gross": 20.0, "net": 20.0, "r_multiple": 2.0 }
+      ],
+      "expected": {
+        "count": 2, "wins": 2, "losses": 0, "winRate": 1.0,
+        "avgWin": 15.0, "avgLoss": 0.0, "avgR": 1.5,
+        "expectancy": 15.0, "profitFactor": null,
+        "gross": 30.0, "net": 30.0, "maxDrawdown": 0.0,
+        "best": 20.0, "worst": 10.0
+      }
+    },
+    {
+      "name": "breakeven trade",
+      "note": "A 0 net is neither a win nor a loss: count 2, wins 1, losses 0, net 40, profit factor absent, average loss 0, best 40, worst 0.",
+      "trades": [
+        { "opened_at": 1, "closed_at": 10, "gross": 40.0, "net": 40.0, "r_multiple": 4.0 },
+        { "opened_at": 2, "closed_at": 20, "gross": 0.0, "net": 0.0, "r_multiple": 0.0 }
+      ],
+      "expected": {
+        "count": 2, "wins": 1, "losses": 0, "winRate": 0.5,
+        "avgWin": 40.0, "avgLoss": 0.0, "avgR": 2.0,
+        "expectancy": 20.0, "profitFactor": null,
+        "gross": 40.0, "net": 40.0, "maxDrawdown": 0.0,
+        "best": 40.0, "worst": 0.0
+      }
+    },
+    {
+      "name": "no trades",
+      "note": "Empty input: every count is 0, every money field 0, best/worst and profit factor absent, equity empty. Nothing is NaN.",
+      "trades": [],
+      "expected": {
+        "count": 0, "wins": 0, "losses": 0, "winRate": 0.0,
+        "avgWin": 0.0, "avgLoss": 0.0, "avgR": 0.0,
+        "expectancy": 0.0, "profitFactor": null,
+        "gross": 0.0, "net": 0.0, "maxDrawdown": 0.0,
+        "best": null, "worst": null
+      }
+    },
+    {
+      "name": "loss then partial recovery",
+      "note": "-200 then +50: equity 0 after the first close is the peak, dipping to -200; drawdown 200. Average loss -200, average win 50, profit factor 0.25.",
+      "trades": [
+        { "opened_at": 1, "closed_at": 10, "gross": -200.0, "net": -200.0, "r_multiple": -2.0 },
+        { "opened_at": 2, "closed_at": 20, "gross": 50.0, "net": 50.0, "r_multiple": 0.5 }
+      ],
+      "expected": {
+        "count": 2, "wins": 1, "losses": 1, "winRate": 0.5,
+        "avgWin": 50.0, "avgLoss": -200.0, "avgR": -0.75,
+        "expectancy": -75.0, "profitFactor": 0.25,
+        "gross": -150.0, "net": -150.0, "maxDrawdown": 200.0,
+        "best": 50.0, "worst": -200.0
+      }
+    }
+  ]
+}
