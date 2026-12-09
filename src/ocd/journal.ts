@@ -133,6 +133,12 @@ export const journalApi = {
   stats: (filters: JournalFilters = {}, baseUrl = ocdBaseUrl()) =>
     get<StatsResponse>("stats", filters, baseUrl),
   tags: (baseUrl = ocdBaseUrl()) => get<JournalTag[]>("tags", {}, baseUrl),
+  previewImport: (csv: string, baseUrl = ocdBaseUrl()) =>
+    send<ImportPreview>("import/preview", "POST", { csv }, baseUrl),
+  importCsv: (
+    body: { csv: string; mapping: ImportMapping; accountId?: string },
+    baseUrl = ocdBaseUrl(),
+  ) => send<ImportReport>("import", "POST", body, baseUrl),
   detail: (id: string, baseUrl = ocdBaseUrl()) =>
     get<JournalDetail>(`trades/${encodeURIComponent(id)}`, {}, baseUrl),
   patch: (id: string, body: PatchTradeInput, baseUrl = ocdBaseUrl()) =>
@@ -208,6 +214,37 @@ export interface JournalDetail extends JournalTrade {
   fills: JournalFill[];
   notes: JournalNote[];
   attachments: JournalAttachment[];
+}
+
+export interface ImportMapping {
+  time?: string;
+  symbol?: string;
+  side?: string;
+  lots?: string;
+  entry?: string;
+  exit?: string;
+  pnl?: string;
+  commission?: string;
+}
+
+export interface ImportPreview {
+  headers: string[];
+  rows: string[][];
+  mapping: ImportMapping;
+  saved: boolean;
+}
+
+export interface ImportRowError {
+  row: number;
+  message: string;
+}
+
+export interface ImportReport {
+  imported: number;
+  skipped: number;
+  failed: number;
+  errors: ImportRowError[];
+  preset: boolean;
 }
 
 export interface PatchTradeInput {

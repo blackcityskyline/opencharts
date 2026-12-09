@@ -24,7 +24,7 @@ fn journal(state: &AppState) -> JournalService {
     JournalService::new(state.pool.clone()).with_captures(state.captures())
 }
 
-fn bad(message: impl Into<String>) -> ApiError {
+pub(crate) fn bad(message: impl Into<String>) -> ApiError {
     ApiError::new(StatusCode::BAD_REQUEST, "bad_request", message)
 }
 

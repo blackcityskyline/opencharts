@@ -1,0 +1,272 @@
+//! 42.13 — journal CSV import: preview, mapping, idempotency and the report.
+
+use std::net::SocketAddr;
+
+use axum::{
+    body::{to_bytes, Body},
+    extract::ConnectInfo,
+    http::{header, Method, Request, StatusCode},
+    response::Response,
+};
+use ocd::{app, db, AppState};
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+fn request(method: Method, uri: &str, body: Option<Vec<u8>>, token: Option<&str>) -> Request<Body> {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if body.is_some() {
+        builder = builder.header(header::CONTENT_TYPE, "application/json");
+    }
+    if let Some(token) = token {
+        builder = builder.header(header::COOKIE, format!("ocd_session={token}"));
+    }
+    let mut request = builder
+        .body(body.map_or_else(Body::empty, Body::from))
+        .expect("request");
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
+    request
+}
+
+async fn call(state: &AppState, request: Request<Body>) -> Response {
+    app(state.clone()).oneshot(request).await.expect("router")
+}
+
+async fn json(response: Response) -> (StatusCode, Value) {
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 4 * 1024 * 1024)
+        .await
+        .expect("body");
+    (
+        status,
+        serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| json!({ "raw": String::from_utf8_lossy(&bytes) })),
+    )
+}
+
+async fn login(state: &AppState) -> String {
+    let response = call(
+        state,
+        request(
+            Method::POST,
+            "/api/login",
+            Some(json!({ "password": "secret" }).to_string().into_bytes()),
+            None,
+        ),
+    )
+    .await;
+    response
+        .headers()
+        .get(header::SET_COOKIE)
+        .expect("set-cookie")
+        .to_str()
+        .expect("ascii")
+        .split(';')
+        .next()
+        .expect("cookie pair")
+        .strip_prefix("ocd_session=")
+        .expect("cookie name")
+        .to_owned()
+}
+
+const GENERIC: &str = "time,symbol,side,lots,entry,exit,pnl,commission\n\
+2023-11-14 22:13:20,EURUSD,buy,1.0,1.10000,1.12000,300,-2\n\
+1700000000,EURUSD,sell,0.5,1.10000,1.09000,50,-1\n";
+
+fn mapping() -> Value {
+    json!({
+        "time": "time",
+        "symbol": "symbol",
+        "side": "side",
+        "lots": "lots",
+        "entry": "entry",
+        "exit": "exit",
+        "pnl": "pnl",
+        "commission": "commission",
+    })
+}
+
+async fn post(state: &AppState, path: &str, body: Value, session: &str) -> (StatusCode, Value) {
+    json(
+        call(
+            state,
+            request(
+                Method::POST,
+                path,
+                Some(body.to_string().into_bytes()),
+                Some(session),
+            ),
+        )
+        .await,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn preview_reads_the_header_and_guesses_the_mapping() {
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    let session = login(&state).await;
+    let (status, body) = post(
+        &state,
+        "/api/journal/import/preview",
+        json!({ "csv": GENERIC }),
+        &session,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["headers"][0], "time");
+    assert_eq!(body["headers"][7], "commission");
+    assert_eq!(body["rows"].as_array().expect("rows").len(), 2);
+    assert_eq!(body["rows"][0][0], "2023-11-14 22:13:20");
+    assert_eq!(body["mapping"]["pnl"], "pnl");
+    assert_eq!(body["saved"], false);
+}
+
+#[tokio::test]
+async fn importing_twice_adds_nothing_and_keeps_the_preset() {
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    let session = login(&state).await;
+
+    let (status, report) = post(
+        &state,
+        "/api/journal/import",
+        json!({ "csv": GENERIC, "mapping": mapping() }),
+        &session,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["imported"], 2);
+    assert_eq!(report["skipped"], 0);
+    assert_eq!(report["failed"], 0);
+    assert_eq!(report["preset"], true);
+
+    let (_, list) = json(
+        call(
+            &state,
+            request(
+                Method::GET,
+                "/api/journal/trades?source=import",
+                None,
+                Some(&session),
+            ),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(list["total"], 2);
+    for trade in list["trades"].as_array().expect("trades") {
+        assert_eq!(trade["source"], "import");
+        assert_eq!(trade["status"], "closed");
+        let entry = trade["entryAvg"].as_f64().expect("entry");
+        assert!((entry - 1.1).abs() < 1e-9);
+        let net = trade["net"].as_f64().expect("net");
+        let gross = trade["gross"].as_f64().expect("gross");
+        let commission = trade["commission"].as_f64().expect("commission");
+        assert!((net - (gross + commission)).abs() < 1e-9);
+    }
+
+    let (status, second) = post(
+        &state,
+        "/api/journal/import",
+        json!({ "csv": GENERIC, "mapping": mapping() }),
+        &session,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(second["imported"], 0);
+    assert_eq!(second["skipped"], 2);
+
+    let (_, preview) = post(
+        &state,
+        "/api/journal/import/preview",
+        json!({ "csv": GENERIC }),
+        &session,
+    )
+    .await;
+    assert_eq!(preview["saved"], true);
+    assert_eq!(preview["mapping"], mapping());
+}
+
+#[tokio::test]
+async fn a_bad_row_is_reported_and_the_others_import() {
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    let session = login(&state).await;
+    let csv = "time,symbol,side,lots,entry,exit,pnl,commission\n\
+2023-11-14 22:13:20,EURUSD,buy,1.0,1.10000,1.12000,300,0\n\
+not a time,EURUSD,buy,1.0,1.10000,1.12000,300,0\n\
+2023-11-14 22:13:20,EURUSD,sideways,1.0,1.10000,1.12000,300,0\n\
+2023-11-14 22:13:20,EURUSD,buy,zero,1.10000,1.12000,300,0\n";
+
+    let (status, report) = post(
+        &state,
+        "/api/journal/import",
+        json!({ "csv": csv, "mapping": mapping() }),
+        &session,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["imported"], 1);
+    assert_eq!(report["failed"], 3);
+    let errors = report["errors"].as_array().expect("errors");
+    assert_eq!(errors.len(), 3);
+    assert_eq!(errors[0]["row"], 3);
+    assert_eq!(errors[1]["row"], 4);
+    assert_eq!(errors[2]["row"], 5);
+    assert!(errors[0]["message"]
+        .as_str()
+        .expect("message")
+        .contains("time"));
+}
+
+#[tokio::test]
+async fn the_account_is_part_of_the_idempotency_key() {
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    let session = login(&state).await;
+    sqlx::query(
+        "INSERT INTO accounts (id, label, platform, mode, group_name, tags, policy_note, \
+         created_at) VALUES ('acc', 'Practice', 'oanda', 'demo', 'Prop', '[]', '', 1)",
+    )
+    .execute(&state.pool)
+    .await
+    .expect("account");
+
+    for (index, account) in ["acc", "acc", "other"].iter().enumerate() {
+        let (status, report) = post(
+            &state,
+            "/api/journal/import",
+            json!({ "csv": GENERIC, "mapping": mapping(), "accountId": account }),
+            &session,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let expected = [2, 0, 2][index];
+        assert_eq!(report["imported"], expected, "{account}: {report}");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_row_does_not_roll_back_the_good_ones() {
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    let session = login(&state).await;
+    let csv = "time,symbol,side,lots,entry,exit,pnl,commission\n\
+2023-11-14 22:13:20,EURUSD,buy,1.0,1.10000,1.12000,300,0\n\
+broken,EURUSD,buy,1.0,1.10000,1.12000,300,0\n";
+    let (_, report) = post(
+        &state,
+        "/api/journal/import",
+        json!({ "csv": csv, "mapping": mapping() }),
+        &session,
+    )
+    .await;
+    assert_eq!(report["imported"], 1);
+    let (_, list) = json(
+        call(
+            &state,
+            request(Method::GET, "/api/journal/trades", None, Some(&session)),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(list["total"], 1);
+}

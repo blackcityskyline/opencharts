@@ -19,6 +19,7 @@ import {
 } from "../../ocd/journal.ts";
 import { accountsApi, type OcdAccount } from "../../ocd/trading.ts";
 import { TradeDetailDrawer } from "./TradeDetailDrawer.tsx";
+import { JournalImportDialog } from "./JournalImportDialog.tsx";
 
 const GROUPINGS = ["none", "tag", "session", "weekday", "hour", "symbol", "setup", "account", "month"] as const;
 
@@ -141,6 +142,8 @@ export function OcdJournalPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }
   const [to, setTo] = useState("");
   const [groupBy, setGroupBy] = useState<(typeof GROUPINGS)[number]>("none");
   const [openTrade, setOpenTrade] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [version, setVersion] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -204,7 +207,7 @@ export function OcdJournalPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }
     return () => {
       cancelled = true;
     };
-  }, [filters, baseUrl]);
+  }, [filters, baseUrl, version]);
 
   const download = async (format: "obsidian" | "csv"): Promise<void> => {
     try {
@@ -318,6 +321,13 @@ export function OcdJournalPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }
           className={selectClass}
         />
         <div className="ml-auto flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setImporting(true)}
+            className="rounded border border-border px-2 py-0.5 text-[11px] text-foreground hover:bg-secondary"
+          >
+            Import CSV
+          </button>
           <button
             type="button"
             onClick={() => void download("obsidian")}
@@ -448,6 +458,14 @@ export function OcdJournalPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }
         {total} trade{total === 1 ? "" : "s"}
         {total > trades.length ? ` · showing ${trades.length}` : ""}
       </div>
+      {importing && (
+        <JournalImportDialog
+          baseUrl={baseUrl}
+          accountId={account === "all" || account.startsWith("group:") ? undefined : account}
+          onClose={() => setImporting(false)}
+          onImported={() => setVersion((value) => value + 1)}
+        />
+      )}
       <TradeDetailDrawer
         key={openTrade ?? "none"}
         tradeId={openTrade}
