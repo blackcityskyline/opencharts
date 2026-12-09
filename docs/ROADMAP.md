@@ -1251,7 +1251,6 @@ spike step that finds the variables missing writes `> blocked:` and the agent mo
   `docs/PLATFORMS.md` with facts and the capability flags. No trading calls. —
   `docs(tradelocker): read-only spike`
 
-  > blocked: `deploy/.env.api` has no `OCD_SPIKE_TRADELOCKER_*`; the owner must supply them.
 - [ ] **36.3** DXtrade read-only spike (`OCD_SPIKE_DXTRADE_{LOGIN,PASSWORD,BASE_URL}`):
   login, ping keep-alive, accounts and metrics, the `/md` WebSocket and the account
   metrics push (equity, drawdown, margin), history query, observed rate limits.
