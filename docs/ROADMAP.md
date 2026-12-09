@@ -1083,6 +1083,13 @@ messages are ever sent.
   redacted). Tests parse the fixtures; a fake WebSocket server test covers auth order
   and the refresh path. — `feat(ocd): ctrader client`
   > blocked: no OCD_CTRADER_* keys in deploy/.env.api on the box (checked 2026-12-08); 31.1 (docs/CTRADER.md) is done, the feed waits for the owner's Pepperstone demo credentials
+  > hint: read `docs/CTRADER.md` → "Reference material" first. Check every message and
+  > field against `spotware/openapi-proto-messages` (clone it into a temp dir outside the
+  > repo); compare auth, heartbeat and reconnect with `spotware/OpenAPI.Net`; prove the
+  > credentials with a throwaway `OpenApiPy` script before the Rust client. Decide JSON
+  > over WebSocket versus protobuf over TCP (prost) after that reading and write the choice
+  > and the reason into `docs/CTRADER.md`. Do not copy code or text from `ctrader-skills`
+  > (proprietary).
 - [ ] **31.3** Symbols and candles: `GetSymbolsList` mapped to our `VenueSymbol`
   (id `ctrader:<name>`, tick size from digits), `GetTrendbars` → candles for the
   timeframes we serve, history paging, scaling checked against a fixture. Test: the
@@ -1437,3 +1444,13 @@ roadmap's step numbers. Findings that need work:
   37.1 (the diff points at `src/terminal/context.tsx` and the `ocd-storage` merge; name the
   exact functions). Write them into `docs/diagnostics/2026-12-09-sections-36-39.md`. —
   `docs(diagnostics): sections 36-39 acceptance numbers`
+
+## 41. cTrader MCP spike (can run without owner credentials)
+
+- [ ] **41.1** Report only, no product code. Read what Spotware's cTrader MCP servers
+  (local and remote HTTP, see `spotware/ctrader-skills` readme and the cTrader help
+  centre) expose and how they authenticate; write `docs/spikes/ctrader-mcp.md`: tools and
+  their inputs, auth, whether they work with a demo account, rate and usage limits, whether
+  an Open API application is required, and a recommendation: second route for trading,
+  reference for our own MCP surface, or ignore. No credentials needed; if something
+  requires them, state exactly what and stop there. — `docs(spike): ctrader mcp servers`

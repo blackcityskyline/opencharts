@@ -232,3 +232,30 @@ the account permits it.
 - Whether `2131.trendbar` is empty without a live-trendbar subscription. The
   docs say it comes with one; 31.4 only needs `bid`/`ask`, so if it is empty we
   ignore the field rather than adding the subscription.
+
+
+## Reference material (read before writing or changing the client)
+
+Official Spotware repositories, https://github.com/spotware. Read them, do not guess.
+
+| Repo | Use |
+|---|---|
+| `openapi-proto-messages` (MIT) | **Source of truth** for message and field names and types: `OpenApiCommonMessages.proto`, `OpenApiCommonModelMessages.proto`, `OpenApiMessages.proto`, `OpenApiModelMessages.proto`. Every message in the table above is checked against it. |
+| `OpenAPI.Net` (C#) | Most complete reference client: auth order, heartbeat, reconnect, error handling. Compare our flow with it. |
+| `OpenApiPy` (MIT, `pip install ctrader-open-api`) | Quick manual checks: a throwaway script that gets the account list, symbols and a few trendbars proves the credentials before the Rust client exists. Never a runtime dependency. |
+| `connect-ts-api`, `connect-js-*`, `connect-nodejs-samples` | Protocol behaviour in TS/JS; examples of subscriptions and trendbars. |
+| `ctrader-open-api-v2-java-example`, `connect-java-*`, `openapi-blazor-wasm-sample` | Full flows end to end. |
+| `Open-API-Charting-Library` | How they turn trendbars into a chart (deltas, scaling). |
+| `ctrader-telegram-bot` | A working trading bot on the same API, for the order flow. |
+| `ctrader-skills` (**proprietary**, Spotware EULA) | Two agent skills: `ctrader-cli` and `ctrader-mcp-servers` (units and encoding, pip math, position sizing helpers). Read for ideas and cross-checks; **do not copy its text or code** into this repository. |
+| `ctrader-console-docker` | Running cTrader cBots in Docker; not used now, relevant to hosting automation later. |
+
+Not used: FIX repos, cAlgo/cBot samples, mobile samples.
+
+### cTrader MCP servers (to investigate, not built yet)
+
+Spotware ships MCP servers for cTrader (a local one and a remote HTTP one, per the
+`ctrader-skills` readme). Before the order side of section 31/36 is designed, a spike
+reads what they expose (accounts, positions, orders, market data) and what they need for
+auth, and decides whether we use them as a second route next to the Open API client or
+only as a reference for the AI surface (`PRODUCT_ROADMAP.md`, phase 5).
