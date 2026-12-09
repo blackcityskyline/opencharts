@@ -9,6 +9,7 @@ import {
   CalendarDays,
   ChevronDown,
   Circle,
+  ClipboardList,
   Clock,
   Crosshair,
   Equal,
@@ -98,7 +99,7 @@ export interface ChartToolbarProps {
   drawings: DrawingLine[];
   onClearDrawings: () => void;
   rightPanel: string;
-  onRightPanel: (p: "order" | "dom" | "watchlist" | "alerts" | "news" | "tv-analysis") => void;
+  onRightPanel: (p: "order" | "dom" | "positions" | "watchlist" | "alerts" | "news" | "tv-analysis") => void;
   showRightPanel: boolean;
   onToggleRightPanel: () => void;
   tick?: { bid: number; ask: number; timestamp: number };
@@ -478,7 +479,7 @@ export function ChartToolbarTools({
   // Choosing a panel must also show it: with the side panel hidden these
   // buttons used to set the selection and change nothing on screen.
   const pickPanel = (
-    panel: "order" | "dom" | "watchlist" | "alerts" | "news" | "tv-analysis",
+    panel: "order" | "dom" | "positions" | "watchlist" | "alerts" | "news" | "tv-analysis",
   ) => {
     onRightPanel(panel);
     if (!showRightPanel) onToggleRightPanel();
@@ -570,6 +571,12 @@ export function ChartToolbarTools({
         tooltip="Depth of Market"
         active={showRightPanel && rightPanel === "dom"}
         onClick={() => pickPanel("dom")}
+      />
+      <ToolButton
+        icon={ClipboardList}
+        tooltip="Positions"
+        active={showRightPanel && rightPanel === "positions"}
+        onClick={() => pickPanel("positions")}
       />
       <ToolButton
         icon={Star}

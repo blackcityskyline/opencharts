@@ -28,6 +28,8 @@ export interface TradingPrefs {
   plan: string;
   /** Show the order table before sending, even for one account. */
   confirm: boolean;
+  /** The share a "close half" button takes. */
+  partialPct: number;
 }
 
 export const DEFAULT_PREFS: TradingPrefs = {
@@ -39,6 +41,7 @@ export const DEFAULT_PREFS: TradingPrefs = {
   step: 0.5,
   plan: "",
   confirm: true,
+  partialPct: 50,
 };
 
 /** The default step for a risk mode: percent points, currency, or lots. */

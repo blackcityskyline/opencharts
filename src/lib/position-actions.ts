@@ -1,0 +1,93 @@
+/**
+ * The calls behind the positions panel (docs/ROADMAP.md → 44.8).
+ *
+ * One function per action, each a single request on the trading routes; the
+ * caller refreshes the store afterwards. Sending an `X-OCD-Account` header is
+ * what tells the server which account the row belongs to.
+ */
+
+export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+
+async function call(
+  path: string,
+  account: string,
+  init: RequestInit,
+  fetchImpl: FetchLike,
+): Promise<void> {
+  const response = await fetchImpl(`/api/trading${path}`, {
+    credentials: "include",
+    ...init,
+    headers: {
+      ...(init.body ? { "content-type": "application/json" } : {}),
+      "x-ocd-account": account,
+    },
+  });
+  if (response.ok) return;
+  const payload = (await response.json().catch(() => null)) as { error?: { message?: string } } | null;
+  throw new Error(payload?.error?.message ?? `Request failed (${response.status})`);
+}
+
+export function closePosition(
+  account: string,
+  positionId: string,
+  lots: number | null,
+  fetchImpl: FetchLike = fetch,
+): Promise<void> {
+  return call(
+    `/positions/${encodeURIComponent(positionId)}/close`,
+    account,
+    { method: "POST", body: JSON.stringify(lots == null ? {} : { lots }) },
+    fetchImpl,
+  );
+}
+
+export function moveToBreakEven(
+  account: string,
+  positionId: string,
+  entry: number,
+  fetchImpl: FetchLike = fetch,
+): Promise<void> {
+  return call(
+    `/orders/${encodeURIComponent(positionId)}`,
+    account,
+    { method: "PATCH", body: JSON.stringify({ stop: entry }) },
+    fetchImpl,
+  );
+}
+
+export function cancelOrder(
+  account: string,
+  orderId: string,
+  fetchImpl: FetchLike = fetch,
+): Promise<void> {
+  return call(`/orders/${encodeURIComponent(orderId)}`, account, { method: "DELETE" }, fetchImpl);
+}
+
+const DAY_KEY = "oc_trading_day_start";
+
+/** The balance at the start of the day, per account, for the day P&L. */
+export function dayStartBalances(
+  balances: Record<string, number>,
+  now = new Date(),
+): Record<string, number> {
+  const day = now.toISOString().slice(0, 10);
+  let stored: { day?: string; balances?: Record<string, number> } = {};
+  try {
+    stored = JSON.parse(localStorage.getItem(DAY_KEY) ?? "{}") as typeof stored;
+  } catch {
+    stored = {};
+  }
+  if (stored.day !== day || !stored.balances) {
+    stored = { day, balances: { ...balances } };
+    try {
+      localStorage.setItem(DAY_KEY, JSON.stringify(stored));
+    } catch {
+      // Blocked storage: today's start equals the live balance.
+    }
+    return { ...balances };
+  }
+  for (const [account, balance] of Object.entries(balances)) {
+    if (stored.balances[account] == null) stored.balances[account] = balance;
+  }
+  return stored.balances;
+}

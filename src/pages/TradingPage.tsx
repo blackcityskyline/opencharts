@@ -21,6 +21,7 @@ import { AlertDialog } from "./trading/IndicatorLegends.tsx";
 import { toggleReplayArming } from "./trading/replay-actions.ts";
 import { ReplayTransport } from "./trading/ReplayTransport.tsx";
 import { WatchlistPanel } from "./trading/WatchlistPanel.tsx";
+import { PositionsPanel } from "./trading/PositionsPanel.tsx";
 import { hexToHslTriplet } from "./trading/utils.ts";
 
 /**
@@ -128,7 +129,7 @@ export function TradingPage() {
     "positions" | "orders" | "history" | "journal" | "calendar" | "news"
   >("positions");
   const [rightPanel, setRightPanel] = useState<
-    "order" | "dom" | "watchlist" | "alerts" | "news" | "tv-analysis"
+    "order" | "dom" | "positions" | "watchlist" | "alerts" | "news" | "tv-analysis"
   >("order");
   /** Alert the side panel is editing; the dialog is shared with the legend. */
   const [editingAlert, setEditingAlert] = useState<{ uid: string; id: string } | null>(null);
@@ -360,6 +361,18 @@ export function TradingPage() {
               />
             )}
             {rightPanel === "dom" && <DOMPanel symbol={selectedSymbol} tick={tick} />}
+            {rightPanel === "positions" && (
+              <PositionsPanel
+                prices={Object.fromEntries(
+                  Object.entries(ticks).map(([id, row]) => [id, (row.bid + row.ask) / 2]),
+                )}
+                specs={Object.fromEntries(
+                  symbols.map((row) => [row.id, { tickSize: row.tickSize, tickValue: row.tickValue }]),
+                )}
+                symbol={selectedSymbol}
+                onSelectSymbol={setSelectedSymbol}
+              />
+            )}
             {rightPanel === "watchlist" && (
               <WatchlistPanel
                 symbols={symbols}
