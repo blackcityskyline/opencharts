@@ -131,6 +131,17 @@ async fn no_route_or_log_line_contains_a_stored_secret() {
         (Method::GET, "/api/symbols", None),
         (Method::GET, "/api/quotes", None),
         (Method::GET, "/api/kv", None),
+        (Method::GET, "/api/accounts", None),
+        (
+            Method::POST,
+            "/api/accounts",
+            Some(json!({
+                "label": "Probe",
+                "platform": "ctrader",
+                "mode": "demo",
+                "credential": PLAINTEXT,
+            })),
+        ),
         (Method::PUT, "/api/kv/leak_probe", Some(json!({"value": "not-a-secret"}))),
         (Method::GET, "/api/kv/leak_probe", None),
         (Method::DELETE, "/api/kv/leak_probe", None),

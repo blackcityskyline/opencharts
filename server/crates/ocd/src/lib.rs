@@ -1,3 +1,4 @@
+pub mod accounts;
 pub mod alerts;
 pub mod archive;
 pub mod auth;
@@ -98,6 +99,9 @@ pub struct AppState {
     sessions: oc_core::sessions::Sessions,
     /// `None` until `main` opens `OCD_MASTER_KEY_FILE` (39.1).
     secrets: Option<Arc<secrets::SecretStore>>,
+    /// Builds a platform adapter for `POST /api/accounts/:id/test` (39.2).
+    /// Empty until a real platform adapter exists; tests install a fake.
+    adapters: Option<accounts::AdapterFactory>,
 }
 
 /// The newest tick per symbol, and nothing else. Publishing overwrites, so a
@@ -187,6 +191,7 @@ impl AppState {
             archive: archive::BackfillConfig::default(),
             sessions: oc_core::sessions::Sessions::defaults(),
             secrets: None,
+            adapters: None,
         }
     }
 
@@ -218,6 +223,15 @@ impl AppState {
 
     pub fn secrets(&self) -> Option<Arc<secrets::SecretStore>> {
         self.secrets.clone()
+    }
+
+    pub fn with_adapters(mut self, adapters: Option<accounts::AdapterFactory>) -> Self {
+        self.adapters = adapters;
+        self
+    }
+
+    pub fn adapters(&self) -> Option<accounts::AdapterFactory> {
+        self.adapters.clone()
     }
 
     /// Symbols the price stream should cover: `OCD_SYMBOLS` ∪ tab interest.
@@ -353,6 +367,14 @@ pub fn app(state: AppState) -> Router {
         .route("/me", get(auth::me))
         .route("/kv", get(kv::list))
         .route("/kv/{key}", get(kv::get).put(kv::put).delete(kv::delete))
+        .route("/accounts", get(accounts::list).post(accounts::create))
+        .route(
+            "/accounts/{id}",
+            get(accounts::get_one)
+                .patch(accounts::patch)
+                .delete(accounts::remove),
+        )
+        .route("/accounts/{id}/test", post(accounts::test))
         .route("/symbols", get(market::symbols))
         .route("/candles", get(market::candles))
         .route("/archive/candles", get(archive::candles))

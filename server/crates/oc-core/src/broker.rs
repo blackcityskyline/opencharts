@@ -229,6 +229,10 @@ pub enum BrokerEvent {
 }
 
 pub trait BrokerAdapter {
+    /// Probe the platform with the credentials this adapter was built from.
+    /// The error text is shown to the owner, so it must never contain the
+    /// credential itself (39.2).
+    fn test_connection(&mut self) -> Result<(), String>;
     fn capabilities(&self) -> Capabilities;
     fn accounts(&self) -> Vec<Account>;
     fn balance(&self, account: &str) -> Option<Balance>;
@@ -482,6 +486,11 @@ impl PaperBroker {
 }
 
 impl BrokerAdapter for PaperBroker {
+    fn test_connection(&mut self) -> Result<(), String> {
+        // Paper trading has nothing to authenticate against.
+        Ok(())
+    }
+
     fn capabilities(&self) -> Capabilities {
         self.capabilities
     }

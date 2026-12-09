@@ -150,6 +150,16 @@ impl SecretStore {
         Ok(id)
     }
 
+    /// Remove a row, used when an account is deleted or its credential is
+    /// replaced. A missing id is not an error.
+    pub async fn delete(&self, id: &str) -> Result<(), SecretError> {
+        sqlx::query("DELETE FROM secrets WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Decrypt one row. `None` means "no such id"; a bad tag is an error, not
     /// an empty secret.
     pub async fn get(&self, id: &str) -> Result<Option<String>, SecretError> {
