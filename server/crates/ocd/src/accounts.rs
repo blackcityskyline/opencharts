@@ -11,13 +11,41 @@ use std::sync::Arc;
 use axum::{
     extract::{Path, State},
     http::StatusCode,
-    Json,
+    Extension, Json,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::SqlitePool;
 
-use crate::{auth::ApiError, now_seconds, AppState};
+use crate::{
+    audit,
+    auth::{ApiError, AuthInfo},
+    now_seconds, AppState,
+};
+
+/// One audit row per change; a failed write must not undo the change the owner
+/// asked for, so the error is logged and dropped.
+async fn log(
+    state: &AppState,
+    auth: Option<&AuthInfo>,
+    action: &str,
+    account: &str,
+    detail: serde_json::Value,
+    result: &str,
+) {
+    if let Err(error) = audit::record(
+        &state.pool,
+        &audit::actor(auth),
+        action,
+        Some(account),
+        detail,
+        result,
+    )
+    .await
+    {
+        tracing::warn!("audit write failed for {action}: {error}");
+    }
+}
 
 /// `platform, credential` → a live adapter. There is no real adapter yet
 /// (36.2–36.5 are blocked on platform keys), so `main` leaves this empty and
@@ -249,6 +277,7 @@ pub async fn get_one(
 
 pub async fn create(
     State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
     Json(body): Json<CreateBody>,
 ) -> Result<Json<AccountView>, ApiError> {
     validate(&body.label, &body.platform, &body.mode)?;
@@ -284,11 +313,21 @@ pub async fn create(
     .await
     .map_err(ApiError::internal)?;
 
+    log(
+        &state,
+        auth.as_ref().map(|Extension(info)| info),
+        "account.create",
+        &id,
+        json!({ "label": body.label, "platform": body.platform, "mode": body.mode }),
+        "ok",
+    )
+    .await;
     Ok(Json(AccountView::from(require(&state.pool, &id).await?)))
 }
 
 pub async fn patch(
     State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
     Path(id): Path<String>,
     Json(body): Json<PatchBody>,
 ) -> Result<Json<AccountView>, ApiError> {
@@ -334,11 +373,27 @@ pub async fn patch(
         store.delete(&old).await.map_err(ApiError::internal)?;
     }
 
+    log(
+        &state,
+        auth.as_ref().map(|Extension(info)| info),
+        "account.update",
+        &id,
+        json!({
+            "label": label,
+            "platform": platform,
+            "mode": mode,
+            "tradingEnabled": trading_enabled,
+            "credentialReplaced": body.credential.is_some(),
+        }),
+        "ok",
+    )
+    .await;
     Ok(Json(AccountView::from(require(&state.pool, &id).await?)))
 }
 
 pub async fn remove(
     State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let account = require(&state.pool, &id).await?;
@@ -350,6 +405,15 @@ pub async fn remove(
     if let (Some(secret_id), Some(store)) = (account.secret_id, state.secrets()) {
         store.delete(&secret_id).await.map_err(ApiError::internal)?;
     }
+    log(
+        &state,
+        auth.as_ref().map(|Extension(info)| info),
+        "account.delete",
+        &id,
+        json!({ "label": account.label }),
+        "ok",
+    )
+    .await;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -363,6 +427,7 @@ pub struct TestResult {
 /// `POST /api/accounts/:id/test`: report reachability, never the credential.
 pub async fn test(
     State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
     Path(id): Path<String>,
 ) -> Result<Json<TestResult>, ApiError> {
     let account = require(&state.pool, &id).await?;
@@ -385,15 +450,21 @@ pub async fn test(
     })?;
     let mut adapter = factory(&account.platform, &credential).map_err(bad)?;
 
-    // No await from here: the adapter is not `Send`.
-    Ok(Json(match adapter.test_connection() {
-        Ok(()) => TestResult {
-            ok: true,
-            error: None,
-        },
-        Err(error) => TestResult {
-            ok: false,
-            error: Some(error),
-        },
-    }))
+    // Drop the adapter (not `Send`) before the audit write awaits.
+    let outcome = adapter.test_connection();
+    drop(adapter);
+    let result = TestResult {
+        ok: outcome.is_ok(),
+        error: outcome.err(),
+    };
+    log(
+        &state,
+        auth.as_ref().map(|Extension(info)| info),
+        "account.test",
+        &id,
+        json!({ "platform": account.platform, "ok": result.ok }),
+        if result.ok { "ok" } else { "failed" },
+    )
+    .await;
+    Ok(Json(result))
 }

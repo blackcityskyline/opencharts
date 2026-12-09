@@ -143,6 +143,14 @@ impl AuthInfo {
     pub fn is_session(&self) -> bool {
         self.kind == "session"
     }
+
+    /// The `actor` column of the audit log (39.4).
+    pub fn actor(&self) -> String {
+        match self.ip {
+            Some(ip) => format!("{}:{ip}", self.kind),
+            None => self.kind.to_owned(),
+        }
+    }
 }
 
 pub struct ApiError {

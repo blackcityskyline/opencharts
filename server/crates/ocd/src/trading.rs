@@ -30,9 +30,27 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::{
+    audit,
     auth::{self, ApiError, AuthInfo},
     now_seconds, AppState,
 };
+
+/// Best effort: a failed audit write is logged, never allowed to undo a
+/// security action the owner asked for.
+async fn log(state: &AppState, auth: Option<&AuthInfo>, action: &str, detail: Value, result: &str) {
+    if let Err(error) = audit::record(
+        &state.pool,
+        &audit::actor(auth),
+        action,
+        None,
+        detail,
+        result,
+    )
+    .await
+    {
+        tracing::warn!("audit write failed for {action}: {error}");
+    }
+}
 
 pub const COOKIE: &str = "ocd_trading";
 /// Five wrong PINs inside ten minutes lock the address (39.3).
@@ -146,14 +164,19 @@ pub async fn set_pin(
     auth: Option<Extension<AuthInfo>>,
     Json(body): Json<PinBody>,
 ) -> Result<Json<Value>, ApiError> {
-    if !auth.is_some_and(|Extension(info)| info.is_session()) {
+    if !auth
+        .as_ref()
+        .is_some_and(|Extension(info)| info.is_session())
+    {
         return Err(forbidden(
             "session_required",
             "only a password session may set the PIN",
         ));
     }
     validate_pin(&body.pin)?;
-    if let Some(existing) = pin_hash(&state).await? {
+    let existing = pin_hash(&state).await?;
+    let current_pin_was_set = existing.is_some();
+    if let Some(existing) = existing {
         let Some(current) = body.current_pin else {
             return Err(bad(
                 "the PIN is already set; send `currentPin` to change it",
@@ -174,6 +197,14 @@ pub async fn set_pin(
         .execute(&state.pool)
         .await
         .map_err(ApiError::internal)?;
+    log(
+        &state,
+        auth.as_ref().map(|Extension(info)| info),
+        "trading.pin",
+        json!({ "changed": current_pin_was_set }),
+        "ok",
+    )
+    .await;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -192,7 +223,10 @@ pub async fn unlock(
     headers: HeaderMap,
     Json(body): Json<UnlockBody>,
 ) -> Result<Response, ApiError> {
-    if !auth.is_some_and(|Extension(info)| info.is_session()) {
+    if !auth
+        .as_ref()
+        .is_some_and(|Extension(info)| info.is_session())
+    {
         return Err(forbidden(
             "session_required",
             "only a password session may unlock trading",
@@ -238,6 +272,14 @@ pub async fn unlock(
         .execute(&state.pool)
         .await
         .map_err(ApiError::internal)?;
+    log(
+        &state,
+        auth.as_ref().map(|Extension(info)| info),
+        "trading.unlock",
+        json!({ "idleSecs": state.trading_idle() }),
+        "ok",
+    )
+    .await;
     Ok((
         [(header::SET_COOKIE, pin_cookie(&token, state.trading_idle()))],
         Json(json!({ "ok": true, "idleSecs": state.trading_idle() })),
@@ -246,7 +288,11 @@ pub async fn unlock(
 }
 
 /// `POST /api/trading/lock`: drop this client's token.
-pub async fn lock(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
+pub async fn lock(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
     if let Some(token) = trading_cookie(&headers) {
         sqlx::query("DELETE FROM unlock_tokens WHERE token = ?")
             .bind(token)
@@ -254,6 +300,14 @@ pub async fn lock(State(state): State<AppState>, headers: HeaderMap) -> Result<R
             .await
             .map_err(ApiError::internal)?;
     }
+    log(
+        &state,
+        auth.as_ref().map(|Extension(info)| info),
+        "trading.lock",
+        json!({}),
+        "ok",
+    )
+    .await;
     Ok((
         [(header::SET_COOKIE, pin_cookie("", 0))],
         Json(json!({ "ok": true })),
@@ -263,7 +317,10 @@ pub async fn lock(State(state): State<AppState>, headers: HeaderMap) -> Result<R
 
 /// `POST /api/trading/kill`: stop everything now. No PIN, no unlock token; the
 /// session layer already proved the caller, and an open network may use it.
-pub async fn kill(State(state): State<AppState>) -> Result<Response, ApiError> {
+pub async fn kill(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+) -> Result<Response, ApiError> {
     sqlx::query("UPDATE trading_state SET kill_switch = 1, updated_at = ? WHERE id = 1")
         .bind(now_seconds())
         .execute(&state.pool)
@@ -273,6 +330,14 @@ pub async fn kill(State(state): State<AppState>) -> Result<Response, ApiError> {
         .execute(&state.pool)
         .await
         .map_err(ApiError::internal)?;
+    log(
+        &state,
+        auth.as_ref().map(|Extension(info)| info),
+        "trading.kill",
+        json!({}),
+        "ok",
+    )
+    .await;
     Ok((
         [(header::SET_COOKIE, pin_cookie("", 0))],
         Json(json!({ "ok": true })),

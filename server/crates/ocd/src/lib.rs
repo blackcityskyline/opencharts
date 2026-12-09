@@ -1,6 +1,7 @@
 pub mod accounts;
 pub mod alerts;
 pub mod archive;
+pub mod audit;
 pub mod auth;
 pub mod binance;
 pub mod broker;
@@ -403,6 +404,7 @@ pub fn app(state: AppState) -> Router {
         .route("/archive/gaps", get(archive::gaps))
         .route("/archive/status", get(archive::status))
         .route("/stats/range", get(stats::range))
+        .route("/audit", get(audit::list))
         .route("/quotes", get(market::quotes))
         .route("/alerts/events", get(alerts::events))
         .route("/notify/test", post(notifier::test))
