@@ -1608,3 +1608,121 @@ with `/api/symbols`; the journal uses them to value fills when a deal has no pnl
   still open. If a PNG exceeds 120 KB at 1280×720, switch the encoder to a reduced palette
   or JPEG (new dependency `image` allowed) and say which in the report. — `feat(render):
   trade overlays and stamp`
+
+## 43. Review fixes for 40–42 (planner, 2026-12-10)
+
+Accepted: 40.1 (the extra find of the end-anchored fetch dropping one minute per chunk was
+a real bug), 40.2, 41.1 (verdict: the cTrader MCP servers are a reference for our own AI
+surface, not a second trading route; I agree), 42.1–42.12. Three defects found in review:
+
+- [ ] **43.1** Export escaping. (a) `journal_export.rs` `csv_field` does not neutralise
+  spreadsheet formulas: a text cell (symbol, account, tag, setup, note text) that starts
+  with `=`, `+`, `-`, `@`, tab or CR must be prefixed with `'`; numeric columns are never
+  touched (a negative number stays a number), so decide by column type, not by content.
+  (b) The markdown frontmatter writes `account`, `symbol` and `tags` raw: a label with `: `
+  or `#`, or a tag with `,`, `]` or a newline, breaks the YAML. Write every string
+  value as a JSON string (valid YAML), as `setup` already is, and tags as a JSON array. Tests:
+  a setup of `=HYPERLINK("http://x","y")` and a note of `+cmd|' /C calc'!A0` come out
+  neutralised in the CSV; an account called `Prop: "FTMO" #2` and a tag called `a, b]` round trip
+  through a YAML parser in the test (add a dev-dependency only if the step needs one, and
+  say so) to equal the originals; numbers unchanged. — `fix(ocd): export escaping`
+- [ ] **43.2** Import keeps the close time. The generic CSV preset has no close-time
+  column and imports closed rows with `closed_at = opened_at`, so the hold time is 0 and
+  MAE/MFE and the context fields are computed on an empty window. Add an optional
+  `closed` column to the preset, parsed like the open time, and when it is absent store
+  `closed_at` as unknown (`NULL` with `status = closed` and a flag `close_time_unknown`),
+  never a guess; the journal table shows "?" for hold time, 42.4 skips MAE/MFE for those
+  rows without zeros, and 42.5 leaves them out of any hold-time statistic. Tests: an import
+  with the column gets the right hold time and MAE/MFE; an import without it is flagged and
+  skipped by the context job; a second import of the same file adds nothing. —
+  `fix(ocd): csv import close time`
+
+## 44. Trading on the chart with the paper broker (design: `docs/TRADE_TOOL.md`)
+
+Everything here works against paper accounts; a real broker only needs its adapter later.
+Paper accounts are exempt from the PIN unlock (nothing is at stake); `live` and `prop`
+accounts are not. New UI code lives in new files; changes to `ChartPanel.tsx` are limited to
+mounting points (at most 30 changed lines) and are reported with the count.
+
+- [ ] **44.1** Command registry, the base for hotkeys and the later vim mode
+  (`PRODUCT_ROADMAP.md` principle 5). `src/lib/commands.ts`: `registerCommand({id, title,
+  run, enabled?, defaultKey?})`, a keymap stored in the user prefs (remappable), one
+  global key dispatcher that ignores keys while an input is focused, and a minimal
+  command palette (`Ctrl+K`: fuzzy list of titles, Enter runs). No existing shortcut is
+  migrated in this step. Tests: a command runs by key and by palette; a remapped key
+  replaces the default; a key in a text field does nothing; two commands on one key are
+  reported as a conflict, the later one is refused. — `feat(ui): command registry and
+  palette`
+- [ ] **44.2** Trading routes. `POST /api/trading/orders` (place, with an idempotency key),
+  `PATCH /api/trading/orders/:id`, `DELETE /api/trading/orders/:id`, `POST
+  /api/trading/positions/:id/close {lots?}`, `GET /api/trading/accounts/:id/{positions,
+  orders,balance}`. Each requires: authenticated, token scope `trade` (a session counts),
+  the account's `trading_enabled`, the global kill switch off, the unlock (except `paper`
+  accounts), and writes an audit row; a `trade` token's `max_lots` and symbol list are
+  enforced. Paper accounts are created with `POST /api/accounts` (`platform: "paper"`,
+  starting balance, currency, `hedging|netting`); their `PaperBroker` state is persisted
+  in sqlite, fed by the tick bus, and restored on start. Broker events go to the journal
+  (42.2) and to a `/ws` `trade` channel. Tests: every guard refuses with its own code; a
+  repeated idempotency key never doubles an order; a restart keeps positions; a stop hit
+  closes the position and emits one `Closed` and one journal trade. — `feat(ocd): trading
+  routes and paper accounts`
+- [ ] **44.3** Trade manager runtime. The pure manager of 35.4 runs in `ocd` for every open
+  trade that has a `TradePlan`: ticks in, actions out (`ClosePart`, `MoveStop`, `MoveTake`)
+  applied to the broker through the contract with the action's idempotency key, results fed
+  back (`Rejected` retried after the next tick). The broker-side stop is always set at once
+  at order time. State is persisted and survives restarts. `GET /api/trading/manager`
+  lists active managed trades. Tests with a paper broker and a scripted tick bus: partials,
+  break-even, trailing, a server restart in the middle (no repeated action), a rejection
+  and its retry. — `feat(ocd): trade manager runtime`
+- [ ] **44.4** Client trading store. `src/lib/trading-store.ts` (no React): accounts, the
+  selected accounts (one, a group, several), live positions, orders and balances through
+  `/api/trading/*` and the `trade` ws channel, reconnect and resync like the quotes do,
+  optimistic state never shown as confirmed. Tests with a fake server: events update
+  positions, a missed event is repaired by the resync, selection persists. — `feat(ui):
+  trading store`
+- [ ] **44.5** Risk bar and the magic entry state in the UI. A compact bar over the
+  chart (hideable, hidden by default until trading is enabled in the settings): risk mode
+  `%` / `$` / fixed lots, the value, the `-` and `+` step buttons (step from settings),
+  base balance or equity, the plan selector, and the buttons **Market** and **Limit**
+  (commands `trade.market` on `W` and `trade.limit` on `Q`, remappable). It wires the
+  35.2 reducer to the store and the sizing of 35.1 with the selected account's spec.
+  No chart drawing yet. Tests on the real component with a fake store: the buttons arm
+  the reducer, `Escape` disarms, the shown lots equal the 35.1 fixtures for EURUSD and
+  USDJPY, the hotkeys work and can be remapped. — `feat(ui): risk bar`
+- [ ] **44.6** Magic entry on the chart. While armed, a horizontal line follows the
+  pointer (snapped to the tick size) with a label of distance, lots and risk; the clicks
+  are those of 35.5 (plan on: Market 1 click, Limit 2; plan off: 2 and 3); the preview and the
+  fixed levels are drawn **with the Position tool renderer** (entry, stop and take zones,
+  `R`, lots, money), `Escape` cancels at every state, the cursor is a crosshair, a
+  touch tap behaves like a click. A mounting point in `ChartPanel.tsx` only. Tests on the
+  real chart component with stubbed chart events: the full Market flow ends in one intent,
+  the Limit flow with its three prices, a stop on the wrong side of a limit entry is
+  refused with a message, the lines are removed on cancel and on completion. — `feat(chart):
+  magic entry on the chart`
+- [ ] **44.7** Sending and managing. When the reducer is `ready` the intent goes to
+  `POST /api/trading/orders` for every selected account (sizing per account: its own
+  balance, spec and risk setting; a confirmation table when more than one account or when
+  the setting asks for confirmation: account, lots, risk, rule warnings), results per
+  account as toasts and in the panel, a failure on one account never hides the others. After
+  the fill the lines stay on the chart and are **draggable**: moving a stop or a take of an
+  open position calls `modify`; moving a pending order's entry or stop re-sizes it to keep
+  the risk (setting). The client that placed the order is remembered on the trade so that
+  42.9 can send the screenshot request to it. Tests: two paper accounts with different
+  balances get different lots for the same lines; one refusal does not stop the other;
+  dragging a stop sends one `modify` per drag end (not per mouse move); a reload restores
+  the lines from the positions. — `feat(ui): send, drag and re-size`
+- [ ] **44.8** Positions panel, a side-panel tab next to Order and Watchlist: rows of open
+  positions and pending orders across the selected accounts (account, symbol, side, lots,
+  entry, stop, take, open P&L, R), per-row actions on hover and focus (close, close 50%
+  with the percentage from settings, move to break-even, cancel), header actions
+  **Close all** (scope selector: account, group, symbol) with a confirmation, and a
+  summary of balance, equity and day P&L. Commands registered for each action. Tests with the
+  fake store: each action sends the right call, Close all lists what it will close, the
+  scope filters rows. — `feat(ui): positions panel`
+- [ ] **44.9** Trade plans UI. Settings → Trading → Plans: named schemes (take in R,
+  partial exits as rows of R and share with Add and Remove like the screenshot timeframes,
+  break-even trigger and move-to, trailing stop and take, default scheme DEFAULTS), a
+  picker in the risk bar, and a visible "manager active" indicator on managed trades with
+  the next planned action in the positions panel. Validation: shares sum to 100% or less
+  with the remainder on the final take, levels increasing. Tests on the real components,
+  including the validation messages. — `feat(ui): trade plans`
