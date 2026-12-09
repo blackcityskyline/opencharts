@@ -26,6 +26,8 @@ pub struct Config {
     /// `OCD_MASTER_KEY_FILE`: 32 random bytes, mode 0600, outside the database
     /// and outside git (39.1). `None` turns the secret store off.
     pub master_key: Option<PathBuf>,
+    /// `OCD_TRADING_IDLE_SECS`, default 900 (39.3).
+    pub trading_idle_secs: i64,
 }
 
 /// BTC, ETH and SOL on all four venues: the always-on crypto set. TON is
@@ -102,6 +104,10 @@ impl Config {
             master_key: lookup("OCD_MASTER_KEY_FILE")
                 .filter(|value| !value.is_empty())
                 .map(PathBuf::from),
+            trading_idle_secs: lookup("OCD_TRADING_IDLE_SECS")
+                .and_then(|value| value.parse::<i64>().ok())
+                .filter(|seconds| *seconds > 0)
+                .unwrap_or(900),
         })
     }
 }
@@ -136,6 +142,7 @@ mod tests {
         assert_eq!(config.db, PathBuf::from("/data/ocd.sqlite"));
         assert!(config.symbols.is_empty());
         assert_eq!(config.master_key, None);
+        assert_eq!(config.trading_idle_secs, 900);
         assert!(config.oanda.is_none());
         assert_eq!(
             config.crypto_symbols,

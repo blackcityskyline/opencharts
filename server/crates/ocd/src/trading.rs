@@ -1,0 +1,362 @@
+//! Trading unlock and the kill switch (docs/ROADMAP.md → 39.3).
+//!
+//! The PIN is argon2id; unlocking issues an opaque token in an httpOnly cookie
+//! with an idle timeout (`OCD_TRADING_IDLE_SECS`, default 900 s). Every guarded
+//! route — none yet, the middleware is the contract — needs all four:
+//!
+//! 1. an authenticated *session*, never an open-network client;
+//! 2. a live, non-idle unlock token;
+//! 3. the global kill switch off;
+//! 4. the account named by `X-OCD-Account` with `trading_enabled = 1`.
+//!
+//! `POST /api/trading/kill` needs only authentication: the point is that a
+//! person at the keyboard can stop everything without remembering the PIN. It
+//! revokes every token; a successful unlock clears it again.
+
+use std::net::SocketAddr;
+
+use argon2::{
+    password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, SaltString},
+    Argon2, PasswordVerifier,
+};
+use axum::{
+    extract::{ConnectInfo, Request, State},
+    http::{header, HeaderMap, StatusCode},
+    middleware::Next,
+    response::{IntoResponse, Response},
+    Extension, Json,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::{
+    auth::{self, ApiError, AuthInfo},
+    now_seconds, AppState,
+};
+
+pub const COOKIE: &str = "ocd_trading";
+/// Five wrong PINs inside ten minutes lock the address (39.3).
+const PIN_WINDOW_SECONDS: i64 = 10 * 60;
+const MIN_PIN_DIGITS: usize = 6;
+
+fn bad(message: impl Into<String>) -> ApiError {
+    ApiError::new(StatusCode::BAD_REQUEST, "bad_request", message)
+}
+
+fn forbidden(code: &'static str, message: &'static str) -> ApiError {
+    ApiError::new(StatusCode::FORBIDDEN, code, message)
+}
+
+fn trading_cookie(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .find_map(|pair| {
+            let (name, value) = pair.trim().split_once('=')?;
+            (name == COOKIE).then(|| value.to_owned())
+        })
+}
+
+fn pin_cookie(token: &str, max_age: i64) -> String {
+    format!("{COOKIE}={token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={max_age}")
+}
+
+fn validate_pin(pin: &str) -> Result<(), ApiError> {
+    if pin.len() < MIN_PIN_DIGITS || !pin.chars().all(|c| c.is_ascii_digit()) {
+        return Err(bad("the PIN must be at least 6 digits"));
+    }
+    Ok(())
+}
+
+async fn hash(pin: String) -> Result<String, ApiError> {
+    // Argon2id is deliberately expensive; keep it off the async workers.
+    tokio::task::spawn_blocking(move || {
+        let salt = SaltString::generate(&mut OsRng);
+        Argon2::default()
+            .hash_password(pin.as_bytes(), &salt)
+            .map(|hash| hash.to_string())
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(ApiError::internal)?
+    .map_err(ApiError::internal)
+}
+
+async fn verify(pin: String, hash: String) -> Result<bool, ApiError> {
+    tokio::task::spawn_blocking(move || {
+        let Ok(parsed) = PasswordHash::new(&hash) else {
+            return false;
+        };
+        Argon2::default()
+            .verify_password(pin.as_bytes(), &parsed)
+            .is_ok()
+    })
+    .await
+    .map_err(ApiError::internal)
+}
+
+async fn pin_hash(state: &AppState) -> Result<Option<String>, ApiError> {
+    sqlx::query_scalar("SELECT pin_hash FROM trading_state WHERE id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .map_err(ApiError::internal)
+}
+
+async fn kill_switch(state: &AppState) -> Result<bool, ApiError> {
+    let value: i64 = sqlx::query_scalar("SELECT kill_switch FROM trading_state WHERE id = 1")
+        .fetch_one(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(value != 0)
+}
+
+async fn token_seen(state: &AppState, token: &str) -> Result<Option<i64>, ApiError> {
+    sqlx::query_scalar("SELECT seen_at FROM unlock_tokens WHERE token = ?")
+        .bind(token)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(ApiError::internal)
+}
+
+async fn account_enabled(state: &AppState, id: &str) -> Result<bool, ApiError> {
+    let enabled: Option<i64> =
+        sqlx::query_scalar("SELECT trading_enabled FROM accounts WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
+    Ok(enabled == Some(1))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PinBody {
+    pub pin: String,
+    /// Required only when a PIN already exists (a change).
+    #[serde(default)]
+    pub current_pin: Option<String>,
+}
+
+/// `POST /api/trading/pin`: first run sets the PIN; later runs change it and
+/// must prove the current one. A session is required, never an open network.
+pub async fn set_pin(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+    Json(body): Json<PinBody>,
+) -> Result<Json<Value>, ApiError> {
+    if !auth.is_some_and(|Extension(info)| info.is_session()) {
+        return Err(forbidden(
+            "session_required",
+            "only a password session may set the PIN",
+        ));
+    }
+    validate_pin(&body.pin)?;
+    if let Some(existing) = pin_hash(&state).await? {
+        let Some(current) = body.current_pin else {
+            return Err(bad(
+                "the PIN is already set; send `currentPin` to change it",
+            ));
+        };
+        if !verify(current, existing).await? {
+            return Err(ApiError::new(
+                StatusCode::UNAUTHORIZED,
+                "unauthorized",
+                "wrong current PIN",
+            ));
+        }
+    }
+    let hashed = hash(body.pin).await?;
+    sqlx::query("UPDATE trading_state SET pin_hash = ?, updated_at = ? WHERE id = 1")
+        .bind(hashed)
+        .bind(now_seconds())
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+pub struct UnlockBody {
+    pub pin: String,
+}
+
+/// `POST /api/trading/unlock`: verify the PIN, issue an idle-limited token,
+/// clear a kill switch. Session only; an open-network client can kill but
+/// never unlock.
+pub async fn unlock(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(body): Json<UnlockBody>,
+) -> Result<Response, ApiError> {
+    if !auth.is_some_and(|Extension(info)| info.is_session()) {
+        return Err(forbidden(
+            "session_required",
+            "only a password session may unlock trading",
+        ));
+    }
+    let Some(existing) = pin_hash(&state).await? else {
+        return Err(bad("no PIN is set yet"));
+    };
+    let ip = auth::request_ip(addr.ip(), &headers, &state.trusted_proxies);
+    let now = now_seconds();
+    if auth::is_locked(&state.pin_failures, ip, now, PIN_WINDOW_SECONDS) {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too_many_attempts",
+            "too many wrong PINs, retry in ten minutes",
+        ));
+    }
+    if !verify(body.pin, existing).await? {
+        auth::record_failure(&state.pin_failures, ip, now, PIN_WINDOW_SECONDS);
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "wrong PIN",
+        ));
+    }
+    state
+        .pin_failures
+        .lock()
+        .expect("pin failure map")
+        .remove(&ip);
+
+    let token = new_token().map_err(ApiError::internal)?;
+    sqlx::query("INSERT INTO unlock_tokens (token, created_at, seen_at) VALUES (?, ?, ?)")
+        .bind(&token)
+        .bind(now)
+        .bind(now)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    // The PIN holder is the one who may resume after a panic stop.
+    sqlx::query("UPDATE trading_state SET kill_switch = 0, updated_at = ? WHERE id = 1")
+        .bind(now)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    Ok((
+        [(header::SET_COOKIE, pin_cookie(&token, state.trading_idle()))],
+        Json(json!({ "ok": true, "idleSecs": state.trading_idle() })),
+    )
+        .into_response())
+}
+
+/// `POST /api/trading/lock`: drop this client's token.
+pub async fn lock(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
+    if let Some(token) = trading_cookie(&headers) {
+        sqlx::query("DELETE FROM unlock_tokens WHERE token = ?")
+            .bind(token)
+            .execute(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
+    }
+    Ok((
+        [(header::SET_COOKIE, pin_cookie("", 0))],
+        Json(json!({ "ok": true })),
+    )
+        .into_response())
+}
+
+/// `POST /api/trading/kill`: stop everything now. No PIN, no unlock token; the
+/// session layer already proved the caller, and an open network may use it.
+pub async fn kill(State(state): State<AppState>) -> Result<Response, ApiError> {
+    sqlx::query("UPDATE trading_state SET kill_switch = 1, updated_at = ? WHERE id = 1")
+        .bind(now_seconds())
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    sqlx::query("DELETE FROM unlock_tokens")
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    Ok((
+        [(header::SET_COOKIE, pin_cookie("", 0))],
+        Json(json!({ "ok": true })),
+    )
+        .into_response())
+}
+
+/// `GET /api/trading/state`: what the header badge and the unlock dialog show.
+pub async fn state_of(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let now = now_seconds();
+    let unlocked = match trading_cookie(&headers) {
+        Some(token) => token_seen(&state, &token)
+            .await?
+            .is_some_and(|seen| now - seen <= state.trading_idle()),
+        None => false,
+    };
+    Ok(Json(json!({
+        "pinSet": pin_hash(&state).await?.is_some(),
+        "unlocked": unlocked,
+        "killSwitch": kill_switch(&state).await?,
+        "idleSecs": state.trading_idle(),
+    })))
+}
+
+/// The guard for every trading route. The routes come later; this is the
+/// contract they layer with.
+pub async fn require_trading(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Some(auth) = request.extensions().get::<AuthInfo>().cloned() else {
+        return ApiError::unauthorized().into_response();
+    };
+    if !auth.is_session() {
+        return forbidden("open_network", "open-network access never trades").into_response();
+    }
+    let Some(token) = trading_cookie(request.headers()) else {
+        return forbidden("locked", "trading is locked").into_response();
+    };
+    let now = now_seconds();
+    match token_seen(&state, &token).await {
+        Ok(Some(seen)) if now - seen <= state.trading_idle() => {}
+        Ok(_) => return forbidden("locked", "trading is locked").into_response(),
+        Err(error) => return error.into_response(),
+    }
+    match kill_switch(&state).await {
+        Ok(false) => {}
+        Ok(true) => return forbidden("kill_switch", "the kill switch is on").into_response(),
+        Err(error) => return error.into_response(),
+    }
+    let Some(account) = request
+        .headers()
+        .get("x-ocd-account")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
+    else {
+        return forbidden("account_required", "X-OCD-Account is required").into_response();
+    };
+    match account_enabled(&state, &account).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return forbidden("account_disabled", "trading is disabled for this account")
+                .into_response()
+        }
+        Err(error) => return error.into_response(),
+    }
+    if let Err(error) = sqlx::query("UPDATE unlock_tokens SET seen_at = ? WHERE token = ?")
+        .bind(now)
+        .bind(&token)
+        .execute(&state.pool)
+        .await
+    {
+        return ApiError::internal(error).into_response();
+    }
+    next.run(request).await
+}
+
+fn new_token() -> std::io::Result<String> {
+    use std::io::Read;
+    let mut bytes = [0_u8; 32];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}

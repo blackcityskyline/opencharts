@@ -42,7 +42,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .with_notifiers(ocd::notifier::from_env(pool))
         .with_archive(ocd::archive::BackfillConfig::from_env(&config))
         .with_sessions(config.sessions.clone())
-        .with_secrets(secrets);
+        .with_secrets(secrets)
+        .with_trading_idle(config.trading_idle_secs);
 
     // One list decides both what the router can serve and what the supervisors
     // stream: OANDA when a token is configured, then the four crypto markets

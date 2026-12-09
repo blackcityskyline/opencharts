@@ -17,6 +17,7 @@ pub mod secrets;
 pub mod sessions;
 pub mod source;
 pub mod stats;
+pub mod trading;
 pub mod webpush;
 pub mod wiring;
 pub mod ws;
@@ -102,6 +103,10 @@ pub struct AppState {
     /// Builds a platform adapter for `POST /api/accounts/:id/test` (39.2).
     /// Empty until a real platform adapter exists; tests install a fake.
     adapters: Option<accounts::AdapterFactory>,
+    /// Wrong-PIN throttle, separate from the login one (39.3).
+    pub(crate) pin_failures: Arc<Mutex<HashMap<IpAddr, auth::FailureWindow>>>,
+    /// `OCD_TRADING_IDLE_SECS`, default 900.
+    trading_idle: i64,
 }
 
 /// The newest tick per symbol, and nothing else. Publishing overwrites, so a
@@ -192,6 +197,8 @@ impl AppState {
             sessions: oc_core::sessions::Sessions::defaults(),
             secrets: None,
             adapters: None,
+            pin_failures: Arc::new(Mutex::new(HashMap::new())),
+            trading_idle: 900,
         }
     }
 
@@ -232,6 +239,16 @@ impl AppState {
 
     pub fn adapters(&self) -> Option<accounts::AdapterFactory> {
         self.adapters.clone()
+    }
+
+    /// `OCD_TRADING_IDLE_SECS`: how long an unlocked session may sit unused.
+    pub fn with_trading_idle(mut self, seconds: i64) -> Self {
+        self.trading_idle = seconds.max(1);
+        self
+    }
+
+    pub fn trading_idle(&self) -> i64 {
+        self.trading_idle
     }
 
     /// Symbols the price stream should cover: `OCD_SYMBOLS` ∪ tab interest.
@@ -375,6 +392,11 @@ pub fn app(state: AppState) -> Router {
                 .delete(accounts::remove),
         )
         .route("/accounts/{id}/test", post(accounts::test))
+        .route("/trading/pin", post(trading::set_pin))
+        .route("/trading/unlock", post(trading::unlock))
+        .route("/trading/lock", post(trading::lock))
+        .route("/trading/kill", post(trading::kill))
+        .route("/trading/state", get(trading::state_of))
         .route("/symbols", get(market::symbols))
         .route("/candles", get(market::candles))
         .route("/archive/candles", get(archive::candles))

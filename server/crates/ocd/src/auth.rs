@@ -26,7 +26,7 @@ use crate::{now_seconds, AppState};
 
 pub(crate) const COOKIE: &str = "ocd_session";
 const SESSION_SECONDS: i64 = 30 * 24 * 60 * 60;
-const MAX_FAILURES: u32 = 5;
+pub(crate) const MAX_FAILURES: u32 = 5;
 const FAILURE_WINDOW_SECONDS: i64 = 60;
 
 /// Loopback and the docker bridge/private ranges: a proxy on the same box.
@@ -116,11 +116,33 @@ pub struct LoginRequest {
 #[derive(Clone)]
 pub struct SessionToken(pub String);
 
-/// How a request authenticated, for `GET /api/me`.
+/// How a request authenticated, for `GET /api/me` and the trading guard.
 #[derive(Clone)]
 pub struct AuthInfo {
     kind: &'static str,
     ip: Option<IpAddr>,
+}
+
+impl AuthInfo {
+    /// A password/cookie session: the only kind that may unlock trading.
+    pub fn session() -> Self {
+        AuthInfo {
+            kind: "session",
+            ip: None,
+        }
+    }
+
+    /// An open-network client: authenticated but never unlocked (39.3).
+    pub fn network(ip: IpAddr) -> Self {
+        AuthInfo {
+            kind: "network",
+            ip: Some(ip),
+        }
+    }
+
+    pub fn is_session(&self) -> bool {
+        self.kind == "session"
+    }
 }
 
 pub struct ApiError {
@@ -180,7 +202,7 @@ pub async fn login(
     let ip = request_ip(addr.ip(), &headers, &state.trusted_proxies);
     let now = now_seconds();
 
-    if is_locked(&state.failures, ip, now) {
+    if is_locked(&state.failures, ip, now, FAILURE_WINDOW_SECONDS) {
         return Err(ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             "too_many_attempts",
@@ -189,7 +211,7 @@ pub async fn login(
     }
 
     if !constant_time_eq(body.password.as_bytes(), state.password.as_bytes()) {
-        record_failure(&state.failures, ip, now);
+        record_failure(&state.failures, ip, now, FAILURE_WINDOW_SECONDS);
         return Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
             "unauthorized",
@@ -337,23 +359,33 @@ pub(crate) async fn session_valid(state: &AppState, token: &str) -> Result<(), A
     }
 }
 
-fn is_locked(failures: &Mutex<HashMap<IpAddr, FailureWindow>>, ip: IpAddr, now: i64) -> bool {
+/// Shared by the login throttle and the trading PIN throttle (39.3): five
+/// failures inside `window_seconds` lock that address.
+pub(crate) fn is_locked(
+    failures: &Mutex<HashMap<IpAddr, FailureWindow>>,
+    ip: IpAddr,
+    now: i64,
+    window_seconds: i64,
+) -> bool {
     failures
         .lock()
-        .expect("login failure map")
+        .expect("failure map")
         .get(&ip)
-        .is_some_and(|window| {
-            now - window.started < FAILURE_WINDOW_SECONDS && window.count >= MAX_FAILURES
-        })
+        .is_some_and(|window| now - window.started < window_seconds && window.count >= MAX_FAILURES)
 }
 
-fn record_failure(failures: &Mutex<HashMap<IpAddr, FailureWindow>>, ip: IpAddr, now: i64) {
-    let mut failures = failures.lock().expect("login failure map");
+pub(crate) fn record_failure(
+    failures: &Mutex<HashMap<IpAddr, FailureWindow>>,
+    ip: IpAddr,
+    now: i64,
+    window_seconds: i64,
+) {
+    let mut failures = failures.lock().expect("failure map");
     let window = failures.entry(ip).or_insert(FailureWindow {
         started: now,
         count: 0,
     });
-    if now - window.started >= FAILURE_WINDOW_SECONDS {
+    if now - window.started >= window_seconds {
         window.started = now;
         window.count = 0;
     }

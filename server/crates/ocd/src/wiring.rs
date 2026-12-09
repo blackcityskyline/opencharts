@@ -78,6 +78,7 @@ mod tests {
             crypto_symbols: Vec::new(),
             sessions: oc_core::sessions::Sessions::defaults(),
             master_key: None,
+            trading_idle_secs: 900,
             oanda,
         }
     }
