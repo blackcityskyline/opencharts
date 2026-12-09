@@ -34,8 +34,8 @@ fn conflict(message: &'static str) -> ApiError {
 
 const TRADE_COLUMNS: &str = "id, account_id, symbol, side, opened_at, closed_at, status, \
      tick_size, lots_total, entry_avg, exit_avg, initial_stop, initial_take, risk_amount, \
-     gross, commission, swap, net, r_multiple, mae, mfe, session, weekday, setup, rating, \
-     starred, source, created_at, updated_at";
+     gross, commission, swap, net, r_multiple, mae, mfe, pending_context, session, weekday, \
+     setup, rating, starred, source, created_at, updated_at";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,6 +60,11 @@ pub struct TradeView {
     pub r_multiple: Option<f64>,
     pub mae: Option<f64>,
     pub mfe: Option<f64>,
+    pub mae_ticks: Option<f64>,
+    pub mfe_ticks: Option<f64>,
+    pub mae_r: Option<f64>,
+    pub mfe_r: Option<f64>,
+    pub pending_context: bool,
     pub session: Option<String>,
     pub weekday: Option<i64>,
     pub setup: Option<String>,
@@ -127,11 +132,24 @@ pub struct DetailView {
 /// Ticks in the table, display prices on the wire.
 fn trade_view(row: &sqlx::sqlite::SqliteRow, tick: f64) -> TradeView {
     let price = |ticks: i64| ticks as f64 * tick;
+    let side: String = row.get("side");
+    let entry = price(row.get("entry_avg"));
+    let sign = if side == "sell" { -1.0 } else { 1.0 };
+    let signed = |price: f64| (price - entry) / tick * sign;
+    let mae = row.get::<Option<i64>, _>("mae").map(price);
+    let mfe = row.get::<Option<i64>, _>("mfe").map(price);
+    let stop = row.get::<Option<i64>, _>("initial_stop").map(price);
+    let risk_ticks = stop
+        .map(|stop| (entry - stop).abs() / tick)
+        .filter(|ticks| *ticks > 0.0);
+    let in_r = |ticks: Option<f64>| ticks.zip(risk_ticks).map(|(ticks, risk)| ticks / risk);
+    let mae_ticks = mae.map(signed);
+    let mfe_ticks = mfe.map(signed);
     TradeView {
         id: row.get("id"),
         account_id: row.get("account_id"),
         symbol: row.get("symbol"),
-        side: row.get("side"),
+        side: side.clone(),
         opened_at: row.get("opened_at"),
         closed_at: row.get("closed_at"),
         status: row.get("status"),
@@ -146,8 +164,13 @@ fn trade_view(row: &sqlx::sqlite::SqliteRow, tick: f64) -> TradeView {
         swap: row.get("swap"),
         net: row.get("net"),
         r_multiple: row.get("r_multiple"),
-        mae: row.get::<Option<i64>, _>("mae").map(price),
-        mfe: row.get::<Option<i64>, _>("mfe").map(price),
+        mae,
+        mfe,
+        mae_ticks,
+        mfe_ticks,
+        mae_r: in_r(mae_ticks),
+        mfe_r: in_r(mfe_ticks),
+        pending_context: row.get::<i64, _>("pending_context") != 0,
         session: row.get("session"),
         weekday: row.get("weekday"),
         setup: row.get("setup"),

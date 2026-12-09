@@ -11,7 +11,7 @@
 
 use std::str::FromStr;
 
-use chrono::{DateTime, Duration, LocalResult, NaiveDate, NaiveTime, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde::Deserialize;
 
@@ -123,6 +123,14 @@ impl Session {
     pub fn contains(&self, ts: i64) -> bool {
         self.hour_of(ts).is_some()
     }
+}
+
+/// Day of the week (0 = Monday) at `ts` in a named timezone. An unknown name
+/// falls back to UTC rather than failing the journal write. 42.4.
+pub fn weekday_in(timezone: &str, ts: i64) -> Option<i64> {
+    let tz: chrono_tz::Tz = timezone.parse().unwrap_or(chrono_tz::UTC);
+    let at = chrono::DateTime::<chrono::Utc>::from_timestamp(ts, 0)?;
+    Some(at.with_timezone(&tz).weekday().num_days_from_monday() as i64)
 }
 
 /// The configured sessions, in display order.

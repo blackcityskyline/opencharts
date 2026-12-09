@@ -14,16 +14,20 @@ use std::collections::HashMap;
 
 use oc_core::{
     broker::{BrokerEvent, CloseReason, Deal, Side},
-    journal::{build_trade, Fill, FillKind, SymbolSpec},
+    journal::{build_trade, excursions, Fill, FillKind, SymbolSpec},
 };
 use serde::Deserialize;
 use sqlx::{Row, SqlitePool};
 
-use crate::now_seconds;
+use crate::{
+    archive::{Archive, Timeframe},
+    now_seconds,
+};
 
 pub struct JournalService {
     pool: SqlitePool,
     specs: HashMap<String, SymbolSpec>,
+    sessions: oc_core::sessions::Sessions,
 }
 
 impl JournalService {
@@ -31,7 +35,14 @@ impl JournalService {
         JournalService {
             pool,
             specs: HashMap::new(),
+            sessions: oc_core::sessions::Sessions::defaults(),
         }
+    }
+
+    /// The session list of 38.1 decides the `session` column.
+    pub fn with_sessions(mut self, sessions: oc_core::sessions::Sessions) -> Self {
+        self.sessions = sessions;
+        self
     }
 
     /// The contract spec the trade is valued with. `/api/symbols` has the same
@@ -287,6 +298,10 @@ impl JournalService {
             return Ok(0);
         }
         self.rebuild(trade_id, symbol).await?;
+        // Context is derived, so a failure here must not undo the fill.
+        if let Err(error) = self.refresh_trade(trade_id, None).await {
+            tracing::warn!(%error, "trade context refresh");
+        }
         Ok(1)
     }
 
@@ -488,7 +503,135 @@ impl JournalService {
             .map_err(|error| error.to_string())?;
         }
         self.set_tags(&id, &input.tags).await?;
+        if let Err(error) = self.refresh_trade(&id, None).await {
+            tracing::warn!(%error, "trade context refresh");
+        }
         Ok(id)
+    }
+
+    /// Recompute every trade of an archive symbol that is open or waiting for
+    /// a hole to be filled. `archive_symbol` is `source:symbol`.
+    pub async fn refresh_symbol(&self, archive_symbol: &str) -> Result<usize, String> {
+        let (source, symbol) = match archive_symbol.split_once(':') {
+            Some((source, symbol)) => (Some(source), symbol),
+            None => (None, archive_symbol),
+        };
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM trades WHERE symbol = ? AND (status = 'open' OR pending_context = 1)",
+        )
+        .bind(symbol)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| error.to_string())?;
+        for id in &ids {
+            self.refresh_trade(id, source).await?;
+        }
+        Ok(ids.len())
+    }
+
+    /// MAE/MFE from the archive M1 bars, the session by 38.1 at entry and the
+    /// weekday in the account's timezone. A hole touching the trade leaves the
+    /// excursions absent and the trade pending, never zero.
+    pub async fn refresh_trade(&self, trade_id: &str, source: Option<&str>) -> Result<(), String> {
+        let row = sqlx::query(
+            "SELECT symbol, side, opened_at, closed_at, tick_size, entry_avg, account_id \
+             FROM trades WHERE id = ?",
+        )
+        .bind(trade_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| error.to_string())?;
+        let Some(row) = row else {
+            return Ok(());
+        };
+        let symbol: String = row.get(0);
+        let side: String = row.get(1);
+        let opened_at: i64 = row.get(2);
+        let closed_at: Option<i64> = row.get(3);
+        let tick: f64 = row.get::<String, _>(4).parse().unwrap_or(1e-5);
+        let account_id: Option<String> = row.get(6);
+        let from = opened_at;
+        let to = closed_at.unwrap_or_else(now_seconds).max(from + 60);
+
+        let resolved: Option<String> = match source {
+            Some(source) => Some(source.to_owned()),
+            None => {
+                sqlx::query_scalar("SELECT source FROM archive_candles WHERE symbol = ? LIMIT 1")
+                    .bind(&symbol)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(|error| error.to_string())?
+            }
+        };
+
+        let (mae, mfe, pending) = match resolved.as_deref() {
+            None => (None, None, true),
+            Some(source) => {
+                let archive = Archive::new(self.pool.clone());
+                let holes = archive
+                    .gaps(source, &symbol, Some(from), Some(to))
+                    .await
+                    .map_err(|error| error.to_string())?;
+                if !holes.is_empty() {
+                    (None, None, true)
+                } else {
+                    let bars = archive
+                        .read(source, &symbol, from, to, Timeframe::M1)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    let pairs: Vec<(f64, f64)> =
+                        bars.iter().map(|bar| (bar.high, bar.low)).collect();
+                    match excursions(
+                        if side == "sell" {
+                            Side::Sell
+                        } else {
+                            Side::Buy
+                        },
+                        &pairs,
+                    ) {
+                        None => (None, None, true),
+                        Some(extreme) => (
+                            Some((extreme.mae / tick).round() as i64),
+                            Some((extreme.mfe / tick).round() as i64),
+                            false,
+                        ),
+                    }
+                }
+            }
+        };
+
+        let session = self
+            .sessions
+            .list()
+            .iter()
+            .find(|session| session.contains(opened_at))
+            .map(|session| session.id.clone());
+
+        let timezone: Option<String> = match &account_id {
+            Some(account) => sqlx::query_scalar("SELECT timezone FROM accounts WHERE id = ?")
+                .bind(account)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|error| error.to_string())?,
+            None => None,
+        };
+        let weekday =
+            oc_core::sessions::weekday_in(timezone.as_deref().unwrap_or("UTC"), opened_at);
+
+        sqlx::query(
+            "UPDATE trades SET mae = ?, mfe = ?, session = ?, weekday = ?, pending_context = ? \
+             WHERE id = ?",
+        )
+        .bind(mae)
+        .bind(mfe)
+        .bind(session)
+        .bind(weekday)
+        .bind(i64::from(pending))
+        .bind(trade_id)
+        .execute(&self.pool)
+        .await
+        .map_err(|error| error.to_string())?;
+        Ok(())
     }
 
     pub(crate) async fn set_tags(&self, trade_id: &str, names: &[String]) -> Result<(), String> {
@@ -745,5 +888,155 @@ mod tests {
         assert_eq!(trades[0].5, 1_000);
         assert_eq!(trades[0].6, Some(1_500));
         assert_eq!(fills(&service).await, 2);
+    }
+}
+
+#[cfg(test)]
+mod context_tests {
+    use oc_core::broker::Side;
+
+    use super::*;
+    use crate::db;
+
+    const TICK: f64 = 0.0001;
+    const TICK_VALUE: f64 = 10.0;
+
+    async fn service() -> JournalService {
+        let mut service = JournalService::new(db::open_memory().await.expect("db"));
+        service.set_spec(
+            "EURUSD",
+            SymbolSpec {
+                tick_size: TICK,
+                tick_value: TICK_VALUE,
+                contract_size: 100_000.0,
+            },
+        );
+        service
+    }
+
+    /// One buy: entry 1.1000 at 120, stop 1.0980 (20 ticks, 200 money), closed
+    /// at 600. The bars below dip 30 ticks and peak 45 ticks from the entry.
+    async fn buy(service: &JournalService) -> String {
+        let id = "trade-1";
+        sqlx::query(
+            "INSERT INTO trades (id, symbol, side, opened_at, closed_at, status, tick_size, \
+             lots_total, entry_avg, initial_stop, risk_amount, gross, commission, swap, net, \
+             source, created_at, updated_at) \
+             VALUES (?, 'EURUSD', 'buy', 120, 600, 'closed', '0.0001', 1.0, 11000, 10980, \
+             200.0, 0, 0, 0, 0, 'manual', 1, 1)",
+        )
+        .bind(id)
+        .execute(&service.pool)
+        .await
+        .expect("trade");
+        let bars = [
+            (60, 11_030, 10_990),
+            (120, 11_020, 10_970),
+            (180, 11_045, 11_000),
+            (240, 11_010, 10_995),
+            (300, 11_040, 10_980),
+            (360, 11_020, 10_990),
+        ];
+        for (ts, high, low) in bars {
+            sqlx::query(
+                "INSERT INTO archive_candles (source, symbol, ts, open, high, low, close, \
+                 volume, tick_size) VALUES ('oanda', 'EURUSD', ?, ?, ?, ?, ?, 0, '0.0001')",
+            )
+            .bind(ts)
+            .bind(low)
+            .bind(high)
+            .bind(low)
+            .bind(high)
+            .execute(&service.pool)
+            .await
+            .expect("bar");
+        }
+        sqlx::query(
+            "INSERT INTO archive_ranges (source, symbol, from_ts, to_ts) \
+             VALUES ('oanda', 'EURUSD', 0, 600)",
+        )
+        .execute(&service.pool)
+        .await
+        .expect("range");
+        id.to_owned()
+    }
+
+    type Context = (Option<i64>, Option<i64>, Option<String>, Option<i64>, i64);
+
+    async fn context(service: &JournalService, id: &str) -> Context {
+        sqlx::query_as(
+            "SELECT mae, mfe, session, weekday, pending_context FROM trades WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_one(&service.pool)
+        .await
+        .expect("context")
+    }
+
+    #[tokio::test]
+    async fn a_closed_trade_gets_its_excursions_session_and_weekday() {
+        let service = service().await;
+        let id = buy(&service).await;
+        service.refresh_trade(&id, None).await.expect("context");
+        let (mae, mfe, session, weekday, pending) = context(&service, &id).await;
+        assert_eq!(mae, Some(10_970), "30 ticks against the long");
+        assert_eq!(mfe, Some(11_045), "45 ticks for the long");
+        assert_eq!(pending, 0);
+        // 1970-01-01T00:02:00Z is a Thursday, inside the Asian session.
+        assert_eq!(weekday, Some(3));
+        assert_eq!(session.as_deref(), Some("asia"));
+    }
+
+    #[tokio::test]
+    async fn a_trade_in_a_gap_has_no_excursion_and_a_pending_flag() {
+        let service = service().await;
+        let id = buy(&service).await;
+        // The archive only reaches 300; the trade lives to 600.
+        sqlx::query("UPDATE archive_ranges SET to_ts = 300 WHERE symbol = 'EURUSD'")
+            .execute(&service.pool)
+            .await
+            .expect("shrink");
+        service.refresh_trade(&id, None).await.expect("context");
+        let (mae, mfe, _, _, pending) = context(&service, &id).await;
+        assert_eq!((mae, mfe), (None, None), "an unknown excursion is absent");
+        assert_eq!(pending, 1);
+    }
+
+    #[tokio::test]
+    async fn the_account_timezone_decides_the_weekday() {
+        let service = service().await;
+        let id = buy(&service).await;
+        // 2024-01-01T02:00:00Z: Monday in UTC, Sunday 21:00 in New York.
+        sqlx::query("UPDATE trades SET opened_at = 1704074400 WHERE id = ?")
+            .bind(&id)
+            .execute(&service.pool)
+            .await
+            .expect("move");
+        sqlx::query(
+            "INSERT INTO accounts (id, label, platform, mode, timezone, created_at) \
+             VALUES ('acc', 'Acc', 'paper', 'demo', 'America/New_York', 1)",
+        )
+        .execute(&service.pool)
+        .await
+        .expect("account");
+        sqlx::query("UPDATE trades SET account_id = 'acc' WHERE id = ?")
+            .bind(&id)
+            .execute(&service.pool)
+            .await
+            .expect("owner");
+        service.refresh_trade(&id, None).await.expect("context");
+        let (_, _, _, weekday, _) = context(&service, &id).await;
+        assert_eq!(weekday, Some(6), "Sunday is 6, counted from Monday");
+    }
+
+    #[test]
+    fn the_short_mirror_uses_the_same_bars() {
+        assert_eq!(
+            excursions(Side::Sell, &[(101.0, 99.0), (103.0, 100.0)]),
+            Some(oc_core::journal::Excursion {
+                mae: 103.0,
+                mfe: 99.0
+            })
+        );
     }
 }

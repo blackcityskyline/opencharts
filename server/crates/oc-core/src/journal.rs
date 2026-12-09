@@ -54,6 +54,38 @@ pub struct SymbolSpec {
     pub contract_size: f64,
 }
 
+/// The worst and the best price the trade saw while it was open (42.4).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Excursion {
+    /// The most adverse price: a long's lowest low, a short's highest high.
+    pub mae: f64,
+    /// The most favourable price: a long's highest high, a short's lowest low.
+    pub mfe: f64,
+}
+
+/// MAE and MFE from bars that overlap the trade. A long suffers at the low and
+/// gains at the high; a short is the mirror. `None` without bars: an unknown
+/// excursion is absent, never zero.
+pub fn excursions(side: Side, bars: &[(f64, f64)]) -> Option<Excursion> {
+    let mut iter = bars.iter();
+    let (first_high, first_low) = *iter.next()?;
+    let (mut high, mut low) = (first_high, first_low);
+    for (bar_high, bar_low) in iter {
+        high = high.max(*bar_high);
+        low = low.min(*bar_low);
+    }
+    Some(match side {
+        Side::Buy => Excursion {
+            mae: low,
+            mfe: high,
+        },
+        Side::Sell => Excursion {
+            mae: high,
+            mfe: low,
+        },
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct BuiltTrade {
     pub side: Side,
@@ -283,5 +315,66 @@ mod tests {
             swap: 0.0,
         };
         assert!(build_trade(&[exit_only], &spec, None).is_err());
+    }
+}
+
+#[cfg(test)]
+mod excursion_tests {
+    use super::*;
+
+    /// A plain reference fold, written the long way, so the optimised walk
+    /// above has something independent to agree with.
+    fn reference(side: Side, bars: &[(f64, f64)]) -> Option<Excursion> {
+        if bars.is_empty() {
+            return None;
+        }
+        let mut mae = bars[0].1;
+        let mut mfe = bars[0].0;
+        for (high, low) in bars.iter().skip(1) {
+            let (high, low) = (*high, *low);
+            if high > mfe {
+                mfe = high;
+            }
+            if low < mae {
+                mae = low;
+            }
+        }
+        Some(match side {
+            Side::Buy => Excursion { mae, mfe },
+            Side::Sell => Excursion { mae: mfe, mfe: mae },
+        })
+    }
+
+    #[test]
+    fn the_extremes_match_a_reference_loop() {
+        let mut bars = Vec::new();
+        for index in 0..500 {
+            let base = 1.1 + (index as f64 * 0.37).sin() * 0.004;
+            bars.push((base + 0.0003, base - 0.0002));
+        }
+        for side in [Side::Buy, Side::Sell] {
+            let want = reference(side, &bars);
+            assert_eq!(excursions(side, &bars), want);
+        }
+        assert_eq!(excursions(Side::Buy, &[]), None);
+    }
+
+    #[test]
+    fn a_long_suffers_at_the_low_and_a_short_at_the_high() {
+        let bars = [(101.0, 99.0), (103.0, 100.0)];
+        assert_eq!(
+            excursions(Side::Buy, &bars),
+            Some(Excursion {
+                mae: 99.0,
+                mfe: 103.0
+            })
+        );
+        assert_eq!(
+            excursions(Side::Sell, &bars),
+            Some(Excursion {
+                mae: 103.0,
+                mfe: 99.0
+            })
+        );
     }
 }

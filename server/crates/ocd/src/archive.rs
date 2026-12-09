@@ -1427,6 +1427,14 @@ pub fn spawn(state: AppState) {
                 Some(job) => {
                     let summary = backfiller.run_job(&job, &service).await;
                     service.finish(&job, summary.failures > 0, summary.unlisted);
+                    // 42.4: a hole that was just filled can give a trade its
+                    // MAE/MFE, so recompute the trades of this symbol.
+                    if summary.bars > 0 && summary.failures == 0 {
+                        let journal = crate::journal::JournalService::new(state.pool.clone());
+                        if let Err(error) = journal.refresh_symbol(&job.symbol).await {
+                            tracing::warn!(%error, symbol = %job.symbol, "trade context");
+                        }
+                    }
                     if summary.requests > 0 || summary.failures > 0 {
                         tracing::info!(
                             symbol = %job.symbol,
