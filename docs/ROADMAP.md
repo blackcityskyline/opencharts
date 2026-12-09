@@ -1332,6 +1332,19 @@ needs nothing from the owner.
   days, with a DST change inside the range) must equal the endpoint; days with missing
   data are excluded and counted in `skipped`; unknown session or symbol is a 400. —
   `feat(ocd): range statistics by session hour`
+- [ ] **38.5** What starts a backfill. Three triggers only, all visible in
+  `GET /api/archive/status` as `reason`: (1) server start: for every symbol in the archive
+  set, a job for each gap; (2) the archive set changes: `PUT /api/archive/symbols` (list
+  with optional `days` per symbol, default `OCD_ARCHIVE_DAYS`) starts jobs for new symbols
+  and for a deeper `days` at once, and removing a symbol stops its job and keeps its rows
+  unless `?purge=1`; (3) `POST /api/archive/backfill {symbol, from?}` for a manual run.
+  Opening a chart never starts a backfill. Jobs share one budget so they never take more
+  than half of a source's request limit (live data and the terminal come first) and run
+  one at a time per source, oldest gap first. The terminal shows archive progress per
+  symbol in Settings → Data (rows, range, gaps, running job). Tests: adding a symbol
+  starts exactly one job; a deeper `days` fetches only the missing older range; a live
+  request during a job is not delayed beyond its own limit (fake clock and rate-limited
+  fake source). — `feat(ocd): archive set and backfill triggers`
 
 ## 39. Accounts, secrets and trading protection (no broker orders yet)
 
