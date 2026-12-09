@@ -11,6 +11,7 @@ pub mod candles;
 pub mod config;
 pub mod db;
 pub mod journal;
+pub mod journal_api;
 pub mod kv;
 pub mod market;
 pub mod notifier;
@@ -414,6 +415,23 @@ pub fn app(state: AppState) -> Router {
         .route("/archive/symbols", put(archive::put_symbols))
         .route("/archive/backfill", post(archive::backfill))
         .route("/stats/range", get(stats::range))
+        .route(
+            "/journal/trades",
+            get(journal_api::list_trades).post(journal_api::create_trade),
+        )
+        .route(
+            "/journal/trades/{id}",
+            get(journal_api::get_trade)
+                .patch(journal_api::patch_trade)
+                .delete(journal_api::delete_trade),
+        )
+        .route("/journal/trades/{id}/notes", post(journal_api::add_note))
+        .route("/journal/notes/{id}", delete(journal_api::delete_note))
+        .route(
+            "/journal/tags",
+            get(journal_api::list_tags).post(journal_api::create_tag),
+        )
+        .route("/journal/tags/{id}", delete(journal_api::delete_tag))
         .route("/audit", get(audit::list))
         .route(
             "/api-tokens",

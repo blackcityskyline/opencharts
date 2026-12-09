@@ -1,0 +1,670 @@
+//! Journal HTTP routes (docs/ROADMAP.md → 42.3).
+//!
+//! Reads need the `read` scope (or `journal`), writes need `journal`; a cookie
+//! session passes both. Filters, paging and the tag/note endpoints live here;
+//! the arithmetic stays in `oc_core::journal` and the ingest in
+//! `journal::JournalService`.
+
+use axum::{
+    extract::{Path, Query, State},
+    http::StatusCode,
+    Json,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sqlx::{Row, SqlitePool};
+
+use crate::{
+    auth::ApiError,
+    journal::{JournalService, ManualTrade},
+    now_seconds, AppState,
+};
+
+fn bad(message: impl Into<String>) -> ApiError {
+    ApiError::new(StatusCode::BAD_REQUEST, "bad_request", message)
+}
+
+fn not_found() -> ApiError {
+    ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such record")
+}
+
+fn conflict(message: &'static str) -> ApiError {
+    ApiError::new(StatusCode::CONFLICT, "conflict", message)
+}
+
+const TRADE_COLUMNS: &str = "id, account_id, symbol, side, opened_at, closed_at, status, \
+     tick_size, lots_total, entry_avg, exit_avg, initial_stop, initial_take, risk_amount, \
+     gross, commission, swap, net, r_multiple, mae, mfe, session, weekday, setup, rating, \
+     starred, source, created_at, updated_at";
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TradeView {
+    pub id: String,
+    pub account_id: Option<String>,
+    pub symbol: String,
+    pub side: String,
+    pub opened_at: i64,
+    pub closed_at: Option<i64>,
+    pub status: String,
+    pub lots_total: f64,
+    pub entry_avg: f64,
+    pub exit_avg: Option<f64>,
+    pub initial_stop: Option<f64>,
+    pub initial_take: Option<f64>,
+    pub risk_amount: Option<f64>,
+    pub gross: f64,
+    pub commission: f64,
+    pub swap: f64,
+    pub net: f64,
+    pub r_multiple: Option<f64>,
+    pub mae: Option<f64>,
+    pub mfe: Option<f64>,
+    pub session: Option<String>,
+    pub weekday: Option<i64>,
+    pub setup: Option<String>,
+    pub rating: Option<i64>,
+    pub starred: bool,
+    pub source: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub tags: Vec<TagView>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagView {
+    pub id: String,
+    pub name: String,
+    pub color: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FillView {
+    ts: i64,
+    kind: String,
+    side: String,
+    price: f64,
+    lots: f64,
+    gross: f64,
+    commission: f64,
+    swap: f64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteView {
+    id: String,
+    ts: i64,
+    body_md: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentView {
+    id: String,
+    kind: String,
+    tf: Option<String>,
+    taken_at: Option<i64>,
+    mime: String,
+    bytes: i64,
+    caption: Option<String>,
+    pinned: bool,
+    url: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetailView {
+    #[serde(flatten)]
+    trade: TradeView,
+    fills: Vec<FillView>,
+    notes: Vec<NoteView>,
+    attachments: Vec<AttachmentView>,
+}
+
+/// Ticks in the table, display prices on the wire.
+fn trade_view(row: &sqlx::sqlite::SqliteRow, tick: f64) -> TradeView {
+    let price = |ticks: i64| ticks as f64 * tick;
+    TradeView {
+        id: row.get("id"),
+        account_id: row.get("account_id"),
+        symbol: row.get("symbol"),
+        side: row.get("side"),
+        opened_at: row.get("opened_at"),
+        closed_at: row.get("closed_at"),
+        status: row.get("status"),
+        lots_total: row.get("lots_total"),
+        entry_avg: price(row.get("entry_avg")),
+        exit_avg: row.get::<Option<i64>, _>("exit_avg").map(price),
+        initial_stop: row.get::<Option<i64>, _>("initial_stop").map(price),
+        initial_take: row.get::<Option<i64>, _>("initial_take").map(price),
+        risk_amount: row.get("risk_amount"),
+        gross: row.get("gross"),
+        commission: row.get("commission"),
+        swap: row.get("swap"),
+        net: row.get("net"),
+        r_multiple: row.get("r_multiple"),
+        mae: row.get::<Option<i64>, _>("mae").map(price),
+        mfe: row.get::<Option<i64>, _>("mfe").map(price),
+        session: row.get("session"),
+        weekday: row.get("weekday"),
+        setup: row.get("setup"),
+        rating: row.get("rating"),
+        starred: row.get::<i64, _>("starred") != 0,
+        source: row.get("source"),
+        created_at: row.get("created_at"),
+        updated_at: row.get("updated_at"),
+        tags: Vec::new(),
+    }
+}
+
+async fn tags_of(pool: &SqlitePool, trade: &str) -> Result<Vec<TagView>, ApiError> {
+    let rows = sqlx::query(
+        "SELECT t.id, t.name, t.color FROM tags t JOIN trade_tags tt ON tt.tag_id = t.id \
+         WHERE tt.trade_id = ? ORDER BY t.name",
+    )
+    .bind(trade)
+    .fetch_all(pool)
+    .await
+    .map_err(ApiError::internal)?;
+    Ok(rows
+        .into_iter()
+        .map(|row| TagView {
+            id: row.get(0),
+            name: row.get(1),
+            color: row.get(2),
+        })
+        .collect())
+}
+
+fn tick_size(row: &sqlx::sqlite::SqliteRow) -> f64 {
+    row.get::<String, _>("tick_size").parse().unwrap_or(1e-5)
+}
+
+async fn load(pool: &SqlitePool, id: &str) -> Result<Option<TradeView>, ApiError> {
+    let row = sqlx::query(&format!("SELECT {TRADE_COLUMNS} FROM trades WHERE id = ?"))
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .map_err(ApiError::internal)?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let mut view = trade_view(&row, tick_size(&row));
+    view.tags = tags_of(pool, id).await?;
+    Ok(Some(view))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TradeQuery {
+    /// Comma-separated account ids.
+    pub accounts: Option<String>,
+    pub group: Option<String>,
+    pub symbol: Option<String>,
+    pub tag: Option<String>,
+    pub from: Option<i64>,
+    pub to: Option<i64>,
+    pub side: Option<String>,
+    /// `win`, `loss` or `be`.
+    pub result: Option<String>,
+    pub source: Option<String>,
+    pub setup: Option<String>,
+    pub starred: Option<bool>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+const SOURCES: [&str; 4] = ["broker", "manual", "import", "backtest"];
+
+fn where_of(query: &TradeQuery) -> Result<(String, Vec<String>), ApiError> {
+    let mut clauses: Vec<String> = Vec::new();
+    let mut binds: Vec<String> = Vec::new();
+
+    if let Some(accounts) = query.accounts.as_deref() {
+        let ids: Vec<&str> = accounts
+            .split(',')
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .collect();
+        if !ids.is_empty() {
+            let marks = vec!["?"; ids.len()].join(", ");
+            clauses.push(format!("account_id IN ({marks})"));
+            binds.extend(ids.into_iter().map(str::to_owned));
+        }
+    }
+    if let Some(group) = &query.group {
+        clauses.push("account_id IN (SELECT id FROM accounts WHERE group_name = ?)".to_owned());
+        binds.push(group.clone());
+    }
+    if let Some(symbol) = &query.symbol {
+        clauses.push("symbol = ?".to_owned());
+        binds.push(symbol.clone());
+    }
+    if let Some(tag) = &query.tag {
+        clauses.push(
+            "id IN (SELECT tt.trade_id FROM trade_tags tt JOIN tags t ON t.id = tt.tag_id \
+             WHERE t.name = ?)"
+                .to_owned(),
+        );
+        binds.push(tag.clone());
+    }
+    if let Some(from) = query.from {
+        clauses.push("opened_at >= ?".to_owned());
+        binds.push(from.to_string());
+    }
+    if let Some(to) = query.to {
+        clauses.push("opened_at <= ?".to_owned());
+        binds.push(to.to_string());
+    }
+    if let Some(side) = &query.side {
+        if side != "buy" && side != "sell" {
+            return Err(bad("side must be `buy` or `sell`"));
+        }
+        clauses.push("side = ?".to_owned());
+        binds.push(side.clone());
+    }
+    if let Some(result) = &query.result {
+        let clause = match result.as_str() {
+            "win" => "status = 'closed' AND net > 0",
+            "loss" => "status = 'closed' AND net < 0",
+            "be" => "status = 'closed' AND net = 0",
+            _ => return Err(bad("result must be `win`, `loss` or `be`")),
+        };
+        clauses.push(clause.to_owned());
+    }
+    if let Some(source) = &query.source {
+        if !SOURCES.contains(&source.as_str()) {
+            return Err(bad("unknown source"));
+        }
+        clauses.push("source = ?".to_owned());
+        binds.push(source.clone());
+    }
+    if let Some(setup) = &query.setup {
+        clauses.push("setup = ?".to_owned());
+        binds.push(setup.clone());
+    }
+    if query.starred == Some(true) {
+        clauses.push("starred = 1".to_owned());
+    }
+
+    let where_sql = if clauses.is_empty() {
+        "1 = 1".to_owned()
+    } else {
+        clauses.join(" AND ")
+    };
+    Ok((where_sql, binds))
+}
+
+/// `GET /api/journal/trades`: newest first, ties broken by id, so paging is
+/// stable while trades keep arriving.
+pub async fn list_trades(
+    State(state): State<AppState>,
+    Query(query): Query<TradeQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let (where_sql, binds) = where_of(&query)?;
+    let limit = query.limit.unwrap_or(50).clamp(1, 500);
+    let offset = query.offset.unwrap_or(0).max(0);
+
+    let count_sql = format!("SELECT COUNT(*) FROM trades WHERE {where_sql}");
+    let mut count = sqlx::query_scalar::<_, i64>(&count_sql);
+    for bind in &binds {
+        count = count.bind(bind);
+    }
+    let total = count
+        .fetch_one(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+
+    let list_sql = format!(
+        "SELECT {TRADE_COLUMNS} FROM trades WHERE {where_sql} \
+         ORDER BY opened_at DESC, id DESC LIMIT ? OFFSET ?"
+    );
+    let mut list = sqlx::query(&list_sql);
+    for bind in &binds {
+        list = list.bind(bind);
+    }
+    let rows = list
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+
+    let mut trades = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut view = trade_view(&row, tick_size(&row));
+        view.tags = tags_of(&state.pool, &view.id).await?;
+        trades.push(view);
+    }
+    Ok(Json(json!({
+        "trades": trades,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    })))
+}
+
+/// `GET /api/journal/trades/:id`: the row plus fills, notes and attachments.
+pub async fn get_trade(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<DetailView>, ApiError> {
+    let Some(trade) = load(&state.pool, &id).await? else {
+        return Err(not_found());
+    };
+    // The row's own tick size is what the fills were stored at.
+    let tick_size: f64 =
+        sqlx::query_scalar::<_, String>("SELECT tick_size FROM trades WHERE id = ?")
+            .bind(&id)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(ApiError::internal)?
+            .parse()
+            .unwrap_or(1e-5);
+    let fills = sqlx::query(
+        "SELECT ts, kind, side, price, lots, gross, commission, swap FROM trade_fills \
+         WHERE trade_id = ? ORDER BY ts, id",
+    )
+    .bind(&id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::internal)?
+    .into_iter()
+    .map(|row| FillView {
+        ts: row.get(0),
+        kind: row.get(1),
+        side: row.get(2),
+        price: row.get::<i64, _>(3) as f64 * tick_size,
+        lots: row.get(4),
+        gross: row.get(5),
+        commission: row.get(6),
+        swap: row.get(7),
+    })
+    .collect();
+
+    let notes = sqlx::query("SELECT id, ts, body_md FROM notes WHERE trade_id = ? ORDER BY ts, id")
+        .bind(&id)
+        .fetch_all(&state.pool)
+        .await
+        .map_err(ApiError::internal)?
+        .into_iter()
+        .map(|row| NoteView {
+            id: row.get(0),
+            ts: row.get(1),
+            body_md: row.get(2),
+        })
+        .collect();
+
+    let attachments = sqlx::query(
+        "SELECT id, kind, tf, taken_at, mime, bytes, caption, pinned FROM attachments \
+         WHERE trade_id = ? ORDER BY pinned DESC, taken_at, id",
+    )
+    .bind(&id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::internal)?
+    .into_iter()
+    .map(|row| {
+        let attachment_id: String = row.get(0);
+        AttachmentView {
+            url: format!("/api/journal/attachments/{attachment_id}"),
+            id: attachment_id,
+            kind: row.get(1),
+            tf: row.get(2),
+            taken_at: row.get(3),
+            mime: row.get(4),
+            bytes: row.get(5),
+            caption: row.get(6),
+            pinned: row.get::<i64, _>(7) != 0,
+        }
+    })
+    .collect();
+
+    Ok(Json(DetailView {
+        trade,
+        fills,
+        notes,
+        attachments,
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatchBody {
+    #[serde(default)]
+    pub setup: Option<String>,
+    #[serde(default)]
+    pub rating: Option<i64>,
+    #[serde(default)]
+    pub starred: Option<bool>,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+}
+
+/// `PATCH /api/journal/trades/:id`: setup, rating, star and the whole tag list.
+pub async fn patch_trade(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<PatchBody>,
+) -> Result<Json<Value>, ApiError> {
+    if load(&state.pool, &id).await?.is_none() {
+        return Err(not_found());
+    }
+    if let Some(rating) = body.rating {
+        if !(0..=5).contains(&rating) {
+            return Err(bad("rating is 1..5, or 0 to clear"));
+        }
+        sqlx::query("UPDATE trades SET rating = ?, updated_at = ? WHERE id = ?")
+            .bind((rating != 0).then_some(rating))
+            .bind(now_seconds())
+            .bind(&id)
+            .execute(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
+    }
+    if let Some(setup) = &body.setup {
+        let setup = setup.trim();
+        sqlx::query("UPDATE trades SET setup = ?, updated_at = ? WHERE id = ?")
+            .bind((!setup.is_empty()).then_some(setup))
+            .bind(now_seconds())
+            .bind(&id)
+            .execute(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
+    }
+    if let Some(starred) = body.starred {
+        sqlx::query("UPDATE trades SET starred = ?, updated_at = ? WHERE id = ?")
+            .bind(i64::from(starred))
+            .bind(now_seconds())
+            .bind(&id)
+            .execute(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
+    }
+    if let Some(tags) = &body.tags {
+        JournalService::new(state.pool.clone())
+            .set_tags(&id, tags)
+            .await
+            .map_err(bad)?;
+    }
+    let trade = load(&state.pool, &id).await?.ok_or_else(not_found)?;
+    Ok(Json(json!({ "trade": trade })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteBody {
+    pub body_md: String,
+}
+
+/// `POST /api/journal/trades/:id/notes`.
+pub async fn add_note(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<NoteBody>,
+) -> Result<Json<Value>, ApiError> {
+    if body.body_md.trim().is_empty() {
+        return Err(bad("a note needs a body"));
+    }
+    if load(&state.pool, &id).await?.is_none() {
+        return Err(not_found());
+    }
+    let note_id: String = sqlx::query_scalar("SELECT lower(hex(randomblob(16)))")
+        .fetch_one(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    let ts = now_seconds();
+    sqlx::query("INSERT INTO notes (id, trade_id, ts, body_md) VALUES (?, ?, ?, ?)")
+        .bind(&note_id)
+        .bind(&id)
+        .bind(ts)
+        .bind(&body.body_md)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(Json(
+        json!({ "id": note_id, "ts": ts, "bodyMd": body.body_md }),
+    ))
+}
+
+/// `DELETE /api/journal/notes/:id`.
+pub async fn delete_note(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let deleted = sqlx::query("DELETE FROM notes WHERE id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?
+        .rows_affected();
+    if deleted == 0 {
+        return Err(not_found());
+    }
+    Ok(Json(json!({ "deleted": true })))
+}
+
+/// `POST /api/journal/trades`: a hand-written trade, `source=manual`.
+pub async fn create_trade(
+    State(state): State<AppState>,
+    Json(body): Json<ManualTrade>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let id = JournalService::new(state.pool.clone())
+        .add_manual(&body)
+        .await
+        .map_err(bad)?;
+    let trade = load(&state.pool, &id).await?.ok_or_else(not_found)?;
+    Ok((StatusCode::CREATED, Json(json!({ "trade": trade }))))
+}
+
+/// `DELETE /api/journal/trades/:id`: manual and imported trades only.
+pub async fn delete_trade(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let source: Option<String> = sqlx::query_scalar("SELECT source FROM trades WHERE id = ?")
+        .bind(&id)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    let Some(source) = source else {
+        return Err(not_found());
+    };
+    if source != "manual" && source != "import" {
+        return Err(conflict("a broker trade cannot be deleted"));
+    }
+    sqlx::query("DELETE FROM trades WHERE id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(Json(json!({ "deleted": true })))
+}
+
+/// `GET /api/journal/tags`.
+pub async fn list_tags(State(state): State<AppState>) -> Result<Json<Vec<TagView>>, ApiError> {
+    let rows = sqlx::query("SELECT id, name, color FROM tags ORDER BY name")
+        .fetch_all(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|row| TagView {
+                id: row.get(0),
+                name: row.get(1),
+                color: row.get(2),
+            })
+            .collect(),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagBody {
+    pub name: String,
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+/// `POST /api/journal/tags`: creates it or returns the one with that name.
+pub async fn create_tag(
+    State(state): State<AppState>,
+    Json(body): Json<TagBody>,
+) -> Result<(StatusCode, Json<TagView>), ApiError> {
+    let name = body.name.trim();
+    if name.is_empty() {
+        return Err(bad("a tag needs a name"));
+    }
+    let existing: Option<TagView> = sqlx::query("SELECT id, name, color FROM tags WHERE name = ?")
+        .bind(name)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(ApiError::internal)?
+        .map(|row| TagView {
+            id: row.get(0),
+            name: row.get(1),
+            color: row.get(2),
+        });
+    if let Some(tag) = existing {
+        return Ok((StatusCode::OK, Json(tag)));
+    }
+    let id: String = sqlx::query_scalar("SELECT lower(hex(randomblob(16)))")
+        .fetch_one(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    sqlx::query("INSERT INTO tags (id, name, color) VALUES (?, ?, ?)")
+        .bind(&id)
+        .bind(name)
+        .bind(&body.color)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(TagView {
+            id,
+            name: name.to_owned(),
+            color: body.color,
+        }),
+    ))
+}
+
+/// `DELETE /api/journal/tags/:id`.
+pub async fn delete_tag(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let deleted = sqlx::query("DELETE FROM tags WHERE id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?
+        .rows_affected();
+    if deleted == 0 {
+        return Err(not_found());
+    }
+    Ok(Json(json!({ "deleted": true })))
+}

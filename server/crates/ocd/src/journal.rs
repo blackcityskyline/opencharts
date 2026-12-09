@@ -16,6 +16,7 @@ use oc_core::{
     broker::{BrokerEvent, CloseReason, Deal, Side},
     journal::{build_trade, Fill, FillKind, SymbolSpec},
 };
+use serde::Deserialize;
 use sqlx::{Row, SqlitePool};
 
 use crate::now_seconds;
@@ -265,7 +266,7 @@ impl JournalService {
         )
         .bind(trade_id)
         .bind(fill.ts)
-        .bind(fill_kind(fill.kind))
+        .bind(fill_kind_text(fill.kind))
         .bind(match fill.side {
             Side::Buy => "buy",
             Side::Sell => "sell",
@@ -277,7 +278,7 @@ impl JournalService {
         .bind(fill.swap)
         .bind(trade_id)
         .bind(fill.ts)
-        .bind(fill_kind(fill.kind))
+        .bind(fill_kind_text(fill.kind))
         .execute(&self.pool)
         .await
         .map_err(|error| error.to_string())?
@@ -374,7 +375,180 @@ struct TradeRow {
     side: Side,
 }
 
-fn fill_kind(kind: FillKind) -> &'static str {
+/// A hand-written trade (42.3). The spec travels with it because the journal
+/// API has no venue list of its own; the UI copies the three numbers from
+/// `/api/symbols`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManualTrade {
+    #[serde(default)]
+    pub account_id: Option<String>,
+    pub symbol: String,
+    pub tick_size: f64,
+    pub tick_value: f64,
+    #[serde(default = "one")]
+    pub contract_size: f64,
+    pub fills: Vec<Fill>,
+    #[serde(default)]
+    pub initial_stop: Option<f64>,
+    #[serde(default)]
+    pub setup: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+impl ManualTrade {
+    fn spec(&self) -> SymbolSpec {
+        SymbolSpec {
+            tick_size: self.tick_size,
+            tick_value: self.tick_value,
+            contract_size: self.contract_size,
+        }
+    }
+}
+
+impl JournalService {
+    /// Insert a trade the owner typed in. `build_trade` runs first, so a
+    /// malformed fill set is refused before anything is written.
+    pub async fn add_manual(&self, input: &ManualTrade) -> Result<String, String> {
+        let spec = input.spec();
+        if input.symbol.trim().is_empty() {
+            return Err("a trade needs a symbol".to_owned());
+        }
+        if spec.tick_size <= 0.0 || spec.tick_value <= 0.0 {
+            return Err("the symbol needs a positive tick size and tick value".to_owned());
+        }
+        let built = build_trade(&input.fills, &spec, input.initial_stop)?;
+        let id: String = sqlx::query_scalar("SELECT lower(hex(randomblob(16)))")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|error| error.to_string())?;
+        let now = now_seconds();
+        sqlx::query(
+            "INSERT INTO trades (id, account_id, external_ref, symbol, side, opened_at, \
+             closed_at, status, tick_size, lots_total, entry_avg, exit_avg, initial_stop, \
+             risk_amount, gross, commission, swap, net, r_multiple, setup, source, \
+             created_at, updated_at) \
+             VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
+             'manual', ?, ?)",
+        )
+        .bind(&id)
+        .bind(&input.account_id)
+        .bind(&input.symbol)
+        .bind(side_text(built.side))
+        .bind(built.opened_at)
+        .bind(built.closed_at)
+        .bind(status_text(built.status))
+        .bind(spec.tick_size.to_string())
+        .bind(built.lots_total)
+        .bind((built.entry_avg / spec.tick_size).round() as i64)
+        .bind(
+            built
+                .exit_avg
+                .map(|avg| (avg / spec.tick_size).round() as i64),
+        )
+        .bind(
+            input
+                .initial_stop
+                .map(|stop| (stop / spec.tick_size).round() as i64),
+        )
+        .bind(built.risk_amount)
+        .bind(built.gross)
+        .bind(built.commission)
+        .bind(built.swap)
+        .bind(built.net)
+        .bind(built.r_multiple)
+        .bind(&input.setup)
+        .bind(now)
+        .bind(now)
+        .execute(&self.pool)
+        .await
+        .map_err(|error| error.to_string())?;
+
+        for fill in &input.fills {
+            sqlx::query(
+                "INSERT INTO trade_fills (trade_id, ts, kind, side, price, lots, gross, \
+                 commission, swap) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(&id)
+            .bind(fill.ts)
+            .bind(fill_kind_text(fill.kind))
+            .bind(side_text(fill.side))
+            .bind((fill.price / spec.tick_size).round() as i64)
+            .bind(fill.lots)
+            .bind(fill.gross.unwrap_or(0.0))
+            .bind(fill.commission)
+            .bind(fill.swap)
+            .execute(&self.pool)
+            .await
+            .map_err(|error| error.to_string())?;
+        }
+        self.set_tags(&id, &input.tags).await?;
+        Ok(id)
+    }
+
+    pub(crate) async fn set_tags(&self, trade_id: &str, names: &[String]) -> Result<(), String> {
+        sqlx::query("DELETE FROM trade_tags WHERE trade_id = ?")
+            .bind(trade_id)
+            .execute(&self.pool)
+            .await
+            .map_err(|error| error.to_string())?;
+        for name in names {
+            let name = name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            let existing: Option<String> = sqlx::query_scalar("SELECT id FROM tags WHERE name = ?")
+                .bind(name)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|error| error.to_string())?;
+            let tag_id = match existing {
+                Some(id) => id,
+                None => {
+                    let id: String = sqlx::query_scalar("SELECT lower(hex(randomblob(16)))")
+                        .fetch_one(&self.pool)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    sqlx::query("INSERT INTO tags (id, name) VALUES (?, ?) ON CONFLICT DO NOTHING")
+                        .bind(&id)
+                        .bind(name)
+                        .execute(&self.pool)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    id
+                }
+            };
+            sqlx::query("INSERT OR IGNORE INTO trade_tags (trade_id, tag_id) VALUES (?, ?)")
+                .bind(trade_id)
+                .bind(&tag_id)
+                .execute(&self.pool)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+}
+
+fn side_text(side: Side) -> &'static str {
+    match side {
+        Side::Buy => "buy",
+        Side::Sell => "sell",
+    }
+}
+
+fn status_text(status: oc_core::journal::TradeStatus) -> &'static str {
+    match status {
+        oc_core::journal::TradeStatus::Open => "open",
+        oc_core::journal::TradeStatus::Closed => "closed",
+    }
+}
+
+fn fill_kind_text(kind: FillKind) -> &'static str {
     match kind {
         FillKind::Entry => "entry",
         FillKind::Add => "add",

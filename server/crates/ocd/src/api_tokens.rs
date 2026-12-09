@@ -298,9 +298,16 @@ pub async fn revoke(
 fn required_scope(method: &Method, path: &str) -> &'static str {
     if path.starts_with("/trading") {
         "trade"
+    } else if path.starts_with("/journal") {
+        // Reading needs `read` or `journal`; writing needs `journal`.
+        if *method == Method::GET || *method == Method::HEAD {
+            "journal:read"
+        } else {
+            "journal"
+        }
     } else if *method == Method::GET || *method == Method::HEAD {
         "read"
-    } else if path.starts_with("/kv") || path.starts_with("/journal") {
+    } else if path.starts_with("/kv") {
         "journal"
     } else {
         "trade"
@@ -330,7 +337,11 @@ pub async fn require(State(state): State<AppState>, request: Request, next: Next
         Err(error) => return ApiError::internal(error).into_response(),
     };
     let scope = required_scope(request.method(), request.uri().path());
-    if !token.scopes.iter().any(|held| held == scope) {
+    // Reading the journal is allowed with either scope; every other route
+    // needs the scope it names.
+    let held = |wanted: &str| token.scopes.iter().any(|scope| scope == wanted);
+    let allowed = held(scope) || (scope == "journal:read" && (held("read") || held("journal")));
+    if !allowed {
         return forbidden("scope", "the API token does not carry the required scope")
             .into_response();
     }
@@ -377,6 +388,14 @@ mod tests {
     fn the_route_class_picks_the_scope() {
         assert_eq!(required_scope(&Method::GET, "/me"), "read");
         assert_eq!(required_scope(&Method::GET, "/trading/state"), "trade");
+        assert_eq!(
+            required_scope(&Method::GET, "/journal/trades"),
+            "journal:read"
+        );
+        assert_eq!(
+            required_scope(&Method::PATCH, "/journal/trades/x"),
+            "journal"
+        );
         assert_eq!(required_scope(&Method::PUT, "/kv/x"), "journal");
         assert_eq!(required_scope(&Method::DELETE, "/kv/x"), "journal");
         assert_eq!(required_scope(&Method::POST, "/accounts"), "trade");
