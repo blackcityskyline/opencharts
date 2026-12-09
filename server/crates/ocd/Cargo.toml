@@ -7,7 +7,7 @@ license.workspace = true
 [dependencies]
 argon2 = "0.5"
 sha2 = "0.10"
-axum = { version = "0.8", features = ["ws"] }
+axum = { version = "0.8", features = ["ws", "multipart"] }
 futures-util = "0.3"
 oc-core = { path = "../oc-core" }
 chrono = { version = "0.4", default-features = false, features = ["std"] }

@@ -12,6 +12,7 @@ pub mod config;
 pub mod db;
 pub mod journal;
 pub mod journal_api;
+pub mod journal_attachments;
 pub mod kv;
 pub mod market;
 pub mod notifier;
@@ -257,6 +258,25 @@ impl AppState {
         self
     }
 
+    /// `OCD_DATA_DIR`, where attachments live; `/data` matches the image.
+    pub fn data_dir(&self) -> std::path::PathBuf {
+        std::path::PathBuf::from(
+            std::env::var("OCD_DATA_DIR")
+                .ok()
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "/data".to_owned()),
+        )
+    }
+
+    /// `OCD_SHOTS_MAX_GB`, the attachment budget, default 5 GB (42.6).
+    pub fn shots_max_gb(&self) -> f64 {
+        std::env::var("OCD_SHOTS_MAX_GB")
+            .ok()
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|gb| *gb > 0.0)
+            .unwrap_or(5.0)
+    }
+
     pub fn trading_idle(&self) -> i64 {
         self.trading_idle
     }
@@ -428,6 +448,17 @@ pub fn app(state: AppState) -> Router {
         .route("/journal/trades/{id}/notes", post(journal_api::add_note))
         .route("/journal/notes/{id}", delete(journal_api::delete_note))
         .route("/journal/stats", get(journal_api::stats))
+        .route(
+            "/journal/trades/{id}/attachments",
+            post(journal_attachments::upload),
+        )
+        .route(
+            "/journal/attachments/{id}",
+            get(journal_attachments::download)
+                .patch(journal_attachments::patch)
+                .delete(journal_attachments::delete),
+        )
+        .route("/journal/storage", get(journal_attachments::storage))
         .route(
             "/journal/tags",
             get(journal_api::list_tags).post(journal_api::create_tag),
