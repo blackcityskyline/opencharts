@@ -1409,7 +1409,7 @@ sessions commit 7663f65 as "38.1 archive storage" and the audit log as 39.3); th
 commits themselves match the steps, so nothing is redone, but reports must use the
 roadmap's step numbers. Findings that need work:
 
-- [ ] **40.1** Archive integrity. aa9a383 says the box had filled BTCUSDT with another
+- [x] **40.1** Archive integrity. aa9a383 says the box had filled BTCUSDT with another
   pair's prices (the instrument was found by its index in a list that `symbols()` had
   sorted). The fix is right, but rows written before it are still wrong and nothing says
   they were removed. (a) Purge and refill every archived symbol of every source once
@@ -1428,7 +1428,7 @@ roadmap's step numbers. Findings that need work:
   disk (`df -h` of the docker data directory) and the projected size for the configured
   symbols at 365 days. — `fix(ocd): archive rebuilt after the id fix and verified
   against the sources`
-- [ ] **40.2** Report hygiene, no code. In the end report of every later section: use the
+- [x] **40.2** Report hygiene, no code. In the end report of every later section: use the
   roadmap's step numbers and titles verbatim; for each step with a measurement in its text
   paste the number or write `NOT MEASURED` (the report for 38.3 and 39.1 omitted the box
   numbers and the key file path and mode that those steps asked for). Provide them now:
