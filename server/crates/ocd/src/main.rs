@@ -27,7 +27,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::from_env()?;
     let pool = db::open(&config.db).await?;
     let state = AppState::new(pool.clone(), config.password.clone())
-        .with_notifiers(ocd::notifier::from_env(pool));
+        .with_notifiers(ocd::notifier::from_env(pool))
+        .with_archive(ocd::archive::BackfillConfig::from_env(&config));
 
     // One list decides both what the router can serve and what the supervisors
     // stream: OANDA when a token is configured, then the four crypto markets
@@ -64,6 +65,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             .cloned(),
     );
     ocd::alerts::spawn(state.clone(), state.notifiers());
+    ocd::archive::spawn(state.clone());
 
     if let Some(client) = wiring::oanda_client(&config) {
         ocd::candles::spawn(client, state.clone(), config.symbols);

@@ -90,6 +90,8 @@ pub struct AppState {
     notifiers: Arc<Vec<Arc<dyn Notifier>>>,
     events: broadcast::Sender<ServerEvent>,
     ticks: TickBus,
+    /// What the archive task should cover; empty until `main` fills it in.
+    archive: archive::BackfillConfig,
 }
 
 /// The newest tick per symbol, and nothing else. Publishing overwrites, so a
@@ -176,7 +178,18 @@ impl AppState {
             notifiers: Arc::new(Vec::new()),
             events,
             ticks: TickBus::default(),
+            archive: archive::BackfillConfig::default(),
         }
+    }
+
+    /// `OCD_ARCHIVE_SYMBOLS` / `OCD_ARCHIVE_DAYS`, resolved by `main`.
+    pub fn with_archive(mut self, config: archive::BackfillConfig) -> Self {
+        self.archive = config;
+        self
+    }
+
+    pub fn archive_config(&self) -> archive::BackfillConfig {
+        self.archive.clone()
     }
 
     /// Symbols the price stream should cover: `OCD_SYMBOLS` ∪ tab interest.
@@ -316,6 +329,7 @@ pub fn app(state: AppState) -> Router {
         .route("/candles", get(market::candles))
         .route("/archive/candles", get(archive::candles))
         .route("/archive/gaps", get(archive::gaps))
+        .route("/archive/status", get(archive::status))
         .route("/quotes", get(market::quotes))
         .route("/alerts/events", get(alerts::events))
         .route("/notify/test", post(notifier::test))

@@ -10,7 +10,7 @@ use axum::{
 };
 use ocd::{
     app,
-    archive::{Archive, Candle, Timeframe},
+    archive::{Archive, BackfillConfig, Candle, Timeframe},
     db, AppState,
 };
 use serde::Deserialize;
@@ -296,4 +296,46 @@ async fn the_endpoints_require_a_session_and_serve_the_archive() {
     assert_eq!(gaps.status(), StatusCode::OK);
     // Nothing was marked complete, so the whole requested window is a gap.
     assert_eq!(json(gaps).await, json!([{ "from": from, "to": to }]));
+}
+
+#[tokio::test]
+async fn status_reports_coverage_rows_and_database_size() {
+    let pool = db::open_memory().await.expect("db");
+    let config = BackfillConfig {
+        symbols: vec!["binance:BTCUSDT".to_owned()],
+        // Wide enough to contain the captured hour with a hole on both sides.
+        days: 3_650,
+        ..BackfillConfig::default()
+    };
+    let state = AppState::new(pool.clone(), "secret").with_archive(config);
+    let archive = Archive::new(pool);
+    let m1 = fixture(M1);
+    let tick = tick_size(M1);
+    let from = m1[0].time;
+    let to = from + 3_600;
+    archive
+        .write_m1("binance", "BTCUSDT", &tick, &m1)
+        .await
+        .expect("write");
+    archive
+        .mark_range("binance", "BTCUSDT", from, to)
+        .await
+        .expect("range");
+
+    let token = login(&state).await;
+    let response = call(
+        &state,
+        request(Method::GET, "/api/archive/status", None, Some(&token)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json(response).await;
+    assert!(body["dbBytes"].as_i64().expect("dbBytes") > 0);
+    let symbol = &body["symbols"][0];
+    assert_eq!(symbol["symbol"], "binance:BTCUSDT");
+    assert_eq!(symbol["rows"], 60);
+    assert_eq!(symbol["from"], from);
+    assert_eq!(symbol["to"], to);
+    // One range in the middle of the year-long window: a hole before and after.
+    assert_eq!(symbol["gaps"], 2);
 }
