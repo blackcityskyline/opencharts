@@ -246,3 +246,22 @@ arrives with the next deploy. It refuses to run without `deploy/.env.api`.
 The static site does not depend on the API: nginx resolves `api` at request
 time, so an `ocd` restart or crash makes `/api/` answer 502 while the terminal
 still loads, and a new container is picked up without restarting nginx.
+
+### Master key
+
+The encrypted secret store (Roadmap 39.1) uses one key: 32 random bytes in a
+file named by `OCD_MASTER_KEY_FILE`. It lives in the `ocd-data` volume, outside
+the database file, and never enters git. Create it once, before the first
+deploy that sets the variable:
+
+```bash
+docker exec opencharts-api sh -c \
+  'test -s /data/master.key || head -c 32 /dev/urandom > /data/master.key; chmod 600 /data/master.key'
+docker exec opencharts-api sh -c 'wc -c < /data/master.key; ls -l /data/master.key'
+```
+
+Both lines must print `32` and `-rw-------`. A missing or short file stops the
+API at start with a message naming `OCD_MASTER_KEY_FILE`; every secret stored
+under a different key fails authentication rather than decrypting to garbage.
+Back the key up with the volume: losing it loses the stored account secrets,
+not the market data or the kv rows.

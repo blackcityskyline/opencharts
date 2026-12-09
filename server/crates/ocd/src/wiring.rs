@@ -77,6 +77,7 @@ mod tests {
             symbols: Vec::new(),
             crypto_symbols: Vec::new(),
             sessions: oc_core::sessions::Sessions::defaults(),
+            master_key: None,
             oanda,
         }
     }

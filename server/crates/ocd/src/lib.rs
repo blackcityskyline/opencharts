@@ -12,6 +12,7 @@ pub mod market;
 pub mod notifier;
 pub mod oanda;
 pub mod pricing;
+pub mod secrets;
 pub mod sessions;
 pub mod source;
 pub mod stats;
@@ -95,6 +96,8 @@ pub struct AppState {
     archive: archive::BackfillConfig,
     /// `OCD_SESSIONS`, before the kv override is applied at read time.
     sessions: oc_core::sessions::Sessions,
+    /// `None` until `main` opens `OCD_MASTER_KEY_FILE` (39.1).
+    secrets: Option<Arc<secrets::SecretStore>>,
 }
 
 /// The newest tick per symbol, and nothing else. Publishing overwrites, so a
@@ -183,6 +186,7 @@ impl AppState {
             ticks: TickBus::default(),
             archive: archive::BackfillConfig::default(),
             sessions: oc_core::sessions::Sessions::defaults(),
+            secrets: None,
         }
     }
 
@@ -204,6 +208,16 @@ impl AppState {
 
     pub fn sessions_config(&self) -> oc_core::sessions::Sessions {
         self.sessions.clone()
+    }
+
+    /// The encrypted store, when `OCD_MASTER_KEY_FILE` is configured.
+    pub fn with_secrets(mut self, secrets: Option<Arc<secrets::SecretStore>>) -> Self {
+        self.secrets = secrets;
+        self
+    }
+
+    pub fn secrets(&self) -> Option<Arc<secrets::SecretStore>> {
+        self.secrets.clone()
     }
 
     /// Symbols the price stream should cover: `OCD_SYMBOLS` ∪ tab interest.

@@ -23,6 +23,9 @@ pub struct Config {
     /// `OCD_SESSIONS`, the same JSON the kv key `oc_sessions` holds. The kv
     /// key wins over this at read time (38.1).
     pub sessions: Sessions,
+    /// `OCD_MASTER_KEY_FILE`: 32 random bytes, mode 0600, outside the database
+    /// and outside git (39.1). `None` turns the secret store off.
+    pub master_key: Option<PathBuf>,
 }
 
 /// BTC, ETH and SOL on all four venues: the always-on crypto set. TON is
@@ -96,6 +99,9 @@ impl Config {
                     .map_err(|_| ConfigError("OCD_SESSIONS is not a session list"))?,
                 None => Sessions::parse(DEFAULT_SESSIONS).expect("the built-in sessions are valid"),
             },
+            master_key: lookup("OCD_MASTER_KEY_FILE")
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from),
         })
     }
 }
@@ -111,6 +117,17 @@ mod tests {
     }
 
     #[test]
+    fn the_master_key_path_is_read() {
+        let config = Config::from_lookup(|key| match key {
+            "OCD_PASSWORD" => Some("secret".to_owned()),
+            "OCD_MASTER_KEY_FILE" => Some("/data/master.key".to_owned()),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(config.master_key, Some(PathBuf::from("/data/master.key")));
+    }
+
+    #[test]
     fn defaults_bind_and_database() {
         let config =
             Config::from_lookup(|key| (key == "OCD_PASSWORD").then(|| "secret".to_owned()))
@@ -118,6 +135,7 @@ mod tests {
         assert_eq!(config.bind, "0.0.0.0:8787");
         assert_eq!(config.db, PathBuf::from("/data/ocd.sqlite"));
         assert!(config.symbols.is_empty());
+        assert_eq!(config.master_key, None);
         assert!(config.oanda.is_none());
         assert_eq!(
             config.crypto_symbols,

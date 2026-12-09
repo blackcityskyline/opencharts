@@ -26,10 +26,23 @@ async fn main() -> ExitCode {
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::from_env()?;
     let pool = db::open(&config.db).await?;
+    // A configured key file must be readable and exactly 32 bytes: a short key
+    // would silently make every stored secret unrecoverable after a deploy.
+    let secrets = match config.master_key.as_deref() {
+        Some(path) => Some(std::sync::Arc::new(ocd::secrets::SecretStore::from_file(
+            path,
+            pool.clone(),
+        )?)),
+        None => {
+            tracing::warn!("OCD_MASTER_KEY_FILE is not set; the secret store is off");
+            None
+        }
+    };
     let state = AppState::new(pool.clone(), config.password.clone())
         .with_notifiers(ocd::notifier::from_env(pool))
         .with_archive(ocd::archive::BackfillConfig::from_env(&config))
-        .with_sessions(config.sessions.clone());
+        .with_sessions(config.sessions.clone())
+        .with_secrets(secrets);
 
     // One list decides both what the router can serve and what the supervisors
     // stream: OANDA when a token is configured, then the four crypto markets
