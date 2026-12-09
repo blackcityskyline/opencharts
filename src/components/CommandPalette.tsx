@@ -39,7 +39,7 @@ export function CommandPalette() {
       (command) => !command.enabled || command.enabled(),
     );
     return all.filter((command) => fuzzyMatch(command.title, query));
-  }, [query, open]);
+  }, [query]);
 
   if (!open) return null;
 
