@@ -338,6 +338,10 @@ async fn detail_carries_fills_notes_tags_and_the_patch() {
     assert_eq!(detail["starred"], true);
     assert_eq!(detail["rating"], 4);
     assert_eq!(detail["entryAvg"], 2000.0);
+    assert_eq!(
+        detail["viewState"]["chartType"], "candlestick",
+        "42.7: the chart state is frozen on the trade"
+    );
 
     let delete = call(
         &state,

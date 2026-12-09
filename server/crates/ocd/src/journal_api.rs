@@ -124,6 +124,8 @@ pub struct AttachmentView {
 pub struct DetailView {
     #[serde(flatten)]
     trade: TradeView,
+    /// The chart as it was at entry (42.7), absent on old rows.
+    view_state: Option<Value>,
     fills: Vec<FillView>,
     notes: Vec<NoteView>,
     attachments: Vec<AttachmentView>,
@@ -449,8 +451,16 @@ pub async fn get_trade(
     })
     .collect();
 
+    let view_state: Option<String> =
+        sqlx::query_scalar("SELECT view_state FROM trades WHERE id = ?")
+            .bind(&id)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
+
     Ok(Json(DetailView {
         trade,
+        view_state: view_state.and_then(|raw| serde_json::from_str(&raw).ok()),
         fills,
         notes,
         attachments,

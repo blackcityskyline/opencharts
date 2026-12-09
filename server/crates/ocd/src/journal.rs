@@ -17,6 +17,7 @@ use oc_core::{
     journal::{build_trade, excursions, Fill, FillKind, SymbolSpec},
 };
 use serde::Deserialize;
+use serde_json::{json, Value};
 use sqlx::{Row, SqlitePool};
 
 use crate::{
@@ -49,6 +50,74 @@ impl JournalService {
     /// three numbers; without one a deal cannot be turned into money.
     pub fn set_spec(&mut self, symbol: &str, spec: SymbolSpec) {
         self.specs.insert(symbol.to_owned(), spec);
+    }
+
+    /// The chart as the owner saw it at entry (42.7): drawings of this symbol,
+    /// the placed indicator instances (params, style, edited source, intervals),
+    /// the chart type, the chart theme and the timezone. Read once from the kv
+    /// store, so a later edit on the live chart cannot change the copy.
+    pub async fn view_state(&self, symbol: &str) -> Value {
+        let drawings = self
+            .kv_json(&format!("oc_drawings_{symbol}"))
+            .await
+            .unwrap_or_else(|| json!([]));
+        let indicators = self
+            .kv_json("oc_indicators")
+            .await
+            .unwrap_or_else(|| json!([]));
+        let prefs = self.chart_prefs().await;
+        let text = |key: &str| prefs.get(key).and_then(Value::as_str).map(str::to_owned);
+        let mut state = json!({
+            "symbol": symbol,
+            // The chart has one style; kept so the field exists for the
+            // renderer that asks what was on screen.
+            "chartType": "candlestick",
+            "drawings": drawings,
+            "indicators": indicators,
+            "theme": text("themeId").unwrap_or_default(),
+            "timezone": text("timezone").unwrap_or_else(|| "local".to_owned()),
+            "capturedAt": now_seconds(),
+        });
+        fit_view_state(&mut state);
+        state
+    }
+
+    async fn kv_json(&self, key: &str) -> Option<Value> {
+        let raw = crate::kv::get_value(&self.pool, key).await.ok().flatten()?;
+        serde_json::from_str(&raw).ok()
+    }
+
+    /// `trader_prefs`, or the first user-scoped copy when the unscoped key is
+    /// empty. The chart preferences of 42.7 live there as JSON strings.
+    async fn chart_prefs(&self) -> serde_json::Map<String, Value> {
+        let mut raw = crate::kv::get_value(&self.pool, "trader_prefs")
+            .await
+            .ok()
+            .flatten();
+        if raw.is_none() {
+            raw = sqlx::query_scalar::<_, String>(
+                "SELECT value FROM kv WHERE key LIKE 'trader_prefs:%' AND deleted = 0 \
+                 ORDER BY updated_at DESC LIMIT 1",
+            )
+            .fetch_optional(&self.pool)
+            .await
+            .ok()
+            .flatten();
+        }
+        raw.and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    /// Store the state once, at the trade's first write.
+    async fn freeze_view_state(&self, trade_id: &str, symbol: &str) -> Result<(), String> {
+        let state = self.view_state(symbol).await.to_string();
+        sqlx::query("UPDATE trades SET view_state = ? WHERE id = ? AND view_state IS NULL")
+            .bind(state)
+            .bind(trade_id)
+            .execute(&self.pool)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(())
     }
 
     fn spec(&self, symbol: &str) -> Result<&SymbolSpec, String> {
@@ -253,9 +322,15 @@ impl JournalService {
         .await
         .map_err(|error| error.to_string())?;
         // Another caller may have won the insert; the row is what matters.
-        self.trade(account, external_ref)
+        let row = self
+            .trade(account, external_ref)
             .await?
-            .ok_or_else(|| "the trade row vanished after insert".to_owned())
+            .ok_or_else(|| "the trade row vanished after insert".to_owned())?;
+        // 42.7: frozen at entry; a failure here must not lose the trade.
+        if let Err(error) = self.freeze_view_state(&row.id, symbol).await {
+            tracing::warn!(%error, "view state capture");
+        }
+        Ok(row)
     }
 
     /// Insert one execution unless this `(trade, ts, kind)` is already stored,
@@ -501,6 +576,9 @@ impl JournalService {
             .execute(&self.pool)
             .await
             .map_err(|error| error.to_string())?;
+        }
+        if let Err(error) = self.freeze_view_state(&id, &input.symbol).await {
+            tracing::warn!(%error, "view state capture");
         }
         self.set_tags(&id, &input.tags).await?;
         if let Err(error) = self.refresh_trade(&id, None).await {
@@ -1037,6 +1115,160 @@ mod context_tests {
                 mae: 103.0,
                 mfe: 99.0
             })
+        );
+    }
+}
+
+/// 256 KB, as 42.7 says. A larger state keeps the newest drawings and the
+/// indicators and is flagged, so a renderer knows the picture is incomplete.
+const VIEW_STATE_CAP: usize = 256 * 1024;
+
+fn view_state_bytes(state: &Value) -> usize {
+    serde_json::to_vec(state)
+        .map(|bytes| bytes.len())
+        .unwrap_or(0)
+}
+
+fn fit_view_state(state: &mut Value) {
+    if view_state_bytes(state) <= VIEW_STATE_CAP {
+        return;
+    }
+    state["truncated"] = json!(true);
+    // Halving per pass, not one item at a time: a 1 MB state is a handful of
+    // serialisations instead of thousands.
+    for key in ["drawings", "indicators"] {
+        while view_state_bytes(state) > VIEW_STATE_CAP {
+            let Some(list) = state[key].as_array_mut() else {
+                break;
+            };
+            if list.is_empty() {
+                break;
+            }
+            let keep = list.len() / 2;
+            list.truncate(keep);
+        }
+    }
+    if view_state_bytes(state) > VIEW_STATE_CAP {
+        *state = json!({
+            "truncated": true,
+            "chartType": "candlestick",
+            "drawings": [],
+            "indicators": [],
+        });
+    }
+}
+
+#[cfg(test)]
+mod view_state_tests {
+    use super::*;
+    use crate::db;
+
+    async fn service() -> JournalService {
+        let mut service = JournalService::new(db::open_memory().await.expect("db"));
+        service.set_spec(
+            "EURUSD",
+            SymbolSpec {
+                tick_size: 0.0001,
+                tick_value: 10.0,
+                contract_size: 100_000.0,
+            },
+        );
+        service
+    }
+
+    async fn put(service: &JournalService, key: &str, value: &str) {
+        sqlx::query(
+            "INSERT INTO kv (key, value, rev, updated_at, deleted) VALUES (?, ?, 1, 1, 0) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, deleted = 0",
+        )
+        .bind(key)
+        .bind(value)
+        .execute(&service.pool)
+        .await
+        .expect("kv");
+    }
+
+    async fn stored(service: &JournalService, id: &str) -> Value {
+        let raw: Option<String> = sqlx::query_scalar("SELECT view_state FROM trades WHERE id = ?")
+            .bind(id)
+            .fetch_one(&service.pool)
+            .await
+            .expect("view state");
+        serde_json::from_str(&raw.expect("captured")).expect("json")
+    }
+
+    #[tokio::test]
+    async fn the_state_is_frozen_when_the_trade_opens() {
+        let service = service().await;
+        put(
+            &service,
+            "oc_drawings_EURUSD",
+            r#"[{"id":"d1","tool":"trendLine"}]"#,
+        )
+        .await;
+        put(
+            &service,
+            "oc_indicators",
+            r##"[{"uid":"u1","type":"EMA","params":{"length":20},
+                "style":{"line":"#fff"},"source":"edited","intervals":{"mode":"all","base":"15m"}}]"##,
+        )
+        .await;
+        put(
+            &service,
+            "trader_prefs",
+            r#"{"timezone":"utc","themeId":"night"}"#,
+        )
+        .await;
+
+        let row = service
+            .open_trade("acc", "ref-1", "EURUSD", Side::Buy, 1_000)
+            .await
+            .expect("open");
+        let state = stored(&service, &row.id).await;
+        assert_eq!(state["drawings"][0]["id"], "d1");
+        assert_eq!(state["indicators"][0]["params"]["length"], 20);
+        assert_eq!(state["indicators"][0]["style"]["line"], "#fff");
+        assert_eq!(state["indicators"][0]["source"], "edited");
+        assert_eq!(state["indicators"][0]["intervals"]["base"], "15m");
+        assert_eq!(state["chartType"], "candlestick");
+        assert_eq!(state["theme"], "night");
+        assert_eq!(state["timezone"], "utc");
+        assert_eq!(state["truncated"], Value::Null);
+
+        // A later edit of the live drawing cannot reach the stored copy.
+        put(
+            &service,
+            "oc_drawings_EURUSD",
+            r#"[{"id":"d2","tool":"ray"}]"#,
+        )
+        .await;
+        let later = stored(&service, &row.id).await;
+        assert_eq!(later, state);
+        assert_eq!(later["drawings"][0]["id"], "d1");
+    }
+
+    #[tokio::test]
+    async fn a_state_over_256_kb_is_cut_and_flagged() {
+        let service = service().await;
+        let drawings: Vec<Value> = (0..4_000)
+            .map(|index| {
+                json!({"id": format!("d{index}"), "tool": "trendLine",
+                "points": [{"time": index, "price": 1.1}, {"time": index, "price": 1.2}]})
+            })
+            .collect();
+        let drawings = serde_json::to_string(&drawings).expect("json");
+        put(&service, "oc_drawings_EURUSD", &drawings).await;
+        let state = service.view_state("EURUSD").await;
+        let bytes = serde_json::to_vec(&state).expect("json").len();
+        assert!(bytes <= 256 * 1024, "state is {bytes} bytes");
+        assert_eq!(state["truncated"], true);
+        assert!(
+            !state["drawings"].as_array().unwrap().is_empty(),
+            "keeps the oldest first"
+        );
+        assert!(
+            state["drawings"].as_array().unwrap().len() < 4_000,
+            "the list was cut"
         );
     }
 }
