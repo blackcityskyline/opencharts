@@ -1,5 +1,6 @@
 import { TerminalProvider } from "./context.tsx";
 import { TradingPage } from "../pages/TradingPage.tsx";
+import { CommandHost } from "../components/CommandHost.tsx";
 
 /**
  * The full terminal: chart, toolbar, order ticket, depth, watchlist, positions
@@ -18,6 +19,7 @@ export function Terminal() {
   return (
     <TerminalProvider>
       <TradingPage />
+      <CommandHost />
     </TerminalProvider>
   );
 }
