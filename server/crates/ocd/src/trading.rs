@@ -122,7 +122,7 @@ async fn pin_hash(state: &AppState) -> Result<Option<String>, ApiError> {
         .map_err(ApiError::internal)
 }
 
-async fn kill_switch(state: &AppState) -> Result<bool, ApiError> {
+pub(crate) async fn kill_switch(state: &AppState) -> Result<bool, ApiError> {
     let value: i64 = sqlx::query_scalar("SELECT kill_switch FROM trading_state WHERE id = 1")
         .fetch_one(&state.pool)
         .await
@@ -138,7 +138,7 @@ async fn token_seen(state: &AppState, token: &str) -> Result<Option<i64>, ApiErr
         .map_err(ApiError::internal)
 }
 
-async fn account_enabled(state: &AppState, id: &str) -> Result<bool, ApiError> {
+pub(crate) async fn account_enabled(state: &AppState, id: &str) -> Result<bool, ApiError> {
     let enabled: Option<i64> =
         sqlx::query_scalar("SELECT trading_enabled FROM accounts WHERE id = ?")
             .bind(id)
@@ -146,6 +146,17 @@ async fn account_enabled(state: &AppState, id: &str) -> Result<bool, ApiError> {
             .await
             .map_err(ApiError::internal)?;
     Ok(enabled == Some(1))
+}
+
+/// True when the request carries an unlock token that has not gone idle.
+pub(crate) async fn is_unlocked(state: &AppState, headers: &HeaderMap) -> Result<bool, ApiError> {
+    let Some(token) = trading_cookie(headers) else {
+        return Ok(false);
+    };
+    let now = now_seconds();
+    Ok(token_seen(state, &token)
+        .await?
+        .is_some_and(|seen| now - seen <= state.trading_idle()))
 }
 
 #[derive(Deserialize)]

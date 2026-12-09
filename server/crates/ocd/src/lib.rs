@@ -1,5 +1,6 @@
 pub mod accounts;
 pub mod alerts;
+pub mod api_tokens;
 pub mod archive;
 pub mod audit;
 pub mod auth;
@@ -32,7 +33,7 @@ use std::{
 
 use axum::{
     middleware,
-    routing::{get, post},
+    routing::{delete, get, post},
     Json, Router,
 };
 use serde::Serialize;
@@ -405,11 +406,20 @@ pub fn app(state: AppState) -> Router {
         .route("/archive/status", get(archive::status))
         .route("/stats/range", get(stats::range))
         .route("/audit", get(audit::list))
+        .route(
+            "/api-tokens",
+            get(api_tokens::list).post(api_tokens::create),
+        )
+        .route("/api-tokens/{id}", delete(api_tokens::revoke))
         .route("/quotes", get(market::quotes))
         .route("/alerts/events", get(alerts::events))
         .route("/notify/test", post(notifier::test))
         .route("/push/subscribe", post(webpush::subscribe))
         .route("/push/key", get(webpush::key))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            api_tokens::require,
+        ))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_session,

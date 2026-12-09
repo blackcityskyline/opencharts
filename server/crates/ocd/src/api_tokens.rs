@@ -1,0 +1,394 @@
+//! Scoped API tokens (docs/ROADMAP.md → 39.5).
+//!
+//! A token is `ocd_` plus 32 random bytes in hex. Only its SHA-256 is stored,
+//! so a database copy cannot be replayed; the plaintext is returned once, at
+//! creation, and never by a list. Scopes are `read`, `journal` and `trade`.
+//!
+//! `require` runs on every protected route (after the session check). A bearer
+//! token authenticates the request instead of a cookie, and the route class
+//! decides the scope: reads need `read`, kv writes need `journal`, everything
+//! else — trading and future order routes — needs `trade`. A `trade` token is
+//! still subject to the kill switch and the target account's `trading_enabled`.
+//!
+//! Tokens are created only while trading is unlocked, so a stolen session
+//! cookie alone cannot mint one.
+
+use axum::{
+    extract::{Path, Request, State},
+    http::{header, HeaderMap, Method, StatusCode},
+    middleware::Next,
+    response::{IntoResponse, Response},
+    Extension, Json,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use sqlx::SqlitePool;
+
+use crate::{
+    audit,
+    auth::{ApiError, AuthInfo},
+    now_seconds, trading, AppState,
+};
+
+/// The three scopes; anything else is a 400.
+pub const SCOPES: [&str; 3] = ["read", "journal", "trade"];
+/// A token with no explicit scopes can read and write the journal only.
+const DEFAULT_SCOPES: [&str; 2] = ["read", "journal"];
+
+fn bad(message: impl Into<String>) -> ApiError {
+    ApiError::new(StatusCode::BAD_REQUEST, "bad_request", message)
+}
+
+fn forbidden(code: &'static str, message: &'static str) -> ApiError {
+    ApiError::new(StatusCode::FORBIDDEN, code, message)
+}
+
+fn unauthorized() -> ApiError {
+    ApiError::new(
+        StatusCode::UNAUTHORIZED,
+        "invalid_token",
+        "the API token is unknown or revoked",
+    )
+}
+
+fn hash_of(token: &str) -> String {
+    let digest = Sha256::digest(token.as_bytes());
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// `Bearer ocd_...` from the authorization header.
+fn bearer(headers: &HeaderMap) -> Option<String> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let token = value.strip_prefix("Bearer ")?;
+    (!token.is_empty()).then(|| token.to_owned())
+}
+
+fn random_hex<const N: usize>() -> std::io::Result<String> {
+    use std::io::Read;
+    let mut bytes = [0_u8; N];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+struct TokenRow {
+    id: String,
+    label: String,
+    prefix: String,
+    scopes: Vec<String>,
+    max_lots: Option<f64>,
+    symbols: Vec<String>,
+    created_at: i64,
+    last_used_at: Option<i64>,
+}
+
+type Row = (
+    String,
+    String,
+    String,
+    String,
+    Option<f64>,
+    String,
+    i64,
+    Option<i64>,
+);
+
+const COLUMNS: &str = "id, label, prefix, scopes, max_lots, symbols, created_at, last_used_at";
+
+fn row_of(row: Row) -> TokenRow {
+    TokenRow {
+        id: row.0,
+        label: row.1,
+        prefix: row.2,
+        scopes: serde_json::from_str(&row.3).unwrap_or_default(),
+        max_lots: row.4,
+        symbols: serde_json::from_str(&row.5).unwrap_or_default(),
+        created_at: row.6,
+        last_used_at: row.7,
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenView {
+    pub id: String,
+    pub label: String,
+    pub prefix: String,
+    pub scopes: Vec<String>,
+    pub max_lots: Option<f64>,
+    pub symbols: Vec<String>,
+    pub created_at: i64,
+    pub last_used_at: Option<i64>,
+}
+
+impl From<TokenRow> for TokenView {
+    fn from(row: TokenRow) -> Self {
+        TokenView {
+            id: row.id,
+            label: row.label,
+            prefix: row.prefix,
+            scopes: row.scopes,
+            max_lots: row.max_lots,
+            symbols: row.symbols,
+            created_at: row.created_at,
+            last_used_at: row.last_used_at,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateBody {
+    pub label: String,
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    #[serde(default)]
+    pub max_lots: Option<f64>,
+    #[serde(default)]
+    pub symbols: Vec<String>,
+}
+
+async fn session_only(auth: Option<&AuthInfo>) -> Result<(), ApiError> {
+    if auth.is_some_and(AuthInfo::is_session) {
+        Ok(())
+    } else {
+        Err(forbidden(
+            "session_required",
+            "only a password session may manage tokens",
+        ))
+    }
+}
+
+/// `GET /api/api-tokens`: metadata only, never the value or its hash.
+pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<TokenView>>, ApiError> {
+    let rows: Vec<Row> = sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM api_tokens ORDER BY created_at, id"
+    ))
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    Ok(Json(
+        rows.into_iter().map(|row| row_of(row).into()).collect(),
+    ))
+}
+
+/// `POST /api/api-tokens`: the one response that carries the plaintext.
+pub async fn create(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+    headers: HeaderMap,
+    Json(body): Json<CreateBody>,
+) -> Result<Json<Value>, ApiError> {
+    let auth = auth.as_ref().map(|Extension(info)| info);
+    session_only(auth).await?;
+    if !trading::is_unlocked(&state, &headers).await? {
+        return Err(forbidden(
+            "locked",
+            "unlock trading before creating an API token",
+        ));
+    }
+    if body.label.trim().is_empty() {
+        return Err(bad("`label` is required"));
+    }
+    let scopes = if body.scopes.is_empty() {
+        DEFAULT_SCOPES.map(str::to_owned).to_vec()
+    } else {
+        body.scopes.clone()
+    };
+    if let Some(unknown) = scopes
+        .iter()
+        .find(|scope| !SCOPES.contains(&scope.as_str()))
+    {
+        return Err(bad(format!("unknown scope {unknown:?}")));
+    }
+    if scopes.iter().any(|scope| scope == "trade") {
+        if !body.max_lots.is_some_and(|lots| lots > 0.0) {
+            return Err(bad("a `trade` token requires `maxLots` above zero"));
+        }
+        if body.symbols.is_empty() {
+            return Err(bad("a `trade` token requires an allowed-symbols list"));
+        }
+    }
+
+    let secret = random_hex::<32>().map_err(ApiError::internal)?;
+    let plaintext = format!("ocd_{secret}");
+    let hash = hash_of(&plaintext);
+    let id = random_hex::<8>().map_err(ApiError::internal)?;
+    let prefix = format!("ocd_{}", &secret[..8]);
+    sqlx::query(
+        "INSERT INTO api_tokens (id, label, prefix, hash, scopes, max_lots, symbols, created_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(body.label.trim())
+    .bind(&prefix)
+    .bind(&hash)
+    .bind(serde_json::to_string(&scopes).expect("scopes serialise"))
+    .bind(body.max_lots)
+    .bind(serde_json::to_string(&body.symbols).expect("symbols serialise"))
+    .bind(now_seconds())
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+
+    if let Err(error) = audit::record(
+        &state.pool,
+        &audit::actor(auth),
+        "token.create",
+        None,
+        json!({ "label": body.label, "scopes": scopes }),
+        "ok",
+    )
+    .await
+    {
+        tracing::warn!("audit write failed for token.create: {error}");
+    }
+
+    let stored =
+        sqlx::query_as::<_, Row>(&format!("SELECT {COLUMNS} FROM api_tokens WHERE id = ?"))
+            .bind(&id)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
+    Ok(Json(json!({
+        "token": plaintext,
+        "tokenInfo": TokenView::from(row_of(stored)),
+    })))
+}
+
+/// `DELETE /api/api-tokens/{id}`: revocation. The row is removed, so any later
+/// use is an unknown token.
+pub async fn revoke(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let auth = auth.as_ref().map(|Extension(info)| info);
+    session_only(auth).await?;
+    let result = sqlx::query("DELETE FROM api_tokens WHERE id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "no such token",
+        ));
+    }
+    if let Err(error) = audit::record(
+        &state.pool,
+        &audit::actor(auth),
+        "token.revoke",
+        None,
+        json!({ "id": id }),
+        "ok",
+    )
+    .await
+    {
+        tracing::warn!("audit write failed for token.revoke: {error}");
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// The scope a route class needs. Reads are `read`; kv writes are `journal`;
+/// everything else (trading, order routes to come) is `trade`. `path` is the
+/// route inside the `/api` nest, so it starts with `/kv`, not `/api/kv`.
+fn required_scope(method: &Method, path: &str) -> &'static str {
+    if path.starts_with("/trading") {
+        "trade"
+    } else if *method == Method::GET || *method == Method::HEAD {
+        "read"
+    } else if path.starts_with("/kv") || path.starts_with("/journal") {
+        "journal"
+    } else {
+        "trade"
+    }
+}
+
+async fn lookup(pool: &SqlitePool, hash: &str) -> Result<Option<TokenRow>, sqlx::Error> {
+    let row: Option<Row> =
+        sqlx::query_as(&format!("SELECT {COLUMNS} FROM api_tokens WHERE hash = ?"))
+            .bind(hash)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row.map(row_of))
+}
+
+/// Route-wide middleware. No bearer header: a cookie session continues
+/// untouched. A bearer header must name a live token whose scope covers the
+/// route; a `trade` token additionally needs the kill switch off and a
+/// trading-enabled account in `X-OCD-Account`.
+pub async fn require(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    let Some(plaintext) = bearer(request.headers()) else {
+        return next.run(request).await;
+    };
+    let token = match lookup(&state.pool, &hash_of(&plaintext)).await {
+        Ok(Some(token)) => token,
+        Ok(None) => return unauthorized().into_response(),
+        Err(error) => return ApiError::internal(error).into_response(),
+    };
+    let scope = required_scope(request.method(), request.uri().path());
+    if !token.scopes.iter().any(|held| held == scope) {
+        return forbidden("scope", "the API token does not carry the required scope")
+            .into_response();
+    }
+    if scope == "trade" {
+        match trading::kill_switch(&state).await {
+            Ok(false) => {}
+            Ok(true) => return forbidden("kill_switch", "the kill switch is on").into_response(),
+            Err(error) => return error.into_response(),
+        }
+        let account = request
+            .headers()
+            .get("x-ocd-account")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let Some(account) = account else {
+            return forbidden("account_required", "X-OCD-Account is required").into_response();
+        };
+        match trading::account_enabled(&state, &account).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return forbidden("account_disabled", "trading is disabled for this account")
+                    .into_response()
+            }
+            Err(error) => return error.into_response(),
+        }
+    }
+    let now = now_seconds();
+    if let Err(error) = sqlx::query("UPDATE api_tokens SET last_used_at = ? WHERE id = ?")
+        .bind(now)
+        .bind(&token.id)
+        .execute(&state.pool)
+        .await
+    {
+        return ApiError::internal(error).into_response();
+    }
+    next.run(request).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_route_class_picks_the_scope() {
+        assert_eq!(required_scope(&Method::GET, "/me"), "read");
+        assert_eq!(required_scope(&Method::GET, "/trading/state"), "trade");
+        assert_eq!(required_scope(&Method::PUT, "/kv/x"), "journal");
+        assert_eq!(required_scope(&Method::DELETE, "/kv/x"), "journal");
+        assert_eq!(required_scope(&Method::POST, "/accounts"), "trade");
+    }
+
+    #[test]
+    fn a_token_is_high_entropy_and_its_hash_does_not_contain_it() {
+        let secret = random_hex::<32>().expect("random");
+        let plaintext = format!("ocd_{secret}");
+        assert_eq!(plaintext.len(), 68);
+        let hash = hash_of(&plaintext);
+        assert_eq!(hash.len(), 64);
+        assert!(!hash.contains(secret.as_str()));
+    }
+}

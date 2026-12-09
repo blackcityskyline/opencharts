@@ -134,6 +134,7 @@ async fn no_route_or_log_line_contains_a_stored_secret() {
         (Method::GET, "/api/accounts", None),
         (Method::GET, "/api/trading/state", None),
         (Method::GET, "/api/audit", None),
+        (Method::GET, "/api/api-tokens", None),
         (
             Method::POST,
             "/api/accounts",

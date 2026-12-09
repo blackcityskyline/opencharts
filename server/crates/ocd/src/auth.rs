@@ -140,6 +140,15 @@ impl AuthInfo {
         }
     }
 
+    /// A scoped API token (39.5); its scope is enforced by
+    /// `api_tokens::require`, which runs after this middleware.
+    pub fn api_token() -> Self {
+        AuthInfo {
+            kind: "token",
+            ip: None,
+        }
+    }
+
     pub fn is_session(&self) -> bool {
         self.kind == "session"
     }
@@ -337,6 +346,16 @@ pub async fn require_session(
             kind: "network",
             ip: Some(ip),
         });
+        return next.run(request).await;
+    }
+    // A bearer token bypasses the cookie; `api_tokens::require` decides
+    // whether the token is real and whether its scope covers this route.
+    if request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .is_some_and(|value| value.to_str().is_ok_and(|text| text.starts_with("Bearer ")))
+    {
+        request.extensions_mut().insert(AuthInfo::api_token());
         return next.run(request).await;
     }
     let Some(token) = cookie_token(request.headers()) else {
