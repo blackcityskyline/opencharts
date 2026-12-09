@@ -1,5 +1,5 @@
 /**
- * Archive coverage for Settings → Data (docs/ROADMAP.md → 38.5).
+ * Archive coverage for Settings → Data (docs/ROADMAP.md → 38.5, 40.1).
  *
  * Read-only: opening a chart never starts a backfill. The server starts one on
  * its own start, when the set changes (`PUT /api/archive/symbols`) and on an
@@ -8,7 +8,7 @@
 
 import { ocdBaseUrl } from "./alerts.ts";
 
-export type ArchiveReason = "start" | "set" | "manual";
+export type ArchiveReason = "start" | "set" | "manual" | "repair";
 
 export interface ArchiveSymbol {
   symbol: string;
@@ -21,6 +21,12 @@ export interface ArchiveSymbol {
   /** Why a job is queued or running; `null` when idle. */
   reason: ArchiveReason | null;
   running: boolean;
+  /** Stored minutes compared with the venue by the last integrity check. */
+  checked: number;
+  /** How many of those disagreed; a mismatch refetches its hour. */
+  mismatches: number;
+  /** UTC seconds of the last check, `null` until the first one. */
+  lastCheck: number | null;
 }
 
 export interface ArchiveStatus {

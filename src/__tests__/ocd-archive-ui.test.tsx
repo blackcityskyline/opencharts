@@ -30,6 +30,9 @@ it("shows each symbol's rows, range, gaps and job reason", async () => {
               rows: 525_074,
               reason: "set",
               running: true,
+              checked: 20,
+              mismatches: 1,
+              lastCheck: 1_796_774_400,
             },
             {
               symbol: "EURUSD",
@@ -40,6 +43,9 @@ it("shows each symbol's rows, range, gaps and job reason", async () => {
               rows: 0,
               reason: null,
               running: false,
+              checked: 0,
+              mismatches: 0,
+              lastCheck: null,
             },
           ],
         }),
@@ -54,6 +60,8 @@ it("shows each symbol's rows, range, gaps and job reason", async () => {
   expect(screen.getByText("525,074")).toBeTruthy();
   expect(screen.getByText("2025-12-10 → 2026-12-09")).toBeTruthy();
   expect(screen.getByText("set · running")).toBeTruthy();
+  expect(screen.getByText("20 · 1 bad")).toBeTruthy();
+  expect(screen.getByText("—", { selector: "td" })).toBeTruthy();
   expect(screen.getByText("EURUSD")).toBeTruthy();
   expect(screen.getByText("idle")).toBeTruthy();
   expect(screen.getByText(/10.0 MB on disk/)).toBeTruthy();

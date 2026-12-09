@@ -358,6 +358,115 @@ impl Archive {
         tx.commit().await
     }
 
+    /// Drop `[from_ts, to_ts)` and the complete ranges that cover it, so the
+    /// normal gap detection refetches exactly that window. Used when the
+    /// integrity check finds a minute that no longer matches its venue (40.1).
+    pub async fn forget(
+        &self,
+        source: &str,
+        symbol: &str,
+        from_ts: i64,
+        to_ts: i64,
+    ) -> Result<(), sqlx::Error> {
+        if to_ts <= from_ts {
+            return Ok(());
+        }
+        let mut tx = self.pool.begin().await?;
+        let deleted: (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM archive_candles
+             WHERE source = ? AND symbol = ? AND ts >= ? AND ts < ?",
+        )
+        .bind(source)
+        .bind(symbol)
+        .bind(from_ts)
+        .bind(to_ts)
+        .fetch_one(&mut *tx)
+        .await?;
+        sqlx::query(
+            "DELETE FROM archive_candles
+             WHERE source = ? AND symbol = ? AND ts >= ? AND ts < ?",
+        )
+        .bind(source)
+        .bind(symbol)
+        .bind(from_ts)
+        .bind(to_ts)
+        .execute(&mut *tx)
+        .await?;
+        // A range that covers the window says the window is complete; keep its
+        // outside parts, so the hole is exactly the forgotten window.
+        let ranges: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT from_ts, to_ts FROM archive_ranges
+             WHERE source = ? AND symbol = ? AND to_ts > ? AND from_ts < ?",
+        )
+        .bind(source)
+        .bind(symbol)
+        .bind(from_ts)
+        .bind(to_ts)
+        .fetch_all(&mut *tx)
+        .await?;
+        for (old_from, old_to) in ranges {
+            sqlx::query(
+                "DELETE FROM archive_ranges WHERE source = ? AND symbol = ? AND from_ts = ?",
+            )
+            .bind(source)
+            .bind(symbol)
+            .bind(old_from)
+            .execute(&mut *tx)
+            .await?;
+            for (from, to) in [(old_from, old_to.min(from_ts)), (old_to.max(to_ts), old_to)] {
+                if to > from {
+                    sqlx::query(
+                        "INSERT INTO archive_ranges (source, symbol, from_ts, to_ts)
+                         VALUES (?, ?, ?, ?)",
+                    )
+                    .bind(source)
+                    .bind(symbol)
+                    .bind(from)
+                    .bind(to)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+            }
+        }
+        if deleted.0 > 0 {
+            sqlx::query(
+                "UPDATE archive_counts SET rows = MAX(rows - ?, 0)
+                 WHERE source = ? AND symbol = ?",
+            )
+            .bind(deleted.0)
+            .bind(source)
+            .bind(symbol)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await
+    }
+
+    /// 40.1: rows written before the instrument-id fix may hold another
+    /// instrument's prices. The migration marks a database that already had
+    /// rows `pending`; wipe the archive once and let the start backfill refill
+    /// it. A fresh database is `done`, and a missing marker is left alone.
+    pub async fn rebuild_if_pending(&self) -> Result<bool, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        let marker: Option<(String,)> =
+            sqlx::query_as("SELECT value FROM meta WHERE key = 'archive_rebuilt_after_id_fix'")
+                .fetch_optional(&mut *tx)
+                .await?;
+        if marker.as_ref().map(|(value,)| value.as_str()) != Some("pending") {
+            return Ok(false);
+        }
+        for table in ["archive_candles", "archive_ranges", "archive_counts"] {
+            sqlx::query(&format!("DELETE FROM {table}"))
+                .execute(&mut *tx)
+                .await?;
+        }
+        sqlx::query("UPDATE meta SET value = 'done' WHERE key = 'archive_rebuilt_after_id_fix'")
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
     /// Known-complete ranges, merged, oldest first.
     pub async fn ranges(&self, source: &str, symbol: &str) -> Result<Vec<(i64, i64)>, sqlx::Error> {
         sqlx::query_as(
@@ -587,6 +696,9 @@ pub struct PassSummary {
     pub requests: usize,
     pub bars: usize,
     pub failures: usize,
+    /// The venue does not list the symbol: retrying cannot help, so the job is
+    /// not queued again (a set change re-enqueues it).
+    pub unlisted: bool,
 }
 
 pub struct Backfiller {
@@ -675,10 +787,78 @@ impl Backfiller {
             Ok(()) => summary.symbols += 1,
             Err(error) => {
                 summary.failures += 1;
+                summary.unlisted = error.ends_with("is not listed");
                 tracing::warn!(%error, symbol = %job.symbol, "archive job");
             }
         }
         summary
+    }
+
+    /// 40.1: compare 20 random stored minutes of the last 30 days with the
+    /// venue, exactly in ticks. A wrong minute is logged with its symbol and
+    /// timestamp, its hour is dropped and queued, so the next job refetches it.
+    pub(crate) async fn verify(
+        &self,
+        id: &str,
+        service: &ArchiveService,
+        now: i64,
+    ) -> Result<Check, String> {
+        let venue = VenueSymbol::parse(id)?;
+        let (source, key) = split_id(id);
+        let (native, tick_size) = (self.resolve)(venue.source, id.to_owned()).await?;
+        let end = now - now.rem_euclid(60);
+        // Sample what is stored, so a weekend (a closed market) is not a
+        // mismatch: only a bar that exists can be wrong.
+        let rows: Vec<(i64, i64, i64, i64, i64)> = sqlx::query_as(
+            "SELECT ts, open, high, low, close FROM archive_candles
+             WHERE source = ? AND symbol = ? AND ts >= ? AND ts < ?
+             ORDER BY RANDOM() LIMIT 20",
+        )
+        .bind(source)
+        .bind(key)
+        .bind(end - 30 * 86_400)
+        .bind(end)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| error.to_string())?;
+        let archive = Archive::new(self.pool.clone());
+        let mut check = Check {
+            checked: 0,
+            mismatches: 0,
+            last_check: Some(now),
+        };
+        for (ts, open, high, low, close) in rows {
+            service
+                .spend(venue.source, (self.limits)(venue.source))
+                .await;
+            let bars = (self.fetch)(venue.source, native.clone(), ts, ts + 60).await?;
+            // The venue has nothing for this minute: not evidence of a wrong
+            // row, so it is not counted either way.
+            let Some(bar) = bars.iter().find(|bar| bar.time == ts) else {
+                continue;
+            };
+            check.checked += 1;
+            let ticked = TickedCandle::new(bar, &tick_size);
+            if (ticked.open, ticked.high, ticked.low, ticked.close) == (open, high, low, close) {
+                continue;
+            }
+            check.mismatches += 1;
+            let hour = ts - ts.rem_euclid(3_600);
+            tracing::warn!(
+                symbol = %id,
+                minute = ts,
+                "archive mismatch: the hour is fetched again"
+            );
+            archive
+                .forget(source, key, hour, hour + 3_600)
+                .await
+                .map_err(|error| error.to_string())?;
+            service
+                .enqueue_gaps(&self.pool, id, hour, hour + 3_600, Reason::Repair)
+                .await;
+        }
+        service.record_check(id, check);
+        Ok(check)
     }
 
     async fn fill_window(
@@ -780,7 +960,8 @@ async fn resolve_instrument(
     Err(format!("{id} is not listed"))
 }
 
-/// Why a job exists. Three triggers create one, nothing else does (38.5).
+/// Why a job exists. Three triggers create one (38.5); `repair` is queued by
+/// the integrity check itself (40.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Reason {
@@ -790,6 +971,10 @@ pub enum Reason {
     Set,
     /// `POST /api/archive/backfill`: an operator asked for one symbol now.
     Manual,
+    /// An integrity check found a minute that no longer matches the venue; its
+    /// hour was dropped and is fetched again (40.1). Not a trigger: no request
+    /// creates one.
+    Repair,
 }
 
 #[derive(Debug, Clone)]
@@ -877,12 +1062,22 @@ impl Budget {
     }
 }
 
+/// The last integrity check of one symbol (40.1): how many stored minutes were
+/// compared with the venue, how many of them were wrong, and when.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Check {
+    pub checked: usize,
+    pub mismatches: usize,
+    pub last_check: Option<i64>,
+}
+
 /// The archive set and its job queue. Shared by the worker and the two
 /// endpoints, so a trigger is visible in the next `/api/archive/status`.
 pub struct ArchiveService {
     config: BackfillConfig,
     plan: Mutex<Plan>,
     budgets: Mutex<HashMap<SourceId, Budget>>,
+    checks: Mutex<HashMap<String, Check>>,
     wake: Notify,
 }
 
@@ -908,6 +1103,7 @@ impl ArchiveService {
                 ..Plan::default()
             }),
             budgets: Mutex::new(HashMap::new()),
+            checks: Mutex::new(HashMap::new()),
             wake: Notify::new(),
         }
     }
@@ -929,6 +1125,23 @@ impl ArchiveService {
 
     pub fn job_state(&self, symbol: &str) -> (Option<Reason>, bool) {
         self.plan.lock().expect("archive plan").job_state(symbol)
+    }
+
+    /// The last integrity check of `symbol`, empty until the first one (40.1).
+    pub fn check_state(&self, symbol: &str) -> Check {
+        self.checks
+            .lock()
+            .expect("archive checks")
+            .get(symbol)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    fn record_check(&self, symbol: &str, check: Check) {
+        self.checks
+            .lock()
+            .expect("archive checks")
+            .insert(symbol.to_owned(), check);
     }
 
     /// A job whose symbol left the set must not write another bar.
@@ -1143,10 +1356,10 @@ impl ArchiveService {
                 .count()
     }
 
-    fn finish(&self, job: &Job, failed: bool) {
+    fn finish(&self, job: &Job, failed: bool, unlisted: bool) {
         let mut plan = self.plan.lock().expect("archive plan");
         plan.running = None;
-        if failed {
+        if failed && !unlisted {
             // Resumable: the holes are unchanged, so the same job retries.
             plan.queued.push(Job {
                 not_before: tokio::time::Instant::now() + self.config.interval,
@@ -1156,21 +1369,59 @@ impl ArchiveService {
     }
 }
 
+/// How often each symbol is compared against its venue (40.1).
+const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 3_600);
+
 /// Keep the archive filling: run the oldest queued hole, then the next. A
 /// restart re-queues the holes, and progress is the database itself (38.3).
 pub fn spawn(state: AppState) {
     let service = state.archive();
     tokio::spawn(async move {
+        // 40.1: a database that predates the instrument-id fix is wiped once,
+        // and its normal start backfill refills it below.
+        match Archive::new(state.pool.clone()).rebuild_if_pending().await {
+            Ok(true) => {
+                tracing::warn!("archive rebuilt after the instrument-id fix; refilling")
+            }
+            Ok(false) => {}
+            Err(error) => tracing::warn!(%error, "archive rebuild marker"),
+        }
         service
             .enqueue_start(&state.pool, crate::now_seconds())
             .await;
         let backfiller = Backfiller::live(state.clone(), service.config());
         let interval = service.config().interval;
         loop {
+            // 40.1: each symbol is compared with its venue once its own jobs are
+            // done and the last check is older than CHECK_INTERVAL.
+            let now = crate::now_seconds();
+            let due: Vec<String> = service
+                .symbols()
+                .into_iter()
+                .map(|(id, _)| id)
+                .filter(|id| {
+                    service.job_state(id) == (None, false)
+                        && service
+                            .check_state(id)
+                            .last_check
+                            .is_none_or(|last| now >= last + CHECK_INTERVAL.as_secs() as i64)
+                })
+                .collect();
+            for id in due {
+                match backfiller.verify(&id, &service, now).await {
+                    Ok(check) => tracing::info!(
+                        symbol = %id,
+                        checked = check.checked,
+                        mismatches = check.mismatches,
+                        "archive integrity check"
+                    ),
+                    Err(error) => tracing::warn!(%error, symbol = %id, "archive check"),
+                }
+            }
             match service.next_job() {
                 Some(job) => {
                     let summary = backfiller.run_job(&job, &service).await;
-                    service.finish(&job, summary.failures > 0);
+                    service.finish(&job, summary.failures > 0, summary.unlisted);
                     if summary.requests > 0 || summary.failures > 0 {
                         tracing::info!(
                             symbol = %job.symbol,
@@ -1196,6 +1447,7 @@ pub fn spawn(state: AppState) {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SymbolStatus {
     pub symbol: String,
     /// How far back the set asks this symbol to reach, in days.
@@ -1207,6 +1459,12 @@ pub struct SymbolStatus {
     /// Why a job for this symbol is queued or running; `null` when idle.
     pub reason: Option<Reason>,
     pub running: bool,
+    /// Minutes compared with the venue by the last integrity check (40.1).
+    pub checked: usize,
+    /// How many of them disagreed with the venue.
+    pub mismatches: usize,
+    /// When that check ran, UTC seconds; `null` until the first one.
+    pub last_check: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -1257,6 +1515,7 @@ async fn status_of(state: &AppState) -> Result<ArchiveStatus, ApiError> {
             .map_err(ApiError::internal)?
             .len();
         let (reason, running) = service.job_state(&id);
+        let check = service.check_state(&id);
         symbols.push(SymbolStatus {
             symbol: id,
             days,
@@ -1266,6 +1525,9 @@ async fn status_of(state: &AppState) -> Result<ArchiveStatus, ApiError> {
             rows: rows.0,
             reason,
             running,
+            checked: check.checked,
+            mismatches: check.mismatches,
+            last_check: check.last_check,
         });
     }
     Ok(ArchiveStatus {
@@ -1353,14 +1615,14 @@ mod backfill_tests {
     async fn drain_job(service: &ArchiveService, backfiller: &Backfiller) -> PassSummary {
         let job = service.next_job().expect("a queued job");
         let summary = backfiller.run_job(&job, service).await;
-        service.finish(&job, summary.failures > 0);
+        service.finish(&job, summary.failures > 0, summary.unlisted);
         summary
     }
 
     async fn drain_all(service: &ArchiveService, backfiller: &Backfiller) {
         while let Some(job) = service.next_job() {
             let summary = backfiller.run_job(&job, service).await;
-            service.finish(&job, summary.failures > 0);
+            service.finish(&job, summary.failures > 0, summary.unlisted);
         }
     }
 
@@ -1710,7 +1972,7 @@ mod backfill_tests {
                 let backfiller = Backfiller::new(config, pool, fetch, resolve, limits);
                 let job = service.next_job().expect("job");
                 let summary = backfiller.run_job(&job, &service).await;
-                service.finish(&job, summary.failures > 0);
+                service.finish(&job, summary.failures > 0, summary.unlisted);
                 summary
             })
         };
@@ -1741,5 +2003,341 @@ mod backfill_tests {
                 "archive asked twice within {spacing:?}; half the venue rate is 200 ms"
             );
         }
+    }
+
+    /// 40.1 (c): each venue serves `instruments` in its own order while
+    /// `symbols()` sorts them, so an index taken from one list used to address
+    /// another instrument. After a backfill, every symbol's rows must be its
+    /// own candles, in every source type.
+    #[tokio::test]
+    async fn a_shuffled_instrument_list_backfills_each_symbol_with_its_own_candles() {
+        use crate::{
+            binance::{self, BinanceMarket},
+            bybit::{self, BybitMarket},
+            oanda::{self, Candle as OandaCandle, CandleRequest, Instrument, Symbol},
+            pricing::{BoxFuture, LineFeed},
+            source::{MarketSource, SourceId},
+        };
+
+        struct Shuffled {
+            id: SourceId,
+            instruments: Vec<Instrument>,
+        }
+
+        impl MarketSource for Shuffled {
+            fn id(&self) -> SourceId {
+                self.id
+            }
+            fn instruments(&self) -> BoxFuture<Result<Vec<Instrument>, String>> {
+                let instruments = self.instruments.clone();
+                Box::pin(async move { Ok(instruments) })
+            }
+            fn symbols(&self, instruments: &[Instrument]) -> Vec<Symbol> {
+                match self.id {
+                    SourceId::Oanda => oanda::symbols(instruments),
+                    SourceId::BinanceSpot => binance::symbols(instruments, BinanceMarket::Spot),
+                    SourceId::BinancePerp => binance::symbols(instruments, BinanceMarket::Perp),
+                    SourceId::BybitSpot => bybit::symbols(instruments, BybitMarket::Spot),
+                    SourceId::BybitLinear => bybit::symbols(instruments, BybitMarket::Linear),
+                }
+            }
+            fn candles(
+                &self,
+                request: CandleRequest,
+            ) -> BoxFuture<Result<Vec<OandaCandle>, String>> {
+                let price = own_price(&request.instrument);
+                Box::pin(async move {
+                    let to = request.to_ms.unwrap_or_default() / 1_000;
+                    let count = request.limit.unwrap_or(1) as i64;
+                    Ok((to - count * 60..to)
+                        .step_by(60)
+                        .map(|time| OandaCandle {
+                            time,
+                            open: price,
+                            high: price + 1.0,
+                            low: price - 1.0,
+                            close: price + 0.5,
+                            volume: 1,
+                        })
+                        .collect())
+                })
+            }
+            fn stream(&self, _: Vec<String>) -> BoxFuture<Result<LineFeed, String>> {
+                Box::pin(async { Err("unused".to_owned()) })
+            }
+        }
+
+        fn instrument(name: &str) -> Instrument {
+            Instrument {
+                name: name.to_owned(),
+                kind: "CRYPTO".to_owned(),
+                display_name: name.to_owned(),
+                display_precision: 2,
+                margin_rate: 1.0,
+            }
+        }
+
+        /// Each instrument has its own prices, so a mixed-up mapping shows.
+        fn own_price(name: &str) -> f64 {
+            let hash = name.bytes().fold(0u32, |acc, byte| {
+                acc.wrapping_mul(31).wrapping_add(byte as u32)
+            });
+            1_000.0 + (hash % 9_000) as f64
+        }
+
+        let pool = crate::db::open_memory().await.expect("db");
+        let now: i64 = 20_000 * 60;
+        // Venue order is never the sorted order: the target is at the wrong
+        // index in every list.
+        let sources = [
+            (
+                SourceId::Oanda,
+                vec![
+                    instrument("EUR_USD"),
+                    instrument("AUD_CAD"),
+                    instrument("BTC_USD"),
+                ],
+            ),
+            (
+                SourceId::BinanceSpot,
+                vec![
+                    instrument("BTCUSDT"),
+                    instrument("0GUSDT"),
+                    instrument("ETHUSDT"),
+                ],
+            ),
+            (
+                SourceId::BinancePerp,
+                vec![
+                    instrument("ETHUSDT"),
+                    instrument("1000SHIBUSDT"),
+                    instrument("BTCUSDT"),
+                ],
+            ),
+            (
+                SourceId::BybitSpot,
+                vec![
+                    instrument("SOLUSDT"),
+                    instrument("1000PEPEUSDT"),
+                    instrument("ETHUSDT"),
+                ],
+            ),
+            (
+                SourceId::BybitLinear,
+                vec![
+                    instrument("XRPUSDT"),
+                    instrument("1000BONKUSDT"),
+                    instrument("BTCUSDT"),
+                ],
+            ),
+        ];
+        let expected = [
+            ("EURUSD", "EUR_USD"),
+            ("binance:BTCUSDT", "BTCUSDT"),
+            ("binance:ETHUSDT.P", "ETHUSDT"),
+            ("bybit:SOLUSDT", "SOLUSDT"),
+            ("bybit:XRPUSDT.P", "XRPUSDT"),
+        ];
+        let config = BackfillConfig {
+            symbols: expected.iter().map(|(id, _)| (*id).to_owned()).collect(),
+            days: 1,
+            chunk: 1_440,
+            max_chunks: 10,
+            rate_delay: Duration::ZERO,
+            interval: Duration::ZERO,
+        };
+        let state = crate::AppState::new(pool.clone(), "secret");
+        for (id, instruments) in sources {
+            state.add_source(Arc::new(Shuffled { id, instruments }));
+        }
+        let service = ArchiveService::new(config.clone());
+        let backfiller = Backfiller::live(state, config);
+        service.enqueue_start(&pool, now).await;
+        drain_all(&service, &backfiller).await;
+
+        let archive = Archive::new(pool.clone());
+        let start = now - now.rem_euclid(60) - 86_400;
+        let end = now - now.rem_euclid(60);
+        for (id, native) in expected {
+            let (source, key) = split_id(id);
+            let stored = archive
+                .read(source, key, start, end, Timeframe::M1)
+                .await
+                .expect("read");
+            assert_eq!(stored.len(), 24 * 60, "{id} kept a full day");
+            let price = own_price(native);
+            for bar in &stored {
+                assert_eq!(bar.open, price, "{id} holds another instrument's prices");
+                assert_eq!(bar.high, price + 1.0, "{id}");
+                assert_eq!(bar.low, price - 1.0, "{id}");
+                assert_eq!(bar.close, price + 0.5, "{id}");
+            }
+        }
+    }
+
+    /// 40.1 (b): a stored minute that disagrees with its venue is counted, its
+    /// hour is dropped and queued, and the refill makes the next check clean.
+    #[tokio::test]
+    async fn the_integrity_check_flags_a_wrong_minute_and_refetches_its_hour() {
+        let pool = crate::db::open_memory().await.expect("db");
+        let now: i64 = 20_000 * 60;
+        let config = BackfillConfig {
+            symbols: vec!["bybit:BTCUSDT".to_owned()],
+            days: 1,
+            chunk: 1_440,
+            ..BackfillConfig::default()
+        };
+        let service = ArchiveService::new(config.clone());
+        let seen = Arc::new(Mutex::new(Vec::<(i64, i64)>::new()));
+        let backfiller = fast_seams(&pool, config.clone(), seen);
+        service.enqueue_start(&pool, now).await;
+        drain_all(&service, &backfiller).await;
+        let end = now - now.rem_euclid(60);
+        let start = end - 86_400;
+        assert_eq!(
+            service.check_state("bybit:BTCUSDT"),
+            Check::default(),
+            "nothing is checked before the first pass"
+        );
+
+        // The venue now disagrees with every stored bar, so whichever minutes
+        // are sampled, all of them are wrong: the check is deterministic.
+        let wrong: Fetch = Arc::new(|_source, _native, from, to| {
+            Box::pin(async move {
+                Ok((from..to)
+                    .step_by(60)
+                    .map(|time| Candle {
+                        open: 9.0,
+                        high: 9.5,
+                        low: 8.5,
+                        close: 9.2,
+                        ..bar(time)
+                    })
+                    .collect())
+            })
+        });
+        let resolve: Resolve = Arc::new(|_source, _id| {
+            Box::pin(async move { Ok(("BTCUSDT".to_owned(), "1e-2".to_owned())) })
+        });
+        let limits: Limits = Arc::new(|_| 1_000_000.0);
+        let checker = Backfiller::new(config.clone(), pool.clone(), wrong, resolve, limits);
+        let check = checker
+            .verify("bybit:BTCUSDT", &service, now)
+            .await
+            .expect("verify");
+        assert_eq!(check.checked, 20);
+        assert_eq!(check.mismatches, 20);
+        assert_eq!(check.last_check, Some(now));
+        assert_eq!(service.check_state("bybit:BTCUSDT"), check);
+        assert_eq!(
+            service.job_state("bybit:BTCUSDT").0,
+            Some(Reason::Repair),
+            "a mismatch queues its hour"
+        );
+
+        let archive = Archive::new(pool.clone());
+        assert!(
+            !archive
+                .gaps("bybit", "BTCUSDT", Some(start), Some(end))
+                .await
+                .expect("gaps")
+                .is_empty(),
+            "the wrong hours are holes again"
+        );
+
+        // The normal job refetches those hours and the next check is clean.
+        drain_all(&service, &backfiller).await;
+        assert_eq!(service.job_count("bybit:BTCUSDT"), 0);
+        let after = backfiller
+            .verify("bybit:BTCUSDT", &service, now)
+            .await
+            .expect("verify");
+        assert_eq!(after.checked, 20);
+        assert_eq!(after.mismatches, 0);
+    }
+
+    /// 40.1 (a): a database that predates the id fix is wiped once; a fresh
+    /// one is marked as already rebuilt and never purges anything.
+    #[tokio::test]
+    async fn the_rebuild_runs_once_and_a_fresh_database_skips_it() {
+        let pool = crate::db::open_memory().await.expect("db");
+        let archive = Archive::new(pool.clone());
+        let marker: (String,) =
+            sqlx::query_as("SELECT value FROM meta WHERE key = 'archive_rebuilt_after_id_fix'")
+                .fetch_one(&pool)
+                .await
+                .expect("marker");
+        assert_eq!(marker.0, "done", "a fresh database never rebuilds");
+
+        let start = 20_000 * 60;
+        archive
+            .write_m1(
+                "binance",
+                "BTCUSDT",
+                "1e-2",
+                &(start..start + 120)
+                    .step_by(60)
+                    .map(bar)
+                    .collect::<Vec<_>>(),
+            )
+            .await
+            .expect("write");
+        archive
+            .mark_range("binance", "BTCUSDT", start, start + 120)
+            .await
+            .expect("range");
+        assert!(
+            !archive.rebuild_if_pending().await.expect("marker"),
+            "nothing is purged while the marker is done"
+        );
+
+        sqlx::query("UPDATE meta SET value = 'pending' WHERE key = 'archive_rebuilt_after_id_fix'")
+            .execute(&pool)
+            .await
+            .expect("pending");
+        assert!(archive.rebuild_if_pending().await.expect("rebuild"));
+        for table in ["archive_candles", "archive_ranges", "archive_counts"] {
+            let rows: (i64,) = sqlx::query_as(&format!("SELECT COUNT(*) FROM {table}"))
+                .fetch_one(&pool)
+                .await
+                .expect("count");
+            assert_eq!(rows.0, 0, "{table} is empty after the rebuild");
+        }
+        let marker: (String,) =
+            sqlx::query_as("SELECT value FROM meta WHERE key = 'archive_rebuilt_after_id_fix'")
+                .fetch_one(&pool)
+                .await
+                .expect("marker");
+        assert_eq!(marker.0, "done");
+        assert!(
+            !archive.rebuild_if_pending().await.expect("once"),
+            "the rebuild never runs twice"
+        );
+    }
+
+    /// A symbol the venue does not list can never be filled; retaining its job
+    /// would retry forever and log a warning every minute.
+    #[tokio::test]
+    async fn a_symbol_the_venue_does_not_list_is_not_retried() {
+        let pool = crate::db::open_memory().await.expect("db");
+        let now: i64 = 20_000 * 60;
+        let config = BackfillConfig {
+            symbols: vec!["oanda:NOPE".to_owned()],
+            days: 1,
+            ..BackfillConfig::default()
+        };
+        let service = ArchiveService::new(config.clone());
+        let resolve: Resolve =
+            Arc::new(|_source, id| Box::pin(async move { Err(format!("{id} is not listed")) }));
+        let fetch: Fetch =
+            Arc::new(|_source, _native, _from, _to| Box::pin(async { Err("unused".to_owned()) }));
+        let limits: Limits = Arc::new(|_| 1_000_000.0);
+        let backfiller = Backfiller::new(config, pool.clone(), fetch, resolve, limits);
+        service.enqueue_start(&pool, now).await;
+
+        let summary = drain_job(&service, &backfiller).await;
+        assert_eq!(summary.failures, 1);
+        assert!(summary.unlisted);
+        assert_eq!(service.job_count("oanda:NOPE"), 0, "no retry");
     }
 }

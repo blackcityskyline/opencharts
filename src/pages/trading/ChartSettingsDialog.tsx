@@ -670,6 +670,7 @@ export function DataTab() {
               <th className="py-1 pr-2 font-medium">Rows</th>
               <th className="py-1 pr-2 font-medium">Range</th>
               <th className="py-1 pr-2 font-medium">Gaps</th>
+              <th className="py-1 pr-2 font-medium">Checked</th>
               <th className="py-1 font-medium">Job</th>
             </tr>
           </thead>
@@ -682,6 +683,9 @@ export function DataTab() {
                   {day(symbol.from)} → {day(symbol.to)}
                 </td>
                 <td className="py-1 pr-2 tabular-nums">{symbol.gaps}</td>
+                <td className="py-1 pr-2 tabular-nums">
+                  {symbol.lastCheck === null ? "—" : `${symbol.checked} · ${symbol.mismatches} bad`}
+                </td>
                 <td className="py-1">
                   {symbol.reason
                     ? `${symbol.reason}${symbol.running ? " · running" : " · queued"}`
@@ -691,7 +695,7 @@ export function DataTab() {
             ))}
             {status.symbols.length === 0 && (
               <tr>
-                <td colSpan={5} className="py-2 text-muted-foreground">
+                <td colSpan={6} className="py-2 text-muted-foreground">
                   The archive set is empty.
                 </td>
               </tr>

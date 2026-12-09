@@ -346,6 +346,11 @@ async fn status_reports_coverage_rows_and_database_size() {
     assert_eq!(symbol["to"], to);
     // One range in the middle of the year-long window: a hole before and after.
     assert_eq!(symbol["gaps"], 2);
+    // 40.1: the integrity check has not run in this test, so it reports zero
+    // samples and no time.
+    assert_eq!(symbol["checked"], 0);
+    assert_eq!(symbol["mismatches"], 0);
+    assert_eq!(symbol["lastCheck"], Value::Null);
 }
 
 #[tokio::test]

@@ -292,3 +292,19 @@ curl -fsSk -b "$JAR" https://<host>:3443/api/archive/status
 Jobs take at most half of each venue's request rate and run one at a time,
 oldest hole first; live candles and the terminal keep the other half. Settings →
 Data in the terminal shows the same status.
+
+### Archive rebuild and integrity check
+
+`aa9a383` fixed instrument resolution in the archive; rows written before it
+could hold another instrument's prices. Migration `0016_meta.sql` marks a
+database that already had rows `pending`, and the server then wipes the archive
+once at start and refills it from the configured sources. A fresh database is
+marked `done` and never purges anything; the marker lives in `meta` as
+`archive_rebuilt_after_id_fix`.
+
+Every six hours, and once as soon as the job queue drains, the server compares
+20 random stored minutes of the last 30 days per symbol with its venue, exactly
+in ticks. `/api/archive/status` shows `checked`, `mismatches` and `lastCheck` per
+symbol; a mismatch writes a `warn` log with the symbol and the minute, drops
+that hour and queues it as a `repair` job. Settings → Data shows the same
+numbers.
