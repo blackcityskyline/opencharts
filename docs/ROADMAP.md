@@ -1083,6 +1083,13 @@ messages are ever sent.
   redacted). Tests parse the fixtures; a fake WebSocket server test covers auth order
   and the refresh path. — `feat(ocd): ctrader client`
   > blocked: no OCD_CTRADER_* keys in deploy/.env.api on the box (checked 2026-12-08); 31.1 (docs/CTRADER.md) is done, the feed waits for the owner's Pepperstone demo credentials
+  > hint: read `docs/CTRADER.md` → "Reference material" first. Check every message and
+  > field against `spotware/openapi-proto-messages` (clone it into a temp dir outside the
+  > repo); compare auth, heartbeat and reconnect with `spotware/OpenAPI.Net`; prove the
+  > credentials with a throwaway `OpenApiPy` script before the Rust client. Decide JSON
+  > over WebSocket versus protobuf over TCP (prost) after that reading and write the choice
+  > and the reason into `docs/CTRADER.md`. Do not copy code or text from `ctrader-skills`
+  > (proprietary).
 - [ ] **31.3** Symbols and candles: `GetSymbolsList` mapped to our `VenueSymbol`
   (id `ctrader:<name>`, tick size from digits), `GetTrendbars` → candles for the
   timeframes we serve, history paging, scaling checked against a fixture. Test: the
@@ -1437,3 +1444,165 @@ roadmap's step numbers. Findings that need work:
   37.1 (the diff points at `src/terminal/context.tsx` and the `ocd-storage` merge; name the
   exact functions). Write them into `docs/diagnostics/2026-12-09-sections-36-39.md`. —
   `docs(diagnostics): sections 36-39 acceptance numbers`
+
+## 41. cTrader MCP spike (can run without owner credentials)
+
+- [ ] **41.1** Report only, no product code. Read what Spotware's cTrader MCP servers
+  (local and remote HTTP, see `spotware/ctrader-skills` readme and the cTrader help
+  centre) expose and how they authenticate; write `docs/spikes/ctrader-mcp.md`: tools and
+  their inputs, auth, whether they work with a demo account, rate and usage limits, whether
+  an Open API application is required, and a recommendation: second route for trading,
+  reference for our own MCP surface, or ignore. No credentials needed; if something
+  requires them, state exactly what and stop there. — `docs(spike): ctrader mcp servers`
+
+## 42. Trade journal (design: `docs/JOURNAL.md`)
+
+Works on paper accounts now and on real brokers later through the same
+`BrokerAdapter`. Contract specs (`tick_size`, `tick_value`, `contract_size`) already come
+with `/api/symbols`; the journal uses them to value fills when a deal has no pnl of its own.
+
+- [ ] **42.1** Schema and the pure builder. Migration `0017_journal.sql` with `trades`,
+  `trade_fills`, `tags`, `trade_tags`, `notes`, `attachments` exactly as in
+  `docs/JOURNAL.md`. In `oc-core::journal`: `build_trade(fills, spec, initial_stop?)` →
+  average entry and exit, gross, commission, swap, net, `risk_amount`, `r_multiple`, hold
+  time, status. Fixtures `server/fixtures/journal/*.json` (inputs and expected, each with a
+  `note` showing the arithmetic): one-fill long and short, partial exits, scale-in, a
+  loser and a winner, a USDJPY case with `tick_value` 0.67, open trade (no exit), a trade
+  without a stop (`r_multiple` absent, not zero). Tests fail first. — `feat(oc-core):
+  trade builder`
+- [ ] **42.2** Ingest from the broker. Extend the `BrokerAdapter` contract (36.1) with
+  `deals(account, since) -> Vec<Deal>` (position id, ts, kind, price, lots, gross,
+  commission, swap; `PaperBroker` fills them from its closes using the symbol spec) so
+  real adapters can backfill and reconcile. A journal service in `ocd` consumes
+  `BrokerEvent::Filled` and `Closed` live and the deals on start and every hour, groups by
+  `(account, position id)`, writes fills and rebuilds the trade with 42.1. Idempotent by
+  `(account, position id, ts, kind)`; a restart replays nothing twice. Tests with a
+  `PaperBroker` script (open, add, partial close, full close, close from a stop hit):
+  one trade, correct numbers; replaying the same events changes nothing; a deal arriving
+  late updates the trade. — `feat(ocd): journal ingest`
+- [ ] **42.3** API. `GET /api/journal/trades` (filters: `accounts` list or `group` or
+  all, `symbol`, `tag`, `from`, `to`, `side`, `result` win|loss|be, `source`, `setup`,
+  `starred`, paging), `GET /api/journal/trades/:id` (with fills, notes, tags, attachments),
+  `PATCH` (setup, rating, starred, tags), `POST /notes`, `DELETE /notes/:id`, `POST
+  /api/journal/trades` (manual: fills given by hand, `source=manual`), `DELETE` (manual and
+  import only), `GET/POST/DELETE /api/journal/tags`. Scopes: read routes need `read` or
+  `journal`, writes need `journal` or a session. Tests: each filter, paging stability,
+  scope enforcement (a `read` token cannot write), a broker trade cannot be deleted. —
+  `feat(ocd): journal api`
+- [ ] **42.4** Context fields. MAE and MFE from the archive M1 candles between open and
+  close (price, ticks, and in R when the risk is known), `session` by 38.1 at entry,
+  `weekday` in the account's configured timezone. Recomputed when the archive fills
+  a gap that touches the trade. Tests with a brute-force reference loop written in the
+  test; a trade in a gap gets `mae` absent and a `pending_context` flag, not zeros. —
+  `feat(ocd): trade context mae mfe session`
+- [ ] **42.5** Statistics. `GET /api/journal/stats?` same filters plus
+  `group_by=tag|session|weekday|hour|symbol|setup|account|month` → count, wins, win rate,
+  average win and loss, average R, expectancy, profit factor, gross, net, max drawdown on
+  the closed-trade sequence, best and worst trade, and `equity` points. Pure functions in
+  `oc-core::journal_stats` with fixtures and a brute-force comparison in tests; empty sets
+  return zeros with `count: 0`, never NaN. — `feat(ocd): journal statistics`
+- [ ] **42.6** Attachments. `OCD_DATA_DIR/attachments/yyyy/mm/<uuid>.<ext>`; `POST
+  /api/journal/trades/:id/attachments` (raw body or multipart, max 10 MB, png/jpeg/webp
+  checked by magic bytes, never by the client's content type), `GET /api/journal/
+  attachments/:id` (auth, `X-Content-Type-Options: nosniff`, no directory listing),
+  `DELETE`, `PATCH` (caption, pinned), `GET /api/journal/storage` (bytes, count, limit).
+  `OCD_SHOTS_MAX_GB` (default 5): when exceeded, delete the oldest unpinned attachments of
+  trades that are not starred until under the limit, and write an audit row. Tests: a text
+  file renamed `.png` is refused; a `../` in any field cannot leave the directory; the
+  eviction order; the files and rows delete together. — `feat(ocd): journal attachments`
+- [ ] **42.7** Frozen view state. The owner wants the screenshot to show what he saw: his
+  drawings and indicators, plus entry, take and stop. Drawings and indicator instances live
+  in the synced kv store (find the keys: `useChartDrawings.ts`, `instances.ts`); at the
+  moment a trade opens the server copies, as JSON into a new `trades.view_state` column
+  (migration `0018_view_state.sql`), the drawings of that symbol, the indicator instances
+  with their params, style, script source ids and intervals, the chart type, theme and
+  timezone. Max 256 KB, larger is truncated with a flag. Later edits of the live drawings
+  never change a stored view state. Tests: a trade stores the state; changing a drawing
+  afterwards leaves the stored state as it was; the size cap. — `feat(ocd): trade view
+  state frozen at entry`
+- [ ] **42.8** Offscreen chart capture in the browser. `src/lib/trade-capture.ts`:
+  `renderTradeImage({candles, tf, viewState, levels:{entry,stop?,take?,exit?}, size,
+  timezone, at}) → Blob (png)` using the real chart code (the same series, primitives,
+  drawing manager, indicator pipeline and SDK host as the visible chart) in a detached
+  container of a fixed size, devicePixelRatio 2, candles cut at the trade time `at` so the
+  image shows what was visible then, with the trade's levels drawn **as the existing Position
+  tool** (the long/short risk-reward drawing, `renderers.ts` "Position tool"): a zone from
+  entry to take, a zone from entry to stop, with the reward-to-risk ratio on it
+  (`2.4R`), the size in lots and the money at risk and at stake, and the exit as a marker
+  when the trade is closed; the drawing is built from the trade's own numbers by the same
+  renderer, never a second implementation; and a footer stamp `SYMBOL TF  YYYY-MM-DD HH:MM:SS  UTC±hh:mm` from the arguments
+  (never the browser clock). Drawings are anchored by time and price, so they render on
+  every timeframe. Tests on the real components: a view state with one trend line, one
+  rectangle, an SMA and an SDK script gives an offscreen chart holding exactly those
+  objects on M5 and on H1; the zones sit at the right prices and the ratio label equals (take-entry)/(entry-stop) for a long and the mirror for a short, also for a trade with no take (no ratio shown); the blob is a valid PNG of
+  the requested size; the container is removed afterwards (no leaked DOM). Playwright e2e
+  with a golden image per timeframe (tolerance per pixel, goldens reviewed by looking at
+  them). Report the time of one render and the PNG size. — `feat(chart): offscreen trade
+  capture`
+- [ ] **42.9** Capture orchestration. Settings in kv `oc_journal_settings`: `autoShots`
+  (default off), `tfs` (a list of 1 to 6 timeframes chosen by the owner, default M5, M15, H1; each entry is validated with the same interval parser the chart uses, custom intervals included, no duplicates), `events` (entry, exit;
+  default entry), `window` (bars, default 120), `timezone`; validated. When a trade opens
+  (and closes, if enabled) the server creates a capture request per trade
+  (`pending`, with the TF list and the frozen view state) and sends a `capture` message
+  over `/ws` to the client that placed the order, or else to the most recently active
+  client; the client renders each TF with 42.8 (candles from the archive or the candles
+  API) and uploads `kind=auto` attachments (`tf`, `taken_at`, `fidelity: "full"`).
+  **If no client is connected the request stays pending and is served when a client next
+  connects** (max age 48 h, then `expired`), using the stored view state, so the image still
+  shows the drawings as they were at entry. One file per (symbol, tf, event time) is shared
+  by all accounts' trades. A failed render is retried 3 times, then `failed` with the reason
+  in the journal. Tests with a fake ws client: the request reaches the active client; two
+  accounts, one entry → one set of files and two sets of rows; no client → pending, then
+  served on connect; an expired request is not served; a failing render marks `failed`
+  and the trade is intact. — `feat(journal): automatic trade screenshots`
+- [ ] **42.9a** Settings → Journal → Screenshots. An on/off switch, the events (entry,
+  exit), the window, the timezone, and the timeframe list as rows: each row has a text
+  field (accepts `5`, `5m`, `1h`, `4H`, custom intervals) with live validation and a
+  **Remove** button, and a row of one empty field with an **Add** button appends a row; the
+  last row cannot be removed, the seventh cannot be added; saving writes `oc_journal_settings`
+  (revision-safe). A "Take test screenshots of the current chart" button runs 42.8 on the
+  visible symbol with the saved list and shows the result in a lightbox. Tests on the real
+  components: invalid input is flagged and not saved, add and remove keep the order, the
+  limits above, the test button calls the capture with the saved list. — `feat(ui):
+  screenshot settings`
+- [ ] **42.10** Journal UI, list and stats. Bottom-panel tab "Journal": an account
+  selector (one, a group, all), filters from 42.3, a table (time, account, symbol, side,
+  lots, entry, exit, net, R, tags, setup, rating), a stats strip from 42.5 with a small
+  equity line, `group_by` switch. Keyboard friendly, no extra chrome, follows the global
+  theme. Tests on the real components with a fake server: filters change the request,
+  the stats strip renders, empty state, an error state. — `feat(ui): journal table and
+  stats`
+- [ ] **42.11** Journal UI, trade detail. Click a row: a drawer with the fills, a markdown
+  note editor (autosave, undo), tag chips with autocomplete, setup, rating, star,
+  attachments gallery (auto and uploaded; paste from the clipboard and drag and drop
+  upload; a lightbox; pin; delete), and MAE/MFE with the context fields. Tests: note
+  autosave debounce, paste of an image uploads once, delete asks for confirmation. —
+  `feat(ui): trade detail drawer`
+- [ ] **42.12** Export. `POST /api/journal/export {format:"obsidian"|"csv", filters}` →
+  a zip (Obsidian: one markdown per trade with the frontmatter and links as in
+  `docs/JOURNAL.md`, `assets/` with the attachments, `index.md`; CSV: one flat file). No
+  secrets or account credentials anywhere in the output; a test greps the zip for the
+  account secret and the PIN hash: 0 hits. A button in the Journal tab. —
+  `feat(ocd): journal export`
+- [ ] **42.13** CSV import: upload, a preview of the first rows with column mapping, a
+  saved mapping preset per file shape, a generic preset (time, symbol, side, lots, entry,
+  exit, pnl, commission), `source=import`, idempotent by a hash of the row plus the
+  account (importing twice adds nothing), a report of imported, skipped and failed rows. A
+  preset for MT5 history reports needs a real sample file: write `> blocked: need a sample
+  MT5 history export from the owner` under this note for that part only and finish the
+  generic importer. — `feat(ocd): journal csv import`
+- [ ] **42.14** Fallback snapshot renderer, part 1 (later; only for trades that no open terminal could capture) (new crate `server/crates/oc-render`; new
+  dependencies `tiny-skia`, `resvg` with its text support, `png` allowed by this step;
+  a font under SIL OFL committed with its license file in `server/assets/fonts/`).
+  `render_candles(candles, size, theme) -> Vec<u8>` (PNG): candles, price axis with nice
+  ticks, time axis labels in the given timezone. Deterministic golden tests: the output
+  for a captured BTCUSDT M5 fixture equals a committed golden PNG within a per-pixel
+  tolerance; sizes 1280×720 and 640×360. Report the PNG sizes in bytes and the peak
+  resident memory of one render. — `feat(render): candle chart png`
+- [ ] **42.15** Fallback snapshot renderer, part 2. Overlays: entry, exit, SL, TP as horizontal
+  lines with labels and a marker on the entry and exit bars; footer `SYMBOL TF  YYYY-MM-DD
+  HH:MM:SS  UTC±hh:mm` from the arguments (never the server clock); an option for a fixed
+  window of N bars around the trade. Goldens for a long winner, a short loser and a trade
+  still open. If a PNG exceeds 120 KB at 1280×720, switch the encoder to a reduced palette
+  or JPEG (new dependency `image` allowed) and say which in the report. — `feat(render):
+  trade overlays and stamp`
