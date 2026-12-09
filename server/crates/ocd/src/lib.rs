@@ -14,6 +14,7 @@ pub mod oanda;
 pub mod pricing;
 pub mod sessions;
 pub mod source;
+pub mod stats;
 pub mod webpush;
 pub mod wiring;
 pub mod ws;
@@ -92,6 +93,8 @@ pub struct AppState {
     ticks: TickBus,
     /// What the archive task should cover; empty until `main` fills it in.
     archive: archive::BackfillConfig,
+    /// `OCD_SESSIONS`, before the kv override is applied at read time.
+    sessions: oc_core::sessions::Sessions,
 }
 
 /// The newest tick per symbol, and nothing else. Publishing overwrites, so a
@@ -179,6 +182,7 @@ impl AppState {
             events,
             ticks: TickBus::default(),
             archive: archive::BackfillConfig::default(),
+            sessions: oc_core::sessions::Sessions::defaults(),
         }
     }
 
@@ -190,6 +194,16 @@ impl AppState {
 
     pub fn archive_config(&self) -> archive::BackfillConfig {
         self.archive.clone()
+    }
+
+    /// `OCD_SESSIONS`; the kv key `oc_sessions` wins at read time.
+    pub fn with_sessions(mut self, sessions: oc_core::sessions::Sessions) -> Self {
+        self.sessions = sessions;
+        self
+    }
+
+    pub fn sessions_config(&self) -> oc_core::sessions::Sessions {
+        self.sessions.clone()
     }
 
     /// Symbols the price stream should cover: `OCD_SYMBOLS` ∪ tab interest.
@@ -330,6 +344,7 @@ pub fn app(state: AppState) -> Router {
         .route("/archive/candles", get(archive::candles))
         .route("/archive/gaps", get(archive::gaps))
         .route("/archive/status", get(archive::status))
+        .route("/stats/range", get(stats::range))
         .route("/quotes", get(market::quotes))
         .route("/alerts/events", get(alerts::events))
         .route("/notify/test", post(notifier::test))

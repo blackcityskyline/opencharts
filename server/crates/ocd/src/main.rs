@@ -28,7 +28,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let pool = db::open(&config.db).await?;
     let state = AppState::new(pool.clone(), config.password.clone())
         .with_notifiers(ocd::notifier::from_env(pool))
-        .with_archive(ocd::archive::BackfillConfig::from_env(&config));
+        .with_archive(ocd::archive::BackfillConfig::from_env(&config))
+        .with_sessions(config.sessions.clone());
 
     // One list decides both what the router can serve and what the supervisors
     // stream: OANDA when a token is configured, then the four crypto markets
