@@ -112,7 +112,7 @@ afterEach(() => {
 
 it("autosaves the note once after a burst of typing", async () => {
   const calls = install({ ...DETAIL, notes: [] });
-  render(<TradeDetailDrawer tradeId="t1" baseUrl="http://ocd.test" noteDebounceMs={10} />);
+  render(<TradeDetailDrawer tradeId="t1" onClose={() => {}} baseUrl="http://ocd.test" noteDebounceMs={10} />);
 
   const note = (await screen.findByLabelText("Note")) as HTMLTextAreaElement;
   expect(note.value).toBe("");
@@ -126,7 +126,7 @@ it("autosaves the note once after a burst of typing", async () => {
 
 it("uploads one image for one paste gesture", async () => {
   const calls = install({ ...DETAIL, attachments: [] });
-  render(<TradeDetailDrawer tradeId="t1" baseUrl="http://ocd.test" />);
+  render(<TradeDetailDrawer tradeId="t1" onClose={() => {}} baseUrl="http://ocd.test" />);
 
   const note = await screen.findByLabelText("Note");
   const file = new File(["png"], "shot.png", { type: "image/png" });
@@ -144,7 +144,7 @@ it("uploads one image for one paste gesture", async () => {
 it("asks before deleting a screenshot", async () => {
   const calls = install({ ...DETAIL, attachments: [ATTACHMENT] });
   const confirm = vi.fn(() => false);
-  render(<TradeDetailDrawer tradeId="t1" baseUrl="http://ocd.test" confirm={confirm} />);
+  render(<TradeDetailDrawer tradeId="t1" onClose={() => {}} baseUrl="http://ocd.test" confirm={confirm} />);
 
   const button = await screen.findByLabelText("Delete screenshot");
   await userEvent.click(button);
@@ -160,7 +160,7 @@ it("asks before deleting a screenshot", async () => {
 
 it("renders the fills and the context fields", async () => {
   install({ ...DETAIL });
-  render(<TradeDetailDrawer tradeId="t1" baseUrl="http://ocd.test" />);
+  render(<TradeDetailDrawer tradeId="t1" onClose={() => {}} baseUrl="http://ocd.test" />);
 
   expect(await screen.findByDisplayValue("Breakout")).toBeTruthy();
   expect(screen.getByText("entry")).toBeTruthy();

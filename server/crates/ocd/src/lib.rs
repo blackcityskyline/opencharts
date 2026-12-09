@@ -14,6 +14,7 @@ pub mod db;
 pub mod journal;
 pub mod journal_api;
 pub mod journal_attachments;
+pub mod journal_export;
 pub mod kv;
 pub mod market;
 pub mod notifier;
@@ -479,6 +480,7 @@ pub fn app(state: AppState) -> Router {
             "/journal/captures/{id}/fail",
             post(journal_attachments::fail_capture),
         )
+        .route("/journal/export", post(journal_export::export))
         .route(
             "/journal/tags",
             get(journal_api::list_tags).post(journal_api::create_tag),

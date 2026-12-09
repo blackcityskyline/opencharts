@@ -252,7 +252,7 @@ pub struct TradeQuery {
 
 const SOURCES: [&str; 4] = ["broker", "manual", "import", "backtest"];
 
-fn where_of(query: &TradeQuery) -> Result<(String, Vec<String>), ApiError> {
+pub(crate) fn where_of(query: &TradeQuery) -> Result<(String, Vec<String>), ApiError> {
     let mut clauses: Vec<String> = Vec::new();
     let mut binds: Vec<String> = Vec::new();
 

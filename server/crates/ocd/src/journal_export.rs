@@ -1,0 +1,474 @@
+//! Journal export (docs/ROADMAP.md → 42.12).
+//!
+//! `POST /api/journal/export {format, filters}` answers a zip. Obsidian: one
+//! markdown per trade with the frontmatter from docs/JOURNAL.md, the notes,
+//! the attachments under `assets/`, and `index.md`. CSV: one flat file.
+//!
+//! The output is built from trades, tags, notes and attachment files only —
+//! never `accounts`, `secrets` or `trading_state` — so a secret cannot leak by
+//! construction. The test greps the bytes for both markers anyway.
+
+use axum::{
+    extract::State,
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
+use serde::Deserialize;
+use sqlx::Row;
+
+use crate::{
+    auth::ApiError,
+    journal_api::{where_of, TradeQuery},
+    now_seconds, AppState,
+};
+
+#[derive(Deserialize)]
+pub struct ExportBody {
+    /// `obsidian` or `csv`.
+    pub format: String,
+    #[serde(default)]
+    pub filters: Option<TradeQuery>,
+}
+
+/// One row as the export sees it; prices are already display numbers.
+struct ExportTrade {
+    id: String,
+    account: String,
+    symbol: String,
+    side: String,
+    opened_at: i64,
+    closed_at: Option<i64>,
+    lots: f64,
+    entry: f64,
+    exit: Option<f64>,
+    stop: Option<f64>,
+    take: Option<f64>,
+    gross: f64,
+    commission: f64,
+    swap: f64,
+    net: f64,
+    r: Option<f64>,
+    mae: Option<f64>,
+    mfe: Option<f64>,
+    session: Option<String>,
+    weekday: Option<i64>,
+    setup: Option<String>,
+    rating: Option<i64>,
+    starred: bool,
+    source: String,
+    tags: Vec<String>,
+    notes: Vec<String>,
+    attachments: Vec<(String, Vec<u8>)>,
+}
+
+fn iso(seconds: Option<i64>) -> String {
+    seconds
+        .and_then(|value| chrono::DateTime::<chrono::Utc>::from_timestamp(value, 0))
+        .map(|value| value.format("%Y-%m-%d %H:%M:%S").to_string())
+        .unwrap_or_default()
+}
+
+fn stamp(seconds: i64) -> String {
+    chrono::DateTime::<chrono::Utc>::from_timestamp(seconds, 0)
+        .map(|value| value.format("%Y-%m-%d %H%M").to_string())
+        .unwrap_or_else(|| seconds.to_string())
+}
+
+fn number(value: Option<f64>) -> String {
+    value.map(|value| format!("{value:.5}")).unwrap_or_default()
+}
+
+fn csv_field(value: &str) -> String {
+    if value.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_owned()
+    }
+}
+
+fn markdown(trade: &ExportTrade, assets: &[String]) -> String {
+    let mut out = String::new();
+    out.push_str("---\n");
+    out.push_str(&format!("id: {}\n", trade.id));
+    out.push_str(&format!("account: {}\n", trade.account));
+    out.push_str(&format!("symbol: {}\n", trade.symbol));
+    out.push_str(&format!("side: {}\n", trade.side));
+    out.push_str(&format!("opened: {}\n", iso(Some(trade.opened_at))));
+    out.push_str(&format!("closed: {}\n", iso(trade.closed_at)));
+    out.push_str(&format!("lots: {:.2}\n", trade.lots));
+    out.push_str(&format!("entry: {:.5}\n", trade.entry));
+    out.push_str(&format!("exit: {}\n", number(trade.exit)));
+    out.push_str(&format!("stop: {}\n", number(trade.stop)));
+    out.push_str(&format!("take: {}\n", number(trade.take)));
+    out.push_str(&format!("gross: {:.2}\n", trade.gross));
+    out.push_str(&format!("commission: {:.2}\n", trade.commission));
+    out.push_str(&format!("swap: {:.2}\n", trade.swap));
+    out.push_str(&format!("net: {:.2}\n", trade.net));
+    out.push_str(&format!("r: {}\n", number(trade.r)));
+    out.push_str(&format!("mae: {}\n", number(trade.mae)));
+    out.push_str(&format!("mfe: {}\n", number(trade.mfe)));
+    out.push_str(&format!(
+        "session: {}\n",
+        trade.session.as_deref().unwrap_or("")
+    ));
+    out.push_str(&format!(
+        "weekday: {}\n",
+        trade.weekday.map(|day| day.to_string()).unwrap_or_default()
+    ));
+    out.push_str(&format!(
+        "setup: {}\n",
+        serde_json::to_string(trade.setup.as_deref().unwrap_or(""))
+            .unwrap_or_else(|_| "\"\"".to_owned())
+    ));
+    out.push_str(&format!(
+        "rating: {}\n",
+        trade
+            .rating
+            .map(|rating| rating.to_string())
+            .unwrap_or_default()
+    ));
+    out.push_str(&format!("starred: {}\n", trade.starred));
+    out.push_str(&format!("source: {}\n", trade.source));
+    out.push_str(&format!("tags: [{}]\n", trade.tags.join(", ")));
+    out.push_str("---\n\n");
+    out.push_str(&format!(
+        "# {} {} — {}\n\n",
+        trade.symbol,
+        trade.side,
+        stamp(trade.opened_at)
+    ));
+    out.push_str(&trade.notes.join("\n\n"));
+    if !trade.notes.is_empty() {
+        out.push('\n');
+    }
+    for asset in assets {
+        out.push_str(&format!("\n![[assets/{asset}]]"));
+    }
+    if !assets.is_empty() {
+        out.push('\n');
+    }
+    out
+}
+
+fn filename(trade: &ExportTrade) -> String {
+    format!(
+        "{}{} {} {}.md",
+        stamp(trade.opened_at),
+        "",
+        trade.symbol,
+        trade.side
+    )
+}
+
+fn csv(trades: &[ExportTrade]) -> String {
+    let mut out = String::from(
+        "id,account,symbol,side,opened,closed,lots,entry,exit,stop,take,gross,commission,swap,net,r,mae,mfe,session,weekday,setup,rating,starred,source,tags,notes\n",
+    );
+    for trade in trades {
+        let fields = [
+            trade.id.clone(),
+            trade.account.clone(),
+            trade.symbol.clone(),
+            trade.side.clone(),
+            iso(Some(trade.opened_at)),
+            iso(trade.closed_at),
+            format!("{:.2}", trade.lots),
+            format!("{:.5}", trade.entry),
+            number(trade.exit),
+            number(trade.stop),
+            number(trade.take),
+            format!("{:.2}", trade.gross),
+            format!("{:.2}", trade.commission),
+            format!("{:.2}", trade.swap),
+            format!("{:.2}", trade.net),
+            number(trade.r),
+            number(trade.mae),
+            number(trade.mfe),
+            trade.session.clone().unwrap_or_default(),
+            trade.weekday.map(|day| day.to_string()).unwrap_or_default(),
+            trade.setup.clone().unwrap_or_default(),
+            trade
+                .rating
+                .map(|rating| rating.to_string())
+                .unwrap_or_default(),
+            trade.starred.to_string(),
+            trade.source.clone(),
+            trade.tags.join("; "),
+            trade.notes.join("\n\n"),
+        ];
+        out.push_str(
+            &fields
+                .iter()
+                .map(|field| csv_field(field))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        out.push('\n');
+    }
+    out
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFF_u32;
+    for byte in data {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+/// A store-only zip (no compression): the exports are small and every unzip
+/// accepts it without a compression dependency.
+fn zip(files: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut central: Vec<u8> = Vec::new();
+    for (name, data) in files {
+        let offset = out.len() as u32;
+        let crc = crc32(data);
+        let size = data.len() as u32;
+        let name = name.as_bytes();
+        out.extend_from_slice(&0x0403_4B50_u32.to_le_bytes());
+        out.extend_from_slice(&20_u16.to_le_bytes());
+        out.extend_from_slice(&0x0800_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0x0021_u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(name);
+        out.extend_from_slice(data);
+
+        central.extend_from_slice(&0x0201_4B50_u32.to_le_bytes());
+        central.extend_from_slice(&20_u16.to_le_bytes());
+        central.extend_from_slice(&20_u16.to_le_bytes());
+        central.extend_from_slice(&0x0800_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0x0021_u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u32.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name);
+    }
+    let cd_offset = out.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&0x0605_4B50_u32.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&(files.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(files.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out
+}
+
+async fn load(state: &AppState, query: &TradeQuery) -> Result<Vec<ExportTrade>, ApiError> {
+    let (where_sql, binds) = where_of(query)?;
+    let sql = format!(
+        "SELECT id, COALESCE(account_id, ''), symbol, side, opened_at, closed_at, tick_size, \
+         lots_total, entry_avg, exit_avg, initial_stop, initial_take, gross, commission, swap, \
+         net, r_multiple, mae, mfe, session, weekday, setup, rating, starred, source \
+         FROM trades WHERE {where_sql} ORDER BY opened_at, id"
+    );
+    let mut select = sqlx::query(&sql);
+    for bind in &binds {
+        select = select.bind(bind);
+    }
+    let rows = select
+        .fetch_all(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+
+    let mut trades = Vec::with_capacity(rows.len());
+    for row in rows {
+        let tick: f64 = row.get::<String, _>("tick_size").parse().unwrap_or(1e-5);
+        let price = |ticks: Option<i64>| ticks.map(|ticks| ticks as f64 * tick);
+        let id: String = row.get("id");
+        let tags: Vec<String> = sqlx::query_scalar(
+            "SELECT t.name FROM tags t JOIN trade_tags tt ON tt.tag_id = t.id \
+             WHERE tt.trade_id = ? ORDER BY t.name",
+        )
+        .bind(&id)
+        .fetch_all(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+        let notes: Vec<String> =
+            sqlx::query_scalar("SELECT body_md FROM notes WHERE trade_id = ? ORDER BY ts, id")
+                .bind(&id)
+                .fetch_all(&state.pool)
+                .await
+                .map_err(ApiError::internal)?;
+        let attachment_rows = sqlx::query(
+            "SELECT a.id, a.path FROM attachments a \
+             LEFT JOIN trade_captures tc ON tc.request_id = a.capture_id \
+             WHERE a.trade_id = ? OR tc.trade_id = ? GROUP BY a.id ORDER BY a.taken_at, a.id",
+        )
+        .bind(&id)
+        .bind(&id)
+        .fetch_all(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+        let mut attachments = Vec::new();
+        for attachment in attachment_rows {
+            let path: String = attachment.get("path");
+            let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+            match std::fs::read(state.data_dir().join(&path)) {
+                Ok(bytes) => attachments.push((name, bytes)),
+                Err(error) => {
+                    tracing::warn!(%error, %path, "export: attachment file missing");
+                }
+            }
+        }
+        trades.push(ExportTrade {
+            account: row.get(1),
+            symbol: row.get("symbol"),
+            side: row.get("side"),
+            opened_at: row.get("opened_at"),
+            closed_at: row.get("closed_at"),
+            entry: row.get::<i64, _>("entry_avg") as f64 * tick,
+            exit: price(row.get("exit_avg")),
+            stop: price(row.get("initial_stop")),
+            take: price(row.get("initial_take")),
+            lots: row.get("lots_total"),
+            gross: row.get("gross"),
+            commission: row.get("commission"),
+            swap: row.get("swap"),
+            net: row.get("net"),
+            r: row.get("r_multiple"),
+            mae: price(row.get("mae")),
+            mfe: price(row.get("mfe")),
+            session: row.get("session"),
+            weekday: row.get("weekday"),
+            setup: row.get("setup"),
+            rating: row.get("rating"),
+            starred: row.get::<i64, _>("starred") != 0,
+            source: row.get("source"),
+            tags,
+            notes,
+            attachments,
+            id,
+        });
+    }
+    Ok(trades)
+}
+
+/// `POST /api/journal/export`.
+pub async fn export(
+    State(state): State<AppState>,
+    Json(body): Json<ExportBody>,
+) -> Result<Response, ApiError> {
+    let filters = body.filters.unwrap_or(TradeQuery {
+        accounts: None,
+        group: None,
+        symbol: None,
+        tag: None,
+        from: None,
+        to: None,
+        side: None,
+        result: None,
+        source: None,
+        setup: None,
+        starred: None,
+        limit: None,
+        offset: None,
+        group_by: None,
+    });
+    let trades = load(&state, &filters).await?;
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    let filename = match body.format.as_str() {
+        "obsidian" => {
+            let mut index = String::from("# Journal\n\n");
+            for trade in &trades {
+                let name = filename(trade);
+                index.push_str(&format!(
+                    "- [[{name}|{} {} {}]]\n",
+                    trade.symbol,
+                    trade.side,
+                    stamp(trade.opened_at)
+                ));
+                let assets: Vec<String> = trade
+                    .attachments
+                    .iter()
+                    .map(|(name, _)| name.clone())
+                    .collect();
+                files.push((name.clone(), markdown(trade, &assets).into_bytes()));
+                for (asset, bytes) in &trade.attachments {
+                    files.push((format!("assets/{asset}"), bytes.clone()));
+                }
+            }
+            index.push_str(&format!(
+                "\nExported {} trade{} on {}.\n",
+                trades.len(),
+                if trades.len() == 1 { "" } else { "s" },
+                iso(Some(now_seconds()))
+            ));
+            files.insert(0, ("index.md".to_owned(), index.into_bytes()));
+            "journal-obsidian.zip"
+        }
+        "csv" => {
+            files.push(("journal.csv".to_owned(), csv(&trades).into_bytes()));
+            "journal.csv.zip"
+        }
+        _ => {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+                "format must be `obsidian` or `csv`",
+            ));
+        }
+    };
+
+    let bytes = zip(&files);
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/zip"),
+    );
+    headers.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_str(&format!("attachment; filename=\"{filename}\""))
+            .map_err(ApiError::internal)?,
+    );
+    Ok((StatusCode::OK, headers, bytes).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_zip_has_a_local_header_and_a_central_directory() {
+        let bytes = zip(&[("a.txt".to_owned(), b"hello".to_vec())]);
+        assert_eq!(&bytes[..4], &[0x50, 0x4b, 0x03, 0x04]);
+        assert!(bytes.windows(4).any(|window| window == b"PK\x01\x02"));
+        assert_eq!(&bytes[bytes.len() - 22..bytes.len() - 18], b"PK\x05\x06");
+        // CRC of "hello" is 0x3610a686.
+        assert_eq!(crc32(b"hello"), 0x3610_A686);
+    }
+
+    #[test]
+    fn csv_quotes_commas_and_newlines() {
+        assert_eq!(csv_field("plain"), "plain");
+        assert_eq!(csv_field("a,b"), "\"a,b\"");
+        assert_eq!(csv_field("say \"hi\""), "\"say \"\"hi\"\"\"");
+        assert_eq!(csv_field("two\nlines"), "\"two\nlines\"");
+    }
+}

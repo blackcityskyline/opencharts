@@ -206,6 +206,26 @@ export function OcdJournalPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }
     };
   }, [filters, baseUrl]);
 
+  const download = async (format: "obsidian" | "csv"): Promise<void> => {
+    try {
+      const response = await fetch(`${baseUrl}/api/journal/export`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ format, filters }),
+      });
+      if (!response.ok) throw new Error(`export → ${response.status}`);
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `journal-${format}.zip`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "export failed");
+    }
+  };
+
   const labels = useMemo(
     () => new Map(accounts.map((entry) => [entry.id, entry.label])),
     [accounts],
@@ -297,6 +317,22 @@ export function OcdJournalPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }
           onChange={(event) => setTo(event.target.value)}
           className={selectClass}
         />
+        <div className="ml-auto flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => void download("obsidian")}
+            className="rounded border border-border px-2 py-0.5 text-[11px] text-foreground hover:bg-secondary"
+          >
+            Export Obsidian
+          </button>
+          <button
+            type="button"
+            onClick={() => void download("csv")}
+            className="rounded border border-border px-2 py-0.5 text-[11px] text-foreground hover:bg-secondary"
+          >
+            Export CSV
+          </button>
+        </div>
         <select
           aria-label="Group by"
           value={groupBy}
