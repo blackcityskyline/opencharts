@@ -34,6 +34,11 @@ export interface JournalTrade {
   rMultiple: number | null;
   mae: number | null;
   mfe: number | null;
+  maeTicks: number | null;
+  mfeTicks: number | null;
+  maeR: number | null;
+  mfeR: number | null;
+  pendingContext: boolean;
   session: string | null;
   weekday: number | null;
   setup: string | null;
@@ -128,4 +133,107 @@ export const journalApi = {
   stats: (filters: JournalFilters = {}, baseUrl = ocdBaseUrl()) =>
     get<StatsResponse>("stats", filters, baseUrl),
   tags: (baseUrl = ocdBaseUrl()) => get<JournalTag[]>("tags", {}, baseUrl),
+  detail: (id: string, baseUrl = ocdBaseUrl()) =>
+    get<JournalDetail>(`trades/${encodeURIComponent(id)}`, {}, baseUrl),
+  patch: (id: string, body: PatchTradeInput, baseUrl = ocdBaseUrl()) =>
+    send<JournalDetail>(`trades/${encodeURIComponent(id)}`, "PATCH", body, baseUrl),
+  addNote: (id: string, bodyMd: string, baseUrl = ocdBaseUrl()) =>
+    send<JournalNote>(`trades/${encodeURIComponent(id)}/notes`, "POST", { bodyMd }, baseUrl),
+  deleteNote: (id: string, baseUrl = ocdBaseUrl()) =>
+    send<{ ok: true }>(`notes/${encodeURIComponent(id)}`, "DELETE", undefined, baseUrl),
+  patchAttachment: (
+    id: string,
+    body: { caption?: string; pinned?: boolean },
+    baseUrl = ocdBaseUrl(),
+  ) => send<JournalAttachment>(`attachments/${encodeURIComponent(id)}`, "PATCH", body, baseUrl),
+  deleteAttachment: (id: string, baseUrl = ocdBaseUrl()) =>
+    send<{ ok: true }>(`attachments/${encodeURIComponent(id)}`, "DELETE", undefined, baseUrl),
+  uploadAttachment: async (
+    tradeId: string,
+    file: Blob,
+    baseUrl = ocdBaseUrl(),
+  ): Promise<JournalAttachment> => {
+    const response = await fetch(
+      `${baseUrl}/api/journal/trades/${encodeURIComponent(tradeId)}/attachments`,
+      {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": file.type || "application/octet-stream" },
+        body: file,
+      },
+    );
+    const payload = (await response.json().catch(() => null)) as
+      | (JournalAttachment & { error?: { message?: string } })
+      | null;
+    if (!response.ok) {
+      throw new Error(payload?.error?.message ?? `upload → ${response.status}`);
+    }
+    return payload as JournalAttachment;
+  },
 };
+
+export interface JournalFill {
+  ts: number;
+  kind: "entry" | "add" | "partial" | "exit" | string;
+  side: "buy" | "sell" | string;
+  price: number;
+  lots: number;
+  gross: number;
+  commission: number;
+  swap: number;
+}
+
+export interface JournalNote {
+  id: string;
+  ts: number;
+  bodyMd: string;
+}
+
+export interface JournalAttachment {
+  id: string;
+  kind: "auto" | "upload" | string;
+  tf: string | null;
+  takenAt: number | null;
+  mime: string;
+  bytes: number;
+  caption: string | null;
+  pinned: boolean;
+  fidelity: string;
+  url: string;
+}
+
+/** `GET /api/journal/trades/:id` — the row, fills, notes and attachments. */
+export interface JournalDetail extends JournalTrade {
+  viewState: Record<string, unknown> | null;
+  fills: JournalFill[];
+  notes: JournalNote[];
+  attachments: JournalAttachment[];
+}
+
+export interface PatchTradeInput {
+  setup?: string;
+  rating?: number;
+  starred?: boolean;
+  tags?: string[];
+}
+
+async function send<T>(
+  path: string,
+  method: string,
+  body?: unknown,
+  baseUrl = ocdBaseUrl(),
+): Promise<T> {
+  const response = await fetch(`${baseUrl}/api/journal/${path}`, {
+    method,
+    credentials: "include",
+    headers: body == null ? undefined : { "content-type": "application/json" },
+    body: body == null ? undefined : JSON.stringify(body),
+  });
+  const payload = (await response.json().catch(() => null)) as
+    | (T & { error?: { message?: string } })
+    | null;
+  if (!response.ok) {
+    throw new Error(payload?.error?.message ?? `journal → ${response.status}`);
+  }
+  return payload as T;
+}

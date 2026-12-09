@@ -18,6 +18,7 @@ import {
   type StatsResponse,
 } from "../../ocd/journal.ts";
 import { accountsApi, type OcdAccount } from "../../ocd/trading.ts";
+import { TradeDetailDrawer } from "./TradeDetailDrawer.tsx";
 
 const GROUPINGS = ["none", "tag", "session", "weekday", "hour", "symbol", "setup", "account", "month"] as const;
 
@@ -139,6 +140,7 @@ export function OcdJournalPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [groupBy, setGroupBy] = useState<(typeof GROUPINGS)[number]>("none");
+  const [openTrade, setOpenTrade] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -351,7 +353,18 @@ export function OcdJournalPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }
             </thead>
             <tbody>
               {trades.map((trade) => (
-                <tr key={trade.id} className="border-t border-border/60 hover:bg-secondary/40">
+                <tr
+                  key={trade.id}
+                  tabIndex={0}
+                  onClick={() => setOpenTrade(trade.id)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      setOpenTrade(trade.id);
+                    }
+                  }}
+                  className="cursor-pointer border-t border-border/60 hover:bg-secondary/40 focus-visible:bg-secondary/60 focus-visible:outline-none"
+                >
                   <td className="py-0.5 pl-3 pr-2 tabular-nums">{day(trade.openedAt)}</td>
                   <td className="py-0.5 pr-2">{labels.get(trade.accountId ?? "") ?? "—"}</td>
                   <td className="py-0.5 pr-2">{trade.symbol}</td>
@@ -399,6 +412,12 @@ export function OcdJournalPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }
         {total} trade{total === 1 ? "" : "s"}
         {total > trades.length ? ` · showing ${trades.length}` : ""}
       </div>
+      <TradeDetailDrawer
+        key={openTrade ?? "none"}
+        tradeId={openTrade}
+        onClose={() => setOpenTrade(null)}
+        baseUrl={baseUrl}
+      />
     </div>
   );
 }
