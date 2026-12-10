@@ -1987,6 +1987,14 @@ file edit after this section. The environment variables stay only as a first-run
   any label is listed and its symbols are namespaced by that label. —
   `fix(ocd): broker-neutral source names`
 
+- [ ] **50.9** The symbol set of a source is a setting. A source row has `symbols` (a list; empty
+  means the kind's defaults); the Sources form shows it as an editable list with a search over
+  the broker's symbol list (the symbols the server already fetched for 31.2). Changing it
+  restarts only that feed. `OCD_CTRADER_SYMBOLS` and the like stay a first-run seed (50.4).
+  Tests: a changed list subscribes the new symbol and unsubscribes the removed one without a
+  reconnect; an unknown symbol is refused with the nearest names. —
+  `feat(ocd): symbol list per data source`
+
 ## 51. Full MCP architecture (owner: "a complete MCP architecture, as deep as possible")
 
 Today `/mcp` is tools only (13 of them, no trading). The goal: an agent can read everything,
