@@ -282,7 +282,7 @@ async fn fetch(pool: &SqlitePool, id: &str) -> Result<Option<StoredAccount>, Api
     Ok(row.map(stored))
 }
 
-async fn require(pool: &SqlitePool, id: &str) -> Result<StoredAccount, ApiError> {
+pub(crate) async fn require(pool: &SqlitePool, id: &str) -> Result<StoredAccount, ApiError> {
     fetch(pool, id)
         .await?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such account"))
@@ -372,7 +372,7 @@ fn credential_text(platform: &str, mode: &str, credential: &Value) -> Result<Str
 }
 
 /// The stored field object of an account, when it has one and the store is on.
-async fn credential_fields(
+pub(crate) async fn credential_fields(
     state: &AppState,
     account: &StoredAccount,
 ) -> Option<Map<String, Value>> {
@@ -408,7 +408,7 @@ async fn view(state: &AppState, account: StoredAccount) -> AccountView {
 /// Make `fields` the account's new secret: a fresh row, the row repointed, the
 /// old secret deleted. A crash between the steps leaves an orphan, never a
 /// dangling pointer.
-async fn store_fields(
+pub(crate) async fn store_fields(
     state: &AppState,
     account_id: &str,
     fields: Map<String, Value>,
@@ -702,6 +702,18 @@ pub async fn test(
     )
     .await;
     Ok(Json(result))
+}
+
+/// One cTrader account, or a clear refusal for any other platform.
+pub(crate) async fn ctrader_account(
+    pool: &SqlitePool,
+    id: &str,
+) -> Result<StoredAccount, ApiError> {
+    let account = require(pool, id).await?;
+    if account.platform != "ctrader" {
+        return Err(bad("this account is not a cTrader account"));
+    }
+    Ok(account)
 }
 
 /// The cTrader credentials the feed should use (50.1).

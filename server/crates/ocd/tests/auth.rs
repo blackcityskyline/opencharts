@@ -75,7 +75,7 @@ fn session_token(response: &Response) -> String {
         .expect("ascii");
     assert!(value.contains("HttpOnly"));
     assert!(value.contains("Secure"));
-    assert!(value.contains("SameSite=Strict"));
+    assert!(value.contains("SameSite=Lax"));
     assert!(value.contains("Max-Age=2592000"));
     value
         .split(';')

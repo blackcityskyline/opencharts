@@ -123,6 +123,18 @@ export const accountsApi = {
     ),
 };
 
+export interface OAuthStart {
+  url: string;
+  redirectUri: string;
+  scope: string;
+}
+
+export const oauthApi = {
+  /** The URL to send the browser to, plus the redirect URI to register. */
+  start: (baseUrl: string, account: string) =>
+    call<OAuthStart>(baseUrl, `/oauth/ctrader/start?account=${encodeURIComponent(account)}`),
+};
+
 export interface NewToken {
   label: string;
   scopes: string[];

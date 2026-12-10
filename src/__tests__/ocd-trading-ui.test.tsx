@@ -92,6 +92,13 @@ function installServer() {
       server.accounts.push(account);
       return json(account);
     }
+    if (url.includes("/api/oauth/ctrader/start")) {
+      return json({
+        url: "https://id.ctrader.com/my/settings/openapi/grantingaccess/?client_id=app-1&state=s1",
+        redirectUri: "https://ocd.test/api/oauth/ctrader/callback",
+        scope: "accounts",
+      });
+    }
     if (url.endsWith("/test") && method === "POST") return json(server.testResult);
     const patched = url.match(/\/api\/accounts\/([^/]+)$/);
     if (patched && method === "PATCH") {
@@ -246,6 +253,39 @@ describe("the cTrader account form (50.2)", () => {
     // Cancel deletes the draft the test created.
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(server.accounts).toHaveLength(0));
+  });
+
+  it("connects through cTrader instead of a pasted token", async () => {
+    const server = installServer();
+    const user = userEvent.setup();
+    const opened = vi.fn();
+    vi.stubGlobal("open", opened);
+    server.accounts = [
+      {
+        id: "a1",
+        label: "Pepperstone",
+        platform: "ctrader",
+        mode: "demo",
+        hasSecret: true,
+        tradingEnabled: false,
+        connected: true,
+        environment: "demo",
+        login: "4292228",
+      },
+    ];
+    render(<TradingGuard baseUrl="http://ocd.test" />);
+
+    await screen.findByRole("button", { name: "Trading locked" });
+    await user.click(screen.getByRole("button", { name: "Trading settings" }));
+    await screen.findByText("Pepperstone");
+    await user.click(screen.getByRole("button", { name: "Reconnect" }));
+    await user.click(screen.getByRole("button", { name: "Connect with cTrader" }));
+
+    await waitFor(() => expect(opened).toHaveBeenCalledTimes(1));
+    expect(String(opened.mock.calls[0]?.[0])).toContain("id.ctrader.com");
+    // The owner can copy the exact URI his application must register.
+    await screen.findByText(/Add this redirect URI at openapi.ctrader.com/);
+    expect(screen.getByText(/api\/oauth\/ctrader\/callback/)).toBeTruthy();
   });
 
   it("shows status, environment, login and expiry on the card, and reconnects", async () => {

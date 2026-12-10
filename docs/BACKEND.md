@@ -115,7 +115,7 @@ All under `/api`, JSON, cookie session after login. Errors are
 ### Auth
 
 - `POST /api/login {password}` → sets `ocd_session` (HttpOnly, Secure,
-  SameSite=Strict, 30 days). Constant-time compare; 5 failures per minute per
+  SameSite=Lax, 30 days). Constant-time compare; 5 failures per minute per
   IP → 429.
 - `POST /api/logout`. `GET /api/me` → 200 or 401. The body says how the request
   authenticated: `{"ok":true,"auth":"network","ip":"192.168.1.42"}` inside
@@ -138,6 +138,11 @@ guard replaces it: `PUT`/`POST`/`DELETE` are refused with
 notifier) pass, and the `/ws` upgrade is refused the same way.
 `POST /api/notify/test` is limited to one call per 10 s (429 otherwise).
 
+The session cookie is `SameSite=Lax`, not `Strict`: the cTrader OAuth redirect
+(50.3) is a top-level cross-site GET back to `/api/oauth/ctrader/callback`, and a
+`Strict` cookie is not sent on it. Lax still withholds the cookie from
+cross-site POSTs, and the same-origin guard above covers the mutating methods.
+
 ### Accounts
 
 `GET /api/accounts` lists trading accounts (`label`, `platform`, `mode`,
@@ -157,7 +162,22 @@ token, account auth — returns the trader accounts the token can see
 (`2173`), and the new pair is written to the secret **before** it is used; a
 restart therefore starts from the refreshed pair. `PATCH {"login": "…"}` sets
 the pick without touching the pair. Balance is not read: it needs a trader
-request that 50.1 does not make. The form is Settings → Trading settings →
+request that 50.1 does not make.
+
+Instead of pasting a pair, `GET /api/oauth/ctrader/start?account=<id>` returns
+`{url, redirectUri, scope}` for the account's stored client id: the
+authorisation URL with scope `accounts` and a random `state` kept server-side
+for ten minutes. `GET /api/oauth/ctrader/callback` consumes that state once,
+exchanges the code at `https://openapi.ctrader.com/apps/token` (a GET whose
+parameters are in the query string; it answers 200 for an error, so the body's
+`errorCode` is what counts) and stores the pair in the account's secret with
+`expires_at`. The state is bound to one account, so a code cannot land in
+another one. The callback needs the session (`SameSite=Lax` is what lets the
+browser carry it on cTrader's top-level redirect); a wrong, expired or reused
+state is a 400. The redirect URI is `<origin>/api/oauth/ctrader/callback`, with
+`OCD_PUBLIC_URL` as the origin when set and the request's `Host` +
+`X-Forwarded-Proto` otherwise; the form shows the exact value to register at
+openapi.ctrader.com. The form is Settings → Trading settings →
 Accounts → Add: a `ctrader` account shows Client ID, Secret, Access token and
 Refresh token (password inputs, empty every time), a Demo/Live switch, a Test
 button that lists the token's trader accounts to pick from, and Save. The card

@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { toast } from "@/services/toast.ts";
 import {
   accountsApi,
+  oauthApi,
   tokensApi,
   tradingApi,
   type CtraderFields,
@@ -503,6 +504,7 @@ function NewAccountForm({
   // promotes and Cancel deletes, so testing never leaves a stray row.
   const [draftId, setDraftId] = useState<string | null>(null);
   const [traders, setTraders] = useState<TraderAccount[] | null>(null);
+  const [redirectUri, setRedirectUri] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -549,6 +551,18 @@ function NewAccountForm({
       setError(messageOf(problem));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function connect() {
+    if (!account) return;
+    setError("");
+    try {
+      const started = await oauthApi.start(baseUrl, account.id);
+      setRedirectUri(started.redirectUri);
+      window.open(started.url, "_blank", "noopener,noreferrer");
+    } catch (problem) {
+      setError(messageOf(problem));
     }
   }
 
@@ -687,6 +701,18 @@ function NewAccountForm({
               />
             </label>
           ))}
+          {account && (
+            <div className="space-y-1 rounded border border-border/60 bg-secondary/20 p-1.5">
+              <Button type="button" size="sm" onClick={() => void connect()}>
+                Connect with cTrader
+              </Button>
+              <p className="text-[10px] text-muted-foreground">
+                {redirectUri
+                  ? `Add this redirect URI at openapi.ctrader.com: ${redirectUri}`
+                  : "Opens cTrader; the redirect URI must be registered there first."}
+              </p>
+            </div>
+          )}
           <div className="flex items-center gap-2">
             <Button type="button" size="sm" variant="outline" onClick={() => void testPair()}>
               Test

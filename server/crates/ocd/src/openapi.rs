@@ -25,7 +25,7 @@ use utoipa::ToSchema;
 
 use crate::{
     accounts, alerts, api_tokens, archive, audit, auth, calendar, journal_api, journal_attachments,
-    journal_export, journal_import, kv, market, mcp, notifier, sources, stats, trading,
+    journal_export, journal_import, kv, market, mcp, notifier, oauth, sources, stats, trading,
     trading_api, webpush, ws, AppState,
 };
 
@@ -204,6 +204,24 @@ pub fn protected_routes() -> Vec<ApiRoute> {
             summary: "Test a broker connection",
             query: &[],
             body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/oauth/ctrader/start",
+            mount: || get(oauth::start),
+            summary: "Start a cTrader OAuth authorisation",
+            query: &["account"],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/oauth/ctrader/callback",
+            mount: || get(oauth::callback),
+            summary: "cTrader OAuth redirect",
+            query: &["code", "state", "error"],
+            body: false,
             public: false,
         },
         ApiRoute {

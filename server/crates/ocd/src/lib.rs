@@ -24,6 +24,7 @@ pub mod market;
 pub mod mcp;
 pub mod notifier;
 pub mod oanda;
+pub mod oauth;
 pub mod openapi;
 pub mod paper;
 pub mod pricing;
@@ -108,6 +109,10 @@ pub struct AppState {
     /// Test seam: the cTrader WebSocket host, when a fake venue stands in for
     /// `wss://demo.ctraderapi.com:5036` (50.1). `None` uses the real one.
     ctrader_url: Arc<Mutex<Option<String>>>,
+    /// Test seam for the OAuth token endpoint (50.3).
+    ctrader_token_url: Arc<Mutex<Option<String>>>,
+    /// Pending cTrader authorisations, state → account (50.3).
+    oauth: Arc<oauth::States>,
     pub(crate) trusted_proxies: Arc<str>,
     /// Client networks that need no cookie (`OCD_OPEN_NETS`), empty by default.
     pub(crate) open_nets: Arc<str>,
@@ -224,6 +229,8 @@ impl AppState {
             states: Arc::new(Mutex::new(HashMap::new())),
             oanda: Arc::new(Mutex::new(None)),
             ctrader_url: Arc::new(Mutex::new(None)),
+            ctrader_token_url: Arc::new(Mutex::new(None)),
+            oauth: Arc::new(oauth::States::default()),
             trusted_proxies: std::env::var("OCD_TRUSTED_PROXIES")
                 .unwrap_or_else(|_| auth::DEFAULT_TRUSTED_PROXIES.to_owned())
                 .into(),
@@ -409,6 +416,25 @@ impl AppState {
             .expect("ctrader lock")
             .clone()
             .unwrap_or_else(|| environment.url().to_owned())
+    }
+
+    /// Point the OAuth code exchange at a local fake (tests only).
+    pub fn set_ctrader_token_url(&self, url: impl Into<String>) {
+        *self.ctrader_token_url.lock().expect("ctrader lock") = Some(url.into());
+    }
+
+    /// The token endpoint: the override, or cTrader's own.
+    pub fn ctrader_token_url(&self) -> String {
+        self.ctrader_token_url
+            .lock()
+            .expect("ctrader lock")
+            .clone()
+            .unwrap_or_else(|| oauth::TOKEN_URL.to_owned())
+    }
+
+    /// The pending-authorisation map of 50.3.
+    pub fn oauth_states(&self) -> &oauth::States {
+        &self.oauth
     }
 
     /// Register a REST source; `/api/symbols` and `/api/candles` route by it.

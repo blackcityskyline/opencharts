@@ -1952,7 +1952,7 @@ or a log.
   rate limited). Tests on the real components with a fake server: the secret fields are
   empty after save, Test failure is shown without the credential text, picking an account
   saves its login. — `feat(ui): ctrader account form`
-- [ ] **50.3** Connect with a button instead of pasting tokens. `GET /api/oauth/ctrader/start`
+- [x] **50.3** Connect with a button instead of pasting tokens. `GET /api/oauth/ctrader/start`
   (needs a session) builds the authorisation URL for the stored client id with a random
   `state` kept server-side for 10 minutes, and `GET /api/oauth/ctrader/callback` checks the
   `state`, exchanges the code for the token pair at cTrader's token endpoint and stores the
