@@ -20,7 +20,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
-use crate::oanda::{Candle, Instrument, Symbol};
+use crate::{
+    oanda::{Candle, CandleRequest, Instrument, Symbol},
+    pricing::{BoxFuture, LineFeed, PriceSource, Tick},
+    source::{MarketSource, SourceId, VenueSymbol},
+};
 
 /// The proxy drops an idle socket, so the feed sends a heartbeat this often
 /// (docs/CTRADER.md → heartbeat).
@@ -36,6 +40,10 @@ pub mod payload {
     pub const SYMBOL_BY_ID_RES: u16 = 2117;
     pub const TRENDBARS: u16 = 2137;
     pub const TRENDBARS_RES: u16 = 2138;
+    pub const SUBSCRIBE_SPOTS: u16 = 2127;
+    pub const SUBSCRIBE_SPOTS_RES: u16 = 2128;
+    pub const SPOT: u16 = 2131;
+    pub const ACCOUNTS_INVALIDATED: u16 = 2147;
     pub const ERROR: u16 = 50;
     pub const APP_AUTH: u16 = 2100;
     pub const APP_AUTH_RES: u16 = 2101;
@@ -253,6 +261,21 @@ impl Credentials {
 
 pub const DEFAULT_SYMBOLS: [&str; 5] = ["EURUSD", "GBPUSD", "USDJPY", "XAUUSD", "US500"];
 
+/// [`DEFAULT_SYMBOLS`] as terminal ids: the feed watches these before any tab
+/// asks, and a bare `EURUSD` would resolve to OANDA's.
+pub fn default_watchlist() -> Vec<String> {
+    DEFAULT_SYMBOLS
+        .iter()
+        .map(|name| {
+            VenueSymbol {
+                source: SourceId::Ctrader,
+                symbol: (*name).to_owned(),
+            }
+            .format()
+        })
+        .collect()
+}
+
 /// Called with the fresh pair, before it is used.
 pub type SaveTokens = std::sync::Arc<
     dyn Fn(
@@ -263,6 +286,10 @@ pub type SaveTokens = std::sync::Arc<
         + Send
         + Sync,
 >;
+
+/// What the row says when the refresh token is dead: the owner must
+/// re-authorize, and no task retries (docs/CTRADER.md → refresh).
+pub const REAUTHORIZE_STATUS: &str = "ctrader token expired, re-authorize";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
@@ -294,9 +321,7 @@ impl fmt::Display for Error {
             Self::NoAccount(login) => write!(f, "the token cannot see account {login}"),
             Self::Timeout(what) => write!(f, "cTrader: no {what} in time"),
             Self::BadCredential(why) => write!(f, "the cTrader credential is unusable: {why}"),
-            Self::Reauthorize(why) => {
-                write!(f, "ctrader token expired, re-authorize ({why})")
-            }
+            Self::Reauthorize(why) => write!(f, "{REAUTHORIZE_STATUS} ({why})"),
         }
     }
 }
@@ -377,6 +402,23 @@ impl Connection {
                 }
                 _ => continue,
             }
+        }
+    }
+
+    /// The next unsolicited frame: a spot event, an error, a token
+    /// invalidation. Heartbeats are skipped; a request/response pair must go
+    /// through [`Connection::request`] instead.
+    pub async fn next_event(&mut self) -> Result<(u16, Value), Error> {
+        loop {
+            let message = self.next_message().await?;
+            let Some(kind) = message.get("payloadType").and_then(Value::as_u64) else {
+                continue;
+            };
+            let kind = kind as u16;
+            if kind == payload::HEARTBEAT {
+                continue;
+            }
+            return Ok((kind, message.get("payload").cloned().unwrap_or(json!({}))));
         }
     }
 
@@ -653,6 +695,313 @@ pub const TIMEFRAMES: [&str; 14] = [
 /// The largest `toTimestamp` the request may carry (19 Jan 2038).
 const MAX_TO_MS: i64 = 2_147_483_646_000;
 
+/// `2131 ProtoOASpotEvent` carries only the sides that changed, so a delta is
+/// merged with the last quote of that symbol. A trendbar-only event changes no
+/// price and repeats the quote; a symbol with one side known has no tick yet.
+#[derive(Default)]
+pub struct SpotMerger {
+    /// symbol id → (bid, ask, seconds); `NaN` until that side was seen.
+    quotes: HashMap<i64, (f64, f64, i64)>,
+}
+
+impl SpotMerger {
+    pub fn merge(&mut self, payload: &Value) -> Option<(i64, f64, f64, i64)> {
+        let symbol_id = payload.get("symbolId").and_then(Value::as_i64)?;
+        let price = |key: &str| {
+            payload
+                .get(key)
+                .and_then(Value::as_f64)
+                .map(|raw| raw / PRICE_SCALE)
+        };
+        let entry = self
+            .quotes
+            .entry(symbol_id)
+            .or_insert((f64::NAN, f64::NAN, 0));
+        if let Some(bid) = price("bid") {
+            entry.0 = bid;
+        }
+        if let Some(ask) = price("ask") {
+            entry.1 = ask;
+        }
+        if let Some(ms) = payload.get("timestamp").and_then(Value::as_i64) {
+            entry.2 = ms / 1000;
+        }
+        if entry.0.is_nan() || entry.1.is_nan() {
+            return None;
+        }
+        let ts = if entry.2 == 0 {
+            crate::now_seconds()
+        } else {
+            entry.2
+        };
+        Some((symbol_id, entry.0, entry.1, ts))
+    }
+}
+
+/// What the terminal needs from cTrader: instruments, candles and the spots
+/// stream (docs/CTRADER.md → messages).
+pub struct CtraderSource {
+    credentials: Credentials,
+    url: String,
+    /// Writes a refreshed pair back into the row before it is used.
+    save: Option<SaveTokens>,
+}
+
+impl CtraderSource {
+    /// `url` is the environment's endpoint; tests pass their fake server.
+    pub fn new(credentials: Credentials, url: impl Into<String>) -> Self {
+        Self {
+            credentials,
+            url: url.into(),
+            save: None,
+        }
+    }
+
+    pub fn with_save(mut self, save: SaveTokens) -> Self {
+        self.save = Some(save);
+        self
+    }
+}
+
+impl MarketSource for CtraderSource {
+    fn id(&self) -> SourceId {
+        SourceId::Ctrader
+    }
+
+    fn instruments(&self) -> BoxFuture<Result<Vec<Instrument>, String>> {
+        let (url, credentials, save) = (
+            self.url.clone(),
+            self.credentials.clone(),
+            self.save.clone(),
+        );
+        Box::pin(async move {
+            let mut session = authorize(&url, &credentials, save)
+                .await
+                .map_err(|error| error.to_string())?;
+            let list = session
+                .load_symbols()
+                .await
+                .map_err(|error| error.to_string())?;
+            Ok(list.iter().map(instrument_of).collect())
+        })
+    }
+
+    fn symbols(&self, instruments: &[Instrument]) -> Vec<Symbol> {
+        // The list carries the venue's digits; the id is rebuilt from the name
+        // (`ctrader:EURUSD`), which is what `set_source_instruments` stored.
+        let list: Vec<SymbolInfo> = instruments
+            .iter()
+            .map(|instrument| SymbolInfo {
+                symbol_id: 0,
+                name: instrument.name.clone(),
+                digits: instrument.display_precision,
+                lot_size: 0,
+            })
+            .collect();
+        symbols_of(&list)
+    }
+
+    fn accepts(&self, timeframe: &str) -> bool {
+        period(timeframe).is_some()
+    }
+
+    fn timeframes(&self) -> Vec<&'static str> {
+        TIMEFRAMES.to_vec()
+    }
+
+    fn candles(&self, request: CandleRequest) -> BoxFuture<Result<Vec<Candle>, String>> {
+        let (url, credentials, save) = (
+            self.url.clone(),
+            self.credentials.clone(),
+            self.save.clone(),
+        );
+        Box::pin(async move {
+            let mut session = authorize(&url, &credentials, save)
+                .await
+                .map_err(|error| error.to_string())?;
+            session
+                .load_symbols()
+                .await
+                .map_err(|error| error.to_string())?;
+            let wanted = request
+                .instrument
+                .replace(['/', ' '], "")
+                .to_ascii_uppercase();
+            let info = session
+                .symbol(&wanted)
+                .ok_or_else(|| format!("cTrader does not list {wanted}"))?;
+            let to_ms = request.to_ms.unwrap_or_else(|| crate::now_seconds() * 1000);
+            let from_ms = request.from_ms.unwrap_or(to_ms - 86_400_000);
+            session
+                .trendbars(
+                    info.symbol_id,
+                    info.digits,
+                    &request.timeframe,
+                    from_ms,
+                    to_ms,
+                    request.limit.unwrap_or(500),
+                )
+                .await
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    fn stream(&self, symbols: Vec<String>) -> BoxFuture<Result<LineFeed, String>> {
+        let (url, credentials, save) = (
+            self.url.clone(),
+            self.credentials.clone(),
+            self.save.clone(),
+        );
+        Box::pin(async move { spots(&url, &credentials, save, &symbols).await })
+    }
+}
+
+impl PriceSource for CtraderSource {
+    fn id(&self) -> SourceId {
+        SourceId::Ctrader
+    }
+
+    fn name(&self) -> &'static str {
+        "cTrader"
+    }
+
+    fn parse(&self, line: &str) -> Option<Tick> {
+        // The pump normalizes a spot into the shape OANDA's line has, so the
+        // supervisor parses one format for every venue.
+        let value: Value = serde_json::from_str(line).ok()?;
+        Some(Tick {
+            instrument: value.get("instrument")?.as_str()?.to_owned(),
+            bid: value.get("bid")?.as_f64()?,
+            ask: value.get("ask")?.as_f64()?,
+            ts: value
+                .get("ts")
+                .and_then(Value::as_i64)
+                .unwrap_or_else(crate::now_seconds),
+        })
+    }
+
+    fn connect(&self, symbols: Vec<String>) -> BoxFuture<Result<LineFeed, String>> {
+        self.stream(symbols)
+    }
+
+    fn fatal(&self, error: &str) -> Option<&'static str> {
+        crate::sources::fatal_status(error)
+    }
+}
+
+/// Authorize, subscribe to the wanted symbols and pump `2131` events into
+/// lines the supervisor already understands.
+async fn spots(
+    url: &str,
+    credentials: &Credentials,
+    save: Option<SaveTokens>,
+    wanted: &[String],
+) -> Result<LineFeed, String> {
+    let mut session = authorize(url, credentials, save)
+        .await
+        .map_err(|error| error.to_string())?;
+    session
+        .load_symbols()
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut ids = Vec::new();
+    let mut names: HashMap<i64, String> = HashMap::new();
+    for native in wanted {
+        match session.symbol(native) {
+            Some(info) => {
+                ids.push(info.symbol_id);
+                names.insert(info.symbol_id, info.native());
+            }
+            None => tracing::warn!(symbol = %native, "cTrader does not list this symbol"),
+        }
+    }
+    if ids.is_empty() {
+        return Err("cTrader lists none of the wanted symbols".to_owned());
+    }
+    session
+        .subscribe_spots(&ids)
+        .await
+        .map_err(|error| error.to_string())?;
+
+    let (sender, receiver) = tokio::sync::mpsc::channel(256);
+    tokio::spawn(async move {
+        let mut connection = session.connection;
+        let mut merger = SpotMerger::default();
+        let mut heartbeat = tokio::time::interval(HEARTBEAT_EVERY);
+        loop {
+            tokio::select! {
+                _ = heartbeat.tick() => {
+                    if let Err(error) = connection.send_heartbeat().await {
+                        let _ = sender.send(Err(error.to_string())).await;
+                        return;
+                    }
+                }
+                event = connection.next_event() => {
+                    let (kind, body) = match event {
+                        Ok(event) => event,
+                        Err(error) => {
+                            let _ = sender.send(Err(error.to_string())).await;
+                            return;
+                        }
+                    };
+                    match kind {
+                        payload::SPOT => {
+                            let Some((id, bid, ask, ts)) = merger.merge(&body) else {
+                                continue;
+                            };
+                            let Some(native) = names.get(&id) else {
+                                continue;
+                            };
+                            let instrument = VenueSymbol {
+                                source: SourceId::Ctrader,
+                                symbol: native.clone(),
+                            }
+                            .format();
+                            let line = json!({
+                                "instrument": instrument,
+                                "bid": bid,
+                                "ask": ask,
+                                "ts": ts,
+                            });
+                            if sender.send(Ok(line.to_string())).await.is_err() {
+                                return;
+                            }
+                        }
+                        payload::ACCOUNTS_INVALIDATED => {
+                            // Not a dead credential: the supervisor reconnects
+                            // and `authorize` refreshes there, then re-subscribes
+                            // (docs/CTRADER.md → heartbeat). Only a refused
+                            // refresh is fatal.
+                            let _ = sender
+                                .send(Err("cTrader: the account session was invalidated (2147)".to_owned()))
+                                .await;
+                            return;
+                        }
+                        payload::ERROR | payload::ERROR_PLATFORM => {
+                            let code = body
+                                .get("errorCode")
+                                .and_then(Value::as_str)
+                                .unwrap_or("UNKNOWN_ERROR")
+                                .to_owned();
+                            let description = body
+                                .get("description")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_owned();
+                            let _ = sender
+                                .send(Err(Error::Refused { code, description }.to_string()))
+                                .await;
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    });
+    Ok(receiver)
+}
+
 /// One trader account the access token can see (`2150`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -797,6 +1146,28 @@ impl Session {
         bars.sort_by_key(|bar| bar.time);
         bars.dedup_by_key(|bar| bar.time);
         Ok(bars)
+    }
+
+    /// `2127`: ask for the spot events of these symbols, with their timestamp.
+    /// The venue answers with the latest price at once, so a closed market
+    /// still shows a quote.
+    pub async fn subscribe_spots(&mut self, ids: &[i64]) -> Result<Vec<i64>, Error> {
+        let body = self
+            .connection
+            .request(
+                payload::SUBSCRIBE_SPOTS,
+                payload::SUBSCRIBE_SPOTS_RES,
+                json!({
+                    "ctidTraderAccountId": self.account.ctid_trader_account_id,
+                    "symbolId": ids,
+                    "subscribeToSpotTimestamp": true,
+                }),
+            )
+            .await?;
+        Ok(json_array(&body, "subscribedSymbolId")
+            .iter()
+            .filter_map(Value::as_i64)
+            .collect())
     }
 
     /// One heartbeat on the authenticated socket (docs/CTRADER.md → heartbeat).

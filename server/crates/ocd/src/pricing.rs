@@ -155,6 +155,18 @@ impl Interest {
         self.bump();
     }
 
+    /// Add to the base set without dropping what is there: a venue's own
+    /// default watchlist, so its feed streams before a tab asks (31.4).
+    pub fn add_base(&self, instruments: impl IntoIterator<Item = String>) {
+        {
+            let mut inner = self.inner.lock().expect("interest lock");
+            inner
+                .base
+                .extend(instruments.into_iter().map(|symbol| symbol.to_uppercase()));
+        }
+        self.bump();
+    }
+
     /// Teach the set an OANDA universe. Called once at startup, so a symbol
     /// such as `DE30EUR` maps to `DE30_EUR` instead of passing through and
     /// making OANDA reject the whole stream request.
@@ -446,6 +458,12 @@ pub trait PriceSource: Send + Sync + 'static {
     fn connect(&self, instruments: Vec<String>) -> BoxFuture<Result<LineFeed, String>>;
     /// One wire line → a tick, or `None` for heartbeats and other chatter.
     fn parse(&self, line: &str) -> Option<Tick>;
+    /// The row status for a failure no reconnect can cure, or `None` for the
+    /// usual flapping socket. The supervisor reports it and stops instead of
+    /// retrying forever (31.4).
+    fn fatal(&self, _error: &str) -> Option<&'static str> {
+        None
+    }
 }
 
 /// A stream request that waits this long for response headers is dead; the
@@ -679,6 +697,9 @@ pub struct Pricing {
     backoff: Backoff,
     settle: Duration,
     healthy_after: Duration,
+    /// The registry row behind this feed, when it came from one: a fatal
+    /// failure writes its status here.
+    row: Option<String>,
 }
 
 impl Pricing {
@@ -695,7 +716,14 @@ impl Pricing {
             backoff,
             settle: SETTLE,
             healthy_after: HEALTHY_AFTER,
+            row: None,
         }
+    }
+
+    /// Report a fatal failure on this registry row.
+    pub fn with_row(mut self, row: Option<String>) -> Self {
+        self.row = row;
+        self
     }
 
     /// Test knobs: the production defaults are 2 s and 60 s.
@@ -779,6 +807,21 @@ impl Pricing {
                         %error,
                         "pricing stream dropped"
                     );
+                    // A dead refresh token needs the owner, not another
+                    // attempt: say so on the row and leave the task.
+                    if let Some(status) = self.source.fatal(&error) {
+                        if let Some(row) = self.row.as_deref() {
+                            crate::sources::report_status(
+                                &self.state.pool,
+                                &crate::sources::owner(),
+                                row,
+                                status,
+                            )
+                            .await;
+                        }
+                        self.state.set_state(source_id, LinkState::Down);
+                        return;
+                    }
                 }
             }
 

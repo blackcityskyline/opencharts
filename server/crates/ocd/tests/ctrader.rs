@@ -132,6 +132,9 @@ struct Fake {
     /// Answer `2173` with an error instead of a pair: the refresh token itself
     /// is dead and only the owner can fix it.
     refuse_refresh: bool,
+    /// `2147` right after the spot subscription: the account session died
+    /// under the live feed.
+    invalidate_on_subscribe: Arc<Mutex<bool>>,
 }
 
 impl Fake {
@@ -141,7 +144,13 @@ impl Fake {
             tokens: Arc::default(),
             accept: accept.to_owned(),
             refuse_refresh: false,
+            invalidate_on_subscribe: Arc::default(),
         }
+    }
+
+    /// 31.4: the venue invalidates the account session mid-stream.
+    fn invalidate_on_subscribe(&self) {
+        *self.invalidate_on_subscribe.lock().expect("flag") = true;
     }
 
     fn refusing_refresh(accept: &str) -> Self {
@@ -319,6 +328,7 @@ async fn converse(mut socket: WebSocket, fake: Fake) {
                 }),
             ),
             2102 => (2103, json!({})),
+            2127 => (2128, json!({ "subscribedSymbolId": payload["symbolId"] })),
             _ => (0, json!({})),
         };
         if reply_type == 0 {
@@ -335,6 +345,39 @@ async fn converse(mut socket: WebSocket, fake: Fake) {
             .is_err()
         {
             return;
+        }
+        if kind != 2127 {
+            continue;
+        }
+        // 31.4: the live feed. A bid-only delta, then an ask that completes
+        // the quote, then a trendbar-only event that is not a quote.
+        let mut events = vec![
+            json!({ "symbolId": 1, "bid": 109875, "timestamp": 1_700_000_000_000_i64 }),
+            json!({ "symbolId": 1, "ask": 109900, "timestamp": 1_700_000_001_000_i64 }),
+        ];
+        if *fake.invalidate_on_subscribe.lock().expect("flag") {
+            events = vec![];
+            let frame = json!({
+                "payloadType": 2147,
+                "payload": { "ctidTraderAccountId": 4242 }
+            });
+            if socket
+                .send(Message::Text(frame.to_string().into()))
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+        for payload in events {
+            let frame = json!({ "payloadType": 2131, "payload": payload });
+            if socket
+                .send(Message::Text(frame.to_string().into()))
+                .await
+                .is_err()
+            {
+                return;
+            }
         }
     }
 }
@@ -965,4 +1008,213 @@ fn the_captured_symbols_and_trendbars_scale_into_candles() {
         assert_eq!(candle.time % 60, 0);
         assert!(candle.volume >= 0);
     }
+}
+
+// ── 31.4: live spots ─────────────────────────────────────────────────────
+
+#[test]
+fn spot_deltas_merge_into_a_quote_only_when_both_sides_are_known() {
+    let mut merger = ocd::ctrader::SpotMerger::default();
+    // One side alone cannot make a tick yet.
+    assert_eq!(
+        merger.merge(&json!({
+            "symbolId": 1,
+            "bid": 109875,
+            "timestamp": 1_700_000_000_000_i64
+        })),
+        None
+    );
+    assert_eq!(
+        merger.merge(&json!({
+            "symbolId": 1,
+            "ask": 109900,
+            "timestamp": 1_700_000_001_000_i64
+        })),
+        Some((1, 1.09875, 1.099, 1_700_000_001))
+    );
+    // A later bid-only delta keeps the last ask, and its own timestamp is not
+    // in the event: the previous one stands.
+    assert_eq!(
+        merger.merge(&json!({ "symbolId": 1, "bid": 109880 })),
+        Some((1, 1.0988, 1.099, 1_700_000_001))
+    );
+    // A trendbar-only event is not a quote, and an unknown symbol has none.
+    assert_eq!(
+        merger.merge(&json!({ "symbolId": 1, "trendbar": [{ "volume": 2 }] })),
+        Some((1, 1.0988, 1.099, 1_700_000_001))
+    );
+    assert_eq!(merger.merge(&json!({ "symbolId": 9, "bid": 1 })), None);
+}
+
+async fn ctrader_source(url: &str) -> ocd::ctrader::CtraderSource {
+    let fields = credential(ACCESS);
+    let credentials = ocd::ctrader::Credentials::from_fields(fields.as_object().expect("object"))
+        .expect("parses");
+    ocd::ctrader::CtraderSource::new(credentials, url)
+}
+
+#[tokio::test]
+async fn the_live_spot_stream_answers_ticks_with_the_terminal_id() {
+    use ocd::{pricing::PriceSource, source::MarketSource};
+
+    let (fake, url) = Fake::start(ACCESS).await;
+    let source = ctrader_source(&url).await;
+    let mut feed = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        source.stream(vec!["EURUSD".to_owned()]),
+    )
+    .await
+    .expect("connect")
+    .expect("stream");
+    assert!(
+        fake.frames().contains(&2127),
+        "no spot subscription: {:?}",
+        fake.frames()
+    );
+
+    let line = tokio::time::timeout(std::time::Duration::from_secs(5), feed.recv())
+        .await
+        .expect("a tick")
+        .expect("a line")
+        .expect("no error");
+    let tick = source.parse(&line).expect("a tick");
+    assert_eq!(tick.instrument, "ctrader:EURUSD");
+    assert_eq!(tick.bid, 1.09875);
+    assert_eq!(tick.ask, 1.099);
+    assert_eq!(tick.ts, 1_700_000_001);
+}
+
+#[tokio::test]
+async fn a_dead_token_is_a_fatal_stream_error_the_supervisor_stops_on() {
+    use ocd::pricing::PriceSource;
+
+    let source = ctrader_source("ws://127.0.0.1:9").await;
+    assert_eq!(
+        source.fatal("ctrader token expired, re-authorize (CH_ACCESS_TOKEN_INVALID)"),
+        Some("ctrader token expired, re-authorize")
+    );
+    // Anything else is a reconnect, not a dead credential.
+    assert_eq!(source.fatal("cTrader socket: Connection reset"), None);
+    // The instrument refresh reads the same marker, so the two tasks agree.
+    assert_eq!(
+        ocd::sources::fatal_status("ctrader token expired, re-authorize (x)"),
+        Some("ctrader token expired, re-authorize")
+    );
+    assert_eq!(ocd::sources::fatal_status("cTrader socket: reset"), None);
+}
+
+#[tokio::test]
+async fn an_invalidated_account_session_is_a_reconnect_not_a_dead_token() {
+    use ocd::pricing::PriceSource;
+    use ocd::source::MarketSource;
+
+    let (fake, url) = Fake::start(ACCESS).await;
+    fake.invalidate_on_subscribe();
+    let source = ctrader_source(&url).await;
+    let mut feed = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        source.stream(vec!["EURUSD".to_owned()]),
+    )
+    .await
+    .expect("connect")
+    .expect("stream");
+    // The invalidation rides the live feed, so it arrives as a line, not as a
+    // connect failure. The supervisor reconnects, and `authorize` refreshes
+    // there; only a refused refresh is fatal.
+    let line = tokio::time::timeout(std::time::Duration::from_secs(5), feed.recv())
+        .await
+        .expect("an event")
+        .expect("a line");
+    let error = line.expect_err("an error");
+    assert!(error.contains("2147"), "{error}");
+    assert_eq!(source.fatal(&error), None, "{error}");
+}
+
+#[tokio::test]
+async fn a_refused_refresh_stops_the_feed_with_the_reauth_status() {
+    use ocd::pricing::PriceSource;
+    use ocd::source::MarketSource;
+
+    let (fake, url) = Fake::start_refusing_refresh("tok-OTHER").await;
+    let source = ctrader_source(&url).await;
+    let error = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        source.stream(vec!["EURUSD".to_owned()]),
+    )
+    .await
+    .expect("connect")
+    .expect_err("the refresh is refused");
+    assert!(error.contains("re-authorize"), "{error}");
+    // Which is what the supervisor stores on the row and stops for.
+    assert_eq!(
+        source.fatal(&error),
+        Some("ctrader token expired, re-authorize")
+    );
+    // One handshake, one refused refresh: no retry storm inside the client.
+    assert_eq!(fake.frames(), [2100, 2149, 2173]);
+}
+
+#[tokio::test]
+async fn the_registry_row_installs_one_ctrader_feed() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    let (state, _store) = state().await;
+    state.set_ctrader_url(&url);
+    let token = login(&state).await;
+    let (status, created) = create_source(&state, &token, credential(ACCESS)).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+
+    let config = ocd::config::Config::from_lookup(|key| {
+        (key == "OCD_PASSWORD").then(|| "secret".to_owned())
+    })
+    .expect("config");
+    let mut feeds = ocd::wiring::Feeds::new();
+    let installed = feeds.poll(&state, &config).await;
+    assert_eq!(installed, [ocd::source::SourceId::Ctrader], "{installed:?}");
+    // One instrument refresh and one supervisor.
+    assert_eq!(feeds.running(), 2);
+
+    // The list lands in the background: the row's feed authorized and asked
+    // for the symbols, so a tab can resolve `ctrader:EURUSD` next.
+    for _ in 0..100 {
+        if fake.frames().contains(&2116) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(fake.frames().first(), Some(&2100), "{:?}", fake.frames());
+    assert!(fake.frames().contains(&2116), "{:?}", fake.frames());
+    assert_eq!(
+        state.interest().instrument("ctrader:EURUSD").as_deref(),
+        Some("EURUSD")
+    );
+
+    // 31.4: a spot event on the wire reaches the tick bus under the terminal
+    // id, which is what alerts and the `/ws` fan-out read.
+    assert_eq!(
+        ocd::ctrader::default_watchlist(),
+        [
+            "ctrader:EURUSD",
+            "ctrader:GBPUSD",
+            "ctrader:USDJPY",
+            "ctrader:XAUUSD",
+            "ctrader:US500"
+        ]
+    );
+    assert_eq!(
+        state.interest().all_for(ocd::source::SourceId::Ctrader),
+        ["EURUSD", "XAUUSD"],
+        "the default list, cut to what the venue lists"
+    );
+    let tick = state.ticks().watch("ctrader:EURUSD");
+    let mut seen = None;
+    for _ in 0..200 {
+        seen = tick.borrow().clone();
+        if seen.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let tick = seen.unwrap_or_else(|| panic!("no ctrader tick on the bus: {:?}", fake.frames()));
+    assert_eq!(tick.bid, 1.09875);
+    assert_eq!(tick.ask, 1.099);
 }

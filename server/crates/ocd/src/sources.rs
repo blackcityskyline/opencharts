@@ -840,9 +840,18 @@ impl Probe {
             ok: false,
             detail: None,
             error: Some(error),
-            status: "ctrader token expired, re-authorize",
+            status: crate::ctrader::REAUTHORIZE_STATUS,
         }
     }
+}
+
+/// The status a failure the owner alone can fix puts on the row, or `None` for
+/// a failure a reconnect may cure. Read by the probe, the supervisor and the
+/// instrument refresh from the one wording in `ctrader::REAUTHORIZE_STATUS`.
+pub fn fatal_status(message: &str) -> Option<&'static str> {
+    message
+        .contains("re-authorize")
+        .then_some(crate::ctrader::REAUTHORIZE_STATUS)
 }
 
 /// A keyed kind answers its own reachability question; a public venue has

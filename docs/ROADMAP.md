@@ -1106,7 +1106,7 @@ messages are ever sent.
   timeframes we serve, history paging, scaling checked against a fixture. Test: the
   returned candles of EURUSD H1 from the fixture match the scaled raw values and the
   timeframe validation from 25.x applies. — `feat(ocd): ctrader candles`
-- [ ] **31.4** Live: `SubscribeSpots` for the symbols in `OCD_CTRADER_SYMBOLS` (default
+- [x] **31.4** Live: `SubscribeSpots` for the symbols in `OCD_CTRADER_SYMBOLS` (default
   `EURUSD,GBPUSD,USDJPY,XAUUSD,US500`), spot events (bid/ask deltas, merge with the
   last full quote like `TickerMerger`) published to the tick bus, supervisor with
   backoff and the 2 s banner rule from 28.2, source state in `state` frames. Tests:

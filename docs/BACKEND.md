@@ -271,6 +271,14 @@ this browser, not the account.
   low + deltaOpen`, rounded to `digits`. History pages backwards from `to` with
   a `count` (the OANDA rule, 25.4), and a bar that exists only where ticks
   arrived — an empty minute is a gap, not a flat bar.
+- The cTrader live feed (31.4) subscribes the five defaults
+  (`EURUSD,GBPUSD,USDJPY,XAUUSD,US500` as `ctrader:` ids) plus every symbol a
+  tab or an alert watches, merges each `2131` delta with the symbol's last
+  quote and publishes it on the tick bus as `ctrader:EURUSD`, so the `/ws`
+  fan-out and the alert engine need no venue knowledge. A dead refresh token is
+  not retried: the supervisor writes `ctrader token expired, re-authorize` on
+  the row and stops; the owner re-authorizes in the settings screen, which
+  stores a new secret and restarts the feed on the next poll.
 
 ### Data sources (50.4)
 

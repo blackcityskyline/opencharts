@@ -178,6 +178,15 @@ and treats "window too wide" as an error to shrink on, not as a value to guess.
 - The first `2131` after a subscription always carries the latest bid/ask even
   when the market is closed, so a quiet symbol still gets one quote.
 
+Confirmed in 31.4 (fake venue in `tests/ctrader.rs`): a `2131` carries only
+the sides that moved, so the client merges each delta with the last quote of
+that symbol and publishes nothing until both sides are known. The event's
+`timestamp` is in milliseconds and is absent on some deltas, so the merge keeps
+the last one. `2147` is answered by reconnecting, not by a special path: the
+handshake's refresh runs there and the subscription is redone. Only a refused
+refresh is fatal — the row's status becomes `ctrader token expired,
+re-authorize` and the task stops instead of reconnecting forever.
+
 ## Token refresh
 
 Access tokens live 2 628 000 s (≈30.4 days). A refresh token is valid until it

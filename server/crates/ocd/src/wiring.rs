@@ -11,7 +11,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use tokio::task::JoinHandle;
 
 use crate::{
@@ -110,10 +110,46 @@ pub fn sources_for_at(
             wire(Arc::new(crate::bybit::BybitSource::spot())),
             wire(Arc::new(crate::bybit::BybitSource::linear())),
         ],
-        // A kind with no feed yet (ctrader waits for 31.2–31.4) is a row the
-        // settings screen can hold; it starts nothing.
+        // A kind with no feed yet is a row the settings screen can hold; it
+        // starts nothing. cTrader needs the registry row and its state (the
+        // token saver, the environment's URL), so `wired_from` builds it.
         _ => Vec::new(),
     }
+}
+
+/// The cTrader source one registry row runs. The environment lives in the row,
+/// not among the fields, and a refreshed token is written back into the same
+/// row, so a restart keeps it (31.2).
+fn ctrader_wired(
+    state: &AppState,
+    row: &SourceRow,
+    fields: Option<&Map<String, Value>>,
+) -> Vec<Wired> {
+    let Some(fields) = fields else {
+        return Vec::new();
+    };
+    let mut fields = fields.clone();
+    fields.insert("environment".to_owned(), json!(row.environment));
+    let credentials = match crate::ctrader::Credentials::from_fields(&fields) {
+        Ok(credentials) => credentials,
+        Err(error) => {
+            tracing::warn!(source = %row.label, %error, "the cTrader row has no usable credential");
+            return Vec::new();
+        }
+    };
+    // The venue's own five streams before a tab asks; a tab adds its symbol to
+    // the same set (`ctrader:EURUSD`, so OANDA's bare `EURUSD` stays apart).
+    state
+        .interest()
+        .add_base(crate::ctrader::default_watchlist());
+    let url = state.ctrader_url(credentials.environment);
+    let save = crate::sources::token_saver(state.clone(), crate::sources::owner(), row.id.clone());
+    let source = Arc::new(crate::ctrader::CtraderSource::new(credentials, url).with_save(save));
+    vec![Wired {
+        market: source.clone(),
+        stream: source,
+        row: None,
+    }]
 }
 
 /// The OANDA client one row's fields describe. `None` when the row has no
@@ -247,7 +283,8 @@ impl Feeds {
                 state.clone(),
                 Duration::from_secs(30),
                 Backoff::new(Duration::from_secs(1), Duration::from_secs(60)),
-            );
+            )
+            .with_row(wired.row.clone());
             self.handles.push(tokio::spawn(supervisor.run()));
         }
         // The candle cache (`candles::spawn`) is started once by `main`: it
@@ -287,6 +324,9 @@ impl Feeds {
             if row.kind == "oanda" {
                 oanda = oanda_client_from_fields(fields.as_ref());
             }
+            if row.kind == "ctrader" {
+                wired.extend(ctrader_wired(state, row, fields.as_ref()));
+            }
             for source in sources_for_at(&row.kind, fields.as_ref(), self.oanda_base.as_deref()) {
                 wired.push(Wired {
                     row: Some(row.id.clone()),
@@ -322,16 +362,17 @@ async fn refresh_and_report(
             }
             Err(error) => {
                 let refused = is_auth_failure(&error);
+                let fatal = crate::sources::fatal_status(&error);
                 if let Some((pool, owner, row)) = status.as_ref() {
                     crate::sources::report_status(
                         pool,
                         owner,
                         row,
-                        if refused {
+                        fatal.unwrap_or(if refused {
                             "auth failed"
                         } else {
                             "unreachable"
-                        },
+                        }),
                     )
                     .await;
                 }
@@ -341,7 +382,7 @@ async fn refresh_and_report(
                     %error,
                     "instrument list refresh failed"
                 );
-                if refused {
+                if refused || fatal.is_some() {
                     return;
                 }
                 tokio::time::sleep(backoff.delay()).await;
