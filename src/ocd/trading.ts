@@ -24,6 +24,30 @@ export interface OcdAccount {
   hasSecret: boolean;
   tradingEnabled: boolean;
   createdAt: number;
+  /** cTrader accounts only (docs/ROADMAP.md → 50.1): metadata, never a key. */
+  connected?: boolean;
+  environment?: string;
+  login?: string;
+  expiresAt?: number;
+  lastOk?: number;
+}
+
+/** One trader account `POST /api/accounts/:id/test` returned. */
+export interface TraderAccount {
+  ctidTraderAccountId: number;
+  isLive: boolean;
+  traderLogin: number;
+  brokerTitleShort: string;
+}
+
+/** The cTrader credential object; the server re-encrypts it and never echoes. */
+export interface CtraderFields {
+  client_id: string;
+  client_secret: string;
+  access_token: string;
+  refresh_token?: string;
+  environment: "demo" | "live";
+  login?: string;
 }
 
 export interface OcdToken {
@@ -73,7 +97,9 @@ export interface NewAccount {
   label: string;
   platform: string;
   mode: OcdAccount["mode"];
-  credential?: string;
+  credential?: string | CtraderFields;
+  /** The chosen `traderLogin`, written without touching the pair. */
+  login?: string;
   tradingEnabled?: boolean;
   confirmLive?: boolean;
 }
@@ -90,7 +116,11 @@ export const accountsApi = {
   remove: (baseUrl: string, id: string) =>
     call<{ ok: true }>(baseUrl, `/accounts/${id}`, { method: "DELETE" }),
   test: (baseUrl: string, id: string) =>
-    call<{ ok: boolean; error?: string }>(baseUrl, `/accounts/${id}/test`, { method: "POST" }),
+    call<{ ok: boolean; error?: string; accounts?: TraderAccount[] }>(
+      baseUrl,
+      `/accounts/${id}/test`,
+      { method: "POST" },
+    ),
 };
 
 export interface NewToken {

@@ -1943,7 +1943,7 @@ or a log.
   start; no response, log line or audit row contains the secret or a token (a grep test over
   a full run, as in 39.1); the env fallback works only without an account. —
   `feat(ocd): ctrader accounts with stored credentials`
-- [ ] **50.2** The form. Settings → Accounts → Add → cTrader: fields Client ID, Secret,
+- [x] **50.2** The form. Settings → Accounts → Add → cTrader: fields Client ID, Secret,
   Access token, Refresh token (password-type inputs, never shown again after saving,
   "replace" instead of "edit"), Demo/Live switch; a **Test** button that shows the result
   and the list of the token's trader accounts to pick from; Save; afterwards the card shows

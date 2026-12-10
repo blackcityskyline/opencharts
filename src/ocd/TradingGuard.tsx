@@ -7,8 +7,10 @@ import {
   accountsApi,
   tokensApi,
   tradingApi,
+  type CtraderFields,
   type OcdAccount,
   type OcdToken,
+  type TraderAccount,
   type TradingState,
 } from "./trading";
 
@@ -274,6 +276,8 @@ function SettingsDialog({
 function AccountsTab({ baseUrl }: { baseUrl: string }) {
   const [accounts, setAccounts] = useState<OcdAccount[] | null>(null);
   const [showForm, setShowForm] = useState(false);
+  // A cTrader card's Reconnect opens the same form for a new pair (50.2).
+  const [editing, setEditing] = useState<OcdAccount | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -329,8 +333,13 @@ function AccountsTab({ baseUrl }: { baseUrl: string }) {
   async function test(account: OcdAccount) {
     try {
       const result = await accountsApi.test(baseUrl, account.id);
-      if (result.ok) toast.success(account.label, "Connection works");
-      else toast.error(account.label, result.error ?? "Connection failed");
+      if (result.ok) {
+        const logins = (result.accounts ?? []).map((trader) => trader.traderLogin).join(", ");
+        toast.success(account.label, logins ? `Accounts: ${logins}` : "Connection works");
+      } else {
+        toast.error(account.label, result.error ?? "Connection failed");
+      }
+      await load();
     } catch (error) {
       toast.error(account.label, messageOf(error));
     }
@@ -361,10 +370,37 @@ function AccountsTab({ baseUrl }: { baseUrl: string }) {
                   {account.hasSecret ? "credential saved" : "no credential"}
                 </span>
               </div>
+              {account.platform === "ctrader" && (
+                <div className="mt-0.5 flex flex-wrap gap-1.5 text-[11px] text-muted-foreground">
+                  <span className={account.connected ? "text-primary" : "text-amber-500"}>
+                    {account.connected
+                      ? tokenExpired(account)
+                        ? "token expired"
+                        : "connected"
+                      : "not connected"}
+                  </span>
+                  {account.environment && <span>· {account.environment}</span>}
+                  <span>· login {account.login ?? "not picked"}</span>
+                  {account.expiresAt && <span>· expires {shortDate(account.expiresAt)}</span>}
+                  {account.lastOk && <span>· last ok {shortDate(account.lastOk)}</span>}
+                </div>
+              )}
               <div className="mt-1 flex flex-wrap gap-1">
                 <Button size="sm" variant="outline" onClick={() => void test(account)}>
                   Test
                 </Button>
+                {account.platform === "ctrader" && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setEditing(account);
+                      setShowForm(true);
+                    }}
+                  >
+                    Reconnect
+                  </Button>
+                )}
                 <Button
                   size="sm"
                   variant={account.tradingEnabled ? "secondary" : "success"}
@@ -400,11 +436,16 @@ function AccountsTab({ baseUrl }: { baseUrl: string }) {
       {showForm ? (
         <NewAccountForm
           baseUrl={baseUrl}
+          account={editing}
           onSaved={async () => {
             setShowForm(false);
+            setEditing(null);
             await load();
           }}
-          onCancel={() => setShowForm(false)}
+          onCancel={() => {
+            setShowForm(false);
+            setEditing(null);
+          }}
         />
       ) : (
         <Button size="sm" onClick={() => setShowForm(true)}>
@@ -415,39 +456,150 @@ function AccountsTab({ baseUrl }: { baseUrl: string }) {
   );
 }
 
+/** Unix seconds → `2026-12-10`, the form the card shows. */
+function shortDate(seconds: number): string {
+  return new Date(seconds * 1000).toISOString().slice(0, 10);
+}
+
+/** A store token that is about to stop working says so on the card. */
+function tokenExpired(account: OcdAccount): boolean {
+  return account.expiresAt !== undefined && account.expiresAt * 1000 < Date.now();
+}
+
+function emptyCtrader(environment: "demo" | "live"): CtraderFields {
+  return {
+    client_id: "",
+    client_secret: "",
+    access_token: "",
+    refresh_token: "",
+    environment,
+    login: "",
+  };
+}
+
+const fieldClass =
+  "w-full rounded-md border border-border bg-background px-2 py-1 text-xs";
+
 function NewAccountForm({
   baseUrl,
+  account,
   onSaved,
   onCancel,
 }: {
   baseUrl: string;
+  /** A card's Reconnect: same form, new pair (50.2). */
+  account?: OcdAccount | null;
   onSaved: () => Promise<void>;
   onCancel: () => void;
 }) {
-  const [label, setLabel] = useState("");
-  const [platform, setPlatform] = useState<string>(PLATFORMS[0]);
-  const [mode, setMode] = useState<OcdAccount["mode"]>("demo");
+  const [label, setLabel] = useState(account?.label ?? "");
+  const [platform, setPlatform] = useState<string>(account?.platform ?? PLATFORMS[0]);
+  const [mode, setMode] = useState<OcdAccount["mode"]>(account?.mode ?? "demo");
   const [credential, setCredential] = useState("");
+  const [ctrader, setCtrader] = useState<CtraderFields>(() =>
+    emptyCtrader(account?.environment === "live" ? "live" : "demo"),
+  );
+  // A test needs a stored account: the first one creates a draft that Save
+  // promotes and Cancel deletes, so testing never leaves a stray row.
+  const [draftId, setDraftId] = useState<string | null>(null);
+  const [traders, setTraders] = useState<TraderAccount[] | null>(null);
+  const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+
+  const isCtrader = platform === "ctrader";
+  const environment = ctrader.environment;
+
+  /** The credential as the server wants it, or `undefined` for "no change". */
+  function typedCredential(): CtraderFields | string | undefined {
+    if (!isCtrader) return credential || undefined;
+    if (!ctrader.client_id.trim()) return undefined;
+    return {
+      ...ctrader,
+      client_id: ctrader.client_id.trim(),
+      login: ctrader.login?.trim() || undefined,
+    };
+  }
+
+  async function testPair() {
+    setBusy(true);
+    setError("");
+    try {
+      let id = account?.id ?? draftId;
+      if (!id) {
+        const created = await accountsApi.create(baseUrl, {
+          label: label.trim() || platform,
+          platform,
+          mode: environment,
+          credential: { ...ctrader, login: ctrader.login?.trim() || undefined },
+        });
+        id = created.id;
+        setDraftId(id);
+      }
+      const result = await accountsApi.test(baseUrl, id);
+      if (!result.ok) {
+        setError(result.error ?? "cTrader refused the credentials");
+        return;
+      }
+      const list = result.accounts ?? [];
+      setTraders(list);
+      if (!ctrader.login && list[0]) {
+        setCtrader((current) => ({ ...current, login: String(list[0]?.traderLogin) }));
+      }
+    } catch (problem) {
+      setError(messageOf(problem));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
+    setError("");
     try {
-      await accountsApi.create(baseUrl, {
-        label: label.trim(),
-        platform,
-        mode,
-        credential: credential || undefined,
-      });
+      const picked = ctrader.login?.trim() || undefined;
+      const replacement = typedCredential();
+      if (account) {
+        await accountsApi.patch(baseUrl, account.id, {
+          label: label.trim(),
+          mode: isCtrader ? environment : mode,
+          ...(replacement ? { credential: replacement } : {}),
+          ...(isCtrader && picked ? { login: picked } : {}),
+        });
+      } else if (draftId) {
+        await accountsApi.patch(baseUrl, draftId, {
+          label: label.trim(),
+          ...(isCtrader && picked ? { login: picked } : {}),
+        });
+      } else {
+        await accountsApi.create(baseUrl, {
+          label: label.trim(),
+          platform,
+          mode: isCtrader ? environment : mode,
+          credential: replacement,
+          ...(isCtrader && picked ? { login: picked } : {}),
+        });
+      }
       setCredential("");
+      setCtrader(emptyCtrader(environment));
       toast.success("Account saved", label.trim());
       await onSaved();
-    } catch (error) {
-      toast.error("Account not saved", messageOf(error));
+    } catch (problem) {
+      toast.error("Account not saved", messageOf(problem));
     } finally {
       setBusy(false);
     }
+  }
+
+  async function cancel() {
+    if (draftId) {
+      try {
+        await accountsApi.remove(baseUrl, draftId);
+      } catch {
+        // A draft the server already dropped is not an error to the owner.
+      }
+    }
+    onCancel();
   }
 
   return (
@@ -459,7 +611,7 @@ function NewAccountForm({
         id="account-label"
         value={label}
         onChange={(event) => setLabel(event.target.value)}
-        className="w-full rounded-md border border-border bg-background px-2 py-1 text-xs"
+        className={fieldClass}
       />
       <div className="flex gap-2">
         <div className="flex-1">
@@ -470,7 +622,8 @@ function NewAccountForm({
             id="account-platform"
             value={platform}
             onChange={(event) => setPlatform(event.target.value)}
-            className="w-full rounded-md border border-border bg-background px-2 py-1 text-xs"
+            disabled={Boolean(account)}
+            className={fieldClass}
           >
             {PLATFORMS.map((name) => (
               <option key={name} value={name}>
@@ -481,39 +634,119 @@ function NewAccountForm({
         </div>
         <div className="flex-1">
           <label className="block text-xs font-medium" htmlFor="account-mode">
-            Mode
+            {isCtrader ? "Environment" : "Mode"}
           </label>
-          <select
-            id="account-mode"
-            value={mode}
-            onChange={(event) => setMode(event.target.value as OcdAccount["mode"])}
-            className="w-full rounded-md border border-border bg-background px-2 py-1 text-xs"
-          >
-            {MODES.map((name) => (
-              <option key={name} value={name}>
-                {name}
-              </option>
-            ))}
-          </select>
+          {isCtrader ? (
+            <select
+              id="account-mode"
+              value={environment}
+              onChange={(event) =>
+                setCtrader({ ...ctrader, environment: event.target.value as "demo" | "live" })
+              }
+              className={fieldClass}
+            >
+              <option value="demo">demo</option>
+              <option value="live">live</option>
+            </select>
+          ) : (
+            <select
+              id="account-mode"
+              value={mode}
+              onChange={(event) => setMode(event.target.value as OcdAccount["mode"])}
+              className={fieldClass}
+            >
+              {MODES.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
       </div>
-      <label className="block text-xs font-medium" htmlFor="account-password">
-        Password
-      </label>
-      <input
-        id="account-password"
-        type="password"
-        autoComplete="new-password"
-        value={credential}
-        onChange={(event) => setCredential(event.target.value)}
-        className="w-full rounded-md border border-border bg-background px-2 py-1 text-xs"
-      />
+
+      {isCtrader ? (
+        <>
+          {(
+            [
+              ["client_id", "Client ID", "text"],
+              ["client_secret", "Secret", "password"],
+              ["access_token", "Access token", "password"],
+              ["refresh_token", "Refresh token", "password"],
+            ] as const
+          ).map(([key, title, type]) => (
+            <label key={key} className="block text-xs font-medium" htmlFor={`ctrader-${key}`}>
+              {title}
+              <input
+                id={`ctrader-${key}`}
+                type={type}
+                autoComplete="new-password"
+                value={ctrader[key] ?? ""}
+                onChange={(event) => setCtrader({ ...ctrader, [key]: event.target.value })}
+                className={fieldClass}
+              />
+            </label>
+          ))}
+          <div className="flex items-center gap-2">
+            <Button type="button" size="sm" variant="outline" onClick={() => void testPair()}>
+              Test
+            </Button>
+            <span className="text-[11px] text-muted-foreground">
+              {traders
+                ? `${traders.length} account${traders.length === 1 ? "" : "s"} visible`
+                : "The token is stored first, then checked"}
+            </span>
+          </div>
+          {traders && traders.length > 0 && (
+            <div className="space-y-1">
+              <p className="text-[11px] text-muted-foreground">Pick the trading account</p>
+              {traders.map((trader) => (
+                <label key={trader.ctidTraderAccountId} className="flex items-center gap-1.5 text-xs">
+                  <input
+                    type="radio"
+                    name="ctrader-login"
+                    checked={ctrader.login === String(trader.traderLogin)}
+                    onChange={() =>
+                      setCtrader({ ...ctrader, login: String(trader.traderLogin) })
+                    }
+                  />
+                  <span>
+                    {trader.traderLogin} · {trader.brokerTitleShort} ·{" "}
+                    {trader.isLive ? "live" : "demo"}
+                  </span>
+                </label>
+              ))}
+            </div>
+          )}
+          {error && <p className="text-[11px] text-red-500">{error}</p>}
+        </>
+      ) : (
+        <>
+          <label className="block text-xs font-medium" htmlFor="account-password">
+            Password
+          </label>
+          <input
+            id="account-password"
+            type="password"
+            autoComplete="new-password"
+            value={credential}
+            onChange={(event) => setCredential(event.target.value)}
+            className={fieldClass}
+          />
+        </>
+      )}
+
       <div className="flex justify-end gap-2">
-        <Button type="button" size="sm" variant="ghost" onClick={onCancel}>
+        <Button type="button" size="sm" variant="ghost" onClick={() => void cancel()}>
           Cancel
         </Button>
-        <Button type="submit" size="sm" loading={busy} disabled={label.trim().length === 0}>
-          Save account
+        <Button
+          type="submit"
+          size="sm"
+          loading={busy}
+          disabled={label.trim().length === 0 || (isCtrader && !account && !draftId && !typedCredential())}
+        >
+          {account ? "Replace key" : "Save account"}
         </Button>
       </div>
     </form>

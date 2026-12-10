@@ -17,6 +17,11 @@ interface FakeAccount {
   mode: string;
   hasSecret: boolean;
   tradingEnabled: boolean;
+  connected?: boolean;
+  environment?: string;
+  login?: string;
+  expiresAt?: number;
+  lastOk?: number;
 }
 
 function json(body: unknown, status = 200) {
@@ -34,6 +39,14 @@ function installServer() {
     killSwitch: false,
     accounts: [] as FakeAccount[],
     bodies: [] as string[],
+    // What `POST /api/accounts/:id/test` answers (docs/ROADMAP.md → 50.2).
+    testResult: {
+      ok: true,
+      accounts: [
+        { ctidTraderAccountId: 4242, isLive: false, traderLogin: 4292228, brokerTitleShort: "Pepperstone" },
+        { ctidTraderAccountId: 4343, isLive: true, traderLogin: 4292229, brokerTitleShort: "Pepperstone" },
+      ],
+    } as { ok: boolean; error?: string; accounts?: unknown[] },
   };
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = String(input);
@@ -61,16 +74,40 @@ function installServer() {
       return json({ ok: true });
     }
     if (url.endsWith("/api/accounts") && method === "POST") {
+      const credential = body.credential as Record<string, string> | string | undefined;
       const account: FakeAccount = {
         id: `a${server.accounts.length + 1}`,
         label: String(body.label),
         platform: String(body.platform),
         mode: String(body.mode),
-        hasSecret: Boolean(body.credential),
+        hasSecret: Boolean(credential),
         tradingEnabled: false,
       };
+      if (typeof credential === "object" && credential) {
+        account.connected = true;
+        account.environment = credential.environment;
+        account.login = credential.login;
+        account.lastOk = 1_765_000_000;
+      }
       server.accounts.push(account);
       return json(account);
+    }
+    if (url.endsWith("/test") && method === "POST") return json(server.testResult);
+    const patched = url.match(/\/api\/accounts\/([^/]+)$/);
+    if (patched && method === "PATCH") {
+      const account = server.accounts.find((row) => row.id === patched[1]);
+      if (!account) return json({ error: { message: "no such account" } }, 404);
+      if (typeof body.label === "string") account.label = body.label;
+      if (typeof body.login === "string") account.login = body.login;
+      if (body.credential) {
+        account.hasSecret = true;
+        account.connected = true;
+      }
+      return json(account);
+    }
+    if (patched && method === "DELETE") {
+      server.accounts = server.accounts.filter((row) => row.id !== patched[1]);
+      return json({ ok: true });
     }
     if (url.endsWith("/api/accounts")) return json(server.accounts);
     if (url.endsWith("/api/api-tokens")) return json([]);
@@ -128,7 +165,9 @@ describe("the trading guard", () => {
     await user.click(screen.getByRole("button", { name: "Trading settings" }));
     await user.click(screen.getByRole("button", { name: "Add account" }));
     await user.type(screen.getByLabelText("Label"), "FTMO 100k");
-    await user.selectOptions(screen.getByLabelText("Platform"), "ctrader");
+    // Not ctrader: that platform has its own form (50.2), this test is the
+    // generic account CRUD.
+    await user.selectOptions(screen.getByLabelText("Platform"), "tradelocker");
     await user.type(screen.getByLabelText("Password"), "hunter2-secret");
     await user.click(screen.getByRole("button", { name: "Save account" }));
 
@@ -139,7 +178,7 @@ describe("the trading guard", () => {
     expect(document.body.textContent).not.toContain("hunter2-secret");
     const [saved] = server.accounts;
     expect(saved?.hasSecret).toBe(true);
-    expect(saved?.platform).toBe("ctrader");
+    expect(saved?.platform).toBe("tradelocker");
     // The only body that ever carried the password is the create request.
     expect(server.bodies.filter((body) => body.includes("hunter2-secret"))).toHaveLength(1);
   });
@@ -148,6 +187,99 @@ describe("the trading guard", () => {
     vi.stubEnv("VITE_OCD", "0");
     const { container } = render(<TradingGuard baseUrl="http://ocd.test" />);
     expect(container.firstChild).toBeNull();
+  });
+});
+
+describe("the cTrader account form (50.2)", () => {
+  async function openForm(user: ReturnType<typeof userEvent.setup>) {
+    await screen.findByRole("button", { name: "Trading locked" });
+    await user.click(screen.getByRole("button", { name: "Trading settings" }));
+    await user.click(screen.getByRole("button", { name: "Add account" }));
+    await user.type(screen.getByLabelText("Label"), "Pepperstone demo");
+    await user.selectOptions(screen.getByLabelText("Platform"), "ctrader");
+  }
+
+  it("tests the pair, lists the accounts and saves the pick", async () => {
+    const server = installServer();
+    const user = userEvent.setup();
+    const secret = "cli-SECRET-never-shown-31";
+    render(<TradingGuard baseUrl="http://ocd.test" />);
+
+    await openForm(user);
+    await user.type(screen.getByLabelText("Client ID"), "app-1");
+    await user.type(screen.getByLabelText("Secret"), secret);
+    await user.type(screen.getByLabelText("Access token"), "tok-SECRET-42");
+    await user.click(screen.getByRole("button", { name: "Test" }));
+
+    // The fake's accounts are listed to pick from, demo first and live too.
+    await screen.findByText(/4292228 · Pepperstone · demo/);
+    expect(screen.getByText(/4292229 · Pepperstone · live/)).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Save account" }));
+    await screen.findByText("Pepperstone demo");
+    expect(screen.queryByLabelText("Secret")).toBeNull();
+    expect(document.body.textContent).not.toContain(secret);
+
+    expect(server.accounts).toHaveLength(1);
+    expect(server.accounts[0]?.login).toBe("4292228");
+    expect(server.accounts[0]?.connected).toBe(true);
+    // The secret crossed the wire once, in the draft create; the save is a pick.
+    expect(server.bodies.filter((body) => body.includes(secret))).toHaveLength(1);
+  });
+
+  it("shows a failed test without the credential and leaves no draft", async () => {
+    const server = installServer();
+    const user = userEvent.setup();
+    const secret = "cli-SECRET-never-shown-77";
+    server.testResult = { ok: false, error: "cTrader refused: CH_CLIENT_AUTH_FAILURE" };
+    render(<TradingGuard baseUrl="http://ocd.test" />);
+
+    await openForm(user);
+    await user.type(screen.getByLabelText("Client ID"), "app-1");
+    await user.type(screen.getByLabelText("Secret"), secret);
+    await user.type(screen.getByLabelText("Access token"), "tok-1");
+    await user.click(screen.getByRole("button", { name: "Test" }));
+
+    await screen.findByText("cTrader refused: CH_CLIENT_AUTH_FAILURE");
+    expect(document.body.textContent).not.toContain(secret);
+
+    // Cancel deletes the draft the test created.
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(server.accounts).toHaveLength(0));
+  });
+
+  it("shows status, environment, login and expiry on the card, and reconnects", async () => {
+    const server = installServer();
+    const user = userEvent.setup();
+    const expiresAt = Math.floor(Date.parse("2030-01-01T00:00:00Z") / 1000);
+    server.accounts = [
+      {
+        id: "a1",
+        label: "Pepperstone",
+        platform: "ctrader",
+        mode: "demo",
+        hasSecret: true,
+        tradingEnabled: false,
+        connected: true,
+        environment: "demo",
+        login: "4292228",
+        expiresAt,
+        lastOk: 1_765_000_000,
+      },
+    ];
+    render(<TradingGuard baseUrl="http://ocd.test" />);
+
+    await screen.findByRole("button", { name: "Trading locked" });
+    await user.click(screen.getByRole("button", { name: "Trading settings" }));
+    await screen.findByText("Pepperstone");
+    expect(screen.getByText("connected")).toBeTruthy();
+    expect(screen.getByText(/login 4292228/)).toBeTruthy();
+    expect(screen.getByText(/expires 2030-01-01/)).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Reconnect" }));
+    const clientId = screen.getByLabelText("Client ID") as HTMLInputElement;
+    expect(clientId.value).toBe("");
+    expect(screen.getByRole("button", { name: "Replace key" })).toBeTruthy();
   });
 });
 

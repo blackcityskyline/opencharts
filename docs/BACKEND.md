@@ -157,7 +157,13 @@ token, account auth — returns the trader accounts the token can see
 (`2173`), and the new pair is written to the secret **before** it is used; a
 restart therefore starts from the refreshed pair. `PATCH {"login": "…"}` sets
 the pick without touching the pair. Balance is not read: it needs a trader
-request that 50.1 does not make.
+request that 50.1 does not make. The form is Settings → Trading settings →
+Accounts → Add: a `ctrader` account shows Client ID, Secret, Access token and
+Refresh token (password inputs, empty every time), a Demo/Live switch, a Test
+button that lists the token's trader accounts to pick from, and Save. The card
+afterwards shows connected / token expired, environment, login, expiry and a
+Reconnect button that opens the same form for a new pair. Cancel after a Test
+deletes the draft the test created — testing never leaves a stray account.
 
 ### Push
 
