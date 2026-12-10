@@ -44,9 +44,9 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             server/target
-          key: ${{ runner.os }}-cargo-musl-${{ hashFiles('server/Cargo.lock') }}
+          key: ${{ runner.os }}-musl-v2-${{ hashFiles('server/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-musl-
+            ${{ runner.os }}-musl-v2-
 
       # The gate runs before anything is pushed: a red test or lint means the
       # job fails here and `:latest` keeps pointing at the last good image.
