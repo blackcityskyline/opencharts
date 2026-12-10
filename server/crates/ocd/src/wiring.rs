@@ -28,6 +28,9 @@ use crate::{
 pub struct Wired {
     pub market: Arc<dyn MarketSource>,
     pub stream: Arc<dyn PriceSource>,
+    /// The registry row behind this venue, when it came from one: the feed
+    /// writes its status there (`ok`, `auth failed`, `unreachable`).
+    pub row: Option<String>,
 }
 
 impl Wired {
@@ -53,6 +56,7 @@ fn wire<T: MarketSource + PriceSource>(source: Arc<T>) -> Wired {
     Wired {
         market: source.clone(),
         stream: source,
+        row: None,
     }
 }
 
@@ -66,6 +70,7 @@ pub fn build_sources(config: &Config) -> Vec<Wired> {
         wired.push(Wired {
             market: source.clone(),
             stream: source,
+            row: None,
         });
     }
     wired.push(wire(Arc::new(crate::binance::BinanceSource::spot())));
@@ -79,8 +84,22 @@ pub fn build_sources(config: &Config) -> Vec<Wired> {
 /// with two markets (spot and perpetual) is two sources: they stream and page
 /// independently.
 pub fn sources_for(kind: &str, fields: Option<&Map<String, Value>>) -> Vec<Wired> {
+    sources_for_at(kind, fields, None)
+}
+
+/// The same, with every REST client pointed at `base` instead of the venue —
+/// the seam the fake-server tests use.
+pub fn sources_for_at(
+    kind: &str,
+    fields: Option<&Map<String, Value>>,
+    base: Option<&str>,
+) -> Vec<Wired> {
     match kind {
         "oanda" => oanda_client_from_fields(fields)
+            .map(|client| match base {
+                Some(base) => client.with_base(base),
+                None => client,
+            })
             .map(|client| vec![wire(Arc::new(crate::source::OandaSource::new(client)))])
             .unwrap_or_default(),
         "binance" => vec![
@@ -129,6 +148,8 @@ pub const POLL: Duration = Duration::from_secs(5);
 pub struct Feeds {
     handles: Vec<JoinHandle<()>>,
     fingerprint: Vec<String>,
+    /// Test seam: the REST host every built client talks to.
+    oanda_base: Option<String>,
 }
 
 impl Default for Feeds {
@@ -142,7 +163,14 @@ impl Feeds {
         Self {
             handles: Vec::new(),
             fingerprint: vec!["<never polled>".to_owned()],
+            oanda_base: None,
         }
+    }
+
+    /// Point the built OANDA clients at a local mock (tests only).
+    pub fn with_oanda_base(mut self, base: impl Into<String>) -> Self {
+        self.oanda_base = Some(base.into());
+        self
     }
 
     /// The venues the last poll started.
@@ -198,21 +226,19 @@ impl Feeds {
             wired.iter().map(|wired| wired.market.clone()).collect();
         state.replace_sources(markets);
         if let Some(client) = oanda {
+            let client = match self.oanda_base.as_deref() {
+                Some(base) => client.with_base(base),
+                None => client,
+            };
             state.set_oanda(client);
         }
 
         for wired in &wired {
             let market = wired.market.clone();
             let interest = state.interest();
-            self.handles.push(tokio::spawn(async move {
-                crate::pricing::refresh_instruments(
-                    market.as_ref(),
-                    &interest,
-                    Duration::from_secs(600),
-                    Duration::from_secs(1),
-                )
-                .await;
-            }));
+            let status = wired.row.clone().map(|row| (state.pool.clone(), row));
+            self.handles
+                .push(tokio::spawn(refresh_and_report(market, interest, status)));
             let supervisor = Pricing::new(
                 wired.stream.clone(),
                 state.clone(),
@@ -258,10 +284,74 @@ impl Feeds {
             if row.kind == "oanda" {
                 oanda = oanda_client_from_fields(fields.as_ref());
             }
-            wired.extend(sources_for(&row.kind, fields.as_ref()));
+            for source in sources_for_at(&row.kind, fields.as_ref(), self.oanda_base.as_deref()) {
+                wired.push(Wired {
+                    row: Some(row.id.clone()),
+                    ..source
+                });
+            }
         }
         (wired, oanda)
     }
+}
+
+/// Instruments on a loop, with the registry row kept honest (50.5).
+///
+/// A credential the venue refuses cannot be fixed by waiting: the row says
+/// `auth failed` and the loop ends, so a wrong key never becomes a retry storm.
+/// The next poll (a changed row) starts it again. Anything else is transient and
+/// backs off exactly as `pricing::refresh_instruments` does.
+async fn refresh_and_report(
+    source: Arc<dyn MarketSource>,
+    interest: crate::pricing::Interest,
+    status: Option<(sqlx::SqlitePool, String)>,
+) {
+    let mut backoff = Backoff::new(Duration::from_secs(1), Duration::from_secs(60));
+    loop {
+        match source.instruments().await {
+            Ok(instruments) => {
+                interest.set_source_instruments(source.id(), &instruments);
+                backoff.reset();
+                if let Some((pool, row)) = status.as_ref() {
+                    crate::sources::report_status(pool, row, "ok").await;
+                }
+                tokio::time::sleep(Duration::from_secs(600)).await;
+            }
+            Err(error) => {
+                let refused = is_auth_failure(&error);
+                if let Some((pool, row)) = status.as_ref() {
+                    crate::sources::report_status(
+                        pool,
+                        row,
+                        if refused {
+                            "auth failed"
+                        } else {
+                            "unreachable"
+                        },
+                    )
+                    .await;
+                }
+                tracing::warn!(
+                    source = source.id().venue(),
+                    market = source.id().market(),
+                    %error,
+                    "instrument list refresh failed"
+                );
+                if refused {
+                    return;
+                }
+                tokio::time::sleep(backoff.delay()).await;
+            }
+        }
+    }
+}
+
+/// A credential the venue refused: `OANDA 401 Unauthorized`, `cTrader
+/// CH_ACCESS_TOKEN_INVALID`. Waiting cannot fix it.
+fn is_auth_failure(message: &str) -> bool {
+    [" 401", " 403", "AUTH"]
+        .iter()
+        .any(|code| message.contains(code))
 }
 
 fn oanda_client_from(credentials: &Option<crate::oanda::Credentials>) -> Option<OandaClient> {

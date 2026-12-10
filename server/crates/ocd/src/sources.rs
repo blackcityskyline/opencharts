@@ -215,6 +215,27 @@ async fn one(pool: &SqlitePool, id: &str) -> Result<Option<SourceRow>, sqlx::Err
     Ok(found.map(row))
 }
 
+/// Record what the feed found out about this row (`ok`, `auth failed`,
+/// `unreachable`). A write only happens when the value changes: the refresh
+/// loop calls this every pass and the row is not worth a write per pass.
+pub async fn set_status(pool: &SqlitePool, id: &str, status: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE sources SET status = ?, updated_at = ? WHERE id = ? AND status <> ?")
+        .bind(status)
+        .bind(now_seconds())
+        .bind(id)
+        .bind(status)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// [`set_status`] for a task that has no caller to return an error to.
+pub async fn report_status(pool: &SqlitePool, id: &str, status: &str) {
+    if let Err(error) = set_status(pool, id, status).await {
+        tracing::warn!(%error, "the source status could not be written");
+    }
+}
+
 /// The decrypted field values of one row. `None` when the row has no secret or
 /// the store is off; a broken secret is an error, never an empty map.
 pub async fn credential(

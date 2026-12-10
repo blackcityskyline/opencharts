@@ -237,6 +237,14 @@ deployment without `OCD_MASTER_KEY_FILE`, runs on.
 says there is no key to test; `oanda` fetches the instrument list; `ctrader`
 needs the client of 50.1.
 
+The row's `status` is what the feed found out: `new` (never started), `ok`
+(the instrument list landed), `unreachable` (transient, retried with the
+usual 1 s → 60 s backoff) and `auth failed`. A refused credential is not
+retried at all — waiting cannot fix a key, so the feed for that row stops and
+only a changed row (a new token, an edit) starts it again. A stale status
+never blocks a request: `/api/candles` and `/api/symbols` read the client the
+last poll installed.
+
 ### WebSocket `/ws`
 
 One socket per tab, JSON messages, server → client:

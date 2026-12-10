@@ -10,11 +10,15 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use axum::{
     body::{to_bytes, Body},
-    extract::ConnectInfo,
-    http::{header, Method, Request, StatusCode},
-    response::Response,
+    extract::{ConnectInfo, State as AxumState},
+    http::{header, HeaderMap, Method, Request, StatusCode},
+    response::{IntoResponse, Response},
+    routing::get,
+    Json, Router,
 };
 use ocd::{app, config::Config, db, secrets::SecretStore, sources, wiring, AppState};
 use serde_json::{json, Value};
@@ -483,4 +487,199 @@ async fn deleting_a_source_stops_its_feed_within_one_poll() {
     assert!(feeds.poll(&state, &config).await.is_empty());
     assert_eq!(feeds.running(), 0);
     assert_eq!(sources::rows(&state.pool).await.expect("rows").len(), 1);
+}
+
+// ── 50.5: the feed set reads its keys from the registry ──────────────────────
+
+/// A stand-in OANDA: records the bearer token of every request and answers the
+/// two endpoints the feed and `/api/candles` use.
+#[derive(Clone, Default)]
+struct MockOanda {
+    tokens: Arc<Mutex<Vec<String>>>,
+    calls: Arc<AtomicUsize>,
+    refuse: bool,
+}
+
+impl MockOanda {
+    async fn start(refuse: bool) -> (Self, String) {
+        let mock = MockOanda {
+            refuse,
+            ..MockOanda::default()
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let served = Router::new()
+            .route("/v3/accounts/{account}/instruments", get(instruments))
+            .route("/v3/instruments/{instrument}/candles", get(candles))
+            .with_state(mock.clone());
+        tokio::spawn(async move {
+            axum::serve(listener, served).await.expect("serve");
+        });
+        (mock, format!("http://{address}"))
+    }
+
+    fn tokens(&self) -> Vec<String> {
+        self.tokens.lock().expect("tokens").clone()
+    }
+}
+
+fn bearer(headers: &HeaderMap) -> String {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+async fn instruments(AxumState(mock): AxumState<MockOanda>, headers: HeaderMap) -> Response {
+    mock.calls.fetch_add(1, Ordering::SeqCst);
+    mock.tokens.lock().expect("tokens").push(bearer(&headers));
+    if mock.refuse {
+        return (StatusCode::UNAUTHORIZED, "no").into_response();
+    }
+    Json(json!({
+        "instruments": [{
+            "name": "EUR_USD",
+            "type": "CURRENCY",
+            "displayName": "EUR/USD",
+            "displayPrecision": 5,
+            "marginRate": "0.05"
+        }]
+    }))
+    .into_response()
+}
+
+async fn candles(AxumState(mock): AxumState<MockOanda>, headers: HeaderMap) -> Response {
+    mock.tokens.lock().expect("tokens").push(bearer(&headers));
+    Json(json!({ "candles": [] })).into_response()
+}
+
+/// The registry row's token reaches the next request, and a replaced token
+/// reaches the one after that: no restart between them.
+#[tokio::test]
+async fn a_changed_token_is_used_on_the_next_request() {
+    let (mock, base) = MockOanda::start(false).await;
+    let (state, _store) = state().await;
+    state.interest().set_base(["EURUSD".to_owned()]);
+    let token = login(&state).await;
+
+    let (status, row) = create(
+        &state,
+        &token,
+        json!({
+            "kind": "oanda",
+            "label": "OANDA",
+            "fields": { "token": "old-token", "account": "101-004-1-001" }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{row}");
+    let id = row["id"].as_str().expect("id").to_owned();
+
+    let config = Config::from_lookup(|key| (key == "OCD_PASSWORD").then(|| "secret".to_owned()))
+        .expect("config");
+    let mut feeds = wiring::Feeds::new().with_oanda_base(&base);
+    feeds.poll(&state, &config).await;
+    wait_for_instruments(&state).await;
+
+    let candles_uri = "/api/candles?symbol=EURUSD&timeframe=1h&limit=1";
+    let response = call(
+        &state,
+        request(Method::GET, candles_uri, None, Some(&token)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        mock.tokens().last().map(String::as_str),
+        Some("Bearer old-token")
+    );
+
+    // Re-keying the row is enough: the next poll rebuilds the source, and the
+    // very next request carries the new token.
+    let response = call(
+        &state,
+        request(
+            Method::PATCH,
+            &format!("/api/sources/{id}"),
+            Some(json!({
+                "fields": { "token": "new-token", "account": "101-004-1-001" }
+            })),
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    feeds.poll(&state, &config).await;
+    wait_for_instruments(&state).await;
+
+    let response = call(
+        &state,
+        request(Method::GET, candles_uri, None, Some(&token)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        mock.tokens().last().map(String::as_str),
+        Some("Bearer new-token")
+    );
+}
+
+/// A wrong key is a fact, not a transient fault: the row says `auth failed` and
+/// the refresh loop stops instead of hammering the venue.
+#[tokio::test]
+async fn a_wrong_token_marks_the_row_and_stops_retrying() {
+    let (mock, base) = MockOanda::start(true).await;
+    let (state, _store) = state().await;
+    let token = login(&state).await;
+    let (_, row) = create(
+        &state,
+        &token,
+        json!({
+            "kind": "oanda",
+            "label": "OANDA",
+            "fields": { "token": "bad", "account": "101-004-1-001" }
+        }),
+    )
+    .await;
+    let id = row["id"].as_str().expect("id").to_owned();
+
+    let config = Config::from_lookup(|key| (key == "OCD_PASSWORD").then(|| "secret".to_owned()))
+        .expect("config");
+    let mut feeds = wiring::Feeds::new().with_oanda_base(&base);
+    feeds.poll(&state, &config).await;
+
+    let mut status = String::new();
+    for _ in 0..40 {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        status = sources::rows(&state.pool)
+            .await
+            .expect("rows")
+            .into_iter()
+            .find(|row| row.id == id)
+            .expect("row")
+            .status;
+        if status == "auth failed" {
+            break;
+        }
+    }
+    assert_eq!(status, "auth failed");
+    // One refused call, then silence: waiting cannot fix a key.
+    tokio::time::sleep(std::time::Duration::from_millis(1_000)).await;
+    assert_eq!(mock.calls.load(Ordering::SeqCst), 1);
+}
+
+async fn wait_for_instruments(state: &AppState) {
+    for _ in 0..100 {
+        if state
+            .interest()
+            .cached_instruments(ocd::source::SourceId::Oanda)
+            .is_some()
+        {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("the instrument list never landed");
 }

@@ -1983,7 +1983,7 @@ file edit after this section. The environment variables stay only as a first-run
   Tests: a row per kind round-trips; no secret in any response, log or audit line (grep test);
   the env import happens once; deleting a source stops its feed within one poll. —
   `feat(ocd): source registry with encrypted credentials`
-- [ ] **50.5** OANDA, Binance and Bybit read their keys from the registry (the feeds and the
+- [x] **50.5** OANDA, Binance and Bybit read their keys from the registry (the feeds and the
   archive backfill restart on change, no server restart). Tests with the existing fake
   servers: a changed token is used on the next request, a wrong token gives the status
   `auth failed` and does not loop. — `refactor(ocd): feeds read credentials from sources`
