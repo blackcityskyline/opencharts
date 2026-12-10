@@ -363,12 +363,14 @@ async fn a_live_account_needs_the_explicit_confirmation() {
 async fn the_connection_probe_reports_failure_without_the_credential() {
     let state = state().await;
     let token = login(&state).await;
+    // Not ctrader: that platform has its own handshake now (50.1), and this
+    // test is about the generic adapter probe.
     let good = create(
         &state,
         &token,
         json!({
             "label": "Good",
-            "platform": "ctrader",
+            "platform": "mt5",
             "mode": "demo",
             "credential": "pw-good",
         }),
@@ -379,7 +381,7 @@ async fn the_connection_probe_reports_failure_without_the_credential() {
         &token,
         json!({
             "label": "Bad",
-            "platform": "ctrader",
+            "platform": "mt5",
             "mode": "demo",
             "credential": "hunter2",
         }),
@@ -422,7 +424,7 @@ async fn the_connection_probe_reports_failure_without_the_credential() {
     let bare = create(
         &state,
         &token,
-        json!({"label": "Bare", "platform": "ctrader", "mode": "demo"}),
+        json!({"label": "Bare", "platform": "mt5", "mode": "demo"}),
     )
     .await;
     let refused = call(

@@ -138,6 +138,27 @@ guard replaces it: `PUT`/`POST`/`DELETE` are refused with
 notifier) pass, and the `/ws` upgrade is refused the same way.
 `POST /api/notify/test` is limited to one call per 10 s (429 otherwise).
 
+### Accounts
+
+`GET /api/accounts` lists trading accounts (`label`, `platform`, `mode`,
+`hasSecret`, …). A `credential` is stored encrypted and never returned, not
+even its id.
+
+A `platform: "ctrader"` account (50.1) stores one JSON object
+`{client_id, client_secret, access_token, refresh_token, environment,
+login?, account_id?, expires_at?, last_ok?}`; `POST` accepts the object instead
+of a string, and `environment` must agree with the account's `mode`
+(`demo`/`live`). `GET` adds `connected`, `environment`, `login`, `expires_at`
+and `last_ok` for those accounts. `POST /api/accounts/:id/test` runs the
+handshake (`docs/CTRADER.md`) over the real venue — app auth, account list by
+token, account auth — returns the trader accounts the token can see
+(`traderLogin`, `isLive`, `brokerTitleShort`), and stores the chosen pick and
+`last_ok`. A token the server says was invalidated is refreshed in protocol
+(`2173`), and the new pair is written to the secret **before** it is used; a
+restart therefore starts from the refreshed pair. `PATCH {"login": "…"}` sets
+the pick without touching the pair. Balance is not read: it needs a trader
+request that 50.1 does not make.
+
 ### Push
 
 - `GET /api/push/key` → `{ "publicKey": "…" }`, or `null` when the server has

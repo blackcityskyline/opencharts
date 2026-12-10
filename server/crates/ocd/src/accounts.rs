@@ -14,7 +14,7 @@ use axum::{
     Extension, Json,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Map, Value};
 use sqlx::SqlitePool;
 
 use oc_core::broker::{AccountingMode, PaperBroker};
@@ -23,7 +23,7 @@ use crate::{
     audit,
     auth::{ApiError, AuthInfo},
     broker::BrokerStore,
-    now_seconds, AppState,
+    ctrader, now_seconds, AppState,
 };
 
 /// One audit row per change; a failed write must not undo the change the owner
@@ -60,6 +60,7 @@ pub type AdapterFactory = Arc<
 const MODES: [&str; 3] = ["demo", "live", "prop"];
 
 /// One row from `accounts`, including the pointer that never leaves the server.
+#[derive(Clone)]
 pub struct StoredAccount {
     pub id: String,
     pub label: String,
@@ -130,6 +131,17 @@ pub struct AccountView {
     pub has_secret: bool,
     pub trading_enabled: bool,
     pub created_at: i64,
+    // cTrader accounts only (50.1): read from the stored secret, never echoed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connected: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub login: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_ok: Option<i64>,
 }
 
 impl From<StoredAccount> for AccountView {
@@ -145,6 +157,11 @@ impl From<StoredAccount> for AccountView {
             has_secret: account.secret_id.is_some(),
             trading_enabled: account.trading_enabled,
             created_at: account.created_at,
+            connected: None,
+            environment: None,
+            login: None,
+            expires_at: None,
+            last_ok: None,
         }
     }
 }
@@ -161,9 +178,11 @@ pub struct CreateBody {
     pub tags: Vec<String>,
     #[serde(default)]
     pub policy_note: String,
-    /// Stored encrypted; omitted for an account with no credential yet.
+    /// Stored encrypted; omitted for an account with no credential yet. A
+    /// string is the platform adapter's own format; a cTrader account takes
+    /// the field object (`client_id`, `client_secret`, `access_token`, …).
     #[serde(default)]
-    pub credential: Option<String>,
+    pub credential: Option<Value>,
     #[serde(default)]
     pub trading_enabled: bool,
     /// An explicit acknowledgement is required to enable trading on `live`.
@@ -193,13 +212,18 @@ pub struct PatchBody {
     pub tags: Option<Vec<String>>,
     #[serde(default)]
     pub policy_note: Option<String>,
-    /// Replaces the stored credential; the old secret row is deleted.
+    /// Replaces the stored credential; the old secret row is deleted. A string
+    /// is the platform adapter's format, an object a cTrader field set.
     #[serde(default)]
-    pub credential: Option<String>,
+    pub credential: Option<Value>,
     #[serde(default)]
     pub trading_enabled: Option<bool>,
     #[serde(default)]
     pub confirm_live: bool,
+    /// A cTrader account's chosen `traderLogin`, usually picked from the list
+    /// `POST /api/accounts/:id/test` returned (50.1/50.2).
+    #[serde(default)]
+    pub login: Option<String>,
 }
 
 fn bad(message: impl Into<String>) -> ApiError {
@@ -271,18 +295,19 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<AccountView>
     .fetch_all(&state.pool)
     .await
     .map_err(ApiError::internal)?;
-    Ok(Json(
-        rows.into_iter()
-            .map(|row| AccountView::from(stored(row)))
-            .collect(),
-    ))
+    let mut views = Vec::with_capacity(rows.len());
+    for row in rows {
+        views.push(view(&state, stored(row)).await);
+    }
+    Ok(Json(views))
 }
 
 pub async fn get_one(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<AccountView>, ApiError> {
-    Ok(Json(AccountView::from(require(&state.pool, &id).await?)))
+    let account = require(&state.pool, &id).await?;
+    Ok(Json(view(&state, account).await))
 }
 
 /// The paper broker a `platform: "paper"` account starts with (44.2).
@@ -313,6 +338,106 @@ fn paper_broker(
     Ok(broker)
 }
 
+/// The credential as it goes into the secret store.
+///
+/// A string is the platform adapter's own format and is stored untouched. An
+/// object is validated: for cTrader it must parse as a credential and agree
+/// with the account's mode, so the stored environment and the card cannot
+/// disagree.
+fn credential_text(platform: &str, mode: &str, credential: &Value) -> Result<String, ApiError> {
+    if let Some(text) = credential.as_str() {
+        return Ok(text.to_owned());
+    }
+    let Some(fields) = credential.as_object() else {
+        return Err(bad("`credential` must be a string or an object"));
+    };
+    if platform != "ctrader" {
+        return Ok(Value::Object(fields.clone()).to_string());
+    }
+    if mode != "demo" && mode != "live" {
+        return Err(bad("a cTrader account's mode must be demo or live"));
+    }
+    let mut fields = fields.clone();
+    if !fields.contains_key("environment") {
+        fields.insert("environment".to_owned(), json!(mode));
+    }
+    let credentials = ctrader::Credentials::from_fields(&fields).map_err(bad)?;
+    if credentials.environment.as_str() != mode {
+        return Err(bad(format!(
+            "the credential is {} but the account mode is {mode}",
+            credentials.environment.as_str()
+        )));
+    }
+    Ok(Value::Object(credentials.to_fields(None)).to_string())
+}
+
+/// The stored field object of an account, when it has one and the store is on.
+async fn credential_fields(
+    state: &AppState,
+    account: &StoredAccount,
+) -> Option<Map<String, Value>> {
+    let secret_id = account.secret_id.as_deref()?;
+    let store = state.secrets()?;
+    let text = store.get(secret_id).await.ok()??;
+    serde_json::from_str(&text).ok()
+}
+
+/// A row plus what only its secret knows (50.1). The secret is read on the
+/// server and never leaves it: the view carries `hasSecret` and metadata.
+async fn view(state: &AppState, account: StoredAccount) -> AccountView {
+    let mut view = AccountView::from(account.clone());
+    if account.platform != "ctrader" {
+        return view;
+    }
+    let Some(fields) = credential_fields(state, &account).await else {
+        return view;
+    };
+    let Ok(credentials) = ctrader::Credentials::from_fields(&fields) else {
+        return view;
+    };
+    view.connected = Some(
+        !credentials.tokens.access_token.is_empty() || !credentials.tokens.refresh_token.is_empty(),
+    );
+    view.environment = Some(credentials.environment.as_str().to_owned());
+    view.login = credentials.login.clone();
+    view.expires_at = credentials.expires_at;
+    view.last_ok = fields.get("last_ok").and_then(Value::as_i64);
+    view
+}
+
+/// Make `fields` the account's new secret: a fresh row, the row repointed, the
+/// old secret deleted. A crash between the steps leaves an orphan, never a
+/// dangling pointer.
+async fn store_fields(
+    state: &AppState,
+    account_id: &str,
+    fields: Map<String, Value>,
+) -> Result<(), ApiError> {
+    let store = state
+        .secrets()
+        .ok_or_else(|| bad("the secret store is not configured (OCD_MASTER_KEY_FILE)"))?;
+    let fresh = store
+        .put(&Value::Object(fields).to_string())
+        .await
+        .map_err(ApiError::internal)?;
+    let old: Option<(Option<String>,)> =
+        sqlx::query_as("SELECT secret_id FROM accounts WHERE id = ?")
+            .bind(account_id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
+    sqlx::query("UPDATE accounts SET secret_id = ? WHERE id = ?")
+        .bind(&fresh)
+        .bind(account_id)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    if let Some(Some(old)) = old.map(|(id,)| id) {
+        store.delete(&old).await.map_err(ApiError::internal)?;
+    }
+    Ok(())
+}
+
 pub async fn create(
     State(state): State<AppState>,
     auth: Option<Extension<AuthInfo>>,
@@ -325,12 +450,13 @@ pub async fn create(
     let trading_enabled = body.trading_enabled || paper;
     live_guard(&body.mode, trading_enabled, body.confirm_live)?;
 
-    let secret_id = match body.credential.as_deref() {
+    let secret_id = match body.credential.as_ref() {
         Some(credential) => {
             let store = state
                 .secrets()
                 .ok_or_else(|| bad("the secret store is not configured (OCD_MASTER_KEY_FILE)"))?;
-            Some(store.put(credential).await.map_err(ApiError::internal)?)
+            let text = credential_text(body.platform.trim(), &body.mode, credential)?;
+            Some(store.put(&text).await.map_err(ApiError::internal)?)
         }
         None => None,
     };
@@ -388,7 +514,8 @@ pub async fn create(
         "ok",
     )
     .await;
-    Ok(Json(AccountView::from(require(&state.pool, &id).await?)))
+    let created = require(&state.pool, &id).await?;
+    Ok(Json(view(&state, created).await))
 }
 
 pub async fn patch(
@@ -417,11 +544,12 @@ pub async fn patch(
 
     let mut secret_id = current.secret_id.clone();
     let mut replaced = None;
-    if let Some(credential) = body.credential.as_deref() {
+    if let Some(credential) = body.credential.as_ref() {
         let store = state
             .secrets()
             .ok_or_else(|| bad("the secret store is not configured (OCD_MASTER_KEY_FILE)"))?;
-        let fresh = store.put(credential).await.map_err(ApiError::internal)?;
+        let text = credential_text(&platform, &mode, credential)?;
+        let fresh = store.put(&text).await.map_err(ApiError::internal)?;
         replaced = secret_id.replace(fresh);
     }
     let tags = serde_json::to_string(&body.tags.unwrap_or(current.tags)).expect("tags serialise");
@@ -449,6 +577,16 @@ pub async fn patch(
         store.delete(&old).await.map_err(ApiError::internal)?;
     }
 
+    // The picker writes `login` alone: it is metadata inside the secret, not a
+    // credential replacement, so the stored pair stays as it is.
+    if let (Some(login), "ctrader") = (body.login.as_deref(), platform.as_str()) {
+        let fresh = require(&state.pool, &id).await?;
+        if let Some(mut fields) = credential_fields(&state, &fresh).await {
+            fields.insert("login".to_owned(), json!(login.trim()));
+            store_fields(&state, &id, fields).await?;
+        }
+    }
+
     log(
         &state,
         auth.as_ref().map(|Extension(info)| info),
@@ -464,7 +602,8 @@ pub async fn patch(
         "ok",
     )
     .await;
-    Ok(Json(AccountView::from(require(&state.pool, &id).await?)))
+    let updated = require(&state.pool, &id).await?;
+    Ok(Json(view(&state, updated).await))
 }
 
 pub async fn remove(
@@ -498,6 +637,19 @@ pub struct TestResult {
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The trader accounts the token can see, for the picker of 50.2.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accounts: Option<Vec<ctrader::TraderAccount>>,
+}
+
+impl TestResult {
+    fn failed(error: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            error: Some(error.into()),
+            accounts: None,
+        }
+    }
 }
 
 /// `POST /api/accounts/:id/test`: report reachability, never the credential.
@@ -507,6 +659,9 @@ pub async fn test(
     Path(id): Path<String>,
 ) -> Result<Json<TestResult>, ApiError> {
     let account = require(&state.pool, &id).await?;
+    if account.platform == "ctrader" {
+        return ctrader_test(state, auth, account).await;
+    }
     let Some(secret_id) = account.secret_id.clone() else {
         return Err(bad("this account has no stored credential"));
     };
@@ -529,15 +684,131 @@ pub async fn test(
     // Drop the adapter (not `Send`) before the audit write awaits.
     let outcome = adapter.test_connection();
     drop(adapter);
-    let result = TestResult {
-        ok: outcome.is_ok(),
-        error: outcome.err(),
+    let result = match outcome {
+        Ok(()) => TestResult {
+            ok: true,
+            error: None,
+            accounts: None,
+        },
+        Err(error) => TestResult::failed(error),
     };
     log(
         &state,
         auth.as_ref().map(|Extension(info)| info),
         "account.test",
         &id,
+        json!({ "platform": account.platform, "ok": result.ok }),
+        if result.ok { "ok" } else { "failed" },
+    )
+    .await;
+    Ok(Json(result))
+}
+
+/// The cTrader credentials the feed should use (50.1).
+///
+/// One per `ctrader` account that has a secret; the environment variables are
+/// a first-run seed and are read only when no such account exists. The feed
+/// itself is 31.x: this is the loader it will call, and the seam the env
+/// fallback is tested through.
+pub async fn ctrader_credentials(
+    state: &AppState,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Vec<ctrader::Credentials> {
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT id, secret_id FROM accounts WHERE platform = 'ctrader' ORDER BY created_at",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default();
+    let mut found = Vec::new();
+    for (id, secret_id) in rows {
+        let Some(secret_id) = secret_id else { continue };
+        let Some(store) = state.secrets() else {
+            continue;
+        };
+        let Ok(Some(text)) = store.get(&secret_id).await else {
+            continue;
+        };
+        let Ok(fields) = serde_json::from_str::<Map<String, Value>>(&text) else {
+            continue;
+        };
+        if let Ok(credentials) = ctrader::Credentials::from_fields(&fields) {
+            found.push(credentials);
+        }
+        let _ = id;
+    }
+    if found.is_empty() {
+        if let Some(seed) = ctrader::Credentials::from_lookup(lookup) {
+            found.push(seed);
+        }
+    }
+    found
+}
+
+/// `POST /api/accounts/:id/test` for a cTrader account: the handshake of 50.1
+/// over the real (or fake) venue, the trader accounts it can see, and a
+/// refreshed pair written back before it is used.
+async fn ctrader_test(
+    state: AppState,
+    auth: Option<Extension<AuthInfo>>,
+    account: StoredAccount,
+) -> Result<Json<TestResult>, ApiError> {
+    let fields = credential_fields(&state, &account)
+        .await
+        .ok_or_else(|| bad("this account has no usable cTrader credential"))?;
+    let credentials = ctrader::Credentials::from_fields(&fields).map_err(bad)?;
+    let url = state.ctrader_url(credentials.environment);
+
+    // A refresh kills the old pair on the server, so the new one is stored
+    // inside the handshake, before it is used.
+    let saving_state = state.clone();
+    let saving_id = account.id.clone();
+    let save: ctrader::SaveTokens = Arc::new(move |tokens, expires_at| {
+        let state = saving_state.clone();
+        let account_id = saving_id.clone();
+        Box::pin(async move {
+            let current = require(&state.pool, &account_id)
+                .await
+                .map_err(|error| error.to_string())?;
+            let mut fields = credential_fields(&state, &current)
+                .await
+                .ok_or_else(|| "the cTrader credential is gone".to_owned())?;
+            fields.insert("access_token".to_owned(), json!(tokens.access_token));
+            fields.insert("refresh_token".to_owned(), json!(tokens.refresh_token));
+            if let Some(expires_at) = expires_at {
+                fields.insert("expires_at".to_owned(), json!(expires_at));
+            }
+            store_fields(&state, &account_id, fields)
+                .await
+                .map_err(|error| error.to_string())
+        })
+    });
+
+    let result = match ctrader::authorize(&url, &credentials, Some(save)).await {
+        Ok(session) => {
+            // What the handshake learned: the pick, the pair, the expiry and
+            // the time it last worked.
+            let mut stored = credentials.clone();
+            stored.tokens = session.tokens.clone();
+            stored.expires_at = session.expires_at.or(stored.expires_at);
+            stored.account_id = Some(session.account.ctid_trader_account_id);
+            if stored.login.is_none() {
+                stored.login = Some(session.account.trader_login.to_string());
+            }
+            store_fields(&state, &account.id, stored.to_fields(Some(now_seconds()))).await?;
+            TestResult {
+                ok: true,
+                error: None,
+                accounts: Some(session.accounts),
+            }
+        }
+        Err(error) => TestResult::failed(error.to_string()),
+    };
+    log(
+        &state,
+        auth.as_ref().map(|Extension(info)| info),
+        "account.test",
+        &account.id,
         json!({ "platform": account.platform, "ok": result.ok }),
         if result.ok { "ok" } else { "failed" },
     )

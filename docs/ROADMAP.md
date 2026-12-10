@@ -1928,7 +1928,7 @@ Environment variables stay as a fallback for the first run; the normal way is th
 Accounts screen. Secrets live in the encrypted store of 39.1 and never reach a response
 or a log.
 
-- [ ] **50.1** Credentials in the account store. An account with `platform: "ctrader"`
+- [x] **50.1** Credentials in the account store. An account with `platform: "ctrader"`
   stores `{client_id, secret, access_token, refresh_token, environment: demo|live, login?,
   expires_at}` as one encrypted secret. `POST /api/accounts` accepts them; `GET` never
   returns them (it returns `connected`, `environment`, `login`, `expires_at`, `last_ok`).

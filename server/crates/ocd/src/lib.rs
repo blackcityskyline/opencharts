@@ -11,6 +11,7 @@ pub mod calendar;
 pub mod candles;
 pub mod captures;
 pub mod config;
+pub mod ctrader;
 pub mod db;
 pub mod journal;
 pub mod journal_api;
@@ -104,6 +105,9 @@ pub struct AppState {
     sources: Arc<Mutex<HashMap<SourceId, Arc<dyn MarketSource>>>>,
     states: Arc<Mutex<HashMap<SourceId, LinkState>>>,
     oanda: Arc<Mutex<Option<OandaClient>>>,
+    /// Test seam: the cTrader WebSocket host, when a fake venue stands in for
+    /// `wss://demo.ctraderapi.com:5036` (50.1). `None` uses the real one.
+    ctrader_url: Arc<Mutex<Option<String>>>,
     pub(crate) trusted_proxies: Arc<str>,
     /// Client networks that need no cookie (`OCD_OPEN_NETS`), empty by default.
     pub(crate) open_nets: Arc<str>,
@@ -219,6 +223,7 @@ impl AppState {
             sources: Arc::new(Mutex::new(HashMap::new())),
             states: Arc::new(Mutex::new(HashMap::new())),
             oanda: Arc::new(Mutex::new(None)),
+            ctrader_url: Arc::new(Mutex::new(None)),
             trusted_proxies: std::env::var("OCD_TRUSTED_PROXIES")
                 .unwrap_or_else(|_| auth::DEFAULT_TRUSTED_PROXIES.to_owned())
                 .into(),
@@ -389,6 +394,21 @@ impl AppState {
     pub fn set_oanda(&self, client: OandaClient) {
         *self.oanda.lock().expect("oanda lock") = Some(client.clone());
         self.add_source(Arc::new(source::OandaSource::new(client)));
+    }
+
+    /// Point the cTrader handshake at a local fake (tests only).
+    pub fn set_ctrader_url(&self, url: impl Into<String>) {
+        *self.ctrader_url.lock().expect("ctrader lock") = Some(url.into());
+    }
+
+    /// Where the handshake goes: the override, or the venue for this
+    /// environment.
+    pub fn ctrader_url(&self, environment: ctrader::Env) -> String {
+        self.ctrader_url
+            .lock()
+            .expect("ctrader lock")
+            .clone()
+            .unwrap_or_else(|| environment.url().to_owned())
     }
 
     /// Register a REST source; `/api/symbols` and `/api/candles` route by it.
