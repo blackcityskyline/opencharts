@@ -1986,3 +1986,184 @@ file edit after this section. The environment variables stay only as a first-run
   form texts for broker names that are examples, not the kind. Test: a ctrader source with
   any label is listed and its symbols are namespaced by that label. —
   `fix(ocd): broker-neutral source names`
+
+- [ ] **50.9** The symbol set of a source is a setting. A source row has `symbols` (a list; empty
+  means the kind's defaults); the Sources form shows it as an editable list with a search over
+  the broker's symbol list (the symbols the server already fetched for 31.2). Changing it
+  restarts only that feed. `OCD_CTRADER_SYMBOLS` and the like stay a first-run seed (50.4).
+  Tests: a changed list subscribes the new symbol and unsubscribes the removed one without a
+  reconnect; an unknown symbol is refused with the nearest names. —
+  `feat(ocd): symbol list per data source`
+
+## 51. Full MCP architecture (owner: "a complete MCP architecture, as deep as possible")
+
+Today `/mcp` is tools only (13 of them, no trading). The goal: an agent can read everything,
+analyse with ready workflows, propose trades, and trade where the owner allowed it, with every
+step bounded and audited. MCP primitives used: tools, resources (with subscriptions),
+prompts. Anything a client may not support (confirmation dialogs, sampling) has a fallback in
+the terminal UI, never a silent default. One registry feeds MCP, OpenAPI and the command
+registry (44.1), so a capability is declared once.
+
+- [ ] **51.1** One capability registry. Each capability is a row in code
+  `{name, summary, input schema, output schema, scope: read|journal|trade|admin, effect:
+  read-only|writes-data|moves-money, idempotent, max_output_bytes}`; `/mcp` tools, the
+  OpenAPI document and the command registry are generated from it. Annotations
+  (`readOnlyHint`, `destructiveHint`, `idempotentHint`) come from `effect`. Test: every tool in
+  `tools/list` exists in the registry, a tool whose scope is above the token's is not even
+  listed, and a drift test fails if OpenAPI and MCP disagree on a name. —
+  `refactor(ocd): one capability registry for mcp, openapi and commands`
+- [ ] **51.2** Resources. Addressable read-only objects with URIs and templates:
+  `ocd://journal/trade/{id}`, `ocd://journal/trade/{id}/screenshots`, `ocd://account/{id}`,
+  `ocd://account/{id}/equity`, `ocd://lab/{id}/report`, `ocd://calendar/today`,
+  `ocd://strategy/rules` (a markdown file the owner edits in the UI: his rules, his words),
+  `ocd://sessions`, `ocd://symbols/{symbol}`. `resources/list`, `resources/templates/list`,
+  `resources/read` with the same size caps and scope checks as tools; `resources/subscribe`
+  with `notifications/resources/updated` for trades, alerts and the strategy file, and
+  `notifications/resources/list_changed`. Tests: a subscribed client gets exactly one update per
+  change; a token without `journal` cannot read a journal URI; oversize is truncated with a
+  marker, never silently. — `feat(ocd): mcp resources and subscriptions`
+- [ ] **51.3** Prompts. Parameterised workflows the client can offer as commands:
+  `review_trade(trade_id)`, `weekly_review(account?)`, `session_stats(symbol, from, to)`,
+  `explain_loss_streak`, `build_indicator(idea)` (loads the SDK doc as a resource), `lab_report(lab_id)`.
+  Each prompt only references tools and resources the token may use. Tests: `prompts/list`
+  and `prompts/get` return valid messages; a prompt naming a tool above the token's scope is
+  not listed. — `feat(ocd): mcp prompts`
+- [ ] **51.4** Aggregates without new code per question. Owner asked whether every aggregate
+  must be coded in advance: no. `stats_describe` returns the dimensions (hour, weekday,
+  session, symbol, tag, account, direction, month, R bucket, …), the measures (count, win rate,
+  average R, expectancy, profit factor, drawdown, MAE, MFE, volatility measures) and the filters
+  the engine of 48.2 understands, so the agent composes the query itself. Named metrics are
+  data, not code: a table `metrics(name, description, expression over the existing primitives)`
+  that the owner or an agent can add (`metric_define`), validated by the same parser as queries;
+  `stats_saved` stores named queries ("london_open_volatility"). New code is needed only when a
+  new primitive appears (a new measure over raw data), and then it is one function in the
+  engine. Tests: a metric defined at run time is returned by `stats_describe` and gives the
+  same number as the hand-written query; an invalid expression is refused with the parser's
+  message; the metrics table cannot contain a statement that reads outside the stats views. —
+  `feat(ocd): self-describing stats and user-defined metrics`
+- [ ] **51.5** Agent identity. Every MCP token is an agent: name, kind (assistant, strategy
+  bot, script), allowed scopes, allowed accounts, rate limit and daily call quota, last seen.
+  The audit rows carry the agent id; the Settings screen lists agents with their last calls and
+  a Revoke button. Tests: a revoked token is refused within one request; a token cannot see
+  accounts outside its list (also in resources); quota exhaustion returns a clear error and is
+  audited. — `feat(ocd): mcp agents with quotas and audit`
+- [ ] **51.6** Trading by an agent, designed now, off by default. Per agent and per account a
+  mode: `none` (default), `propose` (the agent creates a draft, only a human executes), `confirm`
+  (executes after the owner confirms in the terminal or in Telegram), `auto` (executes
+  alone). Caps on top of any mode: max lots per order, max open lots, allowed symbols, max loss per
+  day, max orders per hour; the kill switch of 39.x and the trading lock override everything;
+  `live` accounts can never be `auto` unless the owner explicitly types the account name in the
+  confirmation; **paper and lab accounts (section 52) may be `auto`**. Tools: `order_propose`
+  (writes a draft with `origin: agent:<name>`, shown on the chart in its own colour and in
+  a "Drafts" list), `order_cancel_draft`; `order_confirm`/`order_execute` exist only for
+  modes `confirm`/`auto` and only on accounts where the agent has that mode. Tests: every
+  cap refuses with its own reason; `propose` never reaches a broker; a draft not confirmed in
+  15 minutes expires; killing the switch stops an `auto` agent mid-run; every attempt is
+  audited with the agent id; token scopes `trade` and the mode must both allow. —
+  `feat(ocd): agent trading modes with caps and drafts`
+- [ ] **51.7** The terminal side of confirmation: the Drafts list and a confirmation sheet
+  (entry, stop, take, size, risk in money and percent, the agent's note), Confirm requires the PIN
+  on live accounts; the same confirmation can come through the Telegram bot as buttons for
+  `confirm` mode. Tests on real components: confirm and reject paths, expired draft, PIN
+  required on live. — `feat(ui): agent drafts and confirmations`
+- [ ] **51.8** Connection page and conformance. Settings → Agents shows the MCP URL, a token
+  creator with scopes, accounts, mode and caps, and ready snippets for Claude Desktop, Claude
+  Code and a generic client (placeholders instead of the token after creation). A conformance
+  test starts the real server and drives every tool, resource and prompt through the real
+  transport with a scripted client, checking schemas against the registry. A report of token
+  counts per tool (as in 48.4) is regenerated by the same test. —
+  `test(ocd): mcp conformance run over the real transport`
+
+- [ ] **51.9** Driving the terminal itself (the photocraft model: one command registry, called
+  by the UI, a CLI, a control channel and MCP alike). The commands of 44.1 that act on the
+  chart (open symbol, set timeframe, add or remove an indicator, draw an object, move a line,
+  switch layout, jump in replay, create an alert, take a screenshot) get capability rows (51.1)
+  with `side: browser`. `ui_state` returns what a connected tab shows (symbol, timeframe,
+  layout, indicators, drawings, visible range, replay state); `ui_command` runs a registered
+  command in that tab, relayed over the websocket; `ui_screenshot` returns the browser's
+  offscreen render of 42.9 for the current or a given view. Scope `ui`, never part of `read`;
+  without a connected tab the tools answer `no_ui_session`, they never queue. Commands
+  marked `moves-money` are NOT blocked here: if the owner allowed it, `ui_command` may run them,
+  but they go through exactly the same gate as `order_*` of 51.6 (agent mode on that account,
+  caps, kill switch, PIN or personal confirmation on live), there is no second, weaker path.
+  Whether an agent may use money commands through the UI is a setting per agent and account,
+  off by default, and turning it on for a live account needs the owner's personal confirmation
+  (typing the account name, PIN) in the terminal, never through MCP itself.
+  Tests: a fake tab receives the command and its reply reaches the caller; drawings made by an
+  agent are tagged `origin: agent:<name>` and removable in one click; a token without `ui`
+  cannot list these tools; a money command through `ui_command` is refused when the setting is
+  off, goes through the 51.6 caps when on, and a cap refusal is identical to the `order_*` one;
+  enabling the setting through an MCP token is impossible. —
+  `feat(ocd): mcp tools that drive the terminal ui`
+- [ ] **51.10** Headless CLI over the same registry. `ocd-cli run --cmd <name> --params <json>`
+  (one command), `ocd-cli batch <file>` (a list of commands against a saved view or a lab
+  account), `ocd-cli mcp` (stdio MCP server that proxies to the box with a token from the
+  environment). The CLI is a thin client of the HTTP API and the registry, no logic of its own.
+  Tests: `run` of a read command prints the same JSON as the API; a batch stops at the first
+  failure with its index; the stdio MCP passes the conformance run of 51.8. —
+  `feat(ocd-cli): run, batch and stdio mcp over the registry`
+
+- [ ] **51.11** Agent harnesses (owner uses opencode and Kilo Code; Claude Code, Hermes and
+  others follow the same path). The integration is the standard MCP endpoint, no per-harness
+  code on the server. Per harness the connection page (51.8) shows a ready snippet and a
+  one-paragraph note, checked against the harness docs at the time of the step:
+  opencode (`opencode.json`, a `remote` server with `url` and `headers.Authorization:
+  "Bearer {env:...}"`, `oauth: false`; check the `mcp` key layout of the installed version),
+  Kilo Code (`kilo.jsonc`, `mcp.<name>` with `type: "remote"`, `url`, `headers`,
+  `enabled`), Claude Code and Claude Desktop, and a generic one. Also a `AGENTS.md` snippet
+  the owner can drop into a project (what the terminal offers, which prompts exist, the rule
+  "propose, do not execute unless the mode says so"). Rules that hold whatever a harness does:
+  the server never relies on a harness's own approval prompts (an "approve always" in a client
+  cannot widen a token: scopes, modes and caps are enforced server-side); every call carries the
+  agent's token so the audit names it; a harness that cannot reach the box (self-signed
+  certificate, 31.x/TLS item) is told so in the page with the fix. Tests: the conformance run
+  of 51.8 is executed once with the opencode and once with the Kilo snippet's exact headers
+  (as plain HTTP requests, not the programs); the generated snippets are valid JSON/JSONC and
+  contain a placeholder, never a real token. — `feat(ui): harness snippets for the connection page`
+
+## 52. Paper Lab: unlimited simulated accounts for any idea (owner request)
+
+Exists today (44.2): `platform: "paper"` accounts with a starting balance, a currency and an
+accounting mode, persisted, feeding the journal. Missing: purpose, limits, realistic costs, a
+live equity record, a per-account dashboard, a finish-and-archive lifecycle, cloning, and
+use by agents. Check what 44.x already stores before adding columns.
+
+- [ ] **52.1** The lab account model. Fields: name, description, goal (free text, what is
+  being tested), hypothesis, tags, starting balance, currency, leverage, accounting mode, cost
+  model (spread: fixed pips / from the archive; commission per lot; swap on/off; slippage
+  pips), limits (max daily loss, max total drawdown, max open positions, max lots, allowed
+  symbols, trading hours), kind (human, agent, strategy test), status (`active`, `paused`,
+  `finished`), `created_at`, `finished_at`. Any number of accounts. Tests: creation with all
+  fields round-trips; the old paper accounts migrate with defaults; a limit breach rejects the
+  order with the limit's name, and a total-drawdown breach pauses the account and writes the
+  reason to the journal. — `feat(ocd): lab account model with limits and costs`
+- [ ] **52.2** Equity record. Equity and balance are stored at every fill, close and balance
+  change and sampled every minute while positions are open (table, kept for the life of the
+  account); balance operations (deposit, withdrawal, reset) are explicit rows. Tests: the curve
+  rebuilt from rows equals the broker's equity at sample times; a reset keeps the history and
+  starts a new period; an engine restart loses no sample longer than one interval. —
+  `feat(ocd): lab equity record`
+- [ ] **52.3** Realistic fills. Market fills use the archive/tick price plus the cost model;
+  stops and limits fill by the same rules as live; no look-ahead (a candle's high is not used
+  before its time). Tests with fixture candles: a spread of 1.2 pips changes fill and PnL by
+  exactly that; a stop inside a gap fills at the gap price, not at the stop; slippage is
+  applied only in the adverse direction. — `feat(oc-core): lab fills with costs`
+- [ ] **52.4** Live dashboard. A Lab screen: list of accounts with status and headline numbers;
+  an account page with equity and balance curves, drawdown, open positions, trades, and the
+  stats of the engine of 48.2 (win rate, expectancy, profit factor, R distribution, by
+  session/hour/symbol), updating live over the existing websocket; an overlay compare of
+  several accounts on one chart. Tests on real components: live update on a fill, empty
+  account, compare of two accounts. — `feat(ui): lab dashboard`
+- [ ] **52.5** Finish and archive. Finish with a closing note; a finished account is read-only
+  and stays in a History list with its final report (headline stats, curve, all trades,
+  screenshots of the journal) reachable like any account; Clone creates a new account with the
+  same settings (and optionally the same goal text); export of one account to markdown and CSV
+  as in 42.x. Tests: no order can be placed on a finished account; the report of a finished
+  account does not change when other accounts trade; clone copies settings only. —
+  `feat(ocd): finish, archive and clone lab accounts`
+- [ ] **52.6** Agents and the lab. MCP tools `lab_create`, `lab_list`, `lab_get`, `lab_stats`,
+  `lab_equity`, `lab_finish`, `lab_clone` and the resource `ocd://lab/{id}/report` (51.2); an
+  agent can create lab accounts within a quota (number of active lab accounts per agent) and
+  trade them in mode `auto` (51.6); all its trades carry the agent id into the journal.
+  Tests: quota refusal; an agent cannot read or trade another agent's lab account unless
+  granted; the audit shows the agent. — `feat(ocd): mcp tools for the lab`

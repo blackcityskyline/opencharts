@@ -20,6 +20,7 @@ Advanced charting · full drawing-tool suite · 8 indicators · session replay �
 
 ## Table of contents
 
+- [About this fork](#about-this-fork)
 - [What is OpenCharts?](#what-is-opencharts)
 - [Features](#features)
 - [Quick start](#quick-start)
@@ -39,6 +40,69 @@ Advanced charting · full drawing-tool suite · 8 indicators · session replay �
 - [Contributing](#contributing)
 - [Acknowledgements](#acknowledgements)
 - [License](#license)
+
+---
+
+## About this fork
+
+This repository is a fork of OpenCharts that is growing into a **self-hosted trading
+terminal with a 24/7 server**: the browser UI stays, and a Rust backend (`ocd`) keeps
+running when every tab is closed. The sections below that say "no server" describe the
+upstream project; the fork's server is optional and documented in
+[docs/BACKEND.md](docs/BACKEND.md).
+
+**Where it stands (December 2026)**
+
+| Area | Status |
+|---|---|
+| Server `ocd` (Rust): synced settings, drawings and watchlists, alerts that fire 24/7, Telegram and Web Push | working |
+| Market data: OANDA, Binance, Bybit (spot and perpetuals), M1 candle archive with backfill and integrity checks | working |
+| Data sources and keys entered in the terminal's settings, stored encrypted | working |
+| Trade journal: trades, tags, notes, MAE/MFE, statistics, screenshots taken by the browser, Obsidian and CSV export | working |
+| Economic calendar (Fair Economy and ForexFactory) with history | working |
+| Indicator SDK in a sandbox, so users can write their own indicators | working |
+| API for scripts and AI: OpenAPI document, statistics query engine, MCP server (read-only tools) | working |
+| Trading on paper accounts: position sizing from risk, trade plans (partials, break-even), server-side trade manager | working on paper, not released for real accounts |
+| cTrader (Pepperstone and prop firms): data feed and accounts | in progress |
+| Self-signed TLS certificate only | known gap: blocks the PWA, Web Push on phones and some MCP clients |
+
+Not a TradingView replacement for stocks and exchange futures (no licensed exchange data).
+It is aimed at forex, metals, indices and crypto traders, especially prop-firm traders,
+who want their charts, journal, alerts and automation in one place they own.
+
+### Roadmap
+
+Detailed, agent-sized steps live in [docs/ROADMAP.md](docs/ROADMAP.md); the product view is
+in [docs/PRODUCT_ROADMAP.md](docs/PRODUCT_ROADMAP.md) (in Russian).
+
+1. **Now:** cTrader data feed and account connection from the UI; faster statistics.
+2. **Next:** Paper Lab (any number of simulated accounts with goals, limits, costs and live
+   equity curves, archived when finished); full MCP architecture (resources, prompts,
+   agent identities with quotas, agents driving the terminal UI); a trusted TLS certificate.
+3. **Then:** trading from the chart on real cTrader accounts, several accounts at once, a
+   visual "magic entry" tool with risk-based sizing, break-even, partials and trailing;
+   automation rules (triggers, conditions, actions) that run on the server; backtesting on
+   the same indicator SDK.
+4. **UI pass:** minimal chart-first layout, themes, TradingView-style layouts and tiling,
+   more chart types, split-button drawing toolbar, a calendar panel and event bubbles on
+   the chart.
+5. **Later:** a fully keyboard-driven, vim-style terminal; more platforms (TradeLocker,
+   DXtrade, Match-Trader); MT5 through a bridge or statement import.
+
+**Ideas, not yet designed** (no dates, no promises):
+
+- **Automated AI trading:** agents that trade within hard limits the owner sets (per
+  account, per symbol, size, daily loss), always on paper first, with every action audited.
+  The permission model is designed in advance; the strategies are not.
+- **Paired trading with an AI:** the AI proposes trades and explains them on the chart, the
+  trader confirms; the AI reviews closed trades with screenshots and the calendar and writes
+  the journal notes. Learning the trader's own strategy from his journal comes after that.
+- **Desktop and mobile apps:** native clients in Rust against the same server and API. The
+  web UI works on a phone today but a trusted certificate (and then a PWA) comes first.
+
+Everything that can move money is off by default, locked behind a PIN, limited by scoped
+tokens and written to an append-only audit log. See
+[docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md).
 
 ---
 
