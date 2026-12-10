@@ -2167,3 +2167,117 @@ use by agents. Check what 44.x already stores before adding columns.
   trade them in mode `auto` (51.6); all its trades carry the agent id into the journal.
   Tests: quota refusal; an agent cannot read or trade another agent's lab account unless
   granted; the audit shows the agent. — `feat(ocd): mcp tools for the lab`
+
+## 53. Operations: backups and liveness (the box is a single point of failure)
+
+The owner can back up only over SSH to his work laptop, which is not always on and not
+reachable from the box. So the laptop **pulls**; the box never pushes. No new dependencies
+(the existing XChaCha20-Poly1305 and argon2id crates are enough).
+
+- [ ] **53.1** `ocd backup create` on the box (also `POST /api/admin/backup`, admin scope):
+  a consistent snapshot of every SQLite database with SQLite's online backup (not a file
+  copy of a live WAL database), written to `/data/backups/<utc timestamp>/` together with a
+  `manifest.json` (file names, sizes, sha256, schema version, `ocd` version) and the
+  attachment store listed by hash. The candle archive is excluded by default (it can be
+  fetched again) and included with `--with-archive`. Old snapshots on the box are pruned to
+  the last 3. `master.key` is NOT part of the snapshot. Tests: a snapshot taken while the
+  writer is inserting opens, passes `PRAGMA integrity_check` and has the rows committed before
+  it started; the manifest hashes match; a missing database aborts with a clear error and
+  leaves no half snapshot. — `feat(ocd): consistent backup snapshots`
+- [ ] **53.2** `ocd-cli backup pull` (runs on the laptop; Rust binary, same crate as 51.10):
+  over `ssh` (the user's own config and keys; the tool shells out to `ssh`, it holds no
+  credentials) it runs `ocd backup create` on the box, copies the snapshot and new attachment
+  files (by hash, incremental), verifies every sha256, and fetches `master.key` once,
+  storing it **encrypted with a passphrase** (argon2id + XChaCha20-Poly1305) that is asked on
+  the laptop and never sent to the box. Retention on the laptop: 14 daily and 8 weekly
+  snapshots. A run that finds the box unreachable exits non-zero with one clear line and
+  changes nothing. Tests with a fake ssh (a script on PATH): resume after an interrupted
+  transfer, hash mismatch is refused and the partial file removed, retention keeps the right
+  set, the passphrase never appears in a process argument list or a log. —
+  `feat(ocd-cli): backup pull over ssh`
+- [ ] **53.3** `ocd-cli backup restore <snapshot> --to <dir>` and `backup verify <snapshot>`:
+  restore into an empty directory (never over a live data directory without `--force` and a
+  typed confirmation), decrypt `master.key` with the passphrase, open every database,
+  run `integrity_check`, and print counts (trades, journal notes, attachments, sources) to
+  compare with the box. Tests: a full round trip in CI (create → pull from a local fake ssh →
+  restore → counts equal → the restored server starts and decrypts a stored secret). —
+  `feat(ocd-cli): backup restore and verify`
+- [ ] **53.4** Docs and a laptop timer: `docs/OPERATIONS.md` gets "Backups" with the exact
+  commands, a systemd user timer (and a cron line) example that runs `backup pull` daily
+  and when the laptop wakes, what to do when the master key is lost (every encrypted secret must
+  be entered again: the owner is told this plainly), and a quarterly restore drill checklist.
+  The Settings screen shows "last backup" from `/api/admin/backup/status` (time and size, or a
+  red "no backup for N days" past 3 days). Tests: the status endpoint reports a snapshot's
+  age; the red state appears past the threshold. — `docs(ops): backups and the restore drill`
+- [ ] **53.5** Liveness. `ocd` sends a heartbeat (HTTPS GET, once a minute) to a URL the owner
+  sets in Settings → Notifications (a dead-man's-switch service such as healthchecks.io,
+  chosen by him; empty means off), so silence of the box is noticed from outside; and it
+  pushes a Telegram/Web Push message when a data source stays disconnected for more than a
+  configurable time (default 2 minutes) and again when it recovers. The page "Sources" shows
+  last tick time per source. Tests: the heartbeat is sent on schedule and a failing
+  endpoint does not slow or stop the server; the disconnect message is sent once, not every
+  poll; recovery message follows. — `feat(ocd): heartbeat and source outage notifications`
+
+## 54. Test cycles (owner: development rounds alternate with test rounds; the planner owns this)
+
+A **test round** follows every ~10 development steps or one finished section. The planner
+writes the round's section from the history (`git log`, the defects found in review, the
+agent's reports), the agent writes the tests, the planner reviews them by trying to break the
+code (a deliberately introduced defect must turn a test red; a test that stays green is
+weak and is rewritten). A round never adds features. Rules: no weakened assertions, a
+production bug found by a test is fixed in its own commit named `fix(...)` after the test
+commit shows it red.
+
+**Round 1** (covers sections 30–52 as built):
+
+- [ ] **54.1** Regression ledger. `docs/REGRESSIONS.md` lists every defect found so far with a
+  link to its pinning test: sandbox escape by name shadowing (30.12), archive instrument
+  matched by index (40.1), end-anchored fetch dropping the first minute (3b079da), CSV formula
+  injection and YAML frontmatter quoting (43.1), import close time (43.2), paper exemption by
+  mutable platform string (45.1), one-connection pool blocking a write behind a read (49.1),
+  archive source lookup scanning candles (5058134), limit-only candle request asking 24 h
+  (a255447), gapped venue under 100 bars (241ec32), smoke matching `name` not `id`
+  (a323fbf), the cached `index.html` hiding new tabs. A script
+  `scripts/check-regressions.mjs` fails CI if an entry has no test path or the path does not
+  exist. Entries without a test get one in this step (red first). —
+  `test: regression ledger with pinning tests`
+- [ ] **54.2** Browser end-to-end of the real terminal against a real `ocd` in CI (the
+  repository already has Playwright and `e2e/`; extend it, do not run Chromium on the box).
+  CI starts `ocd` with fixture feeds (no network), logs in, and checks: the Chart Settings
+  tabs Data, Sources and Journal exist, a source can be added and its secret field is empty
+  afterwards, a symbol loads and candles draw (canvas not blank), an indicator can be added,
+  a paper account can be created and a paper order placed and seen in the journal, an alert
+  fires and arrives on `/ws`, reload keeps state. Screenshots on failure are artefacts. —
+  `test(e2e): the terminal against a real ocd in ci`
+- [ ] **54.3** Contract tests for every external API from recorded real responses
+  (OANDA, Binance, Bybit, cTrader): fixtures in `server/fixtures/` replayed by a local fake;
+  a script lists each fixture's capture date and CI warns (not fails) past 90 days. Reconnect,
+  token refresh, rate-limit and malformed-frame cases are covered per venue. —
+  `test(ocd): replay contract tests for market data venues`
+- [ ] **54.4** Property tests on the pure core (`oc-core`: sizing, trade manager state
+  machine, stats, sessions): the new dev-dependency `proptest` is named here and nowhere else.
+  Properties include: size never risks more than requested, closing parts never exceeds the
+  position, the manager never moves a stop against the position, session boundaries are
+  monotone across DST. TS twins stay pinned by the same JSON fixtures. —
+  `test(oc-core): property tests for sizing, manager, stats, sessions`
+- [ ] **54.5** Coverage report, no gate to start: `cargo llvm-cov` (a CI tool, not a
+  dependency) and the frontend's coverage output are published as CI artefacts and a table
+  in `docs/diagnostics/` lists per module the uncovered public functions. The planner picks
+  the next round's targets from it. — `ci: coverage report as artefact`
+- [ ] **54.6** Restore drill in CI: the round trip of 53.3 runs on every merge to `main`. —
+  `ci: backup restore drill`
+
+## 55. Licence attribution (found in review)
+
+`ChartPanel.tsx` sets `attributionLogo: false` ("No TradingView attribution logo"), while
+the README states the project never overrides it. Lightweight Charts is Apache-2.0 and
+requires the notice from its `NOTICE` file and a link to tradingview.com on a page of the app
+users can reach; hiding the logo is allowed only if that is placed elsewhere.
+
+- [ ] **55.1** Add Settings → About (reachable from the chart context menu too) showing the
+  `TradingView Lightweight Charts™ / Copyright (c) 2025 TradingView, Inc.` notice with a link to
+  https://www.tradingview.com/, the Apache-2.0 reference, and the third-party licence list
+  (generated from `package.json`/`Cargo.lock` by a script, checked into `docs/THIRD_PARTY.md`).
+  Fix the README licensing paragraph to say where the notice is. Test: the About view contains the
+  notice text and the link; a script fails CI if the notice text is absent from the built bundle.
+  — `docs(licence): attribution in About and third-party list`
