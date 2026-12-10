@@ -226,6 +226,12 @@ kind is a table entry, not a new screen. Kinds: `oanda` (token, account),
 `binance` and `bybit` (public, no fields) and `ctrader` (client id, secret,
 tokens, login).
 
+The screen is Settings → Sources (`src/pages/trading/DataSourcesPanel.tsx`). It
+renders the declarations and knows no vendor, so a new kind needs no UI code.
+A public venue is one click; a keyed one opens the declared fields, and a
+secret field is a password input that starts empty every time — "replace"
+rather than "edit", because the server never sends a value back.
+
 The feed set follows the rows: `main` re-reads the enabled rows every 5 s and
 rebuilds the supervisors, the instrument refresh and the REST sources when the
 set, a label, an environment or a secret changed — deleting or disabling a row

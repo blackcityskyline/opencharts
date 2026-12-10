@@ -1987,7 +1987,7 @@ file edit after this section. The environment variables stay only as a first-run
   archive backfill restart on change, no server restart). Tests with the existing fake
   servers: a changed token is used on the next request, a wrong token gives the status
   `auth failed` and does not loop. — `refactor(ocd): feeds read credentials from sources`
-- [ ] **50.6** Settings → Data sources screen: list with status, kind picker, the generic form
+- [x] **50.6** Settings → Data sources screen: list with status, kind picker, the generic form
   from 50.4, Test, Replace key, Disable, Delete, several sources of one kind with their own
   labels (symbols namespaced by label as in 50.1). Public sources without keys (Binance and
   Bybit market data) are added with one click and no fields. 50.2's cTrader form is this

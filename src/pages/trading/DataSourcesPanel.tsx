@@ -1,0 +1,387 @@
+/**
+ * Settings → Sources, and the cTrader form of 50.2 (docs/ROADMAP.md → 50.6).
+ *
+ * Everything here is driven by the declarations `GET /api/sources/kinds`
+ * returns: the kind picker, the environments, the fields and their help text.
+ * This file knows no vendor, so a kind added on the server appears here as a
+ * new option without an edit.
+ *
+ * A secret field is a password input, empty every time the form opens, and
+ * "Replace key" always starts empty — the server never sends a value back.
+ */
+
+import { useEffect, useState } from "react";
+import { Loader2, Pencil, Plus, Trash2, Zap } from "lucide-react";
+
+import {
+  createSource,
+  deleteSource,
+  emptyFields,
+  listSourceKinds,
+  listSources,
+  patchSource,
+  testSource,
+  type Source,
+  type SourceKind,
+} from "../../ocd/sources.ts";
+
+const STATUS_STYLE: Record<string, string> = {
+  ok: "text-emerald-500",
+  "auth failed": "text-red-500",
+  unreachable: "text-amber-500",
+  new: "text-muted-foreground",
+  imported: "text-muted-foreground",
+  failed: "text-red-500",
+};
+
+function KindForm({
+  kind,
+  label,
+  setLabel,
+  environment,
+  setEnvironment,
+  fields,
+  setFields,
+  submitLabel,
+  onSubmit,
+  onCancel,
+}: {
+  kind: SourceKind;
+  label: string;
+  setLabel: (value: string) => void;
+  environment: string;
+  setEnvironment: (value: string) => void;
+  fields: Record<string, string>;
+  setFields: (value: Record<string, string>) => void;
+  submitLabel: string;
+  onSubmit: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <form
+      className="space-y-1.5 rounded border border-border bg-secondary/30 p-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        onSubmit();
+      }}
+    >
+      <input
+        aria-label="Label"
+        placeholder="Label"
+        value={label}
+        onChange={(event) => setLabel(event.target.value)}
+        className="w-full rounded border border-border bg-background px-2 py-1 text-xs"
+      />
+      {kind.environments.length > 0 && (
+        <select
+          aria-label="Environment"
+          value={environment}
+          onChange={(event) => setEnvironment(event.target.value)}
+          className="w-full rounded border border-border bg-background px-2 py-1 text-xs"
+        >
+          {kind.environments.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </select>
+      )}
+      {kind.fields.map((field) => (
+        <label key={field.key} className="block space-y-0.5">
+          <span className="text-[11px] text-muted-foreground">
+            {field.label}
+            {field.required ? "" : " (optional)"}
+          </span>
+          <input
+            aria-label={field.label}
+            type={field.secret ? "password" : "text"}
+            autoComplete={field.secret ? "new-password" : "off"}
+            value={fields[field.key] ?? ""}
+            onChange={(event) => setFields({ ...fields, [field.key]: event.target.value })}
+            className="w-full rounded border border-border bg-background px-2 py-1 text-xs"
+          />
+          {field.help && <span className="block text-[10px] text-muted-foreground/70">{field.help}</span>}
+        </label>
+      ))}
+      <div className="flex items-center gap-2 pt-0.5">
+        <button
+          type="submit"
+          className="rounded bg-primary/20 px-2 py-1 text-[11px] text-primary hover:bg-primary/30"
+        >
+          {submitLabel}
+        </button>
+        <button
+          type="button"
+          onClick={onCancel}
+          className="text-[11px] text-muted-foreground hover:text-foreground"
+        >
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
+
+export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
+  const [sources, setSources] = useState<Source[]>([]);
+  const [kinds, setKinds] = useState<SourceKind[]>([]);
+  const [adding, setAdding] = useState<SourceKind | null>(null);
+  const [replacing, setReplacing] = useState<Source | null>(null);
+  const [label, setLabel] = useState("");
+  const [environment, setEnvironment] = useState("");
+  const [fields, setFields] = useState<Record<string, string>>({});
+  const [error, setError] = useState("");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState("");
+
+  // State is written from the promise callbacks, so the effect itself stays
+  // free of a synchronous render (the same shape `DataTab` uses).
+  const load = () =>
+    Promise.all([
+      listSources(baseUrl || undefined),
+      listSourceKinds(baseUrl || undefined),
+    ]).then(
+      ([rows, declared]) => {
+        setSources(rows);
+        setKinds(declared);
+      },
+      (problem: unknown) => {
+        setError(problem instanceof Error ? problem.message : "the sources are unavailable");
+      },
+    );
+
+  useEffect(() => {
+    void load();
+    // The list is what the server says; reloading on every open is enough.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const open = async (kind: SourceKind) => {
+    setError("");
+    setNote("");
+    // A public venue has nothing to fill in: one click is the whole add.
+    if (kind.fields.length === 0) {
+      try {
+        await createSource(
+          { kind: kind.id, label: kind.label, environment: kind.environments[0] ?? "" },
+          baseUrl || undefined,
+        );
+        await load();
+        setNote("saved");
+      } catch (problem) {
+        setError((problem as Error).message);
+      }
+      return;
+    }
+    setReplacing(null);
+    setAdding(kind);
+    setLabel(kind.label);
+    setEnvironment(kind.environments[0] ?? "");
+    setFields(emptyFields(kind));
+  };
+
+  const closeForm = () => {
+    setAdding(null);
+    setReplacing(null);
+    setLabel("");
+    setEnvironment("");
+    setFields({});
+  };
+
+  const submit = async () => {
+    if (!adding) return;
+    const body = { kind: adding.id, label, environment, fields: { ...fields } };
+    try {
+      await createSource(body, baseUrl || undefined);
+      // Nothing typed survives a save: a secret is written once and shown never.
+      closeForm();
+      await load();
+      setNote("saved");
+    } catch (problem) {
+      setError((problem as Error).message);
+    }
+  };
+
+  const replace = async () => {
+    if (!replacing) return;
+    try {
+      await patchSource(replacing.id, { fields: { ...fields } }, baseUrl || undefined);
+      closeForm();
+      await load();
+      setNote("key replaced");
+    } catch (problem) {
+      setError((problem as Error).message);
+    }
+  };
+
+  const startReplace = (source: Source) => {
+    const kind = kinds.find((candidate) => candidate.id === source.kind);
+    if (!kind) return;
+    setError("");
+    setNote("");
+    setAdding(null);
+    setReplacing(source);
+    setLabel(source.label);
+    setEnvironment(source.environment);
+    setFields(emptyFields(kind));
+  };
+
+  const toggle = async (source: Source) => {
+    setBusy(source.id);
+    try {
+      await patchSource(source.id, { enabled: !source.enabled }, baseUrl || undefined);
+      await load();
+    } catch (problem) {
+      setError((problem as Error).message);
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const remove = async (source: Source) => {
+    setBusy(source.id);
+    try {
+      await deleteSource(source.id, baseUrl || undefined);
+      await load();
+    } catch (problem) {
+      setError((problem as Error).message);
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const test = async (source: Source) => {
+    setBusy(source.id);
+    setError("");
+    setNote("");
+    try {
+      const result = await testSource(source.id, baseUrl || undefined);
+      if (result.ok) setNote(result.detail ?? "ok");
+      else setError(result.error ?? "the test failed");
+      await load();
+    } catch (problem) {
+      setError((problem as Error).message);
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const activeKind = replacing
+    ? kinds.find((kind) => kind.id === replacing.kind) ?? null
+    : adding;
+
+  return (
+    <div className="space-y-2 text-xs">
+      <p className="text-[11px] text-muted-foreground">
+        Where the terminal reads prices and candles from. Keys are stored encrypted and never
+        shown again; the environment variables of the old build are a first-run seed only.
+      </p>
+
+      {sources.length === 0 && !adding && (
+        <p className="text-[11px] text-muted-foreground">No source yet.</p>
+      )}
+
+      <ul className="space-y-1">
+        {sources.map((source) => (
+          <li
+            key={source.id}
+            className="rounded border border-border bg-secondary/20 px-2 py-1.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="truncate font-medium text-foreground">{source.label}</span>
+                  <span className="text-[10px] text-muted-foreground">{source.kind}</span>
+                  {source.environment && (
+                    <span className="text-[10px] text-muted-foreground">· {source.environment}</span>
+                  )}
+                  {!source.enabled && (
+                    <span className="text-[10px] text-amber-500">· disabled</span>
+                  )}
+                </div>
+                <div className={STATUS_STYLE[source.status] ?? "text-muted-foreground"}>
+                  <span className="text-[10px]">{source.status.replace("_", " ")}</span>
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  onClick={() => void test(source)}
+                  title="Test"
+                  aria-label={`Test ${source.label}`}
+                  className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
+                >
+                  {busy === source.id ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Zap className="h-3 w-3" />
+                  )}
+                </button>
+                {kinds.find((kind) => kind.id === source.kind)?.fields.length ? (
+                  <button
+                    onClick={() => startReplace(source)}
+                    title="Replace key"
+                    aria-label={`Replace key for ${source.label}`}
+                    className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
+                  >
+                    <Pencil className="h-3 w-3" />
+                  </button>
+                ) : null}
+                <button
+                  onClick={() => void toggle(source)}
+                  className="rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+                >
+                  {source.enabled ? "Disable" : "Enable"}
+                </button>
+                <button
+                  onClick={() => void remove(source)}
+                  title="Delete"
+                  aria-label={`Delete ${source.label}`}
+                  className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-red-400"
+                >
+                  <Trash2 className="h-3 w-3" />
+                </button>
+              </div>
+            </div>
+          </li>
+        ))}
+      </ul>
+
+      {activeKind && (
+        <KindForm
+          kind={activeKind}
+          label={label}
+          setLabel={setLabel}
+          environment={environment}
+          setEnvironment={setEnvironment}
+          fields={fields}
+          setFields={setFields}
+          submitLabel={replacing ? "Replace key" : "Save"}
+          onSubmit={() => void (replacing ? replace() : submit())}
+          onCancel={closeForm}
+        />
+      )}
+
+      {error && <p className="text-[11px] text-red-500">{error}</p>}
+      {note && <p className="text-[11px] text-emerald-500">{note}</p>}
+
+      {!adding && !replacing && (
+        <div className="space-y-1 pt-1">
+          <p className="text-[11px] text-muted-foreground">Add a source</p>
+          <div className="flex flex-wrap gap-1">
+            {kinds.map((kind) => (
+              <button
+                key={kind.id}
+                onClick={() => void open(kind)}
+                className="flex items-center gap-1 rounded border border-border px-2 py-1 text-[11px] text-foreground hover:bg-secondary"
+                title={kind.help}
+              >
+                <Plus className="h-3 w-3" />
+                {kind.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

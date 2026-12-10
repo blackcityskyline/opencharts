@@ -7,6 +7,7 @@ import {
   GripVertical,
   Newspaper,
   Palette,
+  Plug,
   RotateCcw,
   Target,
   X,
@@ -34,6 +35,7 @@ import { useDragOffset } from "../../hooks/useDragOffset.ts";
 import { PlansSettings } from "../../components/trading/PlansSettings.tsx";
 import { cn } from "../../lib/utils.ts";
 import { CHART_THEMES, chartThemeFor, type ChartColors } from "./constants.ts";
+import { DataSourcesTab } from "./DataSourcesPanel.tsx";
 
 // ── Chart Settings dialog ─────────────────────────────────────────────────────
 // Opened from the chart context menu. Every control writes straight through
@@ -63,6 +65,7 @@ type TabId =
   | "calendar"
   | "challenge"
   | "data"
+  | "sources"
   | "journal";
 
 const TABS: Array<{ id: TabId; label: string; icon: ReactNode }> = [
@@ -73,6 +76,7 @@ const TABS: Array<{ id: TabId; label: string; icon: ReactNode }> = [
   { id: "calendar", label: "Calendar", icon: <CalendarDays className="h-3.5 w-3.5" /> },
   { id: "challenge", label: "Challenge", icon: <Target className="h-3.5 w-3.5" /> },
   { id: "data", label: "Data", icon: <Database className="h-3.5 w-3.5" /> },
+  { id: "sources", label: "Sources", icon: <Plug className="h-3.5 w-3.5" /> },
   { id: "journal", label: "Journal", icon: <Camera className="h-3.5 w-3.5" /> },
 ];
 
@@ -835,6 +839,7 @@ function TabBody({
   if (tab === "trading") return <TradingTab prefs={props.prefs} />;
   if (tab === "calendar") return <CalendarTab prefs={props.prefs} />;
   if (tab === "data") return <DataTab />;
+  if (tab === "sources") return <DataSourcesTab />;
   if (tab === "journal") return <JournalTab {...props.journal} />;
   if (tab === "events") {
     return (
@@ -1155,6 +1160,7 @@ export function ChartSettingsDialog(props: ChartSettingsDialogProps) {
     (t) =>
       (t.id !== "challenge" || !isHyperliquidMode()) &&
       (t.id !== "data" || isOcd) &&
+      (t.id !== "sources" || isOcd) &&
       (t.id !== "journal" || isOcd),
   );
 
