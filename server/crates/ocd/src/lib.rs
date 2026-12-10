@@ -39,6 +39,28 @@ pub mod webpush;
 pub mod wiring;
 pub mod ws;
 
+/// The log filter, read from `RUST_LOG` (default `info`).
+///
+/// `tungstenite` prints every WebSocket frame at TRACE, and the application
+/// auth frame carries the client secret. A `RUST_LOG=trace` run must not turn
+/// that into a credential in the journal, so the crate's target is pinned to
+/// `info` whatever the global level says.
+pub fn log_filter_from(spec: &str) -> tracing_subscriber::EnvFilter {
+    use tracing_subscriber::EnvFilter;
+    EnvFilter::try_new(spec)
+        .unwrap_or_else(|_| EnvFilter::new("info"))
+        .add_directive(
+            "tungstenite=info"
+                .parse()
+                .expect("the tungstenite directive is valid"),
+        )
+}
+
+/// [`log_filter_from`] with the environment as the spec.
+pub fn log_filter() -> tracing_subscriber::EnvFilter {
+    log_filter_from(&std::env::var("RUST_LOG").unwrap_or_else(|_| "info".to_owned()))
+}
+
 use std::{
     collections::HashMap,
     net::IpAddr,
@@ -623,9 +645,64 @@ pub(crate) fn now_seconds() -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::{
+        io::Write,
+        sync::{Arc, Mutex},
+        time::{Duration, Instant},
+    };
 
     use super::*;
+
+    #[derive(Clone, Default)]
+    struct Buffer(Arc<Mutex<Vec<u8>>>);
+
+    impl Buffer {
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().expect("log").clone()).into_owned()
+        }
+    }
+
+    impl Write for Buffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("log").extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Buffer {
+        type Writer = Buffer;
+        fn make_writer(&'a self) -> Buffer {
+            self.clone()
+        }
+    }
+
+    /// 31.2: a WebSocket frame must not reach the log, even at `RUST_LOG=trace`.
+    #[test]
+    fn a_websocket_frame_is_never_logged_even_at_trace() {
+        let buffer = Buffer::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(buffer.clone())
+            .with_env_filter(log_filter_from("trace"))
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        tracing::trace!(
+            target: "tungstenite::protocol",
+            "Sending frame: clientSecret={}",
+            "THE-SECRET"
+        );
+        tracing::debug!(target: "ocd::stats", "stats query rows=28620");
+
+        let text = buffer.text();
+        assert!(!text.contains("THE-SECRET"), "{text}");
+        assert!(!text.contains("Sending frame"), "{text}");
+        // The rest of the crate keeps its level: only the frames are pinned.
+        assert!(text.contains("stats query rows=28620"), "{text}");
+    }
 
     async fn silent_server() -> std::net::SocketAddr {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")

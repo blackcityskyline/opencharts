@@ -1075,7 +1075,7 @@ messages are ever sent.
   avoids a protobuf build step), and write `docs/CTRADER.md`: message names and
   payload types we use, price scaling (integer / 100000), reconnect and heartbeat
   rules, token refresh, rate limits. No code. — `docs(ctrader): protocol notes`
-- [ ] **31.2** Client in `server/crates/ocd/src/ctrader.rs`: connect, application
+- [x] **31.2** Client in `server/crates/ocd/src/ctrader.rs`: connect, application
   auth, `GetAccountListByAccessToken`, pick the account by login, account auth,
   heartbeat, refresh of the token on `CH_ACCESS_TOKEN_INVALID` with the refresh token
   persisted in the sqlite db (not the env). Fixtures for every response are

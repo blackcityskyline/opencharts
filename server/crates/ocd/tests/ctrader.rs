@@ -129,6 +129,9 @@ struct Fake {
     /// The token the account list accepts first; anything else means the
     /// client has to refresh.
     accept: String,
+    /// Answer `2173` with an error instead of a pair: the refresh token itself
+    /// is dead and only the owner can fix it.
+    refuse_refresh: bool,
 }
 
 impl Fake {
@@ -137,6 +140,14 @@ impl Fake {
             frames: Arc::default(),
             tokens: Arc::default(),
             accept: accept.to_owned(),
+            refuse_refresh: false,
+        }
+    }
+
+    fn refusing_refresh(accept: &str) -> Self {
+        Self {
+            refuse_refresh: true,
+            ..Self::new(accept)
         }
     }
 
@@ -149,7 +160,14 @@ impl Fake {
     }
 
     async fn start(accept: &str) -> (Self, String) {
-        let fake = Fake::new(accept);
+        Self::serve(Fake::new(accept)).await
+    }
+
+    async fn start_refusing_refresh(accept: &str) -> (Self, String) {
+        Self::serve(Fake::refusing_refresh(accept)).await
+    }
+
+    async fn serve(fake: Self) -> (Self, String) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind");
@@ -222,6 +240,13 @@ async fn converse(mut socket: WebSocket, fake: Fake) {
                     )
                 }
             }
+            2173 if fake.refuse_refresh => (
+                2142,
+                json!({
+                    "errorCode": "CH_ACCESS_TOKEN_INVALID",
+                    "description": "the refresh token is no longer valid"
+                }),
+            ),
             2173 => (
                 2174,
                 json!({
@@ -537,4 +562,228 @@ async fn the_environment_seeds_only_without_a_ctrader_row() {
     let fallback = accounts::ctrader_credentials(&state, env).await;
     assert_eq!(fallback.len(), 1);
     assert_eq!(fallback[0].tokens.access_token, ACCESS);
+}
+
+// ── 31.2: the client itself, a source row and the captured fixtures ──────
+
+async fn create_source(state: &AppState, token: &str, mut fields: Value) -> (StatusCode, Value) {
+    // The registry keeps the environment in the row, not among the fields.
+    fields
+        .as_object_mut()
+        .expect("object")
+        .remove("environment");
+    let response = call(
+        state,
+        request(
+            Method::POST,
+            "/api/sources",
+            Some(json!({
+                "kind": "ctrader",
+                "label": "Pepperstone demo",
+                "environment": "demo",
+                "fields": fields
+            })),
+            Some(token),
+        ),
+    )
+    .await;
+    let status = response.status();
+    let body = text(response).await;
+    (
+        status,
+        serde_json::from_str(&body).unwrap_or(Value::String(body)),
+    )
+}
+
+#[tokio::test]
+async fn the_connection_heartbeats_and_the_source_test_lists_the_accounts() {
+    // The stored access token is stale: the source test has to refresh, store
+    // the fresh pair in the source's secret, and list the accounts.
+    let (fake, url) = Fake::start(FRESH_ACCESS).await;
+    let (state, store) = state().await;
+    state.set_ctrader_url(&url);
+    let token = login(&state).await;
+    let (status, created) = create_source(&state, &token, credential(ACCESS)).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["id"].as_str().expect("id").to_owned();
+    assert_eq!(created["hasSecret"], json!(true));
+    assert!(!created.to_string().contains(CLIENT_SECRET), "{created}");
+
+    let response = call(
+        &state,
+        request(
+            Method::POST,
+            &format!("/api/sources/{id}/test"),
+            None,
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = text(response).await;
+    let result: Value = serde_json::from_str(&body).expect("probe");
+    assert_eq!(result["ok"], json!(true), "{body}");
+    assert!(
+        result["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("2 accounts"),
+        "{body}"
+    );
+    assert_eq!(fake.frames(), [2100, 2149, 2173, 2149, 2102]);
+
+    // The fresh pair lives in the row's encrypted secret, with the fields the
+    // form wrote untouched.
+    let (secret_id,): (Option<String>,) =
+        sqlx::query_as("SELECT secret_id FROM sources WHERE id = ?")
+            .bind(&id)
+            .fetch_one(&state.pool)
+            .await
+            .expect("row");
+    let stored = store
+        .get(&secret_id.clone().expect("secret"))
+        .await
+        .expect("get")
+        .expect("stored");
+    assert!(stored.contains(FRESH_ACCESS), "{stored}");
+    assert!(stored.contains(FRESH_REFRESH), "{stored}");
+    assert!(!stored.contains(ACCESS), "{stored}");
+    assert!(stored.contains("app-1"), "{stored}");
+
+    // A second test keeps the pair it stored: no refresh again.
+    let response = call(
+        &state,
+        request(
+            Method::POST,
+            &format!("/api/sources/{id}/test"),
+            None,
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = text(response).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).expect("probe")["ok"],
+        json!(true),
+        "{body}"
+    );
+    assert_eq!(
+        fake.frames(),
+        [2100, 2149, 2173, 2149, 2102, 2100, 2149, 2102],
+        "the second test reuses the stored pair"
+    );
+}
+
+#[tokio::test]
+async fn a_dead_refresh_token_marks_the_source_reauthorize_and_stops() {
+    let (fake, url) = Fake::start_refusing_refresh(ACCESS).await;
+    let (state, _store) = state().await;
+    state.set_ctrader_url(&url);
+    let token = login(&state).await;
+    // The stored token is stale, so the list is refused and the refresh runs.
+    let (status, created) = create_source(&state, &token, credential("tok-STALE")).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["id"].as_str().expect("id").to_owned();
+
+    let response = call(
+        &state,
+        request(
+            Method::POST,
+            &format!("/api/sources/{id}/test"),
+            None,
+            Some(&token),
+        ),
+    )
+    .await;
+    let body = text(response).await;
+    let result: Value = serde_json::from_str(&body).expect("probe");
+    assert_eq!(result["ok"], json!(false), "{body}");
+    assert!(
+        result["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("re-authorize"),
+        "{body}"
+    );
+
+    // One attempt, no retry storm, and the row says what to do.
+    assert_eq!(fake.frames(), [2100, 2149, 2173]);
+    let (status,): (String,) = sqlx::query_as("SELECT status FROM sources WHERE id = ?")
+        .bind(&id)
+        .fetch_one(&state.pool)
+        .await
+        .expect("row");
+    assert_eq!(status, "ctrader token expired, re-authorize");
+}
+
+#[tokio::test]
+async fn the_client_sends_a_heartbeat_on_the_wire() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    let fields = credential(ACCESS);
+    let credentials = ocd::ctrader::Credentials::from_fields(fields.as_object().expect("object"))
+        .expect("parses");
+    let mut session = ocd::ctrader::authorize(&url, &credentials, None)
+        .await
+        .expect("handshake");
+    assert_eq!(session.account.trader_login, 4292228);
+    session.heartbeat().await.expect("heartbeat");
+    session.heartbeat().await.expect("heartbeat");
+    // The fake answers on its own task: give it a moment to record the frames.
+    for _ in 0..50 {
+        if fake.frames().len() == 5 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(fake.frames(), [2100, 2149, 2102, 51, 51]);
+}
+
+#[test]
+fn the_captured_fixtures_parse() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/ctrader");
+    let read = |name: &str| -> String {
+        std::fs::read_to_string(dir.join(name))
+            .unwrap_or_else(|error| panic!("fixtures/ctrader/{name}: {error}"))
+    };
+
+    // The token-bearing messages are never kept: no fixture may carry one.
+    for name in [
+        "app-auth-res.json",
+        "account-list-res.json",
+        "account-auth-res.json",
+        "error-res.json",
+    ] {
+        let text = read(name);
+        for key in ["accessToken", "refreshToken", "clientSecret"] {
+            assert!(!text.contains(key), "fixtures/ctrader/{name} carries {key}");
+        }
+    }
+
+    let app: Value = serde_json::from_str(&read("app-auth-res.json")).expect("app auth");
+    assert!(app.is_object(), "{app}");
+
+    let list: Value = serde_json::from_str(&read("account-list-res.json")).expect("account list");
+    let accounts: Vec<ocd::ctrader::TraderAccount> =
+        serde_json::from_value(list["ctidTraderAccount"].clone()).expect("accounts");
+    assert!(!accounts.is_empty(), "{list}");
+    assert!(accounts
+        .iter()
+        .all(|account| account.ctid_trader_account_id > 0));
+    // The feed reads a demo account, so at least one must be demo.
+    assert!(
+        accounts.iter().any(|account| !account.is_live),
+        "{accounts:?}"
+    );
+    assert!(accounts
+        .iter()
+        .all(|account| !account.broker_title_short.is_empty()));
+
+    let auth: Value = serde_json::from_str(&read("account-auth-res.json")).expect("account auth");
+    assert!(auth.is_object(), "{auth}");
+
+    let error: Value = serde_json::from_str(&read("error-res.json")).expect("error");
+    let code = error["errorCode"].as_str().expect("errorCode");
+    assert_eq!(code, "CH_ACCESS_TOKEN_INVALID", "{error}");
+    assert!(!error["description"].as_str().unwrap_or_default().is_empty());
 }

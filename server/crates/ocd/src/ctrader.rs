@@ -20,6 +20,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
+/// The proxy drops an idle socket, so the feed sends a heartbeat this often
+/// (docs/CTRADER.md → heartbeat).
+pub const HEARTBEAT_EVERY: Duration = Duration::from_secs(10);
+
 /// Payload types this module uses; the numbers are from
 /// `openapi-proto-messages`, never derived from a neighbour.
 pub mod payload {
@@ -264,6 +268,9 @@ pub enum Error {
     Timeout(&'static str),
     /// The stored credential is not usable.
     BadCredential(String),
+    /// The refresh token was refused: only the owner can fix this by
+    /// re-authorizing, so the feed must stop instead of retrying.
+    Reauthorize(String),
 }
 
 impl fmt::Display for Error {
@@ -279,6 +286,9 @@ impl fmt::Display for Error {
             Self::NoAccount(login) => write!(f, "the token cannot see account {login}"),
             Self::Timeout(what) => write!(f, "cTrader: no {what} in time"),
             Self::BadCredential(why) => write!(f, "the cTrader credential is unusable: {why}"),
+            Self::Reauthorize(why) => {
+                write!(f, "ctrader token expired, re-authorize ({why})")
+            }
         }
     }
 }
@@ -290,6 +300,11 @@ impl Error {
     /// reconnect.
     pub fn is_token_expired(&self) -> bool {
         matches!(self, Self::Refused { code, .. } if code.contains("TOKEN"))
+    }
+
+    /// The refresh token is dead: stop and ask the owner, do not retry.
+    pub fn is_reauthorize(&self) -> bool {
+        matches!(self, Self::Reauthorize(_))
     }
 
     pub fn is_rate_limited(&self) -> bool {
@@ -401,6 +416,12 @@ impl Connection {
         }
     }
 
+    /// `51 ProtoHeartbeatEvent`, empty payload: keeps the proxy from dropping
+    /// an otherwise idle socket.
+    pub async fn send_heartbeat(&mut self) -> Result<(), Error> {
+        self.send(payload::HEARTBEAT, json!({})).await.map(|_| ())
+    }
+
     pub async fn close(mut self) {
         let _ = self.socket.close(None).await;
     }
@@ -426,6 +447,13 @@ pub struct Session {
     pub accounts: Vec<TraderAccount>,
     pub tokens: Tokens,
     pub expires_at: Option<i64>,
+}
+
+impl Session {
+    /// One heartbeat on the authenticated socket (docs/CTRADER.md → heartbeat).
+    pub async fn heartbeat(&mut self) -> Result<(), Error> {
+        self.connection.send_heartbeat().await
+    }
 }
 
 async fn account_list(
@@ -470,7 +498,7 @@ pub async fn authorize(
     let accounts = match account_list(&mut connection, &tokens.access_token).await {
         Ok(accounts) => accounts,
         Err(error) if error.is_token_expired() => {
-            let fresh = refresh(&mut connection, &tokens, save.as_ref()).await?;
+            let fresh = renew(&mut connection, &tokens, save.as_ref()).await?;
             tokens = fresh.0;
             expires_at = fresh.1;
             account_list(&mut connection, &tokens.access_token).await?
@@ -488,7 +516,7 @@ pub async fn authorize(
     {
         Ok(()) => {}
         Err(error) if error.is_token_expired() => {
-            let fresh = refresh(&mut connection, &tokens, save.as_ref()).await?;
+            let fresh = renew(&mut connection, &tokens, save.as_ref()).await?;
             tokens = fresh.0;
             expires_at = fresh.1;
             account_auth(
@@ -555,6 +583,21 @@ async fn account_auth(
         )
         .await
         .map(|_| ())
+}
+
+/// [`refresh`] for the handshake: a refusal means the refresh token is dead,
+/// which is the owner's problem (re-authorize), never a retry loop. A socket
+/// failure stays a socket failure.
+async fn renew(
+    connection: &mut Connection,
+    tokens: &Tokens,
+    save: Option<&SaveTokens>,
+) -> Result<(Tokens, Option<i64>), Error> {
+    match refresh(connection, tokens, save).await {
+        Err(error @ Error::Socket(_)) => Err(error),
+        Err(error) => Err(Error::Reauthorize(error.to_string())),
+        fresh => fresh,
+    }
 }
 
 /// `2173` → the new pair and its expiry. Saved before it is returned: the old

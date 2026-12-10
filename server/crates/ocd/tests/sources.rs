@@ -259,6 +259,9 @@ async fn no_response_log_or_audit_line_contains_a_field_value() {
         .try_init();
 
     let (state, store) = state().await;
+    // The ctrader test below must not reach the real venue: a closed local port
+    // answers the socket and the claim stays hermetic.
+    state.set_ctrader_url("ws://127.0.0.1:9");
     let token = login(&state).await;
 
     let (status, row) = create(
@@ -306,8 +309,8 @@ async fn no_response_log_or_audit_line_contains_a_field_value() {
             format!("/api/sources/{id}"),
             Some(json!({ "label": "Renamed" })),
         ),
-        // The ctrader kind has no connection test yet (50.1), so this answers
-        // without reaching a venue: the grep stays hermetic.
+        // The ctrader row is tested too (31.2): the handshake fails at the
+        // closed port, and neither the answer nor the log may hold its secret.
         (
             Method::POST,
             format!("/api/sources/{pepperstone}/test"),

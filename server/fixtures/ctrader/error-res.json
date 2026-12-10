@@ -1,0 +1,4 @@
+{
+  "description": "Invalid access token",
+  "errorCode": "CH_ACCESS_TOKEN_INVALID"
+}

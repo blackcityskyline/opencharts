@@ -334,6 +334,69 @@ pub fn field<'a>(fields: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     fields.get(key).and_then(Value::as_str).map(str::trim)
 }
 
+/// Rewrite one row's encrypted credential (31.2). The whole field object is
+/// replaced, so a refresh keeps the client id, secret and login the form wrote
+/// and only swaps the pair. The old secret row is deleted; a failure to delete
+/// is logged, not fatal — the fresh one is already in place.
+async fn store_fields(
+    state: &AppState,
+    owner: &str,
+    id: &str,
+    fields: Map<String, Value>,
+) -> Result<(), String> {
+    let store = state
+        .secrets()
+        .ok_or_else(|| "the secret store is not configured (OCD_MASTER_KEY_FILE)".to_owned())?;
+    let current = one(&state.pool, owner, id)
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "the source row is gone".to_owned())?;
+    let fresh = store
+        .put(&Value::Object(fields).to_string())
+        .await
+        .map_err(|error| error.to_string())?;
+    sqlx::query("UPDATE sources SET secret_id = ?, updated_at = ? WHERE owner = ? AND id = ?")
+        .bind(&fresh)
+        .bind(now_seconds())
+        .bind(owner)
+        .bind(id)
+        .execute(&state.pool)
+        .await
+        .map_err(|error| error.to_string())?;
+    if let Some(old) = current.secret_id {
+        if let Err(error) = store.delete(&old).await {
+            tracing::warn!(%error, "the replaced source secret could not be deleted");
+        }
+    }
+    Ok(())
+}
+
+/// The refresh callback of one row: the new pair is written into the row's
+/// secret **before** the caller uses it, because the old pair is already dead
+/// on the server (docs/CTRADER.md → token refresh).
+pub fn token_saver(state: AppState, owner: String, id: String) -> crate::ctrader::SaveTokens {
+    std::sync::Arc::new(move |tokens, expires_at| {
+        let state = state.clone();
+        let owner = owner.clone();
+        let id = id.clone();
+        Box::pin(async move {
+            let current = one(&state.pool, &owner, &id)
+                .await
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "the source row is gone".to_owned())?;
+            let mut fields = credential(&state, &current)
+                .await?
+                .ok_or_else(|| "the source has no credential to update".to_owned())?;
+            fields.insert("access_token".to_owned(), json!(tokens.access_token));
+            fields.insert("refresh_token".to_owned(), json!(tokens.refresh_token));
+            if let Some(expires_at) = expires_at {
+                fields.insert("expires_at".to_owned(), json!(expires_at));
+            }
+            store_fields(&state, &owner, &id, fields).await
+        })
+    })
+}
+
 /// The wire shape: no `secret_id`, only whether one exists.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -746,18 +809,49 @@ pub struct Probe {
     pub detail: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// What the row's `status` becomes; never part of the response.
+    #[serde(skip)]
+    pub status: &'static str,
+}
+
+impl Probe {
+    fn passed(detail: String) -> Self {
+        Self {
+            ok: true,
+            detail: Some(detail),
+            error: None,
+            status: "ok",
+        }
+    }
+
+    fn failed(error: String) -> Self {
+        Self {
+            ok: false,
+            detail: None,
+            error: Some(error),
+            status: "failed",
+        }
+    }
+
+    /// The refresh token is dead: the status says what the owner must do, and
+    /// the feed of 31.4 stops on it instead of reconnecting.
+    fn reauthorize(error: String) -> Self {
+        Self {
+            ok: false,
+            detail: None,
+            error: Some(error),
+            status: "ctrader token expired, re-authorize",
+        }
+    }
 }
 
 /// A keyed kind answers its own reachability question; a public venue has
 /// nothing to test, so it says so instead of faking a call. The answer never
 /// repeats a field value — only the venue's own words.
-pub async fn probe(kind: &Kind, fields: &Map<String, Value>) -> Probe {
-    match kind.id {
-        "binance" | "bybit" => Probe {
-            ok: true,
-            detail: Some("public market data: no key to test".to_owned()),
-            error: None,
-        },
+pub async fn probe(state: &AppState, row: &SourceRow, fields: &Map<String, Value>) -> Probe {
+    let kind = row.kind.as_str();
+    match kind {
+        "binance" | "bybit" => Probe::passed("public market data: no key to test".to_owned()),
         "oanda" => {
             let credentials = crate::oanda::Credentials::new(
                 field(fields, "token").unwrap_or_default(),
@@ -771,24 +865,37 @@ pub async fn probe(kind: &Kind, fields: &Map<String, Value>) -> Probe {
             );
             let source = crate::source::OandaSource::new(client);
             match crate::source::MarketSource::instruments(&source).await {
-                Ok(list) => Probe {
-                    ok: true,
-                    detail: Some(format!("{} instruments", list.len())),
-                    error: None,
-                },
-                Err(error) => Probe {
-                    ok: false,
-                    detail: None,
-                    error: Some(error),
-                },
+                Ok(list) => Probe::passed(format!("{} instruments", list.len())),
+                Err(error) => Probe::failed(error),
             }
         }
-        // The cTrader handshake needs the client of 31.2/50.1.
-        other => Probe {
-            ok: false,
-            detail: None,
-            error: Some(format!("{other} has no connection test yet")),
-        },
+        "ctrader" => crate::sources::ctrader_probe(state, row, fields).await,
+        other => Probe::failed(format!("{other} has no connection test yet")),
+    }
+}
+
+/// The cTrader handshake (31.2) behind the Test button: app auth, the account
+/// list, the pick and the account auth. A refreshed pair is written into the
+/// row's secret before it is used, exactly like the account test of 50.1.
+async fn ctrader_probe(state: &AppState, row: &SourceRow, fields: &Map<String, Value>) -> Probe {
+    let mut fields = fields.clone();
+    // The registry keeps the environment in the row; the credential object
+    // carries it among its fields.
+    fields.insert("environment".to_owned(), json!(row.environment));
+    let credentials = match crate::ctrader::Credentials::from_fields(&fields) {
+        Ok(credentials) => credentials,
+        Err(error) => return Probe::failed(error),
+    };
+    let url = state.ctrader_url(credentials.environment);
+    let save = token_saver(state.clone(), owner(), row.id.clone());
+    match crate::ctrader::authorize(&url, &credentials, Some(save)).await {
+        Ok(session) => Probe::passed(format!(
+            "{} accounts, using {}",
+            session.accounts.len(),
+            session.account.trader_login
+        )),
+        Err(error) if error.is_reauthorize() => Probe::reauthorize(error.to_string()),
+        Err(error) => Probe::failed(error.to_string()),
     }
 }
 
@@ -809,9 +916,9 @@ pub async fn test(
         .await
         .map_err(bad)?
         .unwrap_or_default();
-    let result = probe(kind, &fields).await;
+    let result = probe(&state, &current, &fields).await;
     sqlx::query("UPDATE sources SET status = ?, updated_at = ? WHERE owner = ? AND id = ?")
-        .bind(if result.ok { "ok" } else { "failed" })
+        .bind(result.status)
         .bind(now_seconds())
         .bind(&owner)
         .bind(&id)

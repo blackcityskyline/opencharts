@@ -2,12 +2,11 @@ use std::{net::SocketAddr, process::ExitCode, time::Duration, time::Instant};
 
 use ocd::{config::Config, db, wiring, AppState};
 use tokio::net::TcpListener;
-use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> ExitCode {
     tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .with_env_filter(ocd::log_filter())
         .init();
     match run().await {
         Ok(()) => ExitCode::SUCCESS,

@@ -75,6 +75,11 @@ the port follows.
 
 ### Database
 
+Logging is `RUST_LOG`, default `info`. The `tungstenite` crate prints every
+WebSocket frame at TRACE, and the cTrader application-auth frame carries the
+client secret, so `log_filter()` pins that crate to `info` even when the global
+level is `trace`; the rest of the server keeps the requested level.
+
 WAL, `synchronous=NORMAL`, `busy_timeout=5s`. Two pools: one writer
 (`max_connections=1`) and four readers with `query_only=ON`, 2 MB of page cache
 each and no mmap. Statistics, archive candles, journal list/stats, export and
@@ -298,7 +303,12 @@ deployment without `OCD_MASTER_KEY_FILE`, runs on.
 
 `POST /api/sources/:id/test` answers `{ok, detail?, error?}`. A public venue
 says there is no key to test; `oanda` fetches the instrument list; `ctrader`
-needs the client of 50.1.
+runs the handshake of 31.2 (app auth, account list, account auth) and reports
+the accounts it can see. An expired access token is refreshed in protocol and
+the fresh pair is written into the row's secret **before** it is used, so a
+restart keeps it without the owner editing anything. A refused refresh token is
+not retried: the row's status becomes `ctrader token expired, re-authorize` and
+the feed waits for an edit.
 
 The row's `status` is what the feed found out: `new` (never started), `ok`
 (the instrument list landed), `unreachable` (transient, retried with the
