@@ -6,7 +6,7 @@ use std::sync::{
 };
 
 use ocd::{
-    calendar::{parse_feed, query, upsert, CalendarService, Fetcher},
+    calendar::{parse_feed, parse_month_page, query, upsert, CalendarService, Fetcher},
     db::open_memory,
 };
 
@@ -152,4 +152,142 @@ async fn a_429_starts_the_hour_backoff() {
         .await
         .expect("count");
     assert_eq!(count, 0);
+}
+
+const MONTH: &str = include_str!("../../../fixtures/calendar/ff_calendar_dec2026_trimmed.html");
+
+#[test]
+fn parses_the_trimmed_month_page() {
+    let events = parse_month_page(MONTH).expect("the trimmed page parses");
+    assert!(events.len() >= 60, "{}", events.len());
+
+    // A real `All` currency event: the month page has what the week lacked.
+    let all = events
+        .iter()
+        .find(|event| event.currency == "All")
+        .expect("an All currency event");
+    assert_eq!(all.title, "G20 Meetings");
+    assert_eq!(all.source, "month");
+    assert_eq!(all.ts_kind, "tentative");
+
+    // The page's own word for a whole-day event.
+    let holiday = events
+        .iter()
+        .find(|event| event.ts_kind == "all_day" && event.impact == "holiday")
+        .expect("a masked all-day holiday");
+    assert_eq!(holiday.title, "Italian Bank Holiday");
+
+    // Every field, including the one the week does not carry.
+    let filled = events
+        .iter()
+        .find(|event| !event.actual.is_empty() && !event.forecast.is_empty())
+        .expect("an event with values");
+    assert!(filled.ts > 1_700_000_000);
+    assert!(!filled.previous.is_empty());
+}
+
+#[tokio::test]
+async fn a_late_actual_fills_in_once() {
+    let pool = open_memory().await.expect("db");
+    let page = parse_month_page(MONTH).expect("fixture");
+    let filled = page
+        .iter()
+        .find(|event| !event.actual.is_empty())
+        .expect("an event with an actual")
+        .clone();
+    let mut missing = filled.clone();
+    missing.actual.clear();
+    missing.forecast.clear();
+    upsert(&pool, &[missing]).await.expect("seed");
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let fetch: Fetcher = Arc::new(move |_url| {
+        let calls = calls.clone();
+        let body = MONTH.to_owned();
+        Box::pin(async move {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Ok((200, body))
+        })
+    });
+    let service = CalendarService::with_fetcher(fetch);
+
+    // One minute after the event.
+    let wrote = service
+        .poll_actuals_at(&pool, filled.ts + 60)
+        .await
+        .expect("poll");
+    assert!(wrote > 0);
+    let rows = query(
+        &pool,
+        filled.ts,
+        filled.ts + 1,
+        std::slice::from_ref(&filled.currency),
+        &[],
+    )
+    .await
+    .expect("row");
+    assert_eq!(rows[0].actual, filled.actual);
+    assert_eq!(rows[0].forecast, filled.forecast);
+
+    // The same minute is not read twice.
+    let wrote = service
+        .poll_actuals_at(&pool, filled.ts + 61)
+        .await
+        .expect("second poll");
+    assert_eq!(wrote, 0);
+}
+
+#[tokio::test]
+async fn the_poll_schedule_reads_at_most_once_a_minute() {
+    let pool = open_memory().await.expect("db");
+    let page = parse_month_page(MONTH).expect("fixture");
+    // An event the page itself leaves blank, so it stays due on every tick.
+    let event = page
+        .iter()
+        .find(|event| {
+            event.actual.is_empty()
+                && event.forecast.is_empty()
+                && event.previous.is_empty()
+                && event.ts_kind == "time"
+        })
+        .expect("a blank event")
+        .clone();
+    upsert(&pool, std::slice::from_ref(&event))
+        .await
+        .expect("seed");
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = calls.clone();
+    let fetch: Fetcher = Arc::new(move |_url| {
+        let calls = counted.clone();
+        let body = MONTH.to_owned();
+        Box::pin(async move {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Ok((200, body))
+        })
+    });
+    let service = CalendarService::with_fetcher(fetch);
+    let ts = event.ts;
+
+    // 1 minute: the first read.
+    assert!(service.poll_actuals_at(&pool, ts + 60).await.expect("1m") > 0);
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    // The same minute cannot read again.
+    assert_eq!(
+        service.poll_actuals_at(&pool, ts + 61).await.expect("1m+1"),
+        0
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    // 3 minutes: the second read.
+    assert!(service.poll_actuals_at(&pool, ts + 180).await.expect("3m") > 0);
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    // 5 minutes: nothing scheduled, no read.
+    assert_eq!(
+        service.poll_actuals_at(&pool, ts + 300).await.expect("5m"),
+        0
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    // 10 minutes: the third read.
+    assert!(service.poll_actuals_at(&pool, ts + 600).await.expect("10m") > 0);
+    assert_eq!(calls.load(Ordering::Relaxed), 3);
 }

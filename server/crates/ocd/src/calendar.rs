@@ -336,6 +336,8 @@ pub struct CalendarService {
     fetch: Fetcher,
     last: Mutex<HashMap<String, i64>>,
     backoff_until: AtomicI64,
+    /// `(event id, poll minute)` already attempted; a restart may repeat one.
+    attempts: Mutex<std::collections::HashSet<(String, i64)>>,
 }
 
 impl CalendarService {
@@ -348,6 +350,7 @@ impl CalendarService {
             fetch,
             last: Mutex::new(HashMap::new()),
             backoff_until: AtomicI64::new(0),
+            attempts: Mutex::new(std::collections::HashSet::new()),
         }
     }
 
@@ -412,6 +415,217 @@ pub async fn supervise(state: AppState, every: Duration) {
         match service.refresh_week(&state.pool).await {
             Ok(count) => tracing::debug!("calendar feed wrote {count} rows"),
             Err(error) => tracing::warn!("calendar feed: {error}"),
+        }
+        tokio::time::sleep(every).await;
+    }
+}
+
+// ── Month pages (46.2) ──────────────────────────────────────────────────
+//
+// One page is a month of events, ~1.6 MB. The page keeps them in a JSON array
+// (`calendarComponentStates[1] = { days: [...] }`), each event carrying the
+// `actual` value the weekly feeds never publish. Only the `dateline` (UTC
+// seconds) is used for the time; `timeLabel` is in the reader's zone.
+
+/// `dec.2026`, the spelling the site's own month links use.
+pub fn month_url(month: u32, year: i32) -> String {
+    const NAMES: [&str; 12] = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
+    let name = NAMES[(month.clamp(1, 12) - 1) as usize];
+    format!("{MONTH_URL}{name}.{year}")
+}
+
+fn month_of(ts: i64) -> (i32, u32) {
+    let at = DateTime::from_timestamp(ts, 0).unwrap_or_default();
+    use chrono::Datelike;
+    (at.year(), at.month())
+}
+
+/// The index just past the array that starts at `start`, balancing brackets
+/// outside strings.
+fn array_end(text: &str, start: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut depth = 0_i32;
+    let mut in_string = false;
+    let mut index = start;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if in_string {
+            if byte == b'\\' {
+                index += 2;
+                continue;
+            }
+            if byte == b'"' {
+                in_string = false;
+            }
+        } else if byte == b'"' {
+            in_string = true;
+        } else if byte == b'[' {
+            depth += 1;
+        } else if byte == b']' {
+            depth -= 1;
+            if depth == 0 {
+                return Some(index + 1);
+            }
+        }
+        index += 1;
+    }
+    None
+}
+
+/// The month page's events. A bot check or a site change is an error, never a
+/// silent empty month.
+pub fn parse_month_page(html: &str) -> Result<Vec<CalendarEvent>, String> {
+    const STATE: &str = "calendarComponentStates[1] = {";
+    let state = html.find(STATE).ok_or_else(|| {
+        "the page has no calendar data (a bot check, or the site changed)".to_owned()
+    })?;
+    let days = html[state..]
+        .find("days: [")
+        .map(|offset| state + offset + "days: [".len() - 1)
+        .ok_or_else(|| "the page has no calendar days".to_owned())?;
+    let end =
+        array_end(html, days).ok_or_else(|| "the calendar days array never ends".to_owned())?;
+    let list: Vec<Value> = serde_json::from_str(&html[days..end])
+        .map_err(|_| "the calendar days array is not JSON".to_owned())?;
+
+    let mut events = Vec::new();
+    for day in &list {
+        let Some(rows) = day.get("events").and_then(Value::as_array) else {
+            continue;
+        };
+        for row in rows {
+            let title = text(row.get("name"));
+            let currency = text(row.get("currency"));
+            let at = row.get("dateline").and_then(Value::as_i64);
+            let impact = impact_of(&text(row.get("impactName")));
+            let (Some(at), Some(impact)) = (at, impact) else {
+                continue;
+            };
+            if title.is_empty() || currency.is_empty() {
+                continue;
+            }
+            let masked = row.get("timeMasked").and_then(Value::as_bool) == Some(true);
+            let label = text(row.get("timeLabel"));
+            let mut event = event(at, &currency, &title, impact, "month");
+            event.ts_kind = if masked {
+                masked_kind(&label).to_owned()
+            } else {
+                "time".to_owned()
+            };
+            event.forecast = text(row.get("forecast"));
+            event.previous = text(row.get("previous"));
+            event.actual = text(row.get("actual"));
+            events.push(event);
+        }
+    }
+    if events.is_empty() {
+        return Err("the page's calendar has no events".to_owned());
+    }
+    events.sort_by(|a, b| a.ts.cmp(&b.ts).then_with(|| a.title.cmp(&b.title)));
+    Ok(events)
+}
+
+/// How long after an event its month page is read, in minutes.
+pub const ACTUAL_POLLS_MINUTES: [i64; 4] = [1, 3, 10, 30];
+
+impl CalendarService {
+    /// One month page at most per minute, and only while a passed event still
+    /// has no `actual`. Returns how many rows the page wrote.
+    pub async fn poll_actuals(&self, pool: &SqlitePool) -> Result<usize, String> {
+        self.poll_actuals_at(pool, now_seconds()).await
+    }
+
+    pub async fn poll_actuals_at(&self, pool: &SqlitePool, now: i64) -> Result<usize, String> {
+        if self.backing_off(now) {
+            return Ok(0);
+        }
+        // At most one page read per minute overall.
+        {
+            let last = self.last.lock().await;
+            if last.get("month").is_some_and(|at| now - at < MIN_GAP_SECS) {
+                return Ok(0);
+            }
+        }
+        let rows = sqlx::query_as::<_, (String, i64)>(
+            "SELECT id, ts FROM calendar_events \
+             WHERE actual = '' AND ts <= ? AND ts >= ? ORDER BY ts ASC LIMIT 200",
+        )
+        .bind(now - 60)
+        .bind(now - 24 * 60 * 60)
+        .fetch_all(pool)
+        .await
+        .map_err(|error| error.to_string())?;
+
+        let mut due: Vec<(i64, String, (i32, u32))> = Vec::new();
+        {
+            let attempts = self.attempts.lock().await;
+            for (id, ts) in rows {
+                let elapsed = (now - ts) / 60;
+                let target = ACTUAL_POLLS_MINUTES
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|minute| *minute <= elapsed);
+                let Some(target) = target else { continue };
+                if attempts.contains(&(id.clone(), target)) {
+                    continue;
+                }
+                due.push((ts, id, month_of(ts)));
+            }
+        }
+        if due.is_empty() {
+            return Ok(0);
+        }
+        // Read the newest month first; events cluster there.
+        due.sort_by_key(|event| std::cmp::Reverse(event.0));
+        let (_, _, (year, month)) = due[0];
+        self.last.lock().await.insert("month".to_owned(), now);
+        let url = month_url(month, year);
+        let (status, body) = (self.fetch)(url).await?;
+        if status == 429 || status == 403 {
+            self.backoff_until
+                .store(now + BACKOFF_SECS, Ordering::Relaxed);
+            return Err(format!(
+                "the month page answered {status}; the job stops for an hour"
+            ));
+        }
+        if status != 200 {
+            return Err(format!("the month page answered HTTP {status}"));
+        }
+        let events = parse_month_page(&body)?;
+        let written = upsert(pool, &events)
+            .await
+            .map_err(|error| error.to_string())?;
+        // Only this month was read; the other due events keep their schedule.
+        let mut attempts = self.attempts.lock().await;
+        for (ts, id, _) in &due {
+            if month_of(*ts) == (year, month) {
+                let elapsed = (now - ts) / 60;
+                if let Some(target) = ACTUAL_POLLS_MINUTES
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|minute| *minute <= elapsed)
+                {
+                    attempts.insert((id.clone(), target));
+                }
+            }
+        }
+        Ok(written as usize)
+    }
+}
+
+/// Polls actual values every 30 s; four reads per event, at most one page per
+/// minute. The weekly feed keeps its own 30-minute supervisor.
+pub async fn supervise_actuals(state: AppState, every: Duration) {
+    let service = CalendarService::new();
+    loop {
+        match service.poll_actuals(&state.pool).await {
+            Ok(0) => {}
+            Ok(count) => tracing::debug!("calendar actuals updated {count} rows"),
+            Err(error) => tracing::warn!("calendar actuals: {error}"),
         }
         tokio::time::sleep(every).await;
     }

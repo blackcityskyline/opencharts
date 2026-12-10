@@ -87,6 +87,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             state.clone(),
             Duration::from_secs(30 * 60),
         ));
+        tokio::spawn(ocd::calendar::supervise_actuals(
+            state.clone(),
+            Duration::from_secs(30),
+        ));
     }
 
     if let Some(client) = wiring::oanda_client(&config) {
