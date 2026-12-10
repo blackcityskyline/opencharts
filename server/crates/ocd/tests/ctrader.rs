@@ -135,6 +135,8 @@ struct Fake {
     /// `2147` right after the spot subscription: the account session died
     /// under the live feed.
     invalidate_on_subscribe: Arc<Mutex<bool>>,
+    /// The last `2137` payload: the window and the count the client asked for.
+    trendbars: Arc<Mutex<Option<Value>>>,
 }
 
 impl Fake {
@@ -145,6 +147,7 @@ impl Fake {
             accept: accept.to_owned(),
             refuse_refresh: false,
             invalidate_on_subscribe: Arc::default(),
+            trendbars: Arc::default(),
         }
     }
 
@@ -162,6 +165,14 @@ impl Fake {
 
     fn frames(&self) -> Vec<u16> {
         self.frames.lock().expect("frames").clone()
+    }
+
+    fn trendbar_request(&self) -> Value {
+        self.trendbars
+            .lock()
+            .expect("request")
+            .clone()
+            .expect("no 2137 request")
     }
 
     fn tokens(&self) -> Vec<String> {
@@ -265,6 +276,36 @@ async fn converse(mut socket: WebSocket, fake: Fake) {
                     "tokenType": "bearer"
                 }),
             ),
+            2137 => {
+                *fake.trendbars.lock().expect("request") = Some(payload.clone());
+                (
+                    2138,
+                    json!({
+                        "ctidTraderAccountId": 4242,
+                        "period": 9,
+                        "symbolId": 1,
+                        "hasMore": false,
+                        "trendbar": [
+                            {
+                                "volume": 42,
+                                "low": 109875433,
+                                "deltaOpen": 100,
+                                "deltaClose": 200,
+                                "deltaHigh": 300,
+                                "utcTimestampInMinutes": 29000000
+                            },
+                            {
+                                "volume": 7,
+                                "low": 109900000,
+                                "deltaOpen": 0,
+                                "deltaClose": 500,
+                                "deltaHigh": 900,
+                                "utcTimestampInMinutes": 29000060
+                            }
+                        ]
+                    }),
+                )
+            }
             2114 => (
                 2115,
                 json!({
@@ -295,35 +336,6 @@ async fn converse(mut socket: WebSocket, fake: Fake) {
                     "symbol": [
                         { "symbolId": 1, "digits": 5, "pipPosition": 4, "lotSize": 10000000 },
                         { "symbolId": 2, "digits": 2, "pipPosition": 1, "lotSize": 100 }
-                    ]
-                }),
-            ),
-            2137 => (
-                2138,
-                json!({
-                    "ctidTraderAccountId": 4242,
-                    "period": "H1",
-                    "symbolId": 1,
-                    "hasMore": false,
-                    "trendbar": [
-                        {
-                            "volume": 42,
-                            "period": "H1",
-                            "low": 109875433,
-                            "deltaOpen": 100,
-                            "deltaClose": 200,
-                            "deltaHigh": 300,
-                            "utcTimestampInMinutes": 29000000
-                        },
-                        {
-                            "volume": 7,
-                            "period": "H1",
-                            "low": 109900000,
-                            "deltaOpen": 0,
-                            "deltaClose": 500,
-                            "deltaHigh": 900,
-                            "utcTimestampInMinutes": 29000060
-                        }
                     ]
                 }),
             ),
@@ -941,6 +953,12 @@ async fn symbols_and_candles_come_from_the_fake_venue() {
     // An unknown timeframe is refused before any request leaves.
     assert!(ocd::ctrader::period("3h").is_none());
     assert!(ocd::ctrader::period("1h").is_some());
+    // A `limit`-only request asks for that many bars: 100 H1 is 100 hours,
+    // not the 24 that used to give 23 bars (31.5).
+    assert_eq!(ocd::ctrader::timeframe_minutes("1h"), Some(60));
+    assert_eq!(ocd::ctrader::timeframe_minutes("1m"), Some(1));
+    assert_eq!(ocd::ctrader::timeframe_minutes("1d"), Some(1440));
+    assert_eq!(ocd::ctrader::timeframe_minutes("3h"), None);
 }
 
 #[test]
@@ -1152,6 +1170,31 @@ async fn a_refused_refresh_stops_the_feed_with_the_reauth_status() {
     );
     // One handshake, one refused refresh: no retry storm inside the client.
     assert_eq!(fake.frames(), [2100, 2149, 2173]);
+}
+
+#[tokio::test]
+async fn a_limit_only_candle_request_asks_for_that_many_bars() {
+    use ocd::source::MarketSource;
+
+    let (fake, url) = Fake::start(ACCESS).await;
+    let source = ctrader_source(&url).await;
+    let to_ms = 1_742_000_000_000;
+    let candles = source
+        .candles(ocd::oanda::CandleRequest {
+            instrument: "EURUSD".to_owned(),
+            timeframe: "1h".to_owned(),
+            limit: Some(100),
+            from_ms: None,
+            to_ms: Some(to_ms),
+        })
+        .await
+        .expect("candles");
+    assert!(candles.len() <= 2, "{candles:?}");
+    let request = fake.trendbar_request();
+    assert_eq!(request["period"], json!("H1"));
+    assert_eq!(request["count"], json!(100));
+    let from = request["fromTimestamp"].as_i64().expect("from");
+    assert_eq!(to_ms - from, 100 * 60 * 60_000, "100 H1 bars of history");
 }
 
 #[tokio::test]

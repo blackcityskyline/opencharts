@@ -687,6 +687,29 @@ pub fn period(timeframe: &str) -> Option<&'static str> {
     })
 }
 
+/// How long one bar of this timeframe covers, in minutes. A `limit`-only
+/// request (the smoke check, a script) needs a window: 24 hours used to give
+/// 23 H1 bars instead of the 100 asked for (31.5).
+pub fn timeframe_minutes(timeframe: &str) -> Option<i64> {
+    let name = period(timeframe)?;
+    Some(match name {
+        "M1" => 1,
+        "M2" => 2,
+        "M3" => 3,
+        "M4" => 4,
+        "M5" => 5,
+        "M10" => 10,
+        "M15" => 15,
+        "M30" => 30,
+        "H1" => 60,
+        "H4" => 240,
+        "H12" => 720,
+        "D1" => 1440,
+        "W1" => 10_080,
+        _ => 43_200,
+    })
+}
+
 /// The chart ids this venue serves, for the unknown-timeframe error (26.8).
 pub const TIMEFRAMES: [&str; 14] = [
     "1m", "2m", "3m", "4m", "5m", "10m", "15m", "30m", "1h", "4h", "12h", "1d", "1w", "1M",
@@ -831,7 +854,11 @@ impl MarketSource for CtraderSource {
                 .symbol(&wanted)
                 .ok_or_else(|| format!("cTrader does not list {wanted}"))?;
             let to_ms = request.to_ms.unwrap_or_else(|| crate::now_seconds() * 1000);
-            let from_ms = request.from_ms.unwrap_or(to_ms - 86_400_000);
+            let limit = request.limit.unwrap_or(500);
+            let minutes = timeframe_minutes(&request.timeframe).unwrap_or(60);
+            let from_ms = request
+                .from_ms
+                .unwrap_or(to_ms - limit as i64 * minutes * 60_000);
             session
                 .trendbars(
                     info.symbol_id,
@@ -839,7 +866,7 @@ impl MarketSource for CtraderSource {
                     &request.timeframe,
                     from_ms,
                     to_ms,
-                    request.limit.unwrap_or(500),
+                    limit,
                 )
                 .await
                 .map_err(|error| error.to_string())
