@@ -322,6 +322,7 @@ export function TradingPage() {
 
           {/* Bottom Panel (Positions / Orders / Journal / Calendar / News) */}
           <BottomPanel
+            symbol={selectedSymbol}
             tab={bottomTab}
             onTabChange={setBottomTab}
             positions={positions}

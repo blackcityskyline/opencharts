@@ -1,4 +1,5 @@
 import {
+  CalendarDays,
   Camera,
   CandlestickChart,
   Crosshair,
@@ -11,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
+import { CALENDAR_IMPACTS } from "../../ocd/calendar.ts";
 import { sendTestNotification } from "../../ocd/alerts.ts";
 import type { Candle } from "../../adapter/types.ts";
 import { fetchArchiveStatus, type ArchiveStatus } from "../../ocd/archive.ts";
@@ -53,13 +55,22 @@ export interface ChartSettingsDialogProps {
   journal?: JournalTabProps;
 }
 
-type TabId = "appearance" | "colors" | "trading" | "events" | "challenge" | "data" | "journal";
+type TabId =
+  | "appearance"
+  | "colors"
+  | "trading"
+  | "events"
+  | "calendar"
+  | "challenge"
+  | "data"
+  | "journal";
 
 const TABS: Array<{ id: TabId; label: string; icon: ReactNode }> = [
   { id: "appearance", label: "Appearance", icon: <CandlestickChart className="h-3.5 w-3.5" /> },
   { id: "colors", label: "Colors", icon: <Palette className="h-3.5 w-3.5" /> },
   { id: "trading", label: "Trading", icon: <Crosshair className="h-3.5 w-3.5" /> },
   { id: "events", label: "Events", icon: <Newspaper className="h-3.5 w-3.5" /> },
+  { id: "calendar", label: "Calendar", icon: <CalendarDays className="h-3.5 w-3.5" /> },
   { id: "challenge", label: "Challenge", icon: <Target className="h-3.5 w-3.5" /> },
   { id: "data", label: "Data", icon: <Database className="h-3.5 w-3.5" /> },
   { id: "journal", label: "Journal", icon: <Camera className="h-3.5 w-3.5" /> },
@@ -98,6 +109,12 @@ const RESET_BY_TAB: Partial<Record<TabId, Partial<ChartPreferences>>> = {
     colorSlLine: "",
   },
   trading: { showBidLine: true, showAskLine: true, overlayPositionsOnChart: true },
+  calendar: {
+    calendarEnabled: true,
+    calendarShowOnChart: false,
+    calendarCurrencies: [],
+    calendarImpacts: ["high", "medium", "low", "holiday"],
+  },
   challenge: {
     challengeOverlay: true,
     challengeDailyLossLine: true,
@@ -523,6 +540,73 @@ export function NotificationTest() {
   );
 }
 
+export function CalendarTab({ prefs }: { prefs: ChartPreferences }) {
+  const set = updateChartPreferences;
+  const [draft, setDraft] = useState(() => prefs.calendarCurrencies.join(", "));
+
+  const saveCurrencies = () => {
+    const currencies = draft
+      .split(",")
+      .map((currency) => currency.trim().toUpperCase())
+      .filter((currency) => currency.length > 0);
+    set({ calendarCurrencies: currencies });
+  };
+
+  const toggleImpact = (impact: string, on: boolean) => {
+    const next = on
+      ? [...new Set([...prefs.calendarImpacts, impact])]
+      : prefs.calendarImpacts.filter((entry) => entry !== impact);
+    set({ calendarImpacts: next });
+  };
+
+  return (
+    <div>
+      <SectionTitle>Economic calendar</SectionTitle>
+      <ToggleRow
+        label="Calendar panel"
+        hint="The Calendar tab under the chart: the week ahead and the next high-impact release"
+        checked={prefs.calendarEnabled}
+        onChange={(v) => set({ calendarEnabled: v })}
+      />
+      <ToggleRow
+        label="Show on chart"
+        hint="Bubbles on the time axis at each release"
+        checked={prefs.calendarShowOnChart}
+        disabled={!prefs.calendarEnabled}
+        onChange={(v) => set({ calendarShowOnChart: v })}
+      />
+      <SectionTitle>Currencies</SectionTitle>
+      <input
+        aria-label="Calendar currencies"
+        value={draft}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={saveCurrencies}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            saveCurrencies();
+            event.currentTarget.blur();
+          }
+        }}
+        placeholder="EUR, USD (blank = the active symbol)"
+        className="w-full rounded border border-border bg-background px-2 py-1 text-xs text-foreground"
+      />
+      <p className="mt-1 text-[10px] text-muted-foreground">
+        Blank follows the active symbol's currencies.
+      </p>
+      <SectionTitle>Impact</SectionTitle>
+      {CALENDAR_IMPACTS.map((impact) => (
+        <ToggleRow
+          key={impact}
+          label={impact.charAt(0).toUpperCase() + impact.slice(1)}
+          checked={prefs.calendarImpacts.includes(impact)}
+          disabled={!prefs.calendarEnabled}
+          onChange={(v) => toggleImpact(impact, v)}
+        />
+      ))}
+    </div>
+  );
+}
+
 function TradingTab({ prefs }: { prefs: ChartPreferences }) {
   const set = updateChartPreferences;
   return (
@@ -749,6 +833,7 @@ function TabBody({
   if (tab === "appearance") return <AppearanceTab prefs={props.prefs} />;
   if (tab === "colors") return <ColorsTab prefs={props.prefs} isDark={props.isDark} />;
   if (tab === "trading") return <TradingTab prefs={props.prefs} />;
+  if (tab === "calendar") return <CalendarTab prefs={props.prefs} />;
   if (tab === "data") return <DataTab />;
   if (tab === "journal") return <JournalTab {...props.journal} />;
   if (tab === "events") {

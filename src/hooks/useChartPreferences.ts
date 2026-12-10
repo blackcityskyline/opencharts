@@ -66,6 +66,15 @@ export interface ChartPreferences {
   challengeDailyLossLine: boolean;
   challengeMaxDrawdownLine: boolean;
   challengeProfitTargetLine: boolean;
+  // ── Economic calendar (46.4) ──
+  /** The panel and its data; off means both are hidden. */
+  calendarEnabled: boolean;
+  /** Bubbles on the chart's time axis (46.5). */
+  calendarShowOnChart: boolean;
+  /** Currencies to show; empty means "the active symbol's currencies". */
+  calendarCurrencies: string[];
+  /** Impact levels kept, high first. */
+  calendarImpacts: string[];
 }
 
 type TraderPrefs = Record<string, string>;
@@ -113,6 +122,10 @@ const DEFAULT_CHART_PREFS: ChartPreferences = {
   challengeDailyLossLine: false,
   challengeMaxDrawdownLine: false,
   challengeProfitTargetLine: false,
+  calendarEnabled: true,
+  calendarShowOnChart: false,
+  calendarCurrencies: [],
+  calendarImpacts: ["high", "medium", "low", "holiday"],
 };
 
 /** Boolean preference keys read straight through `toBool` with their default. */
@@ -133,6 +146,8 @@ const BOOL_PREF_KEYS = [
   "challengeDailyLossLine",
   "challengeMaxDrawdownLine",
   "challengeProfitTargetLine",
+  "calendarEnabled",
+  "calendarShowOnChart",
   "chartTemplateAutosave",
 ] as const;
 
@@ -247,6 +262,14 @@ export function getChartPreferencesFromStorage(): ChartPreferences {
   result.magnetMode =
     toMagnetMode(prefs.magnetMode) ?? (toBool(prefs.drawingMagnet, false) ? "weak" : "none");
   result.activePlugins = toStringArray(prefs.activePlugins, DEFAULT_CHART_PREFS.activePlugins);
+  result.calendarCurrencies = toStringArray(
+    prefs.calendarCurrencies,
+    DEFAULT_CHART_PREFS.calendarCurrencies,
+  ).map((currency) => currency.trim().toUpperCase());
+  result.calendarImpacts = toStringArray(
+    prefs.calendarImpacts,
+    DEFAULT_CHART_PREFS.calendarImpacts,
+  ).filter((impact) => ["low", "medium", "high", "holiday"].includes(impact));
   const step = Number(prefs.timeAxisStepMinutes);
   result.timeAxisStepMinutes = Number.isFinite(step) && step > 0 ? step : 0;
   return result;
