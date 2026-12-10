@@ -13,12 +13,14 @@
 //! A refresh invalidates the old pair on the server, so the new one is handed
 //! to `SaveTokens` **before** it is used.
 
-use std::{fmt, time::Duration};
+use std::{collections::HashMap, fmt, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
+
+use crate::oanda::{Candle, Instrument, Symbol};
 
 /// The proxy drops an idle socket, so the feed sends a heartbeat this often
 /// (docs/CTRADER.md → heartbeat).
@@ -28,6 +30,12 @@ pub const HEARTBEAT_EVERY: Duration = Duration::from_secs(10);
 /// `openapi-proto-messages`, never derived from a neighbour.
 pub mod payload {
     pub const HEARTBEAT: u16 = 51;
+    pub const SYMBOLS: u16 = 2114;
+    pub const SYMBOLS_RES: u16 = 2115;
+    pub const SYMBOL_BY_ID: u16 = 2116;
+    pub const SYMBOL_BY_ID_RES: u16 = 2117;
+    pub const TRENDBARS: u16 = 2137;
+    pub const TRENDBARS_RES: u16 = 2138;
     pub const ERROR: u16 = 50;
     pub const APP_AUTH: u16 = 2100;
     pub const APP_AUTH_RES: u16 = 2101;
@@ -427,6 +435,224 @@ impl Connection {
     }
 }
 
+/// Prices on the wire are fixed-point in 1/100000 of a price unit
+/// (docs/CTRADER.md → price scaling).
+pub const PRICE_SCALE: f64 = 100_000.0;
+
+/// One line of `2115` joined with its `2117` entity: what the terminal needs
+/// to name the symbol, scale a price and size a lot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SymbolInfo {
+    pub symbol_id: i64,
+    /// The venue's own spelling, `EUR/USD`.
+    pub name: String,
+    /// Price digits; the tick size is `10^-digits`.
+    pub digits: u32,
+    /// `lotSize` in cents, as the venue sends it.
+    pub lot_size: i64,
+}
+
+impl SymbolInfo {
+    /// `EUR/USD` → `EURUSD`: the terminal id and OANDA's spelling.
+    pub fn native(&self) -> String {
+        self.name.replace(['/', ' '], "").to_ascii_uppercase()
+    }
+}
+
+fn json_array<'a>(body: &'a Value, key: &str) -> &'a [Value] {
+    body.get(key)
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+}
+
+/// `2115` (light symbols: name, enabled) joined with `2117` (full entity:
+/// digits, lot size). A symbol missing from `2117` keeps five digits, which is
+/// the FX default, rather than disappearing from the list.
+pub fn parse_symbols(light: &Value, full: &Value) -> Vec<SymbolInfo> {
+    let mut details: HashMap<i64, (u32, i64)> = HashMap::new();
+    for symbol in json_array(full, "symbol") {
+        let Some(id) = symbol.get("symbolId").and_then(Value::as_i64) else {
+            continue;
+        };
+        let digits = symbol.get("digits").and_then(Value::as_u64).unwrap_or(5) as u32;
+        let lot_size = symbol.get("lotSize").and_then(Value::as_i64).unwrap_or(0);
+        details.insert(id, (digits, lot_size));
+    }
+    json_array(light, "symbol")
+        .iter()
+        .filter_map(|symbol| {
+            let id = symbol.get("symbolId").and_then(Value::as_i64)?;
+            if !symbol
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(true)
+            {
+                return None;
+            }
+            let name = symbol
+                .get("symbolName")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+            if name.is_empty() {
+                return None;
+            }
+            let (digits, lot_size) = details.get(&id).copied().unwrap_or((5, 0));
+            Some(SymbolInfo {
+                symbol_id: id,
+                name,
+                digits,
+                lot_size,
+            })
+        })
+        .collect()
+}
+
+/// `ProtoOATrendbar`: the prices are stored relative to the low, the volume is
+/// a tick count and the timestamp is the bar's open in minutes.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Trendbar {
+    pub low: i64,
+    #[serde(default)]
+    pub delta_open: i64,
+    #[serde(default)]
+    pub delta_close: i64,
+    #[serde(default)]
+    pub delta_high: i64,
+    #[serde(default)]
+    pub volume: i64,
+    pub utc_timestamp_in_minutes: i64,
+}
+
+/// Round to the symbol's digits, so a 5-digit price is `1.23456` and not
+/// `1.2345600000000001` next to OANDA's value (31.5).
+pub fn round_to(value: f64, digits: u32) -> f64 {
+    let scale = 10_f64.powi(digits as i32);
+    (value * scale).round() / scale
+}
+
+impl Trendbar {
+    pub fn to_candle(&self, digits: u32) -> Candle {
+        let price = |delta: i64| round_to((self.low + delta) as f64 / PRICE_SCALE, digits);
+        Candle {
+            time: self.utc_timestamp_in_minutes * 60,
+            open: price(self.delta_open),
+            high: price(self.delta_high),
+            low: price(0),
+            close: price(self.delta_close),
+            volume: self.volume,
+        }
+    }
+}
+
+/// Tick size as an exact decimal: parse `1e-5` instead of computing
+/// `10 ** -5`, which is what the JS side does for the same reason.
+pub fn tick_size(digits: u32) -> f64 {
+    format!("1e-{digits}").parse().unwrap_or(0.0)
+}
+
+/// The category the terminal groups a symbol under, in OANDA's words.
+fn category_of(native: &str) -> &'static str {
+    if ["XAU", "XAG", "XPT", "XPD"]
+        .iter()
+        .any(|prefix| native.starts_with(prefix))
+    {
+        "METALS"
+    } else if native.len() == 6 && native.chars().all(|c| c.is_ascii_alphabetic()) {
+        "FOREX"
+    } else if ["US500", "US30", "NAS100", "DE40", "UK100", "JP225"]
+        .iter()
+        .any(|index| native.starts_with(index))
+    {
+        "INDICES"
+    } else {
+        "COMMODITIES"
+    }
+}
+
+/// `Instrument` → the terminal's `Symbol` for one cTrader entity: the id is
+/// `ctrader:EURUSD`, the tick size comes from `digits` (31.3).
+pub fn symbol_of(info: &SymbolInfo) -> Symbol {
+    let native = info.native();
+    let tick = tick_size(info.digits);
+    Symbol {
+        id: format!("ctrader:{native}"),
+        name: native.clone(),
+        display_name: Some(info.name.clone()),
+        category: category_of(&native).to_owned(),
+        // `lotSize` is in cents; a missing one is the FX contract.
+        contract_size: if info.lot_size > 0 {
+            info.lot_size as f64 / 100.0
+        } else {
+            100_000.0
+        },
+        tick_size: tick,
+        tick_value: tick,
+        margin_percent: 0.0,
+        max_leverage: 0.0,
+        commission: 0.0,
+        swap_long: 0.0,
+        swap_short: 0.0,
+        trading_hours_start: None,
+        trading_hours_end: None,
+        is_active: true,
+        source: "ctrader".to_owned(),
+        market: "fx".to_owned(),
+    }
+}
+
+/// The whole list, sorted by id, the way `/api/symbols` serves it.
+pub fn symbols_of(list: &[SymbolInfo]) -> Vec<Symbol> {
+    let mut symbols: Vec<Symbol> = list.iter().map(symbol_of).collect();
+    symbols.sort_by(|a, b| a.id.cmp(&b.id));
+    symbols
+}
+
+/// The instrument one symbol serves, for `Interest` and the instrument list.
+pub fn instrument_of(info: &SymbolInfo) -> Instrument {
+    let native = info.native();
+    Instrument {
+        name: native,
+        kind: category_of(&info.native()).to_owned(),
+        display_name: info.name.clone(),
+        display_precision: info.digits,
+        margin_rate: 0.0,
+    }
+}
+
+/// Chart timeframe → `ProtoOATrendbarPeriod` name. Only periods cTrader has:
+/// no seconds, no `2h`, `3h`, `8h` (docs/CTRADER.md → timeframes).
+pub fn period(timeframe: &str) -> Option<&'static str> {
+    Some(match timeframe {
+        "1m" | "M1" => "M1",
+        "2m" | "M2" => "M2",
+        "3m" | "M3" => "M3",
+        "4m" | "M4" => "M4",
+        "5m" | "M5" => "M5",
+        "10m" | "M10" => "M10",
+        "15m" | "M15" => "M15",
+        "30m" | "M30" => "M30",
+        "1h" | "H1" => "H1",
+        "4h" | "H4" => "H4",
+        "12h" | "H12" => "H12",
+        "1d" | "D" | "D1" => "D1",
+        "1w" | "W" | "W1" => "W1",
+        "1M" | "MN1" => "MN1",
+        _ => return None,
+    })
+}
+
+/// The chart ids this venue serves, for the unknown-timeframe error (26.8).
+pub const TIMEFRAMES: [&str; 14] = [
+    "1m", "2m", "3m", "4m", "5m", "10m", "15m", "30m", "1h", "4h", "12h", "1d", "1w", "1M",
+];
+
+/// The largest `toTimestamp` the request may carry (19 Jan 2038).
+const MAX_TO_MS: i64 = 2_147_483_646_000;
+
 /// One trader account the access token can see (`2150`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -447,9 +673,132 @@ pub struct Session {
     pub accounts: Vec<TraderAccount>,
     pub tokens: Tokens,
     pub expires_at: Option<i64>,
+    /// Symbol id → entity, filled by [`Session::load_symbols`].
+    pub symbols: HashMap<i64, SymbolInfo>,
+    /// `EURUSD` → entity, the same objects.
+    pub names: HashMap<String, SymbolInfo>,
 }
 
 impl Session {
+    /// `2114` + `2117`: every visible symbol with its digits. `2117` takes a
+    /// list, so the ids go in chunks instead of one request per symbol.
+    pub async fn load_symbols(&mut self) -> Result<Vec<SymbolInfo>, Error> {
+        let account = self.account.ctid_trader_account_id;
+        let light = self
+            .connection
+            .request(
+                payload::SYMBOLS,
+                payload::SYMBOLS_RES,
+                json!({ "ctidTraderAccountId": account }),
+            )
+            .await?;
+        let ids: Vec<i64> = json_array(&light, "symbol")
+            .iter()
+            .filter(|symbol| {
+                symbol
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true)
+            })
+            .filter_map(|symbol| symbol.get("symbolId").and_then(Value::as_i64))
+            .collect();
+        let mut entities: Vec<Value> = Vec::new();
+        for chunk in ids.chunks(200) {
+            let body = self
+                .connection
+                .request(
+                    payload::SYMBOL_BY_ID,
+                    payload::SYMBOL_BY_ID_RES,
+                    json!({ "ctidTraderAccountId": account, "symbolId": chunk }),
+                )
+                .await?;
+            entities.extend(json_array(&body, "symbol").iter().cloned());
+        }
+        let list = parse_symbols(&light, &json!({ "symbol": entities }));
+        for info in &list {
+            self.symbols.insert(info.symbol_id, info.clone());
+            self.names.insert(info.native(), info.clone());
+        }
+        Ok(list)
+    }
+
+    /// `EUR`-case does not matter: the terminal's ids are upper case.
+    pub fn symbol(&self, native: &str) -> Option<SymbolInfo> {
+        let key = native.replace(['/', ' '], "").to_ascii_uppercase();
+        self.names.get(&key).cloned()
+    }
+
+    pub fn symbol_by_id(&self, symbol_id: i64) -> Option<SymbolInfo> {
+        self.symbols.get(&symbol_id).cloned()
+    }
+
+    /// `2137` for one symbol, paging backwards from `to` until `from` is
+    /// covered (docs/CTRADER.md → timeframes). The bars are trimmed to
+    /// `[from, to)` here, because the venue returns whole pages.
+    pub async fn trendbars(
+        &mut self,
+        symbol_id: i64,
+        digits: u32,
+        timeframe: &str,
+        from_ms: i64,
+        to_ms: i64,
+        count: usize,
+    ) -> Result<Vec<Candle>, Error> {
+        let period = period(timeframe)
+            .ok_or_else(|| Error::BadCredential(format!("cTrader has no {timeframe} bars")))?;
+        let from_ms = from_ms.max(0);
+        let to_ms = to_ms.min(MAX_TO_MS);
+        let chunk = count.clamp(1, 5_000);
+        let mut bars: Vec<Candle> = Vec::new();
+        let mut cursor = to_ms;
+        // ponytail: at most 40 pages; a longer history is a different request.
+        for _ in 0..40 {
+            let body = self
+                .connection
+                .request(
+                    payload::TRENDBARS,
+                    payload::TRENDBARS_RES,
+                    json!({
+                        "ctidTraderAccountId": self.account.ctid_trader_account_id,
+                        "symbolId": symbol_id,
+                        "period": period,
+                        "fromTimestamp": from_ms,
+                        "toTimestamp": cursor,
+                        "count": chunk,
+                    }),
+                )
+                .await?;
+            let page: Vec<Trendbar> =
+                serde_json::from_value(json!(json_array(&body, "trendbar").to_vec()))
+                    .unwrap_or_default();
+            if page.is_empty() {
+                break;
+            }
+            let oldest = page
+                .iter()
+                .map(|bar| bar.utc_timestamp_in_minutes)
+                .min()
+                .unwrap_or(0);
+            for bar in &page {
+                let candle = bar.to_candle(digits);
+                if candle.time * 1000 >= from_ms && candle.time * 1000 < to_ms {
+                    bars.push(candle);
+                }
+            }
+            let has_more = body
+                .get("hasMore")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if !has_more || oldest * 60_000 <= from_ms {
+                break;
+            }
+            cursor = oldest * 60_000;
+        }
+        bars.sort_by_key(|bar| bar.time);
+        bars.dedup_by_key(|bar| bar.time);
+        Ok(bars)
+    }
+
     /// One heartbeat on the authenticated socket (docs/CTRADER.md → heartbeat).
     pub async fn heartbeat(&mut self) -> Result<(), Error> {
         self.connection.send_heartbeat().await
@@ -535,6 +884,8 @@ pub async fn authorize(
         accounts,
         tokens,
         expires_at,
+        symbols: HashMap::new(),
+        names: HashMap::new(),
     })
 }
 

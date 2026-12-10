@@ -137,6 +137,13 @@ index or a metal it is still `quote currency × 100000`. Spot events
   publishing, otherwise a 5-digit symbol shows `1.2345600000000001` against
   OANDA's `1.23456` in the 31.5 side-by-side check.
 
+Confirmed against the demo venue (31.2/31.3, `server/fixtures/ctrader/`): the
+request carries the period as its **name** (`"period": "H1"`) and the response
+answers the same field as its number (`9`). `ProtoOALightSymbol.symbolName` is
+`EURUSD`, not `EUR/USD`, so the slash-cleaning in the client is only for the
+docs' spelling. `ProtoOAGetTrendbarsRes` also answers `hasMore`, which is what
+the paging loop reads.
+
 ## Timeframes
 
 `ProtoOATrendbarPeriod`: `M1=1, M2=2, M3=3, M4=4, M5=5, M10=6, M15=7, M30=8,

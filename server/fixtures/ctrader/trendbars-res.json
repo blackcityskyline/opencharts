@@ -1,0 +1,801 @@
+{
+  "ctidTraderAccountId": 49856672,
+  "hasMore": true,
+  "period": 9,
+  "symbolId": 1,
+  "timestamp": 1796935219019,
+  "trendbar": [
+    {
+      "deltaClose": 1,
+      "deltaHigh": 149,
+      "deltaOpen": 133,
+      "low": 108268,
+      "utcTimestampInMinutes": 29940060,
+      "volume": 7264
+    },
+    {
+      "deltaClose": 58,
+      "deltaHigh": 69,
+      "deltaOpen": 20,
+      "low": 108248,
+      "utcTimestampInMinutes": 29940120,
+      "volume": 6510
+    },
+    {
+      "deltaClose": 29,
+      "deltaHigh": 43,
+      "deltaOpen": 32,
+      "low": 108273,
+      "utcTimestampInMinutes": 29940180,
+      "volume": 5565
+    },
+    {
+      "deltaClose": 6,
+      "deltaHigh": 50,
+      "deltaOpen": 20,
+      "low": 108282,
+      "utcTimestampInMinutes": 29940240,
+      "volume": 6102
+    },
+    {
+      "deltaClose": 15,
+      "deltaHigh": 48,
+      "deltaOpen": 34,
+      "low": 108254,
+      "utcTimestampInMinutes": 29940300,
+      "volume": 4082
+    },
+    {
+      "deltaClose": 56,
+      "deltaHigh": 85,
+      "deltaOpen": 39,
+      "low": 108109,
+      "utcTimestampInMinutes": 29943240,
+      "volume": 3674
+    },
+    {
+      "deltaClose": 19,
+      "deltaHigh": 61,
+      "deltaOpen": 13,
+      "low": 108189,
+      "utcTimestampInMinutes": 29943300,
+      "volume": 5671
+    },
+    {
+      "deltaClose": 61,
+      "deltaHigh": 87,
+      "deltaOpen": 14,
+      "low": 108193,
+      "utcTimestampInMinutes": 29943360,
+      "volume": 7185
+    },
+    {
+      "deltaClose": 59,
+      "deltaHigh": 178,
+      "deltaOpen": 88,
+      "low": 108165,
+      "utcTimestampInMinutes": 29943420,
+      "volume": 8242
+    },
+    {
+      "deltaClose": 10,
+      "deltaHigh": 69,
+      "deltaOpen": 62,
+      "low": 108161,
+      "utcTimestampInMinutes": 29943480,
+      "volume": 6782
+    },
+    {
+      "deltaClose": 62,
+      "deltaHigh": 73,
+      "deltaOpen": 12,
+      "low": 108158,
+      "utcTimestampInMinutes": 29943540,
+      "volume": 5196
+    },
+    {
+      "deltaClose": 5,
+      "deltaHigh": 60,
+      "deltaOpen": 44,
+      "low": 108175,
+      "utcTimestampInMinutes": 29943600,
+      "volume": 4947
+    },
+    {
+      "deltaClose": 32,
+      "deltaHigh": 74,
+      "deltaOpen": 5,
+      "low": 108176,
+      "utcTimestampInMinutes": 29943660,
+      "volume": 5021
+    },
+    {
+      "deltaClose": 50,
+      "deltaHigh": 98,
+      "deltaOpen": 0,
+      "low": 108207,
+      "utcTimestampInMinutes": 29943720,
+      "volume": 6179
+    },
+    {
+      "deltaClose": 40,
+      "deltaHigh": 75,
+      "deltaOpen": 18,
+      "low": 108241,
+      "utcTimestampInMinutes": 29943780,
+      "volume": 7235
+    },
+    {
+      "deltaClose": 236,
+      "deltaHigh": 300,
+      "deltaOpen": 1,
+      "low": 108277,
+      "utcTimestampInMinutes": 29943840,
+      "volume": 8639
+    },
+    {
+      "deltaClose": 27,
+      "deltaHigh": 133,
+      "deltaOpen": 50,
+      "low": 108463,
+      "utcTimestampInMinutes": 29943900,
+      "volume": 8072
+    },
+    {
+      "deltaClose": 192,
+      "deltaHigh": 208,
+      "deltaOpen": 9,
+      "low": 108483,
+      "utcTimestampInMinutes": 29943960,
+      "volume": 8027
+    },
+    {
+      "deltaClose": 53,
+      "deltaHigh": 134,
+      "deltaOpen": 38,
+      "low": 108634,
+      "utcTimestampInMinutes": 29944020,
+      "volume": 7949
+    },
+    {
+      "deltaClose": 25,
+      "deltaHigh": 113,
+      "deltaOpen": 82,
+      "low": 108606,
+      "utcTimestampInMinutes": 29944080,
+      "volume": 8159
+    },
+    {
+      "deltaClose": 110,
+      "deltaHigh": 160,
+      "deltaOpen": 49,
+      "low": 108581,
+      "utcTimestampInMinutes": 29944140,
+      "volume": 8332
+    },
+    {
+      "deltaClose": 26,
+      "deltaHigh": 118,
+      "deltaOpen": 99,
+      "low": 108591,
+      "utcTimestampInMinutes": 29944200,
+      "volume": 8865
+    },
+    {
+      "deltaClose": 103,
+      "deltaHigh": 184,
+      "deltaOpen": 73,
+      "low": 108548,
+      "utcTimestampInMinutes": 29944260,
+      "volume": 8922
+    },
+    {
+      "deltaClose": 53,
+      "deltaHigh": 114,
+      "deltaOpen": 38,
+      "low": 108612,
+      "utcTimestampInMinutes": 29944320,
+      "volume": 8163
+    },
+    {
+      "deltaClose": 51,
+      "deltaHigh": 83,
+      "deltaOpen": 28,
+      "low": 108639,
+      "utcTimestampInMinutes": 29944380,
+      "volume": 6692
+    },
+    {
+      "deltaClose": 50,
+      "deltaHigh": 103,
+      "deltaOpen": 12,
+      "low": 108677,
+      "utcTimestampInMinutes": 29944440,
+      "volume": 6495
+    },
+    {
+      "deltaClose": 62,
+      "deltaHigh": 78,
+      "deltaOpen": 70,
+      "low": 108658,
+      "utcTimestampInMinutes": 29944500,
+      "volume": 6280
+    },
+    {
+      "deltaClose": 2,
+      "deltaHigh": 31,
+      "deltaOpen": 18,
+      "low": 108701,
+      "utcTimestampInMinutes": 29944560,
+      "volume": 5410
+    },
+    {
+      "deltaClose": 34,
+      "deltaHigh": 44,
+      "deltaOpen": 32,
+      "low": 108675,
+      "utcTimestampInMinutes": 29944620,
+      "volume": 3072
+    },
+    {
+      "deltaClose": 17,
+      "deltaHigh": 117,
+      "deltaOpen": 45,
+      "low": 108609,
+      "utcTimestampInMinutes": 29944680,
+      "volume": 3158
+    },
+    {
+      "deltaClose": 65,
+      "deltaHigh": 74,
+      "deltaOpen": 8,
+      "low": 108642,
+      "utcTimestampInMinutes": 29944740,
+      "volume": 3366
+    },
+    {
+      "deltaClose": 45,
+      "deltaHigh": 92,
+      "deltaOpen": 47,
+      "low": 108670,
+      "utcTimestampInMinutes": 29944800,
+      "volume": 6098
+    },
+    {
+      "deltaClose": 30,
+      "deltaHigh": 84,
+      "deltaOpen": 39,
+      "low": 108675,
+      "utcTimestampInMinutes": 29944860,
+      "volume": 6845
+    },
+    {
+      "deltaClose": 33,
+      "deltaHigh": 89,
+      "deltaOpen": 84,
+      "low": 108615,
+      "utcTimestampInMinutes": 29944920,
+      "volume": 6945
+    },
+    {
+      "deltaClose": 28,
+      "deltaHigh": 44,
+      "deltaOpen": 26,
+      "low": 108620,
+      "utcTimestampInMinutes": 29944980,
+      "volume": 6146
+    },
+    {
+      "deltaClose": 24,
+      "deltaHigh": 89,
+      "deltaOpen": 50,
+      "low": 108599,
+      "utcTimestampInMinutes": 29945040,
+      "volume": 5767
+    },
+    {
+      "deltaClose": 70,
+      "deltaHigh": 94,
+      "deltaOpen": 31,
+      "low": 108591,
+      "utcTimestampInMinutes": 29945100,
+      "volume": 5801
+    },
+    {
+      "deltaClose": 75,
+      "deltaHigh": 102,
+      "deltaOpen": 27,
+      "low": 108636,
+      "utcTimestampInMinutes": 29945160,
+      "volume": 6188
+    },
+    {
+      "deltaClose": 9,
+      "deltaHigh": 157,
+      "deltaOpen": 107,
+      "low": 108606,
+      "utcTimestampInMinutes": 29945220,
+      "volume": 7479
+    },
+    {
+      "deltaClose": 33,
+      "deltaHigh": 155,
+      "deltaOpen": 103,
+      "low": 108518,
+      "utcTimestampInMinutes": 29945280,
+      "volume": 7913
+    },
+    {
+      "deltaClose": 6,
+      "deltaHigh": 105,
+      "deltaOpen": 93,
+      "low": 108459,
+      "utcTimestampInMinutes": 29945340,
+      "volume": 7521
+    },
+    {
+      "deltaClose": 84,
+      "deltaHigh": 119,
+      "deltaOpen": 0,
+      "low": 108464,
+      "utcTimestampInMinutes": 29945400,
+      "volume": 7226
+    },
+    {
+      "deltaClose": 54,
+      "deltaHigh": 215,
+      "deltaOpen": 171,
+      "low": 108367,
+      "utcTimestampInMinutes": 29945460,
+      "volume": 7537
+    },
+    {
+      "deltaClose": 113,
+      "deltaHigh": 117,
+      "deltaOpen": 69,
+      "low": 108352,
+      "utcTimestampInMinutes": 29945520,
+      "volume": 7341
+    },
+    {
+      "deltaClose": 55,
+      "deltaHigh": 94,
+      "deltaOpen": 24,
+      "low": 108436,
+      "utcTimestampInMinutes": 29945580,
+      "volume": 7557
+    },
+    {
+      "deltaClose": 29,
+      "deltaHigh": 183,
+      "deltaOpen": 0,
+      "low": 108492,
+      "utcTimestampInMinutes": 29945640,
+      "volume": 8608
+    },
+    {
+      "deltaClose": 308,
+      "deltaHigh": 310,
+      "deltaOpen": 86,
+      "low": 108437,
+      "utcTimestampInMinutes": 29945700,
+      "volume": 9128
+    },
+    {
+      "deltaClose": 22,
+      "deltaHigh": 99,
+      "deltaOpen": 88,
+      "low": 108654,
+      "utcTimestampInMinutes": 29945760,
+      "volume": 8174
+    },
+    {
+      "deltaClose": 30,
+      "deltaHigh": 56,
+      "deltaOpen": 23,
+      "low": 108654,
+      "utcTimestampInMinutes": 29945820,
+      "volume": 6576
+    },
+    {
+      "deltaClose": 30,
+      "deltaHigh": 103,
+      "deltaOpen": 90,
+      "low": 108595,
+      "utcTimestampInMinutes": 29945880,
+      "volume": 6089
+    },
+    {
+      "deltaClose": 15,
+      "deltaHigh": 51,
+      "deltaOpen": 14,
+      "low": 108612,
+      "utcTimestampInMinutes": 29945940,
+      "volume": 5785
+    },
+    {
+      "deltaClose": 37,
+      "deltaHigh": 64,
+      "deltaOpen": 1,
+      "low": 108627,
+      "utcTimestampInMinutes": 29946000,
+      "volume": 5459
+    },
+    {
+      "deltaClose": 20,
+      "deltaHigh": 41,
+      "deltaOpen": 41,
+      "low": 108617,
+      "utcTimestampInMinutes": 29946060,
+      "volume": 3437
+    },
+    {
+      "deltaClose": 31,
+      "deltaHigh": 54,
+      "deltaOpen": 15,
+      "low": 108577,
+      "utcTimestampInMinutes": 29946120,
+      "volume": 2079
+    },
+    {
+      "deltaClose": 34,
+      "deltaHigh": 52,
+      "deltaOpen": 5,
+      "low": 108613,
+      "utcTimestampInMinutes": 29946180,
+      "volume": 3119
+    },
+    {
+      "deltaClose": 49,
+      "deltaHigh": 100,
+      "deltaOpen": 82,
+      "low": 108564,
+      "utcTimestampInMinutes": 29946240,
+      "volume": 5070
+    },
+    {
+      "deltaClose": 81,
+      "deltaHigh": 91,
+      "deltaOpen": 32,
+      "low": 108582,
+      "utcTimestampInMinutes": 29946300,
+      "volume": 6637
+    },
+    {
+      "deltaClose": 51,
+      "deltaHigh": 51,
+      "deltaOpen": 36,
+      "low": 108626,
+      "utcTimestampInMinutes": 29946360,
+      "volume": 6044
+    },
+    {
+      "deltaClose": 6,
+      "deltaHigh": 83,
+      "deltaOpen": 61,
+      "low": 108611,
+      "utcTimestampInMinutes": 29946420,
+      "volume": 4904
+    },
+    {
+      "deltaClose": 39,
+      "deltaHigh": 49,
+      "deltaOpen": 8,
+      "low": 108611,
+      "utcTimestampInMinutes": 29946480,
+      "volume": 3572
+    },
+    {
+      "deltaClose": 13,
+      "deltaHigh": 67,
+      "deltaOpen": 61,
+      "low": 108587,
+      "utcTimestampInMinutes": 29946540,
+      "volume": 4581
+    },
+    {
+      "deltaClose": 27,
+      "deltaHigh": 137,
+      "deltaOpen": 91,
+      "low": 108508,
+      "utcTimestampInMinutes": 29946600,
+      "volume": 5165
+    },
+    {
+      "deltaClose": 91,
+      "deltaHigh": 132,
+      "deltaOpen": 8,
+      "low": 108530,
+      "utcTimestampInMinutes": 29946660,
+      "volume": 6585
+    },
+    {
+      "deltaClose": 87,
+      "deltaHigh": 89,
+      "deltaOpen": 55,
+      "low": 108569,
+      "utcTimestampInMinutes": 29946720,
+      "volume": 7581
+    },
+    {
+      "deltaClose": 66,
+      "deltaHigh": 73,
+      "deltaOpen": 45,
+      "low": 108608,
+      "utcTimestampInMinutes": 29946780,
+      "volume": 6993
+    },
+    {
+      "deltaClose": 39,
+      "deltaHigh": 95,
+      "deltaOpen": 44,
+      "low": 108629,
+      "utcTimestampInMinutes": 29946840,
+      "volume": 6907
+    },
+    {
+      "deltaClose": 103,
+      "deltaHigh": 115,
+      "deltaOpen": 61,
+      "low": 108601,
+      "utcTimestampInMinutes": 29946900,
+      "volume": 6509
+    },
+    {
+      "deltaClose": 124,
+      "deltaHigh": 133,
+      "deltaOpen": 18,
+      "low": 108687,
+      "utcTimestampInMinutes": 29946960,
+      "volume": 7142
+    },
+    {
+      "deltaClose": 71,
+      "deltaHigh": 106,
+      "deltaOpen": 24,
+      "low": 108787,
+      "utcTimestampInMinutes": 29947020,
+      "volume": 7829
+    },
+    {
+      "deltaClose": 29,
+      "deltaHigh": 146,
+      "deltaOpen": 132,
+      "low": 108725,
+      "utcTimestampInMinutes": 29947080,
+      "volume": 8280
+    },
+    {
+      "deltaClose": 64,
+      "deltaHigh": 168,
+      "deltaOpen": 12,
+      "low": 108746,
+      "utcTimestampInMinutes": 29947140,
+      "volume": 8715
+    },
+    {
+      "deltaClose": 1,
+      "deltaHigh": 87,
+      "deltaOpen": 81,
+      "low": 108727,
+      "utcTimestampInMinutes": 29947200,
+      "volume": 7406
+    },
+    {
+      "deltaClose": 3,
+      "deltaHigh": 57,
+      "deltaOpen": 20,
+      "low": 108709,
+      "utcTimestampInMinutes": 29947260,
+      "volume": 6156
+    },
+    {
+      "deltaClose": 41,
+      "deltaHigh": 60,
+      "deltaOpen": 43,
+      "low": 108670,
+      "utcTimestampInMinutes": 29947320,
+      "volume": 6038
+    },
+    {
+      "deltaClose": 690,
+      "deltaHigh": 802,
+      "deltaOpen": 584,
+      "low": 108132,
+      "utcTimestampInMinutes": 29947380,
+      "volume": 12194
+    },
+    {
+      "deltaClose": 329,
+      "deltaHigh": 345,
+      "deltaOpen": 249,
+      "low": 108568,
+      "utcTimestampInMinutes": 29947440,
+      "volume": 10104
+    },
+    {
+      "deltaClose": 88,
+      "deltaHigh": 105,
+      "deltaOpen": 53,
+      "low": 108846,
+      "utcTimestampInMinutes": 29947500,
+      "volume": 7504
+    },
+    {
+      "deltaClose": 69,
+      "deltaHigh": 71,
+      "deltaOpen": 47,
+      "low": 108840,
+      "utcTimestampInMinutes": 29947560,
+      "volume": 1612
+    },
+    {
+      "deltaClose": 1,
+      "deltaHigh": 77,
+      "deltaOpen": 24,
+      "low": 108893,
+      "utcTimestampInMinutes": 29947620,
+      "volume": 4610
+    },
+    {
+      "deltaClose": 80,
+      "deltaHigh": 162,
+      "deltaOpen": 149,
+      "low": 108746,
+      "utcTimestampInMinutes": 29947680,
+      "volume": 6538
+    },
+    {
+      "deltaClose": 74,
+      "deltaHigh": 127,
+      "deltaOpen": 49,
+      "low": 108772,
+      "utcTimestampInMinutes": 29947740,
+      "volume": 8375
+    },
+    {
+      "deltaClose": 55,
+      "deltaHigh": 107,
+      "deltaOpen": 107,
+      "low": 108738,
+      "utcTimestampInMinutes": 29947800,
+      "volume": 6922
+    },
+    {
+      "deltaClose": 38,
+      "deltaHigh": 63,
+      "deltaOpen": 6,
+      "low": 108781,
+      "utcTimestampInMinutes": 29947860,
+      "volume": 5850
+    },
+    {
+      "deltaClose": 23,
+      "deltaHigh": 112,
+      "deltaOpen": 79,
+      "low": 108741,
+      "utcTimestampInMinutes": 29947920,
+      "volume": 5193
+    },
+    {
+      "deltaClose": 34,
+      "deltaHigh": 99,
+      "deltaOpen": 1,
+      "low": 108762,
+      "utcTimestampInMinutes": 29947980,
+      "volume": 6013
+    },
+    {
+      "deltaClose": 39,
+      "deltaHigh": 87,
+      "deltaOpen": 19,
+      "low": 108778,
+      "utcTimestampInMinutes": 29948040,
+      "volume": 6632
+    },
+    {
+      "deltaClose": 8,
+      "deltaHigh": 186,
+      "deltaOpen": 180,
+      "low": 108640,
+      "utcTimestampInMinutes": 29948100,
+      "volume": 8134
+    },
+    {
+      "deltaClose": 70,
+      "deltaHigh": 238,
+      "deltaOpen": 199,
+      "low": 108446,
+      "utcTimestampInMinutes": 29948160,
+      "volume": 9059
+    },
+    {
+      "deltaClose": 160,
+      "deltaHigh": 173,
+      "deltaOpen": 10,
+      "low": 108501,
+      "utcTimestampInMinutes": 29948220,
+      "volume": 7984
+    },
+    {
+      "deltaClose": 139,
+      "deltaHigh": 144,
+      "deltaOpen": 58,
+      "low": 108600,
+      "utcTimestampInMinutes": 29948280,
+      "volume": 7283
+    },
+    {
+      "deltaClose": 1,
+      "deltaHigh": 147,
+      "deltaOpen": 130,
+      "low": 108604,
+      "utcTimestampInMinutes": 29948340,
+      "volume": 7251
+    },
+    {
+      "deltaClose": 5,
+      "deltaHigh": 176,
+      "deltaOpen": 63,
+      "low": 108543,
+      "utcTimestampInMinutes": 29948400,
+      "volume": 7955
+    },
+    {
+      "deltaClose": 6,
+      "deltaHigh": 411,
+      "deltaOpen": 179,
+      "low": 108373,
+      "utcTimestampInMinutes": 29948460,
+      "volume": 10035
+    },
+    {
+      "deltaClose": 1,
+      "deltaHigh": 432,
+      "deltaOpen": 416,
+      "low": 107965,
+      "utcTimestampInMinutes": 29948520,
+      "volume": 10825
+    },
+    {
+      "deltaClose": 0,
+      "deltaHigh": 237,
+      "deltaOpen": 164,
+      "low": 107807,
+      "utcTimestampInMinutes": 29948580,
+      "volume": 10451
+    },
+    {
+      "deltaClose": 230,
+      "deltaHigh": 239,
+      "deltaOpen": 0,
+      "low": 107809,
+      "utcTimestampInMinutes": 29948640,
+      "volume": 9199
+    },
+    {
+      "deltaClose": 29,
+      "deltaHigh": 176,
+      "deltaOpen": 164,
+      "low": 107874,
+      "utcTimestampInMinutes": 29948700,
+      "volume": 7284
+    },
+    {
+      "deltaClose": 2,
+      "deltaHigh": 102,
+      "deltaOpen": 65,
+      "low": 107838,
+      "utcTimestampInMinutes": 29948760,
+      "volume": 7112
+    },
+    {
+      "deltaClose": 47,
+      "deltaHigh": 251,
+      "deltaOpen": 239,
+      "low": 107603,
+      "utcTimestampInMinutes": 29948820,
+      "volume": 7894
+    }
+  ]
+}

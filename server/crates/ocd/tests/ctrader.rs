@@ -256,6 +256,68 @@ async fn converse(mut socket: WebSocket, fake: Fake) {
                     "tokenType": "bearer"
                 }),
             ),
+            2114 => (
+                2115,
+                json!({
+                    "symbol": [
+                        {
+                            "symbolId": 1,
+                            "symbolName": "EUR/USD",
+                            "enabled": true,
+                            "description": "Euro vs US Dollar"
+                        },
+                        {
+                            "symbolId": 2,
+                            "symbolName": "XAU/USD",
+                            "enabled": true,
+                            "description": "Gold vs US Dollar"
+                        },
+                        {
+                            "symbolId": 3,
+                            "symbolName": "OLD/USD",
+                            "enabled": false
+                        }
+                    ]
+                }),
+            ),
+            2116 => (
+                2117,
+                json!({
+                    "symbol": [
+                        { "symbolId": 1, "digits": 5, "pipPosition": 4, "lotSize": 10000000 },
+                        { "symbolId": 2, "digits": 2, "pipPosition": 1, "lotSize": 100 }
+                    ]
+                }),
+            ),
+            2137 => (
+                2138,
+                json!({
+                    "ctidTraderAccountId": 4242,
+                    "period": "H1",
+                    "symbolId": 1,
+                    "hasMore": false,
+                    "trendbar": [
+                        {
+                            "volume": 42,
+                            "period": "H1",
+                            "low": 109875433,
+                            "deltaOpen": 100,
+                            "deltaClose": 200,
+                            "deltaHigh": 300,
+                            "utcTimestampInMinutes": 29000000
+                        },
+                        {
+                            "volume": 7,
+                            "period": "H1",
+                            "low": 109900000,
+                            "deltaOpen": 0,
+                            "deltaClose": 500,
+                            "deltaHigh": 900,
+                            "utcTimestampInMinutes": 29000060
+                        }
+                    ]
+                }),
+            ),
             2102 => (2103, json!({})),
             _ => (0, json!({})),
         };
@@ -786,4 +848,121 @@ fn the_captured_fixtures_parse() {
     let code = error["errorCode"].as_str().expect("errorCode");
     assert_eq!(code, "CH_ACCESS_TOKEN_INVALID", "{error}");
     assert!(!error["description"].as_str().unwrap_or_default().is_empty());
+}
+
+// ── 31.3: symbols and candles ────────────────────────────────────────────
+
+async fn session(url: &str) -> ocd::ctrader::Session {
+    let fields = credential(ACCESS);
+    let credentials = ocd::ctrader::Credentials::from_fields(fields.as_object().expect("object"))
+        .expect("parses");
+    ocd::ctrader::authorize(url, &credentials, None)
+        .await
+        .expect("handshake")
+}
+
+#[tokio::test]
+async fn symbols_and_candles_come_from_the_fake_venue() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    let mut session = session(&url).await;
+
+    let symbols = session.load_symbols().await.expect("symbols");
+    let names: Vec<&str> = symbols.iter().map(|symbol| symbol.name.as_str()).collect();
+    assert_eq!(names, ["EUR/USD", "XAU/USD"], "the disabled one is dropped");
+    let eurusd = session.symbol("EURUSD").expect("EURUSD");
+    assert_eq!(eurusd.digits, 5);
+    assert_eq!(eurusd.symbol_id, 1);
+    assert_eq!(
+        session
+            .symbol("eurusd")
+            .expect("case-insensitive")
+            .symbol_id,
+        1
+    );
+
+    // One page, trimmed to [from, to) and scaled from the low.
+    let candles = session
+        .trendbars(eurusd.symbol_id, eurusd.digits, "H1", 0, i64::MAX / 2, 100)
+        .await
+        .expect("trendbars");
+    assert_eq!(candles.len(), 2, "{candles:?}");
+    assert_eq!(candles[0].time, 29000000 * 60);
+    assert_eq!(candles[0].low, 1098.75433);
+    assert_eq!(candles[0].open, 1098.75533);
+    assert_eq!(candles[0].close, 1098.75633);
+    assert_eq!(candles[0].high, 1098.75733);
+    assert_eq!(candles[0].volume, 42);
+    assert_eq!(candles[1].close, 1099.005);
+    assert_eq!(fake.frames(), [2100, 2149, 2102, 2114, 2116, 2137]);
+
+    // An unknown timeframe is refused before any request leaves.
+    assert!(ocd::ctrader::period("3h").is_none());
+    assert!(ocd::ctrader::period("1h").is_some());
+}
+
+#[test]
+fn the_captured_symbols_and_trendbars_scale_into_candles() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/ctrader");
+    let read = |name: &str| -> String {
+        std::fs::read_to_string(dir.join(name))
+            .unwrap_or_else(|error| panic!("fixtures/ctrader/{name}: {error}"))
+    };
+    let light: Value = serde_json::from_str(&read("symbols-res.json")).expect("2115");
+    let full: Value = serde_json::from_str(&read("symbols-by-id-res.json")).expect("2117");
+    let symbols = ocd::ctrader::parse_symbols(&light, &full);
+    assert!(!symbols.is_empty(), "no symbol in the fixture");
+    let eurusd = symbols
+        .iter()
+        .find(|symbol| symbol.native() == "EURUSD")
+        .expect("EURUSD in the demo symbol list");
+    assert_eq!(eurusd.digits, 5, "{eurusd:?}");
+
+    // The terminal's shape: `ctrader:EURUSD`, tick size from digits.
+    let mapped = ocd::ctrader::symbols_of(&symbols);
+    let eurusd_symbol = mapped
+        .iter()
+        .find(|symbol| symbol.id == "ctrader:EURUSD")
+        .expect("EURUSD in the list");
+    assert_eq!(eurusd_symbol.name, "EURUSD");
+    assert_eq!(eurusd_symbol.tick_size, 0.00001);
+    assert_eq!(eurusd_symbol.source, "ctrader");
+    assert_eq!(eurusd_symbol.market, "fx");
+    assert_eq!(eurusd_symbol.category, "FOREX");
+    assert_eq!(eurusd_symbol.contract_size, 100_000.0);
+    let gold = mapped
+        .iter()
+        .find(|symbol| symbol.id == "ctrader:XAUUSD")
+        .expect("XAUUSD in the list");
+    assert_eq!(gold.category, "METALS", "{gold:?}");
+    assert_eq!(gold.tick_size, 0.01);
+    let index = mapped
+        .iter()
+        .find(|symbol| symbol.id == "ctrader:US500")
+        .expect("US500 in the list");
+    assert_eq!(index.category, "INDICES", "{index:?}");
+    assert_eq!(index.tick_size, 0.1);
+    assert_eq!(ocd::ctrader::tick_size(2), 0.01);
+    assert_eq!(ocd::ctrader::tick_size(5), 0.00001);
+    let venue = ocd::source::VenueSymbol::parse("ctrader:EURUSD").expect("grammar");
+    assert_eq!(venue.source, ocd::source::SourceId::Ctrader);
+    assert_eq!(venue.symbol, "EURUSD");
+    assert_eq!(venue.format(), "ctrader:EURUSD");
+
+    let bars: Value = serde_json::from_str(&read("trendbars-res.json")).expect("2138");
+    let list: Vec<ocd::ctrader::Trendbar> =
+        serde_json::from_value(bars["trendbar"].clone()).expect("trendbar");
+    assert!(!list.is_empty(), "no trendbar in the fixture");
+    for bar in &list {
+        let candle = bar.to_candle(eurusd.digits);
+        assert!(candle.low > 0.0, "{candle:?}");
+        assert!(candle.open >= candle.low, "{candle:?}");
+        assert!(candle.high >= candle.high.min(candle.open), "{candle:?}");
+        assert!(candle.close >= candle.low, "{candle:?}");
+        assert!(candle.high >= candle.open.max(candle.close), "{candle:?}");
+        // Rounded to the symbol's digits, so 31.5 can compare with OANDA.
+        let scaled = candle.close * 10_f64.powi(eurusd.digits as i32);
+        assert!((scaled - scaled.round()).abs() < 1e-6, "{candle:?}");
+        assert_eq!(candle.time % 60, 0);
+        assert!(candle.volume >= 0);
+    }
 }

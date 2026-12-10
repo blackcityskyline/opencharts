@@ -262,6 +262,15 @@ this browser, not the account.
   `6h`/`12h`, OANDA has `3h`); anything that venue lacks is `400
   {"error":{"code":"unknown_timeframe",…}}` naming it and its ids. A reply
   anchored on `toMs` returns the newest bars, as the chart expects.
+- The cTrader source (31.3) serves `ctrader:EURUSD` ids: the symbol list comes
+  from `2115` joined with the `2117` entities, the tick size is `1e-<digits>`
+  parsed as a decimal, and the category is metals/forex/index by name. It has
+  no seconds and no `2h`/`3h`/`8h` bars; `1m`–`30m`, `1h`, `4h`, `12h`, `1d`,
+  `1w`, `1M` are the ones `ProtoOATrendbarPeriod` offers. Prices are integers
+  in 1/100000 of a unit and the bars are relative to their low: `open =
+  low + deltaOpen`, rounded to `digits`. History pages backwards from `to` with
+  a `count` (the OANDA rule, 25.4), and a bar that exists only where ticks
+  arrived — an empty minute is a gap, not a flat bar.
 
 ### Data sources (50.4)
 

@@ -1101,7 +1101,7 @@ messages are ever sent.
   > persists a refreshed pair) so that section 50 can replace the environment variables
   > with the encrypted account store without touching the client. On an expired refresh
   > token the source state says `ctrader token expired, re-authorize` (no retry storm).
-- [ ] **31.3** Symbols and candles: `GetSymbolsList` mapped to our `VenueSymbol`
+- [x] **31.3** Symbols and candles: `GetSymbolsList` mapped to our `VenueSymbol`
   (id `ctrader:<name>`, tick size from digits), `GetTrendbars` → candles for the
   timeframes we serve, history paging, scaling checked against a fixture. Test: the
   returned candles of EURUSD H1 from the fixture match the scaled raw values and the

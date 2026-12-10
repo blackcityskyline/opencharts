@@ -1,0 +1,155 @@
+{
+  "ctidTraderAccountId": 49856672,
+  "symbol": [
+    {
+      "description": "Euro vs US Dollar",
+      "enabled": true,
+      "symbolId": 1,
+      "symbolName": "EURUSD"
+    },
+    {
+      "description": "Euro vs Japanese Yen",
+      "enabled": true,
+      "symbolId": 3,
+      "symbolName": "EURJPY"
+    },
+    {
+      "description": "Australian Dollar vs Canadian Dollar",
+      "enabled": true,
+      "symbolId": 18,
+      "symbolName": "AUDCAD"
+    },
+    {
+      "description": "Gold vs US Dollar",
+      "enabled": true,
+      "symbolId": 41,
+      "symbolName": "XAUUSD"
+    },
+    {
+      "description": "British Pound vs US Dollar",
+      "enabled": true,
+      "symbolId": 2,
+      "symbolName": "GBPUSD"
+    },
+    {
+      "description": "British Pound vs Japanese Yen",
+      "enabled": true,
+      "symbolId": 7,
+      "symbolName": "GBPJPY"
+    },
+    {
+      "description": "Silver vs US Dollar",
+      "enabled": true,
+      "symbolId": 42,
+      "symbolName": "XAGUSD"
+    },
+    {
+      "description": "US Dollar vs Japanese Yen",
+      "enabled": true,
+      "symbolId": 4,
+      "symbolName": "USDJPY"
+    },
+    {
+      "description": "Australian Dollar vs Japanese Yen",
+      "enabled": true,
+      "symbolId": 11,
+      "symbolName": "AUDJPY"
+    },
+    {
+      "description": "Australian vs New Zealand Dollar",
+      "enabled": true,
+      "symbolId": 20,
+      "symbolName": "AUDNZD"
+    },
+    {
+      "description": "Australian vs US Dollar",
+      "enabled": true,
+      "symbolId": 5,
+      "symbolName": "AUDUSD"
+    },
+    {
+      "description": "Swiss Franc vs Japanese Yen",
+      "enabled": true,
+      "symbolId": 13,
+      "symbolName": "CHFJPY"
+    },
+    {
+      "description": "US Dollar vs Swiss Franc",
+      "enabled": true,
+      "symbolId": 6,
+      "symbolName": "USDCHF"
+    },
+    {
+      "description": "Euro vs Australian Dollar",
+      "enabled": true,
+      "symbolId": 14,
+      "symbolName": "EURAUD"
+    },
+    {
+      "description": "Canadian Dollar vs Japanese Yen",
+      "enabled": true,
+      "symbolId": 15,
+      "symbolName": "CADJPY"
+    },
+    {
+      "description": "US Dollar vs Canadian",
+      "enabled": true,
+      "symbolId": 8,
+      "symbolName": "USDCAD"
+    },
+    {
+      "description": "Euro vs Swiss Franc",
+      "enabled": true,
+      "symbolId": 10,
+      "symbolName": "EURCHF"
+    },
+    {
+      "description": "Euro vs Canadian Dollar",
+      "enabled": true,
+      "symbolId": 17,
+      "symbolName": "EURCAD"
+    },
+    {
+      "description": "Platinum vs US Dollar",
+      "enabled": true,
+      "symbolId": 97,
+      "symbolName": "XPTUSD"
+    },
+    {
+      "description": "Euro vs British Pound",
+      "enabled": true,
+      "symbolId": 9,
+      "symbolName": "EURGBP"
+    },
+    {
+      "description": "British Pound vs Canadian Dollar",
+      "enabled": true,
+      "symbolId": 19,
+      "symbolName": "GBPCAD"
+    },
+    {
+      "description": "British Pound vs Australian Dollar",
+      "enabled": true,
+      "symbolId": 16,
+      "symbolName": "GBPAUD"
+    },
+    {
+      "description": "New Zealand Dollar vs US Dollar",
+      "enabled": true,
+      "symbolId": 12,
+      "symbolName": "NZDUSD"
+    },
+    {
+      "description": "US 500 Index",
+      "enabled": true,
+      "symbolId": 115,
+      "symbolName": "US500"
+    },
+    {
+      "description": "US Wall Street 30 Index",
+      "enabled": true,
+      "symbolId": 117,
+      "symbolName": "US30"
+    }
+  ]
+}
