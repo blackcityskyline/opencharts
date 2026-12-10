@@ -22,7 +22,10 @@ env:
 jobs:
   image:
     name: Build and push ocd
-    runs-on: ubuntu-latest
+    # Pinned, not `ubuntu-latest`: the `musl-tools` package the static build
+    # needs is not in the newer runner images' default sources (2026-12-10 the
+    # job died at `E: Unable to locate package musl-tools`).
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
 
     steps:
