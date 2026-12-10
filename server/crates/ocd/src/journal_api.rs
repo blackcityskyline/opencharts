@@ -349,7 +349,7 @@ pub async fn list_trades(
         count = count.bind(bind);
     }
     let total = count
-        .fetch_one(&state.pool)
+        .fetch_one(state.reader())
         .await
         .map_err(ApiError::internal)?;
 
@@ -364,14 +364,14 @@ pub async fn list_trades(
     let rows = list
         .bind(limit)
         .bind(offset)
-        .fetch_all(&state.pool)
+        .fetch_all(state.reader())
         .await
         .map_err(ApiError::internal)?;
 
     let mut trades = Vec::with_capacity(rows.len());
     for row in rows {
         let mut view = trade_view(&row, tick_size(&row));
-        view.tags = tags_of(&state.pool, &view.id).await?;
+        view.tags = tags_of(state.reader(), &view.id).await?;
         trades.push(view);
     }
     Ok(Json(json!({
@@ -507,14 +507,14 @@ pub async fn stats(
         select = select.bind(bind);
     }
     let rows = select
-        .fetch_all(&state.pool)
+        .fetch_all(state.reader())
         .await
         .map_err(ApiError::internal)?;
 
     // account id → timezone, for hour/month grouping.
     let accounts: std::collections::HashMap<String, String> =
         sqlx::query_as("SELECT id, timezone FROM accounts")
-            .fetch_all(&state.pool)
+            .fetch_all(state.reader())
             .await
             .map_err(ApiError::internal)?
             .into_iter()
@@ -525,7 +525,7 @@ pub async fn stats(
         for row in sqlx::query(
             "SELECT tt.trade_id, t.name FROM trade_tags tt JOIN tags t ON t.id = tt.tag_id",
         )
-        .fetch_all(&state.pool)
+        .fetch_all(state.reader())
         .await
         .map_err(ApiError::internal)?
         {

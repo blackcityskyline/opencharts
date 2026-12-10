@@ -73,6 +73,16 @@ the port follows.
 `axum`, `tokio`, `sqlx` (SQLite, migrations embedded), `reqwest` (rustls),
 `serde`, `tracing`. Nothing else without a reason in the commit. MSRV: stable.
 
+### Database
+
+WAL, `synchronous=NORMAL`, `busy_timeout=5s`. Two pools: one writer
+(`max_connections=1`) and four readers with `query_only=ON`, 2 MB of page cache
+each and no mmap. Statistics, archive candles, journal list/stats, export and
+the calendar range read from the read pool, so a year-long scan never queues a
+kv write, a journal insert or an alert behind it (49.1). Statistics and export
+run under a 30 s budget and answer `503 query_too_slow` past it.
+
+
 ### Configuration (env, read at start)
 
 | Var | Meaning |

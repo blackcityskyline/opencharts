@@ -556,7 +556,7 @@ pub async fn candles(
         return Err(bad("at most 31 days per request"));
     }
     let (source, symbol) = split_id(&query.symbol);
-    let bars = Archive::new(state.pool.clone())
+    let bars = Archive::new(state.reader().clone())
         .read(source, symbol, query.from, query.to, timeframe)
         .await
         .map_err(ApiError::internal)?;
@@ -573,7 +573,7 @@ pub async fn gaps(
         }
     }
     let (source, symbol) = split_id(&query.symbol);
-    let gaps = Archive::new(state.pool.clone())
+    let gaps = Archive::new(state.reader().clone())
         .gaps(source, symbol, query.from, query.to)
         .await
         .map_err(ApiError::internal)?;

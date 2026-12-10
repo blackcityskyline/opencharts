@@ -200,6 +200,16 @@ impl ApiError {
             "internal error",
         )
     }
+
+    /// A heavy read hit its per-request budget (49.1). The read connection is
+    /// freed when the query future is dropped, so the next request is served.
+    pub fn too_slow(seconds: u64) -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "query_too_slow",
+            format!("the query took longer than {seconds} s; narrow the range"),
+        )
+    }
 }
 
 impl IntoResponse for ApiError {

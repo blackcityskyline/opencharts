@@ -319,7 +319,7 @@ async fn load(state: &AppState, query: &TradeQuery) -> Result<Vec<ExportTrade>, 
         select = select.bind(bind);
     }
     let rows = select
-        .fetch_all(&state.pool)
+        .fetch_all(state.reader())
         .await
         .map_err(ApiError::internal)?;
 
@@ -333,13 +333,13 @@ async fn load(state: &AppState, query: &TradeQuery) -> Result<Vec<ExportTrade>, 
              WHERE tt.trade_id = ? ORDER BY t.name",
         )
         .bind(&id)
-        .fetch_all(&state.pool)
+        .fetch_all(state.reader())
         .await
         .map_err(ApiError::internal)?;
         let notes: Vec<String> =
             sqlx::query_scalar("SELECT body_md FROM notes WHERE trade_id = ? ORDER BY ts, id")
                 .bind(&id)
-                .fetch_all(&state.pool)
+                .fetch_all(state.reader())
                 .await
                 .map_err(ApiError::internal)?;
         let attachment_rows = sqlx::query(
@@ -349,7 +349,7 @@ async fn load(state: &AppState, query: &TradeQuery) -> Result<Vec<ExportTrade>, 
         )
         .bind(&id)
         .bind(&id)
-        .fetch_all(&state.pool)
+        .fetch_all(state.reader())
         .await
         .map_err(ApiError::internal)?;
         let mut attachments = Vec::new();

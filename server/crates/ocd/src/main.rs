@@ -25,9 +25,10 @@ async fn main() -> ExitCode {
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::from_env()?;
-    let pool = db::open(&config.db).await?;
+    let pools = db::open(&config.db).await?;
+    let pool = pools.write;
     if std::env::args().nth(1).as_deref() == Some("calendar-backfill") {
-        return calendar_backfill(&config, &pool).await;
+        return calendar_backfill(&config, &pools.read).await;
     }
     // A configured key file must be readable and exactly 32 bytes: a short key
     // would silently make every stored secret unrecoverable after a deploy.
@@ -42,6 +43,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     let state = AppState::new(pool.clone(), config.password.clone())
+        .with_reader(pools.read)
         .with_notifiers(ocd::notifier::from_env(pool))
         .with_archive(ocd::archive::BackfillConfig::from_env(&config))
         .with_sessions(config.sessions.clone())

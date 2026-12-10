@@ -1875,7 +1875,7 @@ trading) queues behind it. The owner's own statistics example also takes 4.9 s w
 cold for one symbol and one year (about 370 000 rows), which a Rust loop should do in well
 under a second.
 
-- [ ] **49.1** Separate readers from the writer. SQLite in WAL mode (check what
+- [x] **49.1** Separate readers from the writer. SQLite in WAL mode (check what
   `db.rs` sets today; enable `journal_mode=WAL`, `synchronous=NORMAL`, a `busy_timeout`),
   one write pool of 1 connection and a read pool of 4 with `PRAGMA query_only=ON`, a small
   `cache_size` and no large `mmap` (the box has 1.6 GB). Heavy reads (statistics, archive

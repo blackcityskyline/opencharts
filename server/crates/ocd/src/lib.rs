@@ -92,7 +92,11 @@ pub enum ServerEvent {
 /// throttle and the kv change channel. Cloned per request; internals are shared.
 #[derive(Clone)]
 pub struct AppState {
+    /// Every write goes here (49.1).
     pub pool: SqlitePool,
+    /// Heavy reads (statistics, archive candles, export, calendar). Tests that
+    /// do not build a read pool get the writer, which is one connection.
+    read: SqlitePool,
     pub(crate) password: Arc<str>,
     pub(crate) failures: Arc<Mutex<HashMap<IpAddr, FailureWindow>>>,
     interest: Interest,
@@ -129,6 +133,12 @@ pub struct AppState {
     /// Contract specs the server trades with, when no venue list is at hand
     /// (tests, and symbols a paper account already holds).
     trading_specs: Arc<Mutex<HashMap<String, oc_core::journal::SymbolSpec>>>,
+    /// Per-request budget for statistics and export (49.1), default 30 s.
+    query_timeout: Duration,
+    /// Test hook: a read that sleeps before touching SQLite, so the timeout
+    /// path is exercised without a slow query. Off in production.
+    #[cfg(test)]
+    pub(crate) test_read_delay_ms: Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// The newest tick per symbol, and nothing else. Publishing overwrites, so a
@@ -198,8 +208,10 @@ impl AppState {
         // kv/state/alert only: a lag here means the tab missed an ordered
         // event, so the socket resyncs (close 4000). Ticks are elsewhere.
         let (events, _) = broadcast::channel(1024);
+        let read = pool.clone();
         Self {
             pool,
+            read,
             password: password.into().into(),
             failures: Arc::new(Mutex::new(HashMap::new())),
             interest: Interest::default(),
@@ -226,11 +238,43 @@ impl AppState {
             captures: Arc::new(captures::CaptureHub::new()),
             paper: paper::PaperDesk::default(),
             trading_specs: Arc::new(Mutex::new(HashMap::new())),
+            query_timeout: Duration::from_secs(30),
+            #[cfg(test)]
+            test_read_delay_ms: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 
     pub fn paper(&self) -> paper::PaperDesk {
         self.paper.clone()
+    }
+
+    /// The read pool for heavy reads (49.1). Never used for a write: the pool
+    /// is `query_only`, so SQLite refuses one.
+    pub fn reader(&self) -> &SqlitePool {
+        &self.read
+    }
+
+    /// `main` passes the pool [`db::open`] built; a test that does not care
+    /// keeps the writer, where a read is no worse than before 49.1.
+    pub fn with_reader(mut self, read: SqlitePool) -> Self {
+        self.read = read;
+        self
+    }
+
+    pub fn with_query_timeout(mut self, timeout: Duration) -> Self {
+        self.query_timeout = timeout;
+        self
+    }
+
+    /// Run a heavy read under the per-request budget; `503 query_too_slow` when
+    /// it overruns. Dropping the future returns the connection to the pool.
+    pub async fn within_query_budget<T>(
+        &self,
+        future: impl std::future::Future<Output = Result<T, auth::ApiError>>,
+    ) -> Result<T, auth::ApiError> {
+        tokio::time::timeout(self.query_timeout, future)
+            .await
+            .map_err(|_| auth::ApiError::too_slow(self.query_timeout.as_secs()))?
     }
 
     /// A contract spec the paper routes value orders with. Tests stub it;

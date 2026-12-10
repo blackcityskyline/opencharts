@@ -119,7 +119,7 @@ pub async fn candles(
         && state.interest().is_base(&instrument)
     {
         let cached = candles::read(
-            &state.pool,
+            state.reader(),
             &instrument,
             query.from_ms,
             query.to_ms,

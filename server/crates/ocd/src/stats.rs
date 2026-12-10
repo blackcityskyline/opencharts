@@ -239,7 +239,10 @@ pub async fn query(
     payload: Result<Json<Value>, JsonRejection>,
 ) -> Result<Json<QueryReport>, ApiError> {
     let body = parse(payload)?;
-    Ok(Json(run(&state, body).await?))
+    let report = state
+        .within_query_budget(async { run(&state, body).await })
+        .await?;
+    Ok(Json(report))
 }
 
 /// The query itself, shared with the MCP `stats_query` tool (48.3), so both
@@ -304,8 +307,11 @@ pub(crate) async fn run(state: &AppState, body: QueryBody) -> Result<QueryReport
         return Err(bad("`group_by` session_hour needs `filters.session`"));
     }
 
+    #[cfg(test)]
+    hold_a_read_connection(state).await?;
+
     let (read_from, read_to) = read_window(from, to);
-    let archive = Archive::new(state.pool.clone());
+    let archive = Archive::new(state.reader().clone());
     let mut symbols = Vec::new();
     for symbol in &body.symbols {
         let (decimals, bars) = read_m1(state, &archive, symbol, read_from, read_to).await?;
@@ -443,6 +449,13 @@ pub async fn range(
     State(state): State<AppState>,
     Query(query): Query<RangeQuery>,
 ) -> Result<Json<RangeReport>, ApiError> {
+    state
+        .within_query_budget(async { range_report(&state, query).await })
+        .await
+        .map(Json)
+}
+
+async fn range_report(state: &AppState, query: RangeQuery) -> Result<RangeReport, ApiError> {
     let from = date(&query.from, "from")?;
     let to = date(&query.to, "to")?;
     if to <= from {
@@ -471,10 +484,10 @@ pub async fn range(
         return Err(bad("`symbols` is empty"));
     }
 
-    let archive = Archive::new(state.pool.clone());
+    let archive = Archive::new(state.reader().clone());
     let mut reports = Vec::new();
     for symbol in symbols {
-        let (decimals, bars) = read_m1(&state, &archive, &symbol, read_from, read_to).await?;
+        let (decimals, bars) = read_m1(state, &archive, &symbol, read_from, read_to).await?;
         let summary = summarize(&bars, &session, from, to, weekday, tz);
         reports.push(SymbolReport {
             symbol,
@@ -484,18 +497,78 @@ pub async fn range(
         });
     }
 
-    Ok(Json(RangeReport {
+    Ok(RangeReport {
         from: query.from,
         to: query.to,
         session: query.session,
         tz: query.tz,
         symbols: reports,
-    }))
+    })
+}
+
+/// Test hook for 49.1: take a read connection and sleep, so the query budget
+/// really does drop a checked-out connection instead of an idle future.
+#[cfg(test)]
+async fn hold_a_read_connection(state: &AppState) -> Result<(), ApiError> {
+    let delay = state
+        .test_read_delay_ms
+        .load(std::sync::atomic::Ordering::Relaxed);
+    if delay == 0 {
+        return Ok(());
+    }
+    let mut connection = state.reader().acquire().await.map_err(ApiError::internal)?;
+    sqlx::query("SELECT 1")
+        .execute(&mut *connection)
+        .await
+        .map_err(ApiError::internal)?;
+    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::oanda::Instrument;
+    use crate::source::SourceId;
+    use std::sync::atomic::Ordering;
+
+    fn body() -> Result<Json<Value>, JsonRejection> {
+        Ok(Json(serde_json::json!({
+            "symbols": ["EURUSD"],
+            "from": "2026-01-01",
+            "to": "2026-02-01",
+            "metric": "range",
+            "group_by": "session_hour",
+            "filters": { "weekdays": ["wed"], "session": "london" }
+        })))
+    }
+
+    #[tokio::test]
+    async fn the_budget_answers_503_and_frees_the_connection() {
+        let pool = crate::db::open_memory().await.expect("db");
+        let state = AppState::new(pool.clone(), "secret")
+            .with_reader(pool)
+            .with_query_timeout(std::time::Duration::from_millis(50));
+        state.interest().set_source_instruments(
+            SourceId::Oanda,
+            &[Instrument {
+                name: "EUR_USD".to_owned(),
+                kind: "CURRENCY".to_owned(),
+                display_name: "EUR/USD".to_owned(),
+                display_precision: 5,
+                margin_rate: 0.02,
+            }],
+        );
+        state.test_read_delay_ms.store(500, Ordering::Relaxed);
+        match query(State(state.clone()), body()).await {
+            Ok(_) => panic!("the slow read must answer 503"),
+            Err(error) => assert_eq!(error.parts().0, "query_too_slow"),
+        }
+
+        // The connection the dropped future held is back in the pool.
+        state.test_read_delay_ms.store(0, Ordering::Relaxed);
+        assert!(query(State(state), body()).await.is_ok(), "fast read");
+    }
 
     #[test]
     fn a_five_decimal_quote_has_a_ten_tick_pip() {

@@ -301,9 +301,15 @@ pub async fn list(
     }
     impacts.sort();
     impacts.dedup();
-    let events = query(&state.pool, params.from, params.to, &currencies, &impacts)
-        .await
-        .map_err(ApiError::internal)?;
+    let events = query(
+        state.reader(),
+        params.from,
+        params.to,
+        &currencies,
+        &impacts,
+    )
+    .await
+    .map_err(ApiError::internal)?;
     Ok(Json(json!({ "events": events })))
 }
 
