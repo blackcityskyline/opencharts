@@ -1096,6 +1096,11 @@ messages are ever sent.
   > shallow outside the repo and read it first; it settles the JSON-versus-protobuf choice
   > in favour of JSON unless the proto files show a reason not to. No licence issue: it is
   > the owner's code.
+  > hint: read the credentials through a small provider (`CtraderCredentials`: client id,
+  > secret, access and refresh token, environment, account login, and a `save_tokens` that
+  > persists a refreshed pair) so that section 50 can replace the environment variables
+  > with the encrypted account store without touching the client. On an expired refresh
+  > token the source state says `ctrader token expired, re-authorize` (no retry storm).
 - [ ] **31.3** Symbols and candles: `GetSymbolsList` mapped to our `VenueSymbol`
   (id `ctrader:<name>`, tick size from digits), `GetTrendbars` → candles for the
   timeframes we serve, history paging, scaling checked against a fixture. Test: the
@@ -1860,3 +1865,47 @@ One API for the UI, scripts, automations and AI. Token scopes already exist (`re
   journal with their notes; the next high-impact USD events; an alert creation and deletion;
   an attachment fetch. Write `docs/spikes/mcp-use.md` with what was easy, what needed
   several calls, and the token counts of each response. — `docs(spike): mcp in use`
+
+## 50. cTrader credentials from the UI (owner: "the token must be entered in the UI")
+
+Environment variables stay as a fallback for the first run; the normal way is the
+Accounts screen. Secrets live in the encrypted store of 39.1 and never reach a response
+or a log.
+
+- [ ] **50.1** Credentials in the account store. An account with `platform: "ctrader"`
+  stores `{client_id, secret, access_token, refresh_token, environment: demo|live, login?,
+  expires_at}` as one encrypted secret. `POST /api/accounts` accepts them; `GET` never
+  returns them (it returns `connected`, `environment`, `login`, `expires_at`, `last_ok`).
+  `POST /api/accounts/:id/test` authenticates and returns the trader accounts the token can see
+  (`login`, `is_live`, `broker`, `balance` when readable); `PATCH` can set `login` from that
+  list. The 31.x client reads its credentials from the enabled ctrader accounts (the
+  environment variables are used only when no ctrader account exists), and writes a refreshed
+  token pair back into the secret (re-encrypted, `expires_at` updated). Several ctrader
+  accounts are supported: one supervisor per account, symbols namespaced `ctrader:` for the
+  first and `ctrader.<account label>:` for the others. Tests with a fake cTrader server:
+  create and test list the fake's accounts; a refresh is persisted and used on the next
+  start; no response, log line or audit row contains the secret or a token (a grep test over
+  a full run, as in 39.1); the env fallback works only without an account. —
+  `feat(ocd): ctrader accounts with stored credentials`
+- [ ] **50.2** The form. Settings → Accounts → Add → cTrader: fields Client ID, Secret,
+  Access token, Refresh token (password-type inputs, never shown again after saving,
+  "replace" instead of "edit"), Demo/Live switch; a **Test** button that shows the result
+  and the list of the token's trader accounts to pick from; Save; afterwards the card shows
+  status, environment, login, the token's expiry date and a **Reconnect** button (the same
+  form for new tokens). The source state of 31.4 shows in the card (connected, token expired,
+  rate limited). Tests on the real components with a fake server: the secret fields are
+  empty after save, Test failure is shown without the credential text, picking an account
+  saves its login. — `feat(ui): ctrader account form`
+- [ ] **50.3** Connect with a button instead of pasting tokens. `GET /api/oauth/ctrader/start`
+  (needs a session) builds the authorisation URL for the stored client id with a random
+  `state` kept server-side for 10 minutes, and `GET /api/oauth/ctrader/callback` checks the
+  `state`, exchanges the code for the token pair at cTrader's token endpoint and stores the
+  result into the account. The URLs, the scope and the exchange are taken from
+  `vicinae-extensions` → `ctrader-pl/src/api/oauth.ts` (read it first). The redirect URI is
+  `<public base url>/api/oauth/ctrader/callback` where the base comes from a setting
+  (`OCD_PUBLIC_URL`, default derived from the request's `Host` only when it is the
+  configured one); the owner adds this URI to his application at openapi.ctrader.com
+  (the UI shows the exact value to copy). A button "Connect with cTrader" on the form. Tests
+  with a fake token endpoint: a wrong or reused `state` is refused, an expired `state` is
+  refused, the code exchange stores the pair and never logs it, the callback without a session
+  is refused. — `feat(ocd): connect a ctrader account with oauth`
