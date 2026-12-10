@@ -1,0 +1,857 @@
+//! The data-source registry (docs/ROADMAP.md → 50.4).
+//!
+//! One row per venue or account the terminal reads: what kind it is, what it is
+//! called, whether it is enabled, and a pointer to its encrypted credential.
+//! A kind declares its fields as data, so the settings form renders any kind —
+//! including one added later — without new UI code.
+//!
+//! Two rules the tests pin:
+//!
+//! * no route, log line or audit row ever holds a field value. The credential
+//!   is one JSON object in the secret store and only the feeds read it.
+//! * the environment variables are imported **once**, into rows. After the
+//!   marker row exists they are ignored, so editing them does nothing; the
+//!   settings screen is the only way in.
+
+use axum::{
+    extract::{Path, State},
+    http::StatusCode,
+    Extension, Json,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use sqlx::SqlitePool;
+
+use crate::{audit, auth::ApiError, auth::AuthInfo, now_seconds, AppState};
+
+/// One input of a kind. `secret` fields are masked in the UI and never
+/// returned; `required` fields must be present when a row is created.
+pub struct Field {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub secret: bool,
+    pub required: bool,
+    pub help: &'static str,
+    /// The vendor page where this value is created; empty for none.
+    pub link: &'static str,
+}
+
+pub struct Kind {
+    pub id: &'static str,
+    pub label: &'static str,
+    /// Empty for a public venue: nothing to enter, nothing to test.
+    pub fields: &'static [Field],
+    /// Environments the kind understands (`demo`/`live`, `practice`). Empty
+    /// means the venue has no environment switch.
+    pub environments: &'static [&'static str],
+    pub help: &'static str,
+}
+
+const OANDA_FIELDS: &[Field] = &[
+    Field {
+        key: "token",
+        label: "API token",
+        secret: true,
+        required: true,
+        help: "A practice token: the terminal never trades this account.",
+        link: "https://www.oanda.com/demo-account/tpa/personal_token",
+    },
+    Field {
+        key: "account",
+        label: "Account id",
+        secret: false,
+        required: true,
+        help: "The `101-004-…` form shown in the account list.",
+        link: "",
+    },
+];
+
+const CTRADER_FIELDS: &[Field] = &[
+    Field {
+        key: "client_id",
+        label: "Client id",
+        secret: false,
+        required: true,
+        help: "From the application at openapi.ctrader.com.",
+        link: "https://openapi.ctrader.com/apps",
+    },
+    Field {
+        key: "client_secret",
+        label: "Secret",
+        secret: true,
+        required: true,
+        help: "Shown once when the application is created.",
+        link: "",
+    },
+    Field {
+        key: "access_token",
+        label: "Access token",
+        secret: true,
+        required: true,
+        help: "Leave empty when connecting with the button instead.",
+        link: "",
+    },
+    Field {
+        key: "refresh_token",
+        label: "Refresh token",
+        secret: true,
+        required: false,
+        help: "The server replaces this pair when the access token expires.",
+        link: "",
+    },
+    Field {
+        key: "login",
+        label: "Trading account",
+        secret: false,
+        required: false,
+        help: "The `traderLogin` to use; empty takes the first visible one.",
+        link: "",
+    },
+];
+
+pub const KINDS: &[Kind] = &[
+    Kind {
+        id: "oanda",
+        label: "OANDA v20",
+        fields: OANDA_FIELDS,
+        environments: &["practice", "live"],
+        help: "Practice account: REST candles and the price stream.",
+    },
+    Kind {
+        id: "binance",
+        label: "Binance",
+        fields: &[],
+        environments: &[],
+        help: "Public market data: no key needed.",
+    },
+    Kind {
+        id: "bybit",
+        label: "Bybit",
+        fields: &[],
+        environments: &[],
+        help: "Public market data: no key needed.",
+    },
+    Kind {
+        id: "ctrader",
+        label: "cTrader (Pepperstone)",
+        fields: CTRADER_FIELDS,
+        environments: &["demo", "live"],
+        help: "Read-only quotes and candles from a cTrader Open API account.",
+    },
+];
+
+pub fn kind(id: &str) -> Option<&'static Kind> {
+    KINDS.iter().find(|kind| kind.id == id)
+}
+
+/// Where the environment import looks for the old variables.
+pub const ENV_MARKER: &str = "sources_imported";
+
+/// One registry row as the server uses it (the credential id stays inside).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceRow {
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+    pub environment: String,
+    pub enabled: bool,
+    pub secret_id: Option<String>,
+    pub status: String,
+    pub updated_at: i64,
+}
+
+const COLUMNS: &str = "id, kind, label, environment, enabled, secret_id, status, updated_at";
+
+type Row = (
+    String,
+    String,
+    String,
+    String,
+    i64,
+    Option<String>,
+    String,
+    i64,
+);
+
+fn row(values: Row) -> SourceRow {
+    let (id, kind, label, environment, enabled, secret_id, status, updated_at) = values;
+    SourceRow {
+        id,
+        kind,
+        label,
+        environment,
+        enabled: enabled != 0,
+        secret_id,
+        status,
+        updated_at,
+    }
+}
+
+/// Every row, oldest first: the settings list, and the feed set for `main`.
+pub async fn rows(pool: &SqlitePool) -> Result<Vec<SourceRow>, sqlx::Error> {
+    let rows: Vec<Row> = sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM sources ORDER BY created_at, rowid"
+    ))
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(row).collect())
+}
+
+/// Only the enabled rows: what the feeds may use.
+pub async fn enabled(pool: &SqlitePool) -> Result<Vec<SourceRow>, sqlx::Error> {
+    let rows: Vec<Row> = sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM sources WHERE enabled = 1 ORDER BY created_at, rowid"
+    ))
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(row).collect())
+}
+
+async fn one(pool: &SqlitePool, id: &str) -> Result<Option<SourceRow>, sqlx::Error> {
+    let found: Option<Row> = sqlx::query_as(&format!("SELECT {COLUMNS} FROM sources WHERE id = ?"))
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(found.map(row))
+}
+
+/// The decrypted field values of one row. `None` when the row has no secret or
+/// the store is off; a broken secret is an error, never an empty map.
+pub async fn credential(
+    state: &AppState,
+    row: &SourceRow,
+) -> Result<Option<Map<String, Value>>, String> {
+    let Some(secret_id) = row.secret_id.as_deref() else {
+        return Ok(None);
+    };
+    let store = state
+        .secrets()
+        .ok_or_else(|| "the secret store is not configured (OCD_MASTER_KEY_FILE)".to_owned())?;
+    let text = store
+        .get(secret_id)
+        .await
+        .map_err(|error| format!("the stored credential cannot be read: {error}"))?
+        .ok_or_else(|| "the stored credential is gone".to_owned())?;
+    let value: Value = serde_json::from_str(&text)
+        .map_err(|_| "the stored credential is not a field object".to_owned())?;
+    Ok(Some(value.as_object().cloned().unwrap_or_default()))
+}
+
+/// A credential field as text, trimmed.
+pub fn field<'a>(fields: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+    fields.get(key).and_then(Value::as_str).map(str::trim)
+}
+
+/// The wire shape: no `secret_id`, only whether one exists.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceView {
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+    pub environment: String,
+    pub enabled: bool,
+    pub status: String,
+    pub has_secret: bool,
+    pub updated_at: i64,
+}
+
+impl From<SourceRow> for SourceView {
+    fn from(row: SourceRow) -> Self {
+        SourceView {
+            id: row.id,
+            kind: row.kind,
+            label: row.label,
+            environment: row.environment,
+            enabled: row.enabled,
+            status: row.status,
+            has_secret: row.secret_id.is_some(),
+            updated_at: row.updated_at,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KindView {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub help: &'static str,
+    pub environments: &'static [&'static str],
+    pub fields: Vec<FieldView>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldView {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub secret: bool,
+    pub required: bool,
+    pub help: &'static str,
+    pub link: &'static str,
+}
+
+/// The declarations, for the generic form (50.6): one entry per kind.
+pub fn catalog() -> Vec<KindView> {
+    KINDS
+        .iter()
+        .map(|kind| KindView {
+            id: kind.id,
+            label: kind.label,
+            help: kind.help,
+            environments: kind.environments,
+            fields: kind
+                .fields
+                .iter()
+                .map(|field| FieldView {
+                    key: field.key,
+                    label: field.label,
+                    secret: field.secret,
+                    required: field.required,
+                    help: field.help,
+                    link: field.link,
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateBody {
+    pub kind: String,
+    pub label: String,
+    #[serde(default)]
+    pub environment: String,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    /// The kind's fields, by `Field::key`.
+    #[serde(default)]
+    pub fields: Option<Map<String, Value>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatchBody {
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub environment: Option<String>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    /// Replaces every field: a form always sends the whole object.
+    #[serde(default)]
+    pub fields: Option<Map<String, Value>>,
+}
+
+fn bad(message: impl Into<String>) -> ApiError {
+    ApiError::new(StatusCode::BAD_REQUEST, "bad_request", message)
+}
+
+fn new_id() -> String {
+    use std::io::Read;
+    let mut bytes = [0_u8; 16];
+    if std::fs::File::open("/dev/urandom")
+        .and_then(|mut file| file.read_exact(&mut bytes))
+        .is_ok()
+    {
+        return bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0);
+    format!("src-{nanos}-{}", std::process::id())
+}
+
+/// The field object a row may store: known keys only, no empty values, every
+/// required key present. An unknown key is refused by name so the form and the
+/// declaration cannot drift.
+fn check_fields(
+    kind: &Kind,
+    fields: Option<&Map<String, Value>>,
+) -> Result<Map<String, Value>, ApiError> {
+    let mut cleaned = Map::new();
+    for (key, value) in fields.into_iter().flatten() {
+        let Some(declared) = kind.fields.iter().find(|field| field.key == key) else {
+            return Err(bad(format!(
+                "{:?} is not a field of {}, use one of {}",
+                key,
+                kind.id,
+                kind.fields
+                    .iter()
+                    .map(|field| field.key)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        };
+        let text = value.as_str().map(str::trim).unwrap_or_default();
+        if !text.is_empty() {
+            let _ = declared;
+            cleaned.insert(key.clone(), Value::String(text.to_owned()));
+        }
+    }
+    for field in kind.fields.iter().filter(|field| field.required) {
+        if !cleaned.contains_key(field.key) {
+            return Err(bad(format!(
+                "{} needs its {:?} field",
+                kind.id, field.label
+            )));
+        }
+    }
+    Ok(cleaned)
+}
+
+fn check_environment(kind: &Kind, value: &str) -> Result<String, ApiError> {
+    let value = value.trim();
+    if kind.environments.is_empty() {
+        return Ok(String::new());
+    }
+    if value.is_empty() {
+        return Ok(kind.environments[0].to_owned());
+    }
+    if !kind.environments.contains(&value) {
+        return Err(bad(format!(
+            "{:?} is not an environment of {}, use one of {}",
+            value,
+            kind.id,
+            kind.environments.join(", ")
+        )));
+    }
+    Ok(value.to_owned())
+}
+
+async fn log(
+    state: &AppState,
+    auth: Option<&AuthInfo>,
+    action: &str,
+    id: &str,
+    detail: Value,
+    result: &str,
+) {
+    if let Err(error) = audit::record(
+        &state.pool,
+        &audit::actor(auth),
+        action,
+        Some(id),
+        detail,
+        result,
+    )
+    .await
+    {
+        tracing::warn!("audit write failed for {action}: {error}");
+    }
+}
+
+/// `GET /api/sources`: the rows, never a field value.
+pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<SourceView>>, ApiError> {
+    let rows = rows(&state.pool).await.map_err(ApiError::internal)?;
+    Ok(Json(rows.into_iter().map(SourceView::from).collect()))
+}
+
+/// `GET /api/sources/kinds`: the declarations the generic form renders.
+pub async fn kinds() -> Json<Vec<KindView>> {
+    Json(catalog())
+}
+
+pub async fn create(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+    Json(body): Json<CreateBody>,
+) -> Result<Json<SourceView>, ApiError> {
+    let kind =
+        kind(body.kind.trim()).ok_or_else(|| bad(format!("unknown kind {:?}", body.kind)))?;
+    let label = body.label.trim();
+    if label.is_empty() {
+        return Err(bad("`label` is required"));
+    }
+    let environment = check_environment(kind, &body.environment)?;
+    let fields = check_fields(kind, body.fields.as_ref())?;
+    let secret_id = match fields.is_empty() {
+        true => None,
+        false => {
+            let store = state
+                .secrets()
+                .ok_or_else(|| bad("the secret store is not configured (OCD_MASTER_KEY_FILE)"))?;
+            Some(
+                store
+                    .put(&Value::Object(fields).to_string())
+                    .await
+                    .map_err(ApiError::internal)?,
+            )
+        }
+    };
+
+    let id = new_id();
+    let now = now_seconds();
+    sqlx::query(
+        "INSERT INTO sources (id, kind, label, environment, enabled, secret_id, status, \
+         created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'new', ?, ?)",
+    )
+    .bind(&id)
+    .bind(kind.id)
+    .bind(label)
+    .bind(&environment)
+    .bind(i64::from(body.enabled.unwrap_or(true)))
+    .bind(&secret_id)
+    .bind(now)
+    .bind(now)
+    .execute(&state.pool)
+    .await
+    .map_err(|error| match error {
+        sqlx::Error::Database(ref failure) if failure.is_unique_violation() => bad(format!(
+            "there is already a {} source labelled {label:?}",
+            kind.id
+        )),
+        other => ApiError::internal(other),
+    })?;
+
+    log(
+        &state,
+        auth.as_ref().map(|Extension(info)| info),
+        "source.create",
+        &id,
+        json!({ "kind": kind.id, "label": label, "environment": environment }),
+        "ok",
+    )
+    .await;
+    let created = one(&state.pool, &id)
+        .await
+        .map_err(ApiError::internal)?
+        .ok_or_else(|| ApiError::internal("the source row vanished"))?;
+    Ok(Json(SourceView::from(created)))
+}
+
+pub async fn patch(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+    Path(id): Path<String>,
+    Json(body): Json<PatchBody>,
+) -> Result<Json<SourceView>, ApiError> {
+    let current = one(&state.pool, &id)
+        .await
+        .map_err(ApiError::internal)?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such source"))?;
+    let kind = kind(&current.kind)
+        .ok_or_else(|| ApiError::internal(format!("stored kind {:?} is gone", current.kind)))?;
+    let label = body.label.unwrap_or(current.label);
+    let label = label.trim();
+    if label.is_empty() {
+        return Err(bad("`label` is required"));
+    }
+    let environment = check_environment(
+        kind,
+        body.environment.as_deref().unwrap_or(&current.environment),
+    )?;
+
+    let mut secret_id = current.secret_id.clone();
+    let mut replaced = None;
+    if let Some(fields) = body.fields.as_ref() {
+        let cleaned = check_fields(kind, Some(fields))?;
+        if cleaned.is_empty() {
+            replaced = secret_id.take();
+        } else {
+            let store = state
+                .secrets()
+                .ok_or_else(|| bad("the secret store is not configured (OCD_MASTER_KEY_FILE)"))?;
+            let fresh = store
+                .put(&Value::Object(cleaned).to_string())
+                .await
+                .map_err(ApiError::internal)?;
+            replaced = secret_id.replace(fresh);
+        }
+    }
+
+    sqlx::query(
+        "UPDATE sources SET label = ?, environment = ?, enabled = ?, secret_id = ?, \
+         updated_at = ? WHERE id = ?",
+    )
+    .bind(label)
+    .bind(&environment)
+    .bind(i64::from(body.enabled.unwrap_or(current.enabled)))
+    .bind(&secret_id)
+    .bind(now_seconds())
+    .bind(&id)
+    .execute(&state.pool)
+    .await
+    .map_err(|error| match error {
+        sqlx::Error::Database(ref failure) if failure.is_unique_violation() => bad(format!(
+            "there is already a {} source labelled {label:?}",
+            kind.id
+        )),
+        other => ApiError::internal(other),
+    })?;
+
+    // After the row points at the new secret: a crash between the two leaves
+    // an orphan, never a dangling pointer.
+    if let (Some(old), Some(store)) = (replaced, state.secrets()) {
+        store.delete(&old).await.map_err(ApiError::internal)?;
+    }
+
+    log(
+        &state,
+        auth.as_ref().map(|Extension(info)| info),
+        "source.update",
+        &id,
+        json!({
+            "kind": kind.id,
+            "label": label,
+            "environment": environment,
+            "enabled": body.enabled.unwrap_or(current.enabled),
+            "fieldsReplaced": body.fields.is_some(),
+        }),
+        "ok",
+    )
+    .await;
+    let updated = one(&state.pool, &id)
+        .await
+        .map_err(ApiError::internal)?
+        .ok_or_else(|| ApiError::internal("the source row vanished"))?;
+    Ok(Json(SourceView::from(updated)))
+}
+
+pub async fn remove(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let current = one(&state.pool, &id)
+        .await
+        .map_err(ApiError::internal)?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such source"))?;
+    sqlx::query("DELETE FROM sources WHERE id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    if let (Some(secret_id), Some(store)) = (current.secret_id.clone(), state.secrets()) {
+        store.delete(&secret_id).await.map_err(ApiError::internal)?;
+    }
+    log(
+        &state,
+        auth.as_ref().map(|Extension(info)| info),
+        "source.delete",
+        &id,
+        json!({ "kind": current.kind, "label": current.label }),
+        "ok",
+    )
+    .await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Serialize)]
+pub struct Probe {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// A keyed kind answers its own reachability question; a public venue has
+/// nothing to test, so it says so instead of faking a call. The answer never
+/// repeats a field value — only the venue's own words.
+pub async fn probe(kind: &Kind, fields: &Map<String, Value>) -> Probe {
+    match kind.id {
+        "binance" | "bybit" => Probe {
+            ok: true,
+            detail: Some("public market data: no key to test".to_owned()),
+            error: None,
+        },
+        "oanda" => {
+            let credentials = crate::oanda::Credentials::new(
+                field(fields, "token").unwrap_or_default(),
+                field(fields, "account").unwrap_or_default(),
+                crate::oanda::OandaEnv::Practice,
+            );
+            let client = crate::oanda::OandaClient::new(
+                credentials.token(),
+                credentials.account(),
+                credentials.env(),
+            );
+            let source = crate::source::OandaSource::new(client);
+            match crate::source::MarketSource::instruments(&source).await {
+                Ok(list) => Probe {
+                    ok: true,
+                    detail: Some(format!("{} instruments", list.len())),
+                    error: None,
+                },
+                Err(error) => Probe {
+                    ok: false,
+                    detail: None,
+                    error: Some(error),
+                },
+            }
+        }
+        // The cTrader handshake needs the client of 31.2/50.1.
+        other => Probe {
+            ok: false,
+            detail: None,
+            error: Some(format!("{other} has no connection test yet")),
+        },
+    }
+}
+
+/// `POST /api/sources/:id/test`.
+pub async fn test(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+    Path(id): Path<String>,
+) -> Result<Json<Probe>, ApiError> {
+    let current = one(&state.pool, &id)
+        .await
+        .map_err(ApiError::internal)?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such source"))?;
+    let kind = kind(&current.kind)
+        .ok_or_else(|| ApiError::internal(format!("stored kind {:?} is gone", current.kind)))?;
+    let fields = credential(&state, &current)
+        .await
+        .map_err(bad)?
+        .unwrap_or_default();
+    let result = probe(kind, &fields).await;
+    sqlx::query("UPDATE sources SET status = ?, updated_at = ? WHERE id = ?")
+        .bind(if result.ok { "ok" } else { "failed" })
+        .bind(now_seconds())
+        .bind(&id)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    log(
+        &state,
+        auth.as_ref().map(|Extension(info)| info),
+        "source.test",
+        &id,
+        json!({ "kind": kind.id, "ok": result.ok }),
+        if result.ok { "ok" } else { "failed" },
+    )
+    .await;
+    Ok(Json(result))
+}
+
+/// Import the old environment variables into rows, once (50.4).
+///
+/// Every value is a secret and only the encrypted store may hold one, so with
+/// the store off nothing is imported and the marker is not written: the
+/// environment keeps working until a master key exists.
+pub async fn import_env(
+    state: &AppState,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<usize, ApiError> {
+    let marker: Option<(String,)> = sqlx::query_as("SELECT value FROM meta WHERE key = ?")
+        .bind(ENV_MARKER)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    if marker.is_some() {
+        return Ok(0);
+    }
+
+    let get = |key: &str| {
+        lookup(key)
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    };
+    let mut wanted: Vec<(&'static str, String, String, Map<String, Value>)> = Vec::new();
+    let mut oanda = Map::new();
+    if let Some(token) = get("OANDA_TOKEN") {
+        oanda.insert("token".to_owned(), Value::String(token));
+    }
+    if let Some(account) = get("OANDA_ACCOUNT_ID") {
+        oanda.insert("account".to_owned(), Value::String(account));
+    }
+    if !oanda.is_empty() {
+        wanted.push((
+            "oanda",
+            "OANDA".to_owned(),
+            get("OANDA_ENV").unwrap_or_else(|| "practice".to_owned()),
+            oanda,
+        ));
+    }
+    let mut ctrader = Map::new();
+    for (env, field) in [
+        ("OCD_CTRADER_CLIENT_ID", "client_id"),
+        ("OCD_CTRADER_SECRET", "client_secret"),
+        ("OCD_CTRADER_ACCESS_TOKEN", "access_token"),
+        ("OCD_CTRADER_REFRESH_TOKEN", "refresh_token"),
+        ("OCD_CTRADER_ACCOUNT_LOGIN", "login"),
+    ] {
+        if let Some(value) = get(env) {
+            ctrader.insert(field.to_owned(), Value::String(value));
+        }
+    }
+    if !ctrader.is_empty() {
+        wanted.push((
+            "ctrader",
+            "cTrader".to_owned(),
+            get("OCD_CTRADER_ENV").unwrap_or_else(|| "demo".to_owned()),
+            ctrader,
+        ));
+    }
+    // Public venues have no variables but are rows all the same, so the screen
+    // lists them and the feeds read their enabled flag.
+    for (id, label) in [("binance", "Binance"), ("bybit", "Bybit")] {
+        wanted.push((id, label.to_owned(), String::new(), Map::new()));
+    }
+
+    let needs_store = wanted.iter().any(|(_, _, _, fields)| !fields.is_empty());
+    if needs_store && state.secrets().is_none() {
+        tracing::warn!(
+            "OCD_MASTER_KEY_FILE is not set: the environment variables are still the source of \
+             keys and were not imported"
+        );
+        return Ok(0);
+    }
+
+    let mut imported = 0;
+    for (kind_id, label, environment, fields) in wanted {
+        let kind = kind(kind_id).expect("declared kind");
+        let environment = check_environment(kind, &environment).map_err(|error| {
+            let (_, message, _) = error.parts();
+            ApiError::internal(format!("a stored source cannot be imported: {message}"))
+        })?;
+        let secret_id = match fields.is_empty() {
+            true => None,
+            false => {
+                let store = state.secrets().expect("checked above");
+                Some(
+                    store
+                        .put(&Value::Object(fields).to_string())
+                        .await
+                        .map_err(ApiError::internal)?,
+                )
+            }
+        };
+        let now = now_seconds();
+        let written = sqlx::query(
+            "INSERT OR IGNORE INTO sources (id, kind, label, environment, enabled, secret_id, \
+             status, created_at, updated_at) VALUES (?, ?, ?, ?, 1, ?, 'imported', ?, ?)",
+        )
+        .bind(new_id())
+        .bind(kind_id)
+        .bind(&label)
+        .bind(&environment)
+        .bind(&secret_id)
+        .bind(now)
+        .bind(now)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+        imported += written.rows_affected() as usize;
+    }
+
+    sqlx::query("INSERT INTO meta (key, value) VALUES (?, ?)")
+        .bind(ENV_MARKER)
+        .bind("done")
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    if imported > 0 {
+        tracing::info!(
+            rows = imported,
+            "imported the environment variables into source rows; the variables are ignored from \
+             now on, edit the sources instead"
+        );
+    }
+    Ok(imported)
+}

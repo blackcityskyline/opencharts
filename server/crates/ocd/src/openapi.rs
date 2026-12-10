@@ -25,8 +25,8 @@ use utoipa::ToSchema;
 
 use crate::{
     accounts, alerts, api_tokens, archive, audit, auth, calendar, journal_api, journal_attachments,
-    journal_export, journal_import, kv, market, mcp, notifier, stats, trading, trading_api,
-    webpush, ws, AppState,
+    journal_export, journal_import, kv, market, mcp, notifier, sources, stats, trading,
+    trading_api, webpush, ws, AppState,
 };
 
 pub struct ApiRoute {
@@ -96,6 +96,60 @@ pub fn protected_routes() -> Vec<ApiRoute> {
             summary: "Delete a key-value entry",
             query: &[],
             body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/sources",
+            mount: || get(sources::list),
+            summary: "List data sources",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/sources/kinds",
+            mount: || get(sources::kinds),
+            summary: "Source kinds and their fields",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/sources",
+            mount: || post(sources::create),
+            summary: "Add a data source",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::PATCH,
+            path: "/sources/{id}",
+            mount: || patch(sources::patch),
+            summary: "Change or re-key a data source",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::DELETE,
+            path: "/sources/{id}",
+            mount: || delete(sources::remove),
+            summary: "Delete a data source",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/sources/{id}/test",
+            mount: || post(sources::test),
+            summary: "Test a data source",
+            query: &[],
+            body: false,
             public: false,
         },
         ApiRoute {

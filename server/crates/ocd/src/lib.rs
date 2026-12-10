@@ -29,6 +29,7 @@ pub mod pricing;
 pub mod secrets;
 pub mod sessions;
 pub mod source;
+pub mod sources;
 pub mod stats;
 pub mod trading;
 pub mod trading_api;
@@ -396,6 +397,17 @@ impl AppState {
             .lock()
             .expect("sources lock")
             .insert(source.id(), source);
+    }
+
+    /// Swap the whole set (a settings change restarts the feeds). Sources of a
+    /// kind that is gone disappear from `/api/symbols` and `/api/candles` with
+    /// the rows that carried them.
+    pub fn replace_sources(&self, sources: Vec<Arc<dyn MarketSource>>) {
+        let mut installed = self.sources.lock().expect("sources lock");
+        installed.clear();
+        for source in sources {
+            installed.insert(source.id(), source);
+        }
     }
 
     pub fn source(&self, id: SourceId) -> Option<Arc<dyn MarketSource>> {

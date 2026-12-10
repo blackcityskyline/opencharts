@@ -1,11 +1,6 @@
 use std::{net::SocketAddr, process::ExitCode, time::Duration, time::Instant};
 
-use ocd::{
-    config::Config,
-    db,
-    pricing::{self, Backoff},
-    wiring, AppState,
-};
+use ocd::{config::Config, db, wiring, AppState};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
@@ -50,33 +45,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .with_secrets(secrets)
         .with_trading_idle(config.trading_idle_secs);
 
-    // One list decides both what the router can serve and what the supervisors
-    // stream: OANDA when a token is configured, then the four crypto markets
-    // (26.1 — they had drifted apart and FX had no stream at all).
-    let sources = wiring::build_sources(&config);
-    for wired in &sources {
-        state.add_source(wired.market.clone());
-    }
-
-    // The instrument lists are the symbol mapping and the `/api/symbols`
-    // cache. Refresh them in the background: until one lands `Interest`
-    // resolves nothing from that source, and a failed refresh keeps the last
-    // good list (24.4, 26.7).
-    let interest = state.interest();
-    for wired in &sources {
-        let source = wired.market.clone();
-        let interest = interest.clone();
-        tokio::spawn(async move {
-            pricing::refresh_instruments(
-                source.as_ref(),
-                &interest,
-                Duration::from_secs(600),
-                Duration::from_secs(1),
-            )
-            .await;
-        });
-    }
-
     state.interest().set_base(
         config
             .symbols
@@ -84,6 +52,22 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             .chain(config.crypto_symbols.iter())
             .cloned(),
     );
+
+    // The environment is a first-run seed: the values become rows once, and
+    // after that the settings screen owns every key (50.4).
+    match ocd::sources::import_env(&state, |key| std::env::var(key).ok()).await {
+        Ok(imported) if imported > 0 => {
+            tracing::info!(rows = imported, "sources imported from the environment")
+        }
+        Ok(_) => {}
+        Err(error) => tracing::warn!("the environment import failed: {error}"),
+    }
+
+    // One list decides both what the router can serve and what the supervisors
+    // stream, and it is re-read every few seconds (26.1, 50.4). With no rows at
+    // all the environment still decides (a first start, or no master key).
+    let mut feeds = wiring::Feeds::new();
+    feeds.poll(&state, &config).await;
     ocd::alerts::spawn(state.clone(), state.notifiers());
     ocd::archive::spawn(state.clone());
     ocd::paper::spawn(state.clone());
@@ -98,20 +82,20 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         ));
     }
 
-    if let Some(client) = wiring::oanda_client(&config) {
-        ocd::candles::spawn(client, state.clone(), config.symbols);
+    if let Some(client) = state.oanda() {
+        ocd::candles::spawn(client, state.clone(), config.symbols.clone());
     }
 
     // One supervisor per venue: a dead Bybit reconnect cannot stall Binance.
-    for wired in sources {
-        let supervisor = pricing::Pricing::new(
-            wired.stream,
-            state.clone(),
-            Duration::from_secs(30),
-            Backoff::new(Duration::from_secs(1), Duration::from_secs(60)),
-        );
-        tokio::spawn(supervisor.run());
-    }
+    // The set follows the registry, so a settings edit restarts it in place.
+    let polled = state.clone();
+    let polled_config = config.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(wiring::POLL).await;
+            feeds.poll(&polled, &polled_config).await;
+        }
+    });
 
     let listener = TcpListener::bind(&config.bind).await?;
     tracing::info!(bind = %config.bind, "ocd listening");

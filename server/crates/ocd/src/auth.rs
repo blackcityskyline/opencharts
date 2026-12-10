@@ -12,6 +12,8 @@ use std::{
     sync::Mutex,
 };
 
+use std::fmt;
+
 use axum::{
     extract::{rejection::JsonRejection, ConnectInfo, Request, State},
     http::{header, HeaderMap, Method, StatusCode},
@@ -209,6 +211,20 @@ impl ApiError {
             "query_too_slow",
             format!("the query took longer than {seconds} s; narrow the range"),
         )
+    }
+}
+
+/// For a caller that cannot answer with the status itself (the startup import),
+/// and never an API response: a message here may name a field but never a value.
+impl fmt::Debug for ApiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ApiError({}: {})", self.code, self.message)
+    }
+}
+
+impl fmt::Display for ApiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)
     }
 }
 

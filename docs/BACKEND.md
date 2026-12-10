@@ -85,6 +85,12 @@ run under a 30 s budget and answer `503 query_too_slow` past it.
 
 ### Configuration (env, read at start)
 
+The environment is a **first-run seed** for credentials (50.4): the values
+found at the first start are imported into source rows once, and from then on
+the settings screen owns every key. The variables below still boot a fresh
+database, and the ones that are not credentials (`OCD_BIND`, `OCD_DB`, …) keep
+being read at every start.
+
 | Var | Meaning |
 |---|---|
 | `OCD_BIND` | default `0.0.0.0:8787` |
@@ -203,6 +209,33 @@ this browser, not the account.
   `6h`/`12h`, OANDA has `3h`); anything that venue lacks is `400
   {"error":{"code":"unknown_timeframe",…}}` naming it and its ids. A reply
   anchored on `toMs` returns the newest bars, as the chart expects.
+
+### Data sources (50.4)
+
+`GET /api/sources` lists one row per venue or account: `{id, kind, label,
+environment, enabled, status, hasSecret, updatedAt}`. `POST /api/sources`
+takes `{kind, label, environment, enabled, fields}` and stores `fields` as one
+JSON object in the encrypted store (39.1); `PATCH` replaces the fields
+wholesale, `DELETE` removes the row and its secret. No response, log line or
+audit row ever carries a field value.
+
+`GET /api/sources/kinds` is the same declaration the server validates against:
+per kind, its label, help text, environment list and fields (`key, label,
+secret, required, help, link`). The settings form renders that list, so a new
+kind is a table entry, not a new screen. Kinds: `oanda` (token, account),
+`binance` and `bybit` (public, no fields) and `ctrader` (client id, secret,
+tokens, login).
+
+The feed set follows the rows: `main` re-reads the enabled rows every 5 s and
+rebuilds the supervisors, the instrument refresh and the REST sources when the
+set, a label, an environment or a secret changed — deleting or disabling a row
+stops its feed within one poll, no server restart. With **no rows at all** the
+environment decides, which is what a first start before the import, or a
+deployment without `OCD_MASTER_KEY_FILE`, runs on.
+
+`POST /api/sources/:id/test` answers `{ok, detail?, error?}`. A public venue
+says there is no key to test; `oanda` fetches the instrument list; `ctrader`
+needs the client of 50.1.
 
 ### WebSocket `/ws`
 

@@ -1972,7 +1972,7 @@ Owner: "the same for OANDA and any API integration: any user adds his own source
 tokens through the terminal settings". No source may need an environment variable or a
 file edit after this section. The environment variables stay only as a first-run seed.
 
-- [ ] **50.4** One source registry. A source is a row `{id, kind: oanda|binance|bybit|ctrader|…,
+- [x] **50.4** One source registry. A source is a row `{id, kind: oanda|binance|bybit|ctrader|…,
   label, environment, enabled, secret (encrypted, 39.1), status}`. Each kind declares its
   fields as data (name, label, secret yes/no, help text, link to the vendor's key page), so
   one generic form renders any kind and a new kind needs no new UI code. Routes:
