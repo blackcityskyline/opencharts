@@ -1805,7 +1805,7 @@ The first-load bundle is at 1145 KB raw / 336 KB gzip, 92% and 89% of the budget
 (1250 / 380), and themes, layouts, drawing tools and chart types are still ahead. The
 budget stays as it is; the code gets split.
 
-- [ ] **47.1** Measure first, then split. Add `npm run analyze` (a bundle visualiser such
+- [x] **47.1** Measure first, then split. Add `npm run analyze` (a bundle visualiser such
   as `rollup-plugin-visualizer`, a dev-dependency allowed by this step) and write
   `docs/diagnostics/2026-12-bundle.md`: the 20 largest modules with sizes and what imports
   them. Then lazy-load, with `React.lazy`/dynamic `import()` and a small skeleton, every
@@ -1824,12 +1824,12 @@ budget stays as it is; the code gets split.
 One API for the UI, scripts, automations and AI. Token scopes already exist (`read`,
 `journal`, `trade`); AI tokens never get `trade`.
 
-- [ ] **48.1** OpenAPI. Write `docs/API.md` (every route: method, path, scope, params,
+- [x] **48.1** OpenAPI. Write `docs/API.md` (every route: method, path, scope, params,
   an example) and serve `GET /api/openapi.json` generated from code (`utoipa` or an
   equivalent, one dependency allowed by this step; the agent says which and why). A parity
   test fails when a route registered in the router has no entry in the document or the
   reverse. Routes under `/api/trading/*` are included. — `feat(ocd): openapi document`
-- [ ] **48.2** The statistics query. `POST /api/stats/query` with a JSON body (the existing
+- [x] **48.2** The statistics query. `POST /api/stats/query` with a JSON body (the existing
   38.4 endpoint stays and is re-implemented on top of it): `symbols` (archive ids, with the
   source), `from`, `to`, `timezone`, `filters` (`weekdays`, `session`, `hours` as a range of
   session hours or clock hours, `exclude_days` such as holidays or event days from the
@@ -1844,7 +1844,7 @@ One API for the UI, scripts, automations and AI. Token scopes already exist (`re
   calendar-based `exclude_days`; unknown field or metric is a 400 naming the field;
   the owner's example (London session hours, Wednesdays, EURUSD, a year) runs from one
   request. On the box report the time for that example. — `feat(ocd): statistics query`
-- [ ] **48.3** MCP server. `POST /mcp` (MCP Streamable HTTP, JSON-RPC 2.0; read the current
+- [x] **48.3** MCP server. `POST /mcp` (MCP Streamable HTTP, JSON-RPC 2.0; read the current
   spec at modelcontextprotocol.io before writing and note the version in the code; use the
   small official Rust SDK only if it adds no heavy dependency tree, otherwise a hand-written
   handler; say which and why). Bearer API token, scopes enforced per tool. Tools (names
@@ -1857,7 +1857,7 @@ One API for the UI, scripts, automations and AI. Token scopes already exist (`re
   client: `initialize`, `tools/list` (every tool has a schema), `tools/call` for each tool
   with a fixture database, a `read` token is refused on `journal_get` and an unknown token is
   401, caps work, a call is audited. — `feat(ocd): mcp server`
-- [ ] **48.4** Use it for real, report only. With a `read`+`journal` token created on the box,
+- [x] **48.4** Use it for real, report only. With a `read`+`journal` token created on the box,
   connect a real MCP client from the agent's environment if it has one (otherwise a script
   speaking the protocol) and run these five requests in natural form: the hourly London
   range on Wednesdays for EURUSD over a year; the five biggest losing trades of the paper
