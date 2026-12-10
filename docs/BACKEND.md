@@ -106,6 +106,7 @@ being read at every start.
 | `OCD_OWNER` | the single user's name on source rows, default `owner` (50.7). One password, one owner; real users later are a login change |
 | `OANDA_TOKEN`, `OANDA_ACCOUNT_ID`, `OANDA_ENV` | `practice` only; refuse `live` |
 | `OCD_SYMBOLS` | symbols to stream 24/7 (OANDA form, `EUR_USD,XAU_USD,…`) |
+| `OCD_CTRADER_CLIENT_ID`, `OCD_CTRADER_SECRET`, `OCD_CTRADER_ACCESS_TOKEN`, `OCD_CTRADER_REFRESH_TOKEN`, `OCD_CTRADER_ACCOUNT_LOGIN`, `OCD_CTRADER_ENV` | cTrader seed: the first start turns them into a `ctrader` source row, then the settings screen owns them (31.2, 50.4) |
 | `OCD_CRYPTO_SYMBOLS` | crypto always-on set, terminal ids (`binance:BTCUSDT,bybit:BTCUSDT.P`); defaults to BTC, ETH and SOL on Binance and Bybit spot and perp (12 ids) |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | notifier; absent = notifier off |
 | `OCD_PUBLIC_URL` | base URL put in notification links |
