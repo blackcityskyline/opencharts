@@ -128,6 +128,12 @@ export function TradingPage() {
   const [bottomTab, setBottomTab] = useState<
     "positions" | "orders" | "history" | "journal" | "calendar" | "news"
   >("positions");
+  // A chart bubble's popover link opens the Calendar tab under the chart.
+  useEffect(() => {
+    const open = () => setBottomTab("calendar");
+    window.addEventListener("oc-calendar-open", open);
+    return () => window.removeEventListener("oc-calendar-open", open);
+  }, []);
   const [rightPanel, setRightPanel] = useState<
     "order" | "dom" | "positions" | "watchlist" | "alerts" | "news" | "tv-analysis"
   >("order");

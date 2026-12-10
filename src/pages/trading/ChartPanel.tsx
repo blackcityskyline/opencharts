@@ -58,6 +58,7 @@ import { SessionBreaks } from "../../lib/chart-plugins/session-breaks/session-br
 import { SessionHighlighting } from "../../lib/chart-plugins/session-highlighting/session-highlighting.ts";
 import { defaultTimeAxisLabel } from "../../lib/chart-plugins/time-axis-marks/marks.ts";
 import { TimeAxisMarks } from "../../lib/chart-plugins/time-axis-marks/primitive.ts";
+import { useNewsBubbles } from "../../lib/chart-plugins/news-bubbles/useNewsBubbles.ts";
 import { TooltipPrimitive } from "../../lib/chart-plugins/tooltip/tooltip.ts";
 import type { IndicatorInstance } from "../../lib/indicator-plugins/types.ts";
 import type { ZOrderMove } from "../../lib/indicator-plugins/instances.ts";
@@ -1347,6 +1348,7 @@ export function ChartPanel({
     () => mergeChartColors(chartThemeFor(chartPrefs.themeId, isDark).colors, chartPrefs),
     [isDark, chartPrefs],
   );
+  useNewsBubbles({ seriesRef: candleSeriesRef, isDark, colors, symbol: selectedSymbol });
 
   // Scroll-loaded history is tagged with the view it belongs to, so a symbol
   // or timeframe change drops it during render rather than from a reset effect
