@@ -1994,7 +1994,7 @@ file edit after this section. The environment variables stay only as a first-run
   screen with the OAuth button on top. Tests on the real components: secret fields empty after
   save, failure text never contains the key, a new kind appears from the declaration alone. —
   `feat(ui): data sources settings`
-- [ ] **50.7** Multi-user readiness check (not accounts): the registry rows have an `owner`
+- [x] **50.7** Multi-user readiness check (not accounts): the registry rows have an `owner`
   column filled with the single current user, and every source query filters by it, so
   adding users later does not need a data migration. Test: two owners cannot see or use each
   other's rows. — `feat(ocd): source rows carry an owner`

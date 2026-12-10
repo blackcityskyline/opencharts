@@ -162,6 +162,20 @@ pub struct SourceRow {
 
 const COLUMNS: &str = "id, kind, label, environment, enabled, secret_id, status, updated_at";
 
+/// The single current user (50.7).
+///
+/// One password means one owner today, so this is `owner` unless `OCD_OWNER`
+/// says otherwise. Every source query filters by it all the same: adding real
+/// users later is a login change, not a data migration. Read at call time, so
+/// a test can point at another history without a restart.
+pub fn owner() -> String {
+    std::env::var("OCD_OWNER")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "owner".to_owned())
+}
+
 type Row = (
     String,
     String,
@@ -187,51 +201,71 @@ fn row(values: Row) -> SourceRow {
     }
 }
 
-/// Every row, oldest first: the settings list, and the feed set for `main`.
-pub async fn rows(pool: &SqlitePool) -> Result<Vec<SourceRow>, sqlx::Error> {
+/// Every row of one owner, oldest first: the settings list, and the feed set.
+pub async fn rows(pool: &SqlitePool, owner: &str) -> Result<Vec<SourceRow>, sqlx::Error> {
     let rows: Vec<Row> = sqlx::query_as(&format!(
-        "SELECT {COLUMNS} FROM sources ORDER BY created_at, rowid"
+        "SELECT {COLUMNS} FROM sources WHERE owner = ? ORDER BY created_at, rowid"
     ))
+    .bind(owner)
     .fetch_all(pool)
     .await?;
     Ok(rows.into_iter().map(row).collect())
 }
 
 /// Only the enabled rows: what the feeds may use.
-pub async fn enabled(pool: &SqlitePool) -> Result<Vec<SourceRow>, sqlx::Error> {
+pub async fn enabled(pool: &SqlitePool, owner: &str) -> Result<Vec<SourceRow>, sqlx::Error> {
     let rows: Vec<Row> = sqlx::query_as(&format!(
-        "SELECT {COLUMNS} FROM sources WHERE enabled = 1 ORDER BY created_at, rowid"
+        "SELECT {COLUMNS} FROM sources WHERE owner = ? AND enabled = 1 \
+         ORDER BY created_at, rowid"
     ))
+    .bind(owner)
     .fetch_all(pool)
     .await?;
     Ok(rows.into_iter().map(row).collect())
 }
 
-async fn one(pool: &SqlitePool, id: &str) -> Result<Option<SourceRow>, sqlx::Error> {
-    let found: Option<Row> = sqlx::query_as(&format!("SELECT {COLUMNS} FROM sources WHERE id = ?"))
-        .bind(id)
-        .fetch_optional(pool)
-        .await?;
+/// One row, by owner: another owner's id is simply not found.
+pub async fn one(
+    pool: &SqlitePool,
+    owner: &str,
+    id: &str,
+) -> Result<Option<SourceRow>, sqlx::Error> {
+    let found: Option<Row> = sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM sources WHERE owner = ? AND id = ?"
+    ))
+    .bind(owner)
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
     Ok(found.map(row))
 }
 
 /// Record what the feed found out about this row (`ok`, `auth failed`,
 /// `unreachable`). A write only happens when the value changes: the refresh
 /// loop calls this every pass and the row is not worth a write per pass.
-pub async fn set_status(pool: &SqlitePool, id: &str, status: &str) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE sources SET status = ?, updated_at = ? WHERE id = ? AND status <> ?")
-        .bind(status)
-        .bind(now_seconds())
-        .bind(id)
-        .bind(status)
-        .execute(pool)
-        .await?;
+pub async fn set_status(
+    pool: &SqlitePool,
+    owner: &str,
+    id: &str,
+    status: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE sources SET status = ?, updated_at = ? \
+         WHERE owner = ? AND id = ? AND status <> ?",
+    )
+    .bind(status)
+    .bind(now_seconds())
+    .bind(owner)
+    .bind(id)
+    .bind(status)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
 /// [`set_status`] for a task that has no caller to return an error to.
-pub async fn report_status(pool: &SqlitePool, id: &str, status: &str) {
-    if let Err(error) = set_status(pool, id, status).await {
+pub async fn report_status(pool: &SqlitePool, owner: &str, id: &str, status: &str) {
+    if let Err(error) = set_status(pool, owner, id, status).await {
         tracing::warn!(%error, "the source status could not be written");
     }
 }
@@ -467,7 +501,9 @@ async fn log(
 
 /// `GET /api/sources`: the rows, never a field value.
 pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<SourceView>>, ApiError> {
-    let rows = rows(&state.pool).await.map_err(ApiError::internal)?;
+    let rows = rows(&state.pool, &owner())
+        .await
+        .map_err(ApiError::internal)?;
     Ok(Json(rows.into_iter().map(SourceView::from).collect()))
 }
 
@@ -507,10 +543,11 @@ pub async fn create(
     let id = new_id();
     let now = now_seconds();
     sqlx::query(
-        "INSERT INTO sources (id, kind, label, environment, enabled, secret_id, status, \
-         created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'new', ?, ?)",
+        "INSERT INTO sources (id, owner, kind, label, environment, enabled, secret_id, status, \
+         created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)",
     )
     .bind(&id)
+    .bind(owner())
     .bind(kind.id)
     .bind(label)
     .bind(&environment)
@@ -537,7 +574,7 @@ pub async fn create(
         "ok",
     )
     .await;
-    let created = one(&state.pool, &id)
+    let created = one(&state.pool, &owner(), &id)
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::internal("the source row vanished"))?;
@@ -550,7 +587,8 @@ pub async fn patch(
     Path(id): Path<String>,
     Json(body): Json<PatchBody>,
 ) -> Result<Json<SourceView>, ApiError> {
-    let current = one(&state.pool, &id)
+    let owner = owner();
+    let current = one(&state.pool, &owner, &id)
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such source"))?;
@@ -586,13 +624,14 @@ pub async fn patch(
 
     sqlx::query(
         "UPDATE sources SET label = ?, environment = ?, enabled = ?, secret_id = ?, \
-         updated_at = ? WHERE id = ?",
+         updated_at = ? WHERE owner = ? AND id = ?",
     )
     .bind(label)
     .bind(&environment)
     .bind(i64::from(body.enabled.unwrap_or(current.enabled)))
     .bind(&secret_id)
     .bind(now_seconds())
+    .bind(&owner)
     .bind(&id)
     .execute(&state.pool)
     .await
@@ -625,7 +664,7 @@ pub async fn patch(
         "ok",
     )
     .await;
-    let updated = one(&state.pool, &id)
+    let updated = one(&state.pool, &owner, &id)
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::internal("the source row vanished"))?;
@@ -637,11 +676,13 @@ pub async fn remove(
     auth: Option<Extension<AuthInfo>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let current = one(&state.pool, &id)
+    let owner = owner();
+    let current = one(&state.pool, &owner, &id)
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such source"))?;
-    sqlx::query("DELETE FROM sources WHERE id = ?")
+    sqlx::query("DELETE FROM sources WHERE owner = ? AND id = ?")
+        .bind(&owner)
         .bind(&id)
         .execute(&state.pool)
         .await
@@ -720,7 +761,8 @@ pub async fn test(
     auth: Option<Extension<AuthInfo>>,
     Path(id): Path<String>,
 ) -> Result<Json<Probe>, ApiError> {
-    let current = one(&state.pool, &id)
+    let owner = owner();
+    let current = one(&state.pool, &owner, &id)
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such source"))?;
@@ -731,9 +773,10 @@ pub async fn test(
         .map_err(bad)?
         .unwrap_or_default();
     let result = probe(kind, &fields).await;
-    sqlx::query("UPDATE sources SET status = ?, updated_at = ? WHERE id = ?")
+    sqlx::query("UPDATE sources SET status = ?, updated_at = ? WHERE owner = ? AND id = ?")
         .bind(if result.ok { "ok" } else { "failed" })
         .bind(now_seconds())
+        .bind(&owner)
         .bind(&id)
         .execute(&state.pool)
         .await
@@ -845,10 +888,12 @@ pub async fn import_env(
         };
         let now = now_seconds();
         let written = sqlx::query(
-            "INSERT OR IGNORE INTO sources (id, kind, label, environment, enabled, secret_id, \
-             status, created_at, updated_at) VALUES (?, ?, ?, ?, 1, ?, 'imported', ?, ?)",
+            "INSERT OR IGNORE INTO sources (id, owner, kind, label, environment, enabled, \
+             secret_id, status, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, 1, ?, 'imported', ?, ?)",
         )
         .bind(new_id())
+        .bind(owner())
         .bind(kind_id)
         .bind(&label)
         .bind(&environment)

@@ -98,6 +98,7 @@ being read at every start.
 | `OCD_PASSWORD` | login password; server refuses to start without it |
 | `OCD_TRUSTED_PROXIES` | CIDR list whose `X-Real-IP` is honoured; default loopback + docker/private ranges |
 | `OCD_OPEN_NETS` | CIDR list that needs no login; empty by default (29.3). Only private ranges the owner trusts, never `0.0.0.0/0` |
+| `OCD_OWNER` | the single user's name on source rows, default `owner` (50.7). One password, one owner; real users later are a login change |
 | `OANDA_TOKEN`, `OANDA_ACCOUNT_ID`, `OANDA_ENV` | `practice` only; refuse `live` |
 | `OCD_SYMBOLS` | symbols to stream 24/7 (OANDA form, `EUR_USD,XAU_USD,…`) |
 | `OCD_CRYPTO_SYMBOLS` | crypto always-on set, terminal ids (`binance:BTCUSDT,bybit:BTCUSDT.P`); defaults to BTC, ETH and SOL on Binance and Bybit spot and perp (12 ids) |
@@ -231,6 +232,11 @@ renders the declarations and knows no vendor, so a new kind needs no UI code.
 A public venue is one click; a keyed one opens the declared fields, and a
 secret field is a password input that starts empty every time — "replace"
 rather than "edit", because the server never sends a value back.
+
+Each row carries an `owner`, filled with the single current user (`OCD_OWNER`,
+default `owner`) and filtered by on every read, write and status update (50.7).
+Today that is one value for every request; adding real users later needs no
+data migration.
 
 The feed set follows the rows: `main` re-reads the enabled rows every 5 s and
 rebuilds the supervisors, the instrument refresh and the REST sources when the

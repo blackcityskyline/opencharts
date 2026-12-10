@@ -185,7 +185,7 @@ impl Feeds {
     /// first start before the import, or a deployment without a master key);
     /// rows that exist but are disabled are respected and start nothing.
     pub async fn poll(&mut self, state: &AppState, config: &Config) -> Vec<SourceId> {
-        let all = crate::sources::rows(state.reader())
+        let all = crate::sources::rows(state.reader(), &crate::sources::owner())
             .await
             .unwrap_or_default();
         let fingerprint: Vec<String> = all
@@ -236,7 +236,10 @@ impl Feeds {
         for wired in &wired {
             let market = wired.market.clone();
             let interest = state.interest();
-            let status = wired.row.clone().map(|row| (state.pool.clone(), row));
+            let status = wired
+                .row
+                .clone()
+                .map(|row| (state.pool.clone(), crate::sources::owner(), row));
             self.handles
                 .push(tokio::spawn(refresh_and_report(market, interest, status)));
             let supervisor = Pricing::new(
@@ -304,7 +307,7 @@ impl Feeds {
 async fn refresh_and_report(
     source: Arc<dyn MarketSource>,
     interest: crate::pricing::Interest,
-    status: Option<(sqlx::SqlitePool, String)>,
+    status: Option<(sqlx::SqlitePool, String, String)>,
 ) {
     let mut backoff = Backoff::new(Duration::from_secs(1), Duration::from_secs(60));
     loop {
@@ -312,16 +315,17 @@ async fn refresh_and_report(
             Ok(instruments) => {
                 interest.set_source_instruments(source.id(), &instruments);
                 backoff.reset();
-                if let Some((pool, row)) = status.as_ref() {
-                    crate::sources::report_status(pool, row, "ok").await;
+                if let Some((pool, owner, row)) = status.as_ref() {
+                    crate::sources::report_status(pool, owner, row, "ok").await;
                 }
                 tokio::time::sleep(Duration::from_secs(600)).await;
             }
             Err(error) => {
                 let refused = is_auth_failure(&error);
-                if let Some((pool, row)) = status.as_ref() {
+                if let Some((pool, owner, row)) = status.as_ref() {
                     crate::sources::report_status(
                         pool,
+                        owner,
                         row,
                         if refused {
                             "auth failed"

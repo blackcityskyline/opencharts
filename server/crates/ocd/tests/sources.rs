@@ -366,13 +366,21 @@ async fn the_environment_import_happens_once() {
     };
     assert_eq!(sources::import_env(&state, env).await.expect("import"), 3);
 
-    let rows = sources::rows(&state.pool).await.expect("rows");
+    let rows = sources::rows(&state.pool, &sources::owner())
+        .await
+        .expect("rows");
     let labels: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
     assert_eq!(labels, ["OANDA", "Binance", "Bybit"]);
 
     // A second start imports nothing: the marker is the gate, not the values.
     assert_eq!(sources::import_env(&state, env).await.expect("import"), 0);
-    assert_eq!(sources::rows(&state.pool).await.expect("rows").len(), 3,);
+    assert_eq!(
+        sources::rows(&state.pool, &sources::owner())
+            .await
+            .expect("rows")
+            .len(),
+        3,
+    );
 
     // The environment is ignored afterwards, even when it changes.
     let changed = |key: &str| match key {
@@ -384,7 +392,7 @@ async fn the_environment_import_happens_once() {
         sources::import_env(&state, changed).await.expect("import"),
         0
     );
-    let oanda = sources::rows(&state.pool)
+    let oanda = sources::rows(&state.pool, &sources::owner())
         .await
         .expect("rows")
         .into_iter()
@@ -407,7 +415,10 @@ async fn without_a_master_key_the_environment_is_not_imported() {
         _ => None,
     };
     assert_eq!(sources::import_env(&state, env).await.expect("import"), 0);
-    assert!(sources::rows(&state.pool).await.expect("rows").is_empty());
+    assert!(sources::rows(&state.pool, &sources::owner())
+        .await
+        .expect("rows")
+        .is_empty());
     // No marker: once a key file exists, the next start imports.
     let marker: Option<(String,)> = sqlx::query_as("SELECT value FROM meta WHERE key = ?")
         .bind(sources::ENV_MARKER)
@@ -486,7 +497,13 @@ async fn deleting_a_source_stops_its_feed_within_one_poll() {
     assert_eq!(response.status(), StatusCode::OK);
     assert!(feeds.poll(&state, &config).await.is_empty());
     assert_eq!(feeds.running(), 0);
-    assert_eq!(sources::rows(&state.pool).await.expect("rows").len(), 1);
+    assert_eq!(
+        sources::rows(&state.pool, &sources::owner())
+            .await
+            .expect("rows")
+            .len(),
+        1
+    );
 }
 
 // ── 50.5: the feed set reads its keys from the registry ──────────────────────
@@ -653,7 +670,7 @@ async fn a_wrong_token_marks_the_row_and_stops_retrying() {
     let mut status = String::new();
     for _ in 0..40 {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        status = sources::rows(&state.pool)
+        status = sources::rows(&state.pool, &sources::owner())
             .await
             .expect("rows")
             .into_iter()
@@ -682,4 +699,83 @@ async fn wait_for_instruments(state: &AppState) {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     panic!("the instrument list never landed");
+}
+
+// ── 50.7: rows belong to one owner ──────────────────────────────────────────
+
+/// One password means one owner today, but the row carries the owner and every
+/// query filters by it: another owner's id is not found, its status is not
+/// changed, and its disabled flag does not hide the row from its owner.
+#[tokio::test]
+async fn two_owners_cannot_see_or_use_each_others_rows() {
+    let (state, _store) = state().await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs() as i64;
+    for (id, owner, enabled, status) in [
+        ("alice-oanda", "alice", 1, "ok"),
+        ("bob-bybit", "bob", 0, "auth failed"),
+    ] {
+        sqlx::query(
+            "INSERT INTO sources (id, owner, kind, label, environment, enabled, secret_id, \
+             status, created_at, updated_at) VALUES (?, ?, ?, ?, '', ?, NULL, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(owner)
+        .bind(if owner == "alice" { "oanda" } else { "bybit" })
+        .bind(if owner == "alice" { "OANDA" } else { "Bybit" })
+        .bind(enabled)
+        .bind(status)
+        .bind(now)
+        .bind(now)
+        .execute(&state.pool)
+        .await
+        .expect("insert");
+    }
+
+    let alice = sources::rows(&state.pool, "alice").await.expect("alice");
+    assert_eq!(
+        alice.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+        ["alice-oanda"]
+    );
+    let bob = sources::rows(&state.pool, "bob").await.expect("bob");
+    assert_eq!(
+        bob.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+        ["bob-bybit"]
+    );
+    // A disabled row still shows to its owner; it is only absent from the feed.
+    assert!(sources::enabled(&state.pool, "bob")
+        .await
+        .expect("bob")
+        .is_empty());
+    assert_eq!(
+        sources::enabled(&state.pool, "alice")
+            .await
+            .expect("alice")
+            .len(),
+        1
+    );
+
+    // "Use" is a lookup by `(owner, id)`: bob's id does not resolve for alice.
+    assert!(sources::one(&state.pool, "alice", "bob-bybit")
+        .await
+        .expect("lookup")
+        .is_none());
+    assert!(sources::one(&state.pool, "bob", "bob-bybit")
+        .await
+        .expect("lookup")
+        .is_some());
+
+    // Even a write keyed only by id is scoped: alice's status write cannot land
+    // on bob's row.
+    sources::set_status(&state.pool, "alice", "bob-bybit", "ok")
+        .await
+        .expect("status");
+    let status = sources::one(&state.pool, "bob", "bob-bybit")
+        .await
+        .expect("lookup")
+        .expect("row")
+        .status;
+    assert_eq!(status, "auth failed");
 }
