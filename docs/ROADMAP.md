@@ -1909,3 +1909,36 @@ or a log.
   with a fake token endpoint: a wrong or reused `state` is refused, an expired `state` is
   refused, the code exchange stores the pair and never logs it, the callback without a session
   is refused. — `feat(ocd): connect a ctrader account with oauth`
+
+### 50 (continued): every data source and key from the UI, for any user
+
+Owner: "the same for OANDA and any API integration: any user adds his own sources, keys and
+tokens through the terminal settings". No source may need an environment variable or a
+file edit after this section. The environment variables stay only as a first-run seed.
+
+- [ ] **50.4** One source registry. A source is a row `{id, kind: oanda|binance|bybit|ctrader|…,
+  label, environment, enabled, secret (encrypted, 39.1), status}`. Each kind declares its
+  fields as data (name, label, secret yes/no, help text, link to the vendor's key page), so
+  one generic form renders any kind and a new kind needs no new UI code. Routes:
+  `GET /api/sources` (never returns secrets), `POST`, `PATCH` (replace secret), `DELETE`,
+  `POST /api/sources/:id/test`. First start: values found in the old environment variables are
+  imported once into rows (the variables are then ignored and the log says so, without values).
+  The ctrader account of 50.1 is a source of kind `ctrader`, not a second mechanism.
+  Tests: a row per kind round-trips; no secret in any response, log or audit line (grep test);
+  the env import happens once; deleting a source stops its feed within one poll. —
+  `feat(ocd): source registry with encrypted credentials`
+- [ ] **50.5** OANDA, Binance and Bybit read their keys from the registry (the feeds and the
+  archive backfill restart on change, no server restart). Tests with the existing fake
+  servers: a changed token is used on the next request, a wrong token gives the status
+  `auth failed` and does not loop. — `refactor(ocd): feeds read credentials from sources`
+- [ ] **50.6** Settings → Data sources screen: list with status, kind picker, the generic form
+  from 50.4, Test, Replace key, Disable, Delete, several sources of one kind with their own
+  labels (symbols namespaced by label as in 50.1). Public sources without keys (Binance and
+  Bybit market data) are added with one click and no fields. 50.2's cTrader form is this
+  screen with the OAuth button on top. Tests on the real components: secret fields empty after
+  save, failure text never contains the key, a new kind appears from the declaration alone. —
+  `feat(ui): data sources settings`
+- [ ] **50.7** Multi-user readiness check (not accounts): the registry rows have an `owner`
+  column filled with the single current user, and every source query filters by it, so
+  adding users later does not need a data migration. Test: two owners cannot see or use each
+  other's rows. — `feat(ocd): source rows carry an owner`
