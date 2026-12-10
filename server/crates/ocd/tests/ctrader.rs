@@ -1197,6 +1197,86 @@ async fn a_limit_only_candle_request_asks_for_that_many_bars() {
     assert_eq!(to_ms - from, 100 * 60 * 60_000, "100 H1 bars of history");
 }
 
+/// 31.4/50.4: the pair written by a refresh must survive a process restart,
+/// not just a second request in the same process. A new `AppState` and a new
+/// secret store read the same database, and the feed starts with the stored
+/// pair: no second `2173` on the wire.
+#[tokio::test]
+async fn a_restart_after_the_refresh_starts_the_feed_with_the_stored_pair() {
+    let (fake, url) = Fake::start(FRESH_ACCESS).await;
+    let (state, store) = state().await;
+    state.set_ctrader_url(&url);
+    let token = login(&state).await;
+    // The row holds a dead token, so its first test refreshes and stores.
+    let (status, created) = create_source(&state, &token, credential(ACCESS)).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["id"].as_str().expect("id").to_owned();
+    let response = call(
+        &state,
+        request(
+            Method::POST,
+            &format!("/api/sources/{id}/test"),
+            None,
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = text(response).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).expect("probe")["ok"],
+        json!(true),
+        "{body}"
+    );
+    assert_eq!(fake.frames(), [2100, 2149, 2173, 2149, 2102]);
+    let (secret_id,): (Option<String>,) =
+        sqlx::query_as("SELECT secret_id FROM sources WHERE id = ?")
+            .bind(&id)
+            .fetch_one(&state.pool)
+            .await
+            .expect("row");
+    let stored = store
+        .get(secret_id.as_deref().expect("secret"))
+        .await
+        .expect("get")
+        .expect("stored");
+    assert!(stored.contains(FRESH_ACCESS), "{stored}");
+    assert!(!stored.contains(ACCESS), "{stored}");
+
+    // "Restart": a new state and a new store over the same database, as
+    // `main` builds them from the same master key file.
+    let restarted = AppState::new(state.pool.clone(), "secret").with_secrets(Some(Arc::new(
+        SecretStore::for_tests([9_u8; 32], state.pool.clone()),
+    )));
+    restarted.set_ctrader_url(&url);
+    let config = ocd::config::Config::from_lookup(|key| {
+        (key == "OCD_PASSWORD").then(|| "secret".to_owned())
+    })
+    .expect("config");
+    let mut feeds = ocd::wiring::Feeds::new();
+    let installed = feeds.poll(&restarted, &config).await;
+    assert_eq!(installed, [ocd::source::SourceId::Ctrader], "{installed:?}");
+    for _ in 0..100 {
+        if fake.frames().contains(&2116) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let frames = fake.frames();
+    // Index 0..5 is the first process (including its one refresh); the
+    // restarted feed starts at 5 and must go straight to the account list.
+    assert!(
+        !frames[5..].contains(&2173),
+        "the restarted feed refreshed a pair it already stored: {frames:?}"
+    );
+    assert_eq!(
+        &frames[5..10],
+        [2100, 2149, 2102, 2114, 2116],
+        "{frames:?}"
+    );
+    assert_eq!(fake.tokens().last().map(String::as_str), Some(FRESH_ACCESS));
+}
+
 #[tokio::test]
 async fn the_registry_row_installs_one_ctrader_feed() {
     let (fake, url) = Fake::start(ACCESS).await;
