@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    archive::{split_id, Archive, Timeframe},
+    archive::{split_id, Archive, RawBar},
     auth::ApiError,
     AppState,
 };
@@ -183,7 +183,7 @@ fn pip_size(decimals: u32) -> f64 {
     }
 }
 
-/// One symbol's M1 bars over the read window, plus its decimals.
+/// One symbol's stored M1 rows over `[from, to)`, plus its decimals.
 async fn read_m1(
     state: &AppState,
     archive: &Archive,
@@ -191,28 +191,48 @@ async fn read_m1(
     from: i64,
     to: i64,
 ) -> Result<(u32, Vec<Bar>), ApiError> {
+    let (decimals, raw) = read_raw(state, archive, symbol, &[(from, to)]).await?;
+    Ok((decimals, decode(&raw, decimals)))
+}
+
+/// The rows of the spans the spec can want, oldest span first.
+async fn read_raw(
+    state: &AppState,
+    archive: &Archive,
+    symbol: &str,
+    windows: &[(i64, i64)],
+) -> Result<(u32, Vec<RawBar>), ApiError> {
     let Some((source, _native, id)) = state.interest().entry(symbol) else {
         return Err(bad(format!("unknown symbol {symbol:?}")));
     };
     let decimals = state.interest().decimals(symbol).unwrap_or(5);
     let (key_source, key) = split_id(&id);
     debug_assert_eq!(key_source, source.venue());
-    let bars = archive
-        .read(key_source, key, from, to, Timeframe::M1)
-        .await
-        .map_err(ApiError::internal)?;
-    let tallies = bars
-        .into_iter()
+    let mut bars = Vec::new();
+    for &(from, to) in windows {
+        bars.extend(
+            archive
+                .read_ticks(key_source, key, from, to)
+                .await
+                .map_err(ApiError::internal)?,
+        );
+    }
+    Ok((decimals, bars))
+}
+
+/// Integer ticks → the floats the engine computes with, once per row.
+fn decode(raw: &[RawBar], decimals: u32) -> Vec<Bar> {
+    let scale = 10_f64.powi(decimals as i32);
+    raw.iter()
         .map(|bar| Bar {
-            time: bar.time,
-            open: bar.open,
-            high: bar.high,
-            low: bar.low,
-            close: bar.close,
+            time: bar.ts,
+            open: bar.open as f64 / scale,
+            high: bar.high as f64 / scale,
+            low: bar.low as f64 / scale,
+            close: bar.close as f64 / scale,
             volume: bar.volume,
         })
-        .collect();
-    Ok((decimals, tallies))
+        .collect()
 }
 
 /// One day either side of the UTC dates: every zone is within ±14 h.
@@ -310,18 +330,6 @@ pub(crate) async fn run(state: &AppState, body: QueryBody) -> Result<QueryReport
     #[cfg(test)]
     hold_a_read_connection(state).await?;
 
-    let (read_from, read_to) = read_window(from, to);
-    let archive = Archive::new(state.reader().clone());
-    let mut symbols = Vec::new();
-    for symbol in &body.symbols {
-        let (decimals, bars) = read_m1(state, &archive, symbol, read_from, read_to).await?;
-        symbols.push(SymbolBars {
-            symbol: symbol.clone(),
-            decimals,
-            bars,
-        });
-    }
-
     let spec = Spec {
         from,
         to,
@@ -336,7 +344,43 @@ pub(crate) async fn run(state: &AppState, body: QueryBody) -> Result<QueryReport
         aggregates,
         with_days: body.with_days,
     };
+
+    // Only the spans the filters can want: a year of Wednesdays is 52 local
+    // days, not 365 (49.2). The per-bar filter still decides.
+    let windows = oc_core::stats::windows(&spec);
+
+    let fetch_started = std::time::Instant::now();
+    let archive = Archive::new(state.reader().clone());
+    let mut raw = Vec::new();
+    let mut rows = 0;
+    for symbol in &body.symbols {
+        let (decimals, bars) = read_raw(state, &archive, symbol, &windows).await?;
+        rows += bars.len();
+        raw.push((symbol.clone(), decimals, bars));
+    }
+    let fetch_ms = fetch_started.elapsed().as_millis();
+
+    let decode_started = std::time::Instant::now();
+    let symbols: Vec<SymbolBars> = raw
+        .into_iter()
+        .map(|(symbol, decimals, bars)| SymbolBars {
+            symbol,
+            decimals,
+            bars: decode(&bars, decimals),
+        })
+        .collect();
+    let decode_ms = decode_started.elapsed().as_millis();
+
+    let compute_started = std::time::Instant::now();
     let report = run_query(&symbols, &spec).map_err(bad)?;
+    tracing::debug!(
+        rows,
+        windows = windows.len(),
+        fetch_ms,
+        decode_ms,
+        compute_ms = compute_started.elapsed().as_millis(),
+        "stats query"
+    );
 
     Ok(QueryReport {
         from: body.from,

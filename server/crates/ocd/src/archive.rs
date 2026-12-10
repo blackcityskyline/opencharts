@@ -87,6 +87,17 @@ pub struct Candle {
     pub volume: f64,
 }
 
+/// One stored M1 row: integer ticks at the symbol's tick size.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RawBar {
+    pub ts: i64,
+    pub open: i64,
+    pub high: i64,
+    pub low: i64,
+    pub close: i64,
+    pub volume: f64,
+}
+
 /// A bar that has been turned into ticks but not stored yet.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TickedCandle {
@@ -278,6 +289,55 @@ impl Archive {
         tx.commit().await
     }
 
+    /// M1 rows in `[from_ts, to_ts)` as stored: integer ticks, oldest first,
+    /// streamed so a year does not become one allocation per row (49.2).
+    pub async fn read_ticks(
+        &self,
+        source: &str,
+        symbol: &str,
+        from_ts: i64,
+        to_ts: i64,
+    ) -> Result<Vec<RawBar>, sqlx::Error> {
+        use futures_util::TryStreamExt;
+        use sqlx::Row;
+        let mut rows = sqlx::query(
+            "SELECT ts, open, high, low, close, volume FROM archive_candles
+             WHERE source = ? AND symbol = ? AND ts >= ? AND ts < ?
+             ORDER BY ts",
+        )
+        .bind(source)
+        .bind(symbol)
+        .bind(from_ts)
+        .bind(to_ts)
+        .fetch(&self.pool);
+        let mut bars = Vec::new();
+        while let Some(row) = rows.try_next().await? {
+            bars.push(RawBar {
+                ts: row.try_get("ts")?,
+                open: row.try_get("open")?,
+                high: row.try_get("high")?,
+                low: row.try_get("low")?,
+                close: row.try_get("close")?,
+                volume: row.try_get("volume")?,
+            });
+        }
+        Ok(bars)
+    }
+
+    /// The tick size the first stored row of this symbol was written with.
+    pub async fn tick_size(&self, source: &str, symbol: &str) -> Result<String, sqlx::Error> {
+        let row: Option<(String,)> = sqlx::query_as(
+            "SELECT tick_size FROM archive_candles WHERE source = ? AND symbol = ? LIMIT 1",
+        )
+        .bind(source)
+        .bind(symbol)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row
+            .map(|(value,)| value)
+            .unwrap_or_else(|| "0.00001".to_owned()))
+    }
+
     /// Aggregated bars in `[from_ts, to_ts)`, oldest first.
     pub async fn read(
         &self,
@@ -287,53 +347,33 @@ impl Archive {
         to_ts: i64,
         timeframe: Timeframe,
     ) -> Result<Vec<Candle>, sqlx::Error> {
-        let rows: Vec<(i64, i64, i64, i64, i64, f64, String)> = sqlx::query_as(
-            "SELECT ts, open, high, low, close, volume, tick_size FROM archive_candles
-             WHERE source = ? AND symbol = ? AND ts >= ? AND ts < ?
-             ORDER BY ts",
-        )
-        .bind(source)
-        .bind(symbol)
-        .bind(from_ts)
-        .bind(to_ts)
-        .fetch_all(&self.pool)
-        .await?;
-
+        let rows = self.read_ticks(source, symbol, from_ts, to_ts).await?;
         let size = timeframe.seconds();
         let mut folded: Vec<TickedCandle> = Vec::new();
         let mut current: i64 = i64::MIN;
-        for (ts, open, high, low, close, volume, _) in rows {
-            let start = ts - ts.rem_euclid(size);
+        for bar in rows {
+            let start = bar.ts - bar.ts.rem_euclid(size);
             if start == current {
-                if let Some(bar) = folded.last_mut() {
-                    bar.high = bar.high.max(high);
-                    bar.low = bar.low.min(low);
-                    bar.close = close;
-                    bar.volume += volume;
+                if let Some(last) = folded.last_mut() {
+                    last.high = last.high.max(bar.high);
+                    last.low = last.low.min(bar.low);
+                    last.close = bar.close;
+                    last.volume += bar.volume;
                 }
             } else {
                 current = start;
                 folded.push(TickedCandle {
                     time: start,
-                    open,
-                    high,
-                    low,
-                    close,
-                    volume,
+                    open: bar.open,
+                    high: bar.high,
+                    low: bar.low,
+                    close: bar.close,
+                    volume: bar.volume,
                 });
             }
         }
 
-        let tick_size: Option<(String,)> = sqlx::query_as(
-            "SELECT tick_size FROM archive_candles WHERE source = ? AND symbol = ? LIMIT 1",
-        )
-        .bind(source)
-        .bind(symbol)
-        .fetch_optional(&self.pool)
-        .await?;
-        let tick_size = tick_size
-            .map(|(value,)| value)
-            .unwrap_or_else(|| "0.00001".to_owned());
+        let tick_size = self.tick_size(source, symbol).await?;
         Ok(folded.iter().map(|bar| bar.to_candle(&tick_size)).collect())
     }
 

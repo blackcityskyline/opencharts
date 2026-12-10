@@ -1888,7 +1888,7 @@ under a second.
   a write attempted through the read pool fails. On the box: repeat the 48.4 situation (a
   statistics query running while a journal insert and a kv write are made) and report the
   three latencies. — `fix(ocd): readers and writer on separate pools`
-- [ ] **49.2** Statistics speed. Profile `POST /api/stats/query` for the owner's example
+- [x] **49.2** Statistics speed. Profile `POST /api/stats/query` for the owner's example
   (EURUSD, one year, Wednesdays, London session hours, `session_hour`, all aggregates) with
   timing around the three phases (SQL fetch, decode, compute) in a debug log line, write
   the numbers into the report, and fix what dominates: fetch only the needed columns

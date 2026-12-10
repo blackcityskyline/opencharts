@@ -18,7 +18,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use chrono::{DateTime, Datelike, NaiveDate, Timelike, Utc, Weekday};
+use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Timelike, Utc, Weekday};
 pub use chrono_tz::Tz;
 use serde::Serialize;
 
@@ -360,7 +360,10 @@ fn pip_size(decimals: u32) -> f64 {
     }
 }
 
-fn locate(spec: &Spec, ts: i64) -> Option<(NaiveDate, u32, Option<u32>)> {
+/// Local date, clock hour and elapsed session hour of one instant.
+type Located = (NaiveDate, u32, Option<u32>);
+
+fn locate(spec: &Spec, ts: i64) -> Option<Located> {
     let local = DateTime::<Utc>::from_timestamp(ts, 0)?.with_timezone(&spec.tz);
     let session_hour = spec
         .session
@@ -396,6 +399,71 @@ fn wanted(spec: &Spec, date: NaiveDate, clock: u32, session_hour: Option<u32>) -
             hour.is_some_and(|hour| hour >= from && hour < to)
         }
         None => true,
+    }
+}
+
+/// The UTC spans a query can want a bar from (49.2): one per local date that
+/// passes the weekday and excluded-day filters, trimmed to the session's
+/// elapsed hours when a session and an hour filter are set.
+///
+/// This is a **superset** and must be: the per-bar [`wanted`] filter still
+/// decides, so a span that is a minute too wide cannot change a result, while
+/// one that is too narrow would drop a bar. The caller reads only these spans
+/// instead of the whole range — a year of Wednesdays is 52 local days, not 365.
+pub fn windows(spec: &Spec) -> Vec<(i64, i64)> {
+    let mut spans = Vec::new();
+    let mut date = spec.from;
+    while date < spec.to {
+        let accepted = !spec.exclude_days.contains(&date)
+            && spec
+                .weekdays
+                .as_ref()
+                .is_none_or(|weekdays| weekdays.contains(&date.weekday()));
+        if accepted {
+            let (start, end) = match &spec.session {
+                // `hour_of` counts elapsed hours from this instant, so an hour
+                // filter is exact arithmetic. No session: keep the whole local
+                // day, since a clock hour is a wall-clock hour and DST bends it.
+                Some(session) => {
+                    let (start, end) = session.window(date);
+                    match spec.hours {
+                        Some((from, to)) => (
+                            start + i64::from(from) * 3_600,
+                            end.min(start + i64::from(to) * 3_600),
+                        ),
+                        None => (start, end),
+                    }
+                }
+                None => (
+                    local_midnight(spec.tz, date),
+                    local_midnight(spec.tz, next_day(date)),
+                ),
+            };
+            if end > start {
+                spans.push((start, end));
+            }
+        }
+        date = next_day(date);
+    }
+    spans
+}
+
+fn next_day(date: NaiveDate) -> NaiveDate {
+    date.succ_opt().unwrap_or(date)
+}
+
+/// Local midnight as a UTC instant. A zone can skip midnight on a DST change;
+/// the first existing instant of the day is then the boundary, which keeps the
+/// span a superset of the day.
+fn local_midnight(tz: Tz, date: NaiveDate) -> i64 {
+    let midnight = date.and_hms_opt(0, 0, 0).expect("midnight");
+    match tz.from_local_datetime(&midnight) {
+        chrono::LocalResult::Single(at) => at.timestamp(),
+        chrono::LocalResult::Ambiguous(earlier, _) => earlier.timestamp(),
+        chrono::LocalResult::None => (midnight + chrono::Duration::hours(1))
+            .and_utc()
+            .with_timezone(&tz)
+            .timestamp(),
     }
 }
 
@@ -545,6 +613,9 @@ pub fn query(symbols: &[SymbolBars], spec: &Spec) -> Result<Report, String> {
         let mut ordered: Vec<&Bar> = symbol.bars.iter().collect();
         ordered.sort_by_key(|bar| bar.time);
         let mut previous_close: Option<f64> = None;
+        // (date, clock hour, session hour) changes once an hour, so the timezone
+        // conversion, the filter and the key are computed per hour, not per bar.
+        let mut memo: Option<(Located, Option<GroupKey>)> = None;
         for bar in ordered {
             let true_range = match previous_close {
                 Some(previous) => (bar.high - bar.low)
@@ -553,13 +624,20 @@ pub fn query(symbols: &[SymbolBars], spec: &Spec) -> Result<Report, String> {
                 None => bar.high - bar.low,
             };
             previous_close = Some(bar.close);
-            let Some((date, clock, session_hour)) = locate(spec, bar.time) else {
+            let Some(found) = locate(spec, bar.time) else {
                 continue;
             };
-            if !wanted(spec, date, clock, session_hour) {
-                continue;
-            }
-            let Some(key) = group_key(spec, &symbol.symbol, date, clock, session_hour) else {
+            let (date, key) = match &memo {
+                Some((location, key)) if *location == found => (found.0, key.clone()),
+                _ => {
+                    let key = wanted(spec, found.0, found.1, found.2)
+                        .then(|| group_key(spec, &symbol.symbol, found.0, found.1, found.2))
+                        .flatten();
+                    memo = Some((found, key.clone()));
+                    (found.0, key)
+                }
+            };
+            let Some(key) = key else {
                 continue;
             };
             buckets
@@ -924,6 +1002,43 @@ mod tests {
         let wide = query(&[one_day()], &spec).expect("query");
         assert!(!wide.truncated, "one group is far below the cap");
         assert_eq!(wide.cells, 12);
+    }
+
+    #[test]
+    fn windows_are_a_disjoint_superset_of_a_year_of_wednesdays() {
+        let london =
+            Session::new("london", "London", "08:00", "17:00", "Europe/London").expect("session");
+        let mut spec = spec("2026-01-01", "2027-01-01", GroupBy::SessionHour, Tz::UTC);
+        spec.session = Some(london.clone());
+        spec.weekdays = Some(vec![Weekday::Wed]);
+        spec.hours = Some((2, 6));
+
+        let spans = windows(&spec);
+        assert_eq!(spans.len(), 52, "one span per Wednesday");
+        for pair in spans.windows(2) {
+            assert!(pair[0].1 <= pair[1].0, "spans are ordered and disjoint");
+        }
+        for (start, end) in &spans {
+            assert_eq!(
+                (end - start) / 3_600,
+                4,
+                "elapsed hours 2..6 are four hours"
+            );
+            // Every minute in the span is a wanted bar: an hour of the session
+            // on a Wednesday.
+            for offset in [0, 1_800, end - start - 60] {
+                let at = start + offset;
+                let date = DateTime::<Utc>::from_timestamp(at, 0)
+                    .expect("timestamp")
+                    .with_timezone(&Tz::UTC)
+                    .date_naive();
+                let hour = london.hour_of(at).expect("inside the session");
+                assert!(wanted(&spec, date, 0, Some(hour)), "minute {at}");
+            }
+            // The minute after the span is the sixth session hour, filtered out.
+            let hour = london.hour_of(*end).expect("still inside the session");
+            assert_eq!(hour, 6);
+        }
     }
 
     #[test]
