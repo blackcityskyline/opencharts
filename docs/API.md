@@ -18,7 +18,7 @@ Token scopes are `read`, `journal` and `trade`. The scope column below is what
 
 | Scope | Routes |
 |---|---|
-| `read` | every `GET` outside `/journal` and `/trading` |
+| `read` | every `GET` outside `/journal` and `/trading`, and `POST /api/stats/query` |
 | `journal:read` | `GET /api/journal/*` — accepted with `read` **or** `journal` |
 | `journal` | non-`GET` under `/api/journal/*` and `/api/kv/*` |
 | `trade` | everything under `/api/trading/*`, and non-`GET` elsewhere |
@@ -72,11 +72,56 @@ serde structs in the handler modules named in the summary.
 
 | Method | Path | Scope | Query | Body | Purpose | Example |
 |---|---|---|---|---|---|---|
+| POST | `/api/stats/query` | read | — | JSON body | Statistics query (body described below) | `curl -s -H "Authorization: Bearer $TOKEN" $OCD/api/stats/query -H 'content-type: application/json' -d '{…}'` |
 | GET | `/api/stats/range` | read | `symbols`, `from`, `to`, `weekday`, `session`, `bucket`, `tz` | — | Session statistics over a date range | `curl -s -H "Authorization: Bearer $TOKEN" "$OCD/api/stats/range?symbols=EURUSD&from=2026-01-01&to=2026-12-01&session=london&bucket=hour&tz=Europe/London"` |
 | GET | `/api/calendar` | read | `from`, `to`, `currencies`, `impact` | — | Economic calendar, at most 31 days per call | `curl -s -H "Authorization: Bearer $TOKEN" "$OCD/api/calendar?from=…&to=…&currencies=USD"` |
 
-`POST /api/stats/query` (roadmap 48.2) uses the `stats::range` handler's data and
-is the body-shaped query; `GET /api/stats/range` stays as the older form.
+`GET /api/stats/range` is the older fixed table. `POST /api/stats/query` is the
+general form and runs through the same engine:
+
+```json
+{
+  "symbols": ["EURUSD"],
+  "from": "2026-01-01",
+  "to": "2027-01-01",
+  "timezone": "Europe/London",
+  "filters": {
+    "weekdays": ["wed"],
+    "session": "london",
+    "hours": {"from": 2, "to": 4},
+    "exclude_days": ["2026-05-01"]
+  },
+  "metric": "range",
+  "unit": "pips",
+  "group_by": "session_hour",
+  "aggregates": ["count", "min", "max", "mean", "median", "p10", "p90"],
+  "with_days": true
+}
+```
+
+- `metric`: `range` (high − low), `true_range` (widest of high − low and the two
+  gaps to the previous close), `open_to_close` (signed), `high_from_open`,
+  `low_from_open`, `abs_return`, `volume`.
+- `unit`: `price`, `ticks`, `pips`, `percent` (of the bucket's open). `volume` is
+  a count and ignores the unit.
+- `group_by`: `session_hour`, `clock_hour`, `weekday`, `month`, `day`, `symbol`.
+  `session_hour` requires `filters.session`; `hours` is a half-open range over
+  session hours when a session is set, else over clock hours.
+- `aggregates`: `count`, `min`, `max`, `mean`, `median`, `p10`, `p25`, `p75`,
+  `p90`, `stddev` (population). The default is count/min/max/mean/median.
+- A bucket is one group on one local date for one symbol. `buckets` is the number
+  of days behind the aggregates; `with_days` adds `minDay` and `maxDay`.
+- The response carries at most 10 000 cells (`groups × columns`); beyond that
+  `truncated` is true and the lowest groups by key are kept.
+- `skipped` counts missing session-hour buckets for the requested days, the same
+  number `/api/stats/range` reports.
+- An unknown field, metric, unit, group or aggregate is a 400 naming it.
+
+```bash
+curl -s -H "Authorization: Bearer $TOKEN" $OCD/api/stats/query \
+  -H 'content-type: application/json' \
+  -d '{"symbols":["EURUSD"],"from":"2026-01-01","to":"2027-01-01","timezone":"Europe/London","filters":{"weekdays":["wed"],"session":"london"},"metric":"range","unit":"pips","group_by":"session_hour"}'
+```
 
 ## Journal
 

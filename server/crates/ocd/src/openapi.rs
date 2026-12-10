@@ -353,6 +353,15 @@ pub fn protected_routes() -> Vec<ApiRoute> {
             public: false,
         },
         ApiRoute {
+            method: Method::POST,
+            path: "/stats/query",
+            mount: || post(stats::query),
+            summary: "Statistics query",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
             method: Method::GET,
             path: "/journal/trades",
             mount: || get(journal_api::list_trades),

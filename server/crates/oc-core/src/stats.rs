@@ -1,26 +1,42 @@
-//! Range statistics by session hour (docs/ROADMAP.md → 38.4).
+//! Range statistics over archive bars (docs/ROADMAP.md → 38.4 and 48.2).
 //!
-//! Pure: the caller reads M1 bars from the archive and hands them over with the
-//! session, the date range, a weekday filter and the reporting timezone. The
-//! session's own zone decides its windows (38.1); the reporting zone decides
-//! which calendar day a bar belongs to, so "Wednesday" means Wednesday for the
-//! person reading the table.
+//! Pure: the caller reads M1 bars from the archive and hands them over with a
+//! [`Spec`] describing the dates, the timezone, the session, the filters, the
+//! metric, the unit, the grouping and the aggregates. The session's own zone
+//! decides its windows (38.1); the reporting zone decides which calendar day a
+//! bar belongs to, so "Wednesday" means Wednesday for the person reading the
+//! table.
 //!
-//! A bucket is one elapsed hour of a session on one local date. Its value is
-//! the high–low range of every M1 bar inside it. A bucket with no bars is not
-//! zero: the day is incomplete, so it is excluded and counted in `skipped`.
+//! A *bucket* is one group on one local date for one symbol: every M1 bar
+//! inside it folds into one value of the chosen metric. A bucket with no bars is
+//! not zero. For `session_hour` grouping the day is incomplete, so the bucket is
+//! absent and counted in `skipped`; every aggregate then has one fewer day.
+//!
+//! `summarize` is the 38.4 shape, and is itself built on [`query`]: one symbol,
+//! `group_by: SessionHour`, `metric: Range`, `unit: Price`, the four aggregates
+//! the old table showed.
 
-use chrono::{DateTime, Datelike, NaiveDate, Utc, Weekday};
+use std::collections::{BTreeMap, HashSet};
+
+use chrono::{DateTime, Datelike, NaiveDate, Timelike, Utc, Weekday};
 pub use chrono_tz::Tz;
 use serde::Serialize;
 
 use crate::sessions::Session;
 
+/// The largest number of aggregate cells one response may carry.
+pub const CELL_CAP: usize = 10_000;
+
+const WEEKDAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bar {
     pub time: i64,
+    pub open: f64,
     pub high: f64,
     pub low: f64,
+    pub close: f64,
+    pub volume: f64,
 }
 
 /// The day that produced an extreme.
@@ -55,85 +71,596 @@ pub fn timezone(value: &str) -> Result<Tz, String> {
         .map_err(|_| format!("unknown timezone {value:?}"))
 }
 
-fn local_date(ts: i64, tz: Tz) -> Option<NaiveDate> {
-    DateTime::<Utc>::from_timestamp(ts, 0).map(|utc| utc.with_timezone(&tz).date_naive())
+/// What one bucket's bars fold into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Metric {
+    /// High − low.
+    Range,
+    /// The widest of high − low, |high − previous close|, |low − previous close|.
+    TrueRange,
+    /// Close − open, signed.
+    OpenToClose,
+    /// High − open.
+    HighFromOpen,
+    /// Open − low.
+    LowFromOpen,
+    /// |close − open|.
+    AbsReturn,
+    /// The sum of the bars' volume.
+    Volume,
 }
 
-fn stats(hour: u32, mut values: Vec<(NaiveDate, f64)>) -> HourStats {
-    values.sort_by(|left, right| left.1.total_cmp(&right.1));
-    let count = values.len();
-    let total: f64 = values.iter().map(|(_, value)| value).sum();
-    let middle = count / 2;
-    let median = if count.is_multiple_of(2) {
-        (values[middle - 1].1 + values[middle].1) / 2.0
-    } else {
-        values[middle].1
-    };
-    let first = values.first().expect("a bucket with a value").1;
-    let last = values.last().expect("a bucket with a value").1;
-    let day = |value: f64| -> DayValue {
-        // The first day that produced the extreme, oldest first.
-        let (date, _) = values
-            .iter()
-            .find(|(_, candidate)| *candidate == value)
-            .expect("the extreme is one of the values");
-        DayValue {
-            date: date.format("%Y-%m-%d").to_string(),
-            value,
+impl Metric {
+    pub const NAMES: [&'static str; 7] = [
+        "range",
+        "true_range",
+        "open_to_close",
+        "high_from_open",
+        "low_from_open",
+        "abs_return",
+        "volume",
+    ];
+
+    pub fn parse(value: &str) -> Result<Self, String> {
+        Ok(match value {
+            "range" => Self::Range,
+            "true_range" => Self::TrueRange,
+            "open_to_close" => Self::OpenToClose,
+            "high_from_open" => Self::HighFromOpen,
+            "low_from_open" => Self::LowFromOpen,
+            "abs_return" => Self::AbsReturn,
+            "volume" => Self::Volume,
+            other => {
+                return Err(format!(
+                    "unknown metric {other:?}; expected one of {}",
+                    Self::NAMES.join(", ")
+                ))
+            }
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Range => "range",
+            Self::TrueRange => "true_range",
+            Self::OpenToClose => "open_to_close",
+            Self::HighFromOpen => "high_from_open",
+            Self::LowFromOpen => "low_from_open",
+            Self::AbsReturn => "abs_return",
+            Self::Volume => "volume",
         }
-    };
-    HourStats {
-        hour,
-        days: count,
-        min: first,
-        max: last,
-        mean: total / count as f64,
-        median,
-        min_day: day(first),
-        max_day: day(last),
     }
 }
 
-/// Summarise `bars` per session hour over `[from, to)` local dates.
-pub fn summarize(
-    bars: &[Bar],
-    session: &Session,
-    from: NaiveDate,
-    to: NaiveDate,
-    weekday: Option<Weekday>,
-    tz: Tz,
-) -> Summary {
-    // One pass: fold every M1 bar into its (day, elapsed hour) bucket.
-    let mut buckets: std::collections::BTreeMap<(NaiveDate, u32), (f64, f64)> =
-        std::collections::BTreeMap::new();
-    for bar in bars {
-        let Some(hour) = session.hour_of(bar.time) else {
-            continue;
-        };
-        let Some(date) = local_date(bar.time, tz) else {
-            continue;
-        };
-        buckets
-            .entry((date, hour))
-            .and_modify(|(low, high)| {
-                *low = low.min(bar.low);
-                *high = high.max(bar.high);
-            })
-            .or_insert((bar.low, bar.high));
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unit {
+    Price,
+    Ticks,
+    Pips,
+    /// Percent of the bucket's open. Not applied to `Volume`, which is a count.
+    Percent,
+}
+
+impl Unit {
+    pub const NAMES: [&'static str; 4] = ["price", "ticks", "pips", "percent"];
+
+    pub fn parse(value: &str) -> Result<Self, String> {
+        Ok(match value {
+            "price" => Self::Price,
+            "ticks" => Self::Ticks,
+            "pips" => Self::Pips,
+            "percent" => Self::Percent,
+            other => {
+                return Err(format!(
+                    "unknown unit {other:?}; expected one of {}",
+                    Self::NAMES.join(", ")
+                ))
+            }
+        })
     }
 
-    let mut by_hour: std::collections::BTreeMap<u32, Vec<(NaiveDate, f64)>> =
-        std::collections::BTreeMap::new();
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Price => "price",
+            Self::Ticks => "ticks",
+            Self::Pips => "pips",
+            Self::Percent => "percent",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupBy {
+    /// Elapsed hour inside `filters.session`; the session is required.
+    SessionHour,
+    /// Local hour 0–23 in the reporting timezone.
+    ClockHour,
+    Weekday,
+    Month,
+    Day,
+    Symbol,
+}
+
+impl GroupBy {
+    pub const NAMES: [&'static str; 6] = [
+        "session_hour",
+        "clock_hour",
+        "weekday",
+        "month",
+        "day",
+        "symbol",
+    ];
+
+    pub fn parse(value: &str) -> Result<Self, String> {
+        Ok(match value {
+            "session_hour" => Self::SessionHour,
+            "clock_hour" => Self::ClockHour,
+            "weekday" => Self::Weekday,
+            "month" => Self::Month,
+            "day" => Self::Day,
+            "symbol" => Self::Symbol,
+            other => {
+                return Err(format!(
+                    "unknown group_by {other:?}; expected one of {}",
+                    Self::NAMES.join(", ")
+                ))
+            }
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::SessionHour => "session_hour",
+            Self::ClockHour => "clock_hour",
+            Self::Weekday => "weekday",
+            Self::Month => "month",
+            Self::Day => "day",
+            Self::Symbol => "symbol",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Aggregate {
+    Count,
+    Min,
+    Max,
+    Mean,
+    Median,
+    P10,
+    P25,
+    P75,
+    P90,
+    /// Population standard deviation (divides by n, so a single day is zero).
+    Stddev,
+}
+
+impl Aggregate {
+    pub const NAMES: [&'static str; 10] = [
+        "count", "min", "max", "mean", "median", "p10", "p25", "p75", "p90", "stddev",
+    ];
+
+    pub fn parse(value: &str) -> Result<Self, String> {
+        Ok(match value {
+            "count" => Self::Count,
+            "min" => Self::Min,
+            "max" => Self::Max,
+            "mean" => Self::Mean,
+            "median" => Self::Median,
+            "p10" => Self::P10,
+            "p25" => Self::P25,
+            "p75" => Self::P75,
+            "p90" => Self::P90,
+            "stddev" => Self::Stddev,
+            other => {
+                return Err(format!(
+                    "unknown aggregate {other:?}; expected one of {}",
+                    Self::NAMES.join(", ")
+                ))
+            }
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Count => "count",
+            Self::Min => "min",
+            Self::Max => "max",
+            Self::Mean => "mean",
+            Self::Median => "median",
+            Self::P10 => "p10",
+            Self::P25 => "p25",
+            Self::P75 => "p75",
+            Self::P90 => "p90",
+            Self::Stddev => "stddev",
+        }
+    }
+}
+
+/// One symbol's M1 bars, already chronological, plus the quote's decimals for
+/// the tick and pip units.
+#[derive(Debug, Clone)]
+pub struct SymbolBars {
+    pub symbol: String,
+    pub decimals: u32,
+    pub bars: Vec<Bar>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Spec {
+    /// First local date, inclusive.
+    pub from: NaiveDate,
+    /// Last local date, exclusive.
+    pub to: NaiveDate,
+    pub tz: Tz,
+    pub session: Option<Session>,
+    /// Absent means every weekday.
+    pub weekdays: Option<Vec<Weekday>>,
+    /// `[from, to)` over session hours when a session is set, else clock hours.
+    pub hours: Option<(u32, u32)>,
+    /// Local dates to leave out, such as holidays or high-impact event days.
+    pub exclude_days: Vec<NaiveDate>,
+    pub metric: Metric,
+    pub unit: Unit,
+    pub group_by: GroupBy,
+    pub aggregates: Vec<Aggregate>,
+    /// Return the days behind the minimum and the maximum.
+    pub with_days: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupRow {
+    pub key: String,
+    /// The elapsed session hour when `group_by` is `session_hour`.
+    pub hour: Option<u32>,
+    /// How many days (date/symbol buckets) the aggregates are over.
+    pub buckets: usize,
+    pub aggregates: Vec<(Aggregate, f64)>,
+    pub min_day: Option<DayValue>,
+    pub max_day: Option<DayValue>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Report {
+    pub groups: Vec<GroupRow>,
+    pub skipped: usize,
+    pub truncated: bool,
+    /// `groups × (aggregates + days)`, after any truncation.
+    pub cells: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct GroupKey {
+    ordinal: i64,
+    key: String,
+    hour: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Bucket {
+    open: f64,
+    high: f64,
+    low: f64,
+    close: f64,
+    volume: f64,
+    true_range: f64,
+}
+
+/// `10^-d`, parsed once instead of `10 ** -d` (which drifts in floating point).
+fn tick_size(decimals: u32) -> f64 {
+    10_f64.powi(-(decimals as i32))
+}
+
+/// One pip is ten ticks on a 3- or 5-decimal quote (FX convention).
+fn pip_size(decimals: u32) -> f64 {
+    if decimals >= 3 {
+        10.0 * tick_size(decimals)
+    } else {
+        tick_size(decimals)
+    }
+}
+
+fn locate(spec: &Spec, ts: i64) -> Option<(NaiveDate, u32, Option<u32>)> {
+    let local = DateTime::<Utc>::from_timestamp(ts, 0)?.with_timezone(&spec.tz);
+    let session_hour = spec
+        .session
+        .as_ref()
+        .and_then(|session| session.hour_of(ts));
+    Some((local.date_naive(), local.hour(), session_hour))
+}
+
+fn wanted(spec: &Spec, date: NaiveDate, clock: u32, session_hour: Option<u32>) -> bool {
+    if date < spec.from || date >= spec.to {
+        return false;
+    }
+    if spec.exclude_days.contains(&date) {
+        return false;
+    }
+    if let Some(weekdays) = &spec.weekdays {
+        if !weekdays.contains(&date.weekday()) {
+            return false;
+        }
+    }
+    // Inside the session or not at all, so a session-hour bucket cannot borrow
+    // bars from outside the window.
+    if spec.session.is_some() && session_hour.is_none() {
+        return false;
+    }
+    match spec.hours {
+        Some((from, to)) => {
+            let hour = if spec.session.is_some() {
+                session_hour
+            } else {
+                Some(clock)
+            };
+            hour.is_some_and(|hour| hour >= from && hour < to)
+        }
+        None => true,
+    }
+}
+
+fn group_key(
+    spec: &Spec,
+    symbol: &str,
+    date: NaiveDate,
+    clock: u32,
+    session_hour: Option<u32>,
+) -> Option<GroupKey> {
+    Some(match spec.group_by {
+        GroupBy::SessionHour => {
+            let hour = session_hour?;
+            GroupKey {
+                ordinal: i64::from(hour),
+                key: format!("{}:{hour}", spec.session.as_ref()?.id),
+                hour: Some(hour),
+            }
+        }
+        GroupBy::ClockHour => GroupKey {
+            ordinal: i64::from(clock),
+            key: clock.to_string(),
+            hour: None,
+        },
+        GroupBy::Weekday => {
+            let index = date.weekday().num_days_from_monday();
+            GroupKey {
+                ordinal: i64::from(index),
+                key: WEEKDAYS[index as usize].to_owned(),
+                hour: None,
+            }
+        }
+        GroupBy::Month => GroupKey {
+            ordinal: i64::from(date.year()) * 100 + i64::from(date.month()),
+            key: date.format("%Y-%m").to_string(),
+            hour: None,
+        },
+        GroupBy::Day => GroupKey {
+            ordinal: i64::from(date.num_days_from_ce()),
+            key: date.format("%Y-%m-%d").to_string(),
+            hour: None,
+        },
+        GroupBy::Symbol => GroupKey {
+            ordinal: 0,
+            key: symbol.to_owned(),
+            hour: None,
+        },
+    })
+}
+
+fn metric_value(metric: Metric, bucket: &Bucket) -> f64 {
+    match metric {
+        Metric::Range => bucket.high - bucket.low,
+        Metric::TrueRange => bucket.true_range,
+        Metric::OpenToClose => bucket.close - bucket.open,
+        Metric::HighFromOpen => bucket.high - bucket.open,
+        Metric::LowFromOpen => bucket.open - bucket.low,
+        Metric::AbsReturn => (bucket.close - bucket.open).abs(),
+        Metric::Volume => bucket.volume,
+    }
+}
+
+fn convert(value: f64, unit: Unit, decimals: u32, open: f64) -> f64 {
+    match unit {
+        Unit::Price => value,
+        Unit::Ticks => value / tick_size(decimals),
+        Unit::Pips => value / pip_size(decimals),
+        Unit::Percent => {
+            if open == 0.0 {
+                0.0
+            } else {
+                value / open * 100.0
+            }
+        }
+    }
+}
+
+/// `values` is sorted by value, then by date.
+fn percentile(values: &[(NaiveDate, f64)], percent: f64) -> f64 {
+    let count = values.len();
+    if count == 0 {
+        return 0.0;
+    }
+    if count == 1 {
+        return values[0].1;
+    }
+    let rank = percent / 100.0 * (count - 1) as f64;
+    let lower = rank.floor() as usize;
+    let upper = rank.ceil() as usize;
+    let weight = rank - lower as f64;
+    values[lower].1 * (1.0 - weight) + values[upper].1 * weight
+}
+
+fn aggregate(kind: Aggregate, values: &[(NaiveDate, f64)]) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    let mean = || values.iter().map(|(_, value)| value).sum::<f64>() / values.len() as f64;
+    match kind {
+        Aggregate::Count => values.len() as f64,
+        Aggregate::Min => values[0].1,
+        Aggregate::Max => values[values.len() - 1].1,
+        Aggregate::Mean => mean(),
+        Aggregate::Median => percentile(values, 50.0),
+        Aggregate::P10 => percentile(values, 10.0),
+        Aggregate::P25 => percentile(values, 25.0),
+        Aggregate::P75 => percentile(values, 75.0),
+        Aggregate::P90 => percentile(values, 90.0),
+        Aggregate::Stddev => {
+            let mean = mean();
+            let variance = values
+                .iter()
+                .map(|(_, value)| (value - mean).powi(2))
+                .sum::<f64>()
+                / values.len() as f64;
+            variance.sqrt()
+        }
+    }
+}
+
+/// The first (oldest) day that produced `value`. `values` is sorted by value
+/// then date, so the first match is the oldest.
+fn day_of(values: &[(NaiveDate, f64)], value: f64) -> DayValue {
+    let (date, _) = values
+        .iter()
+        .find(|(_, candidate)| *candidate == value)
+        .expect("the extreme is one of the values");
+    DayValue {
+        date: date.format("%Y-%m-%d").to_string(),
+        value,
+    }
+}
+
+/// Fold `symbols` per group; the caller turns the result into its API shape.
+pub fn query(symbols: &[SymbolBars], spec: &Spec) -> Result<Report, String> {
+    if spec.group_by == GroupBy::SessionHour && spec.session.is_none() {
+        return Err("group_by session_hour needs filters.session".to_owned());
+    }
+    let aggregates = if spec.aggregates.is_empty() {
+        vec![Aggregate::Count]
+    } else {
+        spec.aggregates.clone()
+    };
+
+    let mut buckets: BTreeMap<(GroupKey, NaiveDate, usize), Bucket> = BTreeMap::new();
+    for (index, symbol) in symbols.iter().enumerate() {
+        let mut ordered: Vec<&Bar> = symbol.bars.iter().collect();
+        ordered.sort_by_key(|bar| bar.time);
+        let mut previous_close: Option<f64> = None;
+        for bar in ordered {
+            let true_range = match previous_close {
+                Some(previous) => (bar.high - bar.low)
+                    .max((bar.high - previous).abs())
+                    .max((bar.low - previous).abs()),
+                None => bar.high - bar.low,
+            };
+            previous_close = Some(bar.close);
+            let Some((date, clock, session_hour)) = locate(spec, bar.time) else {
+                continue;
+            };
+            if !wanted(spec, date, clock, session_hour) {
+                continue;
+            }
+            let Some(key) = group_key(spec, &symbol.symbol, date, clock, session_hour) else {
+                continue;
+            };
+            buckets
+                .entry((key, date, index))
+                .and_modify(|bucket| {
+                    bucket.high = bucket.high.max(bar.high);
+                    bucket.low = bucket.low.min(bar.low);
+                    bucket.close = bar.close;
+                    bucket.volume += bar.volume;
+                    bucket.true_range = bucket.true_range.max(true_range);
+                })
+                .or_insert(Bucket {
+                    open: bar.open,
+                    high: bar.high,
+                    low: bar.low,
+                    close: bar.close,
+                    volume: bar.volume,
+                    true_range,
+                });
+        }
+    }
+
+    let mut by_group: BTreeMap<GroupKey, Vec<(NaiveDate, f64)>> = BTreeMap::new();
+    for ((key, date, index), bucket) in &buckets {
+        let mut value = metric_value(spec.metric, bucket);
+        if spec.metric != Metric::Volume && spec.unit != Unit::Price {
+            value = convert(value, spec.unit, symbols[*index].decimals, bucket.open);
+        }
+        by_group
+            .entry(key.clone())
+            .or_default()
+            .push((*date, value));
+    }
+
+    let mut groups: Vec<GroupRow> = by_group
+        .into_iter()
+        .map(|(key, mut values)| {
+            values.sort_by(|left, right| left.1.total_cmp(&right.1).then(left.0.cmp(&right.0)));
+            let extreme = |first: bool| {
+                let pair = if first { values.first() } else { values.last() };
+                pair.map(|(_, value)| day_of(&values, *value))
+            };
+            GroupRow {
+                key: key.key,
+                hour: key.hour,
+                buckets: values.len(),
+                aggregates: aggregates
+                    .iter()
+                    .map(|kind| (*kind, aggregate(*kind, &values)))
+                    .collect(),
+                min_day: if spec.with_days { extreme(true) } else { None },
+                max_day: if spec.with_days { extreme(false) } else { None },
+            }
+        })
+        .collect();
+
+    // Missing session hours are counted before truncation, so `skipped` still
+    // describes the requested range.
+    let skipped = if spec.group_by == GroupBy::SessionHour {
+        let present: HashSet<(NaiveDate, u32)> = buckets
+            .keys()
+            .filter_map(|(key, date, _)| key.hour.map(|hour| (*date, hour)))
+            .collect();
+        skipped_hours(spec, &present)
+    } else {
+        0
+    };
+
+    let columns = aggregates.len().max(1) + if spec.with_days { 2 } else { 0 };
+    let cap = (CELL_CAP / columns).max(1);
+    let truncated = groups.len() > cap;
+    groups.truncate(cap);
+    Ok(Report {
+        cells: groups.len() * columns,
+        groups,
+        skipped,
+        truncated,
+    })
+}
+
+fn skipped_hours(spec: &Spec, present: &HashSet<(NaiveDate, u32)>) -> usize {
+    let Some(session) = &spec.session else {
+        return 0;
+    };
     let mut skipped = 0;
-    let mut date = from;
-    while date < to {
-        if weekday.is_none_or(|wanted| date.weekday() == wanted) {
+    let mut date = spec.from;
+    while date < spec.to {
+        let accepted = !spec.exclude_days.contains(&date)
+            && spec
+                .weekdays
+                .as_ref()
+                .is_none_or(|weekdays| weekdays.contains(&date.weekday()));
+        if accepted {
             let (start, end) = session.window(date);
             let hours = ((end - start + 3_599) / 3_600).max(0) as u32;
             for hour in 0..hours {
-                match buckets.get(&(date, hour)) {
-                    Some((low, high)) => by_hour.entry(hour).or_default().push((date, high - low)),
-                    None => skipped += 1,
+                let within = spec
+                    .hours
+                    .is_none_or(|(from, to)| hour >= from && hour < to);
+                if within && !present.contains(&(date, hour)) {
+                    skipped += 1;
                 }
             }
         }
@@ -142,13 +669,67 @@ pub fn summarize(
             None => break,
         };
     }
+    skipped
+}
 
+/// The 38.4 table: one row per elapsed session hour over `[from, to)`.
+pub fn summarize(
+    bars: &[Bar],
+    session: &Session,
+    from: NaiveDate,
+    to: NaiveDate,
+    weekday: Option<Weekday>,
+    tz: Tz,
+) -> Summary {
+    let spec = Spec {
+        from,
+        to,
+        tz,
+        session: Some(session.clone()),
+        weekdays: weekday.map(|day| vec![day]),
+        hours: None,
+        exclude_days: Vec::new(),
+        metric: Metric::Range,
+        unit: Unit::Price,
+        group_by: GroupBy::SessionHour,
+        aggregates: vec![
+            Aggregate::Count,
+            Aggregate::Min,
+            Aggregate::Max,
+            Aggregate::Mean,
+            Aggregate::Median,
+        ],
+        with_days: true,
+    };
+    let symbols = [SymbolBars {
+        symbol: String::new(),
+        decimals: 0,
+        bars: bars.to_vec(),
+    }];
+    let report = query(&symbols, &spec).expect("the session is present");
+    let value = |row: &GroupRow, kind: Aggregate| {
+        row.aggregates
+            .iter()
+            .find(|(candidate, _)| *candidate == kind)
+            .map(|(_, value)| *value)
+            .unwrap_or(0.0)
+    };
     Summary {
-        hours: by_hour
-            .into_iter()
-            .map(|(hour, values)| stats(hour, values))
+        hours: report
+            .groups
+            .iter()
+            .map(|row| HourStats {
+                hour: row.hour.expect("session_hour sets the hour"),
+                days: row.buckets,
+                min: value(row, Aggregate::Min),
+                max: value(row, Aggregate::Max),
+                mean: value(row, Aggregate::Mean),
+                median: value(row, Aggregate::Median),
+                min_day: row.min_day.clone().expect("with_days"),
+                max_day: row.max_day.clone().expect("with_days"),
+            })
             .collect(),
-        skipped,
+        skipped: report.skipped,
     }
 }
 
@@ -156,16 +737,199 @@ pub fn summarize(
 mod tests {
     use super::*;
 
+    fn date(value: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(value, "%Y-%m-%d").expect("date")
+    }
+
+    fn bar(time: i64, open: f64, high: f64, low: f64, close: f64) -> Bar {
+        Bar {
+            time,
+            open,
+            high,
+            low,
+            close,
+            volume: 1.0,
+        }
+    }
+
+    fn midnight(value: &str) -> i64 {
+        date(value)
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp()
+    }
+
+    fn spec(date_from: &str, date_to: &str, group_by: GroupBy, tz: Tz) -> Spec {
+        Spec {
+            from: date(date_from),
+            to: date(date_to),
+            tz,
+            session: None,
+            weekdays: None,
+            hours: None,
+            exclude_days: Vec::new(),
+            metric: Metric::Range,
+            unit: Unit::Price,
+            group_by,
+            aggregates: vec![
+                Aggregate::Count,
+                Aggregate::Min,
+                Aggregate::Max,
+                Aggregate::Mean,
+            ],
+            with_days: false,
+        }
+    }
+
+    fn one_day() -> SymbolBars {
+        // Two bars on 2026-01-07 00:00–00:02 UTC: range 2.0 then 0.5.
+        SymbolBars {
+            symbol: "EURUSD".to_owned(),
+            decimals: 5,
+            bars: vec![
+                bar(midnight("2026-01-07"), 1.0, 3.0, 1.0, 2.5),
+                bar(midnight("2026-01-07") + 60, 2.5, 3.0, 2.5, 3.0),
+            ],
+        }
+    }
+
     #[test]
-    fn an_even_bucket_takes_the_mean_of_the_middle_two() {
-        let date = NaiveDate::from_ymd_opt(2026, 1, 7).unwrap();
-        let row = stats(2, vec![(date, 4.0), (date, 2.0), (date, 1.0), (date, 3.0)]);
-        assert_eq!(row.days, 4);
-        assert_eq!(row.min, 1.0);
-        assert_eq!(row.max, 4.0);
-        assert_eq!(row.mean, 2.5);
-        assert_eq!(row.median, 2.5);
-        assert_eq!(row.min_day.date, "2026-01-07");
-        assert_eq!(row.min_day.value, 1.0);
+    fn an_even_set_takes_the_mean_of_the_middle_two() {
+        let values = vec![
+            (date("2026-01-05"), 1.0),
+            (date("2026-01-06"), 2.0),
+            (date("2026-01-07"), 3.0),
+            (date("2026-01-08"), 4.0),
+        ];
+        assert_eq!(aggregate(Aggregate::Median, &values), 2.5);
+        assert_eq!(aggregate(Aggregate::Min, &values), 1.0);
+        assert_eq!(aggregate(Aggregate::Max, &values), 4.0);
+        assert_eq!(aggregate(Aggregate::Mean, &values), 2.5);
+        assert_eq!(aggregate(Aggregate::Count, &values), 4.0);
+        // Linear interpolation between ranks.
+        assert!((aggregate(Aggregate::P25, &values) - 1.75).abs() < 1e-12);
+        assert!((aggregate(Aggregate::P90, &values) - 3.7).abs() < 1e-12);
+        // Population standard deviation of 1,2,3,4.
+        assert!((aggregate(Aggregate::Stddev, &values) - 1.118_033_988_749_895).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_bucket_folds_its_bars_and_the_unit_converts() {
+        let mut spec = spec("2026-01-07", "2026-01-08", GroupBy::ClockHour, Tz::UTC);
+        let report = query(&[one_day()], &spec).expect("query");
+        assert_eq!(report.groups.len(), 1);
+        let row = &report.groups[0];
+        assert_eq!(row.key, "0");
+        assert_eq!(row.buckets, 1);
+        let value = |kind: Aggregate| {
+            row.aggregates
+                .iter()
+                .find(|(candidate, _)| *candidate == kind)
+                .unwrap()
+                .1
+        };
+        // High 3.0, low 1.0, so range is 2.0 for the whole hour.
+        assert_eq!(value(Aggregate::Max), 2.0);
+        assert_eq!(value(Aggregate::Count), 1.0);
+
+        spec.unit = Unit::Pips;
+        let pips = query(&[one_day()], &spec).expect("query");
+        assert!((pips.groups[0].aggregates[3].1 - 20_000.0).abs() < 1e-6);
+
+        spec.metric = Metric::OpenToClose;
+        let body = query(&[one_day()], &spec).expect("query");
+        // Open 1.0, close 3.0 → 2.0 price = 20000 pips.
+        assert!((body.groups[0].aggregates[3].1 - 20_000.0).abs() < 1e-6);
+
+        spec.unit = Unit::Percent;
+        let percent = query(&[one_day()], &spec).expect("query");
+        // 2.0 / open 1.0 × 100.
+        assert!((percent.groups[0].aggregates[3].1 - 200.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn true_range_uses_the_previous_bar() {
+        let symbol = SymbolBars {
+            symbol: "EURUSD".to_owned(),
+            decimals: 5,
+            bars: vec![
+                bar(midnight("2026-01-07"), 1.0, 1.0, 1.0, 1.0),
+                // Opens with a gap: the true range is the gap to the previous close.
+                bar(midnight("2026-01-07") + 60, 1.5, 1.6, 1.5, 1.6),
+            ],
+        };
+        let mut spec = spec("2026-01-07", "2026-01-08", GroupBy::ClockHour, Tz::UTC);
+        spec.metric = Metric::TrueRange;
+        let report = query(&[symbol], &spec).expect("query");
+        assert!((report.groups[0].aggregates[3].1 - 0.6).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_clock_hour_follows_the_zone_and_its_dst_change() {
+        let mut bars = Vec::new();
+        for start in [midnight("2026-03-28"), midnight("2026-10-24")] {
+            for minute in 0..(60 * 48) {
+                let time = start + minute * 60;
+                bars.push(bar(time, 1.0, 1.0, 1.0, 1.0));
+            }
+        }
+        let symbol = SymbolBars {
+            symbol: "EURUSD".to_owned(),
+            decimals: 5,
+            bars,
+        };
+        let tz: Tz = "Europe/London".parse().unwrap();
+        // Spring forward: 01:00 local does not exist, so 23 clock hours.
+        let spring = query(
+            std::slice::from_ref(&symbol),
+            &spec("2026-03-29", "2026-03-30", GroupBy::ClockHour, tz),
+        )
+        .expect("query");
+        assert_eq!(spring.groups.len(), 23);
+        // Fall back: 01:00 local happens twice, but both fall in hour 1.
+        let autumn = query(
+            &[symbol],
+            &spec("2026-10-25", "2026-10-26", GroupBy::ClockHour, tz),
+        )
+        .expect("query");
+        assert_eq!(autumn.groups.len(), 24);
+    }
+
+    #[test]
+    fn the_cell_cap_truncates_and_says_so() {
+        let start = midnight("2000-01-01");
+        let mut bars = Vec::new();
+        for day in 0..12_000_i64 {
+            bars.push(bar(start + day * 86_400, 1.0, 1.5, 1.0, 1.4));
+        }
+        let symbol = SymbolBars {
+            symbol: "EURUSD".to_owned(),
+            decimals: 5,
+            bars,
+        };
+        let mut spec = spec("2000-01-01", "2050-01-01", GroupBy::Day, Tz::UTC);
+        spec.aggregates = vec![Aggregate::Count];
+        let report = query(&[symbol], &spec).expect("query");
+        assert!(report.truncated);
+        assert_eq!(report.groups.len(), CELL_CAP);
+        assert_eq!(report.cells, CELL_CAP);
+
+        // Twelve columns cost twelve cells per group, so the cap bites sooner.
+        spec.aggregates = Aggregate::NAMES
+            .iter()
+            .map(|name| Aggregate::parse(name).unwrap())
+            .collect();
+        spec.with_days = true;
+        let wide = query(&[one_day()], &spec).expect("query");
+        assert!(!wide.truncated, "one group is far below the cap");
+        assert_eq!(wide.cells, 12);
+    }
+
+    #[test]
+    fn session_hour_grouping_needs_a_session() {
+        let mut spec = spec("2026-01-07", "2026-01-08", GroupBy::SessionHour, Tz::UTC);
+        spec.session = None;
+        assert!(query(&[one_day()], &spec).is_err());
     }
 }

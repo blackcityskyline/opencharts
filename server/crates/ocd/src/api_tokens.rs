@@ -313,6 +313,9 @@ pub(crate) fn required_scope(method: &Method, path: &str) -> &'static str {
         } else {
             "journal"
         }
+    } else if path.starts_with("/stats") {
+        // `POST /stats/query` only reads the archive.
+        "read"
     } else if *method == Method::GET || *method == Method::HEAD {
         "read"
     } else if path.starts_with("/kv") {

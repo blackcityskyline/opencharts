@@ -1,25 +1,127 @@
-//! `GET /api/stats/range` (docs/ROADMAP.md → 38.4).
+//! `GET /api/stats/range` (38.4) and `POST /api/stats/query` (48.2).
 //!
-//! Reads M1 bars from the archive and folds them per session hour; the maths
-//! lives in `oc_core::stats`, the session windows in `oc_core::sessions`.
+//! Reads M1 bars from the archive and hands them to `oc_core::stats`, which
+//! owns the maths, the session windows and the filters. The range endpoint is
+//! the older, fixed shape and runs through the same engine (`summarize`).
 //!
-//! Example: `?symbols=EURUSD,GBPUSD&from=2026-01-01&to=2026-12-01&weekday=wed`
-//! `&session=london&bucket=hour&tz=Europe/London`.
+//! Example body:
+//! `{"symbols":["EURUSD"],"from":"2026-01-01","to":"2027-01-01","timezone":
+//! "Europe/London","filters":{"weekdays":["wed"],"session":"london"},"metric":
+//! "range","unit":"pips","group_by":"session_hour"}`
+
+use std::collections::BTreeMap;
 
 use axum::{
-    extract::{Query, State},
+    extract::{rejection::JsonRejection, Query, State},
     http::StatusCode,
     Json,
 };
 use chrono::{NaiveDate, Weekday};
-use oc_core::stats::{summarize, timezone, Bar, Summary, Tz};
+use oc_core::stats::{
+    query as run_query, summarize, timezone, Aggregate, Bar, DayValue, GroupBy, Metric, Spec,
+    SymbolBars, Tz, Unit,
+};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::{
     archive::{split_id, Archive, Timeframe},
     auth::ApiError,
     AppState,
 };
+
+/// `[from, to)` over session hours when a session is set, else clock hours.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hours {
+    pub from: u32,
+    pub to: u32,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Filters {
+    /// `["mon", …]`; empty means every weekday.
+    #[serde(default)]
+    pub weekdays: Vec<String>,
+    /// A configured session id; required by `group_by: "session_hour"`.
+    #[serde(default)]
+    pub session: Option<String>,
+    #[serde(default)]
+    pub hours: Option<Hours>,
+    /// `["2026-05-01", …]`, such as holidays or high-impact event days.
+    #[serde(default)]
+    pub exclude_days: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueryBody {
+    /// Terminal ids: `EURUSD`, `binance:BTCUSDT`.
+    pub symbols: Vec<String>,
+    /// First local date, inclusive.
+    pub from: String,
+    /// Last local date, exclusive.
+    pub to: String,
+    #[serde(default = "utc")]
+    pub timezone: String,
+    #[serde(default)]
+    pub filters: Filters,
+    pub metric: String,
+    #[serde(default = "price")]
+    pub unit: String,
+    pub group_by: String,
+    #[serde(default = "default_aggregates")]
+    pub aggregates: Vec<String>,
+    #[serde(default)]
+    pub with_days: bool,
+}
+
+fn utc() -> String {
+    "UTC".to_owned()
+}
+
+fn price() -> String {
+    "price".to_owned()
+}
+
+fn default_aggregates() -> Vec<String> {
+    ["count", "min", "max", "mean", "median"]
+        .map(str::to_owned)
+        .to_vec()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupView {
+    /// `"london:2"`, `"wed"`, `"2026-03"`, `"2026-03-04"` or a symbol id.
+    pub key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hour: Option<u32>,
+    /// Days (date/symbol buckets) the aggregates are over.
+    pub buckets: usize,
+    pub aggregates: BTreeMap<String, f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_day: Option<DayValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_day: Option<DayValue>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueryReport {
+    pub from: String,
+    pub to: String,
+    pub timezone: String,
+    pub metric: String,
+    pub unit: String,
+    pub group_by: String,
+    /// `groups × columns`; at most 10 000.
+    pub cells: usize,
+    pub truncated: bool,
+    pub skipped: usize,
+    pub groups: Vec<GroupView>,
+}
 
 #[derive(Deserialize)]
 pub struct RangeQuery {
@@ -41,10 +143,6 @@ pub struct RangeQuery {
 
 fn hour() -> String {
     "hour".to_owned()
-}
-
-fn utc() -> String {
-    "UTC".to_owned()
 }
 
 fn bad(message: impl Into<String>) -> ApiError {
@@ -83,6 +181,178 @@ fn pip_size(decimals: u32) -> f64 {
     } else {
         scale(decimals)
     }
+}
+
+/// One symbol's M1 bars over the read window, plus its decimals.
+async fn read_m1(
+    state: &AppState,
+    archive: &Archive,
+    symbol: &str,
+    from: i64,
+    to: i64,
+) -> Result<(u32, Vec<Bar>), ApiError> {
+    let Some((source, _native, id)) = state.interest().entry(symbol) else {
+        return Err(bad(format!("unknown symbol {symbol:?}")));
+    };
+    let decimals = state.interest().decimals(symbol).unwrap_or(5);
+    let (key_source, key) = split_id(&id);
+    debug_assert_eq!(key_source, source.venue());
+    let bars = archive
+        .read(key_source, key, from, to, Timeframe::M1)
+        .await
+        .map_err(ApiError::internal)?;
+    let tallies = bars
+        .into_iter()
+        .map(|bar| Bar {
+            time: bar.time,
+            open: bar.open,
+            high: bar.high,
+            low: bar.low,
+            close: bar.close,
+            volume: bar.volume,
+        })
+        .collect();
+    Ok((decimals, tallies))
+}
+
+/// One day either side of the UTC dates: every zone is within ±14 h.
+fn read_window(from: NaiveDate, to: NaiveDate) -> (i64, i64) {
+    let midnight = |date: NaiveDate| {
+        date.and_hms_opt(0, 0, 0)
+            .expect("midnight")
+            .and_utc()
+            .timestamp()
+    };
+    (midnight(from) - 86_400, midnight(to) + 86_400)
+}
+
+fn parse<T: serde::de::DeserializeOwned>(
+    payload: Result<Json<Value>, JsonRejection>,
+) -> Result<T, ApiError> {
+    let Json(value) = payload.map_err(|rejection| bad(rejection.body_text()))?;
+    serde_json::from_value(value).map_err(|error| bad(error.to_string()))
+}
+
+/// `POST /api/stats/query`.
+pub async fn query(
+    State(state): State<AppState>,
+    payload: Result<Json<Value>, JsonRejection>,
+) -> Result<Json<QueryReport>, ApiError> {
+    let body: QueryBody = parse(payload)?;
+    let from = date(&body.from, "from")?;
+    let to = date(&body.to, "to")?;
+    if to <= from {
+        return Err(bad("`to` must be after `from`"));
+    }
+    if body.symbols.is_empty() {
+        return Err(bad("`symbols` is empty"));
+    }
+    let tz: Tz = timezone(&body.timezone).map_err(bad)?;
+    let metric = Metric::parse(&body.metric).map_err(bad)?;
+    let unit = Unit::parse(&body.unit).map_err(bad)?;
+    let group_by = GroupBy::parse(&body.group_by).map_err(bad)?;
+    let aggregates = body
+        .aggregates
+        .iter()
+        .map(|name| Aggregate::parse(name).map_err(bad))
+        .collect::<Result<Vec<_>, _>>()?;
+    let weekdays = if body.filters.weekdays.is_empty() {
+        None
+    } else {
+        Some(
+            body.filters
+                .weekdays
+                .iter()
+                .map(|name| weekday(name))
+                .collect::<Result<Vec<_>, _>>()?,
+        )
+    };
+    let exclude_days = body
+        .filters
+        .exclude_days
+        .iter()
+        .map(|value| date(value, "exclude_days"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let hours = match &body.filters.hours {
+        Some(hours) => {
+            if hours.from >= hours.to {
+                return Err(bad("`hours.from` must be less than `hours.to`"));
+            }
+            Some((hours.from, hours.to))
+        }
+        None => None,
+    };
+    let session = match &body.filters.session {
+        Some(id) => {
+            let sessions = crate::sessions::load(&state.pool, &state.sessions_config()).await;
+            Some(
+                sessions
+                    .get(id)
+                    .ok_or_else(|| bad(format!("unknown session {id:?}")))?
+                    .clone(),
+            )
+        }
+        None => None,
+    };
+    if group_by == GroupBy::SessionHour && session.is_none() {
+        return Err(bad("`group_by` session_hour needs `filters.session`"));
+    }
+
+    let (read_from, read_to) = read_window(from, to);
+    let archive = Archive::new(state.pool.clone());
+    let mut symbols = Vec::new();
+    for symbol in &body.symbols {
+        let (decimals, bars) = read_m1(&state, &archive, symbol, read_from, read_to).await?;
+        symbols.push(SymbolBars {
+            symbol: symbol.clone(),
+            decimals,
+            bars,
+        });
+    }
+
+    let spec = Spec {
+        from,
+        to,
+        tz,
+        session,
+        weekdays,
+        hours,
+        exclude_days,
+        metric,
+        unit,
+        group_by,
+        aggregates,
+        with_days: body.with_days,
+    };
+    let report = run_query(&symbols, &spec).map_err(bad)?;
+
+    Ok(Json(QueryReport {
+        from: body.from,
+        to: body.to,
+        timezone: body.timezone,
+        metric: metric.name().to_owned(),
+        unit: unit.name().to_owned(),
+        group_by: group_by.name().to_owned(),
+        cells: report.cells,
+        truncated: report.truncated,
+        skipped: report.skipped,
+        groups: report
+            .groups
+            .into_iter()
+            .map(|row| GroupView {
+                key: row.key,
+                hour: row.hour,
+                buckets: row.buckets,
+                aggregates: row
+                    .aggregates
+                    .into_iter()
+                    .map(|(kind, value)| (kind.name().to_owned(), value))
+                    .collect(),
+                min_day: row.min_day,
+                max_day: row.max_day,
+            })
+            .collect(),
+    }))
 }
 
 #[derive(Serialize)]
@@ -130,7 +400,7 @@ pub struct RangeReport {
     pub symbols: Vec<SymbolReport>,
 }
 
-fn report(summary: Summary, pip: f64) -> Vec<HourRow> {
+fn report(summary: oc_core::stats::Summary, pip: f64) -> Vec<HourRow> {
     summary
         .hours
         .into_iter()
@@ -183,20 +453,7 @@ pub async fn range(
         .ok_or_else(|| bad(format!("unknown session {:?}", query.session)))?
         .clone();
 
-    // One day either side of the UTC dates: every zone is within ±14 h.
-    let read_from = from
-        .and_hms_opt(0, 0, 0)
-        .expect("midnight")
-        .and_utc()
-        .timestamp()
-        - 86_400;
-    let read_to = to
-        .and_hms_opt(0, 0, 0)
-        .expect("midnight")
-        .and_utc()
-        .timestamp()
-        + 86_400;
-
+    let (read_from, read_to) = read_window(from, to);
     let symbols: Vec<String> = query
         .symbols
         .split(',')
@@ -211,25 +468,8 @@ pub async fn range(
     let archive = Archive::new(state.pool.clone());
     let mut reports = Vec::new();
     for symbol in symbols {
-        let Some((source, _native, id)) = state.interest().entry(&symbol) else {
-            return Err(bad(format!("unknown symbol {symbol:?}")));
-        };
-        let decimals = state.interest().decimals(&symbol).unwrap_or(5);
-        let (key_source, key) = split_id(&id);
-        debug_assert_eq!(key_source, source.venue());
-        let bars = archive
-            .read(key_source, key, read_from, read_to, Timeframe::M1)
-            .await
-            .map_err(ApiError::internal)?;
-        let tallies: Vec<Bar> = bars
-            .into_iter()
-            .map(|bar| Bar {
-                time: bar.time,
-                high: bar.high,
-                low: bar.low,
-            })
-            .collect();
-        let summary = summarize(&tallies, &session, from, to, weekday, tz);
+        let (decimals, bars) = read_m1(&state, &archive, &symbol, read_from, read_to).await?;
+        let summary = summarize(&bars, &session, from, to, weekday, tz);
         reports.push(SymbolReport {
             symbol,
             pip: pip_size(decimals),
