@@ -1112,7 +1112,7 @@ messages are ever sent.
   backoff and the 2 s banner rule from 28.2, source state in `state` frames. Tests:
   delta merge; a drop and reconnect resubscribes; wiring test that a spot event
   reaches the alert engine. — `feat(ocd): ctrader live ticks`
-- [ ] **31.5** Config, docs, deploy, acceptance: env vars in `deploy/.env.api.example`,
+- [x] **31.5** Config, docs, deploy, acceptance: env vars in `deploy/.env.api.example`,
   `docs/BACKEND.md`, `scripts/smoke.sh` check for `ctrader:EURUSD` quote and 100
   candles (skipped when not configured). On the box report: the symbol count, a
   quote of `ctrader:EURUSD` next to `EURUSD` from OANDA at the same second (the
