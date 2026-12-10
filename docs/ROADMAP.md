@@ -2074,11 +2074,18 @@ registry (44.1), so a capability is declared once.
   layout, indicators, drawings, visible range, replay state); `ui_command` runs a registered
   command in that tab, relayed over the websocket; `ui_screenshot` returns the browser's
   offscreen render of 42.9 for the current or a given view. Scope `ui`, never part of `read`;
-  without a connected tab the tools answer `no_ui_session`, they never queue. Commands marked
-  `moves-money` cannot be run through `ui_command` (only through the trading path of 51.6).
+  without a connected tab the tools answer `no_ui_session`, they never queue. Commands
+  marked `moves-money` are NOT blocked here: if the owner allowed it, `ui_command` may run them,
+  but they go through exactly the same gate as `order_*` of 51.6 (agent mode on that account,
+  caps, kill switch, PIN or personal confirmation on live), there is no second, weaker path.
+  Whether an agent may use money commands through the UI is a setting per agent and account,
+  off by default, and turning it on for a live account needs the owner's personal confirmation
+  (typing the account name, PIN) in the terminal, never through MCP itself.
   Tests: a fake tab receives the command and its reply reaches the caller; drawings made by an
   agent are tagged `origin: agent:<name>` and removable in one click; a token without `ui`
-  cannot list these tools; `ui_command` on a money command is refused. —
+  cannot list these tools; a money command through `ui_command` is refused when the setting is
+  off, goes through the 51.6 caps when on, and a cap refusal is identical to the `order_*` one;
+  enabling the setting through an MCP token is impossible. —
   `feat(ocd): mcp tools that drive the terminal ui`
 - [ ] **51.10** Headless CLI over the same registry. `ocd-cli run --cmd <name> --params <json>`
   (one command), `ocd-cli batch <file>` (a list of commands against a saved view or a lab
@@ -2087,6 +2094,24 @@ registry (44.1), so a capability is declared once.
   Tests: `run` of a read command prints the same JSON as the API; a batch stops at the first
   failure with its index; the stdio MCP passes the conformance run of 51.8. —
   `feat(ocd-cli): run, batch and stdio mcp over the registry`
+
+- [ ] **51.11** Agent harnesses (owner uses opencode and Kilo Code; Claude Code, Hermes and
+  others follow the same path). The integration is the standard MCP endpoint, no per-harness
+  code on the server. Per harness the connection page (51.8) shows a ready snippet and a
+  one-paragraph note, checked against the harness docs at the time of the step:
+  opencode (`opencode.json`, a `remote` server with `url` and `headers.Authorization:
+  "Bearer {env:...}"`, `oauth: false`; check the `mcp` key layout of the installed version),
+  Kilo Code (`kilo.jsonc`, `mcp.<name>` with `type: "remote"`, `url`, `headers`,
+  `enabled`), Claude Code and Claude Desktop, and a generic one. Also a `AGENTS.md` snippet
+  the owner can drop into a project (what the terminal offers, which prompts exist, the rule
+  "propose, do not execute unless the mode says so"). Rules that hold whatever a harness does:
+  the server never relies on a harness's own approval prompts (an "approve always" in a client
+  cannot widen a token: scopes, modes and caps are enforced server-side); every call carries the
+  agent's token so the audit names it; a harness that cannot reach the box (self-signed
+  certificate, 31.x/TLS item) is told so in the page with the fix. Tests: the conformance run
+  of 51.8 is executed once with the opencode and once with the Kilo snippet's exact headers
+  (as plain HTTP requests, not the programs); the generated snippets are valid JSON/JSONC and
+  contain a placeholder, never a real token. — `feat(ui): harness snippets for the connection page`
 
 ## 52. Paper Lab: unlimited simulated accounts for any idea (owner request)
 
