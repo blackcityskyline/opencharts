@@ -107,7 +107,7 @@ pub(crate) struct FailureWindow {
     pub(crate) count: u32,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct LoginRequest {
     pub password: String,
 }

@@ -1,0 +1,951 @@
+//! The route table, and the OpenAPI document built from it (docs/ROADMAP.md → 48.1).
+//!
+//! There is one list per mount (`protected_routes`, `public_routes`). The axum
+//! router is assembled from it and `document()` is assembled from the same
+//! list, so a route cannot exist in the router without a document entry or the
+//! other way round. The parity test below checks every operation makes it into
+//! both the document and the router's path table (and that no path is mounted
+//! twice).
+//!
+//! `utoipa` is the dependency this step allows. Only its `ToSchema` derive is
+//! used: the served document is JSON assembled here, because the router is
+//! already the source of truth and `utoipa-axum` would want a second, parallel
+//! router.
+
+use std::collections::BTreeMap;
+
+use axum::{
+    extract::Json,
+    http::Method,
+    routing::{delete, get, patch, post, put, MethodRouter},
+    Router,
+};
+use serde_json::{json, Map, Value};
+use utoipa::ToSchema;
+
+use crate::{
+    accounts, alerts, api_tokens, archive, audit, auth, calendar, journal_api, journal_attachments,
+    journal_export, journal_import, kv, market, notifier, stats, trading, trading_api, webpush, ws,
+    AppState,
+};
+
+pub struct ApiRoute {
+    pub method: Method,
+    /// Relative to `/api` for protected routes; absolute for public ones.
+    pub path: &'static str,
+    pub mount: fn() -> MethodRouter<AppState>,
+    pub summary: &'static str,
+    pub query: &'static [&'static str],
+    pub body: bool,
+    /// Health, login, the socket and the document itself need no bearer token.
+    pub public: bool,
+}
+
+/// Everything under `/api` except health, login and the document.
+pub fn protected_routes() -> Vec<ApiRoute> {
+    vec![
+        ApiRoute {
+            method: Method::POST,
+            path: "/logout",
+            mount: || post(auth::logout),
+            summary: "End the current session",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/me",
+            mount: || get(auth::me),
+            summary: "Who the request authenticated as",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/kv",
+            mount: || get(kv::list),
+            summary: "List key-value entries",
+            query: &["prefix"],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/kv/{key}",
+            mount: || get(kv::get),
+            summary: "Read one key-value entry",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::PUT,
+            path: "/kv/{key}",
+            mount: || put(kv::put),
+            summary: "Write a key-value entry",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::DELETE,
+            path: "/kv/{key}",
+            mount: || delete(kv::delete),
+            summary: "Delete a key-value entry",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/accounts",
+            mount: || get(accounts::list),
+            summary: "List broker accounts",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/accounts",
+            mount: || post(accounts::create),
+            summary: "Create a broker account",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/accounts/{id}",
+            mount: || get(accounts::get_one),
+            summary: "Read one broker account",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::PATCH,
+            path: "/accounts/{id}",
+            mount: || patch(accounts::patch),
+            summary: "Update a broker account",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::DELETE,
+            path: "/accounts/{id}",
+            mount: || delete(accounts::remove),
+            summary: "Delete a broker account",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/accounts/{id}/test",
+            mount: || post(accounts::test),
+            summary: "Test a broker connection",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/calendar",
+            mount: || get(calendar::list),
+            summary: "Economic calendar between two dates",
+            query: &["from", "to", "currencies", "impact"],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/trading/pin",
+            mount: || post(trading::set_pin),
+            summary: "Set or change the trading PIN",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/trading/unlock",
+            mount: || post(trading::unlock),
+            summary: "Unlock trading with the PIN",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/trading/lock",
+            mount: || post(trading::lock),
+            summary: "Lock trading",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/trading/kill",
+            mount: || post(trading::kill),
+            summary: "Flip the kill switch",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/trading/state",
+            mount: || get(trading::state_of),
+            summary: "Trading lock, kill switch and accounts",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/trading/orders",
+            mount: || post(trading_api::place),
+            summary: "Place an order",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/trading/manager",
+            mount: || get(trading_api::manager),
+            summary: "Manager summary",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::PATCH,
+            path: "/trading/orders/{id}",
+            mount: || patch(trading_api::modify),
+            summary: "Modify a pending order",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::DELETE,
+            path: "/trading/orders/{id}",
+            mount: || delete(trading_api::cancel),
+            summary: "Cancel a pending order",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/trading/positions/{id}/close",
+            mount: || post(trading_api::close),
+            summary: "Close a position",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/trading/accounts/{id}/positions",
+            mount: || get(trading_api::positions),
+            summary: "Open positions of an account",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/trading/accounts/{id}/orders",
+            mount: || get(trading_api::orders),
+            summary: "Pending orders of an account",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/trading/accounts/{id}/balance",
+            mount: || get(trading_api::balance),
+            summary: "Balance of an account",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/symbols",
+            mount: || get(market::symbols),
+            summary: "Tradable symbols",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/candles",
+            mount: || get(market::candles),
+            summary: "Live candles",
+            query: &["symbol", "timeframe", "limit", "from_ms", "to_ms"],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/archive/candles",
+            mount: || get(archive::candles),
+            summary: "Archived candles",
+            query: &["symbol", "tf", "from", "to"],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/archive/gaps",
+            mount: || get(archive::gaps),
+            summary: "Archive gaps",
+            query: &["symbol", "from", "to"],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/archive/status",
+            mount: || get(archive::status),
+            summary: "Archive status",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::PUT,
+            path: "/archive/symbols",
+            mount: || put(archive::put_symbols),
+            summary: "Set archived symbols",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/archive/backfill",
+            mount: || post(archive::backfill),
+            summary: "Start an archive backfill",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/stats/range",
+            mount: || get(stats::range),
+            summary: "Session statistics over a date range",
+            query: &[
+                "symbols", "from", "to", "weekday", "session", "bucket", "tz",
+            ],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/journal/trades",
+            mount: || get(journal_api::list_trades),
+            summary: "List journal trades",
+            query: &[
+                "accounts", "group", "symbol", "tag", "from", "to", "side", "result", "source",
+                "setup", "starred", "limit", "offset", "group_by",
+            ],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/journal/trades",
+            mount: || post(journal_api::create_trade),
+            summary: "Create a journal trade",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/journal/trades/{id}",
+            mount: || get(journal_api::get_trade),
+            summary: "Read a journal trade",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::PATCH,
+            path: "/journal/trades/{id}",
+            mount: || patch(journal_api::patch_trade),
+            summary: "Update a journal trade",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::DELETE,
+            path: "/journal/trades/{id}",
+            mount: || delete(journal_api::delete_trade),
+            summary: "Delete a journal trade",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/journal/trades/{id}/notes",
+            mount: || post(journal_api::add_note),
+            summary: "Add a note to a trade",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::DELETE,
+            path: "/journal/notes/{id}",
+            mount: || delete(journal_api::delete_note),
+            summary: "Delete a note",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/journal/stats",
+            mount: || get(journal_api::stats),
+            summary: "Journal statistics",
+            query: &["accounts", "from", "to"],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/journal/trades/{id}/attachments",
+            mount: || post(journal_attachments::upload),
+            summary: "Upload a trade attachment",
+            query: &["tf", "taken_at", "caption", "kind", "fidelity"],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/journal/attachments/{id}",
+            mount: || get(journal_attachments::download),
+            summary: "Download an attachment",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::PATCH,
+            path: "/journal/attachments/{id}",
+            mount: || patch(journal_attachments::patch),
+            summary: "Update an attachment",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::DELETE,
+            path: "/journal/attachments/{id}",
+            mount: || delete(journal_attachments::delete),
+            summary: "Delete an attachment",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/journal/storage",
+            mount: || get(journal_attachments::storage),
+            summary: "Attachment storage usage",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/journal/captures/{id}",
+            mount: || post(journal_attachments::upload_capture),
+            summary: "Upload a capture for a trade",
+            query: &["tf", "taken_at", "caption", "kind", "fidelity"],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/journal/captures/{id}/fail",
+            mount: || post(journal_attachments::fail_capture),
+            summary: "Record a failed capture",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/journal/export",
+            mount: || post(journal_export::export),
+            summary: "Export the journal",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/journal/import",
+            mount: || post(journal_import::import),
+            summary: "Import journal rows",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/journal/import/preview",
+            mount: || post(journal_import::preview),
+            summary: "Preview a journal import",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/journal/tags",
+            mount: || get(journal_api::list_tags),
+            summary: "List journal tags",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/journal/tags",
+            mount: || post(journal_api::create_tag),
+            summary: "Create a journal tag",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::DELETE,
+            path: "/journal/tags/{id}",
+            mount: || delete(journal_api::delete_tag),
+            summary: "Delete a journal tag",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/audit",
+            mount: || get(audit::list),
+            summary: "Audit log",
+            query: &["from", "limit"],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/api-tokens",
+            mount: || get(api_tokens::list),
+            summary: "List API tokens",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/api-tokens",
+            mount: || post(api_tokens::create),
+            summary: "Create an API token",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::DELETE,
+            path: "/api-tokens/{id}",
+            mount: || delete(api_tokens::revoke),
+            summary: "Revoke an API token",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/quotes",
+            mount: || get(market::quotes),
+            summary: "Latest quotes",
+            query: &["symbols"],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/alerts/events",
+            mount: || get(alerts::events),
+            summary: "Recent alert events",
+            query: &["limit"],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/notify/test",
+            mount: || post(notifier::test),
+            summary: "Send a test notification",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/push/subscribe",
+            mount: || post(webpush::subscribe),
+            summary: "Register a web-push subscription",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/push/key",
+            mount: || get(webpush::key),
+            summary: "VAPID public key",
+            query: &[],
+            body: false,
+            public: false,
+        },
+    ]
+}
+
+pub fn public_routes() -> Vec<ApiRoute> {
+    vec![
+        ApiRoute {
+            method: Method::GET,
+            path: "/api/health",
+            mount: || get(crate::health),
+            summary: "Liveness and version",
+            query: &[],
+            body: false,
+            public: true,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/api/login",
+            mount: || post(auth::login),
+            summary: "Password login",
+            query: &[],
+            body: true,
+            public: true,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/api/openapi.json",
+            mount: || get(document_handler),
+            summary: "This document",
+            query: &[],
+            body: false,
+            public: true,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/ws",
+            mount: || get(ws::handler),
+            summary: "Live event socket (session cookie)",
+            query: &[],
+            body: false,
+            public: true,
+        },
+    ]
+}
+
+/// Assemble a router from a table, merging every method registered for a path.
+pub fn router(routes: impl IntoIterator<Item = ApiRoute>) -> Router<AppState> {
+    let mut by_path: BTreeMap<&'static str, MethodRouter<AppState>> = BTreeMap::new();
+    for route in routes {
+        let handler = (route.mount)();
+        match by_path.entry(route.path) {
+            std::collections::btree_map::Entry::Occupied(mut slot) => {
+                let merged = slot.get().clone().merge(handler);
+                let _ = slot.insert(merged);
+            }
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(handler);
+            }
+        }
+    }
+    let mut router = Router::new();
+    for (path, handler) in by_path {
+        router = router.route(path, handler);
+    }
+    router
+}
+
+fn full_path(route: &ApiRoute) -> String {
+    if route.public {
+        route.path.to_owned()
+    } else {
+        format!("/api{}", route.path)
+    }
+}
+
+fn tag_of(path: &str) -> &'static str {
+    let rest = path
+        .strip_prefix("/api")
+        .unwrap_or(path)
+        .trim_start_matches('/');
+    match rest.split('/').next().unwrap_or("") {
+        "trading" => "trading",
+        "journal" => "journal",
+        "archive" => "archive",
+        "stats" => "stats",
+        "calendar" => "calendar",
+        "accounts" => "accounts",
+        "api-tokens" => "tokens",
+        "alerts" => "alerts",
+        "notify" => "notify",
+        "push" => "push",
+        "kv" => "kv",
+        "audit" => "audit",
+        "symbols" | "candles" | "quotes" => "market",
+        "health" | "login" | "logout" | "me" => "auth",
+        "openapi.json" => "meta",
+        "ws" => "stream",
+        _ => "other",
+    }
+}
+
+fn operation(route: &ApiRoute) -> Value {
+    let full = full_path(route);
+    let scope = if route.public {
+        "none"
+    } else {
+        api_tokens::required_scope(&route.method, route.path)
+    };
+    let mut parameters: Vec<Value> = full
+        .split('/')
+        .filter_map(|part| {
+            part.strip_prefix('{')
+                .and_then(|part| part.strip_suffix('}'))
+                .map(|name| {
+                    json!({
+                        "name": name,
+                        "in": "path",
+                        "required": true,
+                        "schema": { "type": "string" }
+                    })
+                })
+        })
+        .collect();
+    for name in route.query {
+        parameters.push(json!({
+            "name": name,
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string" }
+        }));
+    }
+
+    let mut op = Map::new();
+    op.insert("summary".into(), json!(route.summary));
+    op.insert("tags".into(), json!([tag_of(&full)]));
+    op.insert("x-ocd-scope".into(), json!(scope));
+    if !parameters.is_empty() {
+        op.insert("parameters".into(), Value::Array(parameters));
+    }
+    if route.body {
+        op.insert(
+            "requestBody".into(),
+            json!({
+                "required": true,
+                "content": { "application/json": { "schema": { "type": "object" } } }
+            }),
+        );
+    }
+    let mut responses = Map::new();
+    responses.insert("200".into(), json!({ "description": "Success" }));
+    if !route.public {
+        responses.insert(
+            "401".into(),
+            json!({ "description": "Missing or invalid session / API token" }),
+        );
+        responses.insert(
+            "403".into(),
+            json!({ "description": "Token lacks the scope in x-ocd-scope" }),
+        );
+    }
+    if route.body {
+        responses.insert(
+            "400".into(),
+            json!({ "description": "Invalid request body or query" }),
+        );
+    }
+    op.insert("responses".into(), Value::Object(responses));
+    if !route.public {
+        op.insert(
+            "security".into(),
+            json!([{ "bearerAuth": [] }, { "cookieAuth": [] }]),
+        );
+    }
+    Value::Object(op)
+}
+
+fn schema_of<T: ToSchema>() -> Value {
+    serde_json::to_value(T::schema()).unwrap_or_else(|_| json!({ "type": "object" }))
+}
+
+/// The document every client and the agent read.
+pub fn document() -> Value {
+    let mut paths: Map<String, Value> = Map::new();
+    for route in protected_routes().into_iter().chain(public_routes()) {
+        let full = full_path(&route);
+        let method = route.method.as_str().to_ascii_lowercase();
+        paths
+            .entry(full)
+            .or_insert_with(|| Value::Object(Map::new()))
+            .as_object_mut()
+            .expect("path item is an object")
+            .insert(method, operation(&route));
+    }
+
+    json!({
+        "openapi": "3.1.0",
+        "info": {
+            "title": "ocd API",
+            "version": env!("CARGO_PKG_VERSION"),
+            "description": "One API for the terminal, scripts and AI. Bearer API tokens carry `read`, `journal` or `trade`; a browser session cookie works everywhere a bearer token does except token management."
+        },
+        "servers": [{ "url": "/" }],
+        "tags": [
+            { "name": "auth", "description": "Session login, logout and identity" },
+            { "name": "market", "description": "Symbols, candles and quotes" },
+            { "name": "archive", "description": "Stored M1 data and backfills" },
+            { "name": "stats", "description": "Session statistics" },
+            { "name": "calendar", "description": "Economic calendar" },
+            { "name": "journal", "description": "Trades, notes, tags and attachments" },
+            { "name": "trading", "description": "Accounts, orders and positions" },
+            { "name": "kv", "description": "Revision-safe key-value documents" },
+            { "name": "accounts", "description": "Broker account configuration" },
+            { "name": "alerts", "description": "Alert events" },
+            { "name": "notify", "description": "Notifications" },
+            { "name": "push", "description": "Web push" },
+            { "name": "audit", "description": "Audit log" },
+            { "name": "tokens", "description": "API tokens (session cookie only)" },
+            { "name": "stream", "description": "Websocket" },
+            { "name": "meta", "description": "This document" }
+        ],
+        "paths": paths,
+        "components": {
+            "schemas": {
+                "Health": schema_of::<crate::Health>(),
+                "LoginRequest": schema_of::<auth::LoginRequest>(),
+                "Error": {
+                    "type": "object",
+                    "properties": {
+                        "error": {
+                            "type": "object",
+                            "properties": {
+                                "code": { "type": "string" },
+                                "message": { "type": "string" }
+                            },
+                            "required": ["code", "message"]
+                        }
+                    },
+                    "required": ["error"]
+                }
+            },
+            "securitySchemes": {
+                "bearerAuth": { "type": "http", "scheme": "bearer" },
+                "cookieAuth": { "type": "apiKey", "in": "cookie", "name": "ocd_session" }
+            }
+        }
+    })
+}
+
+pub async fn document_handler() -> Json<Value> {
+    Json(document())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Both mounts use the same table; this test fails if an operation is
+    /// skipped by the document builder or two entries claim one path+method.
+    #[test]
+    fn every_mounted_route_is_documented() {
+        let routes: Vec<ApiRoute> = protected_routes()
+            .into_iter()
+            .chain(public_routes())
+            .collect();
+        let doc = document();
+        let paths = doc["paths"].as_object().expect("paths object");
+
+        let mut seen = std::collections::HashSet::new();
+        for route in &routes {
+            assert!(!route.summary.is_empty(), "{} has no summary", route.path);
+            let full = full_path(route);
+            let method = route.method.as_str().to_ascii_lowercase();
+            assert!(
+                seen.insert((full.clone(), method.clone())),
+                "{method} {full} is registered twice"
+            );
+            let item = paths
+                .get(&full)
+                .and_then(Value::as_object)
+                .unwrap_or_else(|| panic!("{full} is missing from the document"));
+            assert!(
+                item.contains_key(&method),
+                "{method} {full} is missing from the document"
+            );
+        }
+
+        let documented: usize = paths
+            .values()
+            .filter_map(Value::as_object)
+            .map(|item| {
+                item.keys()
+                    .filter(|method| {
+                        matches!(
+                            method.as_str(),
+                            "get" | "post" | "put" | "patch" | "delete" | "head" | "options"
+                        )
+                    })
+                    .count()
+            })
+            .sum();
+        assert_eq!(
+            documented,
+            routes.len(),
+            "document has operations the route table does not"
+        );
+    }
+
+    #[test]
+    fn scopes_follow_the_middleware() {
+        let routes = protected_routes();
+        let trading = routes
+            .iter()
+            .find(|route| route.path == "/trading/orders")
+            .expect("trading route");
+        assert_eq!(
+            api_tokens::required_scope(&trading.method, trading.path),
+            "trade"
+        );
+        let read = routes
+            .iter()
+            .find(|route| route.path == "/symbols")
+            .expect("read route");
+        assert_eq!(api_tokens::required_scope(&read.method, read.path), "read");
+    }
+}

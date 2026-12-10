@@ -12,6 +12,7 @@ futures-util = "0.3"
 oc-core = { path = "../oc-core" }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 chacha20poly1305 = "0.10"
+utoipa = { version = "5", default-features = false, features = ["macros"] }
 reqwest = { version = "0.12", default-features = false, features = [
     "json",
     "rustls-tls",

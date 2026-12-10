@@ -303,7 +303,7 @@ pub async fn revoke(
 /// The scope a route class needs. Reads are `read`; kv writes are `journal`;
 /// everything else (trading, order routes to come) is `trade`. `path` is the
 /// route inside the `/api` nest, so it starts with `/kv`, not `/api/kv`.
-fn required_scope(method: &Method, path: &str) -> &'static str {
+pub(crate) fn required_scope(method: &Method, path: &str) -> &'static str {
     if path.starts_with("/trading") {
         "trade"
     } else if path.starts_with("/journal") {

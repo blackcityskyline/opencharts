@@ -22,6 +22,7 @@ pub mod manager;
 pub mod market;
 pub mod notifier;
 pub mod oanda;
+pub mod openapi;
 pub mod paper;
 pub mod pricing;
 pub mod secrets;
@@ -41,11 +42,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use axum::{
-    middleware,
-    routing::{delete, get, patch, post, put},
-    Json, Router,
-};
+use axum::{middleware, Json, Router};
 use serde::Serialize;
 use sqlx::SqlitePool;
 use tokio::sync::{broadcast, watch};
@@ -454,104 +451,14 @@ impl AppState {
     }
 }
 
-#[derive(Serialize)]
-struct Health {
+#[derive(Serialize, utoipa::ToSchema)]
+pub(crate) struct Health {
     ok: bool,
     version: &'static str,
 }
 
 pub fn app(state: AppState) -> Router {
-    let protected = Router::new()
-        .route("/logout", post(auth::logout))
-        .route("/me", get(auth::me))
-        .route("/kv", get(kv::list))
-        .route("/kv/{key}", get(kv::get).put(kv::put).delete(kv::delete))
-        .route("/accounts", get(accounts::list).post(accounts::create))
-        .route(
-            "/accounts/{id}",
-            get(accounts::get_one)
-                .patch(accounts::patch)
-                .delete(accounts::remove),
-        )
-        .route("/accounts/{id}/test", post(accounts::test))
-        .route("/calendar", get(calendar::list))
-        .route("/trading/pin", post(trading::set_pin))
-        .route("/trading/unlock", post(trading::unlock))
-        .route("/trading/lock", post(trading::lock))
-        .route("/trading/kill", post(trading::kill))
-        .route("/trading/state", get(trading::state_of))
-        .route("/trading/orders", post(trading_api::place))
-        .route("/trading/manager", get(trading_api::manager))
-        .route(
-            "/trading/orders/{id}",
-            patch(trading_api::modify).delete(trading_api::cancel),
-        )
-        .route("/trading/positions/{id}/close", post(trading_api::close))
-        .route(
-            "/trading/accounts/{id}/positions",
-            get(trading_api::positions),
-        )
-        .route("/trading/accounts/{id}/orders", get(trading_api::orders))
-        .route("/trading/accounts/{id}/balance", get(trading_api::balance))
-        .route("/symbols", get(market::symbols))
-        .route("/candles", get(market::candles))
-        .route("/archive/candles", get(archive::candles))
-        .route("/archive/gaps", get(archive::gaps))
-        .route("/archive/status", get(archive::status))
-        .route("/archive/symbols", put(archive::put_symbols))
-        .route("/archive/backfill", post(archive::backfill))
-        .route("/stats/range", get(stats::range))
-        .route(
-            "/journal/trades",
-            get(journal_api::list_trades).post(journal_api::create_trade),
-        )
-        .route(
-            "/journal/trades/{id}",
-            get(journal_api::get_trade)
-                .patch(journal_api::patch_trade)
-                .delete(journal_api::delete_trade),
-        )
-        .route("/journal/trades/{id}/notes", post(journal_api::add_note))
-        .route("/journal/notes/{id}", delete(journal_api::delete_note))
-        .route("/journal/stats", get(journal_api::stats))
-        .route(
-            "/journal/trades/{id}/attachments",
-            post(journal_attachments::upload),
-        )
-        .route(
-            "/journal/attachments/{id}",
-            get(journal_attachments::download)
-                .patch(journal_attachments::patch)
-                .delete(journal_attachments::delete),
-        )
-        .route("/journal/storage", get(journal_attachments::storage))
-        .route(
-            "/journal/captures/{id}",
-            post(journal_attachments::upload_capture),
-        )
-        .route(
-            "/journal/captures/{id}/fail",
-            post(journal_attachments::fail_capture),
-        )
-        .route("/journal/export", post(journal_export::export))
-        .route("/journal/import", post(journal_import::import))
-        .route("/journal/import/preview", post(journal_import::preview))
-        .route(
-            "/journal/tags",
-            get(journal_api::list_tags).post(journal_api::create_tag),
-        )
-        .route("/journal/tags/{id}", delete(journal_api::delete_tag))
-        .route("/audit", get(audit::list))
-        .route(
-            "/api-tokens",
-            get(api_tokens::list).post(api_tokens::create),
-        )
-        .route("/api-tokens/{id}", delete(api_tokens::revoke))
-        .route("/quotes", get(market::quotes))
-        .route("/alerts/events", get(alerts::events))
-        .route("/notify/test", post(notifier::test))
-        .route("/push/subscribe", post(webpush::subscribe))
-        .route("/push/key", get(webpush::key))
+    let protected = openapi::router(openapi::protected_routes())
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             api_tokens::require,
@@ -561,10 +468,7 @@ pub fn app(state: AppState) -> Router {
             auth::require_session,
         ));
 
-    Router::new()
-        .route("/api/health", get(health))
-        .route("/api/login", post(auth::login))
-        .route("/ws", get(ws::handler))
+    openapi::router(openapi::public_routes())
         .nest("/api", protected)
         // Everything: a page from another origin may not write, and may not
         // open the socket (29.2). GET reads are unchanged.
