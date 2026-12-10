@@ -1082,7 +1082,6 @@ messages are ever sent.
   captured from the real demo server into `server/fixtures/ctrader/` (tokens
   redacted). Tests parse the fixtures; a fake WebSocket server test covers auth order
   and the refresh path. — `feat(ocd): ctrader client`
-  > blocked: no OCD_CTRADER_* keys in deploy/.env.api on the box (checked 2026-12-08); 31.1 (docs/CTRADER.md) is done, the feed waits for the owner's Pepperstone demo credentials
   > hint: read `docs/CTRADER.md` → "Reference material" first. Check every message and
   > field against `spotware/openapi-proto-messages` (clone it into a temp dir outside the
   > repo); compare auth, heartbeat and reconnect with `spotware/OpenAPI.Net`; prove the
@@ -1102,20 +1101,17 @@ messages are ever sent.
   timeframes we serve, history paging, scaling checked against a fixture. Test: the
   returned candles of EURUSD H1 from the fixture match the scaled raw values and the
   timeframe validation from 25.x applies. — `feat(ocd): ctrader candles`
-  > blocked: no OCD_CTRADER_* keys in deploy/.env.api on the box (checked 2026-12-08); 31.1 (docs/CTRADER.md) is done, the feed waits for the owner's Pepperstone demo credentials
 - [ ] **31.4** Live: `SubscribeSpots` for the symbols in `OCD_CTRADER_SYMBOLS` (default
   `EURUSD,GBPUSD,USDJPY,XAUUSD,US500`), spot events (bid/ask deltas, merge with the
   last full quote like `TickerMerger`) published to the tick bus, supervisor with
   backoff and the 2 s banner rule from 28.2, source state in `state` frames. Tests:
   delta merge; a drop and reconnect resubscribes; wiring test that a spot event
   reaches the alert engine. — `feat(ocd): ctrader live ticks`
-  > blocked: no OCD_CTRADER_* keys in deploy/.env.api on the box (checked 2026-12-08); 31.1 (docs/CTRADER.md) is done, the feed waits for the owner's Pepperstone demo credentials
 - [ ] **31.5** Config, docs, deploy, acceptance: env vars in `deploy/.env.api.example`,
   `docs/BACKEND.md`, `scripts/smoke.sh` check for `ctrader:EURUSD` quote and 100
   candles (skipped when not configured). On the box report: the symbol count, a
   quote of `ctrader:EURUSD` next to `EURUSD` from OANDA at the same second (the
   difference in pips), and the candle count. — `feat(deploy): pepperstone feed on the box`
-  > blocked: no OCD_CTRADER_* keys in deploy/.env.api on the box (checked 2026-12-08); 31.1 (docs/CTRADER.md) is done, the feed waits for the owner's Pepperstone demo credentials
 
 ## 32. Automation API (planned, steps written after section 30 review)
 Public REST + webhooks for scripts and bots: tokens with scopes, create/list/delete
