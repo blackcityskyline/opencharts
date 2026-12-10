@@ -630,3 +630,116 @@ pub async fn supervise_actuals(state: AppState, every: Duration) {
         tokio::time::sleep(every).await;
     }
 }
+
+// ── History backfill (46.3) ─────────────────────────────────────────────
+//
+// A one-off command, not a job: one month page every 10 s, each finished month
+// remembered so a rerun resumes. Any 429/403 stops the whole run: the site's
+// terms forbid scraping, and this is for the owner's own database only.
+
+/// `2020-01` → `(2020, 1)`; `now` means the current UTC month.
+pub fn parse_month_arg(text: &str) -> Result<(i32, u32), String> {
+    if text.trim().eq_ignore_ascii_case("now") {
+        return Ok(month_of(now_seconds()));
+    }
+    let (year, month) = text
+        .trim()
+        .split_once('-')
+        .ok_or_else(|| format!("`{text}` is not `YYYY-MM`"))?;
+    let year: i32 = year.parse().map_err(|_| format!("`{text}` has no year"))?;
+    let month: u32 = month
+        .parse()
+        .map_err(|_| format!("`{text}` has no month"))?;
+    if !(1..=12).contains(&month) || !(1970..=9999).contains(&year) {
+        return Err(format!("`{text}` is not a real month"));
+    }
+    Ok((year, month))
+}
+
+#[derive(Debug)]
+pub struct BackfillReport {
+    pub months: usize,
+    pub rows: usize,
+    pub already_done: usize,
+}
+
+/// Months from `from` to `to` inclusive, oldest first.
+fn months_between(from: (i32, u32), to: (i32, u32)) -> Vec<(i32, u32)> {
+    let first = from.0 * 12 + from.1 as i32 - 1;
+    let last = to.0 * 12 + to.1 as i32 - 1;
+    (first..=last)
+        .map(|index| (index.div_euclid(12), (index.rem_euclid(12) + 1) as u32))
+        .collect()
+}
+
+fn month_key(year: i32, month: u32) -> String {
+    format!("{year:04}-{month:02}")
+}
+
+async fn month_done(pool: &SqlitePool, key: &str) -> Result<bool, String> {
+    let row: Option<(i64,)> = sqlx::query_as("SELECT rows FROM calendar_months WHERE month = ?")
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(row.is_some())
+}
+
+async fn mark_month(pool: &SqlitePool, key: &str, rows: usize) -> Result<(), String> {
+    sqlx::query(
+        "INSERT INTO calendar_months (month, done_at, rows) VALUES (?, ?, ?) \
+         ON CONFLICT(month) DO UPDATE SET done_at = excluded.done_at, rows = excluded.rows",
+    )
+    .bind(key)
+    .bind(now_seconds())
+    .bind(rows as i64)
+    .execute(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// Reads every missing month once, `pause` between requests.
+pub async fn backfill(
+    pool: &SqlitePool,
+    service: &CalendarService,
+    from: (i32, u32),
+    to: (i32, u32),
+    pause: Duration,
+) -> Result<BackfillReport, String> {
+    let months = months_between(from, to);
+    let mut report = BackfillReport {
+        months: 0,
+        rows: 0,
+        already_done: 0,
+    };
+    let total = months.len();
+    for (index, (year, month)) in months.into_iter().enumerate() {
+        let key = month_key(year, month);
+        if month_done(pool, &key).await? {
+            report.already_done += 1;
+            continue;
+        }
+        let (status, body) = (service.fetch)(month_url(month, year)).await?;
+        if status == 429 || status == 403 {
+            return Err(format!(
+                "{key}: the site answered {status}; the backfill stops here (run it again tomorrow to resume)"
+            ));
+        }
+        if status != 200 {
+            return Err(format!("{key}: the month page answered HTTP {status}"));
+        }
+        let events = parse_month_page(&body).map_err(|error| format!("{key}: {error}"))?;
+        let rows = upsert(pool, &events)
+            .await
+            .map_err(|error| format!("{key}: {error}"))?;
+        mark_month(pool, &key, rows as usize).await?;
+        report.months += 1;
+        report.rows += rows as usize;
+        tracing::info!("{key}: {rows} rows");
+        if index + 1 < total && !pause.is_zero() {
+            tokio::time::sleep(pause).await;
+        }
+    }
+    Ok(report)
+}

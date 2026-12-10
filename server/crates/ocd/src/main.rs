@@ -1,4 +1,4 @@
-use std::{net::SocketAddr, process::ExitCode, time::Duration};
+use std::{net::SocketAddr, process::ExitCode, time::Duration, time::Instant};
 
 use ocd::{
     config::Config,
@@ -26,6 +26,9 @@ async fn main() -> ExitCode {
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::from_env()?;
     let pool = db::open(&config.db).await?;
+    if std::env::args().nth(1).as_deref() == Some("calendar-backfill") {
+        return calendar_backfill(&config, &pool).await;
+    }
     // A configured key file must be readable and exactly 32 bytes: a short key
     // would silently make every stored secret unrecoverable after a deploy.
     let secrets = match config.master_key.as_deref() {
@@ -115,5 +118,58 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         ocd::app(state).into_make_service_with_connect_info::<SocketAddr>(),
     )
     .await?;
+    Ok(())
+}
+
+/// `ocd calendar-backfill --from 2020-01 [--to now]` (46.3). One page every
+/// 10 s; a rerun resumes at the first month `calendar_months` does not hold.
+async fn calendar_backfill(
+    config: &Config,
+    pool: &sqlx::SqlitePool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().collect();
+    let mut from = None;
+    let mut to = None;
+    let mut rest = args.iter().skip(2);
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--from" => from = Some(rest.next().ok_or("`--from` needs `YYYY-MM`")?.clone()),
+            "--to" => {
+                to = Some(
+                    rest.next()
+                        .ok_or("`--to` needs `YYYY-MM` or `now`")?
+                        .clone(),
+                )
+            }
+            other => return Err(format!("unknown argument `{other}`").into()),
+        }
+    }
+    let from = from.ok_or("`--from YYYY-MM` is required")?;
+    let from = ocd::calendar::parse_month_arg(&from)?;
+    let to = ocd::calendar::parse_month_arg(to.as_deref().unwrap_or("now"))?;
+    if from > to {
+        return Err("`--from` is after `--to`".into());
+    }
+
+    let before = std::fs::metadata(&config.db).map(|file| file.len()).ok();
+    let started = Instant::now();
+    let service = ocd::calendar::CalendarService::new();
+    // The site's terms forbid scraping; this fills the owner's own database.
+    println!("reading one month page every 10 s; stop it freely, it resumes");
+    let report = ocd::calendar::backfill(pool, &service, from, to, Duration::from_secs(10))
+        .await
+        .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
+    let after = std::fs::metadata(&config.db).map(|file| file.len()).ok();
+
+    println!("months done: {}", report.months);
+    println!("months already done: {}", report.already_done);
+    println!("rows written: {}", report.rows);
+    println!("time: {} s", started.elapsed().as_secs());
+    match (before, after) {
+        (Some(before), Some(after)) => {
+            println!("database grew: {} bytes", after.saturating_sub(before))
+        }
+        _ => println!("database grew: NOT MEASURED"),
+    }
     Ok(())
 }

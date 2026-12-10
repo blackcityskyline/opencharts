@@ -5,8 +5,13 @@ use std::sync::{
     Arc,
 };
 
+use std::time::Duration;
+
 use ocd::{
-    calendar::{parse_feed, parse_month_page, query, upsert, CalendarService, Fetcher},
+    calendar::{
+        backfill, parse_feed, parse_month_arg, parse_month_page, query, upsert, CalendarService,
+        Fetcher,
+    },
     db::open_memory,
 };
 
@@ -290,4 +295,105 @@ async fn the_poll_schedule_reads_at_most_once_a_minute() {
     // 10 minutes: the third read.
     assert!(service.poll_actuals_at(&pool, ts + 600).await.expect("10m") > 0);
     assert_eq!(calls.load(Ordering::Relaxed), 3);
+}
+
+#[test]
+fn month_arguments_are_checked() {
+    assert_eq!(parse_month_arg("2020-01").expect("jan"), (2020, 1));
+    assert_eq!(parse_month_arg("2026-12").expect("dec"), (2026, 12));
+    assert!(parse_month_arg("2020-13").is_err());
+    assert!(parse_month_arg("2020").is_err());
+    assert!(parse_month_arg("jan.2020").is_err());
+    let (year, month) = parse_month_arg("now").expect("now");
+    assert!((1970..=9999).contains(&year));
+    assert!((1..=12).contains(&month));
+}
+
+fn month_fetcher(seen: Arc<std::sync::Mutex<Vec<String>>>) -> Fetcher {
+    Arc::new(move |url| {
+        let seen = seen.clone();
+        let body = MONTH.to_owned();
+        Box::pin(async move {
+            seen.lock().expect("lock").push(url);
+            Ok((200, body))
+        })
+    })
+}
+
+#[tokio::test]
+async fn backfill_reads_missing_months_once() {
+    let pool = open_memory().await.expect("db");
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let service = CalendarService::with_fetcher(month_fetcher(seen.clone()));
+
+    let report = backfill(&pool, &service, (2020, 1), (2020, 3), Duration::ZERO)
+        .await
+        .expect("backfill");
+    assert_eq!(report.months, 3);
+    assert_eq!(report.already_done, 0);
+    assert_eq!(
+        report.rows,
+        3 * parse_month_page(MONTH).expect("fixture").len()
+    );
+    let urls = seen.lock().expect("lock").clone();
+    assert_eq!(urls.len(), 3);
+    assert!(urls[0].ends_with("jan.2020"), "{}", urls[0]);
+    assert!(urls[1].ends_with("feb.2020"), "{}", urls[1]);
+    assert!(urls[2].ends_with("mar.2020"), "{}", urls[2]);
+
+    // A second run has nothing to read.
+    let report = backfill(&pool, &service, (2020, 1), (2020, 3), Duration::ZERO)
+        .await
+        .expect("second");
+    assert_eq!(report.months, 0);
+    assert_eq!(report.already_done, 3);
+    assert_eq!(seen.lock().expect("lock").len(), 3);
+
+    let (done,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM calendar_months")
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(done, 3);
+    let (rows,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM calendar_events")
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(rows, parse_month_page(MONTH).expect("fixture").len() as i64);
+}
+
+#[tokio::test]
+async fn backfill_resumes_after_the_month_it_stopped_on() {
+    let pool = open_memory().await.expect("db");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let failing = calls.clone();
+    let fetch: Fetcher = Arc::new(move |_url| {
+        let calls = failing.clone();
+        Box::pin(async move {
+            if calls.fetch_add(1, Ordering::Relaxed) == 1 {
+                Ok((429, String::new()))
+            } else {
+                Ok((200, MONTH.to_owned()))
+            }
+        })
+    });
+    let service = CalendarService::with_fetcher(fetch);
+    let error = backfill(&pool, &service, (2020, 1), (2020, 3), Duration::ZERO)
+        .await
+        .expect_err("429");
+    assert!(error.contains("stops here"), "{error}");
+    let (done,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM calendar_months")
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(done, 1);
+
+    // The next run starts at February, not January.
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let service = CalendarService::with_fetcher(month_fetcher(seen.clone()));
+    let report = backfill(&pool, &service, (2020, 1), (2020, 3), Duration::ZERO)
+        .await
+        .expect("resume");
+    assert_eq!(report.already_done, 1);
+    assert_eq!(report.months, 2);
+    assert!(seen.lock().expect("lock")[0].ends_with("feb.2020"));
 }
