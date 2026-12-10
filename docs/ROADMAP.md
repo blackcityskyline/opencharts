@@ -2281,3 +2281,111 @@ users can reach; hiding the logo is allowed only if that is placed elsewhere.
   Fix the README licensing paragraph to say where the notice is. Test: the About view contains the
   notice text and the link; a script fails CI if the notice text is absent from the built bundle.
   — `docs(licence): attribution in About and third-party list`
+
+## 56. Backtest and experiments (owner: replay-style stepping, honest costs, robust results)
+
+Decisions (2026-12-11): stepping works like TradingView's replay with a chosen **step size**
+(M1 while the chart shows M5: the forming M5 bar changes with every step); the same engine
+serves manual replay, backtests, the lab (section 52) and live strategies; costs are modelled
+honestly; every run is a reproducible record. Indicators and strategies are written in JS
+(section 30); the server may accelerate popular built-ins in Rust, verified against the JS.
+
+- [ ] **56.1** Spike, report only: where do historical **bid and ask** come from? OANDA candles
+  with `price=BA`, cTrader trendbars (bid) and tick data per quote type, Binance and Bybit book
+  tickers (not historical). Record: what each returns, how far back, rate limits, size per symbol
+  per year. No code in the product. — `docs(spikes): bid and ask history sources`
+- [ ] **56.2** Spread record and model. The live feeds already see bid and ask: store per symbol
+  and minute the min, average and max spread (table `spread_m1`, ~40 B/row, the size reported).
+  For history without recorded spreads, a model: the median spread per symbol and hour of the
+  week from the recorded data (with the number of samples), plus a widening rule around
+  rollover and news from the calendar. Every backtest report says per symbol which part of the
+  period used recorded spreads and which used the model. Tests: recorded wins over model; the
+  model is monotone with samples (empty cell falls back to the symbol median); the report
+  numbers add up to the whole period. — `feat(ocd): spread record and model`
+- [ ] **56.3** The stepping engine in `oc-core` (twin in TS, pinned by shared fixtures): a
+  `Stepper` over the finest available data (M1, or ticks when a source has them) that builds the
+  forming bar of any chart timeframe from the steps seen so far and the closed bars of higher
+  timeframes only on their close. Intra-step order rule when a step's range touches both stop
+  and target: configurable `worst_case` (default, stop first), `best_case`, or `finer` (look at
+  the next finer data). Tests: after k M1 steps the forming M5 bar equals the aggregate of
+  those k minutes exactly; a higher timeframe value never changes before its bar closes (no
+  look-ahead, checked on a 10 000-bar fixture); the three rules give the expected fills on
+  hand-made bars. — `feat(oc-core): stepping engine with forming bars`
+- [ ] **56.4** Replay UI on the engine (check 34.x first and reuse): replay settings has
+  **Step: M1 | M5 | M15 | … | tick when available**; a Forward button advances one step and
+  the chart's forming bar updates; auto-play has speed multipliers (0.5x … 100x) and pause;
+  scrubbing seeks. Orders placed during replay go to a lab account of 52. Tests on real
+  components: with the M5 chart and M1 step, five Forward clicks close the bar; changing the step
+  size keeps the cursor time; speed changes do not skip steps. —
+  `feat(ui): replay step size`
+- [ ] **56.5** Strategy API on the SDK, one API for backtest, lab and live: `onStep(ctx)` /
+  `onBarClose(ctx)`, orders (market, limit, stop, stop-limit, OCO), stop, take, partials,
+  break-even, trailing, time exit, sizing by risk percent via the sizing function of 35.x, access
+  to indicators and to calendar events. The host refuses a strategy that reads data after the
+  cursor. Tests: the same strategy source yields the same trades in the stepping engine on
+  fixtures twice (determinism); reading after the cursor throws; an order outside the
+  account's limits is rejected with the lab rule's name. — `feat(sdk): strategy api`
+- [ ] **56.6** One execution model for replay, backtest and lab (this is 52.3, extended; do
+  not write a second one): spread from 56.2, commission per lot, swap, slippage, gaps, margin
+  and leverage, lot step and rounding, rejection by symbol spec, profit conversion to the
+  account currency through the cross rate at the trade's time. Tests with fixtures: each cost
+  changes the result by exactly the hand-computed amount; a weekend gap fills at the gap price;
+  EURGBP on a USD account converts with the correct cross. — `feat(oc-core): shared execution model`
+- [ ] **56.7** Runner on the box: a job queue (one running job, the rest queued, a memory cap
+  checked against the 1.6 GB box), chunked evaluation with progress and cancel, an indicator cache
+  keyed by (indicator source hash, params, symbol, range), and Rust accelerators for the popular
+  built-ins (SMA, EMA, RSI, ATR, MACD, Bollinger, Stochastic, VWAP) that the engine uses
+  only when a fixture-verified accelerator exists for that exact indicator; everything else runs
+  the JS in the sandbox. Report: seconds per full-year M1 pass with and without the accelerator,
+  and peak memory, as numbers. Tests: accelerator output equals the JS output on the shared
+  fixtures to a stated tolerance; a job over the memory cap is refused before it starts;
+  cancel stops within one chunk. — `feat(ocd): backtest runner with queue and accelerators`
+- [ ] **56.8** Experiment records. Each run writes `lab/runs/<id>/run.json` (strategy file hash
+  and source, parameters, symbols, period, step size, cost model and spread mode, seed, `ocd`
+  version, data range references, result summary) and the trade list. Strategies are files
+  `lab/strategies/<name>.js` in a git repository under `/data/lab` that the server commits to
+  on every strategy save and every run (the `git` binary; no new crate), so versions and results
+  are in history; `backup pull` (53.2) includes the repository. The UI lists runs, shows two
+  side by side, and "Re-run" reproduces the same numbers. Journal trades from a run carry
+  `source=backtest` and the run id. Tests: a re-run with the same record gives an identical
+  result hash; a strategy edit creates a commit; the repository survives a restore round trip. —
+  `feat(ocd): reproducible experiment records in git`
+- [ ] **56.9** Report. Equity and drawdown curves, R distribution, expectancy, profit factor,
+  MAE/MFE, by session, hour and weekday, trade list; a button shows the run's trades on the chart
+  and steps through them with the engine. Uses the stats engine (48.2), no second implementation.
+  Tests: report numbers equal the stats engine on the same trades. — `feat(ui): backtest report`
+- [ ] **56.10** Robustness tools: split a period into tuning and holdout parts (the holdout is
+  hidden from parameter tuning until asked), walk-forward (tune on a window, test on the next, roll),
+  Monte Carlo by reordering trades with a drawdown range, a parameter sweep with a **trial
+  counter** printed in every report ("N parameter sets tried"). Tests: the holdout data is not
+  reachable by a sweep job; the counter equals the sweep size; Monte Carlo is reproducible
+  with its seed. — `feat(ocd): holdout, walk-forward, monte carlo, trial counter`
+- [ ] **56.11** MCP and CLI: `backtest_run`, `backtest_status`, `backtest_report`,
+  `experiments_list`, `experiments_compare` (agent quotas and audit as in 51.5); `ocd-cli
+  backtest run` can run a job on the laptop from an exported data snapshot (the same engine
+  and records), for heavy sweeps. Tests: quota refusal; the CLI result equals the box result on
+  a fixture. — `feat(ocd): backtest through mcp and cli`
+
+## 57. Trading core on real accounts (after milestone M1, on top of the working core)
+
+- [ ] **57.1** cTrader order adapter on the demo account (the `BrokerAdapter` of 36.1):
+  place, modify, close, partial close; capabilities declared; order and execution events;
+  idempotency by client order id. No live account until 57.7. Tests with a fake cTrader server
+  and a smoke on the demo; NOT MEASURED without credentials.
+- [ ] **57.2** Reconciliation: at start, after every reconnect and every N minutes compare broker
+  positions and orders with the ledger; differences are shown and resolved by explicit choice;
+  manual changes made in cTrader are adopted, never duplicated; stuck orders are listed.
+- [ ] **57.3** Symbol specifications per broker (contract size, tick, lot step and limits, min stop
+  distance, trading hours and holidays, swap rollover) fetched from the broker and used by sizing.
+- [ ] **57.4** Rejections and slippage shown with the broker's reason; partial fills handled;
+  fat-finger protection: confirm above a risk threshold, double-click guard, order round-trip time
+  displayed.
+- [ ] **57.5** Copy to several accounts: lot scaled by balance or risk, per-account result shown,
+  failure on one account never blocks the others and is reported; warnings only, never blocking
+  (owner decision).
+- [ ] **57.6** Exposure panel: per currency, net long/short in units across the selected accounts
+  (for example EUR +100 000, USD −215 000), the risk to stop in money per currency, and a warning
+  past a configurable limit; pairs that share a currency are marked. Also an MCP resource.
+- [ ] **57.7** Journal against broker statement: commission and swap per trade, closed result
+  compared with the broker's history, differences listed. Clock check (NTP drift) and a measured
+  round trip to the broker shown in the status line.
