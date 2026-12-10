@@ -1736,7 +1736,7 @@ mounting points (at most 30 changed lines) and are reported with the count.
 
 ## 45. Hardening after 44
 
-- [ ] **45.1** The paper exemption must not be a string the owner can edit. `PATCH
+- [x] **45.1** The paper exemption must not be a string the owner can edit. `PATCH
   /api/accounts/:id` currently accepts a new `platform`, and `trading_api.rs` skips the PIN
   when `platform == "paper"`. Make `platform` immutable after creation (a `PATCH` that
   changes it is a 400), and decide the exemption from the broker the account really runs:
@@ -1758,7 +1758,7 @@ its TypeScript into this repo. Be polite to the sources: one request at a time, 
 descriptive `User-Agent`, never the same feed twice within a minute, a backoff on 429 and
 403 that stops the job for an hour.
 
-- [ ] **46.1** Store and weekly feed. Migration with `calendar_events(id, ts, currency,
+- [x] **46.1** Store and weekly feed. Migration with `calendar_events(id, ts, currency,
   title, impact, forecast, previous, actual, source, updated_at)` (id = a stable hash of
   `ts`, `currency`, `title`; times in UTC; impact `low|medium|high|holiday`; non-clock
   events keep their word in a `ts_kind` column: `time|tentative|all_day`). A supervised job
@@ -1768,7 +1768,7 @@ descriptive `User-Agent`, never the same feed twice within a minute, a backoff o
   days per call). Fixtures are captured from the real feeds. Tests: parse the fixtures
   (every field, an `All` currency event, a holiday); upsert is idempotent; the minimum-gap
   rule; a feed outage keeps the stored rows. — `feat(ocd): economic calendar feed`
-- [ ] **46.2** Actual values from the month pages. A reader for
+- [x] **46.2** Actual values from the month pages. A reader for
   `https://www.forexfactory.com/calendar?month=dec.2026` ported from `ff-month.ts`
   (about 1.4 MB per month, UTC `dateline`, the page's own word for non-clock times). While an
   event with an empty `actual` has passed, poll its month page at 1, 3, 10 and 30 minutes
@@ -1776,19 +1776,19 @@ descriptive `User-Agent`, never the same feed twice within a minute, a backoff o
   real month page trimmed to a few dozen events (say it is trimmed). Tests: parse; a late
   `actual` fills in once; the polling schedule with a fake clock reads the page at most once
   per minute. — `feat(ocd): calendar actual values`
-- [ ] **46.3** History backfill as a one-off command, not a background job: `ocd
+- [x] **46.3** History backfill as a one-off command, not a background job: `ocd
   calendar-backfill --from 2020-01 --to now`, one month page every 10 s, resumable
   (a `calendar_months` table of done months), stops at once on 429 or 403 and says so.
   Report: months done, rows, time, and the database growth. Note for the owner in the
   report: the site's terms forbid scraping, the command is for his own database only. —
   `feat(ocd): calendar history backfill`
-- [ ] **46.4** Client and bottom panel. A calendar store (no React) reading
+- [x] **46.4** Client and bottom panel. A calendar store (no React) reading
   `/api/calendar` with the visible range, a bottom-panel tab "Calendar": events by day in
   the chart's timezone (the clock of 34.4), filters for currency and impact kept in the
   settings (Settings → Calendar: on/off, currencies, impact levels, default "currencies of
   the active symbol"), the next high-impact event with a countdown. Tests on the real
   components with a fake server. — `feat(ui): calendar panel`
-- [ ] **46.5** News bubbles on the chart. A chart primitive draws a bubble per event on
+- [x] **46.5** News bubbles on the chart. A chart primitive draws a bubble per event on
   the bottom time axis (colour by impact from the theme, not hard-coded; a small mark of the
   currency); events in the same minute merge into one bubble with a count; only the visible
   range is drawn and the count is capped (200) with a "zoom in" hint. Click opens a small
