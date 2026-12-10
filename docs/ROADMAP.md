@@ -1864,3 +1864,39 @@ One API for the UI, scripts, automations and AI. Token scopes already exist (`re
   journal with their notes; the next high-impact USD events; an alert creation and deletion;
   an attachment fetch. Write `docs/spikes/mcp-use.md` with what was easy, what needed
   several calls, and the token counts of each response. — `docs(spike): mcp in use`
+
+## 49. One slow read must not stop the server (found by 48.4)
+
+48.4 saw `POST /api/journal/trades` time out at nginx's 60 s while a statistics read ran:
+the SQLite pool has `max_connections(1)`, so a long read holds the only connection and every
+other request that touches the database (kv sync, alerts, the archive writer, journal,
+trading) queues behind it. The owner's own statistics example also takes 4.9 s warm and 18.6 s
+cold for one symbol and one year (about 370 000 rows), which a Rust loop should do in well
+under a second.
+
+- [ ] **49.1** Separate readers from the writer. SQLite in WAL mode (check what
+  `db.rs` sets today; enable `journal_mode=WAL`, `synchronous=NORMAL`, a `busy_timeout`),
+  one write pool of 1 connection and a read pool of 4 with `PRAGMA query_only=ON`, a small
+  `cache_size` and no large `mmap` (the box has 1.6 GB). Heavy reads (statistics, archive
+  candles, journal list and stats, export, calendar range) use the read pool; every write
+  uses the write pool; a long read never takes the write connection. Add a per-request
+  timeout for statistics and export (30 s, a clear 503 `query_too_slow`). Tests: while a
+  synthetic read that takes 3 s (a registered test-only SQL function that sleeps, or a
+  large cross join) is running, a kv write and a journal insert each finish in under
+  200 ms and a kv read in under 100 ms; the timeout returns 503 and frees the connection;
+  a write attempted through the read pool fails. On the box: repeat the 48.4 situation (a
+  statistics query running while a journal insert and a kv write are made) and report the
+  three latencies. — `fix(ocd): readers and writer on separate pools`
+- [ ] **49.2** Statistics speed. Profile `POST /api/stats/query` for the owner's example
+  (EURUSD, one year, Wednesdays, London session hours, `session_hour`, all aggregates) with
+  timing around the three phases (SQL fetch, decode, compute) in a debug log line, write
+  the numbers into the report, and fix what dominates: fetch only the needed columns
+  and only the needed time ranges (derive the Wednesday London windows first, then fetch
+  those windows, not the year), stream rows instead of collecting them, precompute the
+  session windows once per day instead of per row. Do not add a cache that hides a slow
+  path; a cache is allowed on top of a fast one. Targets on the box: the example at or
+  below 1 s warm and 3 s cold; a query of 5 symbols over 3 years at or below 10 s and
+  never blocking other requests (49.1). If after the fixes the compute is still the
+  bottleneck, say so with the numbers and stop before adding a pre-aggregation table; the
+  planner decides. Brute-force equality tests of 48.2 must stay green unchanged. —
+  `perf(ocd): statistics query speed`
