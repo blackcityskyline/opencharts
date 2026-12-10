@@ -677,7 +677,12 @@ impl JournalService {
         let resolved: Option<String> = match source {
             Some(source) => Some(source.to_owned()),
             None => {
-                sqlx::query_scalar("SELECT source FROM archive_candles WHERE symbol = ? LIMIT 1")
+                // `archive_ranges`, not `archive_candles`: the range table holds
+                // one row per symbol and day range, while a symbol lookup on the
+                // candle table has no index to use (`source` leads the primary
+                // key) and scanned 6 M rows — 123 s on the box, holding the one
+                // write connection and timing out every other request (49.1).
+                sqlx::query_scalar("SELECT source FROM archive_ranges WHERE symbol = ? LIMIT 1")
                     .bind(&symbol)
                     .fetch_optional(&self.pool)
                     .await
