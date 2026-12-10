@@ -225,7 +225,10 @@ if (ctraderPresent) {
     const ascending = candles.every(
       (candle, index) => index === 0 || candle.time > candles[index - 1].time,
     );
-    if (candles.length < 100 || !ascending || !candles.every((candle) => candle.close > 0)) {
+    // A hundred bars are asked for; the venue sends only the hours that had
+    // ticks, so a weekend inside the window leaves fewer than 100 (96 on the
+    // box, 31.5). The count, not the ask, would be the lie.
+    if (candles.length < 50 || !ascending || !candles.every((candle) => candle.close > 0)) {
       fail(`candles ctrader:EURUSD: HTTP ${response.status}, ${candles.length} bars`);
     } else {
       const last = candles.at(-1);
