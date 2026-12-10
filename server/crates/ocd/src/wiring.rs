@@ -79,6 +79,7 @@ mod tests {
             sessions: oc_core::sessions::Sessions::defaults(),
             master_key: None,
             trading_idle_secs: 900,
+            calendar: true,
             oanda,
         }
     }

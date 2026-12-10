@@ -28,6 +28,8 @@ pub struct Config {
     pub master_key: Option<PathBuf>,
     /// `OCD_TRADING_IDLE_SECS`, default 900 (39.3).
     pub trading_idle_secs: i64,
+    /// `OCD_CALENDAR=off` turns the economic calendar job off; on by default.
+    pub calendar: bool,
 }
 
 /// BTC, ETH and SOL on all four venues: the always-on crypto set. TON is
@@ -108,6 +110,7 @@ impl Config {
                 .and_then(|value| value.parse::<i64>().ok())
                 .filter(|seconds| *seconds > 0)
                 .unwrap_or(900),
+            calendar: lookup("OCD_CALENDAR").as_deref() != Some("off"),
         })
     }
 }
@@ -143,6 +146,7 @@ mod tests {
         assert!(config.symbols.is_empty());
         assert_eq!(config.master_key, None);
         assert_eq!(config.trading_idle_secs, 900);
+        assert!(config.calendar);
         assert!(config.oanda.is_none());
         assert_eq!(
             config.crypto_symbols,

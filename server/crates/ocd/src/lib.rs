@@ -7,6 +7,7 @@ pub mod auth;
 pub mod binance;
 pub mod broker;
 pub mod bybit;
+pub mod calendar;
 pub mod candles;
 pub mod captures;
 pub mod config;
@@ -473,6 +474,7 @@ pub fn app(state: AppState) -> Router {
                 .delete(accounts::remove),
         )
         .route("/accounts/{id}/test", post(accounts::test))
+        .route("/calendar", get(calendar::list))
         .route("/trading/pin", post(trading::set_pin))
         .route("/trading/unlock", post(trading::unlock))
         .route("/trading/lock", post(trading::lock))

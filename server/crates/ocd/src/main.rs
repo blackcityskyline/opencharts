@@ -82,6 +82,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     ocd::alerts::spawn(state.clone(), state.notifiers());
     ocd::archive::spawn(state.clone());
     ocd::paper::spawn(state.clone());
+    if config.calendar {
+        tokio::spawn(ocd::calendar::supervise(
+            state.clone(),
+            Duration::from_secs(30 * 60),
+        ));
+    }
 
     if let Some(client) = wiring::oanda_client(&config) {
         ocd::candles::spawn(client, state.clone(), config.symbols);
