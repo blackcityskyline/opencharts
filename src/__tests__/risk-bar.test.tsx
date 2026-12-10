@@ -59,6 +59,7 @@ function stateOf(balance: number, equity = balance): TradingState {
     positions: {},
     orders: {},
     balances: { paper: { balance, equity, marginUsed: 0, freeMargin: 0, confirmed: true } },
+    managed: {},
     connected: true,
     lastSync: 1,
     error: null,

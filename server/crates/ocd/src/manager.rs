@@ -219,10 +219,24 @@ pub async fn tick(state: &AppState, symbol: &str, bid: f64, ask: f64, ts: i64) {
     }
 }
 
+/// One joined manager row: the stored plan and state, plus what the panel
+/// needs to match it to a broker position.
+type ManagedRow = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+);
+
 /// `GET /api/trading/manager`: the active managed trades and their next state.
 pub async fn active(state: &AppState) -> Result<Value, sqlx::Error> {
-    let rows: Vec<(String, String, String, String, String, String, String)> = sqlx::query_as(
-        "SELECT m.trade_id, m.account_id, m.plan, m.state, t.symbol, t.side, t.status \
+    let rows: Vec<ManagedRow> = sqlx::query_as(
+        "SELECT m.trade_id, m.account_id, m.plan, m.state, t.symbol, t.side, t.status, \
+                t.external_ref \
          FROM trade_manager m JOIN trades t ON t.id = m.trade_id \
          WHERE t.status = 'open' ORDER BY t.opened_at, m.trade_id",
     )
@@ -231,16 +245,18 @@ pub async fn active(state: &AppState) -> Result<Value, sqlx::Error> {
     let trades: Vec<Value> = rows
         .into_iter()
         .filter_map(
-            |(trade_id, account_id, plan, stored, symbol, side, _status)| {
+            |(trade_id, account_id, plan, stored, symbol, side, _status, position_id)| {
                 let manager: ManagerState = serde_json::from_str(&stored).ok()?;
                 let plan: Value = serde_json::from_str(&plan).unwrap_or(Value::Null);
                 Some(serde_json::json!({
                     "tradeId": trade_id,
+                    "positionId": position_id,
                     "accountId": account_id,
                     "symbol": symbol,
                     "side": side,
                     "entry": manager.entry,
                     "stop": manager.stop,
+                    "initialLots": manager.initial_lots,
                     "openLots": manager.open_lots,
                     "done": manager.done,
                     "ticks": manager.ticks,

@@ -11,6 +11,7 @@
 
 import { safeStorage } from "./safe-storage.ts";
 import { websocketUrl } from "../ocd/sync.ts";
+import type { TradePlan } from "./trade-plan.ts";
 
 const SELECTION_KEY = "oc_trading_selection";
 const RECONNECT_MS = 3_000;
@@ -63,6 +64,21 @@ export interface TradingBalance {
   confirmed: boolean;
 }
 
+/** A trade the 35.4 manager is running (44.9 reads it for the panel badge). */
+export interface ManagedTrade {
+  tradeId: string;
+  positionId: string;
+  accountId: string;
+  symbol: string;
+  side: string;
+  entry: number;
+  stop: number;
+  initialLots: number;
+  openLots: number;
+  done: boolean;
+  plan: TradePlan | null;
+}
+
 export interface TradingState {
   accounts: TradingAccount[];
   /** Account ids: one, a group's worth, or an arbitrary several. */
@@ -70,6 +86,7 @@ export interface TradingState {
   positions: Record<string, TradingPosition[]>;
   orders: Record<string, TradingOrder[]>;
   balances: Record<string, TradingBalance>;
+  managed: Record<string, ManagedTrade[]>;
   connected: boolean;
   lastSync: number | null;
   error: string | null;
@@ -142,6 +159,24 @@ function balanceOf(row: Json): TradingBalance {
   };
 }
 
+function managedOf(row: Json): ManagedTrade | null {
+  const positionId = text(row.positionId);
+  if (!positionId) return null;
+  return {
+    tradeId: text(row.tradeId),
+    positionId,
+    accountId: text(row.accountId),
+    symbol: text(row.symbol),
+    side: text(row.side),
+    entry: number(row.entry),
+    stop: number(row.stop),
+    initialLots: number(row.initialLots),
+    openLots: number(row.openLots),
+    done: row.done === true,
+    plan: (row.plan ?? null) as TradePlan | null,
+  };
+}
+
 function loadSelection(): string[] {
   const stored = safeStorage.getJSON<string[]>(SELECTION_KEY, []);
   return Array.isArray(stored) ? stored.filter((id) => typeof id === "string") : [];
@@ -168,6 +203,7 @@ export function createTradingStore(baseUrl = ""): TradingStore {
     positions: {},
     orders: {},
     balances: {},
+    managed: {},
     connected: false,
     lastSync: null,
     error: null,
@@ -211,8 +247,9 @@ export function createTradingStore(baseUrl = ""): TradingStore {
     const selected = state.selected;
     if (selected.length === 0) return;
     try {
-      const results = await Promise.all(
-        selected.map(async (id) => {
+      const [results, managerRows] = await Promise.all([
+        Promise.all(
+          selected.map(async (id) => {
           const header = { "x-ocd-account": id };
           const [positions, orders, balance] = await Promise.all([
             call<{ positions: Json[] }>(`/trading/accounts/${encodeURIComponent(id)}/positions`, {
@@ -225,14 +262,17 @@ export function createTradingStore(baseUrl = ""): TradingStore {
               headers: header,
             }),
           ]);
-          return {
-            id,
-            positions: (positions.positions ?? []).map((row) => positionOf(row, id)),
-            orders: (orders.orders ?? []).map((row) => orderOf(row, id)),
-            balance: balanceOf(balance.balance ?? {}),
-          };
-        }),
-      );
+            return {
+              id,
+              positions: (positions.positions ?? []).map((row) => positionOf(row, id)),
+              orders: (orders.orders ?? []).map((row) => orderOf(row, id)),
+              balance: balanceOf(balance.balance ?? {}),
+            };
+          }),
+        ),
+        // A terminal without the manager route still shows positions.
+        call<{ trades: Json[] }>("/trading/manager").catch(() => ({ trades: [] as Json[] })),
+      ]);
       // A selection change may have landed while the requests were in flight;
       // the newest selection wins, so drop accounts nobody is looking at.
       const still = new Set(state.selected);
@@ -248,7 +288,13 @@ export function createTradingStore(baseUrl = ""): TradingStore {
       for (const id of Object.keys(positions)) if (!still.has(id)) delete positions[id];
       for (const id of Object.keys(orders)) if (!still.has(id)) delete orders[id];
       for (const id of Object.keys(balances)) if (!still.has(id)) delete balances[id];
-      set({ positions, orders, balances, lastSync: Date.now(), error: null });
+      const managed: Record<string, ManagedTrade[]> = {};
+      for (const row of managerRows.trades ?? []) {
+        const trade = managedOf(row);
+        if (!trade || !still.has(trade.accountId)) continue;
+        (managed[trade.accountId] ??= []).push(trade);
+      }
+      set({ positions, orders, balances, managed, lastSync: Date.now(), error: null });
     } catch (error) {
       set({ error: error instanceof Error ? error.message : String(error) });
     }
@@ -362,7 +408,14 @@ export function createTradingStore(baseUrl = ""): TradingStore {
   function restart(): void {
     disconnect();
     if (state.selected.length === 0) {
-      set({ connected: false, lastSync: null, positions: {}, orders: {}, balances: {} });
+      set({
+        connected: false,
+        lastSync: null,
+        positions: {},
+        orders: {},
+        balances: {},
+        managed: {},
+      });
       return;
     }
     connect();

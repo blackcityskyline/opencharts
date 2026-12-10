@@ -29,6 +29,7 @@ import { toast } from "../../services/toast.ts";
 import { useEffect, useState, type ReactNode } from "react";
 import { type ChartPreferences, updateChartPreferences } from "../../hooks/useChartPreferences.ts";
 import { useDragOffset } from "../../hooks/useDragOffset.ts";
+import { PlansSettings } from "../../components/trading/PlansSettings.tsx";
 import { cn } from "../../lib/utils.ts";
 import { CHART_THEMES, chartThemeFor, type ChartColors } from "./constants.ts";
 
@@ -545,6 +546,8 @@ function TradingTab({ prefs }: { prefs: ChartPreferences }) {
         onChange={(v) => set({ overlayPositionsOnChart: v })}
       />
       <NotificationTest />
+      <SectionTitle>Trading plans</SectionTitle>
+      <PlansSettings />
     </div>
   );
 }

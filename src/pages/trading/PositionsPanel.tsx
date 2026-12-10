@@ -17,7 +17,13 @@ import {
   moveToBreakEven,
 } from "../../lib/position-actions.ts";
 import { readTradingPrefs } from "../../lib/trading-prefs.ts";
-import { tradingStore, type TradingState, type TradingStore } from "../../lib/trading-store.ts";
+import {
+  tradingStore,
+  type ManagedTrade,
+  type TradingState,
+  type TradingStore,
+} from "../../lib/trading-store.ts";
+import { nextPlannedAction } from "../../lib/trade-plans.ts";
 import { toast } from "../../services/toast.ts";
 
 export interface PriceSpec {
@@ -47,12 +53,15 @@ export interface PanelRow {
   entry: number | null;
   stop: number | null;
   take: number | null;
+  /** Set when the 35.4 manager runs this position. */
+  managed?: ManagedTrade;
 }
 
 function rowsOf(state: TradingState): PanelRow[] {
   const rows: PanelRow[] = [];
   for (const account of state.selected) {
     const meta = state.accounts.find((row) => row.id === account);
+    const managed = state.managed[account] ?? [];
     for (const position of state.positions[account] ?? []) {
       rows.push({
         key: `position:${account}:${position.id}`,
@@ -66,6 +75,10 @@ function rowsOf(state: TradingState): PanelRow[] {
         entry: position.entry,
         stop: position.stop,
         take: position.take,
+        ...(() => {
+          const trade = managed.find((row) => row.positionId === position.id);
+          return trade ? { managed: trade } : {};
+        })(),
       });
     }
     for (const order of state.orders[account] ?? []) {
@@ -314,7 +327,19 @@ export function PositionsPanel({
                   }}
                 >
                   <td className="px-1 py-1">{row.label}</td>
-                  <td className="px-1 py-1">{row.symbol}</td>
+                  <td className="px-1 py-1">
+                    {row.symbol}
+                    {row.managed?.plan && (
+                      <div className="text-[10px] text-primary" aria-label={`Managed ${row.symbol}`}>
+                        M · {nextPlannedAction(row.managed.plan, {
+                          side: row.managed.side === "sell" ? "short" : "long",
+                          entry: row.managed.entry,
+                          stop: row.managed.stop,
+                          price: price ?? row.managed.entry,
+                        }) ?? "closing"}
+                      </div>
+                    )}
+                  </td>
                   <td className="px-1 py-1">{row.side}</td>
                   <td className="px-1 py-1 text-right tabular-nums">{row.lots.toFixed(2)}</td>
                   <td className="px-1 py-1 text-right tabular-nums">{row.entry?.toFixed(5) ?? "—"}</td>

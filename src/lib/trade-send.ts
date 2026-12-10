@@ -9,6 +9,7 @@
 
 import { sizePosition, type InstrumentSpec, type SizingRisk } from "./sizing.ts";
 import type { OrderIntent } from "./trade-tool.ts";
+import type { TradePlan } from "./trade-plan.ts";
 import { uid } from "./uid.ts";
 
 export interface TargetAccount {
@@ -93,6 +94,7 @@ export async function sendLegs(
   intent: OrderIntent,
   legs: SizedLeg[],
   fetchImpl: FetchLike = fetch,
+  plan?: TradePlan,
 ): Promise<SendResult[]> {
   const root = baseUrl.replace(/\/+$/, "");
   return Promise.all(
@@ -109,6 +111,7 @@ export async function sendLegs(
         ...(intent.entry != null ? { price: intent.entry } : {}),
         stop: intent.stop,
         ...(intent.take != null ? { take: intent.take } : {}),
+        ...(plan ? { plan } : {}),
       };
       try {
         const response = await fetchImpl(`${root}/api/trading/orders`, {

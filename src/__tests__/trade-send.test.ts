@@ -5,6 +5,7 @@ import { PositionsOverlay } from "@/lib/chart-plugins/magic-entry/positions-over
 import { sendLegs, sizeLegs, type TargetAccount } from "@/lib/trade-send";
 import type { OrderIntent } from "@/lib/trade-tool";
 import type { InstrumentSpec } from "@/lib/sizing";
+import { DEFAULT_TRADE_PLAN } from "@/lib/trade-plan";
 
 /**
  * Sending and dragging (44.7): the sizing is the shared 35.1 one, the network
@@ -65,6 +66,11 @@ describe("sending to every leg", () => {
     expect(bodies[0]?.lots).toBe(0.2);
     expect(String(bodies[0]?.idempotencyKey)).toMatch(/^client-1:/);
     expect(bodies[0]?.idempotencyKey).not.toBe(bodies[1]?.idempotencyKey);
+    // A plan rides along, so the server attaches the manager to the fill.
+    expect(bodies[0]?.plan).toBeUndefined();
+    const managed = await sendLegs("", "client-1", "EURUSD", INTENT, [legs[0]!], fetchImpl, DEFAULT_TRADE_PLAN);
+    expect(managed[0]?.ok).toBe(true);
+    expect(JSON.parse(calls.at(-1)!.body).plan).toMatchObject({ take: { r: 3 } });
   });
 });
 

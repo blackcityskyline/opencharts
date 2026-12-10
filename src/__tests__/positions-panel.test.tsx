@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PositionsPanel } from "@/pages/trading/PositionsPanel";
 import type { TradingState, TradingStore } from "@/lib/trading-store";
 import { writeTradingPrefs } from "@/lib/trading-prefs";
+import { DEFAULT_TRADE_PLAN } from "@/lib/trade-plan";
 
 /**
  * The positions panel on a fake store and a fake `fetch`: every button must
@@ -85,6 +86,23 @@ function state(): TradingState {
       a: { balance: 10_000, equity: 10_050, marginUsed: 200, freeMargin: 9_850, confirmed: true },
       b: { balance: 5_000, equity: 4_990, marginUsed: 150, freeMargin: 4_840, confirmed: true },
     },
+    managed: {
+      a: [
+        {
+          tradeId: "t1",
+          positionId: "p1",
+          accountId: "a",
+          symbol: "EURUSD",
+          side: "buy",
+          entry: 1.1,
+          stop: 1.095,
+          initialLots: 0.2,
+          openLots: 0.2,
+          done: false,
+          plan: DEFAULT_TRADE_PLAN,
+        },
+      ],
+    },
     connected: true,
     lastSync: Date.now(),
     error: null,
@@ -150,6 +168,14 @@ describe("positions panel", () => {
     expect(screen.getByText("+$6.80")).toBeTruthy();
     // Risk is 50 ticks = $100 on 0.2 lots, so $8 is +0.08 R.
     expect(screen.getByText("0.08")).toBeTruthy();
+  });
+
+  it("marks a managed trade with its next planned action", () => {
+    renderPanel();
+    expect(screen.getByLabelText("Managed EURUSD").textContent).toBe(
+      "M · break-even at 0.8R",
+    );
+    expect(screen.queryByLabelText("Managed USDJPY")).toBeNull();
   });
 
   it("sends one close for the row, and a partial close with the settings share", async () => {

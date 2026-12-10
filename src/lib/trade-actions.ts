@@ -14,6 +14,7 @@ import { getTradeConfig, getTradeState } from "./trade-session.ts";
 import { sendLegs, sizeLegs, type SendResult, type SizedLeg, type TargetAccount } from "./trade-send.ts";
 import type { OrderIntent } from "./trade-tool.ts";
 import { uid } from "./uid.ts";
+import type { TradePlan } from "./trade-plan.ts";
 
 const CLIENT_KEY = "oc_trading_client";
 
@@ -34,6 +35,7 @@ export interface PendingSend {
   symbol: string;
   intent: OrderIntent;
   legs: SizedLeg[];
+  plan?: TradePlan;
 }
 
 let pending: PendingSend | null = null;
@@ -80,14 +82,15 @@ export async function requestTrade(intent: OrderIntent, symbol: string): Promise
   if (!config) return;
   const legs = sizeLegs(intent, config.lastPrice, targets(), state.risk, config.spec, config.accountCurrency);
   const prefs = readTradingPrefs();
+  const plan = config.plan;
   if (legs.length > 1 || prefs.confirm) {
-    pending = { symbol, intent, legs };
+    pending = { symbol, intent, legs, ...(plan ? { plan } : {}) };
     notify();
     return;
   }
   pending = null;
   notify();
-  report(await sendLegs("", clientId(), symbol, intent, legs));
+  report(await sendLegs("", clientId(), symbol, intent, legs, fetch, plan));
 }
 
 export async function confirmSend(): Promise<void> {
@@ -95,7 +98,7 @@ export async function confirmSend(): Promise<void> {
   pending = null;
   notify();
   if (!send) return;
-  report(await sendLegs("", clientId(), send.symbol, send.intent, send.legs));
+  report(await sendLegs("", clientId(), send.symbol, send.intent, send.legs, fetch, send.plan));
 }
 
 export function cancelSend(): void {
