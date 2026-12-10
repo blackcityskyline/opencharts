@@ -213,6 +213,49 @@ async fn crud_never_returns_the_credential_or_the_secret_id() {
     assert_eq!(patched["label"], "FTMO 200k");
     assert!(!patched.to_string().contains("pw-second-credential"));
 
+    // `platform` is immutable: the broker cannot change under the account.
+    let refused = call(
+        &state,
+        request(
+            Method::PATCH,
+            &format!("/api/accounts/{id}"),
+            Some(json!({"platform": "paper"})),
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let unchanged = body(
+        call(
+            &state,
+            request(
+                Method::GET,
+                &format!("/api/accounts/{id}"),
+                None,
+                Some(&token),
+            ),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(unchanged["platform"], "ctrader");
+    // A label that says `paper` on a real account is still the owner's label.
+    let renamed = body(
+        call(
+            &state,
+            request(
+                Method::PATCH,
+                &format!("/api/accounts/{id}"),
+                Some(json!({"label": "paper"})),
+                Some(&token),
+            ),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(renamed["label"], "paper");
+    assert_eq!(renamed["platform"], "ctrader");
+
     // Exactly one secret row: the replaced one was deleted.
     let (secrets,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM secrets")
         .fetch_one(&state.pool)

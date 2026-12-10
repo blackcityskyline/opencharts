@@ -475,3 +475,95 @@ async fn a_trade_token_enforces_its_scope_limits_and_symbols() {
     bearer(&mut allowed, &trade_token);
     assert_eq!(call(&state, allowed).await.status(), StatusCode::OK);
 }
+
+/// A real venue adapter, from the guard's point of view: not simulated.
+struct RealFake;
+
+impl oc_core::broker::BrokerAdapter for RealFake {
+    fn test_connection(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn capabilities(&self) -> oc_core::broker::Capabilities {
+        unimplemented!("not used by the guard")
+    }
+    fn accounts(&self) -> Vec<oc_core::broker::Account> {
+        Vec::new()
+    }
+    fn balance(&self, _: &str) -> Option<oc_core::broker::Balance> {
+        None
+    }
+    fn positions(&self, _: &str) -> Vec<oc_core::broker::Position> {
+        Vec::new()
+    }
+    fn orders(&self, _: &str) -> Vec<oc_core::broker::Order> {
+        Vec::new()
+    }
+    fn place(
+        &mut self,
+        _: &str,
+        _: &oc_core::broker::OrderIntent,
+        _: &str,
+    ) -> Result<oc_core::broker::PlaceAck, oc_core::broker::BrokerError> {
+        unimplemented!("not used by the guard")
+    }
+    fn modify(
+        &mut self,
+        _: &str,
+        _: &str,
+        _: &oc_core::broker::OrderPatch,
+    ) -> Result<(), oc_core::broker::BrokerError> {
+        unimplemented!("not used by the guard")
+    }
+    fn cancel(&mut self, _: &str, _: &str) -> Result<(), oc_core::broker::BrokerError> {
+        unimplemented!("not used by the guard")
+    }
+    fn close(
+        &mut self,
+        _: &str,
+        _: &oc_core::broker::PartClose,
+    ) -> Result<(), oc_core::broker::BrokerError> {
+        unimplemented!("not used by the guard")
+    }
+    fn events(&mut self) -> Vec<oc_core::broker::BrokerEvent> {
+        Vec::new()
+    }
+    fn on_tick(&mut self, _: &str, _: f64, _: f64) {}
+}
+
+#[tokio::test]
+async fn the_exemption_follows_the_adapter_not_the_label() {
+    use std::sync::Arc;
+
+    use ocd::{accounts::AdapterFactory, secrets::SecretStore};
+
+    let pool = open_memory().await.expect("db");
+    let factory: AdapterFactory = Arc::new(|_, _| Ok(Box::new(RealFake)));
+    let state = AppState::new(pool.clone(), "secret")
+        .with_trading_idle(60)
+        .with_symbol_spec("EURUSD", SPEC)
+        .with_secrets(Some(Arc::new(SecretStore::for_tests([7_u8; 32], pool))))
+        .with_adapters(Some(factory));
+    let session = login(&state).await;
+
+    // The owner labelled it `paper`, but the broker behind it is real.
+    let (status, created) = create_account(
+        &state,
+        &session,
+        "fake",
+        "demo",
+        json!({"label": "paper", "tradingEnabled": true, "credential": "pw"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["id"].as_str().expect("id").to_owned();
+
+    let response = call(&state, order(Some(&session), "r1", &id, "EURUSD", 0.1)).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(body(response).await["error"]["code"], "locked");
+
+    // A real paper account still trades without the PIN.
+    let paper = create_paper(&state, &session).await;
+    quote(&state, "EURUSD", 1.1000, 1.1002);
+    let response = call(&state, order(Some(&session), "p1", &paper, "EURUSD", 0.1)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+}

@@ -95,13 +95,13 @@ async fn authorize(
     if path.is_some_and(|path| path != account) {
         return Err(bad("`X-OCD-Account` must name the account in the path"));
     }
-    let row: Option<(String, i64)> =
-        sqlx::query_as("SELECT platform, trading_enabled FROM accounts WHERE id = ?")
+    let row: Option<(String, i64, Option<String>)> =
+        sqlx::query_as("SELECT platform, trading_enabled, secret_id FROM accounts WHERE id = ?")
             .bind(&account)
             .fetch_optional(&state.pool)
             .await
             .map_err(ApiError::internal)?;
-    let Some((platform, enabled)) = row else {
+    let Some((platform, enabled, secret_id)) = row else {
         return Err(ApiError::new(
             StatusCode::NOT_FOUND,
             "not_found",
@@ -117,12 +117,45 @@ async fn authorize(
     if trading::kill_switch(state).await? {
         return Err(forbidden("kill_switch", "the kill switch is on"));
     }
-    // Nothing is at stake on paper: no PIN, no idle timeout. Live and prop
-    // still need the unlock.
-    if auth.is_session() && platform != "paper" && !trading::is_unlocked(state, headers).await? {
+    // Nothing is at stake on a simulator: no PIN, no idle timeout. The
+    // exemption comes from the adapter, not from the account label: a `paper`
+    // label over a real adapter still needs the unlock.
+    if auth.is_session()
+        && !simulated(state, &platform, &account, secret_id.as_deref()).await?
+        && !trading::is_unlocked(state, headers).await?
+    {
         return Err(forbidden("locked", "trading is locked"));
     }
     Ok(())
+}
+
+/// Does the account really run an in-memory broker? A paper account answers
+/// through its loaded `PaperBroker`; any other platform asks the adapter
+/// factory, and one that cannot be built counts as real (unlock required).
+async fn simulated(
+    state: &AppState,
+    platform: &str,
+    account: &str,
+    secret_id: Option<&str>,
+) -> Result<bool, ApiError> {
+    if platform == "paper" {
+        let store = crate::broker::BrokerStore::new(state.pool.clone());
+        let cell = state.paper().broker(&store, account).await?;
+        return Ok(cell.lock().await.simulated());
+    }
+    let Some(factory) = state.adapters() else {
+        return Ok(false);
+    };
+    let (Some(secret_id), Some(store)) = (secret_id, state.secrets()) else {
+        return Ok(false);
+    };
+    let Some(credential) = store.get(secret_id).await.map_err(ApiError::internal)? else {
+        return Ok(false);
+    };
+    // A broken adapter is a real account as far as the guard is concerned.
+    Ok(factory(platform, &credential)
+        .map(|adapter| adapter.simulated())
+        .unwrap_or(false))
 }
 
 fn enforce(policy: Option<&TokenPolicy>, symbol: &str, lots: f64) -> Result<(), ApiError> {

@@ -250,6 +250,11 @@ pub enum BrokerEvent {
 }
 
 pub trait BrokerAdapter {
+    /// True only for an in-memory simulator. The PIN exemption follows this,
+    /// never the account's `platform` or `label` string.
+    fn simulated(&self) -> bool {
+        false
+    }
     /// Probe the platform with the credentials this adapter was built from.
     /// The error text is shown to the owner, so it must never contain the
     /// credential itself (39.2).
@@ -689,6 +694,10 @@ impl PaperBroker {
 }
 
 impl BrokerAdapter for PaperBroker {
+    fn simulated(&self) -> bool {
+        true
+    }
+
     fn test_connection(&mut self) -> Result<(), String> {
         // Paper trading has nothing to authenticate against.
         Ok(())

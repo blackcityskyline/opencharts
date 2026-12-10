@@ -398,8 +398,18 @@ pub async fn patch(
     Json(body): Json<PatchBody>,
 ) -> Result<Json<AccountView>, ApiError> {
     let current = require(&state.pool, &id).await?;
+    // The broker an account runs is fixed at creation: changing it here would
+    // swap the adapter under existing positions, and would let a label decide
+    // the trade guard.
+    if body
+        .platform
+        .as_deref()
+        .is_some_and(|platform| platform.trim() != current.platform)
+    {
+        return Err(bad("`platform` cannot change after creation"));
+    }
     let label = body.label.unwrap_or(current.label);
-    let platform = body.platform.unwrap_or(current.platform);
+    let platform = current.platform;
     let mode = body.mode.unwrap_or(current.mode);
     let trading_enabled = body.trading_enabled.unwrap_or(current.trading_enabled);
     validate(&label, &platform, &mode)?;
