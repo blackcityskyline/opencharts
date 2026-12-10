@@ -1101,22 +1101,42 @@ messages are ever sent.
   > persists a refreshed pair) so that section 50 can replace the environment variables
   > with the encrypted account store without touching the client. On an expired refresh
   > token the source state says `ctrader token expired, re-authorize` (no retry storm).
+  > blocked: credentials will be entered via UI (section 50). No `OCD_CTRADER_*`
+  > value exists on the box (`deploy/.env.api`), in the repo secrets or in the
+  > owner's client config, so the real-demo fixtures and the 31.5 numbers cannot
+  > be captured yet. The client is built and tested against a fake server; verify
+  > against the real server and unblock once the keys exist.
 - [ ] **31.3** Symbols and candles: `GetSymbolsList` mapped to our `VenueSymbol`
   (id `ctrader:<name>`, tick size from digits), `GetTrendbars` → candles for the
   timeframes we serve, history paging, scaling checked against a fixture. Test: the
   returned candles of EURUSD H1 from the fixture match the scaled raw values and the
   timeframe validation from 25.x applies. — `feat(ocd): ctrader candles`
+  > blocked: credentials will be entered via UI (section 50). No `OCD_CTRADER_*`
+  > value exists on the box (`deploy/.env.api`), in the repo secrets or in the
+  > owner's client config, so the real-demo fixtures and the 31.5 numbers cannot
+  > be captured yet. The client is built and tested against a fake server; verify
+  > against the real server and unblock once the keys exist.
 - [ ] **31.4** Live: `SubscribeSpots` for the symbols in `OCD_CTRADER_SYMBOLS` (default
   `EURUSD,GBPUSD,USDJPY,XAUUSD,US500`), spot events (bid/ask deltas, merge with the
   last full quote like `TickerMerger`) published to the tick bus, supervisor with
   backoff and the 2 s banner rule from 28.2, source state in `state` frames. Tests:
   delta merge; a drop and reconnect resubscribes; wiring test that a spot event
   reaches the alert engine. — `feat(ocd): ctrader live ticks`
+  > blocked: credentials will be entered via UI (section 50). No `OCD_CTRADER_*`
+  > value exists on the box (`deploy/.env.api`), in the repo secrets or in the
+  > owner's client config, so the real-demo fixtures and the 31.5 numbers cannot
+  > be captured yet. The client is built and tested against a fake server; verify
+  > against the real server and unblock once the keys exist.
 - [ ] **31.5** Config, docs, deploy, acceptance: env vars in `deploy/.env.api.example`,
   `docs/BACKEND.md`, `scripts/smoke.sh` check for `ctrader:EURUSD` quote and 100
   candles (skipped when not configured). On the box report: the symbol count, a
   quote of `ctrader:EURUSD` next to `EURUSD` from OANDA at the same second (the
   difference in pips), and the candle count. — `feat(deploy): pepperstone feed on the box`
+  > blocked: credentials will be entered via UI (section 50). No `OCD_CTRADER_*`
+  > value exists on the box (`deploy/.env.api`), in the repo secrets or in the
+  > owner's client config, so the real-demo fixtures and the 31.5 numbers cannot
+  > be captured yet. The client is built and tested against a fake server; verify
+  > against the real server and unblock once the keys exist.
 
 ## 32. Automation API (planned, steps written after section 30 review)
 Public REST + webhooks for scripts and bots: tokens with scopes, create/list/delete
