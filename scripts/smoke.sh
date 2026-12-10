@@ -170,7 +170,9 @@ try {
   }
   const names = new Set(symbols.map((symbol) => symbol.name));
   oandaPresent = names.has("EURUSD");
-  ctraderPresent = names.has("ctrader:EURUSD");
+  // cTrader's `name` is the venue's own `EURUSD`; the terminal id carries the
+  // venue, which is what a client sends.
+  ctraderPresent = symbols.some((symbol) => symbol.id === "ctrader:EURUSD");
   const missing = ["binance", "bybit"].filter((venue) => !counts[venue]);
   if (!names.has("binance:BTCUSDT")) missing.push("binance:BTCUSDT");
   if (missing.length > 0) {
