@@ -779,3 +779,86 @@ async fn two_owners_cannot_see_or_use_each_others_rows() {
         .status;
     assert_eq!(status, "auth failed");
 }
+
+// ── 50.8: broker-neutral names ─────────────────────────────────────────────
+
+/// The kind is `cTrader`, full stop: Pepperstone is the owner's first broker,
+/// not the name of the protocol. The row's label is the user's own text, and a
+/// second ctrader row takes its symbol prefix from that label.
+#[tokio::test]
+async fn a_ctrader_source_is_named_by_its_label_not_by_a_broker() {
+    let (state, _store) = state().await;
+    let token = login(&state).await;
+
+    let kinds = call(
+        &state,
+        request(Method::GET, "/api/sources/kinds", None, Some(&token)),
+    )
+    .await;
+    let kinds: Value = serde_json::from_str(&text(kinds).await).expect("kinds");
+    let ctrader = kinds
+        .as_array()
+        .expect("kinds")
+        .iter()
+        .find(|kind| kind["id"] == "ctrader")
+        .expect("ctrader kind")
+        .clone();
+    assert_eq!(ctrader["label"], "cTrader");
+    assert!(
+        !ctrader.to_string().contains("Pepperstone"),
+        "the kind still names a broker: {ctrader}"
+    );
+
+    // Any label is stored and listed exactly as typed.
+    let (status, first) = create(
+        &state,
+        &token,
+        json!({
+            "kind": "ctrader",
+            "label": "FTMO live",
+            "environment": "live",
+            "fields": {
+                "client_id": "app-1",
+                "client_secret": "cli-secret",
+                "access_token": "tok",
+            },
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["label"], "FTMO live");
+
+    let (status, second) = create(
+        &state,
+        &token,
+        json!({
+            "kind": "ctrader",
+            "label": "Pepperstone demo / 1",
+            "environment": "demo",
+            "fields": {
+                "client_id": "app-2",
+                "client_secret": "cli-secret",
+                "access_token": "tok",
+            },
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+
+    let rows = sources::rows(&state.pool, &sources::owner())
+        .await
+        .expect("rows");
+    let listed: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
+    assert!(listed.contains(&"FTMO live"), "{listed:?}");
+    assert!(listed.contains(&"Pepperstone demo / 1"), "{listed:?}");
+
+    // The first ctrader row keeps the bare `ctrader:` prefix the roadmap and
+    // `scripts/smoke.sh` use; the next one is `ctrader.<label>:` with the label
+    // cut down to something a symbol id can carry.
+    let of_kind: Vec<_> = rows.iter().filter(|row| row.kind == "ctrader").collect();
+    assert_eq!(sources::namespace(&rows, of_kind[0]), "ctrader:");
+    assert_eq!(
+        sources::namespace(&rows, of_kind[1]),
+        "ctrader.pepperstone-demo-1:"
+    );
+}

@@ -133,12 +133,49 @@ pub const KINDS: &[Kind] = &[
     },
     Kind {
         id: "ctrader",
-        label: "cTrader (Pepperstone)",
+        label: "cTrader",
         fields: CTRADER_FIELDS,
         environments: &["demo", "live"],
         help: "Read-only quotes and candles from a cTrader Open API account.",
     },
 ];
+
+/// A label as one symbol segment (50.8): lowercase, letters and digits kept,
+/// every run of anything else becomes a single `-`. A free-text label such as
+/// "Pepperstone demo / 1" has to fit in `ctrader.pepperstone-demo-1:EURUSD`.
+pub fn slug(label: &str) -> String {
+    let mut out = String::with_capacity(label.len());
+    let mut dash = false;
+    for character in label.chars() {
+        if character.is_ascii_alphanumeric() {
+            out.push(character.to_ascii_lowercase());
+            dash = false;
+        } else if !out.is_empty() && !dash {
+            out.push('-');
+            dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
+}
+
+/// The prefix the symbols of one row carry (50.1, 50.8). The first row of a
+/// kind is `ctrader:` — the name the roadmap, the smoke script and the owner's
+/// templates already use — and every later row is `ctrader.<label>:` so two
+/// accounts of one broker cannot collide.
+pub fn namespace(rows: &[SourceRow], row: &SourceRow) -> String {
+    let earlier = rows
+        .iter()
+        .take_while(|candidate| candidate.id != row.id)
+        .any(|candidate| candidate.kind == row.kind);
+    if earlier {
+        format!("{}.{}:", row.kind, slug(&row.label))
+    } else {
+        format!("{}:", row.kind)
+    }
+}
 
 pub fn kind(id: &str) -> Option<&'static Kind> {
     KINDS.iter().find(|kind| kind.id == id)

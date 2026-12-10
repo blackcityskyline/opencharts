@@ -272,7 +272,11 @@ per kind, its label, help text, environment list and fields (`key, label,
 secret, required, help, link`). The settings form renders that list, so a new
 kind is a table entry, not a new screen. Kinds: `oanda` (token, account),
 `binance` and `bybit` (public, no fields) and `ctrader` (client id, secret,
-tokens, login).
+tokens, login). Kind labels name the protocol, not a broker (50.8): `ctrader`
+is "cTrader", and the row's label is the user's own text ("Pepperstone demo",
+"FTMO live"). The label is also the symbol prefix when a kind has more than one
+row: the first is `ctrader:`, the others `ctrader.<label>:` with the label
+lowercased and cut to `[a-z0-9-]`.
 
 The screen is Settings → Sources (`src/pages/trading/DataSourcesPanel.tsx`). It
 renders the declarations and knows no vendor, so a new kind needs no UI code.

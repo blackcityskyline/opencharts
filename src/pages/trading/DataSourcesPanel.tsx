@@ -67,7 +67,7 @@ function KindForm({
     >
       <input
         aria-label="Label"
-        placeholder="Label"
+        placeholder="e.g. Pepperstone demo, FTMO live"
         value={label}
         onChange={(event) => setLabel(event.target.value)}
         className="w-full rounded border border-border bg-background px-2 py-1 text-xs"
@@ -106,7 +106,8 @@ function KindForm({
       <div className="flex items-center gap-2 pt-0.5">
         <button
           type="submit"
-          className="rounded bg-primary/20 px-2 py-1 text-[11px] text-primary hover:bg-primary/30"
+          disabled={label.trim() === ""}
+          className="rounded bg-primary/20 px-2 py-1 text-[11px] text-primary hover:bg-primary/30 disabled:opacity-50"
         >
           {submitLabel}
         </button>
@@ -175,7 +176,9 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
     }
     setReplacing(null);
     setAdding(kind);
-    setLabel(kind.label);
+    // The label is the user's own name for this account (50.8), never the
+    // broker's name filled in for him.
+    setLabel("");
     setEnvironment(kind.environments[0] ?? "");
     setFields(emptyFields(kind));
   };

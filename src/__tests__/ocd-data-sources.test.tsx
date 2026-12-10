@@ -195,6 +195,7 @@ describe("Settings → Sources", () => {
 
     await userEvent.type(token, secret);
     await userEvent.type(screen.getByLabelText("Account id"), "101-004-1-001");
+    await userEvent.type(screen.getByLabelText("Label"), "Practice");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => expect(server.sources).toHaveLength(2));
@@ -208,6 +209,31 @@ describe("Settings → Sources", () => {
     await userEvent.click(pick());
     const again = (await screen.findByLabelText("API token")) as HTMLInputElement;
     expect(again.value).toBe("");
+  });
+
+  it("takes the label from the user, not from the broker (50.8)", async () => {
+    const server = installServer();
+    render(<DataSourcesTab />);
+    await screen.findByText("OANDA");
+
+    await userEvent.click(screen.getAllByRole("button", { name: /OANDA v20/ }).at(-1)!);
+    const label = (await screen.findByLabelText("Label")) as HTMLInputElement;
+    // No broker is baked into the row: the field is empty and says what to type.
+    expect(label.value).toBe("");
+    expect(label.placeholder).toBe("e.g. Pepperstone demo, FTMO live");
+
+    // A blank label cannot be saved.
+    await userEvent.type(screen.getByLabelText("API token"), "tok");
+    await userEvent.type(screen.getByLabelText("Account id"), "101-004-1-001");
+    expect(
+      (screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+
+    await userEvent.type(label, "FTMO live");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(server.sources).toHaveLength(2));
+    const created = server.bodies.find((body) => body.kind === "oanda");
+    expect(created?.label).toBe("FTMO live");
   });
 
   it("a failed test shows the server's text, never the key", async () => {
@@ -229,6 +255,7 @@ describe("Settings → Sources", () => {
     expect(token.value).toBe("");
     await userEvent.type(token, secret);
     await userEvent.type(screen.getByLabelText("Account id"), "101-004-1-001");
+    await userEvent.type(screen.getByLabelText("Label"), "Practice");
     await userEvent.click(screen.getByRole("button", { name: "Replace key" }));
 
     await waitFor(() => expect(server.sources[0]?.hasSecret).toBe(true));

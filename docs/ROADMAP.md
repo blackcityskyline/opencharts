@@ -1979,7 +1979,7 @@ file edit after this section. The environment variables stay only as a first-run
   adding users later does not need a data migration. Test: two owners cannot see or use each
   other's rows. — `feat(ocd): source rows carry an owner`
 
-- [ ] **50.8** Broker-neutral names. The kind `ctrader` is shown as plain "cTrader" (today
+- [x] **50.8** Broker-neutral names. The kind `ctrader` is shown as plain "cTrader" (today
   `sources.rs` says "cTrader (Pepperstone)", which is only the owner's first broker). The
   source label is a free text field the user types (placeholder "e.g. Pepperstone demo, FTMO
   live"), and the symbol namespace comes from it as in 50.1. Check the other kinds and the
