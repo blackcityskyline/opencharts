@@ -1,5 +1,4 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { TradeRiskBar } from "../../components/trading/TradeRiskBar";
 import { attachTradeLayer, type TradeLayer } from "../../components/trading/trade-chart-layer.ts";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
 import {
@@ -28,6 +27,8 @@ import {
   type Dispatch,
   type MouseEvent as ReactMouseEvent,
   type SetStateAction,
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -81,14 +82,10 @@ import {
   type Timeframe,
   timeframeMeta,
 } from "./constants.ts";
-import { ChartContextMenu } from "./ChartContextMenu.tsx";
-import { ChartSettingsDialog } from "./ChartSettingsDialog.tsx";
 import { clockText, resolveZone } from "./chart-timezone.ts";
 import { TimezoneClock } from "./TimezoneClock.tsx";
 import { setActiveChart } from "./chart-snapshot.ts";
-import { IndicatorLegends } from "./IndicatorLegends.tsx";
 import type { VolumeSeriesPair } from "./useIndicators.ts";
-import { IndicatorSettingsPanel } from "./IndicatorSettingsPanel.tsx";
 import { startReplayAtBar } from "./replay-actions.ts";
 import { barCenterX, barTimeToSec, randomBarTime } from "./replay-start.ts";
 import { followRange, followScrollNeeded } from "./replay-follow.ts";
@@ -97,10 +94,7 @@ import {
   DrawingFloatingToolbar,
   DrawingSettingsDialog,
 } from "./DrawingToolsOverlay.tsx";
-import { DrawingToolRail } from "./DrawingToolRail.tsx";
 import { DRAWING_STYLES_EVENT, getStyleDefaults } from "./drawingStyles.ts";
-import { NewsOverlay } from "./NewsOverlay.tsx";
-import { ObjectTreePanel } from "./ObjectTreePanel.tsx";
 import { useChallengeLevels } from "./useChallengeLevels.ts";
 import { useIndicators } from "./useIndicators.ts";
 import { useNewsOverlay } from "./useNewsOverlay.ts";
@@ -112,6 +106,38 @@ import {
   toUnixMs,
   toUnixSeconds,
 } from "./utils.ts";
+
+// Surfaces that only appear after a click or a tab switch — settings, the
+// indicator legend/SDK editor, the risk bar — are fetched when they mount
+// (docs/ROADMAP.md → 47.1). The chart, toolbar, watchlist and quotes stay eager.
+const ChartSettingsDialog = lazy(() =>
+  import("./ChartSettingsDialog.tsx").then((module) => ({ default: module.ChartSettingsDialog })),
+);
+const ChartContextMenu = lazy(() =>
+  import("./ChartContextMenu.tsx").then((module) => ({ default: module.ChartContextMenu })),
+);
+const IndicatorLegends = lazy(() =>
+  import("./IndicatorLegends.tsx").then((module) => ({ default: module.IndicatorLegends })),
+);
+const IndicatorSettingsPanel = lazy(() =>
+  import("./IndicatorSettingsPanel.tsx").then((module) => ({
+    default: module.IndicatorSettingsPanel,
+  })),
+);
+const TradeRiskBar = lazy(() =>
+  import("../../components/trading/TradeRiskBar.tsx").then((module) => ({
+    default: module.TradeRiskBar,
+  })),
+);
+const NewsOverlay = lazy(() =>
+  import("./NewsOverlay.tsx").then((module) => ({ default: module.NewsOverlay })),
+);
+const ObjectTreePanel = lazy(() =>
+  import("./ObjectTreePanel.tsx").then((module) => ({ default: module.ObjectTreePanel })),
+);
+const DrawingToolRail = lazy(() =>
+  import("./DrawingToolRail.tsx").then((module) => ({ default: module.DrawingToolRail })),
+);
 
 // ── Staleness recovery ─────────────────────────────────────────────────────
 // Shared by the live-candle and tick-smoothing effects so either path can
@@ -1176,17 +1202,19 @@ function ObjectTreeOverlay({
         <ListTree className="h-3.5 w-3.5" />
       </button>
       {open && (
-        <ObjectTreePanel
-          drawings={drawings}
-          selectedIds={selectedIds}
-          pipDigits={pipDigits}
-          currentTf={currentTf}
-          onSelect={onSelect}
-          onUpdate={onUpdate}
-          onRemove={onRemove}
-          onReorder={onReorder}
-          onClose={onToggle}
-        />
+        <Suspense fallback={null}>
+          <ObjectTreePanel
+            drawings={drawings}
+            selectedIds={selectedIds}
+            pipDigits={pipDigits}
+            currentTf={currentTf}
+            onSelect={onSelect}
+            onUpdate={onUpdate}
+            onRemove={onRemove}
+            onReorder={onReorder}
+            onClose={onToggle}
+          />
+        </Suspense>
       )}
     </>
   );
@@ -2406,34 +2434,40 @@ export function ChartPanel({
         }}
       />
 
-      <TradeRiskBar
-        symbol={selectedSymbol}
-        lastPrice={tick ? (tick.bid + tick.ask) / 2 : (candles.at(-1)?.close ?? null)}
-        symbolInfo={symbolInfo}
-      />
+      <Suspense fallback={null}>
+        <TradeRiskBar
+          symbol={selectedSymbol}
+          lastPrice={tick ? (tick.bid + tick.ask) / 2 : (candles.at(-1)?.close ?? null)}
+          symbolInfo={symbolInfo}
+        />
+      </Suspense>
 
-      <IndicatorLegends
-        anchors={legendAnchors}
-        instances={activeIndicators}
-        timeframe={timeframe}
-        chartRef={chartRef}
-        onUpdate={(uidValue, patchValue) => onUpdateIndicator?.(uidValue, patchValue)}
-        onRemove={(uidValue) => onRemoveIndicator?.(uidValue)}
-        onAdd={(type, parentUid) => onAddIndicator?.(type as IndicatorType, parentUid)}
-        onDuplicate={(uidValue) => onDuplicateIndicator?.(uidValue)}
-        onReorder={(uidValue, move) => onReorderIndicator?.(uidValue, move)}
-        onOpenSettings={onOpenIndicatorSettings}
-      />
+      <Suspense fallback={null}>
+        <IndicatorLegends
+          anchors={legendAnchors}
+          instances={activeIndicators}
+          timeframe={timeframe}
+          chartRef={chartRef}
+          onUpdate={(uidValue, patchValue) => onUpdateIndicator?.(uidValue, patchValue)}
+          onRemove={(uidValue) => onRemoveIndicator?.(uidValue)}
+          onAdd={(type, parentUid) => onAddIndicator?.(type as IndicatorType, parentUid)}
+          onDuplicate={(uidValue) => onDuplicateIndicator?.(uidValue)}
+          onReorder={(uidValue, move) => onReorderIndicator?.(uidValue, move)}
+          onOpenSettings={onOpenIndicatorSettings}
+        />
+      </Suspense>
 
       {(() => {
         const selected = activeIndicators.find((i) => i.uid === indicatorSettingsUid);
         return selected ? (
-          <IndicatorSettingsPanel
-            key={selected.uid}
-            instance={selected}
-            onUpdate={(patch) => onUpdateIndicator?.(selected.uid, patch)}
-            onClose={() => onCloseIndicatorSettings?.()}
-          />
+          <Suspense fallback={null}>
+            <IndicatorSettingsPanel
+              key={selected.uid}
+              instance={selected}
+              onUpdate={(patch) => onUpdateIndicator?.(selected.uid, patch)}
+              onClose={() => onCloseIndicatorSettings?.()}
+            />
+          </Suspense>
         ) : null;
       })()}
 
@@ -2509,22 +2543,25 @@ export function ChartPanel({
       {/* News overlay (popup, config dialog, button) */}
       {/* No economic-calendar data source exists for Hyperliquid markets. */}
       {!isHyperliquidMode() && (
-        <NewsOverlay
-          newsConfig={newsConfig}
-          setNewsConfig={setNewsConfig}
-          showNewsConfigDialog={showNewsConfigDialog}
-          setShowNewsConfigDialog={setShowNewsConfigDialog}
-          newsPopup={newsPopup}
-          setNewsPopup={setNewsPopup}
-          isDark={isDark}
-          pipDigits={pipDigits}
-          containerRef={containerRef}
-        />
+        <Suspense fallback={null}>
+          <NewsOverlay
+            newsConfig={newsConfig}
+            setNewsConfig={setNewsConfig}
+            showNewsConfigDialog={showNewsConfigDialog}
+            setShowNewsConfigDialog={setShowNewsConfigDialog}
+            newsPopup={newsPopup}
+            setNewsPopup={setNewsPopup}
+            isDark={isDark}
+            pipDigits={pipDigits}
+            containerRef={containerRef}
+          />
+        </Suspense>
       )}
 
       {/* Chart-wide right-click menu (TradingView-style) */}
       {chartMenu && (
-        <ChartContextMenu
+        <Suspense fallback={null}>
+          <ChartContextMenu
           x={chartMenu.x}
           y={chartMenu.y}
           price={chartMenu.price}
@@ -2543,24 +2580,29 @@ export function ChartPanel({
           onClearIndicators={onClearIndicators}
           onOpenSettings={() => setShowChartSettings(true)}
         />
+        </Suspense>
       )}
 
-      <ChartSettingsDialog
-        open={showChartSettings}
-        onClose={() => setShowChartSettings(false)}
-        prefs={chartPrefs}
-        isDark={isDark}
-        activePlugins={activePlugins}
-        onTogglePlugin={onTogglePlugin}
-        onOpenNewsConfig={() => setShowNewsConfigDialog(true)}
-        hasAccount={!!accountId}
-        journal={{
-          symbol: selectedSymbol,
-          candles,
-          drawings: visibleDrawings,
-          indicators: activeIndicators,
-        }}
-      />
+      {showChartSettings && (
+        <Suspense fallback={null}>
+          <ChartSettingsDialog
+            open
+            onClose={() => setShowChartSettings(false)}
+            prefs={chartPrefs}
+            isDark={isDark}
+            activePlugins={activePlugins}
+            onTogglePlugin={onTogglePlugin}
+            onOpenNewsConfig={() => setShowNewsConfigDialog(true)}
+            hasAccount={!!accountId}
+            journal={{
+              symbol: selectedSymbol,
+              candles,
+              drawings: visibleDrawings,
+              indicators: activeIndicators,
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Chart container — cursor is managed imperatively by DrawingToolsManager */}
       <div
@@ -2597,7 +2639,12 @@ export function ChartPanel({
       )}
 
       {/* Left vertical tool rail (TradingView-style grouped flyouts) */}
-      <DrawingToolRail drawingTool={drawingTool} onDrawingTool={(t) => onDrawingToolSelect?.(t)} />
+      <Suspense fallback={null}>
+        <DrawingToolRail
+          drawingTool={drawingTool}
+          onDrawingTool={(t) => onDrawingToolSelect?.(t)}
+        />
+      </Suspense>
     </div>
   );
 }

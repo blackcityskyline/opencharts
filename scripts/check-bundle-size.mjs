@@ -14,7 +14,7 @@
  * Usage: node scripts/check-bundle-size.mjs [--update]
  */
 import { gzipSync } from "node:zlib";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -80,6 +80,28 @@ console.log(
 const failures = [];
 if (raw / KB > BUDGET.rawKB) failures.push(`raw ${fmt(raw)} exceeds ${BUDGET.rawKB} KB`);
 if (gzip / KB > BUDGET.gzipKB) failures.push(`gzip ${fmt(gzip)} exceeds ${BUDGET.gzipKB} KB`);
+
+// Lazy surfaces (docs/ROADMAP.md → 47.1). A refactor that imports one of these
+// eagerly merges it into the entry chunk, so require a file named after it.
+const REQUIRED_CHUNKS = [
+  "ChartSettingsDialog",
+  "IndicatorLegends",
+  "OcdJournalPanel",
+  "CalendarPanel",
+  "PositionsPanel",
+  "OrderPanel",
+  "TradeRiskBar",
+  "TradeJournalPanel",
+];
+const chunks = existsSync(join(DIST, "assets")) ? readdirSync(join(DIST, "assets")) : [];
+const missingChunks = REQUIRED_CHUNKS.filter(
+  (prefix) => !chunks.some((name) => name.startsWith(`${prefix}-`) && name.endsWith(".js")),
+);
+if (missingChunks.length > 0) {
+  console.error("\nMissing lazy chunks (a surface was imported eagerly again):");
+  for (const name of missingChunks) console.error(`  - ${name}-*.js`);
+  failures.push("lazy chunks missing");
+}
 
 if (failures.length > 0) {
   console.error("\nFirst-load payload over budget:");

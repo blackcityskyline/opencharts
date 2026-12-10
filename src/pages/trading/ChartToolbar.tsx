@@ -40,13 +40,12 @@ import {
   Triangle,
   Type,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useChartPreferences } from "../../hooks/useChartPreferences.ts";
 import type { IndicatorType } from "../../lib/indicator-plugins/registry.ts";
 import type { IndicatorInstance } from "../../lib/indicator-plugins/types.ts";
 import { cn, formatNumber } from "../../lib/utils.ts";
 import { onKvChange } from "../../ocd/sync.ts";
-import { TradingGuard } from "../../ocd/TradingGuard.tsx";
 import { addCustomInterval, loadCustomIntervals, saveCustomIntervals, CUSTOM_INTERVALS_KEY } from "./custom-intervals.ts";
 import {
   type DrawingLine,
@@ -65,12 +64,26 @@ import {
   toggleFavorite,
 } from "./timeframe-favorites.ts";
 import { ScrollHint } from "../../components/ScrollHint.tsx";
-import { ChartTemplatesMenu } from "./ChartTemplatesMenu.tsx";
-import { IndicatorMenu } from "./IndicatorMenu.tsx";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
-import { ChartSnapshotMenu } from "./ChartSnapshotMenu.tsx";
-import { SymbolSearchDialog } from "./SymbolSearchDialog.tsx";
 import { getPipDigits } from "./utils.ts";
+
+// Menus, the picker and the trading guard are opened from the toolbar; keeping
+// them out of the entry chunk is 47.1, the toolbar itself stays eager.
+const TradingGuard = lazy(() =>
+  import("../../ocd/TradingGuard.tsx").then((module) => ({ default: module.TradingGuard })),
+);
+const ChartTemplatesMenu = lazy(() =>
+  import("./ChartTemplatesMenu.tsx").then((module) => ({ default: module.ChartTemplatesMenu })),
+);
+const ChartSnapshotMenu = lazy(() =>
+  import("./ChartSnapshotMenu.tsx").then((module) => ({ default: module.ChartSnapshotMenu })),
+);
+const SymbolSearchDialog = lazy(() =>
+  import("./SymbolSearchDialog.tsx").then((module) => ({ default: module.SymbolSearchDialog })),
+);
+const IndicatorMenu = lazy(() =>
+  import("./IndicatorMenu.tsx").then((module) => ({ default: module.IndicatorMenu })),
+);
 
 export interface ChartToolbarProps {
   selectedSymbol: string;
@@ -194,13 +207,15 @@ export function ChartToolbar({
           <ChevronDown className="h-3 w-3 opacity-60" />
         </button>
 
-        <SymbolSearchDialog
-          open={showSymbolSearch}
-          symbols={symbols}
-          selectedSymbol={selectedSymbol}
-          onSelect={onSymbolChange}
-          onClose={() => setShowSymbolSearch(false)}
-        />
+        <Suspense fallback={null}>
+          <SymbolSearchDialog
+            open={showSymbolSearch}
+            symbols={symbols}
+            selectedSymbol={selectedSymbol}
+            onSelect={onSymbolChange}
+            onClose={() => setShowSymbolSearch(false)}
+          />
+        </Suspense>
       </div>
 
       {/* Live Price — bid / ask badges like TradingView */}
@@ -286,9 +301,13 @@ export function ChartToolbar({
           </button>
         )}
 
-        <TradingGuard />
+        <Suspense fallback={null}>
+          <TradingGuard />
+        </Suspense>
 
-        <ChartSnapshotMenu symbol={selectedSymbol} timeframe={timeframe} />
+        <Suspense fallback={null}>
+          <ChartSnapshotMenu symbol={selectedSymbol} timeframe={timeframe} />
+        </Suspense>
       </div>
 
     </ScrollHint>
@@ -489,13 +508,15 @@ export function ChartToolbarTools({
     <div className="flex items-center gap-0.5">
       {/* Chart layout templates (save/load/autosave) */}
       {onSetIndicators && onSetPlugins && (
-        <ChartTemplatesMenu
-          activeIndicators={activeIndicators}
-          onSetIndicators={onSetIndicators}
-          activePlugins={activePlugins}
-          onSetPlugins={onSetPlugins}
-          placement="down"
-        />
+        <Suspense fallback={null}>
+          <ChartTemplatesMenu
+            activeIndicators={activeIndicators}
+            onSetIndicators={onSetIndicators}
+            activePlugins={activePlugins}
+            onSetPlugins={onSetPlugins}
+            placement="down"
+          />
+        </Suspense>
       )}
 
       <div className="h-4 border-l border-border mx-1" />
@@ -522,18 +543,20 @@ export function ChartToolbarTools({
         </button>
 
         {showIndicatorMenu && (
-          <IndicatorMenu
-            instances={activeIndicators}
-            onToggle={onToggleIndicator}
-            onRemove={onRemoveIndicator}
-            onUpdatePane={onUpdateIndicatorPane}
-            onOpenSettings={(uid) => {
-              // The panel opens over the chart; the dropdown must not sit on it.
-              onOpenIndicatorSettings?.(uid);
-              onToggleIndicatorMenu?.();
-            }}
-            placement="down"
-          />
+          <Suspense fallback={null}>
+            <IndicatorMenu
+              instances={activeIndicators}
+              onToggle={onToggleIndicator}
+              onRemove={onRemoveIndicator}
+              onUpdatePane={onUpdateIndicatorPane}
+              onOpenSettings={(uid) => {
+                // The panel opens over the chart; the dropdown must not sit on it.
+                onOpenIndicatorSettings?.(uid);
+                onToggleIndicatorMenu?.();
+              }}
+              placement="down"
+            />
+          </Suspense>
         )}
       </div>
 

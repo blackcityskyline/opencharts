@@ -1,4 +1,4 @@
-import { createScriptHost, ScriptSandboxError, type ScriptHost } from "../../sdk/host/client";
+import type { ScriptHost } from "../../sdk/host/client";
 import type { RunOptions } from "../../sdk/host/protocol";
 import type { Candle, ScriptError, ScriptResult } from "../../sdk/runtime";
 import { userData } from "../user-data.ts";
@@ -60,6 +60,7 @@ const listeners = new Set<() => void>();
 let version = 0;
 let executor: ScriptExecutor | null = null;
 let host: ScriptHost | null = null;
+let hostLoading: Promise<ScriptHost> | null = null;
 
 /** Test seam: run in-process instead of in the sandbox. `null` restores the host. */
 export function setScriptExecutor(next: ScriptExecutor | null): void {
@@ -119,14 +120,23 @@ export function scriptCandles(uid: string): Candle[] {
   return entries.get(uid)?.candles ?? [];
 }
 
-function sandbox(): ScriptHost {
-  host ??= createScriptHost();
-  return host;
+/** Loaded on the first script run: a chart without scripts never pays for it (47.1). */
+function sandbox(): Promise<ScriptHost> {
+  if (host) return Promise.resolve(host);
+  hostLoading ??= import("../../sdk/host/client").then(({ createScriptHost }) => {
+    host = createScriptHost();
+    return host;
+  });
+  return hostLoading;
 }
 
-function runOnce(source: string, candles: Candle[], options: RunOptions): Promise<ScriptResult> {
+async function runOnce(
+  source: string,
+  candles: Candle[],
+  options: RunOptions,
+): Promise<ScriptResult> {
   if (executor) return Promise.resolve(executor(source, candles, options));
-  return sandbox().run(source, candles, options);
+  return (await sandbox()).run(source, candles, options);
 }
 
 /** Runs the source right now and ignores the cache; the editor's Run button. */
@@ -151,9 +161,26 @@ export function runScript(
   }));
 }
 
+/** The sandbox throws its own error class; match it without importing the class. */
+function isSandboxError(
+  error: unknown,
+): error is { kind: ScriptError["kind"]; message: string; bar?: number; name: string } {
+  if (typeof error !== "object" || error === null) return false;
+  const candidate = error as { name?: unknown; message?: unknown; kind?: unknown };
+  return (
+    candidate.name === "ScriptSandboxError" &&
+    typeof candidate.message === "string" &&
+    typeof candidate.kind === "string"
+  );
+}
+
 function toScriptError(error: unknown): ScriptError {
-  if (error instanceof ScriptSandboxError) {
-    return { kind: error.kind, message: error.message, ...(error.bar === undefined ? {} : { bar: error.bar }) };
+  if (isSandboxError(error)) {
+    return {
+      kind: error.kind,
+      message: error.message,
+      ...(error.bar === undefined ? {} : { bar: error.bar }),
+    };
   }
   return {
     kind: "host",

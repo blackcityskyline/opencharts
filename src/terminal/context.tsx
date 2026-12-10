@@ -6,11 +6,9 @@ import {
   type ConfirmOrderState,
   type TerminalContextValue,
 } from "./use-terminal.ts";
-import {
-  OrderConfirmDialog,
-  OrderModifyDialog,
-  PositionModifyDialog,
-} from "../components/TradingDialogs.tsx";
+import { OrderConfirmDialog } from "../components/trading-dialogs/OrderConfirmDialog.tsx";
+import { OrderModifyDialog } from "../components/trading-dialogs/OrderModifyDialog.tsx";
+import { PositionModifyDialog } from "../components/trading-dialogs/PositionModifyDialog.tsx";
 import { useChartDrawings } from "../hooks/useChartDrawings.ts";
 import {
   getChartPreferencesFromStorage,

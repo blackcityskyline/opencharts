@@ -1,5 +1,6 @@
 import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+import { visualizer } from "rollup-plugin-visualizer";
 import fs from "fs";
 import path from "path";
 import {
@@ -99,7 +100,16 @@ export default defineConfig(({ mode }) => {
   // GitHub Pages serves a project site from /<repo>/, so the demo workflow sets
   // BASE_PATH. Local builds and self-hosting stay at the domain root.
   base: process.env.BASE_PATH ?? "/",
-  plugins: [react(), securityHeaders(), sandboxHeaders()],
+  plugins: [
+    react(),
+    securityHeaders(),
+    sandboxHeaders(),
+    // `npm run analyze` writes dist/bundle-stats.html: every module with its
+    // raw and gzip size and the chunks that import it (docs/diagnostics/2026-12-bundle.md).
+    ...(process.env.ANALYZE === "1"
+      ? [visualizer({ filename: "dist/bundle-stats.html", template: "raw-data", gzipSize: true })]
+      : []),
+  ],
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),

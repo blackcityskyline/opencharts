@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, lazy, Suspense } from "react";
 import { BookOpen, Clock, Globe, History, Newspaper, TrendingUp } from "lucide-react";
 import { useAuthStore } from "../../services/store.tsx";
 import { useTradingStore } from "../../services/store.tsx";
@@ -15,9 +15,7 @@ import type {
 } from "../../services/api/journal.ts";
 import type { Account, ClosedPosition, Order, Position } from "../../services/schemas.ts";
 import { Button } from "../../components/ui/button.tsx";
-import { TradeJournalPanel } from "../../components/TradingDialogs.tsx";
-import { OcdJournalPanel } from "./OcdJournalPanel.tsx";
-import { CalendarPanel } from "./CalendarPanel.tsx";
+import { PanelSkeleton } from "../../components/ui/panel-skeleton.tsx";
 import { toast } from "../../services/toast.ts";
 import { formatCurrency, formatNumber, formatDate, cn, pnlClass } from "../../lib/utils.ts";
 import { MOCK_NEWS } from "./constants.ts";
@@ -35,6 +33,20 @@ type TradingActionError = {
 
 /** Closed positions from adapters that report the platform fee separately (Hyperliquid). */
 type ClosedWithPlatformFee = ClosedPosition & { platformFee?: number };
+
+// The journal, its drawer and the calendar are not part of the first chart
+// (docs/ROADMAP.md → 47.1): each one is its own chunk, fetched when its tab opens.
+const OcdJournalPanel = lazy(() =>
+  import("./OcdJournalPanel.tsx").then((module) => ({ default: module.OcdJournalPanel })),
+);
+const CalendarPanel = lazy(() =>
+  import("./CalendarPanel.tsx").then((module) => ({ default: module.CalendarPanel })),
+);
+const TradeJournalPanel = lazy(() =>
+  import("../../components/trading-dialogs/TradeJournalPanel.tsx").then((module) => ({
+    default: module.TradeJournalPanel,
+  })),
+);
 
 type AccountOption = Pick<Account, "id"> & { label?: string | null };
 
@@ -324,33 +336,43 @@ export function BottomPanel({
           />
         )}
         {tab === "history" && <TradeHistoryTable accountId={accountId} />}
-        {tab === "journal" && import.meta.env.VITE_OCD === "1" && <OcdJournalPanel />}
-        {tab === "journal" && import.meta.env.VITE_OCD !== "1" && (
-          <TradeJournalPanel
-            entries={journalEntries}
-            isLoading={journalLoading}
-            accountId={accountId}
-            onCreateEntry={
-              onCreateJournal as unknown as (
-                data: Partial<{ notes: string; tags: string[] }> & {
-                  notes: string;
-                  tags: string[];
-                },
-              ) => void
-            }
-            onUpdateEntry={
-              onUpdateJournal as unknown as (
-                id: string,
-                data: Partial<{ notes: string; tags: string[] }> & {
-                  notes: string;
-                  tags: string[];
-                },
-              ) => void
-            }
-            onDeleteEntry={onDeleteJournal}
-          />
+        {tab === "journal" && import.meta.env.VITE_OCD === "1" && (
+          <Suspense fallback={<PanelSkeleton />}>
+            <OcdJournalPanel />
+          </Suspense>
         )}
-        {tab === "calendar" && <CalendarPanel symbol={symbol} />}
+        {tab === "journal" && import.meta.env.VITE_OCD !== "1" && (
+          <Suspense fallback={<PanelSkeleton />}>
+            <TradeJournalPanel
+              entries={journalEntries}
+              isLoading={journalLoading}
+              accountId={accountId}
+              onCreateEntry={
+                onCreateJournal as unknown as (
+                  data: Partial<{ notes: string; tags: string[] }> & {
+                    notes: string;
+                    tags: string[];
+                  },
+                ) => void
+              }
+              onUpdateEntry={
+                onUpdateJournal as unknown as (
+                  id: string,
+                  data: Partial<{ notes: string; tags: string[] }> & {
+                    notes: string;
+                    tags: string[];
+                  },
+                ) => void
+              }
+              onDeleteEntry={onDeleteJournal}
+            />
+          </Suspense>
+        )}
+        {tab === "calendar" && (
+          <Suspense fallback={<PanelSkeleton />}>
+            <CalendarPanel symbol={symbol} />
+          </Suspense>
+        )}
         {tab === "news" && <NewsFeed />}
       </div>
     </div>

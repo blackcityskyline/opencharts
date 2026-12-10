@@ -1,7 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { MobileAccountBar, MobileTradingPanel } from "../components/MobileTradingPanel.tsx";
-import { NewsFeed as MarketNewsFeed } from "../components/TradingPowerFeatures.tsx";
-import { TradingViewTechnicalAnalysis } from "../components/TradingViewWidgets.tsx";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { safeStorage } from "../lib/safe-storage.ts";
 import type { PlaceOrderInput } from "../services/schemas.ts";
 import { updateChartPreferences } from "../hooks/useChartPreferences.ts";
@@ -12,16 +9,10 @@ import { BottomPanel } from "./trading/BottomPanel.tsx";
 import { ChartPanel, OPEN_CHART_SETTINGS } from "./trading/ChartPanel.tsx";
 import { ChartToolbar, ChartToolbarTools, type ChartToolbarProps } from "./trading/ChartToolbar.tsx";
 import { chartThemeFor, REPLAY_ENABLED } from "./trading/constants.ts";
-import { DOMPanel } from "./trading/DOMPanel.tsx";
-import { MarketClosedBanner } from "./trading/MarketClosedBanner.tsx";
-import { OrderPanel } from "./trading/OrderPanel.tsx";
-import { AlertsPanel } from "./trading/AlertsPanel.tsx";
 import { collectAlerts, withoutAlert } from "./trading/alerts-view.ts";
-import { AlertDialog } from "./trading/IndicatorLegends.tsx";
 import { toggleReplayArming } from "./trading/replay-actions.ts";
-import { ReplayTransport } from "./trading/ReplayTransport.tsx";
 import { WatchlistPanel } from "./trading/WatchlistPanel.tsx";
-import { PositionsPanel } from "./trading/PositionsPanel.tsx";
+import { PanelSkeleton } from "../components/ui/panel-skeleton.tsx";
 import { hexToHslTriplet } from "./trading/utils.ts";
 
 /**
@@ -36,6 +27,56 @@ import { hexToHslTriplet } from "./trading/utils.ts";
 
 /** Height of the bottom panel's tab/tool row — the panel folds down to it. */
 const MIN_BOTTOM_PANEL_HEIGHT = 28;
+
+// The positions panel and the alert editor are opened from the toolbar or a
+// position row, never needed for the first candle (docs/ROADMAP.md → 47.1).
+const PositionsPanel = lazy(() =>
+  import("./trading/PositionsPanel.tsx").then((module) => ({ default: module.PositionsPanel })),
+);
+const AlertDialog = lazy(() =>
+  import("./trading/IndicatorLegends.tsx").then((module) => ({ default: module.AlertDialog })),
+);
+
+// The order ticket, depth, alerts, news widgets, replay transport and the
+// mobile sheet are all opened by an action; none is needed to draw the first
+// candle. One chunk apiece, the same shape as the panels above (47.1).
+const OrderPanel = lazy(() =>
+  import("./trading/OrderPanel.tsx").then((module) => ({ default: module.OrderPanel })),
+);
+const DOMPanel = lazy(() =>
+  import("./trading/DOMPanel.tsx").then((module) => ({ default: module.DOMPanel })),
+);
+const AlertsPanel = lazy(() =>
+  import("./trading/AlertsPanel.tsx").then((module) => ({ default: module.AlertsPanel })),
+);
+const ReplayTransport = lazy(() =>
+  import("./trading/ReplayTransport.tsx").then((module) => ({ default: module.ReplayTransport })),
+);
+const MarketNewsFeed = lazy(() =>
+  import("../components/TradingPowerFeatures.tsx").then((module) => ({
+    default: module.NewsFeed,
+  })),
+);
+const TradingViewTechnicalAnalysis = lazy(() =>
+  import("../components/TradingViewWidgets.tsx").then((module) => ({
+    default: module.TradingViewTechnicalAnalysis,
+  })),
+);
+const MobileAccountBar = lazy(() =>
+  import("../components/MobileTradingPanel.tsx").then((module) => ({
+    default: module.MobileAccountBar,
+  })),
+);
+const MobileTradingPanel = lazy(() =>
+  import("../components/MobileTradingPanel.tsx").then((module) => ({
+    default: module.MobileTradingPanel,
+  })),
+);
+const MarketClosedBanner = lazy(() =>
+  import("./trading/MarketClosedBanner.tsx").then((module) => ({
+    default: module.MarketClosedBanner,
+  })),
+);
 
 export function TradingPage() {
   // Shared terminal state lives in <TerminalProvider>; this component is the
@@ -244,12 +285,14 @@ export function TradingPage() {
     <div className="flex flex-col h-full overflow-hidden bg-background">
       {/* ── Mobile Account Bar (small screens only) ────── */}
       <div className="md:hidden">
-        <MobileAccountBar
-          balance={account?.balance ?? 0}
-          equity={account?.equity ?? account?.balance ?? 0}
-          margin={account?.margin ?? 0}
-          pnl={positionPnl}
-        />
+        <Suspense fallback={<div className="h-10" />}>
+          <MobileAccountBar
+            balance={account?.balance ?? 0}
+            equity={account?.equity ?? account?.balance ?? 0}
+            margin={account?.margin ?? 0}
+            pnl={positionPnl}
+          />
+        </Suspense>
       </div>
 
       {/* ── Top Toolbar ──────────────────────────────────── */}
@@ -258,7 +301,9 @@ export function TradingPage() {
         tools={<ChartToolbarTools {...toolbarProps} />}
       />
 
-      <MarketClosedBanner symbolInfo={symbolInfo} />
+      <Suspense fallback={null}>
+        <MarketClosedBanner symbolInfo={symbolInfo} />
+      </Suspense>
 
       {/* ── Main Layout ──────────────────────────────────── */}
       <div className="flex flex-col md:flex-row flex-1 overflow-hidden">
@@ -314,7 +359,9 @@ export function TradingPage() {
           {REPLAY_ENABLED &&
             activeAccountId != null &&
             (isReplaying || replaySetupOpen) && (
-              <ReplayTransport accountId={activeAccountId} />
+              <Suspense fallback={null}>
+                <ReplayTransport accountId={activeAccountId} />
+              </Suspense>
             )}
 
           {/* ── Resize Handle ── */}
@@ -352,33 +399,44 @@ export function TradingPage() {
         {showRightPanel && (
           <div className="hidden md:flex w-full md:w-[280px] xl:w-[320px] border-t md:border-t-0 md:border-l border-border/40 flex-col bg-card overflow-hidden shrink-0 md:max-h-none">
             {rightPanel === "order" && (
-              <OrderPanel
-                symbol={selectedSymbol}
-                symbolInfo={symbolInfo}
-                tick={tick}
-                accountId={activeAccountId}
-                oneClick={oneClick}
-                onToggleOneClick={toggleOneClick}
-                onConfirmOrder={setConfirmOrder}
-                accountBalance={account?.balance}
-                isFeedConnected={isFeedConnected}
-                soundMuted={soundMuted}
-                onToggleMute={toggleSoundMute}
-                onOrderSuccess={onOrderSuccess}
-              />
+              <Suspense fallback={<PanelSkeleton />}>
+                <OrderPanel
+                  symbol={selectedSymbol}
+                  symbolInfo={symbolInfo}
+                  tick={tick}
+                  accountId={activeAccountId}
+                  oneClick={oneClick}
+                  onToggleOneClick={toggleOneClick}
+                  onConfirmOrder={setConfirmOrder}
+                  accountBalance={account?.balance}
+                  isFeedConnected={isFeedConnected}
+                  soundMuted={soundMuted}
+                  onToggleMute={toggleSoundMute}
+                  onOrderSuccess={onOrderSuccess}
+                />
+              </Suspense>
             )}
-            {rightPanel === "dom" && <DOMPanel symbol={selectedSymbol} tick={tick} />}
+            {rightPanel === "dom" && (
+              <Suspense fallback={<PanelSkeleton />}>
+                <DOMPanel symbol={selectedSymbol} tick={tick} />
+              </Suspense>
+            )}
             {rightPanel === "positions" && (
-              <PositionsPanel
-                prices={Object.fromEntries(
-                  Object.entries(ticks).map(([id, row]) => [id, (row.bid + row.ask) / 2]),
-                )}
-                specs={Object.fromEntries(
-                  symbols.map((row) => [row.id, { tickSize: row.tickSize, tickValue: row.tickValue }]),
-                )}
-                symbol={selectedSymbol}
-                onSelectSymbol={setSelectedSymbol}
-              />
+              <Suspense fallback={<PanelSkeleton />}>
+                <PositionsPanel
+                  prices={Object.fromEntries(
+                    Object.entries(ticks).map(([id, row]) => [id, (row.bid + row.ask) / 2]),
+                  )}
+                  specs={Object.fromEntries(
+                    symbols.map((row) => [
+                      row.id,
+                      { tickSize: row.tickSize, tickValue: row.tickValue },
+                    ]),
+                  )}
+                  symbol={selectedSymbol}
+                  onSelectSymbol={setSelectedSymbol}
+                />
+              </Suspense>
             )}
             {rightPanel === "watchlist" && (
               <WatchlistPanel
@@ -392,42 +450,46 @@ export function TradingPage() {
               />
             )}
             {rightPanel === "alerts" && (
-              <AlertsPanel
-                alerts={collectAlerts(activeIndicators, alertLog, selectedSymbol)}
-                onEdit={(row) => {
-                  if (row.instanceUid) setEditingAlert({ uid: row.instanceUid, id: row.id });
-                }}
-                onDelete={(row) => {
-                  const instance = activeIndicators.find((i) => i.uid === row.instanceUid);
-                  if (!instance) return;
-                  updateIndicator(instance.uid, { alerts: withoutAlert(instance, row.id) });
-                }}
-                onUndo={(row) => {
-                  const instance = activeIndicators.find((i) => i.uid === row.instanceUid);
-                  if (!instance || !row.alert) return;
-                  updateIndicator(instance.uid, {
-                    alerts: [...(instance.alerts ?? []), row.alert],
-                  });
-                }}
-                onOpenSettings={() =>
-                  window.dispatchEvent(new Event(OPEN_CHART_SETTINGS))
-                }
-              />
+              <Suspense fallback={<PanelSkeleton />}>
+                <AlertsPanel
+                  alerts={collectAlerts(activeIndicators, alertLog, selectedSymbol)}
+                  onEdit={(row) => {
+                    if (row.instanceUid) setEditingAlert({ uid: row.instanceUid, id: row.id });
+                  }}
+                  onDelete={(row) => {
+                    const instance = activeIndicators.find((i) => i.uid === row.instanceUid);
+                    if (!instance) return;
+                    updateIndicator(instance.uid, { alerts: withoutAlert(instance, row.id) });
+                  }}
+                  onUndo={(row) => {
+                    const instance = activeIndicators.find((i) => i.uid === row.instanceUid);
+                    if (!instance || !row.alert) return;
+                    updateIndicator(instance.uid, {
+                      alerts: [...(instance.alerts ?? []), row.alert],
+                    });
+                  }}
+                  onOpenSettings={() => window.dispatchEvent(new Event(OPEN_CHART_SETTINGS))}
+                />
+              </Suspense>
             )}
             {rightPanel === "news" && (
               <div className="flex-1 overflow-y-auto p-2 space-y-2">
-                <MarketNewsFeed symbol={selectedSymbol} />
+                <Suspense fallback={<PanelSkeleton />}>
+                  <MarketNewsFeed symbol={selectedSymbol} />
+                </Suspense>
               </div>
             )}
             {rightPanel === "tv-analysis" && (
               <div className="flex-1 overflow-hidden">
-                <TradingViewTechnicalAnalysis
-                  symbol={selectedSymbol}
-                  theme={isDark ? "dark" : "light"}
-                  interval={timeframe}
-                  width="100%"
-                  height="100%"
-                />
+                <Suspense fallback={<PanelSkeleton />}>
+                  <TradingViewTechnicalAnalysis
+                    symbol={selectedSymbol}
+                    theme={isDark ? "dark" : "light"}
+                    interval={timeframe}
+                    width="100%"
+                    height="100%"
+                  />
+                </Suspense>
               </div>
             )}
           </div>
@@ -452,7 +514,8 @@ export function TradingPage() {
                 className="w-10 h-1.5 rounded-full bg-muted-foreground/30"
               />
             </div>
-            <MobileTradingPanel
+            <Suspense fallback={<PanelSkeleton />}>
+              <MobileTradingPanel
               symbol={selectedSymbol}
               bid={tick?.bid}
               ask={tick?.ask}
@@ -483,6 +546,7 @@ export function TradingPage() {
                 setMobilePanelOpen(false);
               }}
             />
+            </Suspense>
           </div>
         )}
       </div>
@@ -494,13 +558,15 @@ export function TradingPage() {
         const alert = instance?.alerts?.find((a) => a.id === editingAlert.id);
         if (!instance || !alert) return null;
         return (
-          <AlertDialog
-            instance={instance}
-            alert={alert}
-            timeframe={timeframe}
-            onUpdate={(patch) => updateIndicator(instance.uid, patch)}
-            onClose={() => setEditingAlert(null)}
-          />
+          <Suspense fallback={null}>
+            <AlertDialog
+              instance={instance}
+              alert={alert}
+              timeframe={timeframe}
+              onUpdate={(patch) => updateIndicator(instance.uid, patch)}
+              onClose={() => setEditingAlert(null)}
+            />
+          </Suspense>
         );
       })()}
     </div>
