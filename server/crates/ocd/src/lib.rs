@@ -20,6 +20,7 @@ pub mod journal_import;
 pub mod kv;
 pub mod manager;
 pub mod market;
+pub mod mcp;
 pub mod notifier;
 pub mod oanda;
 pub mod openapi;

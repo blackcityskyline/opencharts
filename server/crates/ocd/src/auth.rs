@@ -186,6 +186,12 @@ impl ApiError {
         Self::new(StatusCode::UNAUTHORIZED, "unauthorized", "login required")
     }
 
+    /// Code, message and status, for the MCP dispatcher (48.3), which reports
+    /// a handler failure inside a JSON-RPC result instead of as HTTP status.
+    pub(crate) fn parts(&self) -> (&'static str, &str, StatusCode) {
+        (self.code, &self.message, self.status)
+    }
+
     pub fn internal(error: impl std::fmt::Display) -> Self {
         tracing::error!("{error}");
         Self::new(

@@ -221,3 +221,28 @@ rejects a token even with `trade`).
 | GET | `/api/health` | public | — | — | Liveness and version | `curl -s $OCD/api/health` |
 | GET | `/api/openapi.json` | public | — | — | This route table as an OpenAPI 3.1 document | `curl -s $OCD/api/openapi.json` |
 | GET | `/ws` | public (session cookie at the handler) | — | — | Live tick/event socket | `wscat -c "wss://$HOST/ws" -H "Cookie: ocd_session=…"` |
+| POST | `/mcp` | bearer token, per tool | — | JSON-RPC body | Model Context Protocol endpoint (below) | `curl -s -H "Authorization: Bearer $TOKEN" $OCD/mcp -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'` |
+
+## MCP
+
+`POST /mcp` (roadmap 48.3) is a Model Context Protocol server over Streamable
+HTTP: one JSON-RPC 2.0 request per POST, a JSON object back. It was written
+against the **2026-07-28** revision (`server/discover`, per-request `_meta`, no
+GET stream) and answers the older `initialize` handshake as `2025-06-18`, which
+is what current clients send. It is not in the scope table above because the
+scope depends on the tool:
+
+| Scope | Tools |
+|---|---|
+| `read` | `stats_query`, `candles_get`, `symbols_search`, `sessions_list`, `archive_status`, `calendar_events`, `alerts_list` |
+| `journal` | `journal_search`, `journal_get`, `journal_stats`, `attachment_get`, `alerts_create`, `alerts_delete` |
+
+There are **no trading tools**. Every result is capped at 32 000 bytes (the
+largest array is trimmed) with a `truncated` flag; `candles_get` stops at 5 000
+rows and `attachment_get` returns text instead of an image above 1 MiB. Every
+call writes one `mcp.call` audit row whose actor is `token:<label>`.
+
+```bash
+curl -s -H "Authorization: Bearer $TOKEN" $OCD/mcp -H 'content-type: application/json'   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}'
+curl -s -H "Authorization: Bearer $TOKEN" $OCD/mcp -H 'content-type: application/json'   -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"stats_query","arguments":{"symbols":["EURUSD"],"from":"2026-01-01","to":"2027-01-01","timezone":"Europe/London","group_by":"clock_hour","metric":"range","unit":"pips"}}}'
+```

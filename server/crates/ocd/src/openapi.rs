@@ -25,8 +25,8 @@ use utoipa::ToSchema;
 
 use crate::{
     accounts, alerts, api_tokens, archive, audit, auth, calendar, journal_api, journal_attachments,
-    journal_export, journal_import, kv, market, notifier, stats, trading, trading_api, webpush, ws,
-    AppState,
+    journal_export, journal_import, kv, market, mcp, notifier, stats, trading, trading_api,
+    webpush, ws, AppState,
 };
 
 pub struct ApiRoute {
@@ -675,6 +675,17 @@ pub fn public_routes() -> Vec<ApiRoute> {
             body: false,
             public: true,
         },
+        // Public at the router level: it authenticates its own bearer token,
+        // because the scope depends on the tool and not on the route (48.3).
+        ApiRoute {
+            method: Method::POST,
+            path: "/mcp",
+            mount: || post(mcp::handler),
+            summary: "MCP server (Streamable HTTP, bearer API token, per-tool scope)",
+            query: &[],
+            body: true,
+            public: true,
+        },
     ]
 }
 
@@ -730,13 +741,19 @@ fn tag_of(path: &str) -> &'static str {
         "health" | "login" | "logout" | "me" => "auth",
         "openapi.json" => "meta",
         "ws" => "stream",
+        "mcp" => "mcp",
         _ => "other",
     }
 }
 
 fn operation(route: &ApiRoute) -> Value {
     let full = full_path(route);
-    let scope = if route.public {
+    // `/mcp` is public to the router (it does its own bearer auth) but the
+    // document must still say a token is required; the scope is the tool's.
+    let is_mcp = full == "/mcp";
+    let scope = if is_mcp {
+        "per-tool"
+    } else if route.public {
         "none"
     } else {
         api_tokens::required_scope(&route.method, route.path)
@@ -783,7 +800,7 @@ fn operation(route: &ApiRoute) -> Value {
     }
     let mut responses = Map::new();
     responses.insert("200".into(), json!({ "description": "Success" }));
-    if !route.public {
+    if !route.public || is_mcp {
         responses.insert(
             "401".into(),
             json!({ "description": "Missing or invalid session / API token" }),
@@ -800,7 +817,7 @@ fn operation(route: &ApiRoute) -> Value {
         );
     }
     op.insert("responses".into(), Value::Object(responses));
-    if !route.public {
+    if !route.public || is_mcp {
         op.insert(
             "security".into(),
             json!([{ "bearerAuth": [] }, { "cookieAuth": [] }]),
@@ -851,6 +868,7 @@ pub fn document() -> Value {
             { "name": "audit", "description": "Audit log" },
             { "name": "tokens", "description": "API tokens (session cookie only)" },
             { "name": "stream", "description": "Websocket" },
+            { "name": "mcp", "description": "Model Context Protocol endpoint" },
             { "name": "meta", "description": "This document" }
         ],
         "paths": paths,

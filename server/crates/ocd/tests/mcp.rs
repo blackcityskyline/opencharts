@@ -1,0 +1,627 @@
+//! 48.3 — `POST /mcp`: JSON-RPC 2.0 over Streamable HTTP, a bearer API token,
+//! the scope checked per tool, every payload capped, every call audited.
+//!
+//! One test function on purpose: `OCD_DATA_DIR` is process-wide, and the
+//! attachment tool reads a file under it (same reason as
+//! `tests/journal_attachments.rs`).
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+use axum::{
+    body::{to_bytes, Body},
+    extract::ConnectInfo,
+    http::{header, Method, Request, StatusCode},
+    response::Response,
+};
+use ocd::{
+    app,
+    archive::{Archive, Candle},
+    db,
+    oanda::{CandleRequest, Instrument, Symbol},
+    pricing::BoxFuture,
+    source::{MarketSource, SourceId},
+    AppState,
+};
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+const TICK: &str = "1e-5";
+const FROM: i64 = 1_774_224_000; // 2026-03-23T00:00:00Z
+const DAY_BARS: usize = 1_440;
+
+fn request(method: Method, uri: &str, body: Option<Value>, bearer: Option<&str>) -> Request<Body> {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if body.is_some() {
+        builder = builder.header(header::CONTENT_TYPE, "application/json");
+    }
+    if let Some(token) = bearer {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    let body = body.map_or_else(Body::empty, |value| Body::from(value.to_string()));
+    let mut request = builder.body(body).expect("request");
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
+    request
+}
+
+async fn call(state: &AppState, request: Request<Body>) -> Response {
+    app(state.clone()).oneshot(request).await.expect("router")
+}
+
+async fn body(response: Response) -> Value {
+    let bytes = to_bytes(response.into_body(), 1 << 22).await.expect("body");
+    serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+}
+
+fn rpc(id: u64, method: &str, params: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
+}
+
+async fn mcp(state: &AppState, token: &str, payload: Value) -> Value {
+    body(
+        call(
+            state,
+            request(Method::POST, "/mcp", Some(payload), Some(token)),
+        )
+        .await,
+    )
+    .await
+}
+
+async fn tool(state: &AppState, token: &str, name: &str, args: Value) -> Value {
+    mcp(
+        state,
+        token,
+        rpc(9, "tools/call", json!({ "name": name, "arguments": args })),
+    )
+    .await
+}
+
+/// The text block of a successful tool result, parsed back.
+fn data(response: &Value) -> Value {
+    assert!(response.get("error").is_none(), "{response}");
+    assert_eq!(response["result"]["isError"], false, "{response}");
+    let text = response["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text content");
+    serde_json::from_str(text).expect("json payload")
+}
+
+struct FakeSource;
+
+impl MarketSource for FakeSource {
+    fn id(&self) -> SourceId {
+        SourceId::Oanda
+    }
+    fn instruments(&self) -> BoxFuture<Result<Vec<Instrument>, String>> {
+        Box::pin(async { Err("unused".to_owned()) })
+    }
+    fn symbols(&self, instruments: &[Instrument]) -> Vec<Symbol> {
+        instruments
+            .iter()
+            .map(|instrument| {
+                let display = instrument.display_name.clone();
+                Symbol {
+                    id: ocd::oanda::from_instrument(&instrument.name),
+                    name: instrument.name.clone(),
+                    display_name: Some(display),
+                    category: "FOREX".to_owned(),
+                    contract_size: 100_000.0,
+                    tick_size: 0.000_01,
+                    tick_value: 0.1,
+                    margin_percent: 2.0,
+                    max_leverage: 50.0,
+                    commission: 0.0,
+                    swap_long: 0.0,
+                    swap_short: 0.0,
+                    trading_hours_start: None,
+                    trading_hours_end: None,
+                    is_active: true,
+                    source: "oanda".to_owned(),
+                    market: "fx".to_owned(),
+                }
+            })
+            .collect()
+    }
+    fn candles(
+        &self,
+        _request: CandleRequest,
+    ) -> BoxFuture<Result<Vec<ocd::oanda::Candle>, String>> {
+        Box::pin(async { Err("unused".to_owned()) })
+    }
+    fn stream(&self, _symbols: Vec<String>) -> BoxFuture<Result<ocd::pricing::LineFeed, String>> {
+        Box::pin(async { Err("unused".to_owned()) })
+    }
+}
+
+fn bars() -> Vec<Candle> {
+    (0..DAY_BARS)
+        .map(|index| {
+            let base = 1.100_00 + (index % 37) as f64 / 1e5;
+            Candle {
+                time: FROM + index as i64 * 60,
+                open: base,
+                high: base + 0.000_2,
+                low: base - 0.000_2,
+                close: base + 0.000_05,
+                volume: 1.0,
+            }
+        })
+        .collect()
+}
+
+async fn login(state: &AppState) -> String {
+    let response = call(
+        state,
+        request(
+            Method::POST,
+            "/api/login",
+            Some(json!({ "password": "secret" })),
+            None,
+        ),
+    )
+    .await;
+    response
+        .headers()
+        .get(header::SET_COOKIE)
+        .expect("set-cookie")
+        .to_str()
+        .expect("ascii")
+        .split(';')
+        .next()
+        .expect("cookie")
+        .strip_prefix("ocd_session=")
+        .expect("cookie name")
+        .to_owned()
+}
+
+/// One authenticated POST with the session cookie.
+async fn session_call(state: &AppState, uri: &str, body: Value, cookie: &str) -> Response {
+    let mut request = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::COOKIE, format!("ocd_session={cookie}"))
+        .body(Body::from(body.to_string()))
+        .expect("request");
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
+    call(state, request).await
+}
+
+/// Set the PIN once; a second `mint` would be refused with "already set".
+async fn set_pin(state: &AppState) {
+    let cookie = login(state).await;
+    let pinned = session_call(
+        state,
+        "/api/trading/pin",
+        json!({ "pin": "123456" }),
+        &cookie,
+    )
+    .await;
+    assert_eq!(pinned.status(), StatusCode::OK);
+}
+
+/// Login, unlock and mint one token. Returns its plaintext.
+async fn mint(state: &AppState, label: &str, scopes: Value) -> String {
+    let cookie = login(state).await;
+    let unlock = session_call(
+        state,
+        "/api/trading/unlock",
+        json!({ "pin": "123456" }),
+        &cookie,
+    )
+    .await;
+    let trading = unlock
+        .headers()
+        .get(header::SET_COOKIE)
+        .expect("set-cookie")
+        .to_str()
+        .expect("ascii")
+        .split(';')
+        .next()
+        .expect("cookie")
+        .strip_prefix("ocd_trading=")
+        .expect("cookie name")
+        .to_owned();
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/api/api-tokens")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(
+            header::COOKIE,
+            format!("ocd_session={cookie}; ocd_trading={trading}"),
+        )
+        .body(Body::from(
+            json!({ "label": label, "scopes": scopes }).to_string(),
+        ))
+        .expect("request");
+    let payload = body(call(state, request).await).await;
+    payload["token"].as_str().expect("token").to_owned()
+}
+
+/// The fixture database: one day of M1 bars, one calendar event, one journal
+/// trade with a note and a tag, and one attachment file.
+async fn fixture() -> (AppState, PathBuf) {
+    let root = PathBuf::from("/tmp/opencode/ocd-mcp-test");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("shots")).expect("data dir");
+    std::env::set_var("OCD_DATA_DIR", &root);
+
+    let pool = db::open_memory().await.expect("db");
+    let state = AppState::new(pool.clone(), "secret");
+    state.add_source(std::sync::Arc::new(FakeSource));
+    state.interest().set_source_instruments(
+        SourceId::Oanda,
+        &[Instrument {
+            name: "EUR_USD".to_owned(),
+            kind: "CURRENCY".to_owned(),
+            display_name: "EUR/USD".to_owned(),
+            display_precision: 5,
+            margin_rate: 0.02,
+        }],
+    );
+    Archive::new(pool.clone())
+        .write_m1("oanda", "EURUSD", TICK, &bars())
+        .await
+        .expect("seed bars");
+
+    sqlx::query(
+        "INSERT INTO calendar_events (id, ts, currency, title, impact, forecast, source, updated_at) \
+         VALUES ('ev-1', ?, 'USD', 'Nonfarm Payrolls', 'high', '200K', 'test', 0)",
+    )
+    .bind(FROM + 3_600)
+    .execute(&pool)
+    .await
+    .expect("calendar");
+
+    sqlx::query(
+        "INSERT INTO trades (id, symbol, side, opened_at, closed_at, status, tick_size, lots_total, \
+         entry_avg, exit_avg, gross, net, source, created_at, updated_at) \
+         VALUES ('t-1', 'EURUSD', 'buy', ?, ?, 'closed', '0.0001', 1.0, 11000, 10990, -100, -100, \
+         'manual', ?, ?)",
+    )
+    .bind(FROM)
+    .bind(FROM + 600)
+    .bind(FROM)
+    .bind(FROM)
+    .execute(&pool)
+    .await
+    .expect("trade");
+    sqlx::query(
+        "INSERT INTO notes (id, trade_id, ts, body_md) VALUES ('n-1', 't-1', ?, 'Waited for the retest')",
+    )
+    .bind(FROM + 900)
+    .execute(&pool)
+    .await
+    .expect("note");
+    sqlx::query("INSERT INTO tags (id, name, color) VALUES ('g-1', 'breakout', '#f00')")
+        .execute(&pool)
+        .await
+        .expect("tag");
+    sqlx::query("INSERT INTO trade_tags (trade_id, tag_id) VALUES ('t-1', 'g-1')")
+        .execute(&pool)
+        .await
+        .expect("trade tag");
+
+    let image = b"\x89PNG\r\n\x1a\nnot really a png";
+    std::fs::write(root.join("shots/a.png"), image).expect("attachment file");
+    sqlx::query(
+        "INSERT INTO attachments (id, trade_id, kind, path, taken_at, mime, bytes, pinned) \
+         VALUES ('a-1', 't-1', 'upload', 'shots/a.png', ?, 'image/png', ?, 1)",
+    )
+    .bind(FROM + 120)
+    .bind(image.len() as i64)
+    .execute(&pool)
+    .await
+    .expect("attachment");
+
+    (state, root)
+}
+
+#[tokio::test]
+async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() {
+    let (state, root) = fixture().await;
+    set_pin(&state).await;
+    let read = mint(&state, "reader", json!(["read"])).await;
+    let full = mint(&state, "assistant", json!(["read", "journal"])).await;
+
+    // No token, and a token nobody issued: 401 before any JSON-RPC.
+    let anonymous = call(
+        &state,
+        request(Method::POST, "/mcp", Some(rpc(1, "ping", json!({}))), None),
+    )
+    .await;
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+    let unknown = call(
+        &state,
+        request(
+            Method::POST,
+            "/mcp",
+            Some(rpc(1, "ping", json!({}))),
+            Some("ocd_nope"),
+        ),
+    )
+    .await;
+    assert_eq!(unknown.status(), StatusCode::UNAUTHORIZED);
+
+    // A notification gets 202 and no body.
+    let notification = call(
+        &state,
+        request(
+            Method::POST,
+            "/mcp",
+            Some(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })),
+            Some(&full),
+        ),
+    )
+    .await;
+    assert_eq!(notification.status(), StatusCode::ACCEPTED);
+    assert_eq!(
+        to_bytes(notification.into_body(), 1024)
+            .await
+            .expect("body")
+            .len(),
+        0
+    );
+
+    // The legacy handshake every current client opens with.
+    let initialized = mcp(
+        &state,
+        &full,
+        rpc(2, "initialize", json!({ "protocolVersion": "2025-06-18" })),
+    )
+    .await;
+    assert_eq!(initialized["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!(initialized["result"]["serverInfo"]["name"], "opencharts");
+    assert!(initialized["result"]["capabilities"]["tools"].is_object());
+
+    // The modern revision is advertised through discovery.
+    let discovered = mcp(&state, &full, rpc(3, "server/discover", json!({}))).await;
+    assert_eq!(discovered["result"]["supportedVersions"][0], "2026-07-28");
+    assert_eq!(
+        discovered["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+        "opencharts"
+    );
+
+    assert_eq!(
+        mcp(&state, &full, rpc(4, "ping", json!({}))).await["result"],
+        json!({})
+    );
+    assert_eq!(
+        mcp(&state, &full, rpc(5, "bogus/method", json!({}))).await["error"]["code"],
+        -32601
+    );
+
+    // Every tool, with a schema, and a deterministic order.
+    let listed = mcp(&state, &full, rpc(6, "tools/list", json!({}))).await;
+    let tools = listed["result"]["tools"].as_array().expect("tools");
+    assert_eq!(tools.len(), 13, "{listed}");
+    for tool in tools {
+        assert!(tool["inputSchema"].is_object(), "{tool}");
+        assert!(tool["description"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty()));
+    }
+    let names: Vec<&str> = tools
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(names.contains(&"stats_query") && names.contains(&"alerts_delete"));
+
+    // A `read` token sees only the read tools.
+    let read_list = mcp(&state, &read, rpc(7, "tools/list", json!({}))).await;
+    let read_names: Vec<&str> = read_list["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert_eq!(read_names.len(), 7, "{read_list}");
+    assert!(!read_names.contains(&"journal_get"));
+    assert!(!read_names.contains(&"alerts_create"));
+
+    // Each tool, once, with a fixture behind it.
+    let stats = data(
+        &tool(
+            &state,
+            &full,
+            "stats_query",
+            json!({
+                "symbols": ["EURUSD"],
+                "from": "2026-03-23",
+                "to": "2026-03-24",
+                "timezone": "Europe/London",
+                "group_by": "clock_hour",
+                "metric": "range",
+                "unit": "pips",
+                "with_days": true
+            }),
+        )
+        .await,
+    );
+    assert!(
+        !stats["groups"].as_array().expect("groups").is_empty(),
+        "{stats}"
+    );
+
+    let candles = data(
+        &tool(
+            &state,
+            &full,
+            "candles_get",
+            json!({ "symbol": "EURUSD", "from": FROM, "to": FROM + 3_600 }),
+        )
+        .await,
+    );
+    assert_eq!(
+        candles["rows"].as_array().expect("rows").len(),
+        60,
+        "{candles}"
+    );
+    assert_eq!(candles["truncated"], false);
+
+    let symbols = data(&tool(&state, &full, "symbols_search", json!({ "query": "eur" })).await);
+    assert_eq!(symbols["symbols"][0]["id"], "EURUSD", "{symbols}");
+
+    let sessions = data(&tool(&state, &full, "sessions_list", json!({})).await);
+    assert_eq!(sessions["sessions"].as_array().expect("sessions").len(), 3);
+    assert_eq!(sessions["sessions"][1]["start"], "08:00");
+
+    let archive = data(&tool(&state, &full, "archive_status", json!({})).await);
+    assert!(archive["dbBytes"].as_i64().unwrap() > 0, "{archive}");
+
+    let search = data(
+        &tool(
+            &state,
+            &full,
+            "journal_search",
+            json!({ "symbol": "EURUSD" }),
+        )
+        .await,
+    );
+    assert_eq!(
+        search["trades"].as_array().expect("trades").len(),
+        1,
+        "{search}"
+    );
+
+    let trade = data(&tool(&state, &full, "journal_get", json!({ "id": "t-1" })).await);
+    assert_eq!(
+        trade["notes"].as_array().expect("notes").len(),
+        1,
+        "{trade}"
+    );
+    assert_eq!(trade["tags"][0]["name"], "breakout");
+
+    let journal = data(&tool(&state, &full, "journal_stats", json!({})).await);
+    assert!(journal.as_object().is_some(), "{journal}");
+
+    let attachment = tool(&state, &full, "attachment_get", json!({ "id": "a-1" })).await;
+    assert_eq!(
+        attachment["result"]["content"][0]["type"], "image",
+        "{attachment}"
+    );
+    assert_eq!(attachment["result"]["content"][0]["mimeType"], "image/png");
+    assert_eq!(
+        attachment["result"]["content"][0]["data"],
+        "iVBORw0KGgpub3QgcmVhbGx5IGEgcG5n"
+    );
+
+    let calendar = data(
+        &tool(
+            &state,
+            &full,
+            "calendar_events",
+            json!({ "from": FROM, "to": FROM + 86_400 }),
+        )
+        .await,
+    );
+    assert_eq!(
+        calendar["events"][0]["title"], "Nonfarm Payrolls",
+        "{calendar}"
+    );
+
+    // Alerts: create, list, delete, list again.
+    let created = data(
+        &tool(
+            &state,
+            &full,
+            "alerts_create",
+            json!({ "symbol": "EURUSD", "price": 1.105, "message": "above" }),
+        )
+        .await,
+    );
+    let id = created["id"].as_str().expect("id").to_owned();
+    let armed = data(&tool(&state, &full, "alerts_list", json!({ "symbol": "EURUSD" })).await);
+    assert_eq!(
+        armed["alerts"].as_array().expect("alerts").len(),
+        1,
+        "{armed}"
+    );
+    assert_eq!(armed["alerts"][0]["id"], id.as_str());
+    let deleted = data(
+        &tool(
+            &state,
+            &full,
+            "alerts_delete",
+            json!({ "symbol": "EURUSD", "id": id }),
+        )
+        .await,
+    );
+    assert_eq!(deleted["deleted"], true);
+    let empty = data(&tool(&state, &full, "alerts_list", json!({})).await);
+    assert!(empty["alerts"].as_array().expect("alerts").is_empty());
+
+    // Scope: a `read` token is refused on a journal tool, with the scope named.
+    let refused = tool(&state, &read, "journal_get", json!({ "id": "t-1" })).await;
+    assert_eq!(refused["error"]["code"], -32001, "{refused}");
+    assert_eq!(refused["error"]["data"]["scope"], "journal");
+    let refused_write = tool(
+        &state,
+        &read,
+        "alerts_create",
+        json!({ "symbol": "EURUSD", "price": 1.1 }),
+    )
+    .await;
+    assert_eq!(refused_write["error"]["data"]["scope"], "journal");
+
+    // An unknown tool and a bad argument are invalid-params errors.
+    assert_eq!(
+        tool(&state, &full, "drop_database", json!({})).await["error"]["code"],
+        -32602
+    );
+    let missing = tool(&state, &full, "candles_get", json!({ "symbol": "EURUSD" })).await;
+    assert_eq!(missing["result"]["isError"], true, "{missing}");
+    assert!(missing["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text")
+        .contains("`from`"));
+
+    // Caps: a full day of M1 rows is trimmed and says so.
+    let capped = tool(
+        &state,
+        &full,
+        "candles_get",
+        json!({ "symbol": "EURUSD", "from": FROM, "to": FROM + 86_400 }),
+    )
+    .await;
+    let text = capped["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text");
+    assert!(text.len() <= ocd::mcp::CAP_BYTES, "{} bytes", text.len());
+    let payload: Value = serde_json::from_str(text).expect("json");
+    assert_eq!(payload["truncated"], true);
+    assert!(payload["rows"].as_array().expect("rows").len() < DAY_BARS);
+
+    // Audit: the call is stamped with the token's label.
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT actor, action, result FROM audit WHERE action = 'mcp.call' ORDER BY ts, id",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .expect("audit rows");
+    assert!(!rows.is_empty());
+    assert!(
+        rows.iter().any(|(actor, _, _)| actor == "token:assistant"),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter().any(|(_, _, result)| result == "error"),
+        "{rows:?}"
+    );
+
+    let audit_total: (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM audit WHERE detail_json LIKE '%\"tool\":\"stats_query\"%'",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("audit detail");
+    assert!(audit_total.0 >= 1);
+
+    std::env::remove_var("OCD_DATA_DIR");
+    let _ = std::fs::remove_dir_all(root);
+}

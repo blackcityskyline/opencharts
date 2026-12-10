@@ -71,11 +71,11 @@ fn random_hex<const N: usize>() -> std::io::Result<String> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-struct TokenRow {
-    id: String,
-    label: String,
-    prefix: String,
-    scopes: Vec<String>,
+pub(crate) struct TokenRow {
+    pub(crate) id: String,
+    pub(crate) label: String,
+    pub(crate) prefix: String,
+    pub(crate) scopes: Vec<String>,
     max_lots: Option<f64>,
     symbols: Vec<String>,
     created_at: i64,
@@ -323,6 +323,30 @@ pub(crate) fn required_scope(method: &Method, path: &str) -> &'static str {
     } else {
         "trade"
     }
+}
+
+/// The token behind a `Bearer` header, or `None` when there is none. The MCP
+/// endpoint (48.3) authenticates separately from `require`, because its scope
+/// depends on the tool and not on the route, so the lookup lives here.
+pub(crate) async fn bearer_token(
+    pool: &SqlitePool,
+    headers: &HeaderMap,
+) -> Result<Option<TokenRow>, ApiError> {
+    let Some(plaintext) = bearer(headers) else {
+        return Ok(None);
+    };
+    let token = lookup(pool, &hash_of(&plaintext))
+        .await
+        .map_err(ApiError::internal)?;
+    if let Some(token) = &token {
+        sqlx::query("UPDATE api_tokens SET last_used_at = ? WHERE id = ?")
+            .bind(now_seconds())
+            .bind(&token.id)
+            .execute(pool)
+            .await
+            .map_err(ApiError::internal)?;
+    }
+    Ok(token)
 }
 
 async fn lookup(pool: &SqlitePool, hash: &str) -> Result<Option<TokenRow>, sqlx::Error> {

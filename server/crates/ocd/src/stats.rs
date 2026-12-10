@@ -238,7 +238,13 @@ pub async fn query(
     State(state): State<AppState>,
     payload: Result<Json<Value>, JsonRejection>,
 ) -> Result<Json<QueryReport>, ApiError> {
-    let body: QueryBody = parse(payload)?;
+    let body = parse(payload)?;
+    Ok(Json(run(&state, body).await?))
+}
+
+/// The query itself, shared with the MCP `stats_query` tool (48.3), so both
+/// surfaces validate and compute through one function.
+pub(crate) async fn run(state: &AppState, body: QueryBody) -> Result<QueryReport, ApiError> {
     let from = date(&body.from, "from")?;
     let to = date(&body.to, "to")?;
     if to <= from {
@@ -302,7 +308,7 @@ pub async fn query(
     let archive = Archive::new(state.pool.clone());
     let mut symbols = Vec::new();
     for symbol in &body.symbols {
-        let (decimals, bars) = read_m1(&state, &archive, symbol, read_from, read_to).await?;
+        let (decimals, bars) = read_m1(state, &archive, symbol, read_from, read_to).await?;
         symbols.push(SymbolBars {
             symbol: symbol.clone(),
             decimals,
@@ -326,7 +332,7 @@ pub async fn query(
     };
     let report = run_query(&symbols, &spec).map_err(bad)?;
 
-    Ok(Json(QueryReport {
+    Ok(QueryReport {
         from: body.from,
         to: body.to,
         timezone: body.timezone,
@@ -352,7 +358,7 @@ pub async fn query(
                 max_day: row.max_day,
             })
             .collect(),
-    }))
+    })
 }
 
 #[derive(Serialize)]

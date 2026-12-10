@@ -76,6 +76,12 @@ impl Session {
     }
 
     /// UTC start and end (exclusive) of this session on that local date.
+    /// Opening and closing time as minutes after local midnight, for the
+    /// `sessions_list` MCP tool.
+    pub fn minutes(&self) -> (u16, u16) {
+        (self.start, self.end)
+    }
+
     pub fn window(&self, date: NaiveDate) -> (i64, i64) {
         let start = self.instant(date, self.start);
         // An evening session runs into the next local day.
