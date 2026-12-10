@@ -1798,3 +1798,69 @@ descriptive `User-Agent`, never the same feed twice within a minute, a backoff o
   active symbol. Mounting point in `ChartPanel.tsx` only (report the changed line count).
   Tests on the real chart: bubbles at the right times, merging, the cap, the popover
   content, the off switch. — `feat(chart): news bubbles`
+
+## 47. Bundle diet (planner, 2026-12-10)
+
+The first-load bundle is at 1145 KB raw / 336 KB gzip, 92% and 89% of the budget
+(1250 / 380), and themes, layouts, drawing tools and chart types are still ahead. The
+budget stays as it is; the code gets split.
+
+- [ ] **47.1** Measure first, then split. Add `npm run analyze` (a bundle visualiser such
+  as `rollup-plugin-visualizer`, a dev-dependency allowed by this step) and write
+  `docs/diagnostics/2026-12-bundle.md`: the 20 largest modules with sizes and what imports
+  them. Then lazy-load, with `React.lazy`/dynamic `import()` and a small skeleton, every
+  surface that is not needed to show the first chart: the journal panel and its drawer,
+  the calendar panel, the trading panels (risk bar, positions, plans), the settings pages,
+  the SDK editor and sandbox host client, the CSV import dialog, the offscreen capture
+  (`trade-capture.ts`) and its chart code. Keep the chart, the toolbar, the watchlist
+  and the quotes in the first load. Tests: the existing suites stay green; a build test
+  asserts that a list of named chunks exists (so a refactor cannot silently merge them back);
+  first load must come in at or below 1000 KB raw / 290 KB gzip. Report before and after
+  numbers for the first load and for each new chunk. — `perf(ui): lazy-load the heavy
+  surfaces`
+
+## 48. API, statistics query and MCP (design: `docs/PRODUCT_ROADMAP.md`, phase 5)
+
+One API for the UI, scripts, automations and AI. Token scopes already exist (`read`,
+`journal`, `trade`); AI tokens never get `trade`.
+
+- [ ] **48.1** OpenAPI. Write `docs/API.md` (every route: method, path, scope, params,
+  an example) and serve `GET /api/openapi.json` generated from code (`utoipa` or an
+  equivalent, one dependency allowed by this step; the agent says which and why). A parity
+  test fails when a route registered in the router has no entry in the document or the
+  reverse. Routes under `/api/trading/*` are included. — `feat(ocd): openapi document`
+- [ ] **48.2** The statistics query. `POST /api/stats/query` with a JSON body (the existing
+  38.4 endpoint stays and is re-implemented on top of it): `symbols` (archive ids, with the
+  source), `from`, `to`, `timezone`, `filters` (`weekdays`, `session`, `hours` as a range of
+  session hours or clock hours, `exclude_days` such as holidays or event days from the
+  calendar), `metric` (`range` = high−low, `true_range`, `open_to_close`,
+  `high_from_open`, `low_from_open`, `abs_return`, `volume`), `unit` (`price`, `ticks`,
+  `pips`, `percent`), `group_by` (`session_hour`, `clock_hour`, `weekday`, `month`,
+  `day`, `symbol`), `aggregates` (`count`, `min`, `max`, `mean`, `median`, `p10`, `p25`,
+  `p75`, `p90`, `stddev`), `with_days` (return the dates behind min and max). Computed in
+  `oc-core::stats` from archive M1 rows with the sessions of 38.1. Responses are capped
+  (10 000 cells) with a `truncated` flag. Tests: a brute-force loop written in the test
+  equals the endpoint for each metric and each group; a range containing a DST change; a
+  calendar-based `exclude_days`; unknown field or metric is a 400 naming the field;
+  the owner's example (London session hours, Wednesdays, EURUSD, a year) runs from one
+  request. On the box report the time for that example. — `feat(ocd): statistics query`
+- [ ] **48.3** MCP server. `POST /mcp` (MCP Streamable HTTP, JSON-RPC 2.0; read the current
+  spec at modelcontextprotocol.io before writing and note the version in the code; use the
+  small official Rust SDK only if it adds no heavy dependency tree, otherwise a hand-written
+  handler; say which and why). Bearer API token, scopes enforced per tool. Tools (names
+  snake_case, inputs documented in the schema): `stats_query`, `candles_get` (archive, max
+  5000 rows), `symbols_search`, `sessions_list`, `archive_status`, `journal_search`,
+  `journal_get` (with notes and tags), `journal_stats`, `attachment_get` (returns the image
+  as MCP image content), `calendar_events`, `alerts_list`, `alerts_create`, `alerts_delete`.
+  **No trading tools.** Every response has a size cap with a `truncated` flag so a model
+  cannot be flooded; every call is audited with the token's name. Tests with a raw JSON-RPC
+  client: `initialize`, `tools/list` (every tool has a schema), `tools/call` for each tool
+  with a fixture database, a `read` token is refused on `journal_get` and an unknown token is
+  401, caps work, a call is audited. — `feat(ocd): mcp server`
+- [ ] **48.4** Use it for real, report only. With a `read`+`journal` token created on the box,
+  connect a real MCP client from the agent's environment if it has one (otherwise a script
+  speaking the protocol) and run these five requests in natural form: the hourly London
+  range on Wednesdays for EURUSD over a year; the five biggest losing trades of the paper
+  journal with their notes; the next high-impact USD events; an alert creation and deletion;
+  an attachment fetch. Write `docs/spikes/mcp-use.md` with what was easy, what needed
+  several calls, and the token counts of each response. — `docs(spike): mcp in use`
