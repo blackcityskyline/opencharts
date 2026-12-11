@@ -28,7 +28,7 @@ use crate::{
 
 /// One audit row per change; a failed write must not undo the change the owner
 /// asked for, so the error is logged and dropped.
-async fn log(
+pub(crate) async fn log(
     state: &AppState,
     auth: Option<&AuthInfo>,
     action: &str,
@@ -581,6 +581,13 @@ pub async fn balance(
     if account.platform != "paper" {
         return Err(bad("only a paper account has a lab balance"));
     }
+    if account.status == "finished" {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "account_finished",
+            "the account is finished: its balance is part of its report",
+        ));
+    }
     if !body.amount.is_finite() || body.amount <= 0.0 {
         return Err(bad("`amount` must be positive"));
     }
@@ -773,6 +780,13 @@ pub async fn patch(
     Json(body): Json<PatchBody>,
 ) -> Result<Json<AccountView>, ApiError> {
     let current = require(&state.pool, &id).await?;
+    if current.status == "finished" {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "account_finished",
+            "the account is finished and read-only",
+        ));
+    }
     // The broker an account runs is fixed at creation: changing it here would
     // swap the adapter under existing positions, and would let a label decide
     // the trade guard.
@@ -888,6 +902,15 @@ pub async fn remove(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let account = require(&state.pool, &id).await?;
+    if account.status == "finished" {
+        // The finished row is the report: its note and equity record cascade
+        // away with it, so deleting one is not a normal account operation.
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "account_finished",
+            "the account is finished: its report is kept",
+        ));
+    }
     sqlx::query("DELETE FROM accounts WHERE id = ?")
         .bind(&id)
         .execute(&state.pool)

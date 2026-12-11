@@ -1236,3 +1236,236 @@ async fn the_lab_dashboard_answers_the_list_and_the_account_page() {
     .await;
     assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
 }
+
+/// `POST /api/accounts/{id}/finish` with a closing note.
+fn finish(token: &str, account: &str, note: &str) -> Request<Body> {
+    request(
+        Method::POST,
+        &format!("/api/accounts/{account}/finish"),
+        Some(json!({ "note": note })),
+        Some(token),
+    )
+}
+
+fn clone_account(token: &str, account: &str, goal: bool) -> Request<Body> {
+    request(
+        Method::POST,
+        &format!("/api/accounts/{account}/clone"),
+        Some(json!({ "goal": goal })),
+        Some(token),
+    )
+}
+
+async fn close_position(state: &AppState, token: &str, account: &str, position: &str) {
+    let mut close = request(
+        Method::POST,
+        &format!("/api/trading/positions/{position}/close"),
+        Some(json!({})),
+        Some(token),
+    );
+    close
+        .headers_mut()
+        .insert("x-ocd-account", account.parse().expect("header"));
+    let closed = call(state, close).await;
+    assert_eq!(closed.status(), StatusCode::OK, "{:?}", body(closed).await);
+}
+
+/// Round trip one lot on `account`: a filled entry and a close, so the journal
+/// and the balance have moved.
+async fn trade_once(state: &AppState, token: &str, account: &str, key: &str) {
+    quote(state, "EURUSD", 1.0999, 1.1000);
+    let opened = call(state, order(token, key, account, "EURUSD", 1.0)).await;
+    assert_eq!(opened.status(), StatusCode::OK, "{:?}", body(opened).await);
+    let positions = body(
+        call(
+            state,
+            account_request(
+                token,
+                Method::GET,
+                &format!("/api/trading/accounts/{account}/positions"),
+                None,
+                account,
+            ),
+        )
+        .await,
+    )
+    .await;
+    let position = positions["positions"][0]["id"]
+        .as_str()
+        .expect("position id")
+        .to_owned();
+    ocd::paper::tick(state, "EURUSD", 1.1009, 1.1010, 2_000).await;
+    close_position(state, token, account, &position).await;
+}
+
+async fn stats_of(state: &AppState, token: &str, account: &str) -> Value {
+    body(
+        call(
+            state,
+            request(
+                Method::GET,
+                &format!("/api/journal/stats?accounts={account}"),
+                None,
+                Some(token),
+            ),
+        )
+        .await,
+    )
+    .await
+}
+
+/// 52.5: a finished account keeps its report and refuses every write.
+#[tokio::test]
+async fn no_write_reaches_a_finished_account_and_its_report_is_frozen() {
+    let state = state().await;
+    let token = login(&state).await;
+    let (_, created) = create(&state, &token, free(lab_limits(json!({})))).await;
+    let id = created["id"].as_str().expect("id").to_owned();
+    trade_once(&state, &token, &id, "f1").await;
+
+    // An open position is refused by name: the account closes first.
+    quote(&state, "EURUSD", 1.0999, 1.1000);
+    let opened = call(&state, order(&token, "f2", &id, "EURUSD", 1.0)).await;
+    assert_eq!(opened.status(), StatusCode::OK, "{:?}", body(opened).await);
+    let refused = call(&state, finish(&token, &id, "too early")).await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    let refusal = body(refused).await;
+    assert_eq!(refusal["error"]["code"], "open_positions", "{refusal}");
+
+    let positions = body(
+        call(
+            &state,
+            account_request(
+                &token,
+                Method::GET,
+                &format!("/api/trading/accounts/{id}/positions"),
+                None,
+                &id,
+            ),
+        )
+        .await,
+    )
+    .await;
+    let position = positions["positions"][0]["id"]
+        .as_str()
+        .expect("position id")
+        .to_owned();
+    close_position(&state, &token, &id, &position).await;
+
+    let note = "the London range did not hold";
+    let finished = body(call(&state, finish(&token, &id, note)).await).await;
+    assert_eq!(finished["status"], "finished", "{finished}");
+    assert_eq!(finished["statusReason"], note, "{finished}");
+    assert!(finished["finishedAt"].as_i64().is_some(), "{finished}");
+    let before = stats_of(&state, &token, &id).await;
+
+    let again = call(&state, finish(&token, &id, note)).await;
+    assert_eq!(again.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        body(again).await["error"]["code"],
+        "already_finished",
+        "a second finish is refused by name"
+    );
+
+    let refused = body(call(&state, order(&token, "f3", &id, "EURUSD", 0.1)).await).await;
+    assert_eq!(refused["error"]["code"], "account_finished", "{refused}");
+    let deposit = call(&state, balance_op(&token, &id, "deposit", 100.0)).await;
+    assert_eq!(
+        deposit.status(),
+        StatusCode::CONFLICT,
+        "the balance is read-only too"
+    );
+
+    // Another account trading does not change the finished one's report.
+    let (_, other) = create(&state, &token, free(lab_limits(json!({})))).await;
+    let other = other["id"].as_str().expect("id").to_owned();
+    trade_once(&state, &token, &other, "f4").await;
+    assert_eq!(
+        stats_of(&state, &token, &id).await,
+        before,
+        "the report moved"
+    );
+
+    // Its trades still export; the archive is what 52.5 keeps.
+    let mut export = request(
+        Method::POST,
+        "/api/journal/export",
+        Some(json!({ "format": "csv", "filters": { "accounts": id } })),
+        Some(&token),
+    );
+    export.headers_mut().insert(
+        header::CONTENT_TYPE,
+        "application/json".parse().expect("header"),
+    );
+    let exported = call(&state, export).await;
+    assert_eq!(exported.status(), StatusCode::OK, "{:?}", exported.status());
+}
+
+/// 52.5: a clone is the settings of the source, not its history.
+#[tokio::test]
+async fn a_clone_copies_the_settings_and_not_the_history() {
+    let state = state().await;
+    let token = login(&state).await;
+    let (status, created) = create(&state, &token, lab_limits(json!({ "maxLots": 2.0 }))).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["id"].as_str().expect("id").to_owned();
+    trade_once(&state, &token, &id, "k1").await;
+    assert!(
+        (stats_of(&state, &token, &id).await["stats"]["count"]
+            .as_i64()
+            .expect("count"))
+            > 0
+    );
+
+    let cloned = body(call(&state, clone_account(&token, &id, true)).await).await;
+    let copy = cloned["id"].as_str().expect("id").to_owned();
+    assert_ne!(copy, id, "{cloned}");
+    for field in [
+        "description",
+        "hypothesis",
+        "leverage",
+        "kind",
+        "costModel",
+        "limits",
+        "groupName",
+        "tags",
+    ] {
+        assert_eq!(cloned[field], created[field], "{field}: {cloned}");
+    }
+    assert_eq!(cloned["goal"], created["goal"], "{cloned}");
+    assert_eq!(cloned["status"], "active", "{cloned}");
+    assert!(cloned["label"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("clone"));
+
+    let history = stats_of(&state, &token, &copy).await;
+    assert_eq!(history["stats"]["count"], 0, "{history}");
+    let page = body(
+        call(
+            &state,
+            request(
+                Method::GET,
+                &format!("/api/lab/accounts/{copy}"),
+                None,
+                Some(&token),
+            ),
+        )
+        .await,
+    )
+    .await;
+    assert!(page["positions"].as_array().expect("positions").is_empty());
+    // The clone starts from the source's funded amount, not its PnL.
+    let balance = page["initialBalance"].as_f64().expect("initial");
+    assert!((balance - 10_000.0).abs() < 0.01, "{page}");
+
+    // Without the flag the goal text is not carried over.
+    let bare = body(call(&state, clone_account(&token, &id, false)).await).await;
+    assert_eq!(bare["goal"], "", "{bare}");
+
+    // A finished source clones too: opening a new round is the point.
+    let finished = body(call(&state, finish(&token, &id, "done")).await).await;
+    assert_eq!(finished["status"], "finished", "{finished}");
+    let after = call(&state, clone_account(&token, &id, false)).await;
+    assert_eq!(after.status(), StatusCode::OK, "a finished account clones");
+}

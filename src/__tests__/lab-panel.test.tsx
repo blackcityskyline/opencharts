@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -96,16 +96,37 @@ interface Row {
   curve?: unknown[];
 }
 
-function install(current: { rows: Row[] }) {
+interface Recorded {
+  method: string;
+  path: string;
+  body?: string;
+}
+
+function install(current: { rows: Row[] }): Recorded[] {
+  const calls: Recorded[] = [];
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (input: RequestInfo) => {
+    vi.fn(async (input: RequestInfo, init?: RequestInit) => {
       const url = new URL(String(input), "http://ocd.test");
+      calls.push({
+        method: init?.method ?? "GET",
+        path: url.pathname,
+        body: init?.body as string | undefined,
+      });
       const json = (body: unknown, status = 200) =>
         new Response(JSON.stringify(body), {
           status,
           headers: { "Content-Type": "application/json" },
         });
+      if (url.pathname.endsWith("/clone")) {
+        const source = current.rows.find((one) => url.pathname.includes(one.account?.id ?? "?"))
+          ?.account;
+        return json({ ...(source ?? account("copy", "Copy")), id: "copy", label: "Copy (clone)" });
+      }
+      if (url.pathname.endsWith("/finish")) {
+        const owner = current.rows.find((one) => url.pathname.includes(one.account?.id ?? "?"));
+        return json({ ...(owner?.account ?? account("a1", "First")), status: "finished" });
+      }
       if (url.pathname === "/api/lab/accounts") {
         return json(
           current.rows.map((row) => ({
@@ -149,6 +170,7 @@ function install(current: { rows: Row[] }) {
       return json({}, 404);
     }),
   );
+  return calls;
 }
 
 afterEach(() => {
@@ -231,4 +253,60 @@ it("compares two accounts on one curve normalized to their starting equity", asy
   expect(chart.textContent).toContain("First 10.00%");
   // −5 %, not −3 % from the 9 800 first sample.
   expect(chart.textContent).toContain("Second -5.00%");
+});
+
+it("keeps a finished account in History, read-only, and clones the settings", async () => {
+  const calls = install({
+    rows: [
+      { account: account("a1", "First"), equity: 10_100 },
+      {
+        account: { ...account("a2", "Second"), status: "finished", statusReason: "done" },
+        equity: 9_800,
+      },
+    ],
+  });
+  render(<LabPanel baseUrl="http://ocd.test" />);
+
+  expect(await screen.findByText("History")).toBeTruthy();
+  expect((await screen.findAllByText("Second")).length).toBeGreaterThan(0);
+
+  // A finished account has no Finish button; a live one does. The first
+  // account's goal text is only in its detail, so it is the "detail loaded"
+  // marker — the placeholder alone would still be replaced by the old detail.
+  await userEvent.click(screen.getAllByRole("button", { name: /Second/ })[0]!);
+  await waitFor(() =>
+    expect(screen.queryByText("does the London breakout hold")).toBeNull(),
+  );
+  expect(screen.queryByRole("button", { name: "Finish" })).toBeNull();
+
+  await userEvent.click(screen.getAllByRole("button", { name: /First/ })[0]!);
+  expect(await screen.findByText("does the London breakout hold")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Finish" })).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: "Clone" }));
+  const form = screen.getByLabelText("Clone account");
+  await userEvent.click(within(form).getByLabelText("copy the goal text"));
+  await userEvent.click(within(form).getByRole("button", { name: "Clone" }));
+
+  await waitFor(() => {
+    const posted = calls.find((call) => call.method === "POST" && call.path.endsWith("/clone"));
+    expect(posted?.path).toBe("/api/accounts/a1/clone");
+    expect(posted?.body).toBe(JSON.stringify({ goal: true }));
+  });
+});
+
+it("finishing asks for the note and posts it", async () => {
+  const calls = install({ rows: [{ account: account("a1", "First") }] });
+  render(<LabPanel baseUrl="http://ocd.test" />);
+
+  await userEvent.click(await screen.findByRole("button", { name: "Finish" }));
+  await userEvent.type(screen.getByLabelText("Closing note"), "the range did not hold");
+  await userEvent.click(
+    within(screen.getByLabelText("Finish account")).getByRole("button", { name: "Finish" }),
+  );
+
+  await waitFor(() => {
+    const posted = calls.find((call) => call.method === "POST" && call.path.endsWith("/finish"));
+    expect(posted?.path).toBe("/api/accounts/a1/finish");
+    expect(posted?.body).toBe(JSON.stringify({ note: "the range did not hold" }));
+  });
 });

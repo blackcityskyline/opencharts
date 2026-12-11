@@ -286,14 +286,16 @@ pub async fn place(
         take: body.take,
     };
     let (store, cell) = cell(&state, &account).await?;
-    // 52.1: the lab model's limits are checked once, here, in front of the
-    // broker, so every order path (and the web UI) sees the same refusal.
-    // Status comes before `on_tick`: a paused account must not fill a resting
-    // order on the way to being refused.
-    let lab = crate::lab::account(&state.pool, &account).await?;
-    crate::lab::status(&lab).map_err(|breach| breach.api())?;
     let (result, events, snapshot, breach) = {
         let mut broker = cell.lock().await;
+        // 52.1: the lab model's limits are checked once, here, in front of the
+        // broker, so every order path (and the web UI) sees the same refusal.
+        // The row is read after the lock (52.5), so a finish that holds it
+        // cannot be overtaken by an order that read `active` before it; and
+        // status still comes before `on_tick`, so a paused account cannot fill
+        // a resting order on the way to being refused.
+        let lab = crate::lab::account(&state.pool, &account).await?;
+        crate::lab::status(&lab).map_err(|breach| breach.api())?;
         broker.set_symbol_spec(&symbol, spec);
         // The newest quote is what a market order fills at; the tick bus may
         // have moved on since this broker last saw it.
@@ -466,10 +468,10 @@ pub async fn modify(
     let account = header_account(&headers)?;
 
     let (store, cell) = cell(&state, &account).await?;
-    // Loaded before the lock: the check is pure, the row is not.
-    let lab = crate::lab::account(&state.pool, &account).await?;
     let (result, events, snapshot) = {
         let mut broker = cell.lock().await;
+        // Read under the lock for the same reason as `place` (52.5).
+        let lab = crate::lab::account(&state.pool, &account).await?;
         let symbol = broker
             .orders(&account)
             .into_iter()

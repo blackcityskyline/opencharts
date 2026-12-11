@@ -90,10 +90,43 @@ async function get<T>(path: string, baseUrl: string): Promise<T> {
   return (await response.json()) as T;
 }
 
+async function post<T>(path: string, body: unknown, baseUrl: string): Promise<T> {
+  const response = await fetch(`${baseUrl}/api/accounts/${path}`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const error = (await response.json().catch(() => null)) as
+      | { error?: { message?: string } }
+      | null;
+    throw new Error(error?.error?.message ?? `ocd: accounts → ${response.status}`);
+  }
+  return (await response.json()) as T;
+}
+
 export const labApi = {
   list: (baseUrl = ocdBaseUrl()) => get<LabRow[]>("accounts", baseUrl),
   get: (id: string, baseUrl = ocdBaseUrl()) =>
     get<LabDetail>(`accounts/${encodeURIComponent(id)}`, baseUrl),
+  /** 52.5: the closing note; the account is read-only afterwards. */
+  finish: (id: string, note: string, baseUrl = ocdBaseUrl()) =>
+    post<LabAccount>(`${encodeURIComponent(id)}/finish`, { note }, baseUrl),
+  /** 52.5: settings into a new account; `goal` carries the goal text over. */
+  clone: (id: string, goal: boolean, baseUrl = ocdBaseUrl()) =>
+    post<LabAccount>(`${encodeURIComponent(id)}/clone`, { goal }, baseUrl),
+  /** One account's journal as the 42.x export: markdown (obsidian) or CSV. */
+  async export(id: string, format: "obsidian" | "csv", baseUrl = ocdBaseUrl()): Promise<Blob> {
+    const response = await fetch(`${baseUrl}/api/journal/export`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ format, filters: { accounts: id } }),
+    });
+    if (!response.ok) throw new Error(`ocd: export → ${response.status}`);
+    return response.blob();
+  },
 };
 
 /**

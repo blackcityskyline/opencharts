@@ -65,6 +65,11 @@ export function LabPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }) {
   });
   const [trades, setTrades] = useState<JournalTrade[]>([]);
   const [compare, setCompare] = useState<string[]>([]);
+  // 52.5: finish and clone, plus the note and the goal flag they ask for.
+  const [action, setAction] = useState<null | "finish" | "clone">(null);
+  const [note, setNote] = useState("");
+  const [copyGoal, setCopyGoal] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [curveById, setCurveById] = useState<Record<string, LabEquityPoint[]>>({});
   const [initialById, setInitialById] = useState<Record<string, number>>({});
   const [tick, setTick] = useState(0);
@@ -142,6 +147,36 @@ export function LabPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }) {
     return onOcdTrade(onChange);
   }, [rows]);
 
+  const run = async (work: () => Promise<unknown>) => {
+    setBusy(true);
+    try {
+      await work();
+      setAction(null);
+      setNote("");
+      setCopyGoal(false);
+      setTick((value) => value + 1);
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "the lab could not be written");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const download = async (format: "obsidian" | "csv") => {
+    if (!detail) return;
+    try {
+      const blob = await labApi.export(detail.account.id, format, baseUrl);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `lab-${detail.account.id}-${format}.zip`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "export failed");
+    }
+  };
+
   const toggleCompare = (id: string) => {
     if (compare.includes(id)) {
       setCompare(compare.filter((one) => one !== id));
@@ -204,11 +239,13 @@ export function LabPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }) {
   }
 
   const cost = detail?.account.costModel;
+  const active = rows.filter((row) => row.account.status !== "finished");
+  const history = rows.filter((row) => row.account.status === "finished");
 
   return (
     <div className="flex h-full min-h-0 text-xs">
       <ul aria-label="Lab accounts" className="w-64 shrink-0 overflow-y-auto border-r border-border/40">
-        {rows.map((row) => (
+        {active.map((row) => (
           <li key={row.account.id}>
             <button
               type="button"
@@ -241,6 +278,32 @@ export function LabPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }) {
               />
               compare
             </label>
+          </li>
+        ))}
+        {history.length > 0 && (
+          <li className="border-y border-border/40 bg-muted/30 px-2 py-1 text-[10px] uppercase text-muted-foreground">
+            History
+          </li>
+        )}
+        {history.map((row) => (
+          <li key={row.account.id}>
+            <button
+              type="button"
+              onClick={() => setSelected(row.account.id)}
+              className={cn(
+                "flex w-full flex-col gap-0.5 border-b border-border/20 px-2 py-1.5 text-left hover:bg-accent/40",
+                selected === row.account.id && "bg-accent/60",
+              )}
+            >
+              <span className="flex items-center gap-1">
+                <span className="truncate text-foreground">{row.account.label}</span>
+                <span className="ml-auto text-[10px] uppercase text-muted-foreground">finished</span>
+              </span>
+              <span className="flex items-center gap-2 text-[10px] text-muted-foreground tabular-nums">
+                <span>{money(row.equity)}</span>
+                <span>DD {money(-row.drawdown)}</span>
+              </span>
+            </button>
           </li>
         ))}
       </ul>
@@ -288,6 +351,92 @@ export function LabPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }) {
                 {money(detail.equity)} · DD {money(detail.drawdown)}
               </span>
             </header>
+            <div className="flex flex-wrap items-center gap-1 text-[10px]">
+              {detail.account.status !== "finished" && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setAction(action === "finish" ? null : "finish")}
+                  className="rounded border border-border/60 px-1.5 py-0.5 hover:bg-accent/40"
+                >
+                  Finish
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setAction(action === "clone" ? null : "clone")}
+                className="rounded border border-border/60 px-1.5 py-0.5 hover:bg-accent/40"
+              >
+                Clone
+              </button>
+              <button
+                type="button"
+                onClick={() => void download("obsidian")}
+                className="rounded border border-border/60 px-1.5 py-0.5 hover:bg-accent/40"
+              >
+                Export markdown
+              </button>
+              <button
+                type="button"
+                onClick={() => void download("csv")}
+                className="rounded border border-border/60 px-1.5 py-0.5 hover:bg-accent/40"
+              >
+                Export CSV
+              </button>
+            </div>
+            {action === "finish" && (
+              <form
+                aria-label="Finish account"
+                className="mt-1 flex flex-wrap items-center gap-1 text-[10px]"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void run(() => labApi.finish(detail.account.id, note, baseUrl));
+                }}
+              >
+                <input
+                  aria-label="Closing note"
+                  value={note}
+                  onChange={(event) => setNote(event.target.value)}
+                  placeholder="what this round showed"
+                  className="min-w-40 flex-1 rounded border border-border/60 bg-background px-1.5 py-0.5"
+                />
+                <button
+                  type="submit"
+                  disabled={busy || note.trim() === ""}
+                  className="rounded border border-border/60 px-1.5 py-0.5 hover:bg-accent/40"
+                >
+                  Finish
+                </button>
+                <span className="text-muted-foreground">read-only afterwards</span>
+              </form>
+            )}
+            {action === "clone" && (
+              <form
+                aria-label="Clone account"
+                className="mt-1 flex flex-wrap items-center gap-2 text-[10px]"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void run(() => labApi.clone(detail.account.id, copyGoal, baseUrl));
+                }}
+              >
+                <label className="flex items-center gap-1">
+                  <input
+                    type="checkbox"
+                    checked={copyGoal}
+                    onChange={(event) => setCopyGoal(event.target.checked)}
+                  />
+                  copy the goal text
+                </label>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="rounded border border-border/60 px-1.5 py-0.5 hover:bg-accent/40"
+                >
+                  Clone
+                </button>
+              </form>
+            )}
             {detail.account.goal && (
               <p className="text-[10px] text-muted-foreground">{detail.account.goal}</p>
             )}

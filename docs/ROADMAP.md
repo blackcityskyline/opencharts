@@ -2154,7 +2154,7 @@ use by agents. Check what 44.x already stores before adding columns.
   session/hour/symbol), updating live over the existing websocket; an overlay compare of
   several accounts on one chart. Tests on real components: live update on a fill, empty
   account, compare of two accounts. — `feat(ui): lab dashboard`
-- [ ] **52.5** Finish and archive. Finish with a closing note; a finished account is read-only
+- [x] **52.5** Finish and archive. Finish with a closing note; a finished account is read-only
   and stays in a History list with its final report (headline stats, curve, all trades,
   screenshots of the journal) reachable like any account; Clone creates a new account with the
   same settings (and optionally the same goal text); export of one account to markdown and CSV

@@ -582,6 +582,11 @@ impl PaperBroker {
         Ok(())
     }
 
+    /// The account this broker runs: a clone keeps its currency and mode.
+    pub fn account(&self) -> &Account {
+        &self.account
+    }
+
     /// The funded amount: the reference for the total-drawdown limit.
     pub fn initial_balance(&self) -> f64 {
         if self.initial_balance > 0.0 {

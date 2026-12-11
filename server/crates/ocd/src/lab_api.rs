@@ -7,17 +7,18 @@
 
 use axum::{
     extract::{Path, State},
-    Json,
+    http::StatusCode,
+    Extension, Json,
 };
-use oc_core::broker::{BrokerAdapter, Position};
-use serde::Serialize;
+use oc_core::broker::{AccountingMode, BrokerAdapter, Position};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::{
-    accounts::{self, AccountView},
-    auth::ApiError,
+    accounts::{self, AccountView, CreateBody},
+    auth::{ApiError, AuthInfo},
     broker::BrokerStore,
-    AppState,
+    now_seconds, paper, AppState,
 };
 
 /// One line of the account list: the row, the book's headline and how far it
@@ -132,4 +133,176 @@ pub async fn get(
         "positions": positions,
         "curve": curve,
     })))
+}
+
+/// `POST /api/accounts/{id}/finish`: the closing note turns an account into a
+/// read-only record. Only a flat account can be finished, and it keeps no
+/// working order: `paper::tick` fills one without seeing the row's status.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FinishBody {
+    #[serde(default)]
+    pub note: String,
+}
+
+pub async fn finish(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+    Path(id): Path<String>,
+    Json(body): Json<FinishBody>,
+) -> Result<Json<AccountView>, ApiError> {
+    let account = accounts::require(&state.pool, &id).await?;
+    if account.platform != "paper" {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "only a paper account can be finished",
+        ));
+    }
+    if account.status == "finished" {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "already_finished",
+            "the account is already finished",
+        ));
+    }
+    let store = BrokerStore::new(state.pool.clone());
+    let cell = state.paper().broker(&store, &id).await?;
+    let note = body.note.trim();
+    let finished_at = now_seconds();
+    // One critical section: the flat check, the cancelled orders and the
+    // `status` write. `place` and `modify` read the row after taking the same
+    // lock, so no order can be accepted between the check and the write, and
+    // no resting order can be filled after the account is finished.
+    let (snapshot, events) = {
+        let mut broker = cell.lock().await;
+        let open = broker.positions(&id).len();
+        if open > 0 {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "open_positions",
+                format!("close the {open} open position(s) before finishing"),
+            ));
+        }
+        for order in broker.orders(&id) {
+            let _ = broker.cancel(&id, &order.id);
+        }
+        sqlx::query(
+            "UPDATE accounts SET status = 'finished', status_reason = ?, finished_at = ? \
+             WHERE id = ?",
+        )
+        .bind(note)
+        .bind(finished_at)
+        .bind(&id)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+        sqlx::query(
+            "INSERT INTO lab_journal (account_id, ts, kind, body) VALUES (?, ?, 'finish', ?)",
+        )
+        .bind(&id)
+        .bind(finished_at)
+        .bind(note)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+        (broker.clone(), broker.events())
+    };
+    store
+        .save(&id, &snapshot)
+        .await
+        .map_err(ApiError::internal)?;
+    paper::deliver(&state, &id, &snapshot, &events).await;
+    accounts::log(
+        &state,
+        auth.as_ref().map(|Extension(info)| info),
+        "account.finish",
+        &id,
+        json!({ "note": note }),
+        "ok",
+    )
+    .await;
+
+    let finished = accounts::require(&state.pool, &id).await?;
+    Ok(Json(accounts::view(&state, finished).await))
+}
+
+/// `POST /api/accounts/{id}/clone`: a new account with the source's settings,
+/// its funded amount and an empty history. The goal text is carried only when
+/// asked for: a clone is usually the next experiment, not a rerun.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloneBody {
+    #[serde(default)]
+    pub goal: bool,
+}
+
+pub async fn clone(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+    Path(id): Path<String>,
+    Json(body): Json<CloneBody>,
+) -> Result<Json<AccountView>, ApiError> {
+    let source = accounts::require(&state.pool, &id).await?;
+    if source.platform != "paper" {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "only a paper account can be cloned",
+        ));
+    }
+    let store = BrokerStore::new(state.pool.clone());
+    let cell = state.paper().broker(&store, &id).await?;
+    let (funded, currency, mode) = {
+        let broker = cell.lock().await;
+        let account = broker.account();
+        (
+            broker.initial_balance(),
+            account.currency.clone(),
+            account.mode,
+        )
+    };
+    let create = CreateBody {
+        label: format!("{} (clone)", source.label),
+        platform: source.platform,
+        mode: source.mode,
+        group_name: source.group_name,
+        tags: source.tags,
+        policy_note: source.policy_note,
+        credential: None,
+        trading_enabled: source.trading_enabled,
+        confirm_live: false,
+        starting_balance: Some(funded),
+        currency: Some(currency),
+        accounting: Some(
+            match mode {
+                AccountingMode::Hedging => "hedging",
+                AccountingMode::Netting => "netting",
+            }
+            .to_owned(),
+        ),
+        description: source.description,
+        goal: if body.goal {
+            source.goal
+        } else {
+            String::new()
+        },
+        hypothesis: source.hypothesis,
+        leverage: source.leverage,
+        cost_model: Some(source.cost_model),
+        limits: Some(source.limits),
+        kind: Some(source.kind),
+        status: Some("active".to_owned()),
+    };
+    let created = accounts::create(State(state.clone()), auth.clone(), Json(create)).await?;
+    accounts::log(
+        &state,
+        auth.as_ref().map(|Extension(info)| info),
+        "account.clone",
+        &created.id,
+        json!({ "source": id }),
+        "ok",
+    )
+    .await;
+    Ok(created)
 }

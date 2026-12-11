@@ -310,6 +310,37 @@ its compare chart normalizes each curve to that account's first sample, so
 accounts funded differently are comparable. The cost line spells out that a
 result is not swap-inclusive ("swap: not charged", 52.7).
 
+### Finish, archive and clone (52.5)
+
+`POST /api/accounts/{id}/finish` takes `{note}` and makes the account an
+archive: `status: "finished"`, `statusReason` = the note, `finishedAt`. A
+finished account refuses every write — an order is `409 account_finished`
+(`lab::status` runs on every order path), a deposit/withdraw/reset and a
+`PATCH` are the same refusal, and `DELETE` is refused too: the closing note and
+the `lab_equity` rows cascade with the row, so the report would be destroyed
+with it. Finishing needs a flat account (`409 open_positions`), and it runs the
+flat check, the cancel of every working order and the status write under the
+broker lock; `place` and `modify` read the account row after taking that same
+lock, so an order accepted just before a finish cannot land after it. The
+report itself is unchanged by time: `/api/journal/stats?accounts=<id>` and the
+`lab_equity` curve only ever hold that account's rows.
+
+`POST /api/accounts/{id}/clone` takes `{goal}` and creates a new account from
+the source's settings (platform, mode, group, tags, policy note, description,
+hypothesis, leverage, `costModel`, `limits`, `kind`, `trading_enabled`), funded
+with the source's `initialBalance` and its currency/accounting mode. History is
+not copied: the clone starts at `period` 0 with no trades, no positions and no
+equity rows. `goal: true` carries the goal text over; the default is a new
+experiment with only the hypothesis. A finished or paused source clones — that
+is how a round is restarted — and the clone is always `active`. The audit
+records `account.clone` with the source id (the `account.create` row names only
+the new account).
+
+Export is 42.x's own work: `POST /api/journal/export` with
+`{"format":"obsidian"|"csv","filters":{"accounts":"<id>"}}` is the finished
+account's markdown (with its journal screenshots as assets) or its CSV. The Lab
+tab surfaces both, plus Finish and Clone.
+
 ### Push
 
 - `GET /api/push/key` → `{ "publicKey": "…" }`, or `null` when the server has
