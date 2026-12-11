@@ -2197,7 +2197,7 @@ reachable from the box. So the laptop **pulls**; the box never pushes. No new de
   writer is inserting opens, passes `PRAGMA integrity_check` and has the rows committed before
   it started; the manifest hashes match; a missing database aborts with a clear error and
   leaves no half snapshot. — `feat(ocd): consistent backup snapshots`
-- [ ] **53.2** `ocd-cli backup pull` (runs on the laptop; Rust binary, same crate as 51.10):
+- [x] **53.2** `ocd-cli backup pull` (runs on the laptop; Rust binary, same crate as 51.10):
   over `ssh` (the user's own config and keys; the tool shells out to `ssh`, it holds no
   credentials) it runs `ocd backup create` on the box, copies the snapshot and new attachment
   files (by hash, incremental), verifies every sha256, and fetches `master.key` once,

@@ -316,6 +316,15 @@ fn is_stamp(path: &Path) -> bool {
         })
 }
 
+/// The answer both the route and the CLI print: where the snapshot is and
+/// what its manifest says.
+pub fn answer(snapshot: &Snapshot) -> serde_json::Value {
+    serde_json::json!({
+        "dir": snapshot.dir.display().to_string(),
+        "manifest": snapshot.manifest,
+    })
+}
+
 /// `POST /api/admin/backup?withArchive=true`: a snapshot from the running
 /// server. The path comes from the environment at call time, like every other
 /// setting, so a test can point it at a temp directory.
@@ -338,10 +347,7 @@ pub async fn route(
     )
     .await
     .map_err(ApiError::internal)?;
-    Ok(axum::Json(serde_json::json!({
-        "dir": snapshot.dir.display().to_string(),
-        "manifest": snapshot.manifest,
-    })))
+    Ok(axum::Json(answer(&snapshot)))
 }
 
 #[derive(serde::Deserialize)]

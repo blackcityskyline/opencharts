@@ -1,0 +1,468 @@
+//! `backup pull`: the laptop copies a snapshot off the box (53.2).
+//!
+//! Nothing here talks to the network directly: every remote step is one `ssh`
+//! command, so the user's own `~/.ssh/config`, keys and agent do the
+//! authenticating. A pull writes into `<local>/<snapshot>/` and never deletes
+//! a snapshot the box still has; the only deletion is the laptop's own
+//! retention (14 daily, 8 weekly).
+
+use std::{
+    collections::HashSet,
+    fmt, fs,
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use chrono::NaiveDate;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::key;
+
+/// Snapshots the laptop keeps: 14 daily and 8 weekly.
+pub const KEEP_DAILY: usize = 14;
+pub const KEEP_WEEKLY: usize = 8;
+
+#[derive(Debug)]
+pub enum PullError {
+    /// `ssh` failed before anything local was written: one line, no change.
+    Unreachable(String),
+    Io(std::io::Error),
+    /// The box answered something this tool cannot use.
+    Protocol(String),
+    /// A copied file does not hash to the manifest's value. The partial file
+    /// is already gone when this is returned.
+    Mismatch {
+        file: String,
+        expected: String,
+        found: String,
+    },
+    Key(key::PassphraseError),
+}
+
+impl fmt::Display for PullError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PullError::Unreachable(message) => write!(f, "the box is unreachable: {message}"),
+            PullError::Io(error) => write!(f, "{error}"),
+            PullError::Protocol(message) => write!(f, "the box answered unexpectedly: {message}"),
+            PullError::Mismatch {
+                file,
+                expected,
+                found,
+            } => write!(
+                f,
+                "{file} does not match its manifest hash (expected {expected}, got {found}); the partial file was removed"
+            ),
+            PullError::Key(error) => write!(f, "the master key: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for PullError {}
+
+impl From<std::io::Error> for PullError {
+    fn from(error: std::io::Error) -> Self {
+        PullError::Io(error)
+    }
+}
+
+impl From<key::PassphraseError> for PullError {
+    fn from(error: key::PassphraseError) -> Self {
+        PullError::Key(error)
+    }
+}
+
+/// One database, as the box's manifest names it.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileEntry {
+    pub name: String,
+    pub bytes: u64,
+    pub sha256: String,
+}
+
+/// The box's `manifest.json` (53.1).
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Manifest {
+    pub created_at: String,
+    pub schema_version: i64,
+    pub ocd_version: String,
+    pub with_archive: bool,
+    pub files: Vec<FileEntry>,
+    pub attachments: Vec<FileEntry>,
+    pub bytes: u64,
+}
+
+/// The user's `ssh`. `binary` is a seam for the tests: a script that ignores
+/// the host and runs the command locally is still argv-for-argv this one.
+pub struct Ssh {
+    binary: String,
+    target: String,
+}
+
+impl Ssh {
+    pub fn new(target: impl Into<String>) -> Self {
+        Ssh {
+            binary: "ssh".to_owned(),
+            target: target.into(),
+        }
+    }
+
+    pub fn with_binary(binary: impl Into<String>, target: impl Into<String>) -> Self {
+        Ssh {
+            binary: binary.into(),
+            target: target.into(),
+        }
+    }
+
+    /// Run one command on the box. A non-zero exit is `Unreachable` with the
+    /// first line of stderr: permission denied, no route, a wrong user.
+    fn run(&self, command: &str) -> Result<Vec<u8>, PullError> {
+        let output = Command::new(&self.binary)
+            .arg(&self.target)
+            .arg(command)
+            .output()
+            .map_err(|error| {
+                PullError::Unreachable(format!("cannot run `{}`: {error}", self.binary))
+            })?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let line = stderr
+                .lines()
+                .find(|line| !line.trim().is_empty())
+                .unwrap_or("no error output")
+                .trim();
+            return Err(PullError::Unreachable(line.to_owned()));
+        }
+        Ok(output.stdout)
+    }
+
+    fn cat(&self, path: &str) -> Result<Vec<u8>, PullError> {
+        self.run(&format!("cat {}", quote(path)))
+    }
+}
+
+/// One pull's settings.
+pub struct Options {
+    pub ssh: Ssh,
+    /// Where snapshots and the attachment store live on this laptop.
+    pub local: PathBuf,
+    /// How the box invokes its server: `ocd`, or `docker exec opencharts-api ocd`.
+    pub remote_cmd: String,
+    /// The box's data directory, i.e. the parent of `backups/`, `attachments/`.
+    pub remote_dir: String,
+    /// The box's `master.key`, fetched once and sealed locally.
+    pub remote_key: String,
+    /// The sealed key on this laptop.
+    pub key_file: PathBuf,
+    /// `Some` in a test or a timer; `None` prompts when the key must be sealed.
+    pub passphrase: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct Outcome {
+    pub snapshot: String,
+    pub dir: PathBuf,
+    /// Files the box sent because this laptop did not have them.
+    pub fetched: usize,
+    /// Files already present with the right hash.
+    pub skipped: usize,
+    pub kept: Vec<String>,
+    pub removed: Vec<String>,
+    /// True when this run fetched and sealed `master.key`.
+    pub key_written: bool,
+}
+
+pub fn pull(options: &Options) -> Result<Outcome, PullError> {
+    // The first command is the reachability test: nothing local is touched
+    // before the box has answered.
+    let created = options
+        .ssh
+        .run(&format!("{} backup create --json", options.remote_cmd))?;
+    let created: serde_json::Value = serde_json::from_slice(&created)
+        .map_err(|_| PullError::Protocol("`backup create --json` did not print JSON".to_owned()))?;
+    let manifest: Manifest = serde_json::from_value(
+        created
+            .get("manifest")
+            .cloned()
+            .ok_or_else(|| PullError::Protocol("the answer has no manifest".to_owned()))?,
+    )
+    .map_err(|error| PullError::Protocol(format!("the manifest: {error}")))?;
+    let remote = created
+        .get("dir")
+        .and_then(|dir| dir.as_str())
+        .ok_or_else(|| PullError::Protocol("the answer has no directory".to_owned()))?
+        .to_owned();
+
+    // The manifest comes from the box, so its names are input: a `../` here
+    // would let a tampered box write outside the backup directory.
+    if !valid_stamp(&manifest.created_at) {
+        return Err(PullError::Protocol(format!(
+            "`{}` is not a snapshot name",
+            manifest.created_at
+        )));
+    }
+    for file in manifest.files.iter().chain(manifest.attachments.iter()) {
+        if !valid_entry(&file.name, &file.sha256) {
+            return Err(PullError::Protocol(format!(
+                "`{}` is not a file this tool writes",
+                file.name
+            )));
+        }
+    }
+    let dir = options.local.join(&manifest.created_at);
+    fs::create_dir_all(&dir)?;
+    let mut fetched = 0;
+    let mut skipped = 0;
+    for file in &manifest.files {
+        let local = dir.join(&file.name);
+        if already(&local, &file.sha256)? {
+            skipped += 1;
+            continue;
+        }
+        // The snapshot itself is copied to a `.partial` first: an interrupted
+        // transfer never looks like a finished file, and the next run resumes
+        // by finding it missing (or by checking the hash).
+        let bytes = options.ssh.cat(&format!("{remote}/{}", file.name))?;
+        write_verified(&local, &bytes, &file.sha256, &file.name)?;
+        fetched += 1;
+    }
+
+    // Attachments are content-addressed on the laptop: a file the store
+    // already has is never transferred again, whatever snapshot names it.
+    let store = options.local.join("attachments");
+    fs::create_dir_all(&store)?;
+    for attachment in &manifest.attachments {
+        let sealed = store.join(&attachment.sha256);
+        // Not `exists()`: a damaged or half-copied store file with the right
+        // name must be re-fetched, not trusted forever.
+        if already(&sealed, &attachment.sha256)? {
+            skipped += 1;
+            continue;
+        }
+        let bytes = options
+            .ssh
+            .cat(&format!("{}/{}", options.remote_dir, attachment.name))?;
+        write_verified(&sealed, &bytes, &attachment.sha256, &attachment.name)?;
+        fetched += 1;
+    }
+
+    // The manifest goes last: a directory carrying one is complete.
+    fs::write(
+        dir.join("manifest.json"),
+        serde_json::to_vec_pretty(&manifest).expect("the manifest serialises"),
+    )?;
+
+    let sealed_key = fs::read(&options.key_file)
+        .map(|blob| key::looks_sealed(&blob))
+        .unwrap_or(false);
+    let key_written = match sealed_key {
+        true => false,
+        false => {
+            let bytes = options.ssh.cat(&options.remote_key)?;
+            if bytes.len() != 32 {
+                return Err(PullError::Protocol(format!(
+                    "{} holds {} bytes, not 32",
+                    options.remote_key,
+                    bytes.len()
+                )));
+            }
+            let passphrase = match &options.passphrase {
+                Some(passphrase) => passphrase.clone(),
+                None => ask_passphrase()?,
+            };
+            write_private(&options.key_file, &key::seal(&passphrase, &bytes)?)?;
+            true
+        }
+    };
+
+    let (kept, removed) = retention(&options.local)?;
+    Ok(Outcome {
+        snapshot: manifest.created_at,
+        dir,
+        fetched,
+        skipped,
+        kept,
+        removed,
+        key_written,
+    })
+}
+
+/// `2026-12-11T08-00-00Z`, and nothing else: it names a directory under the
+/// laptop's backup root.
+fn valid_stamp(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes.len() >= 20
+        && bytes.len() <= 40
+        && name.ends_with('Z')
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes[10] == b'T'
+        && bytes[13] == b'-'
+        && bytes.iter().enumerate().all(|(index, byte)| {
+            matches!(index, 4 | 7 | 10 | 13)
+                || (index == bytes.len() - 1)
+                || byte.is_ascii_digit()
+                || *byte == b'-'
+        })
+}
+
+/// A database file: a bare name in the snapshot directory, hashed with sha256.
+/// An attachment is the same check; its path lives on the box and is only read
+/// from there.
+fn valid_entry(name: &str, sha256: &str) -> bool {
+    let bare = !name.is_empty()
+        && !name.starts_with('/')
+        && !name.contains('\0')
+        && name
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..");
+    bare && sha256.len() == 64 && sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// The sealed key is written beside its final name, mode 0600, then renamed:
+/// an interrupted write cannot leave a half file that every later pull trusts.
+fn write_private(path: &Path, bytes: &[u8]) -> Result<(), PullError> {
+    use std::io::Write;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("master.key");
+    let partial = path.with_file_name(format!("{name}.partial"));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&partial)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&partial, path)?;
+    Ok(())
+}
+
+fn already(path: &Path, sha256: &str) -> Result<bool, PullError> {
+    Ok(path.is_file() && hash(path)? == sha256)
+}
+
+/// Write `bytes` where `path` is expected, but only after the hash matches:
+/// a wrong or truncated transfer leaves no file behind.
+fn write_verified(path: &Path, bytes: &[u8], expected: &str, name: &str) -> Result<(), PullError> {
+    let found = hash_of(bytes);
+    if found != expected {
+        return Err(PullError::Mismatch {
+            file: name.to_owned(),
+            expected: expected.to_owned(),
+            found,
+        });
+    }
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("file");
+    let partial = path.with_file_name(format!("{name}.partial"));
+    fs::write(&partial, bytes)?;
+    fs::rename(&partial, path)?;
+    Ok(())
+}
+
+fn hash(path: &Path) -> Result<String, PullError> {
+    Ok(hash_of(&fs::read(path)?))
+}
+
+fn hash_of(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Quoted for the remote shell: the paths are ours, but a space in a data
+/// directory should not become two arguments.
+fn quote(path: &str) -> String {
+    format!("'{}'", path.replace('\'', "'\\''"))
+}
+
+fn ask_passphrase() -> Result<String, PullError> {
+    use std::io::{BufRead, Write};
+    // stty, not a terminal crate: one fewer dependency on the laptop.
+    let _ = Command::new("stty").arg("-echo").status();
+    let stdin = std::io::stdin();
+    let mut line = String::new();
+    print!("passphrase for the master key: ");
+    std::io::stdout().flush()?;
+    stdin.lock().read_line(&mut line)?;
+    let _ = Command::new("stty").arg("echo").status();
+    println!();
+    let passphrase = line.trim_end_matches(['\r', '\n']).to_owned();
+    if passphrase.is_empty() {
+        return Err(PullError::Protocol("an empty passphrase".to_owned()));
+    }
+    Ok(passphrase)
+}
+
+/// Keep 14 daily and 8 weekly snapshots, delete the rest. Returns the names
+/// kept and removed, oldest first.
+pub fn retention(local: &Path) -> Result<(Vec<String>, Vec<String>), PullError> {
+    let mut names: Vec<String> = fs::read_dir(local)?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir() && is_complete(path))
+        .filter_map(|path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+        .collect();
+    // Newest first: the newest of a day and of a week is the one that stays.
+    names.sort();
+    names.reverse();
+
+    let mut days: Vec<String> = Vec::new();
+    let mut weeks: Vec<String> = Vec::new();
+    let mut kept: Vec<String> = Vec::new();
+    for name in &names {
+        let (day, week) = day_and_week(name);
+        let new_day = !days.contains(&day);
+        let new_week = !weeks.contains(&week);
+        let room = (new_day && days.len() < KEEP_DAILY) || (new_week && weeks.len() < KEEP_WEEKLY);
+        if room {
+            kept.push(name.clone());
+            if new_day {
+                days.push(day);
+            }
+            if new_week {
+                weeks.push(week);
+            }
+        }
+    }
+    let keep: HashSet<&String> = kept.iter().collect();
+    let mut removed = Vec::new();
+    for name in &names {
+        if !keep.contains(name) {
+            fs::remove_dir_all(local.join(name))?;
+            removed.push(name.clone());
+        }
+    }
+    removed.reverse();
+    kept.reverse();
+    Ok((kept, removed))
+}
+
+/// A snapshot is complete when its manifest is there: the pull writes it last.
+fn is_complete(path: &Path) -> bool {
+    path.join("manifest.json").is_file()
+}
+
+/// `2026-12-11T08-00-00Z` → (`2026-12-11`, the ISO week of that day). An
+/// unparsable name is its own bucket and falls out of the window at the end.
+fn day_and_week(name: &str) -> (String, String) {
+    let day = name.get(..10).unwrap_or(name).to_owned();
+    let week = NaiveDate::parse_from_str(&day, "%Y-%m-%d")
+        .map(|date| date.format("%G-%V").to_string())
+        .unwrap_or_else(|_| day.clone());
+    (day, week)
+}

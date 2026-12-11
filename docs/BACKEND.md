@@ -408,6 +408,43 @@ error before anything is created; any later failure removes the directory, so a
 timestamp in `/data/backups` is always a complete snapshot. The directory is
 claimed with `create_dir`, so two concurrent snapshots cannot merge.
 
+### Pulling a backup (53.2)
+
+`ocd-cli backup pull` runs on the laptop. The box is never reachable from the
+laptop on demand, so the laptop pulls: one `ssh <target> <command>` per step,
+through the user's own `~/.ssh/config` and keys. There is no credential in the
+tool and no agent on the box.
+
+```bash
+ocd-cli backup pull --from black@192.168.1.10 \
+  --remote /data --local ~/.local/share/ocd-backups
+```
+
+Defaults come from `OCD_CLI_BOX`, `OCD_CLI_REMOTE_DIR` (`/data`),
+`OCD_CLI_BACKUP_DIR` (`~/.local/share/ocd-backups`), `OCD_CLI_REMOTE_CMD`
+(`ocd`, so `docker exec opencharts-api ocd` works), and `OCD_CLI_KEY_FILE`
+(`<local>/master.key.enc`).
+
+The pull asks the box for `ocd backup create --json`, reads the manifest, then
+copies each database into `<local>/<createdAt>/` — to `*.partial` first, and
+onto the final name only after the sha256 matches; a mismatch removes the
+partial and fails. Files already present with the right hash are skipped, so an
+interrupted transfer resumes. Attachments go into `<local>/attachments/<sha256>`
+(a content-addressed store): a file the laptop already has is never transferred
+again, whatever snapshot names it. `manifest.json` is written last, so a
+directory that has one is a complete snapshot.
+
+`master.key` is fetched once, and only when no local sealed key exists: 32 bytes
+sealed with argon2id (the passphrase) and XChaCha20-Poly1305 into
+`master.key.enc`. The passphrase is asked on the terminal (`stty -echo`) or read
+from `OCD_CLI_PASSPHRASE`; it is never an argument, never sent to the box and
+never written beside the key. A pull that cannot reach the box exits non-zero
+with one line and creates nothing.
+
+Retention on the laptop: the union of the latest 14 distinct days and the
+latest 8 distinct ISO weeks, each keeping its newest snapshot; the new snapshot
+is always kept. Only directories with a `manifest.json` are candidates.
+
 ### Push
 
 - `GET /api/push/key` → `{ "publicKey": "…" }`, or `null` when the server has

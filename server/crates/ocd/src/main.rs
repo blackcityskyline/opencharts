@@ -22,7 +22,7 @@ async fn main() -> ExitCode {
 async fn backup_command() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(2).collect();
     if args.first().map(String::as_str) != Some("create") {
-        return Err("usage: ocd backup create [--with-archive]".into());
+        return Err("usage: ocd backup create [--with-archive] [--json]".into());
     }
     let data_dir = std::path::PathBuf::from(
         std::env::var("OCD_DATA_DIR")
@@ -41,12 +41,16 @@ async fn backup_command() -> Result<(), Box<dyn std::error::Error>> {
         args.iter().any(|arg| arg == "--with-archive"),
     )
     .await?;
-    println!(
-        "{} ({} bytes, {} attachment(s))",
-        snapshot.dir.display(),
-        snapshot.manifest.bytes,
-        snapshot.manifest.attachments.len()
-    );
+    if args.iter().any(|arg| arg == "--json") {
+        println!("{}", ocd::backup::answer(&snapshot));
+    } else {
+        println!(
+            "{} ({} bytes, {} attachment(s))",
+            snapshot.dir.display(),
+            snapshot.manifest.bytes,
+            snapshot.manifest.attachments.len()
+        );
+    }
     Ok(())
 }
 
