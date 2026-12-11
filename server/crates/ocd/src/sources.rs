@@ -22,7 +22,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::SqlitePool;
 
-use crate::{audit, auth::ApiError, auth::AuthInfo, now_seconds, AppState};
+use crate::{
+    audit,
+    auth::{ApiError, AuthInfo},
+    now_seconds,
+    source::{SourceId, VenueSymbol},
+    AppState,
+};
 
 /// One input of a kind. `secret` fields are masked in the UI and never
 /// returned; `required` fields must be present when a row is created.
@@ -195,9 +201,12 @@ pub struct SourceRow {
     pub secret_id: Option<String>,
     pub status: String,
     pub updated_at: i64,
+    /// Terminal ids (`ctrader:EURUSD`); empty means the kind's defaults (50.9).
+    pub symbols: Vec<String>,
 }
 
-const COLUMNS: &str = "id, kind, label, environment, enabled, secret_id, status, updated_at";
+const COLUMNS: &str =
+    "id, kind, label, environment, enabled, secret_id, status, updated_at, symbols";
 
 /// The single current user (50.7).
 ///
@@ -222,10 +231,11 @@ type Row = (
     Option<String>,
     String,
     i64,
+    String,
 );
 
 fn row(values: Row) -> SourceRow {
-    let (id, kind, label, environment, enabled, secret_id, status, updated_at) = values;
+    let (id, kind, label, environment, enabled, secret_id, status, updated_at, symbols) = values;
     SourceRow {
         id,
         kind,
@@ -235,6 +245,7 @@ fn row(values: Row) -> SourceRow {
         secret_id,
         status,
         updated_at,
+        symbols: serde_json::from_str(&symbols).unwrap_or_default(),
     }
 }
 
@@ -409,6 +420,8 @@ pub struct SourceView {
     pub status: String,
     pub has_secret: bool,
     pub updated_at: i64,
+    /// Empty means the kind's defaults (50.9); otherwise the row's own set.
+    pub symbols: Vec<String>,
 }
 
 impl From<SourceRow> for SourceView {
@@ -422,6 +435,7 @@ impl From<SourceRow> for SourceView {
             status: row.status,
             has_secret: row.secret_id.is_some(),
             updated_at: row.updated_at,
+            symbols: row.symbols,
         }
     }
 }
@@ -484,6 +498,9 @@ pub struct CreateBody {
     /// The kind's fields, by `Field::key`.
     #[serde(default)]
     pub fields: Option<Map<String, Value>>,
+    /// Terminal ids; empty means the kind's defaults (50.9).
+    #[serde(default)]
+    pub symbols: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -498,6 +515,10 @@ pub struct PatchBody {
     /// Replaces every field: a form always sends the whole object.
     #[serde(default)]
     pub fields: Option<Map<String, Value>>,
+    /// Replaces the whole list (50.9). Omitted leaves it alone; `[]` puts the
+    /// kind's defaults back.
+    #[serde(default)]
+    pub symbols: Option<Vec<String>>,
 }
 
 fn bad(message: impl Into<String>) -> ApiError {
@@ -523,6 +544,148 @@ fn new_id() -> String {
 /// The field object a row may store: known keys only, no empty values, every
 /// required key present. An unknown key is refused by name so the form and the
 /// declaration cannot drift.
+/// The feed ids one kind can serve: a single row may cover two markets
+/// (`binance` is spot and perp), and its symbol list may name either.
+fn source_ids(kind: &str) -> &'static [SourceId] {
+    match kind {
+        "oanda" => &[SourceId::Oanda],
+        "binance" => &[SourceId::BinanceSpot, SourceId::BinancePerp],
+        "bybit" => &[SourceId::BybitSpot, SourceId::BybitLinear],
+        "ctrader" => &[SourceId::Ctrader],
+        _ => &[],
+    }
+}
+
+/// Every terminal id the kind's venues have listed, or `None` until at least
+/// one list has landed: a save before the first fetch must not be refused for
+/// lack of a list the server has not seen yet.
+fn known_symbols(state: &AppState, kind: &str) -> Option<Vec<String>> {
+    let sources = source_ids(kind);
+    if sources.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut known = Vec::new();
+    let mut any = false;
+    for source in sources {
+        if let Some(list) = state.interest().cached_instruments(*source) {
+            any = true;
+            for instrument in list {
+                known.push(match *source {
+                    SourceId::Oanda => crate::oanda::from_instrument(&instrument.name),
+                    other => VenueSymbol {
+                        source: other,
+                        symbol: instrument.name.clone(),
+                    }
+                    .format(),
+                });
+            }
+        }
+    }
+    any.then_some(known)
+}
+
+/// Levenshtein distance, two rows: only used to suggest names for a typo.
+fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut previous: Vec<usize> = (0..=b.len()).collect();
+    for (row, left) in a.chars().enumerate() {
+        let mut current = vec![row + 1];
+        for (column, right) in b.iter().enumerate() {
+            let replace = previous[column] + usize::from(left != *right);
+            current.push(
+                replace
+                    .min(previous[column + 1] + 1)
+                    .min(current[column] + 1),
+            );
+        }
+        previous = current;
+    }
+    previous[b.len()]
+}
+
+fn nearest(wanted: &str, known: &[String]) -> Vec<String> {
+    let mut scored: Vec<(usize, String)> = known
+        .iter()
+        .map(|candidate| {
+            (
+                distance(
+                    &wanted.to_ascii_uppercase(),
+                    &candidate.to_ascii_uppercase(),
+                ),
+                candidate.clone(),
+            )
+        })
+        .collect();
+    scored.sort();
+    scored.dedup_by(|left, right| left.1 == right.1);
+    scored.into_iter().take(3).map(|(_, name)| name).collect()
+}
+
+/// Normalize and check a row's symbol list (50.9). `None` and an empty list
+/// are both "the kind's defaults". A name the venue lists is stored in its
+/// canonical form; a typo is refused with the nearest names, and an id from
+/// another venue is refused with the venue's prefix.
+fn check_symbols(
+    state: &AppState,
+    kind: &Kind,
+    symbols: Option<&[String]>,
+) -> Result<Vec<String>, ApiError> {
+    let Some(entries) = symbols else {
+        return Ok(Vec::new());
+    };
+    // A settings list is hand-written; a 2 MB body of symbols would only pay
+    // the nearest-name search. Cap before the loop, not inside it.
+    if entries.len() > 200 {
+        return Err(bad(format!(
+            "a symbol list holds at most 200 names, not {}",
+            entries.len()
+        )));
+    }
+    let allowed = source_ids(kind.id);
+    let known = known_symbols(state, kind.id);
+    let mut cleaned: Vec<String> = Vec::new();
+    for entry in entries {
+        let text = entry.trim();
+        if text.is_empty() {
+            continue;
+        }
+        if text.len() > 40 {
+            return Err(bad(format!("{text:?} is too long to be a symbol")));
+        }
+        let parsed = VenueSymbol::parse(text)
+            .map_err(|error| bad(format!("{text:?} is not a symbol: {error}")))?;
+        if !allowed.contains(&parsed.source) {
+            return Err(bad(format!(
+                "{text:?} is not a symbol of {}; use {}",
+                kind.id,
+                allowed
+                    .iter()
+                    .map(|source| format!("{}:SYMBOL", source.venue()))
+                    .collect::<Vec<_>>()
+                    .join(" or ")
+            )));
+        }
+        let id = parsed.format();
+        if let Some(known) = &known {
+            if !known
+                .iter()
+                .any(|candidate| candidate.eq_ignore_ascii_case(&id))
+            {
+                let close = nearest(&id, known);
+                return Err(bad(format!(
+                    "{id} is not listed by {}; nearest: {}",
+                    kind.id,
+                    close.join(", ")
+                )));
+            }
+        }
+        if !cleaned.iter().any(|seen| seen.eq_ignore_ascii_case(&id)) {
+            cleaned.push(id);
+        }
+    }
+    Ok(cleaned)
+}
+
 fn check_fields(
     kind: &Kind,
     fields: Option<&Map<String, Value>>,
@@ -625,6 +788,7 @@ pub async fn create(
     }
     let environment = check_environment(kind, &body.environment)?;
     let fields = check_fields(kind, body.fields.as_ref())?;
+    let symbols = check_symbols(&state, kind, body.symbols.as_deref())?;
     let secret_id = match fields.is_empty() {
         true => None,
         false => {
@@ -644,7 +808,7 @@ pub async fn create(
     let now = now_seconds();
     sqlx::query(
         "INSERT INTO sources (id, owner, kind, label, environment, enabled, secret_id, status, \
-         created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)",
+         symbols, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?)",
     )
     .bind(&id)
     .bind(owner())
@@ -653,6 +817,7 @@ pub async fn create(
     .bind(&environment)
     .bind(i64::from(body.enabled.unwrap_or(true)))
     .bind(&secret_id)
+    .bind(serde_json::to_string(&symbols).unwrap_or_else(|_| "[]".to_owned()))
     .bind(now)
     .bind(now)
     .execute(&state.pool)
@@ -703,6 +868,11 @@ pub async fn patch(
         kind,
         body.environment.as_deref().unwrap_or(&current.environment),
     )?;
+    let requested = body
+        .symbols
+        .as_deref()
+        .unwrap_or(current.symbols.as_slice());
+    let symbols = check_symbols(&state, kind, Some(requested))?;
 
     let mut secret_id = current.secret_id.clone();
     let mut replaced = None;
@@ -724,12 +894,13 @@ pub async fn patch(
 
     sqlx::query(
         "UPDATE sources SET label = ?, environment = ?, enabled = ?, secret_id = ?, \
-         updated_at = ? WHERE owner = ? AND id = ?",
+         symbols = ?, updated_at = ? WHERE owner = ? AND id = ?",
     )
     .bind(label)
     .bind(&environment)
     .bind(i64::from(body.enabled.unwrap_or(current.enabled)))
     .bind(&secret_id)
+    .bind(serde_json::to_string(&symbols).unwrap_or_else(|_| "[]".to_owned()))
     .bind(now_seconds())
     .bind(&owner)
     .bind(&id)
@@ -951,6 +1122,15 @@ pub async fn test(
 /// Every value is a secret and only the encrypted store may hold one, so with
 /// the store off nothing is imported and the marker is not written: the
 /// environment keeps working until a master key exists.
+/// One row the environment seeds: kind, label, environment, fields, symbols.
+type ImportedRow = (
+    &'static str,
+    String,
+    String,
+    Map<String, Value>,
+    Vec<String>,
+);
+
 pub async fn import_env(
     state: &AppState,
     lookup: impl Fn(&str) -> Option<String>,
@@ -969,7 +1149,7 @@ pub async fn import_env(
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
     };
-    let mut wanted: Vec<(&'static str, String, String, Map<String, Value>)> = Vec::new();
+    let mut wanted: Vec<ImportedRow> = Vec::new();
     let mut oanda = Map::new();
     if let Some(token) = get("OANDA_TOKEN") {
         oanda.insert("token".to_owned(), Value::String(token));
@@ -983,6 +1163,7 @@ pub async fn import_env(
             "OANDA".to_owned(),
             get("OANDA_ENV").unwrap_or_else(|| "practice".to_owned()),
             oanda,
+            Vec::new(),
         ));
     }
     let mut ctrader = Map::new();
@@ -998,20 +1179,38 @@ pub async fn import_env(
         }
     }
     if !ctrader.is_empty() {
+        // 50.9: the variable is the first-run seed of the row's symbol list;
+        // after the import the settings screen owns it, like every other key.
+        let symbols = get("OCD_CTRADER_SYMBOLS")
+            .map(|list| {
+                list.split(',')
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(|name| {
+                        VenueSymbol {
+                            source: SourceId::Ctrader,
+                            symbol: name.to_owned(),
+                        }
+                        .format()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         wanted.push((
             "ctrader",
             "cTrader".to_owned(),
             get("OCD_CTRADER_ENV").unwrap_or_else(|| "demo".to_owned()),
             ctrader,
+            symbols,
         ));
     }
     // Public venues have no variables but are rows all the same, so the screen
     // lists them and the feeds read their enabled flag.
     for (id, label) in [("binance", "Binance"), ("bybit", "Bybit")] {
-        wanted.push((id, label.to_owned(), String::new(), Map::new()));
+        wanted.push((id, label.to_owned(), String::new(), Map::new(), Vec::new()));
     }
 
-    let needs_store = wanted.iter().any(|(_, _, _, fields)| !fields.is_empty());
+    let needs_store = wanted.iter().any(|(_, _, _, fields, _)| !fields.is_empty());
     if needs_store && state.secrets().is_none() {
         tracing::warn!(
             "OCD_MASTER_KEY_FILE is not set: the environment variables are still the source of \
@@ -1021,7 +1220,7 @@ pub async fn import_env(
     }
 
     let mut imported = 0;
-    for (kind_id, label, environment, fields) in wanted {
+    for (kind_id, label, environment, fields, symbols) in wanted {
         let kind = kind(kind_id).expect("declared kind");
         let environment = check_environment(kind, &environment).map_err(|error| {
             let (_, message, _) = error.parts();
@@ -1042,8 +1241,8 @@ pub async fn import_env(
         let now = now_seconds();
         let written = sqlx::query(
             "INSERT OR IGNORE INTO sources (id, owner, kind, label, environment, enabled, \
-             secret_id, status, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, 1, ?, 'imported', ?, ?)",
+             secret_id, status, symbols, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, 1, ?, 'imported', ?, ?, ?)",
         )
         .bind(new_id())
         .bind(owner())
@@ -1051,6 +1250,7 @@ pub async fn import_env(
         .bind(&label)
         .bind(&environment)
         .bind(&secret_id)
+        .bind(serde_json::to_string(&symbols).unwrap_or_else(|_| "[]".to_owned()))
         .bind(now)
         .bind(now)
         .execute(&state.pool)

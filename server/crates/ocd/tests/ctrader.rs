@@ -137,6 +137,9 @@ struct Fake {
     invalidate_on_subscribe: Arc<Mutex<bool>>,
     /// The last `2137` payload: the window and the count the client asked for.
     trendbars: Arc<Mutex<Option<Value>>>,
+    /// Every `2127`/`2129` payload, in order: what the feed subscribed and
+    /// unsubscribed (50.9).
+    spots: Arc<Mutex<Vec<(u16, Value)>>>,
 }
 
 impl Fake {
@@ -148,6 +151,7 @@ impl Fake {
             refuse_refresh: false,
             invalidate_on_subscribe: Arc::default(),
             trendbars: Arc::default(),
+            spots: Arc::default(),
         }
     }
 
@@ -165,6 +169,10 @@ impl Fake {
 
     fn frames(&self) -> Vec<u16> {
         self.frames.lock().expect("frames").clone()
+    }
+
+    fn spot_frames(&self) -> Vec<(u16, Value)> {
+        self.spots.lock().expect("spots").clone()
     }
 
     fn trendbar_request(&self) -> Value {
@@ -340,7 +348,20 @@ async fn converse(mut socket: WebSocket, fake: Fake) {
                 }),
             ),
             2102 => (2103, json!({})),
-            2127 => (2128, json!({ "subscribedSymbolId": payload["symbolId"] })),
+            2127 => {
+                fake.spots
+                    .lock()
+                    .expect("spots")
+                    .push((2127, payload.clone()));
+                (2128, json!({ "subscribedSymbolId": payload["symbolId"] }))
+            }
+            2129 => {
+                fake.spots
+                    .lock()
+                    .expect("spots")
+                    .push((2129, payload.clone()));
+                (2130, json!({}))
+            }
             _ => (0, json!({})),
         };
         if reply_type == 0 {
@@ -1064,6 +1085,18 @@ fn spot_deltas_merge_into_a_quote_only_when_both_sides_are_known() {
     assert_eq!(merger.merge(&json!({ "symbolId": 9, "bid": 1 })), None);
 }
 
+/// Poll a condition for up to five seconds, then report it: the feed tasks are
+/// spawned, so a frame appears "soon", never synchronously.
+async fn until(mut check: impl FnMut() -> bool) -> bool {
+    for _ in 0..200 {
+        if check() {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    check()
+}
+
 async fn ctrader_source(url: &str) -> ocd::ctrader::CtraderSource {
     let fields = credential(ACCESS);
     let credentials = ocd::ctrader::Credentials::from_fields(fields.as_object().expect("object"))
@@ -1269,11 +1302,7 @@ async fn a_restart_after_the_refresh_starts_the_feed_with_the_stored_pair() {
         !frames[5..].contains(&2173),
         "the restarted feed refreshed a pair it already stored: {frames:?}"
     );
-    assert_eq!(
-        &frames[5..10],
-        [2100, 2149, 2102, 2114, 2116],
-        "{frames:?}"
-    );
+    assert_eq!(&frames[5..10], [2100, 2149, 2102, 2114, 2116], "{frames:?}");
     assert_eq!(fake.tokens().last().map(String::as_str), Some(FRESH_ACCESS));
 }
 
@@ -1340,4 +1369,124 @@ async fn the_registry_row_installs_one_ctrader_feed() {
     let tick = seen.unwrap_or_else(|| panic!("no ctrader tick on the bus: {:?}", fake.frames()));
     assert_eq!(tick.bid, 1.09875);
     assert_eq!(tick.ask, 1.099);
+}
+
+/// 50.9: a row with its own symbol list streams exactly that list, and a later
+/// change reaches the running feed as `2127`/`2129` deltas — the socket, the
+/// handshake and the symbol list fetched at connect stay as they were.
+#[tokio::test]
+async fn a_changed_symbol_list_resubscribes_without_a_new_handshake() {
+    use ocd::source::SourceId;
+
+    let (fake, url) = Fake::start(ACCESS).await;
+    let (state, _store) = state().await;
+    state.set_ctrader_url(&url);
+    let token = login(&state).await;
+    let (status, created) = create_source(&state, &token, credential(ACCESS)).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["id"].as_str().expect("id").to_owned();
+
+    // The row starts empty (the venue's defaults); pin it before the first
+    // poll, while the venue's list is not cached yet.
+    let response = call(
+        &state,
+        request(
+            Method::PATCH,
+            &format!("/api/sources/{id}"),
+            Some(json!({ "symbols": ["ctrader:EURUSD"] })),
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let pinned: Value = serde_json::from_str(&text(response).await).expect("row");
+    assert_eq!(pinned["symbols"], json!(["ctrader:EURUSD"]));
+
+    let config = ocd::config::Config::from_lookup(|key| {
+        (key == "OCD_PASSWORD").then(|| "secret".to_owned())
+    })
+    .expect("config");
+    let mut feeds = ocd::wiring::Feeds::new();
+    feeds.poll(&state, &config).await;
+    assert!(
+        until(|| fake
+            .spot_frames()
+            .iter()
+            .any(|(kind, body)| *kind == 2127 && body["symbolId"] == json!([1])))
+        .await,
+        "no EURUSD subscription: {:?} {:?}",
+        fake.frames(),
+        fake.spot_frames()
+    );
+    // The instrument refresh opens its own connection, so "no reconnect"
+    // means these counts do not move from now on.
+    let count = |kind: u16| fake.frames().iter().filter(|frame| **frame == kind).count();
+    let handshakes = count(2100);
+    let lists = count(2114);
+
+    // Add XAUUSD: a 2127 for it, on the same socket.
+    let response = call(
+        &state,
+        request(
+            Method::PATCH,
+            &format!("/api/sources/{id}"),
+            Some(json!({ "symbols": ["ctrader:EURUSD", "ctrader:XAUUSD"] })),
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    feeds.poll(&state, &config).await;
+    assert!(
+        until(|| fake
+            .spot_frames()
+            .iter()
+            .any(|(kind, body)| *kind == 2127 && body["symbolId"] == json!([2])))
+        .await,
+        "no XAUUSD subscription: {:?} {:?}",
+        fake.frames(),
+        fake.spot_frames()
+    );
+
+    // Drop EURUSD: a 2129 for it. Still one handshake, one symbol list.
+    let response = call(
+        &state,
+        request(
+            Method::PATCH,
+            &format!("/api/sources/{id}"),
+            Some(json!({ "symbols": ["ctrader:XAUUSD"] })),
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    feeds.poll(&state, &config).await;
+    assert!(
+        until(|| fake
+            .spot_frames()
+            .iter()
+            .any(|(kind, body)| *kind == 2129 && body["symbolId"] == json!([1])))
+        .await,
+        "no EURUSD unsubscription: {:?} {:?}",
+        fake.frames(),
+        fake.spot_frames()
+    );
+
+    assert_eq!(
+        count(2100),
+        handshakes,
+        "the feed reconnected: {:?}",
+        fake.frames()
+    );
+    assert_eq!(
+        count(2114),
+        lists,
+        "the symbol list was fetched again: {:?}",
+        fake.frames()
+    );
+    assert_eq!(
+        state.interest().all_for(SourceId::Ctrader),
+        ["XAUUSD"],
+        "the base set follows the row"
+    );
 }

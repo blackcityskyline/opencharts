@@ -13,7 +13,12 @@
 //! A refresh invalidates the old pair on the server, so the new one is handed
 //! to `SaveTokens` **before** it is used.
 
-use std::{collections::HashMap, fmt, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -42,6 +47,8 @@ pub mod payload {
     pub const TRENDBARS_RES: u16 = 2138;
     pub const SUBSCRIBE_SPOTS: u16 = 2127;
     pub const SUBSCRIBE_SPOTS_RES: u16 = 2128;
+    pub const UNSUBSCRIBE_SPOTS: u16 = 2129;
+    pub const UNSUBSCRIBE_SPOTS_RES: u16 = 2130;
     pub const SPOT: u16 = 2131;
     pub const ACCOUNTS_INVALIDATED: u16 = 2147;
     pub const ERROR: u16 = 50;
@@ -768,6 +775,9 @@ pub struct CtraderSource {
     url: String,
     /// Writes a refreshed pair back into the row before it is used.
     save: Option<SaveTokens>,
+    /// The control channel of the running feed, for an in-place symbol change
+    /// (50.9). `None` before the first connect, or while disconnected.
+    live: Arc<Mutex<Option<tokio::sync::mpsc::Sender<Vec<String>>>>>,
 }
 
 impl CtraderSource {
@@ -777,6 +787,7 @@ impl CtraderSource {
             credentials,
             url: url.into(),
             save: None,
+            live: Arc::default(),
         }
     }
 
@@ -874,12 +885,13 @@ impl MarketSource for CtraderSource {
     }
 
     fn stream(&self, symbols: Vec<String>) -> BoxFuture<Result<LineFeed, String>> {
-        let (url, credentials, save) = (
+        let (url, credentials, save, live) = (
             self.url.clone(),
             self.credentials.clone(),
             self.save.clone(),
+            self.live.clone(),
         );
-        Box::pin(async move { spots(&url, &credentials, save, &symbols).await })
+        Box::pin(async move { spots(&url, &credentials, save, &symbols, live).await })
     }
 }
 
@@ -914,15 +926,27 @@ impl PriceSource for CtraderSource {
     fn fatal(&self, error: &str) -> Option<&'static str> {
         crate::sources::fatal_status(error)
     }
+
+    fn resubscribe(&self, instruments: Vec<String>) -> Option<BoxFuture<Result<(), String>>> {
+        let sender = self.live.lock().ok()?.clone()?;
+        Some(Box::pin(async move {
+            sender
+                .send(instruments)
+                .await
+                .map_err(|_| "the cTrader feed is not subscribed".to_owned())
+        }))
+    }
 }
 
 /// Authorize, subscribe to the wanted symbols and pump `2131` events into
-/// lines the supervisor already understands.
+/// lines the supervisor already understands. `live` publishes the control
+/// channel a running feed reads for an in-place symbol change (50.9).
 async fn spots(
     url: &str,
     credentials: &Credentials,
     save: Option<SaveTokens>,
     wanted: &[String],
+    live: Arc<Mutex<Option<tokio::sync::mpsc::Sender<Vec<String>>>>>,
 ) -> Result<LineFeed, String> {
     let mut session = authorize(url, credentials, save)
         .await
@@ -932,13 +956,9 @@ async fn spots(
         .await
         .map_err(|error| error.to_string())?;
     let mut ids = Vec::new();
-    let mut names: HashMap<i64, String> = HashMap::new();
     for native in wanted {
         match session.symbol(native) {
-            Some(info) => {
-                ids.push(info.symbol_id);
-                names.insert(info.symbol_id, info.native());
-            }
+            Some(info) => ids.push(info.symbol_id),
             None => tracing::warn!(symbol = %native, "cTrader does not list this symbol"),
         }
     }
@@ -950,9 +970,28 @@ async fn spots(
         .await
         .map_err(|error| error.to_string())?;
 
+    let (control, mut commands) = tokio::sync::mpsc::channel::<Vec<String>>(8);
+    if let Ok(mut slot) = live.lock() {
+        *slot = Some(control);
+    }
+
     let (sender, receiver) = tokio::sync::mpsc::channel(256);
     tokio::spawn(async move {
         let mut connection = session.connection;
+        let account = session.account.ctid_trader_account_id;
+        // Every listed symbol, so a re-added one maps back to its id; ticks
+        // carry only ids.
+        let by_id: HashMap<i64, String> = session
+            .symbols
+            .iter()
+            .map(|(id, info)| (*id, info.native()))
+            .collect();
+        let by_name: HashMap<String, i64> = session
+            .names
+            .iter()
+            .map(|(name, info)| (name.clone(), info.symbol_id))
+            .collect();
+        let mut subscribed: HashSet<i64> = ids.iter().copied().collect();
         let mut merger = SpotMerger::default();
         let mut heartbeat = tokio::time::interval(HEARTBEAT_EVERY);
         loop {
@@ -962,6 +1001,58 @@ async fn spots(
                         let _ = sender.send(Err(error.to_string())).await;
                         return;
                     }
+                }
+                command = commands.recv() => {
+                    let Some(wanted) = command else {
+                        continue;
+                    };
+                    let mut next = HashSet::new();
+                    for native in wanted {
+                        match by_name.get(&native.replace(['/', ' '], "").to_ascii_uppercase()) {
+                            Some(id) => {
+                                next.insert(*id);
+                            }
+                            None => tracing::warn!(symbol = %native, "cTrader does not list this symbol"),
+                        }
+                    }
+                    let added: Vec<i64> = next.difference(&subscribed).copied().collect();
+                    let removed: Vec<i64> = subscribed.difference(&next).copied().collect();
+                    if !removed.is_empty() {
+                        let request = json!({
+                            "ctidTraderAccountId": account,
+                            "symbolId": removed,
+                        });
+                        if let Err(error) = connection
+                            .request(
+                                payload::UNSUBSCRIBE_SPOTS,
+                                payload::UNSUBSCRIBE_SPOTS_RES,
+                                request,
+                            )
+                            .await
+                        {
+                            let _ = sender.send(Err(error.to_string())).await;
+                            return;
+                        }
+                    }
+                    if !added.is_empty() {
+                        let request = json!({
+                            "ctidTraderAccountId": account,
+                            "symbolId": added,
+                            "subscribeToSpotTimestamp": true,
+                        });
+                        if let Err(error) = connection
+                            .request(
+                                payload::SUBSCRIBE_SPOTS,
+                                payload::SUBSCRIBE_SPOTS_RES,
+                                request,
+                            )
+                            .await
+                        {
+                            let _ = sender.send(Err(error.to_string())).await;
+                            return;
+                        }
+                    }
+                    subscribed = next;
                 }
                 event = connection.next_event() => {
                     let (kind, body) = match event {
@@ -976,7 +1067,7 @@ async fn spots(
                             let Some((id, bid, ask, ts)) = merger.merge(&body) else {
                                 continue;
                             };
-                            let Some(native) = names.get(&id) else {
+                            let Some(native) = by_id.get(&id) else {
                                 continue;
                             };
                             let instrument = VenueSymbol {

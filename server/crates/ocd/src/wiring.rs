@@ -137,11 +137,6 @@ fn ctrader_wired(
             return Vec::new();
         }
     };
-    // The venue's own five streams before a tab asks; a tab adds its symbol to
-    // the same set (`ctrader:EURUSD`, so OANDA's bare `EURUSD` stays apart).
-    state
-        .interest()
-        .add_base(crate::ctrader::default_watchlist());
     let url = state.ctrader_url(credentials.environment);
     let save = crate::sources::token_saver(state.clone(), crate::sources::owner(), row.id.clone());
     let source = Arc::new(crate::ctrader::CtraderSource::new(credentials, url).with_save(save));
@@ -175,6 +170,17 @@ pub fn oanda_client_from_fields(fields: Option<&Map<String, Value>>) -> Option<O
     ))
 }
 
+/// The symbols a row streams when its own list is empty (50.9): the env list
+/// for OANDA and crypto, the venue's five for cTrader.
+fn defaults_for(kind: &str, config: &Config) -> Vec<String> {
+    match kind {
+        "oanda" => config.symbols.clone(),
+        "binance" | "bybit" => config.crypto_symbols.clone(),
+        "ctrader" => crate::ctrader::default_watchlist(),
+        _ => Vec::new(),
+    }
+}
+
 /// How often `main` asks the registry whether the feed set changed.
 pub const POLL: Duration = Duration::from_secs(5);
 
@@ -184,6 +190,8 @@ pub const POLL: Duration = Duration::from_secs(5);
 pub struct Feeds {
     handles: Vec<JoinHandle<()>>,
     fingerprint: Vec<String>,
+    /// The base set the last poll installed, so a quiet poll writes nothing.
+    base: Vec<String>,
     /// Test seam: the REST host every built client talks to.
     oanda_base: Option<String>,
 }
@@ -199,6 +207,7 @@ impl Feeds {
         Self {
             handles: Vec::new(),
             fingerprint: vec!["<never polled>".to_owned()],
+            base: Vec::new(),
             oanda_base: None,
         }
     }
@@ -224,6 +233,30 @@ impl Feeds {
         let all = crate::sources::rows(state.reader(), &crate::sources::owner())
             .await
             .unwrap_or_default();
+        let enabled: Vec<SourceRow> = all.iter().filter(|row| row.enabled).cloned().collect();
+        // 50.9: the base set is the enabled rows' own lists, or the kind's
+        // defaults when a list is empty. Recomputing it every poll is what
+        // lets a symbols-only edit reach a running feed without a rebuild:
+        // the supervisor sees the new set and resubscribes in place.
+        let base: Vec<String> = match all.is_empty() {
+            true => config
+                .symbols
+                .iter()
+                .chain(config.crypto_symbols.iter())
+                .cloned()
+                .collect(),
+            false => enabled
+                .iter()
+                .flat_map(|row| match row.symbols.is_empty() {
+                    true => defaults_for(&row.kind, config),
+                    false => row.symbols.clone(),
+                })
+                .collect(),
+        };
+        if base != self.base {
+            state.interest().set_base(base.clone());
+            self.base = base;
+        }
         let fingerprint: Vec<String> = all
             .iter()
             .filter(|row| row.enabled)
@@ -252,7 +285,6 @@ impl Feeds {
             handle.abort();
         }
 
-        let enabled: Vec<SourceRow> = all.iter().filter(|row| row.enabled).cloned().collect();
         let (wired, oanda) = match all.is_empty() {
             true => (build_sources(config), oanda_client_from(&config.oanda)),
             false => self.wired_from(state, &enabled).await,

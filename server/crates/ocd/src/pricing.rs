@@ -464,6 +464,11 @@ pub trait PriceSource: Send + Sync + 'static {
     fn fatal(&self, _error: &str) -> Option<&'static str> {
         None
     }
+    /// Change the live set on the open socket (50.9). `None` means the venue
+    /// has no delta message: the supervisor reconnects with the new set.
+    fn resubscribe(&self, _instruments: Vec<String>) -> Option<BoxFuture<Result<(), String>>> {
+        None
+    }
 }
 
 /// A stream request that waits this long for response headers is dead; the
@@ -742,7 +747,7 @@ impl Pricing {
         let source_id = self.source.id();
         let mut changes = interest.watch();
         loop {
-            let instruments = interest.all_for(source_id);
+            let mut instruments = interest.all_for(source_id);
             if instruments.is_empty() {
                 self.state.set_state(source_id, LinkState::Down);
                 let _ = changes.changed().await;
@@ -763,7 +768,9 @@ impl Pricing {
                     );
                     self.state.set_state(source_id, LinkState::Connected);
                     let opened = Instant::now();
-                    let end = self.consume(&mut feed, &mut changes, &instruments).await;
+                    let end = self
+                        .consume(&mut feed, &mut changes, &mut instruments)
+                        .await;
                     reset_backoff_when_healthy(
                         &mut self.backoff,
                         opened.elapsed(),
@@ -851,7 +858,7 @@ impl Pricing {
         &self,
         feed: &mut LineFeed,
         changes: &mut watch::Receiver<u64>,
-        current: &[String],
+        current: &mut Vec<String>,
     ) -> StreamEnd {
         loop {
             tokio::select! {
@@ -859,11 +866,28 @@ impl Pricing {
                     if changed.is_err() {
                         return StreamEnd::Dropped(DropReason::Socket);
                     }
+                    let next = self.state.interest().all_for(self.source.id());
                     // A refcount update can leave the effective set untouched;
                     // reconnecting then would churn the shared stream.
-                    if self.state.interest().all_for(self.source.id()).as_slice() != current {
+                    if next == *current {
+                        continue;
+                    }
+                    // 50.9: a venue that speaks a delta stays on its socket.
+                    let Some(future) = self.source.resubscribe(next.clone()) else {
+                        return StreamEnd::SetChanged;
+                    };
+                    if let Err(error) = future.await {
+                        tracing::warn!(source = self.source.name(), %error, "pricing stream resubscribe failed");
                         return StreamEnd::SetChanged;
                     }
+                    *current = next;
+                    tracing::info!(
+                        source = self.source.name(),
+                        venue = self.source.id().venue(),
+                        market = self.source.id().market(),
+                        instruments = current.len(),
+                        "pricing stream re-subscribed for a new set"
+                    );
                 }
                 line = tokio::time::timeout(self.heartbeat, feed.recv()) => match line {
                     Ok(Some(Ok(line))) => {

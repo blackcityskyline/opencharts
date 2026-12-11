@@ -865,3 +865,128 @@ async fn a_ctrader_source_is_named_by_its_label_not_by_a_broker() {
         "ctrader.pepperstone-demo-1:"
     );
 }
+
+/// 50.9: a row carries its own symbol list, an empty one means the kind's
+/// defaults, and a name the venue does not list is refused with its nearest
+/// neighbours instead of being stored and silently never streaming.
+#[tokio::test]
+async fn a_symbol_list_is_stored_and_an_unknown_name_is_refused_with_its_nearest() {
+    use ocd::oanda::Instrument;
+    use ocd::source::SourceId;
+
+    let (state, _store) = state().await;
+    let instrument = |name: &str| Instrument {
+        name: name.to_owned(),
+        kind: "FOREX".to_owned(),
+        display_name: name.to_owned(),
+        display_precision: 5,
+        margin_rate: 0.0,
+    };
+    state.interest().set_source_instruments(
+        SourceId::Ctrader,
+        &[
+            instrument("EURUSD"),
+            instrument("GBPUSD"),
+            instrument("XAUUSD"),
+        ],
+    );
+    let token = login(&state).await;
+
+    let (status, created) = create(
+        &state,
+        &token,
+        json!({
+            "kind": "ctrader",
+            "label": "Pepperstone demo",
+            "environment": "demo",
+            "fields": {
+                "client_id": "1234",
+                "client_secret": PLAINTEXT,
+                "access_token": PLAINTEXT
+            },
+            "symbols": ["ctrader:EURUSD", "ctrader:XAUUSD"]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert_eq!(
+        created["symbols"],
+        json!(["ctrader:EURUSD", "ctrader:XAUUSD"])
+    );
+    let id = created["id"].as_str().expect("id").to_owned();
+
+    // A typo is named, and the answer says what the venue does list.
+    let response = call(
+        &state,
+        request(
+            Method::PATCH,
+            &format!("/api/sources/{id}"),
+            Some(json!({ "symbols": ["ctrader:EURUSDD"] })),
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = text(response).await;
+    assert!(body.contains("ctrader:EURUSDD"), "{body}");
+    assert!(body.contains("ctrader:EURUSD"), "{body}");
+
+    // An id from another venue is not a ctrader symbol either.
+    let response = call(
+        &state,
+        request(
+            Method::PATCH,
+            &format!("/api/sources/{id}"),
+            Some(json!({ "symbols": ["binance:BTCUSDT"] })),
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    // A clean list replaces the old one; empty means the defaults again.
+    let response = call(
+        &state,
+        request(
+            Method::PATCH,
+            &format!("/api/sources/{id}"),
+            Some(json!({ "symbols": ["ctrader:GBPUSD"] })),
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = serde_json::from_str(&text(response).await).expect("row");
+    assert_eq!(body["symbols"], json!(["ctrader:GBPUSD"]));
+
+    let response = call(
+        &state,
+        request(
+            Method::PATCH,
+            &format!("/api/sources/{id}"),
+            Some(json!({ "symbols": [] })),
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = serde_json::from_str(&text(response).await).expect("row");
+    assert_eq!(body["symbols"], json!([]), "empty = the kind's defaults");
+
+    // A settings list is hand-written: a body of thousands is refused before
+    // the nearest-name search runs.
+    let many: Vec<String> = (0..201).map(|n| format!("ctrader:S{n}")).collect();
+    let response = call(
+        &state,
+        request(
+            Method::PATCH,
+            &format!("/api/sources/{id}"),
+            Some(json!({ "symbols": many })),
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = text(response).await;
+    assert!(body.contains("at most 200"), "{body}");
+}

@@ -284,11 +284,23 @@ this browser, not the account.
 ### Data sources (50.4)
 
 `GET /api/sources` lists one row per venue or account: `{id, kind, label,
-environment, enabled, status, hasSecret, updatedAt}`. `POST /api/sources`
-takes `{kind, label, environment, enabled, fields}` and stores `fields` as one
-JSON object in the encrypted store (39.1); `PATCH` replaces the fields
+environment, enabled, status, hasSecret, updatedAt, symbols}`. `POST /api/sources`
+takes `{kind, label, environment, enabled, fields, symbols}` and stores `fields`
+as one JSON object in the encrypted store (39.1); `PATCH` replaces the fields
 wholesale, `DELETE` removes the row and its secret. No response, log line or
 audit row ever carries a field value.
+
+`symbols` is the row's own stream set (50.9): terminal ids such as
+`ctrader:EURUSD` or `binance:BTCUSDT.P`. An empty list means the kind's
+defaults — the venue's five for cTrader, `OCD_SYMBOLS` for OANDA,
+`OCD_CRYPTO_SYMBOLS` for the crypto rows. A name is checked against the list
+the venue has already sent; a typo is refused with the nearest names
+(`ctrader:EURUSDD is not listed by ctrader; nearest: ctrader:EURUSD, …`), and an
+id from another venue is refused with the right prefix. A symbols-only edit
+does not rebuild the feed: the running cTrader socket gets `2127`/`2129`
+deltas (subscribe the added, unsubscribe the removed), so a tab's interest and
+a settings edit cost no handshake. Changing a field, label or secret still
+rebuilds that row's feed on the next poll.
 
 `GET /api/sources/kinds` is the same declaration the server validates against:
 per kind, its label, help text, environment list and fields (`key, label,

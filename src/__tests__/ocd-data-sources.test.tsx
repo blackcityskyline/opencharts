@@ -36,6 +36,7 @@ interface FakeSource {
   status: string;
   hasSecret: boolean;
   updatedAt: number;
+  symbols: string[];
 }
 
 interface FakeServer {
@@ -86,6 +87,7 @@ function installServer(): FakeServer {
         status: "ok",
         hasSecret: true,
         updatedAt: 1,
+        symbols: [],
       },
     ],
     bodies: [],
@@ -100,6 +102,13 @@ function installServer(): FakeServer {
     if (text) server.bodies.push(body);
     server.calls.push(`${method} ${url}`);
 
+    if (url.endsWith("/api/symbols")) {
+      return json([
+        { id: "EURUSD", name: "EURUSD", source: "oanda", market: "fx" },
+        { id: "GBPUSD", name: "GBPUSD", source: "oanda", market: "fx" },
+        { id: "ctrader:EURUSD", name: "EURUSD", source: "ctrader", market: "fx" },
+      ]);
+    }
     if (url.endsWith("/api/sources/kinds")) return json(server.kinds);
     if (url.endsWith("/api/sources") && method === "GET") return json(server.sources);
     if (url.endsWith("/api/sources") && method === "POST") {
@@ -112,6 +121,7 @@ function installServer(): FakeServer {
         status: "new",
         hasSecret: Boolean(body.fields && Object.keys(body.fields as object).length > 0),
         updatedAt: 2,
+        symbols: Array.isArray(body.symbols) ? (body.symbols as string[]) : [],
       };
       server.sources.push(created);
       return json(created);
@@ -123,6 +133,7 @@ function installServer(): FakeServer {
       if (typeof body.label === "string") row.label = body.label;
       if (typeof body.enabled === "boolean") row.enabled = body.enabled;
       if (body.fields) row.hasSecret = Object.keys(body.fields as object).length > 0;
+      if (Array.isArray(body.symbols)) row.symbols = body.symbols as string[];
       return json(row);
     }
     if (patched && method === "DELETE") {
@@ -262,6 +273,30 @@ describe("Settings → Sources", () => {
     const replaced = server.bodies.filter((body) => body.fields);
     expect(replaced.at(-1)?.fields).toEqual({ token: secret, account: "101-004-1-001" });
     expect(document.body.textContent).not.toContain(secret);
+  });
+
+  it("a source keeps its own symbol list (50.9)", async () => {
+    const server = installServer();
+    render(<DataSourcesTab />);
+    await screen.findByText("OANDA");
+
+    await userEvent.click(screen.getAllByRole("button", { name: /OANDA v20/ }).at(-1)!);
+    const search = await screen.findByLabelText("Symbol search");
+    // Nothing picked: the feed's defaults, not a stored empty list.
+    expect(screen.getByText(/the feed's defaults/)).toBeTruthy();
+
+    await userEvent.type(search, "GBP");
+    await userEvent.click(await screen.findByRole("button", { name: "Add GBPUSD" }));
+    expect(screen.getByRole("button", { name: "Remove GBPUSD" })).toBeTruthy();
+
+    await userEvent.type(screen.getByLabelText("API token"), "tok");
+    await userEvent.type(screen.getByLabelText("Account id"), "101-004-1-001");
+    await userEvent.type(screen.getByLabelText("Label"), "Practice");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(server.sources).toHaveLength(2));
+    const created = server.bodies.find((body) => body.kind === "oanda");
+    expect(created?.symbols).toEqual(["GBPUSD"]);
   });
 
   it("disables and deletes a row", async () => {

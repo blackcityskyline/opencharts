@@ -19,8 +19,10 @@ import {
   emptyFields,
   listSourceKinds,
   listSources,
+  listSymbols,
   patchSource,
   testSource,
+  type MarketSymbol,
   type Source,
   type SourceKind,
 } from "../../ocd/sources.ts";
@@ -34,6 +36,93 @@ const STATUS_STYLE: Record<string, string> = {
   failed: "text-red-500",
 };
 
+/** `EURUSD` out of `ctrader:EURUSD`, for the chip's text. */
+function shortName(id: string): string {
+  const [, body] = id.split(":");
+  return body ?? id;
+}
+
+/**
+ * The row's symbol list (docs/ROADMAP.md → 50.9): chips for what will stream,
+ * a search over the venue's own list, and nothing stored when it stays empty
+ * (the kind's defaults then apply). The server validates the final list and
+ * names the nearest symbol on a typo.
+ */
+function SymbolPicker({
+  kind,
+  symbols,
+  setSymbols,
+  universe,
+}: {
+  kind: SourceKind;
+  symbols: string[];
+  setSymbols: (value: string[]) => void;
+  universe: MarketSymbol[];
+}) {
+  const [query, setQuery] = useState("");
+  const rows = universe.filter((symbol) => symbol.source === kind.id);
+  const needle = query.trim().toLowerCase();
+  const matches = needle
+    ? rows
+        .filter(
+          (symbol) =>
+            symbol.id.toLowerCase().includes(needle) ||
+            symbol.name.toLowerCase().includes(needle),
+        )
+        .slice(0, 8)
+    : [];
+  const add = (id: string) => {
+    if (!symbols.includes(id)) setSymbols([...symbols, id]);
+    setQuery("");
+  };
+  return (
+    <div className="space-y-1 pt-0.5">
+      <span className="block text-[11px] text-muted-foreground">Symbols</span>
+      <div className="flex flex-wrap gap-1">
+        {symbols.map((id) => (
+          <button
+            key={id}
+            type="button"
+            aria-label={`Remove ${id}`}
+            onClick={() => setSymbols(symbols.filter((kept) => kept !== id))}
+            className="rounded bg-secondary px-1.5 py-0.5 text-[10px] text-foreground hover:bg-secondary/70"
+            title={`Remove ${id}`}
+          >
+            {shortName(id)} ×
+          </button>
+        ))}
+        {symbols.length === 0 && (
+          <span className="text-[10px] text-muted-foreground/70">
+            Empty: the feed&apos;s defaults.
+          </span>
+        )}
+      </div>
+      <input
+        aria-label="Symbol search"
+        placeholder="Search the broker's symbols"
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+        className="w-full rounded border border-border bg-background px-2 py-1 text-xs"
+      />
+      {matches.length > 0 && (
+        <div className="flex flex-wrap gap-1">
+          {matches.map((symbol) => (
+            <button
+              key={symbol.id}
+              type="button"
+              aria-label={`Add ${symbol.id}`}
+              onClick={() => add(symbol.id)}
+              className="rounded border border-border px-1.5 py-0.5 text-[10px] text-foreground hover:bg-secondary"
+            >
+              {symbol.name}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function KindForm({
   kind,
   label,
@@ -42,6 +131,9 @@ function KindForm({
   setEnvironment,
   fields,
   setFields,
+  symbols,
+  setSymbols,
+  universe,
   submitLabel,
   onSubmit,
   onCancel,
@@ -53,6 +145,9 @@ function KindForm({
   setEnvironment: (value: string) => void;
   fields: Record<string, string>;
   setFields: (value: Record<string, string>) => void;
+  symbols: string[];
+  setSymbols: (value: string[]) => void;
+  universe: MarketSymbol[];
   submitLabel: string;
   onSubmit: () => void;
   onCancel: () => void;
@@ -103,6 +198,12 @@ function KindForm({
           {field.help && <span className="block text-[10px] text-muted-foreground/70">{field.help}</span>}
         </label>
       ))}
+      <SymbolPicker
+        kind={kind}
+        symbols={symbols}
+        setSymbols={setSymbols}
+        universe={universe}
+      />
       <div className="flex items-center gap-2 pt-0.5">
         <button
           type="submit"
@@ -131,6 +232,8 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
   const [label, setLabel] = useState("");
   const [environment, setEnvironment] = useState("");
   const [fields, setFields] = useState<Record<string, string>>({});
+  const [symbols, setSymbols] = useState<string[]>([]);
+  const [universe, setUniverse] = useState<MarketSymbol[]>([]);
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState("");
@@ -181,6 +284,12 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
     setLabel("");
     setEnvironment(kind.environments[0] ?? "");
     setFields(emptyFields(kind));
+    setSymbols([]);
+    if (universe.length === 0) {
+      // The broker's universe is only needed once a form opens; a failed
+      // fetch leaves the search empty, never blocks the form.
+      listSymbols(baseUrl || undefined).then(setUniverse, () => undefined);
+    }
   };
 
   const closeForm = () => {
@@ -189,11 +298,12 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
     setLabel("");
     setEnvironment("");
     setFields({});
+    setSymbols([]);
   };
 
   const submit = async () => {
     if (!adding) return;
-    const body = { kind: adding.id, label, environment, fields: { ...fields } };
+    const body = { kind: adding.id, label, environment, fields: { ...fields }, symbols };
     try {
       await createSource(body, baseUrl || undefined);
       // Nothing typed survives a save: a secret is written once and shown never.
@@ -208,7 +318,11 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
   const replace = async () => {
     if (!replacing) return;
     try {
-      await patchSource(replacing.id, { fields: { ...fields } }, baseUrl || undefined);
+      await patchSource(
+        replacing.id,
+        { fields: { ...fields }, symbols },
+        baseUrl || undefined,
+      );
       closeForm();
       await load();
       setNote("key replaced");
@@ -227,6 +341,10 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
     setLabel(source.label);
     setEnvironment(source.environment);
     setFields(emptyFields(kind));
+    setSymbols(source.symbols ?? []);
+    if (universe.length === 0) {
+      listSymbols(baseUrl || undefined).then(setUniverse, () => undefined);
+    }
   };
 
   const toggle = async (source: Source) => {
@@ -358,6 +476,9 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
           setEnvironment={setEnvironment}
           fields={fields}
           setFields={setFields}
+          symbols={symbols}
+          setSymbols={setSymbols}
+          universe={universe}
           submitLabel={replacing ? "Replace key" : "Save"}
           onSubmit={() => void (replacing ? replace() : submit())}
           onCancel={closeForm}

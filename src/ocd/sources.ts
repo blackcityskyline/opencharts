@@ -37,6 +37,16 @@ export interface Source {
   status: string;
   hasSecret: boolean;
   updatedAt: number;
+  /** Terminal ids (`ctrader:EURUSD`); empty means the kind's defaults (50.9). */
+  symbols: string[];
+}
+
+/** One row of `/api/symbols`, cut to what the symbol picker reads. */
+export interface MarketSymbol {
+  id: string;
+  name: string;
+  source: string;
+  market: string;
 }
 
 export interface Probe {
@@ -52,6 +62,8 @@ export interface SourceBody {
   enabled?: boolean;
   /** Replaces the whole field object; omitted leaves the stored one alone. */
   fields?: Record<string, string>;
+  /** Replaces the whole list; `[]` means the kind's defaults (50.9). */
+  symbols?: string[];
 }
 
 /** The server's own message, never a credential: it is what the screen shows. */
@@ -101,6 +113,11 @@ export async function patchSource(
 
 export async function deleteSource(id: string, baseUrl = ocdBaseUrl()): Promise<void> {
   await call<{ ok: boolean }>(`${baseUrl}/api/sources/${id}`, { method: "DELETE" });
+}
+
+/** The broker's whole tradable universe, for the symbol picker (50.9). */
+export async function listSymbols(baseUrl = ocdBaseUrl()): Promise<MarketSymbol[]> {
+  return call<MarketSymbol[]>(`${baseUrl}/api/symbols`);
 }
 
 export async function testSource(id: string, baseUrl = ocdBaseUrl()): Promise<Probe> {
