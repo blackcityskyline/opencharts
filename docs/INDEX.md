@@ -35,6 +35,7 @@ Updated 2026-12-11. Read this first; everything else is linked from here.
 | 63 | data providers: Hyperliquid, Lighter, Exness (own account), US stock data decision | written, after the spike 63.1 |
 | 64 | AI and MCP additions: chart state for agents, playbook, accepted not filled, quotas, safe writes, alert previews | written, extends 51 |
 | 65 | historical data contour: Dukascopy and Databento imports, history store, instrument mapping, an honest seam, quality report | written, starts with the spike 65.1 |
+| 66 | outbound proxy support: profiles, one connection factory, tunnelled cTrader, failure policy | written, early (after 53, before 63) |
 | 62 | automations: rules (trigger, conditions, actions), dry run first, runtime, API and MCP, simulation | written, after M1 |
 | 57 | real cTrader orders, reconciliation, copy, exposure | after milestone M1 |
 

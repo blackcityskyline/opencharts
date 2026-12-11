@@ -3052,3 +3052,45 @@ Databento is postponed until the owner has a payment card; steps 65.4 and 65.6 a
   M1 through `history_read` only, and every experiment record stores the dataset hash and the source names of what it
   read. Tests: a rerun with the same hash reproduces a fixture result, changing a source changes the hash and the record
   says so. — `feat(ocd): backtests and statistics read the history store`
+
+## 66. Outbound proxy support in the core (owner's request, 2026-12-12)
+
+Reason: a provider, a broker, a prop firm or a Telegram endpoint may become unreachable from the box (a block, a routing
+problem, a region rule). The fix must be a setting, not a code change. Principles: **one place builds every outbound
+connection**; a proxy is chosen per source and per account, with a global default; credentials live in the secrets store;
+nothing falls back to a direct connection unless the owner said so, because for a trading connection a silent change of
+exit address can be an account-risk of its own. Priority: early, after 53.x (backups) and before the data providers of 63.
+
+- [ ] **66.1** Proxy profiles in the registry: `proxies(id, owner, name, kind, host, port, username, password_ref,
+  created_at)` with `kind` = `http` (CONNECT), `socks5`, `socks5h` (the name is resolved by the proxy, so no DNS leak);
+  the password goes to the secrets store like any other secret and never appears in an API answer, a log, a URL in an error
+  message or a diagnostics file. `/api/proxies` (list without secrets, create, update, delete, **test**), a Sources-tab
+  section "Proxies" in the UI. The test connects through the proxy to a host the user names (by default the host of the
+  source it is attached to), reports success, the time to connect and the error class, and never calls a third-party "what
+  is my address" service unless the owner types that address himself. Tests: a secret never leaves the store, an unknown
+  kind is a 400 naming the field, the test reports a refused connection and a wrong password with different messages. —
+  `feat(ocd): proxy profiles and test`
+- [ ] **66.2** One connection factory. Every outbound HTTP, WebSocket and push call in `ocd` (OANDA, Binance, Bybit,
+  Hyperliquid, Lighter, Exness, the calendar fetch, Telegram, Web Push, outgoing webhooks of 62.4, update checks) gets its
+  client from one factory that takes the **source or account id** and returns a client routed by that row's `proxy_id`
+  (`null` = the global default, `direct` = no proxy). The standard environment variables `ALL_PROXY` and `NO_PROXY` are only
+  a seed for the global default at first run, like other seeds. A CI check fails when code outside the factory builds a
+  client directly. Tests: a source with a proxy reaches a local test host only through the local test proxy, a source set
+  to `direct` ignores the default, the CI check catches a direct client in a fixture file. —
+  `refactor(ocd): one outbound connection factory with proxy routing`
+- [ ] **66.3** Raw connections: the cTrader feed (JSON over TLS on a plain TCP port) and any later raw socket go through the
+  same factory using SOCKS5 or HTTP CONNECT, with TLS started **after** the tunnel is up and the server name checked
+  against the real host, not the proxy. Tests against a local SOCKS5 and a local CONNECT proxy with a fake TLS server:
+  the handshake succeeds through each, a certificate for the wrong name is refused. — `feat(ocd): tunnelled raw connections`
+- [ ] **66.4** Failure policy and visibility. A source or account whose proxy fails shows the state `proxy_error` with the
+  class of the error and **never** switches to a direct connection by itself; a per-row option `fallback: direct`
+  exists, is off by default, and cannot be turned on for a trading account without the PIN. Reconnect with backoff, the
+  state goes into the notifications and the heartbeat of 53.5, the Sources tab shows which proxy each source uses and its
+  last test. Tests with a proxy that dies in the middle of a stream: the state changes, no direct request is made, a source
+  with the fallback on switches and says so in the log. — `feat(ocd): proxy failure policy and status`
+- [ ] **66.5** Safety, audit and documentation: setting or changing a proxy on a **trading** account needs the PIN and writes
+  an audit row; the UI warns, in plain words, that some firms treat a changed connection address as a rule matter and that
+  using a proxy to get around a provider's regional restriction may break that provider's own terms, which the terminal
+  neither checks nor decides. `docs/PROXY.md`: profile fields, routing rules, a worked example with a proxy on a small server
+  of his own, what is logged (never credentials). Tests: a PIN-less change on a trading account is refused, the audit row has
+  no secret, the docs example validates against the schema. — `feat(ocd): proxy audit, warnings and docs`
