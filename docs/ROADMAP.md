@@ -2449,3 +2449,14 @@ result shows its sample size.
   median adverse excursion, median extension, sweep rate) with a shape chart. MCP tool
   `window_stats` for the agent. Tests on real components: empty sample, tiny sample warning,
   filter by event. — `feat(ui): window statistics`
+- [ ] **58.5** Hypothesis tests done properly (the method of a published gap-fill study, read on
+  2026-12-11, taken as a model, its numbers not as facts): every "does X happen" statistic
+  (a gap closes, a level is touched, a sweep reverses) is reported as count and percentage,
+  **against a control** (the same distance on the other side, the "mirror level", or a random
+  start time) with the difference in percentage points and whether it is within chance;
+  results are **normalised by ATR** (gap size in ATR bands) because raw pips mix regimes; days
+  with less than a configurable share of their minutes present (default 80%) are excluded and
+  counted; the last year can be held out from the rules (56.10); a same-minute stop and target
+  counts as a stop. Tests: the control uses the same sample days; the exclusion count matches
+  the fixture; a fixture with a planted effect shows a large difference and one without shows
+  none. — `feat(ocd): hypothesis statistics with control and atr bands`
