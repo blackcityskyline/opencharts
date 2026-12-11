@@ -2554,8 +2554,9 @@ site's own tables are not copied, every study states its own sample, control and
 Source of the method: `docs/RESEARCH_BIASMACHINE.md` (the agent's analysis of a third-party research
 product, plus the owner's page captures). **Rule: the document is a method reference. No code, text, table
 layout, constants copied as such, and no data from that product enter this repository; every definition below
-is ours and is tested against our own fixtures. No automated access to that site, ever** (the owner's account
-was flagged for abuse once; an automated client is also against that site's rules).
+is ours and is tested against our own fixtures. No login, cookies, tokens or `/api/*` of that site from a script
+or an agent, no automation of its paid sections** (the owner's account was flagged once). Its public pages may be read
+slowly by hand or in a browser; see `docs/PIPELINE.md`.
 
 What the product does, in our words: it never predicts. It counts **conditional frequencies**: when an event
 happens (a pool's high or low is swept), how often an outcome follows within a window, in how many cases and on how many
@@ -2564,6 +2565,38 @@ distinct days. Three outcome types: **return** (price pulls back a distance R ag
 (the full high-low over a window stays within a size). Distances are percents of one price fixed at the event
 (New York midnight, "NYM"); extra conditions never restart the clock. The numbers on the chart ("66-69%",
 "577 cases", "until 20:22") are such frequencies for the matching cohort.
+
+Confirmed from the public pages (read 2026-12-11, no login), restated in our words; what is still unknown is listed
+last and must not be guessed in code:
+
+- A range such as "66-69%" is **not** a confidence interval and not a spread over years: its width is the share of
+  cases whose outcome stayed unknown (the minute data could not decide). The low end counts unknown as a miss, the
+  high end as a hit. This is exactly our `hit / total` and `(hit + unknown) / total` of 60.5. The numbers are the
+  frequencies of the research version at the moment the scenario appeared and are **not recomputed while the
+  move develops**. A separate display setting ("uncertainty band, plus or minus N points") only changes how the
+  reader colours the numbers.
+- A cohort is "the same situation": same asset, same pool (window and side), same formation hours and sweep hours,
+  first or repeated sweep, plus optional filters (weekday, month, year, event type). The deadline of a scenario is the
+  observation window from the sweep minute (default 90 minutes, engine range 15-180): sweep at 19:43 means "until 21:13".
+- Percent distances are measured **from the swept level**, not from the New York midnight price and not from the
+  entry. A worked example uses entry at the swept level in the direction of the more frequent outcome, a stop beyond
+  the level at a distance that "70% of excursions did not reach" (usually 0.2-0.3%), two targets at 0.1% and 0.3%
+  with half the size each. When stop and target are touched in the same minute, the stop counts. No spread or
+  commission in these examples. This matches our same-minute rule of 60.4/60.5.
+- "Range up to 0.5%" is its own outcome type (the full high-low of the window), so it must not be added to the
+  pullback and continuation probabilities; it overlaps with small moves in both directions.
+- The daily "worked / did not work" reports mean "the historically more frequent outcome happened", never profit.
+  Weekly totals just add days and assets, nothing is selected, and there is no comparison to a base rate except one
+  separate "myth check" against a mirrored level (52/48 after an Asia sweep against 50/50 for a random level). Our
+  60.11 goes further: forward scoring with a base rate and a Brier score.
+- Limits they state themselves: typical spread charged once per trade and wider in reality at a session open (so
+  results are flattering); the latest year was kept out of rule selection; an "80% rule" hit 46-54% in practice;
+  small samples are unreliable; "probability of the outcome" is not "probability of making money".
+- **Unknown, to be decided by us and written down in 60.6 and 60.10 instead of copied:** the default uncertainty
+  band (fixed or sample-size based), what the targets TP1-TP4 on the chart are, the exact rule for choosing the
+  "seven past days" and handling of holidays, the default filter set of a live cohort, the metric behind "up to five
+  scenarios" and "strongest", what the ninth research topic "state assessment" computes, how many years the shuffled
+  virtual market uses and how its random pieces are cut, and whether weekly reports are normalised to a base rate.
 
 - [ ] **60.1** Spike, report only: **M1 history 2020 to now for the owner's assets** (US100, US500, DAX, gold,
   EURUSD, GBPUSD and the crypto he uses). What cTrader trendbars give per symbol (depth, rate limit),
