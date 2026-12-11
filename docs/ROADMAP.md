@@ -2994,7 +2994,13 @@ Databento is postponed until the owner has a payment card; steps 65.4 and 65.6 a
   difference adjustment) with the adjustment factors kept so the series can be rebuilt; the series name says it is a
   future, and a futures chart is a separate instrument in the symbol list that never stands in for the CFD (owner's rule). Tests: a roll on a fixture changes the series by the stated adjustment and the raw rows stay, switching the rule
   rebuilds, a CFD request never returns a future. — `feat(oc-core): instrument mapping and continuous futures`
-- [ ] **65.7** The seam: one reader `history_read(symbol, tf, from, to, mode)` with modes `single` (one source, the
+- [ ] **65.7a** Dataset kinds (owner's rule): every history series carries `kind = live_extendable | backtest_only`.
+  Futures history from the one-off pull (65.5) is `backtest_only`: it is read by the backtest, the statistics and the
+  scenario engines and may be opened as a static chart, but it has **no live counterpart, no seam and never appears
+  as a live feed**; only series with a live feed of the same instrument (for example Dukascopy against cTrader or OANDA
+  CFD) are `live_extendable` and can use `composite` mode of 65.7. Tests: `composite` on a `backtest_only` series is a
+  clear 400, the symbol list marks the kind. — `feat(ocd): history dataset kinds`
+- [ ] **65.7** The seam (only for `live_extendable` series): one reader `history_read(symbol, tf, from, to, mode)` with modes `single` (one source, the
   default, never mixed), `composite` (older range from the history store, newer from the live archive). In `composite`
   the seam time is the first moment where the live archive is complete, the **offset between the two sources is measured on
   the overlap** (median and 95th percentile of the difference over up to five days) and shown; an optional offset
