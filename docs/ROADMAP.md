@@ -2701,3 +2701,130 @@ last and must not be guessed in code:
   of that day, and synthetic years made of real days of the same month and weekday in random order for strategy
   robustness (an addition to 56.10). Tests: a shuffled year contains each day once, keeps each day's minutes in order,
   and is reproducible by seed. — `feat(oc-core): blind replay and shuffled history`
+
+## 61. UI pass: minimal terminal, themes, layouts, hotkeys (planner, 2026-12-11)
+
+Owner's rule: features first, UI second; but "fast trade management by hotkeys" and "chart tools without bugs"
+are part of milestone M1, so steps 61.1-61.5 belong to M1 and the rest follows it. Facts come from the audit
+`docs/diagnostics/2026-12-ui-audit/README.md` (33.1): on a 1440x900 screen the empty terminal shows 54 controls, 49 of
+them under 32 px and 42 texts under 12 px; below the desktop breakpoint (390 px) there is no watchlist panel at all.
+Principles: the chart is the product, everything else hides; one neutral grey default without red and green on order
+buttons; every action is a registered command (44.1) so hotkeys, palette, MCP (51.x) and the later vim mode share
+one list; no new key handler outside the registry. `ChartPanel.tsx` changes stay limited to mounting points.
+
+- [ ] **61.1** Tokens and the neutral default. Every colour, radius, spacing step and font size comes from one token
+  file (`src/styles/tokens.ts` or the existing theme object of 7.x); no hex colour literal outside it and the theme
+  files. The default theme is grey; order buttons and risk bar use neutral tokens plus an accent, the long and short
+  colours are optional per theme. Tests: a script test fails when a hex literal appears in `src/components` or
+  `src/pages` outside an allow-list; a theme swap changes the computed colour of the order bar and the legend in
+  a Playwright test. — `refactor(ui): colour tokens only, neutral default`
+- [ ] **61.2** Panels hide, the chart stays. Header, side panel, bottom panel, risk bar, legends and clock each have a
+  visibility command (`ui.panel.<name>.toggle`) and a persisted state; one command `ui.zen` (default `Shift+Z`)
+  hides everything except the chart and the crosshair readout and restores the previous state on a second press;
+  below the desktop breakpoint the watchlist opens as a drawer (the audit found it missing at 390 px). Tests on the
+  real shell: zen hides and restores, a persisted state survives reload, the drawer opens at 390 px and lists the
+  watchlist. — `feat(ui): hideable panels, zen mode, watchlist drawer on narrow screens`
+- [ ] **61.3** Size floor. Text is at least 12 px everywhere except tick labels on the axis; mouse targets at least
+  24 px high (touch 40 px) for anything the user clicks more than once a day: timeframe, symbol, tools, order buttons,
+  panel tabs; list rows may stay compact when the whole row is the target. Counted by a Playwright test over the
+  eight screens of 33.1 with the numbers stored in `docs/diagnostics/ui-floor.json`: **no screen may get worse**, the
+  numbers must go down step by step. Tests: the counter itself on a fixture page; a regression fails the e2e job of
+  54.x. — `feat(ui): text and target size floor with a regression counter`
+- [ ] **61.4** Trade hotkeys (M1). Registered commands with default keys, all remappable, all shown as hints on the
+  buttons they belong to: `trade.market` (W) and `trade.limit` (Q) already exist; add `trade.close_all` (current
+  symbol), `trade.close_half`, `trade.stop_to_break_even`, `trade.cancel_orders` (current symbol), `trade.flatten`
+  (every position of the selected accounts), `trade.reverse`, `trade.risk_up` and `trade.risk_down`. Rules: on
+  `paper` accounts they run at once; on a real account `flatten` and `reverse` ask for one confirmation Enter-key
+  press that expires in 3 seconds, the others run at once, all go through the same guards as 44.2 and write an audit
+  row. A key in a text field does nothing. Tests on the real components with a fake store: each command calls the
+  right route with its idempotency key; a held key does not repeat an order; the confirmation expires; the hint
+  follows a remapped key. — `feat(ui): trade management hotkeys`
+- [ ] **61.5** Hotkey editor. A settings screen listing every command with its key, a search box, rebind by pressing
+  keys, conflicts shown and refused, reset one or all, export and import as JSON, up to three named profiles
+  (for example "scalp" and "review") switched by a command. Tests: a rebind persists, a conflict is refused with the
+  name of the other command, an imported file with an unknown command is rejected naming it, a profile switch
+  changes the active map. — `feat(ui): hotkey editor and profiles`
+- [ ] **61.6** Drawing toolbar as split buttons. Each group (lines, fib, shapes, text) is one button that repeats its
+  last tool plus a small arrow that opens the rest; the toolbar can sit left or top and hide; a tool has a command id
+  and an optional key; `Ctrl` plus right click multi-selects drawings, `Delete` removes the selection, `Escape`
+  leaves the tool. Tests: choosing from the arrow changes the button face, a multi-selection moves and deletes as one
+  undo step. — `feat(ui): drawing toolbar split buttons and multi-select`
+- [ ] **61.7** Layouts of 1 to 16 charts. A layout is data (grid cells with sizes) saved by name; each cell holds a chart
+  with its own symbol and interval; sync switches per layout: symbol, interval, crosshair, visible time range, replay
+  cursor (already recorded in 34.x as mounting one chart, so this step adds the host, not a second chart engine).
+  Tests: switching a layout keeps each chart's symbol; the crosshair sync moves in the others; a saved layout restores
+  after reload. — `feat(ui): chart layouts and sync`
+- [ ] **61.8** Tiling of panels and charts (dwindle, master, scrolling) as presets on top of 61.7, switched by command,
+  every cell resizable with keyboard and mouse. Tests: each preset places N cells without overlap and with no
+  gap larger than the gutter; resize keeps the minimum cell size. — `feat(ui): tiling presets`
+- [ ] **61.9** Themes as data. Each theme is one JSON file of tokens (chart, panels, accents, optional long/short
+  colours) loaded from `src/themes/*.json` and from the user's own folder on the server; the first batch is the
+  neutral default, a light one, and the named set the owner chose (Catppuccin, Tokyo Night, Gruvbox, Nord, Dracula,
+  Solarized, One Dark, Rose Pine, Everforest, Kanagawa, Monokai, Ayu, GitHub, Material, Nightfox; **the final list
+  is confirmed by the owner before this step**). Tests: every theme passes an automatic contrast check (text on
+  background at least 4.5:1, grid visible against background), a broken theme file is rejected with the key name.
+  — `feat(ui): themes as data with a contrast check`
+- [ ] **61.10** Candle types by data: bars, candles, hollow, line, area, Heikin Ashi, Renko, range; footprint and TPO
+  appear only where tick data exist for the symbol. Tests: each type draws the same fixture with the expected
+  count of primitives; a type without data is not offered. — `feat(ui): chart types`
+- [ ] **61.11** (last, only after the owner asks) Vim-style key mode: a mode toggled by a key where single keys run
+  commands from the registry (panes, timeframe, symbol, tools, trade commands), a visible mode indicator, no key
+  handler outside the registry. Tests: mode on and off, a mapped single key runs its command, the mode never
+  captures keys inside text fields. — `feat(ui): key mode`
+
+## 62. Automations: trigger, conditions, actions (design: `docs/PRODUCT_ROADMAP.md`, phase 6)
+
+A rule is JSON: **trigger -> conditions -> actions**, executed on the server 24/7, written by the owner by hand or
+by an AI agent. Safety first: a new rule is created **disabled**, runs as a **dry run** (logs what it would do)
+until the owner enables it, has limits and a firing log from the start, and any action that moves money goes through
+the same gate as agent trading (51.6 and 51.9), never a weaker path. Every action is a command of the registry
+(51.1), so what a rule can do is exactly what the capability table allows.
+
+- [ ] **62.1** Rule format in `oc-core::automation`: `{id, name, version, enabled, mode: dry|live, trigger, conditions,
+  actions, limits}`; unknown fields, unknown trigger or action kinds and actions that need a scope the rule does
+  not have are errors naming the field; a JSON Schema is generated and published with the OpenAPI document; rules
+  are versioned and an old version loads through a migration. Tests: valid and invalid fixtures, a migration, the
+  schema accepts every example of 62.8. — `feat(oc-core): automation rule format and validator`
+- [ ] **62.2** Triggers as a pure evaluator (events in, matches out, no clock inside): alert fired; price crosses a level;
+  bar close on a symbol and interval; indicator signal from the SDK; economic calendar event (from N minutes before to
+  N minutes after, with impact filter); trade event (opened, closed, stop hit, take hit, plan step done); session
+  event (open, close, from 38.x); schedule (cron expression with a time zone, DST aware). Tests with scripted event
+  streams: each trigger fires once, a DST day schedule fires at the right local time, a calendar window opens and
+  closes. — `feat(oc-core): automation triggers`
+- [ ] **62.3** Conditions: comparisons on price, indicator values, spread, time of day, weekday, session, open
+  positions and their count and risk, account equity and drawdown, the state of the kill switch; all, any and not
+  combinators; evaluated on the event's snapshot, not on a later read. Tests: each condition on a fixture, nested
+  combinators, a missing value means the condition is false and is logged as such. — `feat(oc-core): automation conditions`
+- [ ] **62.4** Actions: `notify` (the existing channels: Telegram, Web Push), `journal.tag` and `journal.note` on a
+  trade, `screenshot` (saved to the journal of the trade or the day), `webhook` (outgoing, signed with HMAC, private
+  and local addresses refused, timeout and size limit), `order` and `close` and `move_stop` (paper accounts and Paper
+  Lab accounts by default; real accounts only through 51.6 with the account's `trading_enabled` and caps), `script`
+  (SDK script in the QuickJS runtime with a time limit). Every action returns a result stored in the firing log.
+  Tests: each action with a fake backend; a webhook to a private address is refused; an order action on a real
+  account without the gate is refused with its own code. — `feat(ocd): automation actions`
+- [ ] **62.5** Runtime in `ocd`: events from the tick bus, the alert engine, the calendar, the trade stream and a
+  scheduler feed the evaluator; per rule limits (cooldown, fires per hour and per day, concurrent runs); an
+  idempotency key per firing so a restart or a replayed event never doubles an action; the global kill switch and
+  maintenance mode stop all `live` rules; a failing action is retried a limited number of times and then pauses the
+  rule and notifies the owner; every firing, skip (with the reason) and dry run is written to an append-only log. State
+  survives restarts. Tests with a scripted bus: cooldown, hourly cap, a restart in the middle without a repeated
+  action, kill switch stops live rules, a failing webhook pauses the rule. — `feat(ocd): automation runtime and firing log`
+- [ ] **62.6** API and MCP: `/api/automations` (list, create, update, enable, dry-run once, delete, firings) with
+  token scopes (`read` lists, `journal` manages rules whose actions are only notify and journal, `trade` is needed
+  for any money action); MCP tools `automation_list`, `automation_create_draft`, `automation_explain`,
+  `automation_firings`; **a rule created by an agent is always a disabled draft** and enabling a rule with a money
+  action on a real account needs the owner's personal confirmation in the UI, impossible with an MCP token.
+  Tests: scope matrix, an agent-created rule arrives disabled, enabling through an MCP token is refused for a money
+  rule. — `feat(ocd): automation api and mcp tools`
+- [ ] **62.7** Backtest of a rule: `POST /api/automations/:id/simulate {from, to}` runs the rule over stored archive
+  events (candles, calendar, recorded trade events) in dry mode and returns the list of firings it would have made and
+  their count per day, no real action and no look-ahead; the same run is available as an MCP tool. Tests on a fixture
+  archive: the count and times match a hand calculation, no future event is visible, a rule with a schedule trigger
+  simulates across a DST change. — `feat(ocd): automation simulation over the archive`
+- [ ] **62.8** Screen and examples. A rules screen (lazy chunk): list with enabled, mode and last firing, a JSON editor
+  with live validation messages, a "dry run now" button, the firing log with filters and the simulation of 62.7; no
+  visual rule builder yet. Documentation `docs/AUTOMATIONS.md` with six tested examples: calendar red news (notify and
+  tighten stops on paper), flatten on a Paper Lab account at session end, screenshot at a session open, alert tags the
+  open trade in the journal, a daily summary message, a drawdown guard that pauses a Paper Lab account. Tests: each
+  example validates and simulates on a fixture; the screen renders errors of an invalid rule at the right line.
+  — `feat(ui): automation rules screen and examples`

@@ -31,7 +31,8 @@ Updated 2026-12-11. Read this first; everything else is linked from here.
 | 54 | test round 1 (regression ledger, browser e2e, contracts, property tests) | after 52, 51 |
 | 56 | backtest: stepping, cost profiles, runner, experiment records, robustness | then |
 | 58, 59, 60 | candle anatomy and news statistics; studies engine; sweep scenarios with live overlay and forward scoring | then |
-| (not written) | UI pass: minimal layout, themes, tiling, toolbar, hotkeys | to write |
+| 61 | UI pass: tokens and neutral theme, hideable panels, size floor, trade hotkeys (M1), then layouts, tiling, themes, key mode | written, 61.1-61.5 belong to M1 |
+| 62 | automations: rules (trigger, conditions, actions), dry run first, runtime, API and MCP, simulation | written, after M1 |
 | 57 | real cTrader orders, reconciliation, copy, exposure | after milestone M1 |
 
 ## Milestone M1 ("Lab")
