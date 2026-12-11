@@ -2469,7 +2469,9 @@ counted over years of history against a control, and read as numbers. He can run
 **and write his own criteria**. The ideas are generic market concepts; the wording and the
 site's own tables are not copied, every study states its own sample, control and holdout.
 
-- [ ] **59.1** Design document `docs/STUDIES.md` plus a JSON schema `studies.schema.json`. A
+- [ ] **59.1** `docs/STUDIES.md` already holds the method and the twelve study sheets (read from a published
+  study set on 2026-12-11); this step adds the JSON schema `studies.schema.json` and the spec chapter to it, and
+  checks every primitive against section 3 and 4 of that document. A
   **study spec** has: `scope` (symbols, date range, time zone with DST, a session calendar, days
   to skip, minimum share of minutes present), `levels` (named references: prior day high, low,
   close, session open, a window's high/low such as the opening range of N minutes, the Asian
@@ -2482,7 +2484,8 @@ site's own tables are not copied, every study states its own sample, control and
   the costs of 56.6, a same-minute stop and target counts as a stop), `control` (mirror
   level, random time, or none), `split` (by year, holdout year hidden from rule tuning). Examples
   for each primitive. No code. — `docs(studies): study spec and schema`
-- [ ] **59.2** The study engine in `oc-core` (pure, deterministic; TS twin only if a spike
+- [ ] **59.2** The study engine in its own crate `oc-studies` (pure, deterministic, no I/O; depends on `oc-core`, see
+  `docs/STUDIES.md` section 2; TS twin only if a spike
   shows the UI needs it): evaluates a spec over the M1 archive day by day with the stepping engine of
   56.3 (nothing after the cursor is visible), returns per-sample records (day, trigger time,
   values) and the aggregates. Primitives: level providers, trigger detectors (cross, touch, break,
