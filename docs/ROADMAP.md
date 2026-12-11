@@ -2460,3 +2460,77 @@ result shows its sample size.
   counts as a stop. Tests: the control uses the same sample days; the exclusion count matches
   the fixture; a fixture with a planted effect shows a large difference and one without shows
   none. — `feat(ocd): hypothesis statistics with control and atr bands`
+
+## 59. Studies: situation statistics with your own criteria
+
+Goal (owner, 2026-12-11): a system like the market-profile study pages he reviewed: a **situation**
+(a gap at the open, a break of the first 15 minutes, a sweep of the previous high, ...) is defined,
+counted over years of history against a control, and read as numbers. He can run the ready studies
+**and write his own criteria**. The ideas are generic market concepts; the wording and the
+site's own tables are not copied, every study states its own sample, control and holdout.
+
+- [ ] **59.1** Design document `docs/STUDIES.md` plus a JSON schema `studies.schema.json`. A
+  **study spec** has: `scope` (symbols, date range, time zone with DST, a session calendar, days
+  to skip, minimum share of minutes present), `levels` (named references: prior day high, low,
+  close, session open, a window's high/low such as the opening range of N minutes, the Asian
+  range, the Initial Balance, ATR(n) of days, optional volume-profile levels POC/VAH/VAL only where
+  the feed has volume, the result flagged), `trigger` (what defines the situation and its time:
+  gap of size in ATR bands at the open, first cross of a level, break of a range, a sweep = break
+  then return, a news event from the calendar), `filters` (weekday, month, gap band, news
+  day or not, previous outcome), `outcome` (reach a level within a window; maximum favourable
+  and adverse excursion from a reference; time to event; result in R of a rule-defined trade with
+  the costs of 56.6, a same-minute stop and target counts as a stop), `control` (mirror
+  level, random time, or none), `split` (by year, holdout year hidden from rule tuning). Examples
+  for each primitive. No code. — `docs(studies): study spec and schema`
+- [ ] **59.2** The study engine in `oc-core` (pure, deterministic; TS twin only if a spike
+  shows the UI needs it): evaluates a spec over the M1 archive day by day with the stepping engine of
+  56.3 (nothing after the cursor is visible), returns per-sample records (day, trigger time,
+  values) and the aggregates. Primitives: level providers, trigger detectors (cross, touch, break,
+  sweep, gap), outcomes (reach within window, excursions, time-to, trade result). Fixtures with
+  hand-computed days for each primitive, including a gap day, a DST day, a day with missing minutes
+  and a sweep that returns. — `feat(oc-core): study engine and primitives`
+- [ ] **59.3** Statistics for studies (this is where 58.5 lives; implement once): counts and
+  percentages with a Wilson interval, the **difference to the control in percentage points and
+  whether it is within chance**, ATR bands, by year, holdout shown separately, exclusions counted,
+  sample size next to every number; a trade-type outcome reports expectancy and the
+  distribution of R with the costs. Tests: a planted-effect fixture is detected, a no-effect
+  fixture is not (control within interval); the interval matches a hand computation; bands
+  partition the sample. — `feat(oc-core): study statistics with control`
+- [ ] **59.4** Server: studies are files `lab/studies/<name>.json` in the git repository of
+  56.8; a run is a job on the queue of 56.7 and an experiment record (spec hash, data range,
+  result hash); results are cached by (spec hash, data range) and reused until the archive or
+  calendar changes; endpoints `GET/PUT /api/studies`, `POST /api/studies/:name/run`, results
+  and the sample list. Tests: the same spec and data give the same result hash; an archive change
+  invalidates only the affected cache; a spec with a holdout hides it from `run` unless asked. —
+  `feat(ocd): studies as files and cached runs`
+- [ ] **59.5** Your own criteria in code: `defineStudy({ levels, trigger(day, ctx), outcome(sample,
+  ctx) })` on the SDK of section 30, run in the sandbox with a helper library (levels, ATR, windows,
+  calendar queries, sizing); the host refuses reads after the cursor (as in 56.5) and counts
+  samples so a runaway criterion is stopped by the job limits. A JS study yields the same record shape
+  and goes through 59.3. Tests: a JS study equal to a spec study gives identical aggregates; reading
+  the future throws; the time limit stops an infinite loop. — `feat(sdk): custom studies in js`
+- [ ] **59.6** The Studies screen: the library, a builder form for specs (scope, level, trigger, filters,
+  outcome, control) without writing JSON, an editor for JS studies, and a result view as tables:
+  count and percent against the control, ATR bands, by year, the holdout column, the sample size
+  and a data-quality line (days excluded). Each sample day links to the chart at that date with the
+  level drawn and offers its screenshot; export to CSV and markdown (Obsidian). Tests on real components:
+  the form produces a valid spec, a tiny sample shows a warning, clicking a sample opens the chart at its
+  time. — `feat(ui): studies screen`
+- [ ] **59.7** Starter library, each written as a spec in our own words with its own sample, control
+  and holdout: distance from the open by session in ATR parts; gap fill (with POC only where the feed
+  has volume); the 80% rule; direction of the first 30 minutes against the day; break of the first
+  15 minutes with and without costs; Asian range breakout into Europe; sweeps of the first level
+  crossing; how far through its ATR a day gets by hour; Initial Balance (first hour range) broken or
+  not and when; prior day high or low taken; return to the day's open. Each study lists the
+  symbols it was run on and says plainly when the sample is too small. Report with numbers as
+  NOT MEASURED where history is shorter than the study needs. — `feat(studies): starter library`
+- [ ] **59.8** MCP and CLI: `study_list`, `study_describe` (the schema and examples, so an agent writes
+  specs itself), `study_run`, `study_result`, `study_compare` with agent quotas and audit (51.5), the
+  resource `ocd://study/{name}/result`, and the prompt `draft_study(idea)`; `ocd-cli study run`. Tests:
+  an invalid spec is refused with the schema path of the error; a quota refusal; the CLI and the box
+  agree on a fixture. — `feat(ocd): studies through mcp and cli`
+- [ ] **59.9** From a study to a strategy: "Make a strategy" turns the trigger and a chosen exit rule
+  into a strategy skeleton of 56.5 that runs in the backtester with the costs of 56.6 and the
+  holdout rules of 56.10, so a situation that looks promising is tested as a trade rather than argued.
+  Test: the skeleton's trades are exactly the study's trigger samples with the rule's exits. —
+  `feat(sdk): study to strategy`
