@@ -2898,6 +2898,17 @@ source name, depth of history, type of volume.
   their costs as found, so the question is not reopened every month; the UI always names the feed and the type of volume
   of any stock source. — `docs(data): decision on us stock data`
 
+- [ ] **63.7** Spike, report only, **later (after milestone M1)**: is real-time CME futures data realistic for this terminal.
+  Questions: (1) the exchange's own fees for a **non-professional** who only **displays** data to himself (per exchange,
+  per month, Level 1 and depth) and what proves non-professional status; (2) which licensed vendors give an API a private
+  terminal can use (Databento live, a flat-rate vendor, a broker API such as Tradovate or Rithmic) with price, the account
+  minimum and the approval a private app needs; (3) the dividing line between **display** and **non-display** use: our
+  server also evaluates alerts, scenarios and automations on the stream, which may count as non-display and need a separate
+  licence per application, so ask the vendor and the exchange's data desk **in writing** and quote the answer in the report;
+  (4) total monthly cost for the owner's three instruments (NQ, ES, one metal or currency future) in the display-only
+  design and in the design with alerts. Output `docs/spikes/cme-realtime.md` with a go, no-go or later, and the owner
+  decides. Until then futures are history only (65.5) and live work uses the CFD feeds. — `docs(spikes): cme real-time data`
+
 ## 64. AI and MCP additions from the charting.com review (planner, 2026-12-11)
 
 Source: `chartingcom/A-ai-integration.md`. Their assistant wraps deterministic tools; the weak spots they leave open are
