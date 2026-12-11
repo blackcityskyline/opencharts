@@ -81,6 +81,12 @@ impl PaperDesk {
             .insert(id.to_owned(), Arc::new(Mutex::new(broker)));
     }
 
+    /// Drop a cell whose account no longer exists (a create rolled back by the
+    /// lab quota, 52.6): the id is never reused, so the cell would only leak.
+    pub async fn forget(&self, id: &str) {
+        self.inner.lock().await.remove(id);
+    }
+
     async fn all(&self) -> Vec<(String, Arc<Mutex<PaperBroker>>)> {
         self.inner
             .lock()

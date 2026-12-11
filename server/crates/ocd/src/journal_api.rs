@@ -229,7 +229,7 @@ async fn load(pool: &SqlitePool, id: &str) -> Result<Option<TradeView>, ApiError
     Ok(Some(view))
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TradeQuery {
     /// Comma-separated account ids.

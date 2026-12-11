@@ -249,6 +249,11 @@ fn tools() -> Vec<Tool> {
             description: "One journal trade with its fills, notes, tags and attachment list.",
             schema: id_schema,
         },
+        // ponytail: a `journal` token reads every account's trades, so an
+        // `accounts` filter is not checked against `lab_owner`. Per-token
+        // ownership of the journal belongs in `journal_api::where_of` (one
+        // place, every reader); do it when a token is handed to someone who
+        // should not see the owner's whole journal.
         Tool {
             name: "journal_stats",
             scope: "journal",
@@ -291,7 +296,94 @@ fn tools() -> Vec<Tool> {
             description: "Remove one drawing (and its alert) from a symbol.",
             schema: alerts_delete_schema,
         },
+        Tool {
+            name: "lab_create",
+            scope: "trade",
+            title: "Create a lab account",
+            description: "Create a paper lab account owned by this token (52.6). The quota of active accounts per token applies.",
+            schema: lab_create_schema,
+        },
+        Tool {
+            name: "lab_list",
+            scope: "journal",
+            title: "List this token's lab accounts",
+            description: "Every paper account this token owns, with balance, equity, open positions and drawdown.",
+            schema: empty_schema,
+        },
+        Tool {
+            name: "lab_get",
+            scope: "journal",
+            title: "One lab account",
+            description: "One account this token owns: settings, balance, open positions, the equity curve and drawdown.",
+            schema: lab_id_schema,
+        },
+        Tool {
+            name: "lab_stats",
+            scope: "journal",
+            title: "Lab account statistics",
+            description: "The journal statistics of one account this token owns: win rate, expectancy, profit factor, net, drawdown.",
+            schema: lab_id_schema,
+        },
+        Tool {
+            name: "lab_equity",
+            scope: "journal",
+            title: "Lab equity record",
+            description: "The equity curve of one account this token owns, oldest first.",
+            schema: lab_id_schema,
+        },
+        Tool {
+            name: "lab_finish",
+            scope: "trade",
+            title: "Finish a lab account",
+            description: "Finish one account this token owns with a closing note. It becomes read-only and its report is kept.",
+            schema: lab_finish_schema,
+        },
+        Tool {
+            name: "lab_clone",
+            scope: "trade",
+            title: "Clone a lab account",
+            description: "Create a new account this token owns from the settings of one it owns; history is not copied.",
+            schema: lab_clone_schema,
+        },
     ]
+}
+
+fn lab_create_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "label": { "type": "string" },
+            "startingBalance": { "type": "number" },
+            "description": { "type": "string" },
+            "goal": { "type": "string" },
+            "hypothesis": { "type": "string" },
+            "leverage": { "type": "number" },
+            "accounting": { "type": "string", "enum": ["hedging", "netting"] },
+            "currency": { "type": "string" },
+            "costModel": { "type": "object" },
+            "limits": { "type": "object" },
+        },
+        "required": ["label", "startingBalance"],
+        "additionalProperties": false,
+    })
+}
+
+fn lab_finish_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": { "id": { "type": "string" }, "note": { "type": "string" } },
+        "required": ["id"],
+        "additionalProperties": false,
+    })
+}
+
+fn lab_clone_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": { "id": { "type": "string" }, "goal": { "type": "boolean" } },
+        "required": ["id"],
+        "additionalProperties": false,
+    })
 }
 
 fn tools_list(token: &TokenRow) -> Value {
@@ -329,7 +421,7 @@ async fn call_tool(state: &AppState, token: &TokenRow, params: &Value) -> Result
         .cloned()
         .unwrap_or_else(|| json!({}));
 
-    let outcome = execute(state, name, &args).await;
+    let outcome = execute(state, token, name, &args).await;
     let result = match outcome {
         Ok(reply) => reply,
         Err(error) => {
@@ -390,7 +482,12 @@ impl Reply {
     }
 }
 
-async fn execute(state: &AppState, name: &str, args: &Value) -> Result<Value, ApiError> {
+async fn execute(
+    state: &AppState,
+    token: &TokenRow,
+    name: &str,
+    args: &Value,
+) -> Result<Value, ApiError> {
     let reply = match name {
         "stats_query" => stats_query(state, args).await?,
         "candles_get" => candles_get(state, args).await?,
@@ -405,6 +502,13 @@ async fn execute(state: &AppState, name: &str, args: &Value) -> Result<Value, Ap
         "alerts_list" => alerts_list(state, args).await?,
         "alerts_create" => alerts_create(state, args).await?,
         "alerts_delete" => alerts_delete(state, args).await?,
+        "lab_create" => lab_create(state, token, args).await?,
+        "lab_list" => lab_list(state, token).await?,
+        "lab_get" => lab_get(state, token, args).await?,
+        "lab_stats" => lab_stats(state, token, args).await?,
+        "lab_equity" => lab_equity(state, token, args).await?,
+        "lab_finish" => lab_finish(state, token, args).await?,
+        "lab_clone" => lab_clone(state, token, args).await?,
         _ => return Err(bad("unknown tool")),
     };
     Ok(reply.into_value())
@@ -821,6 +925,14 @@ fn id_schema() -> Value {
     )
 }
 
+/// The lab tools take an account id, not a trade id.
+fn lab_id_schema() -> Value {
+    object(
+        json!({ "id": { "type": "string", "description": "Lab account id" } }),
+        json!(["id"]),
+    )
+}
+
 fn stats_schema() -> Value {
     object(
         json!({
@@ -936,6 +1048,220 @@ fn alerts_delete_schema() -> Value {
     )
 }
 
+/// 52.6: a lab account is only visible to the token that created it. An
+/// unknown id and another token's id answer the same 404, so existence is not
+/// leaked.
+async fn lab_owned(state: &AppState, token: &TokenRow, id: &str) -> Result<(), ApiError> {
+    let owner: Option<String> = sqlx::query_scalar("SELECT lab_owner FROM accounts WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(ApiError::internal)?
+        .flatten();
+    if owner.as_deref() == Some(token.id.as_str()) {
+        return Ok(());
+    }
+    Err(ApiError::new(
+        StatusCode::NOT_FOUND,
+        "not_found",
+        "no such lab account",
+    ))
+}
+
+async fn lab_quota(state: &AppState, token: &TokenRow) -> Result<(), ApiError> {
+    let active: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM accounts WHERE lab_owner = ? AND status != 'finished'",
+    )
+    .bind(&token.id)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    if active >= token.max_lab_accounts {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "lab_quota",
+            format!(
+                "{} active lab account(s) is this token's quota; finish one first",
+                token.max_lab_accounts
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// 52.6: the pre-check runs before the insert, so two concurrent creates can
+/// both see room. The row is written with its owner already set (no window);
+/// this second count is what a race cannot pass, and the loser is removed
+/// before it is ever returned. A spurious refusal under a race is acceptable:
+/// the caller retries and the quota held.
+async fn settle_quota(state: &AppState, token: &TokenRow, id: &str) -> Result<(), ApiError> {
+    let active: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM accounts WHERE lab_owner = ? AND status != 'finished'",
+    )
+    .bind(&token.id)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    if active <= token.max_lab_accounts {
+        return Ok(());
+    }
+    sqlx::query("DELETE FROM accounts WHERE id = ?")
+        .bind(id)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    state.paper().forget(id).await;
+    Err(ApiError::new(
+        StatusCode::CONFLICT,
+        "lab_quota",
+        format!(
+            "{} active lab account(s) is this token's quota; finish one first",
+            token.max_lab_accounts
+        ),
+    ))
+}
+
+async fn lab_create(state: &AppState, token: &TokenRow, args: &Value) -> Result<Reply, ApiError> {
+    lab_quota(state, token).await?;
+    let label = required(args, "label")?;
+    let starting_balance = args
+        .get("startingBalance")
+        .and_then(Value::as_f64)
+        .ok_or_else(|| bad("`startingBalance` is required"))?;
+    let body = crate::accounts::CreateBody {
+        label: label.to_owned(),
+        platform: "paper".to_owned(),
+        mode: "demo".to_owned(),
+        group_name: String::new(),
+        tags: Vec::new(),
+        policy_note: String::new(),
+        credential: None,
+        trading_enabled: true,
+        confirm_live: false,
+        starting_balance: Some(starting_balance),
+        currency: args
+            .get("currency")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        accounting: args
+            .get("accounting")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        description: args
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        goal: args
+            .get("goal")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        hypothesis: args
+            .get("hypothesis")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        leverage: args.get("leverage").and_then(Value::as_f64).unwrap_or(0.0),
+        cost_model: args
+            .get("costModel")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|error| bad(error.to_string()))?,
+        limits: args
+            .get("limits")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|error| bad(error.to_string()))?,
+        kind: Some("agent".to_owned()),
+        status: Some("active".to_owned()),
+        lab_owner: Some(token.id.clone()),
+    };
+    let Json(created) = crate::accounts::create(State(state.clone()), None, Json(body)).await?;
+    settle_quota(state, token, &created.id).await?;
+    Ok(Reply::Data(
+        serde_json::to_value(created).map_err(ApiError::internal)?,
+    ))
+}
+
+async fn lab_list(state: &AppState, token: &TokenRow) -> Result<Reply, ApiError> {
+    let Json(rows) = crate::lab_api::list(State(state.clone())).await?;
+    let owned: Vec<String> = sqlx::query_scalar("SELECT id FROM accounts WHERE lab_owner = ?")
+        .bind(&token.id)
+        .fetch_all(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    let rows: Vec<_> = rows
+        .into_iter()
+        .filter(|row| owned.contains(&row.account.id))
+        .collect();
+    Ok(Reply::Data(
+        serde_json::to_value(rows).map_err(ApiError::internal)?,
+    ))
+}
+
+async fn lab_get(state: &AppState, token: &TokenRow, args: &Value) -> Result<Reply, ApiError> {
+    let id = required(args, "id")?;
+    lab_owned(state, token, id).await?;
+    let Json(page) = crate::lab_api::get(State(state.clone()), Path(id.to_owned())).await?;
+    Ok(Reply::Data(page))
+}
+
+async fn lab_stats(state: &AppState, token: &TokenRow, args: &Value) -> Result<Reply, ApiError> {
+    let id = required(args, "id")?;
+    lab_owned(state, token, id).await?;
+    let query = crate::journal_api::TradeQuery {
+        accounts: Some(id.to_owned()),
+        ..Default::default()
+    };
+    let Json(stats) = crate::journal_api::stats(State(state.clone()), Query(query)).await?;
+    Ok(Reply::Data(stats))
+}
+
+async fn lab_equity(state: &AppState, token: &TokenRow, args: &Value) -> Result<Reply, ApiError> {
+    let id = required(args, "id")?;
+    lab_owned(state, token, id).await?;
+    let Json(page) = crate::lab_api::get(State(state.clone()), Path(id.to_owned())).await?;
+    Ok(Reply::Data(
+        json!({ "curve": page.get("curve").cloned().unwrap_or_default() }),
+    ))
+}
+
+async fn lab_finish(state: &AppState, token: &TokenRow, args: &Value) -> Result<Reply, ApiError> {
+    let id = required(args, "id")?;
+    lab_owned(state, token, id).await?;
+    let body = crate::lab_api::FinishBody {
+        note: args
+            .get("note")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+    };
+    let Json(account) =
+        crate::lab_api::finish(State(state.clone()), None, Path(id.to_owned()), Json(body)).await?;
+    Ok(Reply::Data(
+        serde_json::to_value(account).map_err(ApiError::internal)?,
+    ))
+}
+
+async fn lab_clone(state: &AppState, token: &TokenRow, args: &Value) -> Result<Reply, ApiError> {
+    let id = required(args, "id")?;
+    lab_owned(state, token, id).await?;
+    lab_quota(state, token).await?;
+    let body = crate::lab_api::CloneBody {
+        goal: args.get("goal").and_then(Value::as_bool).unwrap_or(false),
+        lab_owner: Some(token.id.clone()),
+    };
+    let Json(account) =
+        crate::lab_api::clone(State(state.clone()), None, Path(id.to_owned()), Json(body)).await?;
+    settle_quota(state, token, &account.id).await?;
+    Ok(Reply::Data(
+        serde_json::to_value(account).map_err(ApiError::internal)?,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -970,7 +1296,8 @@ mod tests {
     #[test]
     fn every_tool_has_a_schema_and_a_scope() {
         let tools = tools();
-        assert_eq!(tools.len(), 13);
+        // 52.6 added the seven lab tools to the original thirteen.
+        assert_eq!(tools.len(), 20);
         for tool in &tools {
             let schema = (tool.schema)();
             assert_eq!(schema["type"], "object", "{}", tool.name);

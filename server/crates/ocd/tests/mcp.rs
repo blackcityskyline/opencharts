@@ -399,7 +399,8 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
     // Every tool, with a schema, and a deterministic order.
     let listed = mcp(&state, &full, rpc(6, "tools/list", json!({}))).await;
     let tools = listed["result"]["tools"].as_array().expect("tools");
-    assert_eq!(tools.len(), 13, "{listed}");
+    // 52.6 added seven lab tools; this token carries `read` and `journal`.
+    assert_eq!(tools.len(), 17, "{listed}");
     for tool in tools {
         assert!(tool["inputSchema"].is_object(), "{tool}");
         assert!(tool["description"]

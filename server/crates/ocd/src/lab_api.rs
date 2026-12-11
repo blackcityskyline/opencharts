@@ -42,6 +42,13 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<LabRow>>, Ap
     .fetch_all(&state.pool)
     .await
     .map_err(ApiError::internal)?;
+    Ok(Json(rows_of(&state, ids).await?))
+}
+
+/// The same rows for a known id list: an MCP token asks for the accounts it
+/// owns, so the shared list (and its one-broker-load per account) never runs
+/// over another tenant's account.
+pub async fn rows_of(state: &AppState, ids: Vec<String>) -> Result<Vec<LabRow>, ApiError> {
     let store = BrokerStore::new(state.pool.clone());
     let mut rows = Vec::with_capacity(ids.len());
     for id in ids {
@@ -61,14 +68,14 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<LabRow>>, Ap
             )
         };
         rows.push(LabRow {
-            account: accounts::view(&state, account).await,
+            account: accounts::view(state, account).await,
             balance,
             equity,
             open_positions: open,
             drawdown: initial - equity,
         });
     }
-    Ok(Json(rows))
+    Ok(rows)
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -235,6 +242,10 @@ pub async fn finish(
 pub struct CloneBody {
     #[serde(default)]
     pub goal: bool,
+    /// 52.6: set by the MCP tool that clones on an agent's behalf; not an HTTP
+    /// field, for the same reason as `CreateBody::lab_owner`.
+    #[serde(skip)]
+    pub lab_owner: Option<String>,
 }
 
 pub async fn clone(
@@ -293,6 +304,7 @@ pub async fn clone(
         limits: Some(source.limits),
         kind: Some(source.kind),
         status: Some("active".to_owned()),
+        lab_owner: body.lab_owner,
     };
     let created = accounts::create(State(state.clone()), auth.clone(), Json(create)).await?;
     accounts::log(

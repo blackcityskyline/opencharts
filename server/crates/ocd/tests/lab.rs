@@ -1469,3 +1469,267 @@ async fn a_clone_copies_the_settings_and_not_the_history() {
     let after = call(&state, clone_account(&token, &id, false)).await;
     assert_eq!(after.status(), StatusCode::OK, "a finished account clones");
 }
+
+/// 52.6: an MCP token is an agent. Mint one with the trade scope: the session
+/// pins a trading PIN, unlocks and creates the token.
+async fn pin_trading(state: &AppState) {
+    let cookie = login(state).await;
+    let pinned = call(
+        state,
+        request(
+            Method::POST,
+            "/api/trading/pin",
+            Some(json!({ "pin": "123456" })),
+            Some(&cookie),
+        ),
+    )
+    .await;
+    assert_eq!(pinned.status(), StatusCode::OK);
+}
+
+async fn mint(state: &AppState, label: &str) -> String {
+    let cookie = login(state).await;
+    let unlocked = call(
+        state,
+        request(
+            Method::POST,
+            "/api/trading/unlock",
+            Some(json!({ "pin": "123456" })),
+            Some(&cookie),
+        ),
+    )
+    .await;
+    let trading = unlocked
+        .headers()
+        .get(header::SET_COOKIE)
+        .expect("set-cookie")
+        .to_str()
+        .expect("ascii")
+        .split(';')
+        .next()
+        .expect("cookie")
+        .strip_prefix("ocd_trading=")
+        .expect("cookie name")
+        .to_owned();
+    let mut mint = request(
+        Method::POST,
+        "/api/api-tokens",
+        Some(json!({
+            "label": label,
+            "scopes": ["read", "journal", "trade"],
+            "maxLots": 1.0,
+            "symbols": ["EURUSD"],
+        })),
+        None,
+    );
+    mint.headers_mut().insert(
+        header::COOKIE,
+        format!("ocd_session={cookie}; ocd_trading={trading}")
+            .parse()
+            .expect("header"),
+    );
+    let payload = body(call(state, mint).await).await;
+    payload["token"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| panic!("{payload}"))
+}
+
+async fn mcp_tool(state: &AppState, token: &str, name: &str, args: Value) -> Value {
+    let rpc = json!({
+        "jsonrpc": "2.0",
+        "id": 9,
+        "method": "tools/call",
+        "params": { "name": name, "arguments": args },
+    });
+    let mut rpc_request = request(Method::POST, "/mcp", Some(rpc), None);
+    rpc_request.headers_mut().insert(
+        header::AUTHORIZATION,
+        format!("Bearer {token}").parse().expect("header"),
+    );
+    body(call(state, rpc_request).await).await
+}
+
+/// The tool's text block, parsed.
+fn payload(response: &Value) -> Value {
+    assert!(response.get("error").is_none(), "{response}");
+    let text = response["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text content");
+    serde_json::from_str(text).expect("json payload")
+}
+
+/// 52.6: a token creates, reads and finishes only its own lab accounts, and
+/// the audit names the agent.
+#[tokio::test]
+async fn a_token_owns_its_lab_accounts_and_the_audit_names_it() {
+    let state = state().await;
+    pin_trading(&state).await;
+    let agent = mint(&state, "agent-a").await;
+    let other = mint(&state, "agent-b").await;
+
+    let created = payload(
+        &mcp_tool(
+            &state,
+            &agent,
+            "lab_create",
+            json!({
+                "label": "Agent round",
+                "startingBalance": 10_000.0,
+                "description": "the breakout on London",
+                "costModel": { "spreadPips": 1.2, "commissionPerLot": 7.0, "slippagePips": 0.3 },
+                "limits": { "maxLots": 1.0 },
+            }),
+        )
+        .await,
+    );
+    let id = created["id"].as_str().expect("id").to_owned();
+    assert_eq!(created["kind"], "agent", "{created}");
+    assert_eq!(created["platform"], "paper", "{created}");
+
+    let mine = payload(&mcp_tool(&state, &agent, "lab_list", json!({})).await);
+    assert_eq!(mine.as_array().expect("rows").len(), 1, "{mine}");
+    let theirs = payload(&mcp_tool(&state, &other, "lab_list", json!({})).await);
+    assert_eq!(theirs.as_array().expect("rows").len(), 0, "{theirs}");
+
+    // Another token's account is indistinguishable from a missing one.
+    let refused = payload(&mcp_tool(&state, &other, "lab_get", json!({ "id": id })).await);
+    assert_eq!(refused["error"]["code"], "not_found", "{refused}");
+    let refused = payload(&mcp_tool(&state, &other, "lab_finish", json!({ "id": id })).await);
+    assert_eq!(refused["error"]["code"], "not_found", "{refused}");
+
+    // The owner's HTTP path can trade it; the agent then reads the result.
+    let cookie = login(&state).await;
+    quote(&state, "EURUSD", 1.0999, 1.1000);
+    let opened = call(&state, order(&cookie, "m1", &id, "EURUSD", 0.5)).await;
+    assert_eq!(opened.status(), StatusCode::OK, "{:?}", body(opened).await);
+    let positions = body(
+        call(
+            &state,
+            account_request(
+                &cookie,
+                Method::GET,
+                &format!("/api/trading/accounts/{id}/positions"),
+                None,
+                &id,
+            ),
+        )
+        .await,
+    )
+    .await;
+    let position = positions["positions"][0]["id"]
+        .as_str()
+        .expect("position id")
+        .to_owned();
+    ocd::paper::tick(&state, "EURUSD", 1.1009, 1.1010, 2_000).await;
+    close_position(&state, &cookie, &id, &position).await;
+
+    let stats = payload(&mcp_tool(&state, &agent, "lab_stats", json!({ "id": id })).await);
+    assert_eq!(stats["stats"]["count"], 1, "{stats}");
+    let equity = payload(&mcp_tool(&state, &agent, "lab_equity", json!({ "id": id })).await);
+    let curve = equity["curve"].as_array().expect("curve");
+    assert!(curve.len() >= 2, "{equity}");
+    assert_eq!(curve[0]["kind"], "fill", "{equity}");
+
+    // Clone: a new account in the same token's list, empty history.
+    let clone = payload(
+        &mcp_tool(
+            &state,
+            &agent,
+            "lab_clone",
+            json!({ "id": id, "goal": false }),
+        )
+        .await,
+    );
+    let copy = clone["id"].as_str().expect("clone id").to_owned();
+    assert_ne!(copy, id, "{clone}");
+    let empty = payload(&mcp_tool(&state, &agent, "lab_stats", json!({ "id": copy })).await);
+    assert_eq!(empty["stats"]["count"], 0, "{empty}");
+
+    let finished = payload(
+        &mcp_tool(
+            &state,
+            &agent,
+            "lab_finish",
+            json!({ "id": id, "note": "round over" }),
+        )
+        .await,
+    );
+    assert_eq!(finished["status"], "finished", "{finished}");
+    assert_eq!(finished["statusReason"], "round over", "{finished}");
+    let again = payload(&mcp_tool(&state, &agent, "lab_finish", json!({ "id": id })).await);
+    assert_eq!(again["error"]["code"], "already_finished", "{again}");
+
+    // The audit names the agent (the token's label), not just the tool.
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT actor, detail_json FROM audit WHERE action = 'mcp.call' ORDER BY ts, id",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .expect("audit rows");
+    assert!(
+        rows.iter()
+            .any(|(actor, detail)| actor == "token:agent-a" && detail.contains("\"lab_create\"")),
+        "{rows:?}"
+    );
+}
+
+/// 52.6: the token's quota counts active accounts, and finishing frees a slot.
+#[tokio::test]
+async fn the_lab_quota_refuses_the_sixth_active_account() {
+    let state = state().await;
+    pin_trading(&state).await;
+    let agent = mint(&state, "quota-agent").await;
+    let mut last = String::new();
+    for round in 0..5 {
+        let created = payload(
+            &mcp_tool(
+                &state,
+                &agent,
+                "lab_create",
+                json!({ "label": format!("round {round}"), "startingBalance": 5_000.0 }),
+            )
+            .await,
+        );
+        last = created["id"].as_str().expect("id").to_owned();
+    }
+    let refused = payload(
+        &mcp_tool(
+            &state,
+            &agent,
+            "lab_create",
+            json!({ "label": "one too many", "startingBalance": 5_000.0 }),
+        )
+        .await,
+    );
+    assert_eq!(refused["error"]["code"], "lab_quota", "{refused}");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains('5'),
+        "{refused}"
+    );
+
+    // Finishing one active account frees the slot.
+    let finished = payload(
+        &mcp_tool(
+            &state,
+            &agent,
+            "lab_finish",
+            json!({ "id": last, "note": "done" }),
+        )
+        .await,
+    );
+    assert_eq!(finished["status"], "finished", "{finished}");
+    let allowed = payload(
+        &mcp_tool(
+            &state,
+            &agent,
+            "lab_create",
+            json!({ "label": "the next one", "startingBalance": 5_000.0 }),
+        )
+        .await,
+    );
+    assert!(allowed["id"].as_str().is_some(), "{allowed}");
+}

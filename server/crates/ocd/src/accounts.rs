@@ -270,6 +270,11 @@ pub struct CreateBody {
     pub kind: Option<String>,
     #[serde(default)]
     pub status: Option<String>,
+    /// 52.6: the MCP token that owns an agent-made lab account. Not an HTTP
+    /// field: the owner is set by the tool that creates the account, so the
+    /// row is never briefly ownerless and never unmetered.
+    #[serde(skip)]
+    pub lab_owner: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -316,6 +321,11 @@ pub struct PatchBody {
     pub kind: Option<String>,
     #[serde(default)]
     pub status: Option<String>,
+    /// 52.6: the MCP token that owns an agent-made lab account. Not an HTTP
+    /// field: the owner is set by the tool that creates the account, so the
+    /// row is never briefly ownerless and never unmetered.
+    #[serde(skip)]
+    pub lab_owner: Option<String>,
 }
 
 fn bad(message: impl Into<String>) -> ApiError {
@@ -725,8 +735,8 @@ pub async fn create(
     sqlx::query(
         "INSERT INTO accounts (id, label, platform, mode, group_name, tags, policy_note, \
          secret_id, trading_enabled, created_at, description, goal, hypothesis, leverage, \
-         cost_model, limits, kind, status) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         cost_model, limits, kind, status, lab_owner) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(body.label.trim())
@@ -746,6 +756,7 @@ pub async fn create(
     .bind(serde_json::to_string(&limits).expect("limits serialise"))
     .bind(&kind)
     .bind(&status)
+    .bind(&body.lab_owner)
     .execute(&state.pool)
     .await
     .map_err(ApiError::internal)?;

@@ -341,6 +341,43 @@ Export is 42.x's own work: `POST /api/journal/export` with
 account's markdown (with its journal screenshots as assets) or its CSV. The Lab
 tab surfaces both, plus Finish and Clone.
 
+### Agents and the lab (52.6)
+
+An MCP token is an agent, and a lab account knows which token created it:
+`accounts.lab_owner` holds the token id (NULL for an account made in the
+terminal). `/mcp` carries seven lab tools — `lab_create`, `lab_list`,
+`lab_get`, `lab_stats`, `lab_equity`, `lab_finish`, `lab_clone` — and every one
+of them answers the same `not_found` for an account owned by another token or
+by nobody, so existence is not leaked. `lab_create` and `lab_finish`/`lab_clone`
+need the `trade` scope; the four reads need `journal`. They are thin wrappers
+over the HTTP handlers of 52.4/52.5, so the rules (flat account to finish, no
+order after finish, clone copies settings only) are the same code.
+
+A token carries `max_lab_accounts` (default 5) and the quota counts the
+accounts it owns that are not `finished`: a create or a clone past the cap is
+`409 lab_quota`, and finishing one frees a slot. The pre-check runs before the
+insert and a second count runs after it (`settle_quota`), because two
+concurrent creates can both pass the first; the loser is deleted before it is
+returned, so a race costs a retry and never an extra account. The owner is a
+column of the create itself (`CreateBody::lab_owner`, not an HTTP field), so a
+row is never briefly ownerless and never escapes the count. `lab_list` selects
+the owned ids first and builds rows only for them: another tenant's broken
+account cannot fail this list. Every MCP call is already
+audited as `mcp.call` with `actor: "token:<label>"`, so a lab write shows the
+agent, the tool and its arguments; the account's own row does not repeat it.
+
+Known gap (predates this step): `journal_stats` and `journal_search` still
+answer for any account with a `journal` token, so the trades of an account one
+agent does not own are readable through the journal, while the lab tools
+answer `not_found`. The fix is one filter in `journal_api::where_of` (all
+journal readers go through it), not a check in the tool; it is not in 52.6
+because it changes what every existing token may read.
+
+Two pieces of this step wait for their own step: the
+`ocd://lab/{id}/report` resource is 51.2's primitive, and an agent trading a
+lab account on its own is the `auto` mode of 51.6. Until then an agent reads and
+manages accounts; the owner (or the terminal) places the orders.
+
 ### Push
 
 - `GET /api/push/key` → `{ "publicKey": "…" }`, or `null` when the server has

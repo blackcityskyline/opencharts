@@ -2161,7 +2161,9 @@ use by agents. Check what 44.x already stores before adding columns.
   as in 42.x. Tests: no order can be placed on a finished account; the report of a finished
   account does not change when other accounts trade; clone copies settings only. —
   `feat(ocd): finish, archive and clone lab accounts`
-- [ ] **52.6** Agents and the lab. MCP tools `lab_create`, `lab_list`, `lab_get`, `lab_stats`,
+- [x] **52.6** Agents and the lab. The seven tools, the per-token ownership, the
+  active-account quota and the audit landed here; `ocd://lab/{id}/report` arrives with 51.2 and the
+  `auto` mode with 51.6. MCP tools `lab_create`, `lab_list`, `lab_get`, `lab_stats`,
   `lab_equity`, `lab_finish`, `lab_clone` and the resource `ocd://lab/{id}/report` (51.2); an
   agent can create lab accounts within a quota (number of active lab accounts per agent) and
   trade them in mode `auto` (51.6); all its trades carry the agent id into the journal.

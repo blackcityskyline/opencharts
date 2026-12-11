@@ -80,6 +80,8 @@ pub(crate) struct TokenRow {
     symbols: Vec<String>,
     created_at: i64,
     last_used_at: Option<i64>,
+    /// 52.6: the cap on this token's active lab accounts.
+    pub(crate) max_lab_accounts: i64,
 }
 
 type Row = (
@@ -91,9 +93,11 @@ type Row = (
     String,
     i64,
     Option<i64>,
+    i64,
 );
 
-const COLUMNS: &str = "id, label, prefix, scopes, max_lots, symbols, created_at, last_used_at";
+const COLUMNS: &str =
+    "id, label, prefix, scopes, max_lots, symbols, created_at, last_used_at, max_lab_accounts";
 
 fn row_of(row: Row) -> TokenRow {
     TokenRow {
@@ -105,6 +109,7 @@ fn row_of(row: Row) -> TokenRow {
         symbols: serde_json::from_str(&row.5).unwrap_or_default(),
         created_at: row.6,
         last_used_at: row.7,
+        max_lab_accounts: row.8,
     }
 }
 
@@ -119,6 +124,7 @@ pub struct TokenView {
     pub symbols: Vec<String>,
     pub created_at: i64,
     pub last_used_at: Option<i64>,
+    pub max_lab_accounts: i64,
 }
 
 impl From<TokenRow> for TokenView {
@@ -132,6 +138,7 @@ impl From<TokenRow> for TokenView {
             symbols: row.symbols,
             created_at: row.created_at,
             last_used_at: row.last_used_at,
+            max_lab_accounts: row.max_lab_accounts,
         }
     }
 }
