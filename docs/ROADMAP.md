@@ -2592,11 +2592,17 @@ last and must not be guessed in code:
 - Limits they state themselves: typical spread charged once per trade and wider in reality at a session open (so
   results are flattering); the latest year was kept out of rule selection; an "80% rule" hit 46-54% in practice;
   small samples are unreliable; "probability of the outcome" is not "probability of making money".
-- **Unknown, to be decided by us and written down in 60.6 and 60.10 instead of copied:** the default uncertainty
-  band (fixed or sample-size based), what the targets TP1-TP4 on the chart are, the exact rule for choosing the
-  "seven past days" and handling of holidays, the default filter set of a live cohort, the metric behind "up to five
-  scenarios" and "strongest", what the ninth research topic "state assessment" computes, how many years the shuffled
-  virtual market uses and how its random pieces are cut, and whether weekly reports are normalised to a base rate.
+- **Owner's answers from the Pro interface (2026-12-11):** TP1-TP4 on the chart are take-profit levels one to four,
+  in order, and mark the size of the expected move (volatility); how the levels are picked is not known. The ninth
+  topic "state assessment" opens a chart with a vertical thermometer-like indicator split into long and short; what
+  it computes is not known. Our counterpart: targets are levels from the reach tables of 60.5 (the distance reached
+  in a stated share of cases), and the state indicator is a later view over the same cohort numbers, not a new engine.
+- **Still unknown. Do not guess in code; the owner will clarify after his Pro restriction ends (not before
+  2026-12-12 01:46 UTC), by hand and without automation:** the default uncertainty band (fixed or sample-size based),
+  the exact rule for choosing the "seven past days" and handling of holidays, the default filter set of a live cohort,
+  the metric behind "up to five scenarios" and "strongest", how many years the shuffled virtual market uses and how
+  its random pieces are cut, and whether weekly reports are normalised to a base rate. Until then 60.6 and 60.10 fix
+  our own rules and write them down.
 
 - [ ] **60.1** Spike, report only: **M1 history 2020 to now for the owner's assets** (US100, US500, DAX, gold,
   EURUSD, GBPUSD and the crypto he uses). What cTrader trendbars give per symbol (depth, rate limit),
