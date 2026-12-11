@@ -1,0 +1,41 @@
+# Documentation map (one page)
+
+Updated 2026-12-11. Read this first; everything else is linked from here.
+
+## Which file is for what
+
+| File | For whom | What it holds |
+|---|---|---|
+| `README.md` | everyone | what the fork is, status table, short roadmap, ideas |
+| `docs/ROADMAP.md` | the agent | the executable steps, numbered, one commit each |
+| `docs/PRODUCT_ROADMAP.md` | the owner (Russian) | the map of months ahead, milestone M1, open questions |
+| `docs/PIPELINE.md` | agent and planner | the working rules (tests first, no secrets, no history rewrite) |
+| `docs/STUDIES.md` | planner, agent | method and twelve study sheets for situation statistics |
+| `docs/RESEARCH_BIASMACHINE.md` | planner, agent | analysis of a third-party research product (reference only, see PIPELINE rule) |
+| `docs/TRADE_TOOL.md`, `JOURNAL.md`, `PLATFORMS.md`, `CTRADER.md`, `INDICATOR_SDK.md`, `EXTENSIBILITY.md` | agent | design of one area each |
+| `docs/BACKEND.md`, `OPERATIONS.md`, `SECURITY_MODEL.md` | owner, agent | what runs on the box, how to operate it, what protects money |
+| `docs/diagnostics/` | planner | the agent's reports with numbers |
+
+## ROADMAP sections in plain words
+
+| Sections | Topic | State |
+|---|---|---|
+| 30, 34–48 | indicator SDK, quick wins, sizing and trade manager, brokers on paper, secrets and PIN, sessions and archive, journal, calendar, OpenAPI, stats query, MCP (read only) | done |
+| 49, 50.1–50.7 | read/write database pools, stats speed, sources and keys in the UI | done |
+| 31 | cTrader data feed | done (2026-12-11) |
+| 50.8, 50.9 | broker-neutral names, symbol list per source | queued |
+| 52 | Paper Lab: unlimited simulated accounts | next |
+| 51 | full MCP architecture, agent trading modes, harness snippets | next |
+| 53 | backups (laptop pulls over ssh), heartbeat | next, early |
+| 55 | licence attribution in About | next, small |
+| 54 | test round 1 (regression ledger, browser e2e, contracts, property tests) | after 52, 51 |
+| 56 | backtest: stepping, cost profiles, runner, experiment records, robustness | then |
+| 58, 59, 60 | candle anatomy and news statistics; studies engine; sweep scenarios with live overlay and forward scoring | then |
+| (not written) | UI pass: minimal layout, themes, tiling, toolbar, hotkeys | to write |
+| 57 | real cTrader orders, reconciliation, copy, exposure | after milestone M1 |
+
+## Milestone M1 ("Lab")
+
+Chart tools without bugs; data providers set up in the UI; a full backtest mode with AI; working MCP and API;
+trade logging and archiving of demo and paper accounts; notifications; fast trade management with hotkeys;
+backups and the first test round. Real trading, prop-firm rule monitoring and the owner's own strategy detectors come after.

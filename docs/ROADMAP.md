@@ -2167,3 +2167,498 @@ use by agents. Check what 44.x already stores before adding columns.
   trade them in mode `auto` (51.6); all its trades carry the agent id into the journal.
   Tests: quota refusal; an agent cannot read or trade another agent's lab account unless
   granted; the audit shows the agent. — `feat(ocd): mcp tools for the lab`
+
+- [ ] **52.7** Fix found in review of 52.3: in `fixed` spread mode `costed_quote` widens the venue's
+  own bid and ask by half the model spread on each side, but the doc and the test say "half the
+  spread on each side of the mid". The test uses ticks with bid equal to ask, so it passes; on a real
+  feed (OANDA 0.7 pip, cTrader 1-12 pips) the lab account pays the feed's spread **plus** the model's.
+  Make `fixed` use the mid, `(bid+ask)/2 ± half`, so the round trip costs exactly `spread_pips` whatever
+  the feed's spread is; `archive` keeps the tick as it is. Tests (red first): a tick with bid 1.0999 and
+  ask 1.1001 and `spread_pips = 1.2` fills a buy at 1.10006 and the round trip costs 1.2 pips, not 1.6;
+  the zero-spread case is unchanged. Also: `swap` is stored and not charged (accepted by the owner's
+  planner as "no honest source yet"): the lab dashboard shows "swap: not charged" so nobody reads a result
+  as swap-inclusive. — `fix(oc-core): fixed spread is applied to the mid`
+
+## 53. Operations: backups and liveness (the box is a single point of failure)
+
+The owner can back up only over SSH to his work laptop, which is not always on and not
+reachable from the box. So the laptop **pulls**; the box never pushes. No new dependencies
+(the existing XChaCha20-Poly1305 and argon2id crates are enough).
+
+- [ ] **53.1** `ocd backup create` on the box (also `POST /api/admin/backup`, admin scope):
+  a consistent snapshot of every SQLite database with SQLite's online backup (not a file
+  copy of a live WAL database), written to `/data/backups/<utc timestamp>/` together with a
+  `manifest.json` (file names, sizes, sha256, schema version, `ocd` version) and the
+  attachment store listed by hash. The candle archive is excluded by default (it can be
+  fetched again) and included with `--with-archive`. Old snapshots on the box are pruned to
+  the last 3. `master.key` is NOT part of the snapshot. Tests: a snapshot taken while the
+  writer is inserting opens, passes `PRAGMA integrity_check` and has the rows committed before
+  it started; the manifest hashes match; a missing database aborts with a clear error and
+  leaves no half snapshot. — `feat(ocd): consistent backup snapshots`
+- [ ] **53.2** `ocd-cli backup pull` (runs on the laptop; Rust binary, same crate as 51.10):
+  over `ssh` (the user's own config and keys; the tool shells out to `ssh`, it holds no
+  credentials) it runs `ocd backup create` on the box, copies the snapshot and new attachment
+  files (by hash, incremental), verifies every sha256, and fetches `master.key` once,
+  storing it **encrypted with a passphrase** (argon2id + XChaCha20-Poly1305) that is asked on
+  the laptop and never sent to the box. Retention on the laptop: 14 daily and 8 weekly
+  snapshots. A run that finds the box unreachable exits non-zero with one clear line and
+  changes nothing. Tests with a fake ssh (a script on PATH): resume after an interrupted
+  transfer, hash mismatch is refused and the partial file removed, retention keeps the right
+  set, the passphrase never appears in a process argument list or a log. —
+  `feat(ocd-cli): backup pull over ssh`
+- [ ] **53.3** `ocd-cli backup restore <snapshot> --to <dir>` and `backup verify <snapshot>`:
+  restore into an empty directory (never over a live data directory without `--force` and a
+  typed confirmation), decrypt `master.key` with the passphrase, open every database,
+  run `integrity_check`, and print counts (trades, journal notes, attachments, sources) to
+  compare with the box. Tests: a full round trip in CI (create → pull from a local fake ssh →
+  restore → counts equal → the restored server starts and decrypts a stored secret). —
+  `feat(ocd-cli): backup restore and verify`
+- [ ] **53.4** Docs and a laptop timer: `docs/OPERATIONS.md` gets "Backups" with the exact
+  commands, a systemd user timer (and a cron line) example that runs `backup pull` daily
+  and when the laptop wakes, what to do when the master key is lost (every encrypted secret must
+  be entered again: the owner is told this plainly), and a quarterly restore drill checklist.
+  The Settings screen shows "last backup" from `/api/admin/backup/status` (time and size, or a
+  red "no backup for N days" past 3 days). Tests: the status endpoint reports a snapshot's
+  age; the red state appears past the threshold. — `docs(ops): backups and the restore drill`
+- [ ] **53.5** Liveness. `ocd` sends a heartbeat (HTTPS GET, once a minute) to a URL the owner
+  sets in Settings → Notifications (a dead-man's-switch service such as healthchecks.io,
+  chosen by him; empty means off), so silence of the box is noticed from outside; and it
+  pushes a Telegram/Web Push message when a data source stays disconnected for more than a
+  configurable time (default 2 minutes) and again when it recovers. The page "Sources" shows
+  last tick time per source. Tests: the heartbeat is sent on schedule and a failing
+  endpoint does not slow or stop the server; the disconnect message is sent once, not every
+  poll; recovery message follows. — `feat(ocd): heartbeat and source outage notifications`
+
+## 54. Test cycles (owner: development rounds alternate with test rounds; the planner owns this)
+
+A **test round** follows every ~10 development steps or one finished section. The planner
+writes the round's section from the history (`git log`, the defects found in review, the
+agent's reports), the agent writes the tests, the planner reviews them by trying to break the
+code (a deliberately introduced defect must turn a test red; a test that stays green is
+weak and is rewritten). A round never adds features. Rules: no weakened assertions, a
+production bug found by a test is fixed in its own commit named `fix(...)` after the test
+commit shows it red.
+
+**Round 1** (covers sections 30–52 as built):
+
+- [ ] **54.1** Regression ledger. `docs/REGRESSIONS.md` lists every defect found so far with a
+  link to its pinning test: sandbox escape by name shadowing (30.12), archive instrument
+  matched by index (40.1), end-anchored fetch dropping the first minute (3b079da), CSV formula
+  injection and YAML frontmatter quoting (43.1), import close time (43.2), paper exemption by
+  mutable platform string (45.1), one-connection pool blocking a write behind a read (49.1),
+  archive source lookup scanning candles (5058134), limit-only candle request asking 24 h
+  (a255447), gapped venue under 100 bars (241ec32), smoke matching `name` not `id`
+  (a323fbf), the cached `index.html` hiding new tabs. A script
+  `scripts/check-regressions.mjs` fails CI if an entry has no test path or the path does not
+  exist. Entries without a test get one in this step (red first). —
+  `test: regression ledger with pinning tests`
+- [ ] **54.2** Browser end-to-end of the real terminal against a real `ocd` in CI (the
+  repository already has Playwright and `e2e/`; extend it, do not run Chromium on the box).
+  CI starts `ocd` with fixture feeds (no network), logs in, and checks: the Chart Settings
+  tabs Data, Sources and Journal exist, a source can be added and its secret field is empty
+  afterwards, a symbol loads and candles draw (canvas not blank), an indicator can be added,
+  a paper account can be created and a paper order placed and seen in the journal, an alert
+  fires and arrives on `/ws`, reload keeps state. Screenshots on failure are artefacts. —
+  `test(e2e): the terminal against a real ocd in ci`
+- [ ] **54.3** Contract tests for every external API from recorded real responses
+  (OANDA, Binance, Bybit, cTrader): fixtures in `server/fixtures/` replayed by a local fake;
+  a script lists each fixture's capture date and CI warns (not fails) past 90 days. Reconnect,
+  token refresh, rate-limit and malformed-frame cases are covered per venue. —
+  `test(ocd): replay contract tests for market data venues`
+- [ ] **54.4** Property tests on the pure core (`oc-core`: sizing, trade manager state
+  machine, stats, sessions): the new dev-dependency `proptest` is named here and nowhere else.
+  Properties include: size never risks more than requested, closing parts never exceeds the
+  position, the manager never moves a stop against the position, session boundaries are
+  monotone across DST. TS twins stay pinned by the same JSON fixtures. —
+  `test(oc-core): property tests for sizing, manager, stats, sessions`
+- [ ] **54.5** Coverage report, no gate to start: `cargo llvm-cov` (a CI tool, not a
+  dependency) and the frontend's coverage output are published as CI artefacts and a table
+  in `docs/diagnostics/` lists per module the uncovered public functions. The planner picks
+  the next round's targets from it. — `ci: coverage report as artefact`
+- [ ] **54.6** Restore drill in CI: the round trip of 53.3 runs on every merge to `main`. —
+  `ci: backup restore drill`
+
+## 55. Licence attribution (found in review)
+
+`ChartPanel.tsx` sets `attributionLogo: false` ("No TradingView attribution logo"), while
+the README states the project never overrides it. Lightweight Charts is Apache-2.0 and
+requires the notice from its `NOTICE` file and a link to tradingview.com on a page of the app
+users can reach; hiding the logo is allowed only if that is placed elsewhere.
+
+- [ ] **55.1** Add Settings → About (reachable from the chart context menu too) showing the
+  `TradingView Lightweight Charts™ / Copyright (c) 2025 TradingView, Inc.` notice with a link to
+  https://www.tradingview.com/, the Apache-2.0 reference, and the third-party licence list
+  (generated from `package.json`/`Cargo.lock` by a script, checked into `docs/THIRD_PARTY.md`).
+  Fix the README licensing paragraph to say where the notice is. Test: the About view contains the
+  notice text and the link; a script fails CI if the notice text is absent from the built bundle.
+  — `docs(licence): attribution in About and third-party list`
+
+## 56. Backtest and experiments (owner: replay-style stepping, honest costs, robust results)
+
+Decisions (2026-12-11): stepping works like TradingView's replay with a chosen **step size**
+(M1 while the chart shows M5: the forming M5 bar changes with every step); the same engine
+serves manual replay, backtests, the lab (section 52) and live strategies; costs are modelled
+honestly; every run is a reproducible record. Indicators and strategies are written in JS
+(section 30); the server may accelerate popular built-ins in Rust, verified against the JS.
+
+- [ ] **56.1** Spike, report only: where do historical **bid and ask** come from? OANDA candles
+  with `price=BA`, cTrader trendbars (bid) and tick data per quote type, Binance and Bybit book
+  tickers (not historical). Record: what each returns, how far back, rate limits, size per symbol
+  per year. No code in the product. — `docs(spikes): bid and ask history sources`
+- [ ] **56.2** Cost profiles instead of one spread model. The feed brokers (OANDA, Pepperstone) are
+  data sources only, the owner trades on prop accounts, so their spreads are not the trading
+  costs. A **cost profile** is a named setting: per symbol (or class of symbols) the typical spread
+  by **condition**, commission per lot, swap, slippage. Conditions: `normal`, `red_news` (the
+  window around a high-impact release from the calendar, default from 5 min before to 15 min
+  after, configurable), `news` (other impact levels), `rollover`, `session_open`. Statistics per
+  condition use the **median and the 90th percentile**, never one average over mixed conditions.
+  Profiles are entered by hand at first (sensible defaults per asset class, clearly labelled
+  "default"); once a prop account is connected as a source its own spreads are recorded per
+  minute (table `spread_m1`: min, avg, max, ~40 B/row, size reported) and fill the profile
+  automatically; spreads recorded from a pure feed broker are used only as a labelled proxy
+  and never silently. Lab and backtest accounts pick a profile. Every report says per symbol how much
+  of the period used recorded, profile or default numbers. Tests: a spread in a red-news window
+  is classified `red_news` and does not move the `normal` median; recorded wins over profile
+  over default; an empty condition falls back to the symbol's `normal` with a flag; the report
+  fractions add up to the whole period. — `feat(ocd): cost profiles with news-aware spreads`
+- [ ] **56.3** The stepping engine in `oc-core` (twin in TS, pinned by shared fixtures): a
+  `Stepper` over the finest available data (M1, or ticks when a source has them) that builds the
+  forming bar of any chart timeframe from the steps seen so far and the closed bars of higher
+  timeframes only on their close. Intra-step order rule when a step's range touches both stop
+  and target: configurable `worst_case` (default, stop first), `best_case`, or `finer` (look at
+  the next finer data; ticks are fetched on demand for that one minute only, never stored for
+  the whole history unless the owner enables a rolling tick store of N months). Tests: after k M1 steps the forming M5 bar equals the aggregate of
+  those k minutes exactly; a higher timeframe value never changes before its bar closes (no
+  look-ahead, checked on a 10 000-bar fixture); the three rules give the expected fills on
+  hand-made bars. — `feat(oc-core): stepping engine with forming bars`
+- [ ] **56.4** Replay UI on the engine (check 34.x first and reuse): replay settings has
+  **Step: M1 | M5 | M15 | … | tick when available**; a Forward button advances one step and
+  the chart's forming bar updates; auto-play has speed multipliers (0.5x … 100x) and pause;
+  scrubbing seeks. Orders placed during replay go to a lab account of 52. Tests on real
+  components: with the M5 chart and M1 step, five Forward clicks close the bar; changing the step
+  size keeps the cursor time; speed changes do not skip steps. —
+  `feat(ui): replay step size`
+- [ ] **56.5** Strategy API on the SDK, one API for backtest, lab and live: `onStep(ctx)` /
+  `onBarClose(ctx)`, orders (market, limit, stop, stop-limit, OCO), stop, take, partials,
+  break-even, trailing, time exit, sizing by risk percent via the sizing function of 35.x, access
+  to indicators and to calendar events. The host refuses a strategy that reads data after the
+  cursor. Tests: the same strategy source yields the same trades in the stepping engine on
+  fixtures twice (determinism); reading after the cursor throws; an order outside the
+  account's limits is rejected with the lab rule's name. — `feat(sdk): strategy api`
+- [ ] **56.6** One execution model for replay, backtest and lab (this is 52.3, extended; do
+  not write a second one): spread from 56.2, commission per lot, swap, slippage, gaps, margin
+  and leverage, lot step and rounding, rejection by symbol spec, profit conversion to the
+  account currency through the cross rate at the trade's time. Tests with fixtures: each cost
+  changes the result by exactly the hand-computed amount; a weekend gap fills at the gap price;
+  EURGBP on a USD account converts with the correct cross. — `feat(oc-core): shared execution model`
+- [ ] **56.7** Runner on the box: a job queue (one running job, the rest queued, a memory cap
+  checked against the 1.6 GB box), chunked evaluation with progress and cancel, an indicator cache
+  keyed by (indicator source hash, params, symbol, range), and Rust accelerators for the popular
+  built-ins (SMA, EMA, RSI, ATR, MACD, Bollinger, Stochastic, VWAP) that the engine uses
+  only when a fixture-verified accelerator exists for that exact indicator; everything else runs
+  the JS in the sandbox. Report: seconds per full-year M1 pass with and without the accelerator,
+  and peak memory, as numbers. Tests: accelerator output equals the JS output on the shared
+  fixtures to a stated tolerance; a job over the memory cap is refused before it starts;
+  cancel stops within one chunk. — `feat(ocd): backtest runner with queue and accelerators`
+- [ ] **56.8** Experiment records. Each run writes `lab/runs/<id>/run.json` (strategy file hash
+  and source, parameters, symbols, period, step size, cost model and spread mode, seed, `ocd`
+  version, data range references, result summary) and the trade list. Strategies are files
+  `lab/strategies/<name>.js` in a git repository under `/data/lab` that the server commits to
+  on every strategy save and every run (the `git` binary; no new crate), so versions and results
+  are in history; `backup pull` (53.2) includes the repository. The UI lists runs, shows two
+  side by side, and "Re-run" reproduces the same numbers. Journal trades from a run carry
+  `source=backtest` and the run id. Tests: a re-run with the same record gives an identical
+  result hash; a strategy edit creates a commit; the repository survives a restore round trip. —
+  `feat(ocd): reproducible experiment records in git`
+- [ ] **56.9** Report. Equity and drawdown curves, R distribution, expectancy, profit factor,
+  MAE/MFE, by session, hour and weekday, trade list; a button shows the run's trades on the chart
+  and steps through them with the engine. Uses the stats engine (48.2), no second implementation.
+  Tests: report numbers equal the stats engine on the same trades. — `feat(ui): backtest report`
+- [ ] **56.10** Robustness tools: split a period into tuning and holdout parts (the holdout is
+  hidden from parameter tuning until asked), walk-forward (tune on a window, test on the next, roll),
+  Monte Carlo by reordering trades with a drawdown range, a parameter sweep with a **trial
+  counter** printed in every report ("N parameter sets tried"). Tests: the holdout data is not
+  reachable by a sweep job; the counter equals the sweep size; Monte Carlo is reproducible
+  with its seed. — `feat(ocd): holdout, walk-forward, monte carlo, trial counter`
+- [ ] **56.11** MCP and CLI: `backtest_run`, `backtest_status`, `backtest_report`,
+  `experiments_list`, `experiments_compare` (agent quotas and audit as in 51.5); `ocd-cli
+  backtest run` can run a job on the laptop from an exported data snapshot (the same engine
+  and records), for heavy sweeps. Tests: quota refusal; the CLI result equals the box result on
+  a fixture. — `feat(ocd): backtest through mcp and cli`
+- [ ] **56.12** Spike, report only: built-in indicators in Rust only. `oc-core` compiled to
+  WebAssembly for the browser so the TS twin of each built-in disappears (one implementation,
+  native on the server, WASM in the browser). Measure: WASM size added to the bundle against the
+  budget (945/285 KB of 1250/380), time per indicator over 100 000 bars in the browser and native,
+  build time in CI. Custom indicators stay JS in the sandbox; compiling user code to WASM is
+  discussed only as a note (needs a toolchain outside the box). Decision after the report. —
+  `docs(spikes): oc-core indicators as wasm`
+
+## 57. Trading core on real accounts (after milestone M1, on top of the working core)
+
+- [ ] **57.1** cTrader order adapter on the demo account (the `BrokerAdapter` of 36.1):
+  place, modify, close, partial close; capabilities declared; order and execution events;
+  idempotency by client order id. No live account until 57.7. Tests with a fake cTrader server
+  and a smoke on the demo; NOT MEASURED without credentials.
+- [ ] **57.2** Reconciliation: at start, after every reconnect and every N minutes compare broker
+  positions and orders with the ledger; differences are shown and resolved by explicit choice;
+  manual changes made in cTrader are adopted, never duplicated; stuck orders are listed.
+- [ ] **57.3** Symbol specifications per broker (contract size, tick, lot step and limits, min stop
+  distance, trading hours and holidays, swap rollover) fetched from the broker and used by sizing.
+- [ ] **57.4** Rejections and slippage shown with the broker's reason; partial fills handled;
+  fat-finger protection: confirm above a risk threshold, double-click guard, order round-trip time
+  displayed.
+- [ ] **57.5** Copy to several accounts: lot scaled by balance or risk, per-account result shown,
+  failure on one account never blocks the others and is reported; warnings only, never blocking
+  (owner decision).
+- [ ] **57.6** Exposure panel for every asset class, not only forex. Universal columns for
+  any symbol: notional in the account currency and **risk to stop in money**, per account and
+  summed over the selected accounts, with a limit and a warning. On top, **risk factors** from an
+  editable mapping table: EURUSD = +EUR −USD, XAUUSD = +gold −USD, a US index = +US equity
+  (indices of the same market share the factor), BTCUSDT = +BTC −USD; the panel shows the net per
+  factor (for example EUR +100 000, USD −215 000, US equity +3 lots) and **correlation groups**
+  the owner can edit ("US indices", "metals", "crypto") with the summed risk per group.
+  Symbols without a mapping are listed as "unmapped" rather than dropped. Also an MCP resource.
+  Tests: forex pairs net by currency; two US indices sum into one group; an unmapped symbol is
+  reported; risk to stop in money equals the sizing function's. — `feat(ui): exposure panel`
+- [ ] **57.7** Journal against broker statement: commission and swap per trade, closed result
+  compared with the broker's history, differences listed. Clock check (NTP drift) and a measured
+  round trip to the broker shown in the status line.
+
+## 58. Candle anatomy and news statistics (owner's long-term statistics idea)
+
+A big sample of volatility and candle **shape** per day, hour and news event, with special
+attention to the news hours and the session-open hours (for example 09:00–10:00 New York, the
+London open window). Not only how far, but how: opened one way and extended the other, how far it
+went against the real move, how far the real move went from the open or from the extreme.
+Needs history depth: one event per month is 12 samples a year, so the archive depth setting
+(38.x) and the calendar backfill (`ocd calendar-backfill --from 2020-01`) matter; every
+result shows its sample size.
+
+- [ ] **58.1** Candle anatomy measures in `oc-core` (pure, from M1 of a window): open, high, low,
+  close, range, direction, body share, wicks; **adverse excursion** (the largest move against the
+  final direction from the open, in pips and as a share of the range); **favourable extension**
+  (the largest move in the final direction from the open); **retrace from extreme** (how far
+  the close sits from the extreme); minute index of the high and of the low; **open sweep** flag
+  (went beyond the open the wrong way, then closed beyond it the right way); share of the range made
+  in the first 15 minutes. Tests with hand-computed fixtures including the sweep case and a
+  doji. — `feat(oc-core): candle anatomy measures`
+- [ ] **58.2** Window dimensions on the M1 archive: hour of day in a chosen time zone with DST
+  (the sessions of 38.x), weekday, **named session windows** (configurable, with defaults New York
+  09:00–10:00, the London open, the Asia open), and **news windows**: a calendar event of a
+  given impact or name with a window from `−a` to `+b` minutes around the release. A news window
+  of an event the archive does not cover is skipped and counted. Tests: DST days give the
+  right UTC window; an event window joins the right minutes; skipped windows are counted. —
+  `feat(ocd): window dimensions with sessions and news`
+- [ ] **58.3** Precomputed table `window_stats` (symbol, window kind, day, the 58.1 measures),
+  updated incrementally when the archive or calendar changes (the incremental path is tested
+  against a full recompute), exposed through the statistics engine (48.2) as measures and
+  dimensions, listed by `stats_describe` (51.4). Distributions come with sample size and
+  percentiles. Tests: incremental equals full recompute; adding a day changes only that day. —
+  `feat(ocd): window statistics in the stats engine`
+- [ ] **58.4** Screen: Settings → Statistics or a panel: a heatmap of volatility by hour and
+  weekday, the distribution per window, a per-event table (event name, sample size, median range,
+  median adverse excursion, median extension, sweep rate) with a shape chart. MCP tool
+  `window_stats` for the agent. Tests on real components: empty sample, tiny sample warning,
+  filter by event. — `feat(ui): window statistics`
+- [ ] **58.5** Hypothesis tests done properly (the method of a published gap-fill study, read on
+  2026-12-11, taken as a model, its numbers not as facts): every "does X happen" statistic
+  (a gap closes, a level is touched, a sweep reverses) is reported as count and percentage,
+  **against a control** (the same distance on the other side, the "mirror level", or a random
+  start time) with the difference in percentage points and whether it is within chance;
+  results are **normalised by ATR** (gap size in ATR bands) because raw pips mix regimes; days
+  with less than a configurable share of their minutes present (default 80%) are excluded and
+  counted; the last year can be held out from the rules (56.10); a same-minute stop and target
+  counts as a stop. Tests: the control uses the same sample days; the exclusion count matches
+  the fixture; a fixture with a planted effect shows a large difference and one without shows
+  none. — `feat(ocd): hypothesis statistics with control and atr bands`
+
+## 59. Studies: situation statistics with your own criteria
+
+Goal (owner, 2026-12-11): a system like the market-profile study pages he reviewed: a **situation**
+(a gap at the open, a break of the first 15 minutes, a sweep of the previous high, ...) is defined,
+counted over years of history against a control, and read as numbers. He can run the ready studies
+**and write his own criteria**. The ideas are generic market concepts; the wording and the
+site's own tables are not copied, every study states its own sample, control and holdout.
+
+- [ ] **59.1** `docs/STUDIES.md` already holds the method and the twelve study sheets (read from a published
+  study set on 2026-12-11); this step adds the JSON schema `studies.schema.json` and the spec chapter to it, and
+  checks every primitive against section 3 and 4 of that document. A
+  **study spec** has: `scope` (symbols, date range, time zone with DST, a session calendar, days
+  to skip, minimum share of minutes present), `levels` (named references: prior day high, low,
+  close, session open, a window's high/low such as the opening range of N minutes, the Asian
+  range, the Initial Balance, ATR(n) of days, optional volume-profile levels POC/VAH/VAL only where
+  the feed has volume, the result flagged), `trigger` (what defines the situation and its time:
+  gap of size in ATR bands at the open, first cross of a level, break of a range, a sweep = break
+  then return, a news event from the calendar), `filters` (weekday, month, gap band, news
+  day or not, previous outcome), `outcome` (reach a level within a window; maximum favourable
+  and adverse excursion from a reference; time to event; result in R of a rule-defined trade with
+  the costs of 56.6, a same-minute stop and target counts as a stop), `control` (mirror
+  level, random time, or none), `split` (by year, holdout year hidden from rule tuning). Examples
+  for each primitive. No code. — `docs(studies): study spec and schema`
+- [ ] **59.2** The study engine in its own crate `oc-studies` (pure, deterministic, no I/O; depends on `oc-core`, see
+  `docs/STUDIES.md` section 2; TS twin only if a spike
+  shows the UI needs it): evaluates a spec over the M1 archive day by day with the stepping engine of
+  56.3 (nothing after the cursor is visible), returns per-sample records (day, trigger time,
+  values) and the aggregates. Primitives: level providers, trigger detectors (cross, touch, break,
+  sweep, gap), outcomes (reach within window, excursions, time-to, trade result). Fixtures with
+  hand-computed days for each primitive, including a gap day, a DST day, a day with missing minutes
+  and a sweep that returns. — `feat(oc-core): study engine and primitives`
+- [ ] **59.3** Statistics for studies (this is where 58.5 lives; implement once): counts and
+  percentages with a Wilson interval, the **difference to the control in percentage points and
+  whether it is within chance**, ATR bands, by year, holdout shown separately, exclusions counted,
+  sample size next to every number; a trade-type outcome reports expectancy and the
+  distribution of R with the costs. Tests: a planted-effect fixture is detected, a no-effect
+  fixture is not (control within interval); the interval matches a hand computation; bands
+  partition the sample. — `feat(oc-core): study statistics with control`
+- [ ] **59.4** Server: studies are files `lab/studies/<name>.json` in the git repository of
+  56.8; a run is a job on the queue of 56.7 and an experiment record (spec hash, data range,
+  result hash); results are cached by (spec hash, data range) and reused until the archive or
+  calendar changes; endpoints `GET/PUT /api/studies`, `POST /api/studies/:name/run`, results
+  and the sample list. Tests: the same spec and data give the same result hash; an archive change
+  invalidates only the affected cache; a spec with a holdout hides it from `run` unless asked. —
+  `feat(ocd): studies as files and cached runs`
+- [ ] **59.5** Your own criteria in code: `defineStudy({ levels, trigger(day, ctx), outcome(sample,
+  ctx) })` on the SDK of section 30, run in the sandbox with a helper library (levels, ATR, windows,
+  calendar queries, sizing); the host refuses reads after the cursor (as in 56.5) and counts
+  samples so a runaway criterion is stopped by the job limits. A JS study yields the same record shape
+  and goes through 59.3. Tests: a JS study equal to a spec study gives identical aggregates; reading
+  the future throws; the time limit stops an infinite loop. — `feat(sdk): custom studies in js`
+- [ ] **59.6** The Studies screen: the library, a builder form for specs (scope, level, trigger, filters,
+  outcome, control) without writing JSON, an editor for JS studies, and a result view as tables:
+  count and percent against the control, ATR bands, by year, the holdout column, the sample size
+  and a data-quality line (days excluded). Each sample day links to the chart at that date with the
+  level drawn and offers its screenshot; export to CSV and markdown (Obsidian). Tests on real components:
+  the form produces a valid spec, a tiny sample shows a warning, clicking a sample opens the chart at its
+  time. — `feat(ui): studies screen`
+- [ ] **59.7** Starter library, each written as a spec in our own words with its own sample, control
+  and holdout: distance from the open by session in ATR parts; gap fill (with POC only where the feed
+  has volume); the 80% rule; direction of the first 30 minutes against the day; break of the first
+  15 minutes with and without costs; Asian range breakout into Europe; sweeps of the first level
+  crossing; how far through its ATR a day gets by hour; Initial Balance (first hour range) broken or
+  not and when; prior day high or low taken; return to the day's open. Each study lists the
+  symbols it was run on and says plainly when the sample is too small. Report with numbers as
+  NOT MEASURED where history is shorter than the study needs. — `feat(studies): starter library`
+- [ ] **59.8** MCP and CLI: `study_list`, `study_describe` (the schema and examples, so an agent writes
+  specs itself), `study_run`, `study_result`, `study_compare` with agent quotas and audit (51.5), the
+  resource `ocd://study/{name}/result`, and the prompt `draft_study(idea)`; `ocd-cli study run`. Tests:
+  an invalid spec is refused with the schema path of the error; a quota refusal; the CLI and the box
+  agree on a fixture. — `feat(ocd): studies through mcp and cli`
+- [ ] **59.9** From a study to a strategy: "Make a strategy" turns the trigger and a chosen exit rule
+  into a strategy skeleton of 56.5 that runs in the backtester with the costs of 56.6 and the
+  holdout rules of 56.10, so a situation that looks promising is tested as a trade rather than argued.
+  Test: the skeleton's trades are exactly the study's trigger samples with the rule's exits. —
+  `feat(sdk): study to strategy`
+
+## 60. Sweep scenarios: pools, events, cohorts, live overlay
+
+Source of the method: `docs/RESEARCH_BIASMACHINE.md` (the agent's analysis of a third-party research
+product, plus the owner's page captures). **Rule: the document is a method reference. No code, text, table
+layout, constants copied as such, and no data from that product enter this repository; every definition below
+is ours and is tested against our own fixtures. No automated access to that site, ever** (the owner's account
+was flagged for abuse once; an automated client is also against that site's rules).
+
+What the product does, in our words: it never predicts. It counts **conditional frequencies**: when an event
+happens (a pool's high or low is swept), how often an outcome follows within a window, in how many cases and on how many
+distinct days. Three outcome types: **return** (price pulls back a distance R against the sweep), **chain**
+(pullback R, then continuation C from the R level; C is counted only among cases where R happened) and **range**
+(the full high-low over a window stays within a size). Distances are percents of one price fixed at the event
+(New York midnight, "NYM"); extra conditions never restart the clock. The numbers on the chart ("66-69%",
+"577 cases", "until 20:22") are such frequencies for the matching cohort.
+
+- [ ] **60.1** Spike, report only: **M1 history 2020 to now for the owner's assets** (US100, US500, DAX, gold,
+  EURUSD, GBPUSD and the crypto he uses). What cTrader trendbars give per symbol (depth, rate limit),
+  what public tick or minute archives exist, their licence terms, size per symbol-year, the price side
+  (bid, ask, mid). The engine needs about 1.75 million M1 bars per symbol for six years; our archive holds 12
+  months. Decision on source and archive depth after the report; the owner chooses. —
+  `docs(spikes): m1 history sources for scenarios`
+- [ ] **60.2** Normalisation in `oc-core`: the trading day runs 18:00 to 18:00 New York (DST aware, 18:00
+  is the evening open), time zone and holidays from the sessions of 38.x; a gap of more than 15 minutes in a row
+  inside trading time makes events inside it **unknown**; a regular break (17:00-18:00, weekends,
+  holidays) is not a gap; days with too few minutes are marked. Tests: a DST day, a holiday, a 16-minute gap,
+  a 14-minute gap. — `feat(oc-core): trading day normalisation and gap rule`
+- [ ] **60.3** Pools. A pool is the high and low of a time window of the trading day. Window sets: **fixed**
+  (from 18:00: sixteen of 90 minutes, six of 240, four of 360, 26 in all; the last three of the day
+  16:30-18:00, 14:00-18:00 and 12:00-18:00 are studied on the next trading day as "D-1") or a **15-minute grid**
+  with allowed formation hours; sets are data, not code, so the owner adds his own named windows (his session
+  list of 38.x). Tests: window arithmetic, the D-1 shift, a custom window. — `feat(oc-core): pools and window sets`
+- [ ] **60.4** Events table `events(symbol, kind, side, ts, level, window, day, first, price)` built from M1:
+  a **sweep** is the first minute after the window ends whose range passes the pool's high or low (first sweep
+  per window and side, repeats separately when asked: a repeat needs a full minute back inside and a new touch);
+  the state of the other pools is fixed at the close of the sweep minute (swept in that same minute is neither
+  target nor condition); also **previous-day level** events (high/low of the last 1-7 days, touch or breach)
+  and, once 60.7 exists, **Algo crossings**. Built nightly and after a backfill, versioned by a dataset
+  hash. Tests: hand-made days with one, two and repeat sweeps, the same-minute rule, an event on a gap day marked
+  unknown. — `feat(ocd): events table for sweep scenarios`
+- [ ] **60.5** Observations and outcomes in `oc-core`: for each event the minute path inside the horizon
+  (15-180 minutes) in percent of the event's NYM, with max favourable and adverse excursion, and for each
+  scenario `hit | miss | unknown`; `hit + miss + unknown = total`; **probability = hit / total** (unknown stays in the
+  denominator, the upper bound `(hit + unknown) / total` is shown beside it and is not a confidence interval);
+  reach tables for extra distances 0.1-1.0% forward and back (independent, their sum is not 100%); stages:
+  at the sweep, after the pullback R is confirmed, after the continuation C. Tests on hand fixtures: total
+  split, unknown from a gap, C counted only among confirmed R, forward and back tables independent. —
+  `feat(oc-core): scenario outcomes and reach tables`
+- [ ] **60.6** Cohorts and qualification: filters (formation hours, sweep hours, weekday, month, quarter, year,
+  extra conditions such as previous-day levels and hourly or four-hour extremes), a cohort is shown only with
+  at least 100 cases **and** 30 distinct days (configurable) and at most 10% unknown; every row carries
+  `n`, distinct days and unknown share; **ranking by a lower confidence bound (Wilson 95%), not by the raw
+  percent**; a cohort enters a top list only if its percent also holds in each half of the history and in the
+  held-out year (sign shown `up`, `down` or `?`); counters "found N variants, N qualified, N under minimum,
+  N over unknown limit" are always printed (this is the trial counter of 56.10). Tests: ranking differs from raw
+  percent on a planted small cohort; a cohort failing one half is dropped; counters add up. —
+  `feat(oc-core): cohort qualification and honest ranking`
+- [ ] **60.7** Deviation-quantile levels ("Algo", `docs/STUDIES.md` section 5): per 15-minute slot, hour and four
+  hours, the distribution of percent deviation from the slot's open and from the session's open across the
+  sample days, quantiles p50-p90 up and down; a level is where price crosses **both** a session quantile and
+  a slot quantile (names `A1` and `A2` are ours; default pairs p50+p60 and p70+p80, configurable); published as
+  a **versioned snapshot** with an id, recomputed daily, never per tick; sample choice by month and weekday,
+  without major-news days and contract rollovers. **Control built in:** an Algo effect is always compared
+  with the same hour's minutes where price moved the same way but there was no Algo, otherwise the level only
+  shows that the day had already moved. Tests: quantiles of a hand sample, the crossing needs both
+  bounds, the control group excludes the Algo minutes, the snapshot id changes with the data. —
+  `feat(oc-core): deviation quantile levels with control`
+- [ ] **60.8** Server: nightly materialisation, a cache keyed by (dataset version, query), `POST /api/scenarios/query`
+  and `GET /api/scenarios/describe` (controls, ranges and defaults as data, the self-describing way of 51.4), MCP tools
+  `scenario_describe` and `scenario_query`, jobs on the queue of 56.7, all reads on the read pool (49.1). Report
+  the size of the events and observation tables and the cold and warm query time as numbers. —
+  `feat(ocd): scenario query api`
+- [ ] **60.9** Scenarios screen (lazy chunk): scenario tabs (return, chain, range), event source, stage, pool and
+  sweep hour grids, R and C with windows, extra conditions, calendar filters, **draft and applied** (editing
+  controls makes no request; one Apply button), the state in the URL, result tables for sweeps of highs and lows
+  with the columns window, percent, n, distinct days, unknown; a cohort detail block (map by threshold, excursion
+  histogram, sample days) instead of many separate buttons. Each sample day opens the chart at the event with
+  the pool and levels drawn (59.6). Tests on real components: editing without Apply sends nothing; Apply sends one
+  query; a tiny cohort shows the warning. — `feat(ui): scenarios screen`
+- [ ] **60.10** Live scenario overlay on the chart (a chart primitive, mounted with the existing mounting points,
+  no change to the renderer): when a live event happens the engine finds the **pre-declared cohort** for the
+  situation (grouping rules fixed in advance, chosen by sufficiency of data, **never by the highest percent**),
+  draws the pool box, the swept level, the targets with their historical share as a **range of the
+  per-year values** and the sample size, the deadline, and checks the steps off as they happen (`done` or
+  `failed`, with the time and the historical share beside); a panel lists the active scenarios (pin, auto, off);
+  at most one main situation per side so percents of different events are never added; optional alert through
+  the channels of 29.x. Updates once a minute (every five at replay speed 10 or more). Tests with a scripted
+  tick stream: the right cohort is chosen, a failed step turns red, two situations on one side keep one, replay
+  does not change the shown shares. — `feat(ui): live scenario overlay`
+- [ ] **60.11** Forward scoring (the trust part): each scenario shown live is logged (event, cohort id, shown
+  shares, snapshot) and its outcome filled in by a nightly job; a weekly report gives hits, misses and unknown
+  per cohort **against the cohort's own historical share and against a broader group** (a **Brier score**
+  on the following period; if the detailed group does not beat the broad one, the detail is not worth showing);
+  the log keeps the last 300; a replay branch is marked and never mixes with live. The report is a screen and
+  an MCP resource. Tests: a logged scenario is not edited after the fact; the Brier score of a perfect and of a
+  constant forecast on a fixture; replay entries are separate. — `feat(ocd): forward scoring of live scenarios`
+- [ ] **60.12** The imbalance study (the owner's own FVG territory, and the reason to do it early): an
+  **imbalance** is three consecutive complete candles with a gap between the first and the third (on M5, M15,
+  H1), bullish or bearish, with filters for size, impulse and depth; outcomes: price **touches the edge**, reaches the
+  **middle**, **fills** the gap, and closes of candles inside; a reaction grid (windows by thresholds); the
+  split by session; the comparison **after a pool sweep versus the rest of the same hours**; the pullback from
+  the first candle's extreme to the running peak (a Fibonacci-style measure). **Control:** the same impulse
+  **without** a gap, with a virtual edge at several depths (30-70% of the impulse), capped per day, timeframe and
+  hour so it is not over-represented. The held-out year decides what is confirmed and a plain sentence
+  states that the comparison near a sweep is against more active markets and is a selection condition, not a
+  signal. It is the tested home for the owner's FVG rules when section 22 is revived. Tests: gap detection on
+  hand candles including a weekend, a control with no gap, a capped control. —
+  `feat(oc-core): imbalance events and controls`
+- [ ] **60.13** Blind replay and shuffled years (from the product's Turbo and robot tests, as an idea, rebuilt by us):
+  a replay mode that hides the date and the instrument so a manual test is not coloured by what the trader remembers
+  of that day, and synthetic years made of real days of the same month and weekday in random order for strategy
+  robustness (an addition to 56.10). Tests: a shuffled year contains each day once, keeps each day's minutes in order,
+  and is reproducible by seed. — `feat(oc-core): blind replay and shuffled history`
