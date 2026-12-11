@@ -199,6 +199,15 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         },
         ApiRoute {
             method: Method::POST,
+            path: "/accounts/{id}/balance",
+            mount: || post(accounts::balance),
+            summary: "Deposit, withdraw or reset a lab balance",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
             path: "/accounts/{id}/test",
             mount: || post(accounts::test),
             summary: "Test a broker connection",

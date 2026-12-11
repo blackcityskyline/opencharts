@@ -665,3 +665,385 @@ async fn a_misspelt_limit_or_an_impossible_hour_is_refused() {
     .await;
     assert_eq!(status, StatusCode::OK, "{created}");
 }
+
+fn balance_op(token: &str, account: &str, kind: &str, amount: f64) -> Request<Body> {
+    request(
+        Method::POST,
+        &format!("/api/accounts/{account}/balance"),
+        Some(json!({ "kind": kind, "amount": amount })),
+        Some(token),
+    )
+}
+
+#[tokio::test]
+async fn the_equity_curve_matches_the_broker_at_every_row() {
+    let state = state().await;
+    let token = login(&state).await;
+    let (status, created) = create(&state, &token, lab_limits(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["id"].as_str().expect("id").to_owned();
+
+    quote(&state, "EURUSD", 1.0999, 1.1000);
+    let opened = call(&state, order(&token, "e1", &id, "EURUSD", 1.0)).await;
+    assert_eq!(opened.status(), StatusCode::OK, "{:?}", body(opened).await);
+
+    let first = body(
+        call(
+            &state,
+            account_request(
+                &token,
+                Method::GET,
+                &format!("/api/trading/accounts/{id}/balance"),
+                None,
+                &id,
+            ),
+        )
+        .await,
+    )
+    .await;
+
+    // Ten pips up on one lot: equity 10 090 while the position is open.
+    ocd::paper::tick(&state, "EURUSD", 1.1009, 1.1010, 2_000).await;
+    ocd::paper::sample_at(&state, 2_000).await;
+    let later = body(
+        call(
+            &state,
+            account_request(
+                &token,
+                Method::GET,
+                &format!("/api/trading/accounts/{id}/balance"),
+                None,
+                &id,
+            ),
+        )
+        .await,
+    )
+    .await;
+
+    let rows: Vec<(String, i64, f64, f64)> = sqlx::query_as(
+        "SELECT kind, ts, balance, equity FROM lab_equity WHERE account_id = ? ORDER BY ts",
+    )
+    .bind(&id)
+    .fetch_all(&state.pool)
+    .await
+    .expect("equity rows");
+    assert!(rows.len() >= 2, "{rows:?}");
+    assert_eq!(rows[0].0, "fill", "{rows:?}");
+    // The fill is at the ask, the equity at the bid: one pip of spread.
+    assert_eq!(rows[0].1, 1_000, "{rows:?}");
+    assert!((rows[0].3 - 9_990.0).abs() < 0.01, "{rows:?}");
+    let sample = rows.last().expect("sample");
+    assert_eq!(sample.0, "sample", "{rows:?}");
+    assert!(
+        (sample.3 - later["balance"]["equity"].as_f64().expect("equity")).abs() < 0.01,
+        "row {sample:?} vs {later}"
+    );
+    assert!((sample.3 - 10_090.0).abs() < 0.01, "sample {sample:?}");
+    assert!(
+        first["balance"]["equity"].as_f64().expect("equity") < sample.3,
+        "the curve moved with the book: {first} {sample:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_reset_keeps_the_history_and_starts_a_new_period() {
+    let state = state().await;
+    let token = login(&state).await;
+    let (status, created) = create(&state, &token, lab_limits(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["id"].as_str().expect("id").to_owned();
+    assert_eq!(created["period"], 0);
+
+    let deposited = body(call(&state, balance_op(&token, &id, "deposit", 250.0)).await).await;
+    assert_eq!(deposited["period"], 0, "{deposited}");
+    let withdrawn = body(call(&state, balance_op(&token, &id, "withdraw", 100.0)).await).await;
+    assert_eq!(withdrawn["period"], 0, "{withdrawn}");
+    let cash = body(
+        call(
+            &state,
+            account_request(
+                &token,
+                Method::GET,
+                &format!("/api/trading/accounts/{id}/balance"),
+                None,
+                &id,
+            ),
+        )
+        .await,
+    )
+    .await;
+    assert!(
+        (cash["balance"]["balance"].as_f64().expect("balance") - 10_150.0).abs() < 0.01,
+        "{cash}"
+    );
+
+    let reset = body(call(&state, balance_op(&token, &id, "reset", 5_000.0)).await).await;
+    assert_eq!(reset["period"], 1, "{reset}");
+    let cash = body(
+        call(
+            &state,
+            account_request(
+                &token,
+                Method::GET,
+                &format!("/api/trading/accounts/{id}/balance"),
+                None,
+                &id,
+            ),
+        )
+        .await,
+    )
+    .await;
+    assert!(
+        (cash["balance"]["balance"].as_f64().expect("balance") - 5_000.0).abs() < 0.01,
+        "{cash}"
+    );
+
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT kind, period FROM lab_equity WHERE account_id = ? ORDER BY ts, kind",
+    )
+    .bind(&id)
+    .fetch_all(&state.pool)
+    .await
+    .expect("rows");
+    assert!(
+        rows.iter()
+            .any(|(kind, period)| kind == "deposit" && *period == 0),
+        "the deposit is still there: {rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|(kind, period)| kind == "reset" && *period == 1),
+        "{rows:?}"
+    );
+
+    let one = body(
+        call(
+            &state,
+            request(
+                Method::GET,
+                &format!("/api/accounts/{id}"),
+                None,
+                Some(&token),
+            ),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(one["period"], 1, "{one}");
+}
+
+#[tokio::test]
+async fn a_restart_keeps_the_last_sample_and_resumes_the_interval() {
+    let state = state().await;
+    let token = login(&state).await;
+    let (status, created) = create(&state, &token, lab_limits(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["id"].as_str().expect("id").to_owned();
+
+    quote(&state, "EURUSD", 1.0999, 1.1000);
+    let opened = call(&state, order(&token, "r1", &id, "EURUSD", 1.0)).await;
+    assert_eq!(opened.status(), StatusCode::OK, "{:?}", body(opened).await);
+    ocd::paper::sample_at(&state, 10_000).await;
+    // The same second is the same sample, not a second row.
+    ocd::paper::sample_at(&state, 10_000).await;
+
+    // A new state over the same database is a restart: the sampler has no
+    // memory, the rows do.
+    let restarted = AppState::new(state.pool.clone(), "secret")
+        .with_trading_idle(60)
+        .with_symbol_spec("EURUSD", SPEC);
+    ocd::paper::sample_at(&restarted, 10_059).await;
+
+    let rows: Vec<i64> = sqlx::query_scalar(
+        "SELECT ts FROM lab_equity WHERE account_id = ? AND kind = 'sample' ORDER BY ts",
+    )
+    .bind(&id)
+    .fetch_all(&state.pool)
+    .await
+    .expect("samples");
+    assert_eq!(rows, [10_000, 10_059], "{rows:?}");
+    assert!(
+        rows.windows(2).all(|pair| pair[1] - pair[0] <= 60),
+        "no gap longer than one interval: {rows:?}"
+    );
+}
+
+/// Two movements in the same second are two movements (reviewer finding):
+/// only a sample dedupes on its second.
+#[tokio::test]
+async fn two_deposits_in_one_second_are_two_rows() {
+    let state = state().await;
+    let token = login(&state).await;
+    let (status, created) = create(&state, &token, lab_limits(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["id"].as_str().expect("id").to_owned();
+
+    assert_eq!(
+        call(&state, balance_op(&token, &id, "deposit", 10.0))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(&state, balance_op(&token, &id, "deposit", 10.0))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let deposits: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM lab_equity WHERE account_id = ? AND kind = 'deposit'",
+    )
+    .bind(&id)
+    .fetch_one(&state.pool)
+    .await
+    .expect("count");
+    assert_eq!(deposits, 2, "a second deposit was dropped as a duplicate");
+}
+
+#[tokio::test]
+async fn a_reset_refuses_an_open_position_and_clears_working_orders() {
+    let state = state().await;
+    let token = login(&state).await;
+
+    // A position blocks the reset: its PnL would survive into the new period.
+    let (status, first) = create(&state, &token, lab_limits(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let id = first["id"].as_str().expect("id").to_owned();
+    quote(&state, "EURUSD", 1.0999, 1.1000);
+    let opened = call(&state, order(&token, "x1", &id, "EURUSD", 1.0)).await;
+    assert_eq!(opened.status(), StatusCode::OK, "{:?}", body(opened).await);
+    let refused = body(call(&state, balance_op(&token, &id, "reset", 5_000.0)).await).await;
+    assert_eq!(refused["error"]["code"], "bad_request", "{refused}");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("close every position"),
+        "{refused}"
+    );
+
+    // A working order does not block it, and does not survive it.
+    let (status, second) = create(&state, &token, lab_limits(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    let id = second["id"].as_str().expect("id").to_owned();
+    let placed = call(&state, limit_order(&token, "x2", &id, "EURUSD", 0.5)).await;
+    assert_eq!(placed.status(), StatusCode::OK, "{:?}", body(placed).await);
+    assert_eq!(
+        call(&state, balance_op(&token, &id, "reset", 5_000.0))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let orders = body(
+        call(
+            &state,
+            account_request(
+                &token,
+                Method::GET,
+                &format!("/api/trading/accounts/{id}/orders"),
+                None,
+                &id,
+            ),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(orders["orders"], json!([]), "{orders}");
+}
+
+/// The sampler task itself, not only `sample_at`: a spawned desk writes its
+/// first point without a test clock.
+#[tokio::test]
+async fn the_sampler_writes_a_sample_on_its_first_tick() {
+    let state = state().await;
+    let token = login(&state).await;
+    let (status, created) = create(&state, &token, lab_limits(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["id"].as_str().expect("id").to_owned();
+    quote(&state, "EURUSD", 1.0999, 1.1000);
+    let opened = call(&state, order(&token, "s1", &id, "EURUSD", 1.0)).await;
+    assert_eq!(opened.status(), StatusCode::OK, "{:?}", body(opened).await);
+
+    assert_eq!(ocd::paper::SAMPLE_EVERY, std::time::Duration::from_secs(60));
+    ocd::paper::spawn(state.clone());
+    let mut samples = 0_i64;
+    for _ in 0..100 {
+        samples = sqlx::query_scalar(
+            "SELECT count(*) FROM lab_equity WHERE account_id = ? AND kind = 'sample'",
+        )
+        .bind(&id)
+        .fetch_one(&state.pool)
+        .await
+        .expect("count");
+        if samples > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(samples, 1, "the sampler never wrote a row");
+}
+
+/// A point belongs to the period open at its own timestamp: a close that
+/// happened before a reset is not filed under the new one (reviewer finding).
+#[tokio::test]
+async fn a_close_before_a_reset_stays_in_the_old_period() {
+    let state = state().await;
+    let token = login(&state).await;
+    let (status, created) = create(&state, &token, lab_limits(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["id"].as_str().expect("id").to_owned();
+
+    quote(&state, "EURUSD", 1.0999, 1.1000);
+    let opened = call(&state, order(&token, "o1", &id, "EURUSD", 1.0)).await;
+    assert_eq!(opened.status(), StatusCode::OK, "{:?}", body(opened).await);
+    let positions = body(
+        call(
+            &state,
+            account_request(
+                &token,
+                Method::GET,
+                &format!("/api/trading/accounts/{id}/positions"),
+                None,
+                &id,
+            ),
+        )
+        .await,
+    )
+    .await;
+    let position = positions["positions"][0]["id"]
+        .as_str()
+        .expect("position id")
+        .to_owned();
+    let closed = call(
+        &state,
+        account_request(
+            &token,
+            Method::POST,
+            &format!("/api/trading/positions/{position}/close"),
+            Some(json!({})),
+            &id,
+        ),
+    )
+    .await;
+    assert_eq!(closed.status(), StatusCode::OK, "{:?}", body(closed).await);
+
+    let reset = body(call(&state, balance_op(&token, &id, "reset", 5_000.0)).await).await;
+    assert_eq!(reset["period"], 1, "{reset}");
+
+    let rows: Vec<(String, i64)> =
+        sqlx::query_as("SELECT kind, period FROM lab_equity WHERE account_id = ? ORDER BY id")
+            .bind(&id)
+            .fetch_all(&state.pool)
+            .await
+            .expect("rows");
+    let close = rows
+        .iter()
+        .find(|(kind, _)| kind == "close")
+        .expect("close row");
+    assert_eq!(close.1, 0, "{rows:?}");
+    let reset_row = rows
+        .iter()
+        .find(|(kind, _)| kind == "reset")
+        .expect("reset row");
+    assert_eq!(reset_row.1, 1, "{rows:?}");
+}

@@ -170,6 +170,34 @@ restart therefore starts from the refreshed pair. `PATCH {"login": "…"}` sets
 the pick without touching the pair. Balance is not read: it needs a trader
 request that 50.1 does not make.
 
+### The lab equity record (52.2)
+
+Every fill, close, balance operation and per-minute sample of a paper account
+is a row of `lab_equity(account_id, ts, period, kind, balance, equity)`, kept
+for the life of the account. `kind` is `fill`, `close`, `deposit`,
+`withdrawal`, `reset` or `sample`; the timestamp of a fill or close row is the
+broker event's own `ts`, not the wall clock. `paper::deliver` writes the row
+after the journal ingest (one per call; `close` wins if a call both filled and
+closed), and `paper::spawn` runs a 60 s sampler beside the tick loop, writing
+one `sample` row per account that has open positions — a flat account's last
+point is its close row. A row has a surrogate id; only a
+sample dedupes, through a partial unique index on `(account_id, ts) WHERE kind =
+'sample'`, so a restart or a double tick cannot duplicate a point while two
+deposits in one second both survive. A row's `period` is the one open at its
+own `ts` (the latest `reset` row at or before it), so a close that happened
+before a reset stays in the old period.
+
+`POST /api/accounts/:id/balance` `{kind: "deposit"|"withdraw"|"reset",
+amount}` moves the balance of a paper account and writes the matching row. A
+deposit or withdrawal also moves the funded reference, so a top-up is not read
+as profit nor a withdrawal as a loss. A reset requires no open position,
+clears positions, working orders and realized deals, sets the balance to
+`amount`, and bumps `accounts.period`; the book write, the bump and the `reset`
+row share one transaction, and the account's cell lock spans it, so a
+concurrent order cannot save the old book over the reset; the old rows keep their period, so the
+history is intact and a new period starts at `period + 1`. `GET
+/api/accounts` carries `period`.
+
 ### The paper lab (52.1)
 
 A `platform: "paper"` account is a lab account. The starting balance, currency

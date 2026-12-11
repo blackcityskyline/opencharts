@@ -2137,7 +2137,7 @@ use by agents. Check what 44.x already stores before adding columns.
   fields round-trips; the old paper accounts migrate with defaults; a limit breach rejects the
   order with the limit's name, and a total-drawdown breach pauses the account and writes the
   reason to the journal. — `feat(ocd): lab account model with limits and costs`
-- [ ] **52.2** Equity record. Equity and balance are stored at every fill, close and balance
+- [x] **52.2** Equity record. Equity and balance are stored at every fill, close and balance
   change and sampled every minute while positions are open (table, kept for the life of the
   account); balance operations (deposit, withdrawal, reset) are explicit rows. Tests: the curve
   rebuilt from rows equals the broker's equity at sample times; a reset keeps the history and

@@ -177,7 +177,7 @@ fn enforce(policy: Option<&TokenPolicy>, symbol: &str, lots: f64) -> Result<(), 
     Ok(())
 }
 
-fn broker_error(error: BrokerError) -> ApiError {
+pub(crate) fn broker_error(error: BrokerError) -> ApiError {
     match error {
         BrokerError::UnknownAccount => ApiError::new(
             StatusCode::NOT_FOUND,

@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::SqlitePool;
 
-use oc_core::broker::{AccountingMode, PaperBroker};
+use oc_core::broker::{AccountingMode, BrokerAdapter, PaperBroker};
 
 use crate::{
     audit,
@@ -84,6 +84,8 @@ pub struct StoredAccount {
     pub status: String,
     pub status_reason: String,
     pub finished_at: Option<i64>,
+    /// The lab's current period (52.2); a reset opens the next.
+    pub period: i64,
 }
 
 /// The row as `sqlx` reads it: named columns, because the lab model takes the
@@ -110,6 +112,7 @@ struct AccountRow {
     status: String,
     status_reason: String,
     finished_at: Option<i64>,
+    period: i64,
 }
 
 fn stored(row: AccountRow) -> StoredAccount {
@@ -134,12 +137,13 @@ fn stored(row: AccountRow) -> StoredAccount {
         status: row.status,
         status_reason: row.status_reason,
         finished_at: row.finished_at,
+        period: row.period,
     }
 }
 
 const COLUMNS: &str = "id, label, platform, mode, group_name, tags, policy_note, secret_id, \
                        trading_enabled, created_at, description, goal, hypothesis, leverage, \
-                       cost_model, limits, kind, status, status_reason, finished_at";
+                       cost_model, limits, kind, status, status_reason, finished_at, period";
 
 /// The wire shape: no `secret_id`, only whether one exists.
 #[derive(Serialize)]
@@ -167,6 +171,7 @@ pub struct AccountView {
     pub status_reason: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<i64>,
+    pub period: i64,
     // cTrader accounts only (50.1): read from the stored secret, never echoed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connected: Option<bool>,
@@ -203,6 +208,7 @@ impl From<StoredAccount> for AccountView {
             status: account.status,
             status_reason: account.status_reason,
             finished_at: account.finished_at,
+            period: account.period,
             connected: None,
             environment: None,
             login: None,
@@ -548,6 +554,112 @@ pub(crate) async fn store_fields(
         store.delete(&old).await.map_err(ApiError::internal)?;
     }
     Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BalanceBody {
+    /// `deposit`, `withdraw` (or `withdrawal`) or `reset`.
+    pub kind: String,
+    pub amount: f64,
+}
+
+/// `POST /api/accounts/:id/balance` (52.2): a deposit, a withdrawal or a
+/// reset. Each is a row of the equity record, and a reset opens a new period.
+pub async fn balance(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+    Path(id): Path<String>,
+    Json(body): Json<BalanceBody>,
+) -> Result<Json<AccountView>, ApiError> {
+    let account = require(&state.pool, &id).await?;
+    if account.platform != "paper" {
+        return Err(bad("only a paper account has a lab balance"));
+    }
+    if !body.amount.is_finite() || body.amount <= 0.0 {
+        return Err(bad("`amount` must be positive"));
+    }
+    let kind = match body.kind.as_str() {
+        "deposit" => "deposit",
+        "withdraw" | "withdrawal" => "withdrawal",
+        "reset" => "reset",
+        other => return Err(bad(format!("unknown balance kind {other:?}"))),
+    };
+
+    let store = BrokerStore::new(state.pool.clone());
+    let cell = state.paper().broker(&store, &id).await?;
+    // The lock covers the write: a concurrent place that snapshotted the old
+    // book must not save after the reset and undo it in `paper_broker`.
+    let mut broker = cell.lock().await;
+    match kind {
+        "reset" => broker
+            .reset(body.amount)
+            .map_err(crate::trading_api::broker_error)?,
+        "withdrawal" => {
+            let current = broker
+                .balance(&id)
+                .map(|balance| balance.balance)
+                .unwrap_or_default();
+            if body.amount > current {
+                return Err(bad("the withdrawal is larger than the balance"));
+            }
+        }
+        _ => {}
+    }
+    if kind != "reset" {
+        let delta = if kind == "deposit" {
+            body.amount
+        } else {
+            -body.amount
+        };
+        broker.adjust_balance(delta);
+    }
+    let balance = broker
+        .balance(&id)
+        .ok_or_else(|| bad("no such paper broker"))?;
+    let period = account.period + i64::from(kind == "reset");
+
+    // One transaction: the book, the period and the row land together, so a
+    // crash cannot leave a bumped period with no `reset` row (or the reverse).
+    let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
+    store
+        .save_in(&mut tx, &id, &broker)
+        .await
+        .map_err(ApiError::internal)?;
+    if kind == "reset" {
+        sqlx::query("UPDATE accounts SET period = period + 1 WHERE id = ?")
+            .bind(&id)
+            .execute(&mut *tx)
+            .await
+            .map_err(ApiError::internal)?;
+    }
+    sqlx::query(
+        "INSERT INTO lab_equity (account_id, ts, period, kind, balance, equity) \
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(now_seconds())
+    .bind(period)
+    .bind(kind)
+    .bind(balance.balance)
+    .bind(balance.equity)
+    .execute(&mut *tx)
+    .await
+    .map_err(ApiError::internal)?;
+    tx.commit().await.map_err(ApiError::internal)?;
+    drop(broker);
+
+    log(
+        &state,
+        auth.as_ref().map(|Extension(info)| info),
+        "account.balance",
+        &id,
+        json!({ "kind": kind, "amount": body.amount }),
+        "ok",
+    )
+    .await;
+    let updated = require(&state.pool, &id).await?;
+    Ok(Json(view(&state, updated).await))
 }
 
 pub async fn create(

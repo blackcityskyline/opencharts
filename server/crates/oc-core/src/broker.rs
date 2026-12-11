@@ -422,6 +422,39 @@ impl PaperBroker {
         self.deals.push(deal);
     }
 
+    /// A deposit (positive) or a withdrawal (negative), inside the current
+    /// period. The funded reference moves with it, so a top-up is not read as
+    /// profit and a withdrawal is not read as a loss.
+    pub fn adjust_balance(&mut self, delta: f64) {
+        self.balance.balance += delta;
+        self.balance.equity += delta;
+        self.initial_balance += delta;
+    }
+
+    /// A new period at `amount` (52.2): every position and working order is
+    /// gone and realized history starts empty. The equity rows keep their own
+    /// record; the caller bumps the account's period.
+    pub fn reset(&mut self, amount: f64) -> Result<(), BrokerError> {
+        if !amount.is_finite() || amount <= 0.0 {
+            return Err(BrokerError::Rejected(
+                "a reset needs a positive balance".to_owned(),
+            ));
+        }
+        if !self.positions.is_empty() {
+            return Err(BrokerError::Rejected(
+                "close every position before a reset".to_owned(),
+            ));
+        }
+        self.orders.clear();
+        self.deals.clear();
+        self.events.clear();
+        self.balance.balance = amount;
+        self.balance.equity = amount;
+        self.balance.free_margin = amount;
+        self.initial_balance = amount;
+        Ok(())
+    }
+
     /// The funded amount: the reference for the total-drawdown limit.
     pub fn initial_balance(&self) -> f64 {
         if self.initial_balance > 0.0 {

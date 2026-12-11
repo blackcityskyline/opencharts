@@ -31,6 +31,19 @@ impl BrokerStore {
     }
 
     pub async fn save(&self, id: &str, broker: &PaperBroker) -> Result<(), sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        self.save_in(&mut tx, id, broker).await?;
+        tx.commit().await
+    }
+
+    /// The same write inside a caller's transaction, so a balance operation and
+    /// its equity row cannot land one without the other (52.2).
+    pub async fn save_in(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        id: &str,
+        broker: &PaperBroker,
+    ) -> Result<(), sqlx::Error> {
         let state =
             serde_json::to_string(broker).map_err(|error| sqlx::Error::Encode(Box::new(error)))?;
         sqlx::query(
@@ -40,7 +53,7 @@ impl BrokerStore {
         .bind(id)
         .bind(state)
         .bind(now_seconds())
-        .execute(&self.pool)
+        .execute(&mut **tx)
         .await?;
         Ok(())
     }
