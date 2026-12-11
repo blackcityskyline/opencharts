@@ -2969,6 +2969,19 @@ Databento is postponed until the owner has a payment card; steps 65.4 and 65.6 a
   counts and the dataset hash, never prints keys, a dry run lists what it would download and its size. Runs on the box or
   on the laptop and uploads the result. Tests with a fake source: resume after a break, a repeated run changes nothing,
   the dry run touches nothing. — `feat(ocd-cli): history import framework`
+- [ ] **65.3a** Download jobs in `ocd`: the importer of 65.3 also runs as a background job on the server (create, pause,
+  resume, cancel; one job at a time because the box has 1.6 GB of memory; data streamed to disk, a stop when the disk
+  budget would be exceeded). `/api/history/jobs` (list, create, dry run, start, pause, resume, cancel, log) and the same
+  commands in `ocd-cli`. Scopes: `read` lists, `journal`-level tokens may create a **dry run**, starting a download that
+  costs money needs its own scope (`spend`) that no token has by default, so an agent through MCP can estimate but never
+  start a paid pull. Tests with a fake source: one job at a time, pause and resume continue on the next day, a stop on a full
+  disk budget, a token without `spend` cannot start a paid job. — `feat(ocd): history download jobs`
+- [ ] **65.3b** Screen "History library" (lazy chunk), after 65.4 works: choose the source, instruments from the mapping of
+  65.6, the period and the kind of data; an **Estimate** button shows size and, for a paid source, the vendor's quoted
+  cost; starting a paid job needs the quoted total typed by hand; then progress per day, the log, pause and cancel; below it
+  the coverage per instrument (downloaded ranges and gaps; filled by the quality report of 65.9 later). The keys are entered
+  on the sources screen of section 50, never here. Tests on the real component with a fake server: estimate before start,
+  a wrong typed total does not start, progress updates, a gap is drawn. — `feat(ui): history library screen`
 - [ ] **65.4** Dukascopy importer (**only if 65.1 allows it**): download the hourly files, decode them, build minute bars
   (and 30-second bars when the owner chose to keep them), record which price side is stored, convert time carefully
   (UTC, no local time), skip weekends by the dealer's calendar. The licence note shows in the UI beside the source and in
