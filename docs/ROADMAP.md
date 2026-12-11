@@ -2901,7 +2901,8 @@ source name, depth of history, type of volume.
 - [ ] **63.7** Spike, report only, **later (after milestone M1)**: is real-time CME futures data realistic for this terminal.
   Questions: (1) the exchange's own fees for a **non-professional** who only **displays** data to himself (per exchange,
   per month, Level 1 and depth) and what proves non-professional status; (2) which licensed vendors give an API a private
-  terminal can use (Databento live, a flat-rate vendor, a broker API such as Tradovate or Rithmic) with price, the account
+  terminal can use (Databento live, a flat-rate vendor, a broker API on the owner's own account such as Interactive Brokers, Tradovate or Rithmic, including the account
+  minimum, the market data subscription for a non-professional and what the broker says about a self-written client) with price, the account
   minimum and the approval a private app needs; (3) the dividing line between **display** and **non-display** use: our
   server also evaluates alerts, scenarios and automations on the stream, which may count as non-display and need a separate
   licence per application, so ask the vendor and the exchange's data desk **in writing** and quote the answer in the report;
