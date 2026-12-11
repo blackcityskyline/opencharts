@@ -2012,7 +2012,7 @@ registry (44.1), so a capability is declared once.
   `tools/list` exists in the registry, a tool whose scope is above the token's is not even
   listed, and a drift test fails if OpenAPI and MCP disagree on a name. —
   `refactor(ocd): one capability registry for mcp, openapi and commands`
-- [ ] **51.2** Resources. Addressable read-only objects with URIs and templates:
+- [x] **51.2** Resources. Addressable read-only objects with URIs and templates:
   `ocd://journal/trade/{id}`, `ocd://journal/trade/{id}/screenshots`, `ocd://account/{id}`,
   `ocd://account/{id}/equity`, `ocd://lab/{id}/report`, `ocd://calendar/today`,
   `ocd://strategy/rules` (a markdown file the owner edits in the UI: his rules, his words),

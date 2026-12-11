@@ -231,6 +231,7 @@ pub async fn finish(
     .await;
 
     let finished = accounts::require(&state.pool, &id).await?;
+    state.resource_changed(crate::mcp_resources::lab_report_uri(&id));
     Ok(Json(accounts::view(&state, finished).await))
 }
 

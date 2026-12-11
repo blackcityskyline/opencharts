@@ -14,6 +14,7 @@ use axum::{
     http::{header, Method, Request, StatusCode},
     response::Response,
 };
+use futures_util::StreamExt;
 use ocd::{
     app,
     archive::{Archive, Candle},
@@ -24,6 +25,7 @@ use ocd::{
     AppState,
 };
 use serde_json::{json, Value};
+use tokio::time::{timeout, Duration};
 use tower::ServiceExt;
 
 const TICK: &str = "1e-5";
@@ -653,6 +655,209 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
     let payload: Value = serde_json::from_str(text).expect("json");
     assert_eq!(payload["truncated"], true);
     assert!(payload["rows"].as_array().expect("rows").len() < DAY_BARS);
+
+    // 51.2 — resources: templates and the list are scope-filtered.
+    let templates = mcp(
+        &state,
+        &full,
+        rpc(20, "resources/templates/list", json!({})),
+    )
+    .await;
+    let template_uris = |payload: &Value| -> Vec<String> {
+        payload["result"]["resourceTemplates"]
+            .as_array()
+            .expect("templates")
+            .iter()
+            .filter_map(|row| row["uriTemplate"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let full_templates = template_uris(&templates);
+    assert!(full_templates.contains(&"ocd://journal/trade/{id}".to_owned()));
+    assert!(full_templates.contains(&"ocd://account/{id}/equity".to_owned()));
+    let read_templates = mcp(
+        &state,
+        &read,
+        rpc(21, "resources/templates/list", json!({})),
+    )
+    .await;
+    let read_template_uris = template_uris(&read_templates);
+    assert!(!read_template_uris.contains(&"ocd://journal/trade/{id}".to_owned()));
+    // The equity record is the lab equity tool's data, so it takes `journal`.
+    assert!(!read_template_uris.contains(&"ocd://account/{id}/equity".to_owned()));
+
+    let listed = mcp(&state, &full, rpc(22, "resources/list", json!({}))).await;
+    let uris = |payload: &Value| -> Vec<String> {
+        payload["result"]["resources"]
+            .as_array()
+            .expect("resources")
+            .iter()
+            .filter_map(|row| row["uri"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let full_uris = uris(&listed);
+    assert!(full_uris.contains(&"ocd://strategy/rules".to_owned()));
+    assert!(full_uris.contains(&"ocd://journal/trade/t-1".to_owned()));
+    let read_uris = uris(&mcp(&state, &read, rpc(23, "resources/list", json!({}))).await);
+    assert!(read_uris.contains(&"ocd://strategy/rules".to_owned()));
+    assert!(!read_uris.contains(&"ocd://journal/trade/t-1".to_owned()));
+
+    // Reading a trade renders the same page the HTTP route does.
+    let trade = mcp(
+        &state,
+        &full,
+        rpc(
+            24,
+            "resources/read",
+            json!({ "uri": "ocd://journal/trade/t-1" }),
+        ),
+    )
+    .await;
+    let trade_text = trade["result"]["contents"][0]["text"]
+        .as_str()
+        .expect("contents");
+    let trade_json: Value = serde_json::from_str(trade_text).expect("trade json");
+    assert_eq!(trade_json["id"], "t-1", "{trade_json}");
+    assert_eq!(trade_json["attachments"][0]["id"], "a-1", "{trade_json}");
+
+    // The strategy file is markdown, and a read token cannot open a journal
+    // URI (the scope is named, exactly as for a tool).
+    let strategy = mcp(
+        &state,
+        &full,
+        rpc(
+            25,
+            "resources/read",
+            json!({ "uri": "ocd://strategy/rules" }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        strategy["result"]["contents"][0]["mimeType"],
+        "text/markdown"
+    );
+    let refused = mcp(
+        &state,
+        &read,
+        rpc(
+            26,
+            "resources/read",
+            json!({ "uri": "ocd://journal/trade/t-1" }),
+        ),
+    )
+    .await;
+    assert_eq!(refused["error"]["code"], -32001, "{refused}");
+    assert_eq!(refused["error"]["data"]["scope"], "journal");
+    assert_eq!(
+        mcp(
+            &state,
+            &full,
+            rpc(27, "resources/read", json!({ "uri": "ocd://nothing" }))
+        )
+        .await["error"]["code"],
+        -32602
+    );
+
+    // An oversize markdown resource is cut with a marker, never silently.
+    let long = "x".repeat(120_000);
+    sqlx::query(
+        "INSERT INTO kv (key, value, rev, updated_at) VALUES ('oc_strategy_rules', ?, 1, 0)",
+    )
+    .bind(&long)
+    .execute(&state.pool)
+    .await
+    .expect("long strategy");
+    let cut = mcp(
+        &state,
+        &full,
+        rpc(
+            28,
+            "resources/read",
+            json!({ "uri": "ocd://strategy/rules" }),
+        ),
+    )
+    .await;
+    let cut_text = cut["result"]["contents"][0]["text"]
+        .as_str()
+        .expect("contents");
+    assert!(
+        cut_text.len() <= ocd::mcp::CAP_BYTES + 128,
+        "{}",
+        cut_text.len()
+    );
+    assert!(cut_text.contains("[truncated:"), "{}", &cut_text[..80]);
+
+    // 51.2 — a subscribed client gets exactly one update per change. The GET
+    // response's body is read incrementally, so this is the real SSE route
+    // without a socket or a streaming HTTP client.
+    let stream = call(&state, request(Method::GET, "/mcp", None, Some(&full))).await;
+    assert_eq!(stream.status(), StatusCode::OK);
+    let mut events = stream.into_body().into_data_stream();
+    let subscribed = mcp(
+        &state,
+        &full,
+        rpc(
+            29,
+            "resources/subscribe",
+            json!({ "uri": "ocd://strategy/rules" }),
+        ),
+    )
+    .await;
+    assert_eq!(subscribed["result"], json!({}), "{subscribed}");
+    let changed = call(
+        &state,
+        request(
+            Method::PUT,
+            "/api/kv/oc_strategy_rules",
+            Some(json!({ "value": "one change", "baseRev": 1 })),
+            Some(&full),
+        ),
+    )
+    .await;
+    assert_eq!(changed.status(), StatusCode::OK);
+    let mut update = None;
+    for _ in 0..10 {
+        let chunk = timeout(Duration::from_secs(5), events.next())
+            .await
+            .expect("one update")
+            .expect("stream open")
+            .expect("chunk");
+        let text = String::from_utf8_lossy(&chunk).into_owned();
+        if text.contains("notifications/resources/updated") {
+            update = Some(text);
+            break;
+        }
+    }
+    let update = update.expect("resources/updated");
+    assert!(update.contains("ocd://strategy/rules"), "{update}");
+    // One change, one event: nothing follows within half a second.
+    if let Ok(Some(Ok(chunk))) = timeout(Duration::from_millis(500), events.next()).await {
+        assert!(
+            !String::from_utf8_lossy(&chunk).contains("notifications/resources/updated"),
+            "duplicate update"
+        );
+    }
+    // Deleting an object changes the list too: `list_changed` reaches a
+    // client that subscribed to anything.
+    let removed = call(
+        &state,
+        request(Method::DELETE, "/api/journal/trades/t-1", None, Some(&full)),
+    )
+    .await;
+    assert_eq!(removed.status(), StatusCode::OK);
+    let mut listed = None;
+    for _ in 0..10 {
+        let chunk = timeout(Duration::from_secs(5), events.next())
+            .await
+            .expect("list_changed")
+            .expect("stream open")
+            .expect("chunk");
+        let text = String::from_utf8_lossy(&chunk).into_owned();
+        if text.contains("notifications/resources/list_changed") {
+            listed = Some(text);
+            break;
+        }
+    }
+    assert!(listed.is_some(), "list_changed");
 
     // Audit: the call is stamped with the token's label.
     let rows: Vec<(String, String, String)> = sqlx::query_as(

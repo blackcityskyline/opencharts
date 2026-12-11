@@ -110,13 +110,18 @@ pub async fn handler(State(state): State<AppState>, headers: HeaderMap, body: By
         "server/discover" => Ok(discover()),
         "tools/list" => Ok(tools_list(&token)),
         "tools/call" => call_tool(&state, &token, &params).await,
+        "resources/list" => crate::mcp_resources::list(&state, &token).await,
+        "resources/templates/list" => Ok(crate::mcp_resources::templates(&token)),
+        "resources/read" => crate::mcp_resources::read(&state, &token, &params).await,
+        "resources/subscribe" => crate::mcp_resources::subscribe(&state, &token, &params),
+        "resources/unsubscribe" => crate::mcp_resources::unsubscribe(&state, &token, &params),
         "ping" => Ok(json!({})),
         _ => Err(rpc_error(-32601, format!("unknown method {method:?}"))),
     };
     rpc_response(id, result, modern)
 }
 
-fn unauthorized() -> Response {
+pub(crate) fn unauthorized() -> Response {
     (
         StatusCode::UNAUTHORIZED,
         Json(json!({
@@ -163,13 +168,18 @@ fn server_info() -> Value {
 fn instructions() -> &'static str {
     "An FX trading terminal's own data: archived candles, session statistics, \
      the economic calendar, the paper journal, attachments and price alerts. \
-     There are no trading tools. Every result is capped and carries `truncated`."
+     There are no trading tools. Resources are readable too (trades, accounts, \
+     sessions, the strategy rules), and a subscribed client is told when one \
+     changes. Every result is capped and carries `truncated`."
 }
 
 fn initialize(params: &Value) -> Value {
     json!({
         "protocolVersion": LEGACY_REVISION,
-        "capabilities": { "tools": {} },
+        "capabilities": {
+            "tools": {},
+            "resources": { "subscribe": true, "listChanged": true }
+        },
         "serverInfo": server_info(),
         "instructions": instructions(),
         "_meta": { "requestedVersion": params.get("protocolVersion").cloned().unwrap_or(Value::Null) },
@@ -180,7 +190,10 @@ fn discover() -> Value {
     json!({
         "resultType": "complete",
         "supportedVersions": [SPEC_REVISION],
-        "capabilities": { "tools": {} },
+        "capabilities": {
+            "tools": {},
+            "resources": { "subscribe": true, "listChanged": true }
+        },
         "_meta": { "io.modelcontextprotocol/serverInfo": server_info() },
         "instructions": instructions(),
     })
@@ -224,7 +237,7 @@ pub(crate) fn lab_clone_schema() -> Value {
     })
 }
 
-fn scope_allows(token: &TokenRow, scope: &str) -> bool {
+pub(crate) fn scope_allows(token: &TokenRow, scope: &str) -> bool {
     token.scopes.iter().any(|held| held == scope)
 }
 
@@ -393,8 +406,12 @@ fn epoch(args: &Value, key: &str) -> Result<i64, ApiError> {
         .ok_or_else(|| bad(format!("`{key}` is required, in epoch seconds")))
 }
 
-/// Keep the biggest top-level array under `cap` by dropping its tail.
-fn capped(mut value: Value, cap: usize) -> Value {
+/// Keep a result under `cap`. The biggest top-level array loses its tail
+/// first; a long scalar (a trade's saved chart view, an attachment caption)
+/// is then cut in place, and if the payload is still too big the largest
+/// top-level member is dropped and named in `omitted`. `truncated` is always
+/// accurate, and a cut is never silent.
+pub(crate) fn capped(mut value: Value, cap: usize) -> Value {
     let mut truncated = value
         .get("truncated")
         .and_then(Value::as_bool)
@@ -420,10 +437,67 @@ fn capped(mut value: Value, cap: usize) -> Value {
             break;
         }
     }
+    if value.to_string().len() > cap {
+        // 51.2: a scalar can be the whole problem; cutting strings keeps the
+        // shape parseable.
+        truncate_strings(&mut value, 1_024);
+        truncated = true;
+    }
+    let mut omitted: Vec<String> = Vec::new();
+    for _ in 0..64 {
+        if value.to_string().len() <= cap {
+            break;
+        }
+        let Some((key, len)) = value.as_object().and_then(|object| {
+            object
+                .iter()
+                .filter(|(key, item)| key.as_str() != "truncated" && !item.is_null())
+                .map(|(key, item)| (key.clone(), item.to_string().len()))
+                .max_by_key(|(_, len)| *len)
+        }) else {
+            break;
+        };
+        if len == 0 || value.as_object().is_some_and(|object| object.len() <= 2) {
+            break;
+        }
+        if let Some(object) = value.as_object_mut() {
+            object.remove(&key);
+        }
+        omitted.push(key);
+        truncated = true;
+    }
     if let Some(object) = value.as_object_mut() {
+        if !omitted.is_empty() {
+            object.insert("omitted".to_owned(), json!(omitted));
+        }
         object.insert("truncated".to_owned(), json!(truncated));
     }
     value
+}
+
+fn truncate_strings(value: &mut Value, limit: usize) {
+    match value {
+        Value::String(text) if text.len() > limit => {
+            let mut end = limit;
+            while end > 0 && !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            let cut = text.len() - end;
+            text.truncate(end);
+            text.push_str(&format!("…[{cut} bytes cut]"));
+        }
+        Value::Array(items) => {
+            for item in items {
+                truncate_strings(item, limit);
+            }
+        }
+        Value::Object(map) => {
+            for item in map.values_mut() {
+                truncate_strings(item, limit);
+            }
+        }
+        _ => {}
+    }
 }
 
 async fn stats_query(state: &AppState, args: &Value) -> Result<Reply, ApiError> {
@@ -606,10 +680,19 @@ async fn calendar_events(state: &AppState, args: &Value) -> Result<Reply, ApiErr
     }))
 }
 
-const DRAWINGS: &str = "oc_drawings_";
+pub(crate) const DRAWINGS: &str = "oc_drawings_";
 
 async fn alerts_list(state: &AppState, args: &Value) -> Result<Reply, ApiError> {
     let symbol = args.get("symbol").and_then(Value::as_str);
+    Ok(Reply::Data(armed_alerts_for(state, symbol).await?))
+}
+
+/// The armed alerts, shared by the tool and `ocd://alerts` (51.2).
+pub(crate) async fn armed_alerts(state: &AppState) -> Result<Value, ApiError> {
+    armed_alerts_for(state, None).await
+}
+
+async fn armed_alerts_for(state: &AppState, symbol: Option<&str>) -> Result<Value, ApiError> {
     let rows: Vec<(String, String)> =
         sqlx::query_as("SELECT key, value FROM kv WHERE key LIKE ? AND deleted = 0 ORDER BY key")
             .bind(format!("{DRAWINGS}%"))
@@ -642,9 +725,7 @@ async fn alerts_list(state: &AppState, args: &Value) -> Result<Reply, ApiError> 
     }
     let truncated = alerts.len() > 200;
     alerts.truncate(200);
-    Ok(Reply::Data(
-        json!({ "alerts": alerts, "truncated": truncated }),
-    ))
+    Ok(json!({ "alerts": alerts, "truncated": truncated }))
 }
 
 async fn drawings_of(state: &AppState, symbol: &str) -> Result<Vec<Value>, ApiError> {
@@ -697,6 +778,9 @@ async fn write_drawings(state: &AppState, symbol: &str, rows: &[Value]) -> Resul
         key: key.clone(),
         rev,
     });
+    // An alert is a drawing with `alertEnabled`; the UI and MCP both land
+    // here, so one publish covers whichever wrote it (51.2).
+    state.resource_changed(crate::mcp_resources::ALERTS_URI);
     Ok(())
 }
 
@@ -913,7 +997,11 @@ pub(crate) fn alerts_delete_schema() -> Value {
 /// 52.6: a lab account is only visible to the token that created it. An
 /// unknown id and another token's id answer the same 404, so existence is not
 /// leaked.
-async fn lab_owned(state: &AppState, token: &TokenRow, id: &str) -> Result<(), ApiError> {
+pub(crate) async fn lab_owned(
+    state: &AppState,
+    token: &TokenRow,
+    id: &str,
+) -> Result<(), ApiError> {
     let owner: Option<String> = sqlx::query_scalar("SELECT lab_owner FROM accounts WHERE id = ?")
         .bind(id)
         .fetch_optional(&state.pool)
@@ -1146,6 +1234,33 @@ mod tests {
         assert_eq!(value["truncated"], true);
         assert!(value.to_string().len() <= CAP_BYTES);
         assert!(!value["rows"].as_array().unwrap().is_empty());
+    }
+
+    /// 51.2 — a long scalar or a big nested object has no array to trim; the
+    /// result is still bounded and says what was cut.
+    #[test]
+    fn the_cap_cuts_a_long_scalar_and_names_the_cut() {
+        let value = capped(
+            json!({
+                "id": "t-1",
+                "viewState": "x".repeat(90_000),
+                "note": "y".repeat(90_000),
+                "rows": [1, 2, 3],
+            }),
+            4_000,
+        );
+        assert_eq!(value["truncated"], true);
+        assert!(
+            value.to_string().len() <= 4_200,
+            "{}",
+            value.to_string().len()
+        );
+        let text = value.to_string();
+        assert!(
+            text.contains("bytes cut") || text.contains("omitted"),
+            "{text:.200}"
+        );
+        assert_eq!(value["id"], "t-1");
     }
 
     /// 51.1 — the bound is the capability row's, so a tool may declare a

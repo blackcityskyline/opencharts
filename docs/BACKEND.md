@@ -730,6 +730,45 @@ with `name`, `title`, `summary`, `scope` (`read`/`journal`/`trade`/`admin`),
   middleware), and the list is ordered as the table is written so a client's
   cache does not churn.
 
+### MCP resources and subscriptions (51.2)
+
+`server/crates/ocd/src/mcp_resources.rs` makes read-only objects addressable
+over `/mcp`:
+
+| URI | Scope | What |
+| --- | --- | --- |
+| `ocd://journal/trade/{id}` | `journal` | one trade with fills, notes and attachments |
+| `ocd://journal/trade/{id}/screenshots` | `journal` | that trade's attachment rows |
+| `ocd://account/{id}` | `read` | one configured account |
+| `ocd://account/{id}/equity` | `journal` | the `lab_equity` record of a paper/lab account (the `lab_equity` tool's scope) |
+| `ocd://lab/{id}/report` | `journal` | one lab account's page; another token's account is `not_found` (52.6) |
+| `ocd://symbols/{symbol}` | `read` | contract size, tick size and costs |
+| `ocd://calendar/today` | `read` | today's economic events (UTC day) |
+| `ocd://sessions` | `read` | the configured sessions |
+| `ocd://alerts` | `read` | price lines with an alert enabled |
+| `ocd://strategy/rules` | `read` | the owner's rules, markdown, edited in Settings → Strategy |
+
+- `resources/list` returns the four fixed resources plus the recent 50 trades,
+  the configured (non-lab) accounts and this token's own lab accounts;
+  `resources/templates/list` returns the templates. Both are filtered by the
+  token's scopes, so a `read` token never sees a trade URI, and a token never
+  sees another token's lab account, in the list or through
+  `account/{id}`/`account/{id}/equity` (the 52.6 ownership rule).
+- A read calls the handler the HTTP route already uses (`journal_api::get_trade`,
+  `accounts::get_one`, `lab_api::get`, `market::symbols`, …), so ownership,
+  not-found and shape are the same code. The result is capped at
+  `mcp::CAP_BYTES`: JSON is passed through `capped` and says `truncated`, a
+  markdown body is cut at a char boundary with `[truncated: n of m bytes]`.
+- `resources/subscribe` validates the URI and scope and remembers the pair per
+  token. `GET /mcp` is an SSE stream carrying
+  `notifications/resources/updated` and `notifications/resources/list_changed`;
+  it is the only server-to-client channel (the POST replies stay one-shot).
+- A change is published by the writer, after the write commits: `kv::put` and
+  `kv::delete` for the strategy row and the alert drawings, the journal trade
+  and attachment writes, the account writes, the `lab_equity` insert, and
+  `mcp::write_drawings`. One write, one event, for every writer (UI, CLI or
+  agent) — not once per route.
+
 ## Alert engine
 
 Source of truth for line alerts is the drawing itself (`alertEnabled` on a

@@ -169,6 +169,14 @@ pub async fn put(
         }
     };
     tx.commit().await.map_err(ApiError::internal)?;
+    // The strategy file and the alert drawings are MCP resources; every writer
+    // (UI, CLI, agent) goes through this route or the drawings writer, so the
+    // notification is published here and not per caller (51.2).
+    if key == crate::mcp_resources::STRATEGY_KEY {
+        state.resource_changed(crate::mcp_resources::STRATEGY_URI);
+    } else if key.starts_with(crate::mcp::DRAWINGS) {
+        state.resource_changed(crate::mcp_resources::ALERTS_URI);
+    }
     state.announce(ServerEvent::Kv {
         key: key.clone(),
         rev,
@@ -208,6 +216,13 @@ pub async fn delete(
         .map_err(ApiError::internal)?;
     tx.commit().await.map_err(ApiError::internal)?;
 
+    // A deleted strategy row or alert drawing is still a change to the
+    // resource; publish before the key moves into the event (51.2).
+    if key == crate::mcp_resources::STRATEGY_KEY {
+        state.resource_changed(crate::mcp_resources::STRATEGY_URI);
+    } else if key.starts_with(crate::mcp::DRAWINGS) {
+        state.resource_changed(crate::mcp_resources::ALERTS_URI);
+    }
     // The tombstone's rev is the new base for anyone recreating the key.
     state.announce(ServerEvent::Kv { key, rev: next });
     Ok(StatusCode::NO_CONTENT.into_response())

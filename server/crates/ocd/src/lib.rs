@@ -27,6 +27,7 @@ pub mod liveness;
 pub mod manager;
 pub mod market;
 pub mod mcp;
+pub mod mcp_resources;
 pub mod notifier;
 pub mod oanda;
 pub mod oauth;
@@ -149,6 +150,8 @@ pub struct AppState {
     pub(crate) ws_idle: Duration,
     notifiers: Arc<Vec<Arc<dyn Notifier>>>,
     events: broadcast::Sender<ServerEvent>,
+    /// MCP resource subscriptions and their notifications (51.2).
+    pub(crate) resources: Arc<mcp_resources::ResourceHub>,
     ticks: TickBus,
     /// Receive time of the newest tick, per source namespace (`oanda:`), for
     /// the outage monitor and the Sources page (53.5). In memory: a restart
@@ -270,6 +273,7 @@ impl AppState {
             ws_idle: Duration::from_secs(60),
             notifiers: Arc::new(Vec::new()),
             events,
+            resources: Arc::new(mcp_resources::ResourceHub::new()),
             ticks: TickBus::default(),
             tick_times: Arc::new(Mutex::new(HashMap::new())),
             archive: Arc::new(archive::ArchiveService::new(
@@ -557,6 +561,20 @@ impl AppState {
 
     pub fn subscribe(&self) -> broadcast::Receiver<ServerEvent> {
         self.events.subscribe()
+    }
+
+    /// One addressable object changed (51.2). Fire once per write, after the
+    /// write commits, so a subscriber is told to re-read and nothing else.
+    pub fn resource_changed(&self, uri: impl Into<String>) {
+        self.resources
+            .publish(mcp_resources::ResourceEvent::Updated(uri.into()));
+    }
+
+    /// The set `resources/list` returns changed: an object was added or
+    /// removed.
+    pub fn resource_list_changed(&self) {
+        self.resources
+            .publish(mcp_resources::ResourceEvent::ListChanged);
     }
 
     pub fn ticks(&self) -> &TickBus {

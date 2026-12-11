@@ -671,6 +671,8 @@ pub async fn patch_trade(
         journal(&state).set_tags(&id, tags).await.map_err(bad)?;
     }
     let trade = load(&state.pool, &id).await?.ok_or_else(not_found)?;
+    // 51.2: one event per change, after the write.
+    state.resource_changed(crate::mcp_resources::trade_uri(&id));
     Ok(Json(json!({ "trade": trade })))
 }
 
@@ -705,6 +707,7 @@ pub async fn add_note(
         .execute(&state.pool)
         .await
         .map_err(ApiError::internal)?;
+    state.resource_changed(crate::mcp_resources::trade_uri(&id));
     Ok(Json(
         json!({ "id": note_id, "ts": ts, "bodyMd": body.body_md }),
     ))
@@ -715,15 +718,20 @@ pub async fn delete_note(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let deleted = sqlx::query("DELETE FROM notes WHERE id = ?")
+    let trade_id: Option<String> = sqlx::query_scalar("SELECT trade_id FROM notes WHERE id = ?")
+        .bind(&id)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    let Some(trade_id) = trade_id else {
+        return Err(not_found());
+    };
+    sqlx::query("DELETE FROM notes WHERE id = ?")
         .bind(&id)
         .execute(&state.pool)
         .await
-        .map_err(ApiError::internal)?
-        .rows_affected();
-    if deleted == 0 {
-        return Err(not_found());
-    }
+        .map_err(ApiError::internal)?;
+    state.resource_changed(crate::mcp_resources::trade_uri(&trade_id));
     Ok(Json(json!({ "deleted": true })))
 }
 
@@ -734,6 +742,8 @@ pub async fn create_trade(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let id = journal(&state).add_manual(&body).await.map_err(bad)?;
     let trade = load(&state.pool, &id).await?.ok_or_else(not_found)?;
+    state.resource_changed(crate::mcp_resources::trade_uri(&id));
+    state.resource_list_changed();
     Ok((StatusCode::CREATED, Json(json!({ "trade": trade }))))
 }
 
@@ -758,6 +768,8 @@ pub async fn delete_trade(
         .execute(&state.pool)
         .await
         .map_err(ApiError::internal)?;
+    state.resource_changed(crate::mcp_resources::trade_uri(&id));
+    state.resource_list_changed();
     Ok(Json(json!({ "deleted": true })))
 }
 

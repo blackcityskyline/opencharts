@@ -222,7 +222,7 @@ pub(crate) async fn record(
         "INSERT INTO lab_equity (account_id, ts, period, kind, balance, equity) \
          VALUES (?, ?, ?, ?, ?, ?)"
     };
-    if let Err(error) = sqlx::query(insert)
+    match sqlx::query(insert)
         .bind(account)
         .bind(ts)
         .bind(period)
@@ -232,7 +232,11 @@ pub(crate) async fn record(
         .execute(&state.pool)
         .await
     {
-        tracing::warn!(%account, %error, "lab equity row could not be written");
+        Ok(done) if done.rows_affected() > 0 => {
+            state.resource_changed(crate::mcp_resources::equity_uri(account));
+        }
+        Ok(_) => {}
+        Err(error) => tracing::warn!(%account, %error, "lab equity row could not be written"),
     }
 }
 

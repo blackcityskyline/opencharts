@@ -680,6 +680,8 @@ pub async fn balance(
         "ok",
     )
     .await;
+    state.resource_changed(crate::mcp_resources::account_uri(&id));
+    state.resource_changed(crate::mcp_resources::equity_uri(&id));
     let updated = require(&state.pool, &id).await?;
     Ok(Json(view(&state, updated).await))
 }
@@ -780,6 +782,8 @@ pub async fn create(
         "ok",
     )
     .await;
+    state.resource_changed(crate::mcp_resources::account_uri(&id));
+    state.resource_list_changed();
     let created = require(&state.pool, &id).await?;
     Ok(Json(view(&state, created).await))
 }
@@ -903,6 +907,8 @@ pub async fn patch(
         "ok",
     )
     .await;
+    state.resource_changed(crate::mcp_resources::account_uri(&id));
+    state.resource_changed(crate::mcp_resources::equity_uri(&id));
     let updated = require(&state.pool, &id).await?;
     Ok(Json(view(&state, updated).await))
 }
@@ -939,6 +945,8 @@ pub async fn remove(
         "ok",
     )
     .await;
+    state.resource_changed(crate::mcp_resources::account_uri(&id));
+    state.resource_list_changed();
     Ok(Json(json!({ "ok": true })))
 }
 

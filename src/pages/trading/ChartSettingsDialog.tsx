@@ -10,6 +10,7 @@ import {
   Palette,
   Plug,
   RotateCcw,
+  ScrollText,
   Target,
   X,
 } from "lucide-react";
@@ -37,6 +38,7 @@ import { PlansSettings } from "../../components/trading/PlansSettings.tsx";
 import { cn } from "../../lib/utils.ts";
 import { CHART_THEMES, chartThemeFor, type ChartColors } from "./constants.ts";
 import { AboutTab } from "./AboutTab.tsx";
+import { StrategyTab } from "./StrategyTab.tsx";
 import { BackupStatus } from "./BackupStatus.tsx";
 import { WatchForm } from "./WatchForm.tsx";
 import { DataSourcesTab } from "./DataSourcesPanel.tsx";
@@ -73,6 +75,7 @@ export type TabId =
   | "data"
   | "sources"
   | "journal"
+  | "strategy"
   | "about";
 
 const TABS: Array<{ id: TabId; label: string; icon: ReactNode }> = [
@@ -85,6 +88,7 @@ const TABS: Array<{ id: TabId; label: string; icon: ReactNode }> = [
   { id: "data", label: "Data", icon: <Database className="h-3.5 w-3.5" /> },
   { id: "sources", label: "Sources", icon: <Plug className="h-3.5 w-3.5" /> },
   { id: "journal", label: "Journal", icon: <Camera className="h-3.5 w-3.5" /> },
+  { id: "strategy", label: "Strategy", icon: <ScrollText className="h-3.5 w-3.5" /> },
   { id: "about", label: "About", icon: <Info className="h-3.5 w-3.5" /> },
 ];
 
@@ -854,6 +858,7 @@ function TabBody({
   if (tab === "data") return <DataTab />;
   if (tab === "sources") return <DataSourcesTab />;
   if (tab === "journal") return <JournalTab {...props.journal} />;
+  if (tab === "strategy") return <StrategyTab />;
   if (tab === "about") return <AboutTab />;
   if (tab === "events") {
     return (

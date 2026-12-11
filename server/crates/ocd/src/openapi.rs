@@ -821,6 +821,17 @@ pub fn public_routes() -> Vec<ApiRoute> {
             body: true,
             public: true,
         },
+        // Server-to-client messages only (resource subscriptions); the legacy
+        // MCP revision keeps this stream open, and no request is sent on it.
+        ApiRoute {
+            method: Method::GET,
+            path: "/mcp",
+            mount: || get(crate::mcp_resources::stream),
+            summary: "MCP resource notification stream (SSE, bearer API token)",
+            query: &[],
+            body: false,
+            public: true,
+        },
     ]
 }
 
