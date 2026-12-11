@@ -769,6 +769,27 @@ over `/mcp`:
   `mcp::write_drawings`. One write, one event, for every writer (UI, CLI or
   agent) — not once per route.
 
+### MCP prompts (51.3)
+
+`server/crates/ocd/src/mcp_prompts.rs` holds six prompts, each a function from
+arguments to one user message: `review_trade(trade_id)`,
+`weekly_review(account?)`, `session_stats(symbol, from, to)`,
+`explain_loss_streak`, `build_indicator(idea)` and `lab_report(lab_id)`.
+
+- A prompt has a scope (`read` or `journal`), and `prompts/list` filters on it,
+  so a `read` token is offered only `session_stats` and `build_indicator`; a
+  `prompts/get` above the scope is refused with `-32001`. A prompt can only
+  name tools and resources its scope already allows.
+- `prompts/get` validates required arguments (`-32602` names the missing one)
+  and returns `{description, messages:[{role:"user", content:{type:"text"}}]}`,
+  ready to send. Optional arguments default to "all" or empty.
+- `build_indicator` reads `ocd://docs/indicator-sdk`, a concrete markdown
+  resource holding the plugin contract (data plus one pure `compute`, params as
+  the settings contract, seconds for time, primitives for boxes). It is listed
+  in `resources/list` for a `read` token.
+- The prompts are text, not code: they tell the client which tool to call and
+  what to answer, and every number still comes from a tool result.
+
 ## Alert engine
 
 Source of truth for line alerts is the drawing itself (`alertEnabled` on a

@@ -2022,7 +2022,7 @@ registry (44.1), so a capability is declared once.
   `notifications/resources/list_changed`. Tests: a subscribed client gets exactly one update per
   change; a token without `journal` cannot read a journal URI; oversize is truncated with a
   marker, never silently. — `feat(ocd): mcp resources and subscriptions`
-- [ ] **51.3** Prompts. Parameterised workflows the client can offer as commands:
+- [x] **51.3** Prompts. Parameterised workflows the client can offer as commands:
   `review_trade(trade_id)`, `weekly_review(account?)`, `session_stats(symbol, from, to)`,
   `explain_loss_streak`, `build_indicator(idea)` (loads the SDK doc as a resource), `lab_report(lab_id)`.
   Each prompt only references tools and resources the token may use. Tests: `prompts/list`

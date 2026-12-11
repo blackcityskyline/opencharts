@@ -115,6 +115,8 @@ pub async fn handler(State(state): State<AppState>, headers: HeaderMap, body: By
         "resources/read" => crate::mcp_resources::read(&state, &token, &params).await,
         "resources/subscribe" => crate::mcp_resources::subscribe(&state, &token, &params),
         "resources/unsubscribe" => crate::mcp_resources::unsubscribe(&state, &token, &params),
+        "prompts/list" => Ok(crate::mcp_prompts::list(&token)),
+        "prompts/get" => crate::mcp_prompts::get(&token, &params),
         "ping" => Ok(json!({})),
         _ => Err(rpc_error(-32601, format!("unknown method {method:?}"))),
     };
@@ -170,7 +172,8 @@ fn instructions() -> &'static str {
      the economic calendar, the paper journal, attachments and price alerts. \
      There are no trading tools. Resources are readable too (trades, accounts, \
      sessions, the strategy rules), and a subscribed client is told when one \
-     changes. Every result is capped and carries `truncated`."
+     changes. Prompts are ready workflows over the same tools. Every result is \
+     capped and carries `truncated`."
 }
 
 fn initialize(params: &Value) -> Value {
@@ -178,7 +181,8 @@ fn initialize(params: &Value) -> Value {
         "protocolVersion": LEGACY_REVISION,
         "capabilities": {
             "tools": {},
-            "resources": { "subscribe": true, "listChanged": true }
+            "resources": { "subscribe": true, "listChanged": true },
+            "prompts": {}
         },
         "serverInfo": server_info(),
         "instructions": instructions(),
@@ -192,7 +196,8 @@ fn discover() -> Value {
         "supportedVersions": [SPEC_REVISION],
         "capabilities": {
             "tools": {},
-            "resources": { "subscribe": true, "listChanged": true }
+            "resources": { "subscribe": true, "listChanged": true },
+            "prompts": {}
         },
         "_meta": { "io.modelcontextprotocol/serverInfo": server_info() },
         "instructions": instructions(),

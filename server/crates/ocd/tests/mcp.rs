@@ -786,6 +786,105 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
     );
     assert!(cut_text.contains("[truncated:"), "{}", &cut_text[..80]);
 
+    // 51.3 — prompts: a list filtered by scope, one validated user message,
+    // and a prompt that loads its SDK doc as a resource.
+    let prompts = mcp(&state, &full, rpc(30, "prompts/list", json!({}))).await;
+    let names = |payload: &Value| -> Vec<String> {
+        payload["result"]["prompts"]
+            .as_array()
+            .expect("prompts")
+            .iter()
+            .filter_map(|row| row["name"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let full_prompts = names(&prompts);
+    assert_eq!(full_prompts.len(), 6, "{prompts}");
+    assert!(full_prompts.contains(&"review_trade".to_owned()));
+    let read_prompts = names(&mcp(&state, &read, rpc(31, "prompts/list", json!({}))).await);
+    assert_eq!(read_prompts, vec!["session_stats", "build_indicator"]);
+
+    let reviewed = mcp(
+        &state,
+        &full,
+        rpc(
+            32,
+            "prompts/get",
+            json!({ "name": "review_trade", "arguments": { "trade_id": "t-1" } }),
+        ),
+    )
+    .await;
+    let messages = reviewed["result"]["messages"].as_array().expect("messages");
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["role"], "user");
+    assert_eq!(messages[0]["content"]["type"], "text");
+    let text = messages[0]["content"]["text"].as_str().expect("text");
+    assert!(text.contains("ocd://journal/trade/t-1"), "{text}");
+    assert!(text.contains("journal_stats"), "{text}");
+
+    // A prompt above the token's scope is refused, and a missing argument
+    // names itself.
+    let refused_prompt = mcp(
+        &state,
+        &read,
+        rpc(
+            33,
+            "prompts/get",
+            json!({ "name": "review_trade", "arguments": { "trade_id": "t-1" } }),
+        ),
+    )
+    .await;
+    assert_eq!(refused_prompt["error"]["code"], -32001, "{refused_prompt}");
+    assert_eq!(refused_prompt["error"]["data"]["scope"], "journal");
+    let no_arg = mcp(
+        &state,
+        &full,
+        rpc(
+            34,
+            "prompts/get",
+            json!({ "name": "review_trade", "arguments": {} }),
+        ),
+    )
+    .await;
+    assert_eq!(no_arg["error"]["code"], -32602, "{no_arg}");
+    assert!(no_arg["error"]["message"]
+        .as_str()
+        .expect("message")
+        .contains("trade_id"));
+
+    // The indicator prompt points at the SDK document, which reads back as
+    // markdown through the resource route.
+    let built = mcp(
+        &state,
+        &read,
+        rpc(
+            35,
+            "prompts/get",
+            json!({ "name": "build_indicator", "arguments": { "idea": "session VWAP" } }),
+        ),
+    )
+    .await;
+    let built_text = built["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .expect("text");
+    assert!(
+        built_text.contains("ocd://docs/indicator-sdk"),
+        "{built_text}"
+    );
+    let sdk = mcp(
+        &state,
+        &read,
+        rpc(
+            36,
+            "resources/read",
+            json!({ "uri": "ocd://docs/indicator-sdk" }),
+        ),
+    )
+    .await;
+    assert_eq!(sdk["result"]["contents"][0]["mimeType"], "text/markdown");
+    let sdk_text = sdk["result"]["contents"][0]["text"].as_str().expect("text");
+    assert!(sdk_text.contains("INDICATOR_PLUGINS"), "{sdk_text}");
+    assert!(sdk_text.contains("compute"), "{sdk_text}");
+
     // 51.2 — a subscribed client gets exactly one update per change. The GET
     // response's body is read incrementally, so this is the real SSE route
     // without a socket or a streaming HTTP client.

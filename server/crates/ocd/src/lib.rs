@@ -27,6 +27,7 @@ pub mod liveness;
 pub mod manager;
 pub mod market;
 pub mod mcp;
+pub mod mcp_prompts;
 pub mod mcp_resources;
 pub mod notifier;
 pub mod oanda;

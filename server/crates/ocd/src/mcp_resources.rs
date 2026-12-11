@@ -45,6 +45,49 @@ pub const STRATEGY_URI: &str = "ocd://strategy/rules";
 pub const SESSIONS_URI: &str = "ocd://sessions";
 pub const CALENDAR_TODAY_URI: &str = "ocd://calendar/today";
 pub const ALERTS_URI: &str = "ocd://alerts";
+/// The indicator plugin contract, loaded by the `build_indicator` prompt
+/// (51.3).
+pub const DOC_INDICATOR_URI: &str = "ocd://docs/indicator-sdk";
+
+const INDICATOR_SDK: &str = r##"# Indicator plugin contract
+
+An indicator is data plus one pure function. A plugin lives in
+`src/lib/indicator-plugins/` and is appended to `INDICATOR_PLUGINS` in
+`registry.ts`.
+
+```ts
+const MY_INDICATOR = {
+  id: "MY_INDICATOR",          // persisted in chart templates — never rename
+  label: "My Indicator",
+  pane: "overlay",             // "overlay" shares the price pane, "below" gets its own
+  color: "#2196f3",
+  params: [
+    { key: "length", label: "Length", kind: "number", default: 20, min: 1, max: 500 },
+  ],
+  compute(candles, params, ctx) {
+    return {
+      series: [{ key: "line", kind: "line", points, scale: "right", color: "#2196f3" }],
+      // optional: levels (horizontal lines), markers (arrows on bars)
+    };
+  },
+};
+```
+
+- `compute` is pure and runs on every candle change: linear, no I/O, no state,
+  no caching. Params arrive as numbers (`1`/`0` for booleans).
+- `params` is the settings contract; `defaultParams` is derived from it. A
+  `number`/`boolean` default is a **number** (booleans are `1`/`0`), and a
+  `select` needs `options: [{ value: 1, label: "..." }]`; `key`, `label`, `kind`
+  and `default` are required.
+- Points carry `time` in **seconds**, oldest first, and only for bars with a
+  value (no `NaN` padding).
+- `overlay` series use `scale: "right"`; a `below` plugin gets its own pane and
+  all its series share one `scale` id.
+- One instance per placed indicator (id + params); instances persist in
+  `localStorage["oc_indicators"]` and templates store `indicatorSet`.
+- Boxes, tables and segments need a chart primitive, not a series: see
+  `src/lib/chart-plugins/bands-indicator/` for the `ISeriesPrimitive` pattern.
+"##;
 
 const TRADE_PREFIX: &str = "ocd://journal/trade/";
 const ACCOUNT_PREFIX: &str = "ocd://account/";
@@ -164,6 +207,7 @@ enum Target {
     Sessions,
     CalendarToday,
     Strategy,
+    DocIndicator,
 }
 
 /// Match a concrete URI against the templates. A segment with a `/` left in it
@@ -180,6 +224,9 @@ fn target_of(uri: &str) -> Option<Target> {
     }
     if uri == STRATEGY_URI {
         return Some(Target::Strategy);
+    }
+    if uri == DOC_INDICATOR_URI {
+        return Some(Target::DocIndicator);
     }
     if let Some(rest) = uri.strip_prefix(TRADE_PREFIX) {
         return match rest.split_once('/') {
@@ -210,7 +257,7 @@ fn target_of(uri: &str) -> Option<Target> {
 }
 
 /// An id is one path segment of printable characters.
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
         && id
@@ -345,6 +392,12 @@ pub(crate) async fn list(state: &AppState, token: &TokenRow) -> Result<Value, Va
             "name": "Armed alerts",
             "description": "Price lines with an alert enabled.",
             "mimeType": "application/json",
+        }));
+        resources.push(json!({
+            "uri": DOC_INDICATOR_URI,
+            "name": "Indicator SDK",
+            "description": "The indicator plugin contract: data plus one pure compute.",
+            "mimeType": "text/markdown",
         }));
 
         // A lab account is its token's, so it is listed only in the journal
@@ -601,6 +654,7 @@ async fn render(
                 });
             Ok(("text/markdown", Value::String(text)))
         }
+        Target::DocIndicator => Ok(("text/markdown", Value::String(INDICATOR_SDK.to_owned()))),
     }
 }
 
@@ -728,6 +782,10 @@ mod tests {
             Some(Target::Symbol("EURUSD".to_owned()))
         );
         assert_eq!(target_of("ocd://strategy/rules"), Some(Target::Strategy));
+        assert_eq!(
+            target_of("ocd://docs/indicator-sdk"),
+            Some(Target::DocIndicator)
+        );
         // One segment only: a traversal or an extra path part is unknown.
         assert_eq!(target_of("ocd://account/a/b"), None);
         assert_eq!(target_of("ocd://account/../etc"), None);
@@ -742,6 +800,7 @@ mod tests {
         assert_eq!(scope_of(&Target::Account("x".to_owned())), "read");
         assert_eq!(scope_of(&Target::Equity("x".to_owned())), "journal");
         assert_eq!(scope_of(&Target::Strategy), "read");
+        assert_eq!(scope_of(&Target::DocIndicator), "read");
     }
 
     #[test]
