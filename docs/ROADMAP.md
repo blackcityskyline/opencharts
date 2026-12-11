@@ -2294,20 +2294,29 @@ honestly; every run is a reproducible record. Indicators and strategies are writ
   with `price=BA`, cTrader trendbars (bid) and tick data per quote type, Binance and Bybit book
   tickers (not historical). Record: what each returns, how far back, rate limits, size per symbol
   per year. No code in the product. — `docs(spikes): bid and ask history sources`
-- [ ] **56.2** Spread record and model. The live feeds already see bid and ask: store per symbol
-  and minute the min, average and max spread (table `spread_m1`, ~40 B/row, the size reported).
-  For history without recorded spreads, a model: the median spread per symbol and hour of the
-  week from the recorded data (with the number of samples), plus a widening rule around
-  rollover and news from the calendar. Every backtest report says per symbol which part of the
-  period used recorded spreads and which used the model. Tests: recorded wins over model; the
-  model is monotone with samples (empty cell falls back to the symbol median); the report
-  numbers add up to the whole period. — `feat(ocd): spread record and model`
+- [ ] **56.2** Cost profiles instead of one spread model. The feed brokers (OANDA, Pepperstone) are
+  data sources only, the owner trades on prop accounts, so their spreads are not the trading
+  costs. A **cost profile** is a named setting: per symbol (or class of symbols) the typical spread
+  by **condition**, commission per lot, swap, slippage. Conditions: `normal`, `red_news` (the
+  window around a high-impact release from the calendar, default from 5 min before to 15 min
+  after, configurable), `news` (other impact levels), `rollover`, `session_open`. Statistics per
+  condition use the **median and the 90th percentile**, never one average over mixed conditions.
+  Profiles are entered by hand at first (sensible defaults per asset class, clearly labelled
+  "default"); once a prop account is connected as a source its own spreads are recorded per
+  minute (table `spread_m1`: min, avg, max, ~40 B/row, size reported) and fill the profile
+  automatically; spreads recorded from a pure feed broker are used only as a labelled proxy
+  and never silently. Lab and backtest accounts pick a profile. Every report says per symbol how much
+  of the period used recorded, profile or default numbers. Tests: a spread in a red-news window
+  is classified `red_news` and does not move the `normal` median; recorded wins over profile
+  over default; an empty condition falls back to the symbol's `normal` with a flag; the report
+  fractions add up to the whole period. — `feat(ocd): cost profiles with news-aware spreads`
 - [ ] **56.3** The stepping engine in `oc-core` (twin in TS, pinned by shared fixtures): a
   `Stepper` over the finest available data (M1, or ticks when a source has them) that builds the
   forming bar of any chart timeframe from the steps seen so far and the closed bars of higher
   timeframes only on their close. Intra-step order rule when a step's range touches both stop
   and target: configurable `worst_case` (default, stop first), `best_case`, or `finer` (look at
-  the next finer data). Tests: after k M1 steps the forming M5 bar equals the aggregate of
+  the next finer data; ticks are fetched on demand for that one minute only, never stored for
+  the whole history unless the owner enables a rolling tick store of N months). Tests: after k M1 steps the forming M5 bar equals the aggregate of
   those k minutes exactly; a higher timeframe value never changes before its bar closes (no
   look-ahead, checked on a 10 000-bar fixture); the three rules give the expected fills on
   hand-made bars. — `feat(oc-core): stepping engine with forming bars`
@@ -2365,6 +2374,13 @@ honestly; every run is a reproducible record. Indicators and strategies are writ
   backtest run` can run a job on the laptop from an exported data snapshot (the same engine
   and records), for heavy sweeps. Tests: quota refusal; the CLI result equals the box result on
   a fixture. — `feat(ocd): backtest through mcp and cli`
+- [ ] **56.12** Spike, report only: built-in indicators in Rust only. `oc-core` compiled to
+  WebAssembly for the browser so the TS twin of each built-in disappears (one implementation,
+  native on the server, WASM in the browser). Measure: WASM size added to the bundle against the
+  budget (945/285 KB of 1250/380), time per indicator over 100 000 bars in the browser and native,
+  build time in CI. Custom indicators stay JS in the sandbox; compiling user code to WASM is
+  discussed only as a note (needs a toolchain outside the box). Decision after the report. —
+  `docs(spikes): oc-core indicators as wasm`
 
 ## 57. Trading core on real accounts (after milestone M1, on top of the working core)
 
@@ -2383,9 +2399,53 @@ honestly; every run is a reproducible record. Indicators and strategies are writ
 - [ ] **57.5** Copy to several accounts: lot scaled by balance or risk, per-account result shown,
   failure on one account never blocks the others and is reported; warnings only, never blocking
   (owner decision).
-- [ ] **57.6** Exposure panel: per currency, net long/short in units across the selected accounts
-  (for example EUR +100 000, USD −215 000), the risk to stop in money per currency, and a warning
-  past a configurable limit; pairs that share a currency are marked. Also an MCP resource.
+- [ ] **57.6** Exposure panel for every asset class, not only forex. Universal columns for
+  any symbol: notional in the account currency and **risk to stop in money**, per account and
+  summed over the selected accounts, with a limit and a warning. On top, **risk factors** from an
+  editable mapping table: EURUSD = +EUR −USD, XAUUSD = +gold −USD, a US index = +US equity
+  (indices of the same market share the factor), BTCUSDT = +BTC −USD; the panel shows the net per
+  factor (for example EUR +100 000, USD −215 000, US equity +3 lots) and **correlation groups**
+  the owner can edit ("US indices", "metals", "crypto") with the summed risk per group.
+  Symbols without a mapping are listed as "unmapped" rather than dropped. Also an MCP resource.
+  Tests: forex pairs net by currency; two US indices sum into one group; an unmapped symbol is
+  reported; risk to stop in money equals the sizing function's. — `feat(ui): exposure panel`
 - [ ] **57.7** Journal against broker statement: commission and swap per trade, closed result
   compared with the broker's history, differences listed. Clock check (NTP drift) and a measured
   round trip to the broker shown in the status line.
+
+## 58. Candle anatomy and news statistics (owner's long-term statistics idea)
+
+A big sample of volatility and candle **shape** per day, hour and news event, with special
+attention to the news hours and the session-open hours (for example 09:00–10:00 New York, the
+London open window). Not only how far, but how: opened one way and extended the other, how far it
+went against the real move, how far the real move went from the open or from the extreme.
+Needs history depth: one event per month is 12 samples a year, so the archive depth setting
+(38.x) and the calendar backfill (`ocd calendar-backfill --from 2020-01`) matter; every
+result shows its sample size.
+
+- [ ] **58.1** Candle anatomy measures in `oc-core` (pure, from M1 of a window): open, high, low,
+  close, range, direction, body share, wicks; **adverse excursion** (the largest move against the
+  final direction from the open, in pips and as a share of the range); **favourable extension**
+  (the largest move in the final direction from the open); **retrace from extreme** (how far
+  the close sits from the extreme); minute index of the high and of the low; **open sweep** flag
+  (went beyond the open the wrong way, then closed beyond it the right way); share of the range made
+  in the first 15 minutes. Tests with hand-computed fixtures including the sweep case and a
+  doji. — `feat(oc-core): candle anatomy measures`
+- [ ] **58.2** Window dimensions on the M1 archive: hour of day in a chosen time zone with DST
+  (the sessions of 38.x), weekday, **named session windows** (configurable, with defaults New York
+  09:00–10:00, the London open, the Asia open), and **news windows**: a calendar event of a
+  given impact or name with a window from `−a` to `+b` minutes around the release. A news window
+  of an event the archive does not cover is skipped and counted. Tests: DST days give the
+  right UTC window; an event window joins the right minutes; skipped windows are counted. —
+  `feat(ocd): window dimensions with sessions and news`
+- [ ] **58.3** Precomputed table `window_stats` (symbol, window kind, day, the 58.1 measures),
+  updated incrementally when the archive or calendar changes (the incremental path is tested
+  against a full recompute), exposed through the statistics engine (48.2) as measures and
+  dimensions, listed by `stats_describe` (51.4). Distributions come with sample size and
+  percentiles. Tests: incremental equals full recompute; adding a day changes only that day. —
+  `feat(ocd): window statistics in the stats engine`
+- [ ] **58.4** Screen: Settings → Statistics or a panel: a heatmap of volatility by hour and
+  weekday, the distribution per window, a per-event table (event name, sample size, median range,
+  median adverse excursion, median extension, sweep rate) with a shape chart. MCP tool
+  `window_stats` for the agent. Tests on real components: empty sample, tiny sample warning,
+  filter by event. — `feat(ui): window statistics`
