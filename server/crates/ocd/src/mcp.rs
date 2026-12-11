@@ -12,8 +12,9 @@
 //! Hand-written dispatcher, not the official `rmcp` SDK: `rmcp` 3.13.0 pulls a
 //! dependency tree of 83 crates on its own (schemars, uuid, pastey, base64,
 //! tokio-util, rmcp-macros) and wants to own the axum service and its auth.
-//! The thirteen tools here are thin wrappers over handlers that already exist,
-//! so the JSON dispatcher below is smaller than the SDK glue would be.
+//! The tools are rows in `capabilities.rs` and thin wrappers over handlers that
+//! already exist, so the JSON dispatcher below is smaller than the SDK glue
+//! would be. `tools/list` is generated from the registry, annotations and all.
 //!
 //! Auth is a bearer API token; the scope is checked per tool, not per route.
 //! Every call writes one audit row carrying the token's label. Every payload is
@@ -34,7 +35,9 @@ use crate::{
     archive::{self, CandleQuery},
     audit,
     auth::ApiError,
-    calendar, journal_api, market, stats, AppState,
+    calendar,
+    capabilities::{self, Capability, Effect},
+    journal_api, market, stats, AppState,
 };
 
 /// The revision this implementation was written against.
@@ -183,172 +186,7 @@ fn discover() -> Value {
     })
 }
 
-/// A tool and the scope that may call it. The journal needs `journal` even for
-/// reads: the MCP step refuses a `read` token there, which is stricter than the
-/// HTTP middleware (where reading the journal is allowed with `read`).
-struct Tool {
-    name: &'static str,
-    scope: &'static str,
-    title: &'static str,
-    description: &'static str,
-    schema: fn() -> Value,
-}
-
-fn scope_allows(token: &TokenRow, scope: &str) -> bool {
-    token.scopes.iter().any(|held| held == scope)
-}
-
-fn tools() -> Vec<Tool> {
-    vec![
-        Tool {
-            name: "stats_query",
-            scope: "read",
-            title: "Statistics query",
-            description: "Session statistics over archive M1 bars: one metric, one unit, one grouping, aggregates. A bucket is one group on one local date for one symbol.",
-            schema: stats_schema,
-        },
-        Tool {
-            name: "candles_get",
-            scope: "read",
-            title: "Archived candles",
-            description: "M1/M5/... candles for one symbol between two epoch seconds. At most 5000 rows; the newest are dropped and `truncated` is true.",
-            schema: candles_schema,
-        },
-        Tool {
-            name: "symbols_search",
-            scope: "read",
-            title: "Search symbols",
-            description: "Tradable symbols across the configured venues, filtered by a substring of the id or name.",
-            schema: symbols_schema,
-        },
-        Tool {
-            name: "sessions_list",
-            scope: "read",
-            title: "Trading sessions",
-            description: "The configured sessions (id, label, local opening and closing time, timezone).",
-            schema: empty_schema,
-        },
-        Tool {
-            name: "archive_status",
-            scope: "read",
-            title: "Archive status",
-            description: "Stored M1 coverage per tracked symbol, plus the database size.",
-            schema: empty_schema,
-        },
-        Tool {
-            name: "journal_search",
-            scope: "journal",
-            title: "Search the journal",
-            description: "Journal trades by symbol, tag, setup, side, result, source, account or time range.",
-            schema: journal_search_schema,
-        },
-        Tool {
-            name: "journal_get",
-            scope: "journal",
-            title: "Read one trade",
-            description: "One journal trade with its fills, notes, tags and attachment list.",
-            schema: id_schema,
-        },
-        // ponytail: a `journal` token reads every account's trades, so an
-        // `accounts` filter is not checked against `lab_owner`. Per-token
-        // ownership of the journal belongs in `journal_api::where_of` (one
-        // place, every reader); do it when a token is handed to someone who
-        // should not see the owner's whole journal.
-        Tool {
-            name: "journal_stats",
-            scope: "journal",
-            title: "Journal statistics",
-            description: "Win rate, net and expectancy, optionally grouped by tag, session, weekday, hour, symbol, setup, account or month.",
-            schema: journal_search_schema,
-        },
-        Tool {
-            name: "attachment_get",
-            scope: "journal",
-            title: "Fetch an attachment",
-            description: "One journal attachment as MCP image content. Larger than 1 MiB comes back as text.",
-            schema: id_schema,
-        },
-        Tool {
-            name: "calendar_events",
-            scope: "read",
-            title: "Economic calendar",
-            description: "Calendar events between two epoch seconds, filtered by currency and impact. At most 31 days per call.",
-            schema: calendar_schema,
-        },
-        Tool {
-            name: "alerts_list",
-            scope: "read",
-            title: "Armed alerts",
-            description: "Placed drawings that have an alert enabled, across symbols or one symbol.",
-            schema: alerts_list_schema,
-        },
-        Tool {
-            name: "alerts_create",
-            scope: "journal",
-            title: "Create an alert",
-            description: "Add a horizontal price line with an alert to a symbol's drawings. The server watches it with every tab closed.",
-            schema: alerts_create_schema,
-        },
-        Tool {
-            name: "alerts_delete",
-            scope: "journal",
-            title: "Delete an alert",
-            description: "Remove one drawing (and its alert) from a symbol.",
-            schema: alerts_delete_schema,
-        },
-        Tool {
-            name: "lab_create",
-            scope: "trade",
-            title: "Create a lab account",
-            description: "Create a paper lab account owned by this token (52.6). The quota of active accounts per token applies.",
-            schema: lab_create_schema,
-        },
-        Tool {
-            name: "lab_list",
-            scope: "journal",
-            title: "List this token's lab accounts",
-            description: "Every paper account this token owns, with balance, equity, open positions and drawdown.",
-            schema: empty_schema,
-        },
-        Tool {
-            name: "lab_get",
-            scope: "journal",
-            title: "One lab account",
-            description: "One account this token owns: settings, balance, open positions, the equity curve and drawdown.",
-            schema: lab_id_schema,
-        },
-        Tool {
-            name: "lab_stats",
-            scope: "journal",
-            title: "Lab account statistics",
-            description: "The journal statistics of one account this token owns: win rate, expectancy, profit factor, net, drawdown.",
-            schema: lab_id_schema,
-        },
-        Tool {
-            name: "lab_equity",
-            scope: "journal",
-            title: "Lab equity record",
-            description: "The equity curve of one account this token owns, oldest first.",
-            schema: lab_id_schema,
-        },
-        Tool {
-            name: "lab_finish",
-            scope: "trade",
-            title: "Finish a lab account",
-            description: "Finish one account this token owns with a closing note. It becomes read-only and its report is kept.",
-            schema: lab_finish_schema,
-        },
-        Tool {
-            name: "lab_clone",
-            scope: "trade",
-            title: "Clone a lab account",
-            description: "Create a new account this token owns from the settings of one it owns; history is not copied.",
-            schema: lab_clone_schema,
-        },
-    ]
-}
-
-fn lab_create_schema() -> Value {
+pub(crate) fn lab_create_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
@@ -368,7 +206,7 @@ fn lab_create_schema() -> Value {
     })
 }
 
-fn lab_finish_schema() -> Value {
+pub(crate) fn lab_finish_schema() -> Value {
     json!({
         "type": "object",
         "properties": { "id": { "type": "string" }, "note": { "type": "string" } },
@@ -377,7 +215,7 @@ fn lab_finish_schema() -> Value {
     })
 }
 
-fn lab_clone_schema() -> Value {
+pub(crate) fn lab_clone_schema() -> Value {
     json!({
         "type": "object",
         "properties": { "id": { "type": "string" }, "goal": { "type": "boolean" } },
@@ -386,18 +224,36 @@ fn lab_clone_schema() -> Value {
     })
 }
 
+fn scope_allows(token: &TokenRow, scope: &str) -> bool {
+    token.scopes.iter().any(|held| held == scope)
+}
+
+/// One capability as `tools/list` shows it, annotations derived from `effect`
+/// and `idempotent` (docs/ROADMAP.md → 51.1).
+fn listed(capability: &Capability) -> Value {
+    json!({
+        "name": capability.name,
+        "title": capability.title,
+        "description": capability.summary,
+        "inputSchema": (capability.input_schema)(),
+        // No `outputSchema`: replies are content blocks, and MCP requires
+        // `structuredContent` whenever a schema is advertised. The row still
+        // carries one for the OpenAPI table (`x-ocd-tools`).
+        "annotations": {
+            "title": capability.title,
+            "readOnlyHint": capability.effect == Effect::ReadOnly,
+            "destructiveHint": capability.destructive,
+            "idempotentHint": capability.idempotent,
+            "openWorldHint": false,
+        },
+    })
+}
+
 fn tools_list(token: &TokenRow) -> Value {
-    let listed = tools()
-        .into_iter()
-        .filter(|tool| scope_allows(token, tool.scope))
-        .map(|tool| {
-            json!({
-                "name": tool.name,
-                "title": tool.title,
-                "description": tool.description,
-                "inputSchema": (tool.schema)(),
-            })
-        })
+    let listed = capabilities::all()
+        .iter()
+        .filter(|capability| scope_allows(token, capability.scope))
+        .map(listed)
         .collect::<Vec<_>>();
     json!({ "tools": listed })
 }
@@ -406,7 +262,7 @@ async fn call_tool(state: &AppState, token: &TokenRow, params: &Value) -> Result
     let Some(name) = params.get("name").and_then(Value::as_str) else {
         return Err(rpc_error(-32602, "`params.name` is required".to_owned()));
     };
-    let Some(tool) = tools().into_iter().find(|tool| tool.name == name) else {
+    let Some(tool) = capabilities::find(name) else {
         return Err(rpc_error(-32602, format!("unknown tool {name:?}")));
     };
     if !scope_allows(token, tool.scope) {
@@ -421,7 +277,7 @@ async fn call_tool(state: &AppState, token: &TokenRow, params: &Value) -> Result
         .cloned()
         .unwrap_or_else(|| json!({}));
 
-    let outcome = execute(state, token, name, &args).await;
+    let outcome = execute(state, token, name, &args, tool.max_output_bytes).await;
     let result = match outcome {
         Ok(reply) => reply,
         Err(error) => {
@@ -458,10 +314,12 @@ enum Reply {
 }
 
 impl Reply {
-    fn into_value(self) -> Value {
+    /// `cap` is the row's `max_output_bytes` (51.1): a capability declares its
+    /// own bound and the executor enforces exactly that, not a shared guess.
+    fn into_value(self, cap: usize) -> Value {
         match self {
             Reply::Data(value) => {
-                let value = capped(value);
+                let value = capped(value, cap);
                 json!({
                     "isError": false,
                     "content": [{ "type": "text", "text": value.to_string() }],
@@ -475,7 +333,10 @@ impl Reply {
                 "isError": false,
                 "content": [
                     { "type": "image", "data": base64, "mimeType": mime },
-                    { "type": "text", "text": capped(caption).to_string() },
+                    {
+                        "type": "text",
+                        "text": capped(caption, cap).to_string()
+                    },
                 ],
             }),
         }
@@ -487,6 +348,7 @@ async fn execute(
     token: &TokenRow,
     name: &str,
     args: &Value,
+    cap: usize,
 ) -> Result<Value, ApiError> {
     let reply = match name {
         "stats_query" => stats_query(state, args).await?,
@@ -511,7 +373,7 @@ async fn execute(
         "lab_clone" => lab_clone(state, token, args).await?,
         _ => return Err(bad("unknown tool")),
     };
-    Ok(reply.into_value())
+    Ok(reply.into_value(cap))
 }
 
 fn bad(message: impl Into<String>) -> ApiError {
@@ -531,14 +393,14 @@ fn epoch(args: &Value, key: &str) -> Result<i64, ApiError> {
         .ok_or_else(|| bad(format!("`{key}` is required, in epoch seconds")))
 }
 
-/// Keep the biggest top-level array under the cap by dropping its tail.
-fn capped(mut value: Value) -> Value {
+/// Keep the biggest top-level array under `cap` by dropping its tail.
+fn capped(mut value: Value, cap: usize) -> Value {
     let mut truncated = value
         .get("truncated")
         .and_then(Value::as_bool)
         .unwrap_or(false);
     for _ in 0..64 {
-        if value.to_string().len() <= CAP_BYTES {
+        if value.to_string().len() <= cap {
             break;
         }
         let Some((key, len)) = value.as_object().and_then(|object| {
@@ -904,7 +766,7 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
-fn object(properties: Value, required: Value) -> Value {
+pub(crate) fn object(properties: Value, required: Value) -> Value {
     let mut schema = Map::new();
     schema.insert("type".into(), json!("object"));
     schema.insert("properties".into(), properties);
@@ -914,11 +776,11 @@ fn object(properties: Value, required: Value) -> Value {
     Value::Object(schema)
 }
 
-fn empty_schema() -> Value {
+pub(crate) fn empty_schema() -> Value {
     object(json!({}), json!([]))
 }
 
-fn id_schema() -> Value {
+pub(crate) fn id_schema() -> Value {
     object(
         json!({ "id": { "type": "string", "description": "Trade or attachment id" } }),
         json!(["id"]),
@@ -926,14 +788,14 @@ fn id_schema() -> Value {
 }
 
 /// The lab tools take an account id, not a trade id.
-fn lab_id_schema() -> Value {
+pub(crate) fn lab_id_schema() -> Value {
     object(
         json!({ "id": { "type": "string", "description": "Lab account id" } }),
         json!(["id"]),
     )
 }
 
-fn stats_schema() -> Value {
+pub(crate) fn stats_schema() -> Value {
     object(
         json!({
             "symbols": { "type": "array", "items": { "type": "string" }, "description": "Archive ids, e.g. EURUSD or binance:BTCUSDT" },
@@ -963,7 +825,7 @@ fn stats_schema() -> Value {
     )
 }
 
-fn candles_schema() -> Value {
+pub(crate) fn candles_schema() -> Value {
     object(
         json!({
             "symbol": { "type": "string", "description": "Archive id, e.g. EURUSD" },
@@ -975,7 +837,7 @@ fn candles_schema() -> Value {
     )
 }
 
-fn symbols_schema() -> Value {
+pub(crate) fn symbols_schema() -> Value {
     object(
         json!({
             "query": { "type": "string", "description": "Case-insensitive substring of the id, name or display name" },
@@ -985,7 +847,7 @@ fn symbols_schema() -> Value {
     )
 }
 
-fn journal_search_schema() -> Value {
+pub(crate) fn journal_search_schema() -> Value {
     object(
         json!({
             "symbol": { "type": "string" },
@@ -1007,7 +869,7 @@ fn journal_search_schema() -> Value {
     )
 }
 
-fn calendar_schema() -> Value {
+pub(crate) fn calendar_schema() -> Value {
     object(
         json!({
             "from": { "type": "integer", "description": "Epoch seconds, inclusive" },
@@ -1019,14 +881,14 @@ fn calendar_schema() -> Value {
     )
 }
 
-fn alerts_list_schema() -> Value {
+pub(crate) fn alerts_list_schema() -> Value {
     object(
         json!({ "symbol": { "type": "string", "description": "Optional; every symbol when absent" } }),
         json!([]),
     )
 }
 
-fn alerts_create_schema() -> Value {
+pub(crate) fn alerts_create_schema() -> Value {
     object(
         json!({
             "symbol": { "type": "string", "description": "Terminal id, e.g. EURUSD" },
@@ -1038,7 +900,7 @@ fn alerts_create_schema() -> Value {
     )
 }
 
-fn alerts_delete_schema() -> Value {
+pub(crate) fn alerts_delete_schema() -> Value {
     object(
         json!({
             "symbol": { "type": "string" },
@@ -1280,29 +1142,52 @@ mod tests {
         let rows: Vec<Value> = (0..10_000)
             .map(|index| json!({ "i": index, "text": "abcdefghij" }))
             .collect();
-        let value = capped(json!({ "rows": rows }));
+        let value = capped(json!({ "rows": rows }), CAP_BYTES);
         assert_eq!(value["truncated"], true);
         assert!(value.to_string().len() <= CAP_BYTES);
         assert!(!value["rows"].as_array().unwrap().is_empty());
     }
 
+    /// 51.1 — the bound is the capability row's, so a tool may declare a
+    /// smaller one than the shared default and the executor honours it.
+    #[test]
+    fn the_cap_comes_from_the_capability_row() {
+        let rows: Vec<Value> = (0..2_000).map(|i| json!({ "i": i })).collect();
+        let value = capped(json!({ "rows": rows }), 512);
+        assert_eq!(value["truncated"], true);
+        assert!(
+            value.to_string().len() <= 512,
+            "{}",
+            value.to_string().len()
+        );
+    }
+
     #[test]
     fn a_small_payload_is_untouched_and_not_truncated() {
-        let value = capped(json!({ "rows": [1, 2, 3] }));
+        let value = capped(json!({ "rows": [1, 2, 3] }), CAP_BYTES);
         assert_eq!(value["truncated"], false);
         assert_eq!(value["rows"].as_array().unwrap().len(), 3);
     }
 
     #[test]
-    fn every_tool_has_a_schema_and_a_scope() {
-        let tools = tools();
-        // 52.6 added the seven lab tools to the original thirteen.
+    fn every_registered_tool_has_a_schema_and_a_scope() {
+        // 51.1: the list lives in `capabilities.rs`; this only pins what
+        // `tools/list` shows on top of it.
+        let tools = capabilities::all();
         assert_eq!(tools.len(), 20);
         for tool in &tools {
-            let schema = (tool.schema)();
+            let schema = (tool.input_schema)();
             assert_eq!(schema["type"], "object", "{}", tool.name);
             assert!(schema["properties"].is_object(), "{}", tool.name);
-            assert!(!tool.description.is_empty(), "{}", tool.name);
+            assert!(!tool.summary.is_empty(), "{}", tool.name);
+            let listed = listed(tool);
+            assert_eq!(listed["name"], tool.name);
+            assert_eq!(
+                listed["annotations"]["readOnlyHint"],
+                json!(tool.effect == Effect::ReadOnly),
+                "{}",
+                tool.name
+            );
         }
         assert_eq!(SPEC_REVISION, "2026-07-28");
     }

@@ -2004,7 +2004,7 @@ prompts. Anything a client may not support (confirmation dialogs, sampling) has 
 the terminal UI, never a silent default. One registry feeds MCP, OpenAPI and the command
 registry (44.1), so a capability is declared once.
 
-- [ ] **51.1** One capability registry. Each capability is a row in code
+- [x] **51.1** One capability registry. Each capability is a row in code
   `{name, summary, input schema, output schema, scope: read|journal|trade|admin, effect:
   read-only|writes-data|moves-money, idempotent, max_output_bytes}`; `/mcp` tools, the
   OpenAPI document and the command registry are generated from it. Annotations

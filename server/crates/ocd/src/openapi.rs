@@ -24,9 +24,9 @@ use serde_json::{json, Map, Value};
 use utoipa::ToSchema;
 
 use crate::{
-    accounts, alerts, api_tokens, archive, audit, auth, backup, calendar, journal_api,
-    journal_attachments, journal_export, journal_import, kv, lab_api, market, mcp, notifier, oauth,
-    sources, stats, trading, trading_api, webpush, ws, AppState,
+    accounts, alerts, api_tokens, archive, audit, auth, backup, calendar, capabilities,
+    journal_api, journal_attachments, journal_export, journal_import, kv, lab_api, market, mcp,
+    notifier, oauth, sources, stats, trading, trading_api, webpush, ws, AppState,
 };
 
 pub struct ApiRoute {
@@ -987,6 +987,24 @@ pub fn document() -> Value {
             "description": "One API for the terminal, scripts and AI. Bearer API tokens carry `read`, `journal` or `trade`; a browser session cookie works everywhere a bearer token does except token management."
         },
         "servers": [{ "url": "/" }],
+        // 51.1: the MCP tool table, from the one registry. A client that reads
+        // only this document still knows what `/mcp` offers, and a drift test
+        // below fails if the two disagree.
+        "x-ocd-tools": capabilities::all()
+            .iter()
+            .map(|capability| json!({
+                "name": capability.name,
+                "title": capability.title,
+                "summary": capability.summary,
+                "scope": capability.scope,
+                "effect": capability.effect.as_str(),
+                "idempotent": capability.idempotent,
+                "destructive": capability.destructive,
+                "maxOutputBytes": capability.max_output_bytes,
+                "inputSchema": (capability.input_schema)(),
+                "outputSchema": (capability.output_schema)(),
+            }))
+            .collect::<Vec<_>>(),
         "tags": [
             { "name": "auth", "description": "Session login, logout and identity" },
             { "name": "market", "description": "Symbols, candles and quotes" },
@@ -1091,6 +1109,49 @@ mod tests {
             routes.len(),
             "document has operations the route table does not"
         );
+    }
+
+    /// 51.1 — the document's tool table and the MCP list are one table.
+    #[test]
+    fn the_document_and_mcp_agree_on_every_tool_name() {
+        let document = document();
+        let documented: Vec<&str> = document["x-ocd-tools"]
+            .as_array()
+            .expect("x-ocd-tools")
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        let listed: Vec<&str> = capabilities::all()
+            .iter()
+            .map(|capability| capability.name)
+            .collect();
+        assert_eq!(documented, listed);
+        for (tool, capability) in document["x-ocd-tools"]
+            .as_array()
+            .expect("tools")
+            .iter()
+            .zip(capabilities::all())
+        {
+            assert_eq!(tool["name"], capability.name);
+            assert_eq!(tool["destructive"], json!(capability.destructive));
+            assert_eq!(tool["idempotent"], json!(capability.idempotent));
+            assert_eq!(tool["effect"], capability.effect.as_str());
+        }
+        for tool in document["x-ocd-tools"].as_array().expect("tools") {
+            assert!(tool["inputSchema"].is_object(), "{tool}");
+            assert!(tool["outputSchema"].is_object(), "{tool}");
+            assert!(
+                matches!(
+                    tool["effect"].as_str(),
+                    Some("read-only" | "writes-data" | "moves-money")
+                ),
+                "{tool}"
+            );
+            assert!(tool["scope"].is_string(), "{tool}");
+            assert!(tool["maxOutputBytes"].is_u64(), "{tool}");
+            assert!(tool["destructive"].is_boolean(), "{tool}");
+            assert!(tool["title"].is_string(), "{tool}");
+        }
     }
 
     #[test]

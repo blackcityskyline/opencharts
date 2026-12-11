@@ -10,6 +10,7 @@ pub mod broker;
 pub mod bybit;
 pub mod calendar;
 pub mod candles;
+pub mod capabilities;
 pub mod captures;
 pub mod config;
 pub mod ctrader;

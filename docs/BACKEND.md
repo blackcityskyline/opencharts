@@ -702,6 +702,34 @@ a native `BTCUSDT` never has to be guessed between venues.
 - `GET /api/alerts/events?limit=` → fired alerts, newest first
 - `POST /api/notify/test` → sends a test message through every channel
 
+### MCP and the capability registry (51.1)
+
+`server/crates/ocd/src/capabilities.rs` is the one table: a row per capability
+with `name`, `title`, `summary`, `scope` (`read`/`journal`/`trade`/`admin`),
+`effect` (`read-only`/`writes-data`/`moves-money`), `idempotent`, `destructive`,
+`max_output_bytes`, and the input/output schema builders. Dispatch is still
+`mcp::execute`; the table holds metadata only.
+
+- `tools/list` is generated from it, filtered by the token's scopes, and each
+  tool carries MCP `annotations` derived from the row: `readOnlyHint` from
+  `effect`, `destructiveHint`, `idempotentHint`, `openWorldHint: false`.
+- `GET /api/openapi.json` carries `x-ocd-tools`, the same table with title,
+  summary, scope, effect, `idempotent`, `destructive`, the byte cap and both
+  schemas. A test compares its names (and its effect/idempotent/destructive
+  flags) with the registry, so the document cannot drift from `/mcp`.
+- `tools/list` does not advertise `outputSchema`: these tools answer with
+  content blocks, and MCP would require `structuredContent` for an advertised
+  schema. The output schema still lives in the row and in `x-ocd-tools`.
+- The result cap is the row's `max_output_bytes` (the executor passes it to
+  `capped`), so a capability that returns binary content can declare a larger
+  bound than the 32 KB text default without a second constant in the dispatch.
+- There is still no money-moving tool; the rows that will be `moves-money`
+  arrive with 51.6, and 51.9 adds `side: browser` rows for the terminal's own
+  commands, so both surfaces read one declaration.
+- The journal tools need `journal` even to read (stricter than the HTTP
+  middleware), and the list is ordered as the table is written so a client's
+  cache does not churn.
+
 ## Alert engine
 
 Source of truth for line alerts is the drawing itself (`alertEnabled` on a
