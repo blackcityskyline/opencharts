@@ -8,7 +8,8 @@
 
 use axum::{
     extract::{Query, State},
-    Json,
+    http::StatusCode,
+    Extension, Json,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -100,8 +101,18 @@ pub struct AuditRow {
 /// returned; `limit` defaults to 100 and is capped at 1000.
 pub async fn list(
     State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
     Query(query): Query<ListQuery>,
 ) -> Result<Json<Vec<AuditRow>>, ApiError> {
+    // 51.5: the log carries every agent's tool arguments and account ids, so
+    // only the owner's session reads it; a bearer token never does.
+    if !auth.as_ref().is_some_and(|auth| auth.0.is_session()) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "the audit log is visible to the owner's session only",
+        ));
+    }
     let limit = query.limit.unwrap_or(100).clamp(1, 1_000);
     let from = query.from.unwrap_or(i64::MIN);
     let rows: Vec<Row> = sqlx::query_as(

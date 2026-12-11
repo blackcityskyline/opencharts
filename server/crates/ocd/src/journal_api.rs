@@ -137,6 +137,14 @@ pub struct DetailView {
     attachments: Vec<AttachmentView>,
 }
 
+impl DetailView {
+    /// 51.5: the account the trade belongs to, for the agent's visibility
+    /// check. `None` is a trade with no account (an import without one).
+    pub(crate) fn account_id(&self) -> Option<&str> {
+        self.trade.account_id.as_deref()
+    }
+}
+
 /// Ticks in the table, display prices on the wire.
 fn trade_view(row: &sqlx::sqlite::SqliteRow, tick: f64) -> TradeView {
     let price = |ticks: i64| ticks as f64 * tick;
@@ -250,6 +258,14 @@ pub struct TradeQuery {
     /// `tag`, `session`, `weekday`, `hour`, `symbol`, `setup`, `account` or
     /// `month`. Only `/stats` reads it.
     pub group_by: Option<String>,
+    /// 51.5: set only by the MCP dispatcher — the accounts the agent may read.
+    /// `serde(skip)` keeps a client from setting it itself.
+    #[serde(skip)]
+    pub visible_accounts: Option<Vec<String>>,
+    /// 51.5: whether accountless (owner-imported) trades are in scope. True for
+    /// an unrestricted agent, false for a restricted one.
+    #[serde(skip)]
+    pub include_unassigned: bool,
 }
 
 const SOURCES: [&str; 4] = ["broker", "manual", "import", "backtest"];
@@ -268,6 +284,25 @@ pub(crate) fn where_of(query: &TradeQuery) -> Result<(String, Vec<String>), ApiE
             let marks = vec!["?"; ids.len()].join(", ");
             clauses.push(format!("account_id IN ({marks})"));
             binds.extend(ids.into_iter().map(str::to_owned));
+        }
+    }
+    // 51.5: the agent's visible set is an AND, on every reader of this query.
+    // It excludes other tokens' labs even when the agent's list is empty.
+    if let Some(ids) = &query.visible_accounts {
+        if ids.is_empty() {
+            clauses.push(if query.include_unassigned {
+                "account_id IS NULL".to_owned()
+            } else {
+                "0 = 1".to_owned()
+            });
+        } else {
+            let marks = vec!["?"; ids.len()].join(", ");
+            clauses.push(if query.include_unassigned {
+                format!("(account_id IN ({marks}) OR account_id IS NULL)")
+            } else {
+                format!("account_id IN ({marks})")
+            });
+            binds.extend(ids.iter().cloned());
         }
     }
     if let Some(group) = &query.group {

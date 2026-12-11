@@ -79,9 +79,16 @@ pub(crate) struct TokenRow {
     max_lots: Option<f64>,
     symbols: Vec<String>,
     created_at: i64,
-    last_used_at: Option<i64>,
+    pub(crate) last_used_at: Option<i64>,
     /// 52.6: the cap on this token's active lab accounts.
     pub(crate) max_lab_accounts: i64,
+    /// 51.5: the agent description and its limits.
+    kind: String,
+    pub(crate) allowed_accounts: Vec<String>,
+    pub(crate) rate_limit_per_minute: i64,
+    pub(crate) daily_quota: i64,
+    calls_day: Option<String>,
+    calls_today: i64,
 }
 
 type Row = (
@@ -94,10 +101,15 @@ type Row = (
     i64,
     Option<i64>,
     i64,
+    String,
+    String,
+    i64,
+    i64,
+    Option<String>,
+    i64,
 );
 
-const COLUMNS: &str =
-    "id, label, prefix, scopes, max_lots, symbols, created_at, last_used_at, max_lab_accounts";
+const COLUMNS: &str = "id, label, prefix, scopes, max_lots, symbols, created_at, last_used_at,      max_lab_accounts, kind, allowed_accounts, rate_limit_per_minute, daily_quota, calls_day,      calls_today";
 
 fn row_of(row: Row) -> TokenRow {
     TokenRow {
@@ -110,6 +122,12 @@ fn row_of(row: Row) -> TokenRow {
         created_at: row.6,
         last_used_at: row.7,
         max_lab_accounts: row.8,
+        kind: row.9,
+        allowed_accounts: serde_json::from_str(&row.10).unwrap_or_default(),
+        rate_limit_per_minute: row.11,
+        daily_quota: row.12,
+        calls_day: row.13,
+        calls_today: row.14,
     }
 }
 
@@ -125,10 +143,22 @@ pub struct TokenView {
     pub created_at: i64,
     pub last_used_at: Option<i64>,
     pub max_lab_accounts: i64,
+    /// 51.5 — the agent view: kind, visibility, limits, today's usage and its
+    /// most recent calls. `allowed_accounts` empty means every account.
+    pub kind: String,
+    pub allowed_accounts: Vec<String>,
+    pub rate_limit_per_minute: i64,
+    pub daily_quota: i64,
+    pub calls_today: i64,
+    pub recent_calls: Vec<Value>,
 }
 
 impl From<TokenRow> for TokenView {
     fn from(row: TokenRow) -> Self {
+        let today = row
+            .calls_day
+            .as_deref()
+            .is_some_and(|day| day == crate::agents::utc_day(now_seconds()));
         TokenView {
             id: row.id,
             label: row.label,
@@ -139,6 +169,12 @@ impl From<TokenRow> for TokenView {
             created_at: row.created_at,
             last_used_at: row.last_used_at,
             max_lab_accounts: row.max_lab_accounts,
+            kind: row.kind,
+            allowed_accounts: row.allowed_accounts,
+            rate_limit_per_minute: row.rate_limit_per_minute,
+            daily_quota: row.daily_quota,
+            calls_today: if today { row.calls_today } else { 0 },
+            recent_calls: Vec::new(),
         }
     }
 }
@@ -161,6 +197,15 @@ pub struct CreateBody {
     pub max_lots: Option<f64>,
     #[serde(default)]
     pub symbols: Vec<String>,
+    /// 51.5 — the agent description; defaults keep every old client working.
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub allowed_accounts: Vec<String>,
+    #[serde(default)]
+    pub rate_limit_per_minute: Option<i64>,
+    #[serde(default)]
+    pub daily_quota: Option<i64>,
 }
 
 async fn session_only(auth: Option<&AuthInfo>) -> Result<(), ApiError> {
@@ -182,9 +227,15 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<TokenView>>,
     .fetch_all(&state.pool)
     .await
     .map_err(ApiError::internal)?;
-    Ok(Json(
-        rows.into_iter().map(|row| row_of(row).into()).collect(),
-    ))
+    let mut views: Vec<TokenView> = rows.into_iter().map(|row| row_of(row).into()).collect();
+    // A handful of agents with five rows each: one query per agent is fine and
+    // keeps the audit table's shape out of the token query (51.5).
+    for view in &mut views {
+        view.recent_calls = crate::agents::recent_calls(&state.pool, &view.id, 5)
+            .await
+            .map_err(ApiError::internal)?;
+    }
+    Ok(Json(views))
 }
 
 /// `POST /api/api-tokens`: the one response that carries the plaintext.
@@ -216,6 +267,39 @@ pub async fn create(
     {
         return Err(bad(format!("unknown scope {unknown:?}")));
     }
+    let kind = body.kind.as_deref().unwrap_or("assistant");
+    if !crate::agents::KINDS.contains(&kind) {
+        return Err(bad(format!(
+            "unknown kind {kind:?}; expected one of {}",
+            crate::agents::KINDS.join(", ")
+        )));
+    }
+    let rate_limit_per_minute = body.rate_limit_per_minute.unwrap_or(0);
+    let daily_quota = body.daily_quota.unwrap_or(0);
+    if rate_limit_per_minute < 0 || daily_quota < 0 {
+        return Err(bad(
+            "`rateLimitPerMinute` and `dailyQuota` cannot be negative",
+        ));
+    }
+    for id in &body.allowed_accounts {
+        // 51.5: only a configured account can be handed to another agent; a
+        // lab account belongs to its own token and is never listable here.
+        let owner: Option<Option<String>> =
+            sqlx::query_scalar("SELECT lab_owner FROM accounts WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&state.pool)
+                .await
+                .map_err(ApiError::internal)?;
+        match owner {
+            None => return Err(bad(format!("unknown account {id:?}"))),
+            Some(Some(_)) => {
+                return Err(bad(format!(
+                    "{id:?} is a lab account; it belongs to the agent that created it"
+                )))
+            }
+            Some(None) => {}
+        }
+    }
     if scopes.iter().any(|scope| scope == "trade") {
         if !body.max_lots.is_some_and(|lots| lots > 0.0) {
             return Err(bad("a `trade` token requires `maxLots` above zero"));
@@ -231,8 +315,9 @@ pub async fn create(
     let id = random_hex::<8>().map_err(ApiError::internal)?;
     let prefix = format!("ocd_{}", &secret[..8]);
     sqlx::query(
-        "INSERT INTO api_tokens (id, label, prefix, hash, scopes, max_lots, symbols, created_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO api_tokens (id, label, prefix, hash, scopes, max_lots, symbols, created_at, \
+         kind, allowed_accounts, rate_limit_per_minute, daily_quota) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(body.label.trim())
@@ -242,6 +327,10 @@ pub async fn create(
     .bind(body.max_lots)
     .bind(serde_json::to_string(&body.symbols).expect("symbols serialise"))
     .bind(now_seconds())
+    .bind(kind)
+    .bind(serde_json::to_string(&body.allowed_accounts).expect("accounts serialise"))
+    .bind(rate_limit_per_minute)
+    .bind(daily_quota)
     .execute(&state.pool)
     .await
     .map_err(ApiError::internal)?;
@@ -251,7 +340,14 @@ pub async fn create(
         &audit::actor(auth),
         "token.create",
         None,
-        json!({ "label": body.label, "scopes": scopes }),
+        json!({
+            "label": body.label,
+            "scopes": scopes,
+            "kind": kind,
+            "allowedAccounts": body.allowed_accounts,
+            "rateLimitPerMinute": rate_limit_per_minute,
+            "dailyQuota": daily_quota,
+        }),
         "ok",
     )
     .await
@@ -393,6 +489,20 @@ pub async fn require(State(state): State<AppState>, mut request: Request, next: 
         return forbidden("scope", "the API token does not carry the required scope")
             .into_response();
     }
+    // 51.5: the account allowlist is enforced by the MCP surface, which is the
+    // one place account-scoped data is served. A restricted token is refused
+    // here rather than silently reading every account through `/api`.
+    if !token.allowed_accounts.is_empty() {
+        return forbidden(
+            "restricted_agent",
+            "an account-restricted agent must use the MCP endpoint",
+        )
+        .into_response();
+    }
+    // The audit trail names the agent, not just "token" (51.5).
+    request
+        .extensions_mut()
+        .insert(AuthInfo::api_token_named(token.id.clone()));
     if scope == "trade" {
         request.extensions_mut().insert(TokenPolicy {
             max_lots: token.max_lots,

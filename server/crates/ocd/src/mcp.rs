@@ -105,6 +105,15 @@ pub async fn handler(State(state): State<AppState>, headers: HeaderMap, body: By
         return StatusCode::ACCEPTED.into_response();
     };
 
+    // 51.5: the quota covers every method but `ping`; `tools/call` is admitted
+    // inside `call_tool` so its refusal keeps the tool-result shape.
+    if !matches!(method, "ping" | "tools/call") {
+        if let Err(error) = crate::agents::admit(&state, &token).await {
+            let error_value = crate::agents::refuse_rpc(&state, &token, method, &error).await;
+            return rpc_response(id, Err(error_value), modern);
+        }
+    }
+
     let result = match method {
         "initialize" => Ok(initialize(&params)),
         "server/discover" => Ok(discover()),
@@ -113,7 +122,7 @@ pub async fn handler(State(state): State<AppState>, headers: HeaderMap, body: By
         "resources/list" => crate::mcp_resources::list(&state, &token).await,
         "resources/templates/list" => Ok(crate::mcp_resources::templates(&token)),
         "resources/read" => crate::mcp_resources::read(&state, &token, &params).await,
-        "resources/subscribe" => crate::mcp_resources::subscribe(&state, &token, &params),
+        "resources/subscribe" => crate::mcp_resources::subscribe(&state, &token, &params).await,
         "resources/unsubscribe" => crate::mcp_resources::unsubscribe(&state, &token, &params),
         "prompts/list" => Ok(crate::mcp_prompts::list(&token)),
         "prompts/get" => crate::mcp_prompts::get(&token, &params),
@@ -295,6 +304,12 @@ async fn call_tool(state: &AppState, token: &TokenRow, params: &Value) -> Result
         .cloned()
         .unwrap_or_else(|| json!({}));
 
+    // 51.5: the agent's rate limit and daily quota are checked and counted
+    // before anything runs; a refusal is audited with the agent id.
+    if let Err(error) = crate::agents::admit(state, token).await {
+        return Ok(crate::agents::refuse(state, token, name, &args, &error).await);
+    }
+
     let outcome = execute(state, token, name, &args, tool.max_output_bytes).await;
     let result = match outcome {
         Ok(reply) => reply,
@@ -308,7 +323,7 @@ async fn call_tool(state: &AppState, token: &TokenRow, params: &Value) -> Result
     let ok = result.get("isError") != Some(&json!(true));
     if let Err(error) = audit::record(
         &state.pool,
-        &format!("token:{}", token.label),
+        &crate::agents::actor(&token.id),
         "mcp.call",
         None,
         json!({ "tool": name, "arguments": args }),
@@ -377,10 +392,10 @@ async fn execute(
         "symbols_search" => symbols_search(state, args).await?,
         "sessions_list" => sessions_list(state).await?,
         "archive_status" => archive_status(state).await?,
-        "journal_search" => journal_search(state, args).await?,
-        "journal_get" => journal_get(state, args).await?,
-        "journal_stats" => journal_stats(state, args).await?,
-        "attachment_get" => attachment_get(state, args).await?,
+        "journal_search" => journal_search(state, token, args).await?,
+        "journal_get" => journal_get(state, token, args).await?,
+        "journal_stats" => journal_stats(state, token, args).await?,
+        "attachment_get" => attachment_get(state, token, args).await?,
         "calendar_events" => calendar_events(state, args).await?,
         "alerts_list" => alerts_list(state, args).await?,
         "alerts_create" => alerts_create(state, args).await?,
@@ -603,42 +618,88 @@ async fn archive_status(state: &AppState) -> Result<Reply, ApiError> {
     Ok(Reply::Data(value))
 }
 
-async fn journal_search(state: &AppState, args: &Value) -> Result<Reply, ApiError> {
-    let query: journal_api::TradeQuery =
+async fn journal_search(
+    state: &AppState,
+    token: &TokenRow,
+    args: &Value,
+) -> Result<Reply, ApiError> {
+    let mut query: journal_api::TradeQuery =
         serde_json::from_value(args.clone()).map_err(|error| bad(error.to_string()))?;
+    let visible = crate::agents::visible_accounts(state, token).await?;
+    query.visible_accounts = Some(visible.accounts);
+    query.include_unassigned = visible.unassigned;
     let Json(value) = journal_api::list_trades(State(state.clone()), Query(query)).await?;
     Ok(Reply::Data(value))
 }
 
-async fn journal_get(state: &AppState, args: &Value) -> Result<Reply, ApiError> {
+async fn journal_get(state: &AppState, token: &TokenRow, args: &Value) -> Result<Reply, ApiError> {
     let id = required(args, "id")?;
     let Json(trade) = journal_api::get_trade(State(state.clone()), Path(id.to_owned())).await?;
+    trade_visible(state, token, trade.account_id()).await?;
     let value = serde_json::to_value(trade).map_err(ApiError::internal)?;
     Ok(Reply::Data(value))
 }
 
-async fn journal_stats(state: &AppState, args: &Value) -> Result<Reply, ApiError> {
-    let query: journal_api::TradeQuery =
+async fn journal_stats(
+    state: &AppState,
+    token: &TokenRow,
+    args: &Value,
+) -> Result<Reply, ApiError> {
+    let mut query: journal_api::TradeQuery =
         serde_json::from_value(args.clone()).map_err(|error| bad(error.to_string()))?;
+    let visible = crate::agents::visible_accounts(state, token).await?;
+    query.visible_accounts = Some(visible.accounts);
+    query.include_unassigned = visible.unassigned;
     let Json(value) = journal_api::stats(State(state.clone()), Query(query)).await?;
     Ok(Reply::Data(value))
 }
 
-async fn attachment_get(state: &AppState, args: &Value) -> Result<Reply, ApiError> {
+/// 51.5: a trade without an account, or in an account outside the agent's
+/// list, is not there as far as this token is concerned.
+pub(crate) async fn trade_visible(
+    state: &AppState,
+    token: &TokenRow,
+    account: Option<&str>,
+) -> Result<(), ApiError> {
+    // An account is checked even for an unrestricted agent, so another token's
+    // lab is never visible; an accountless trade is the owner's.
+    let visible = match account {
+        Some(account) => crate::agents::account_visible(state, token, account).await?,
+        None => token.allowed_accounts.is_empty(),
+    };
+    if visible {
+        Ok(())
+    } else {
+        Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "no such trade",
+        ))
+    }
+}
+
+async fn attachment_get(
+    state: &AppState,
+    token: &TokenRow,
+    args: &Value,
+) -> Result<Reply, ApiError> {
     let id = required(args, "id")?;
-    let row: Option<(String, String)> =
-        sqlx::query_as("SELECT path, mime FROM attachments WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&state.pool)
-            .await
-            .map_err(ApiError::internal)?;
-    let Some((relative, mime)) = row else {
+    // 51.5: the attachment is visible only if its trade's account is.
+    let row: Option<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT a.path, a.mime, t.account_id FROM attachments a          JOIN trades t ON t.id = a.trade_id WHERE a.id = ?",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    let Some((relative, mime, account)) = row else {
         return Err(ApiError::new(
             StatusCode::NOT_FOUND,
             "not_found",
             "no such attachment",
         ));
     };
+    trade_visible(state, token, account.as_deref()).await?;
     if relative.contains("..") {
         return Err(bad("attachment path is not safe"));
     }

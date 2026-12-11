@@ -50,6 +50,13 @@ export interface CtraderFields {
   login?: string;
 }
 
+/** One audited call of an agent, for the Settings list (51.5). */
+export interface AgentCall {
+  ts: number;
+  tool: string;
+  result: string;
+}
+
 export interface OcdToken {
   id: string;
   label: string;
@@ -59,6 +66,13 @@ export interface OcdToken {
   symbols: string[];
   createdAt: number;
   lastUsedAt: number | null;
+  /** 51.5 — the agent view. `allowedAccounts` empty means every account. */
+  kind: string;
+  allowedAccounts: string[];
+  rateLimitPerMinute: number;
+  dailyQuota: number;
+  callsToday: number;
+  recentCalls: AgentCall[];
 }
 
 /** One password dialog: the first PIN, then a new one. */
@@ -140,6 +154,10 @@ export interface NewToken {
   scopes: string[];
   maxLots?: number;
   symbols?: string[];
+  kind?: string;
+  allowedAccounts?: string[];
+  rateLimitPerMinute?: number;
+  dailyQuota?: number;
 }
 
 export const tokensApi = {

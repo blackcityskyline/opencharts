@@ -259,7 +259,7 @@ function SettingsDialog({
                 : "rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-secondary/60"
             }
           >
-            {name === "accounts" ? "Accounts" : "API tokens"}
+            {name === "accounts" ? "Accounts" : "Agents"}
           </button>
         ))}
       </div>
@@ -783,6 +783,7 @@ function TokensTab({ baseUrl, unlocked }: { baseUrl: string; unlocked: boolean }
   const [tokens, setTokens] = useState<OcdToken[] | null>(null);
   const [minted, setMinted] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
+  const [confirming, setConfirming] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -833,27 +834,60 @@ function TokensTab({ baseUrl, unlocked }: { baseUrl: string; unlocked: boolean }
       {tokens === null ? (
         <p className="text-muted-foreground">Loading…</p>
       ) : tokens.length === 0 ? (
-        <p className="text-muted-foreground">No API tokens yet.</p>
+        <p className="text-muted-foreground">No agents yet.</p>
       ) : (
         <ul className="space-y-1">
-          {tokens.map((token) => (
+          {tokens.map((token) => {
+            const last = token.recentCalls[0];
+            return (
             <li
               key={token.id}
               className="flex flex-wrap items-center gap-1.5 rounded-md border border-border/60 px-2 py-1.5"
             >
               <span className="font-medium">{token.label}</span>
+              <span className="rounded bg-muted px-1 text-muted-foreground">{token.kind}</span>
               <code className="text-muted-foreground">{token.prefix}…</code>
               <span className="text-muted-foreground">{token.scopes.join(", ")}</span>
+              <span className="text-muted-foreground">
+                {token.allowedAccounts.length === 0
+                  ? "all accounts"
+                  : token.allowedAccounts.join(", ")}
+              </span>
+              <span className="text-muted-foreground">
+                {token.dailyQuota > 0
+                  ? `${token.callsToday} / ${token.dailyQuota} calls today`
+                  : `${token.callsToday} calls today`}
+              </span>
+              {token.rateLimitPerMinute > 0 && (
+                <span className="text-muted-foreground">{token.rateLimitPerMinute}/min</span>
+              )}
               {token.scopes.includes("trade") && (
                 <span className="text-muted-foreground">
                   max {token.maxLots ?? 0} lots · {token.symbols.join(", ")}
                 </span>
               )}
-              <Button size="sm" variant="destructive" onClick={() => void revoke(token.id)}>
-                Revoke
+              {last && (
+                <span
+                  className="text-muted-foreground"
+                  title={new Date(last.ts * 1000).toISOString()}
+                >
+                  last: {last.tool} ({last.result})
+                </span>
+              )}
+              <Button
+                size="sm"
+                variant="destructive"
+                onClick={() =>
+                  confirming === token.id
+                    ? void revoke(token.id)
+                    : setConfirming(token.id)
+                }
+              >
+                {confirming === token.id ? "Confirm revoke" : "Revoke"}
               </Button>
             </li>
-          ))}
+            );
+          })}
         </ul>
       )}
       {showForm ? (
@@ -893,6 +927,10 @@ function NewTokenForm({
   const [scopes, setScopes] = useState<string[]>(["read"]);
   const [maxLots, setMaxLots] = useState("0.1");
   const [symbols, setSymbols] = useState("EURUSD");
+  const [kind, setKind] = useState("assistant");
+  const [accounts, setAccounts] = useState("");
+  const [rateLimit, setRateLimit] = useState("0");
+  const [dailyQuota, setDailyQuota] = useState("0");
   const [busy, setBusy] = useState(false);
 
   function toggle(scope: string) {
@@ -912,6 +950,13 @@ function NewTokenForm({
         symbols: scopes.includes("trade")
           ? symbols.split(",").map((symbol) => symbol.trim()).filter(Boolean)
           : undefined,
+        kind,
+        allowedAccounts: accounts
+          .split(",")
+          .map((account) => account.trim())
+          .filter(Boolean),
+        rateLimitPerMinute: Number(rateLimit) || 0,
+        dailyQuota: Number(dailyQuota) || 0,
       });
       await onMinted(result.token);
     } catch (error) {
@@ -932,6 +977,64 @@ function NewTokenForm({
         onChange={(event) => setLabel(event.target.value)}
         className="w-full rounded-md border border-border bg-background px-2 py-1"
       />
+      <div className="flex gap-2">
+        <div className="w-32">
+          <label className="block font-medium" htmlFor="agent-kind">
+            Kind
+          </label>
+          <select
+            id="agent-kind"
+            value={kind}
+            onChange={(event) => setKind(event.target.value)}
+            className="w-full rounded-md border border-border bg-background px-2 py-1"
+          >
+            <option value="assistant">assistant</option>
+            <option value="strategy">strategy</option>
+            <option value="script">script</option>
+          </select>
+        </div>
+        <div className="flex-1">
+          <label className="block font-medium" htmlFor="agent-accounts">
+            Allowed accounts
+          </label>
+          <input
+            id="agent-accounts"
+            value={accounts}
+            placeholder="empty means every account"
+            onChange={(event) => setAccounts(event.target.value)}
+            className="w-full rounded-md border border-border bg-background px-2 py-1"
+          />
+        </div>
+      </div>
+      <div className="flex gap-2">
+        <div className="w-32">
+          <label className="block font-medium" htmlFor="agent-rate">
+            Calls / minute
+          </label>
+          <input
+            id="agent-rate"
+            type="number"
+            min="0"
+            value={rateLimit}
+            onChange={(event) => setRateLimit(event.target.value)}
+            className="w-full rounded-md border border-border bg-background px-2 py-1"
+          />
+        </div>
+        <div className="w-32">
+          <label className="block font-medium" htmlFor="agent-quota">
+            Daily quota
+          </label>
+          <input
+            id="agent-quota"
+            type="number"
+            min="0"
+            value={dailyQuota}
+            onChange={(event) => setDailyQuota(event.target.value)}
+            className="w-full rounded-md border border-border bg-background px-2 py-1"
+          />
+        </div>
+        <p className="flex-1 self-end text-muted-foreground">0 means no limit.</p>
+      </div>
       <fieldset className="space-y-1">
         <legend className="font-medium">Scopes</legend>
         {["read", "journal", "trade", "admin"].map((scope) => (

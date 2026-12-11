@@ -38,6 +38,7 @@ function installServer() {
     unlocked: false,
     killSwitch: false,
     accounts: [] as FakeAccount[],
+    tokens: [] as Record<string, unknown>[],
     bodies: [] as string[],
     // What `POST /api/accounts/:id/test` answers (docs/ROADMAP.md → 50.2).
     testResult: {
@@ -117,7 +118,12 @@ function installServer() {
       return json({ ok: true });
     }
     if (url.endsWith("/api/accounts")) return json(server.accounts);
-    if (url.endsWith("/api/api-tokens")) return json([]);
+    const revokedToken = url.match(/\/api\/api-tokens\/([^/]+)$/);
+    if (revokedToken && method === "DELETE") {
+      server.tokens = server.tokens.filter((token) => token.id !== revokedToken[1]);
+      return json({ ok: true });
+    }
+    if (url.endsWith("/api/api-tokens")) return json(server.tokens);
     return json({ error: { message: "not found" } }, 404);
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -194,6 +200,49 @@ describe("the trading guard", () => {
     vi.stubEnv("VITE_OCD", "0");
     const { container } = render(<TradingGuard baseUrl="http://ocd.test" />);
     expect(container.firstChild).toBeNull();
+  });
+});
+
+describe("the agents tab (51.5)", () => {
+  it("lists an agent with its kind, quota and last call, and revokes it", async () => {
+    const server = installServer();
+    server.tokens = [
+      {
+        id: "ag-1",
+        label: "Claude",
+        prefix: "ocd_ab12",
+        scopes: ["read"],
+        maxLots: null,
+        symbols: [],
+        createdAt: 1_765_000_000,
+        lastUsedAt: 1_765_000_000,
+        kind: "assistant",
+        allowedAccounts: ["a-1"],
+        rateLimitPerMinute: 30,
+        dailyQuota: 5,
+        callsToday: 2,
+        recentCalls: [{ ts: 1_765_000_000, tool: "sessions_list", result: "ok" }],
+      },
+    ];
+    const user = userEvent.setup();
+    render(<TradingGuard baseUrl="http://ocd.test" />);
+
+    await screen.findByRole("button", { name: "Trading locked" });
+    await user.click(screen.getByRole("button", { name: "Trading settings" }));
+    await user.click(screen.getByRole("button", { name: "Agents" }));
+
+    await screen.findByText("Claude");
+    expect(screen.getByText("assistant")).toBeTruthy();
+    expect(screen.getByText("a-1")).toBeTruthy();
+    expect(screen.getByText("2 / 5 calls today")).toBeTruthy();
+    expect(screen.getByText("30/min")).toBeTruthy();
+    expect(screen.getByText("last: sessions_list (ok)")).toBeTruthy();
+
+    // One click asks, the second revokes: the credential is not recoverable.
+    await user.click(screen.getByRole("button", { name: "Revoke" }));
+    expect(server.tokens).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: "Confirm revoke" }));
+    await waitFor(() => expect(server.tokens).toHaveLength(0));
   });
 });
 

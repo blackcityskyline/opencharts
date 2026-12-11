@@ -2041,7 +2041,7 @@ registry (44.1), so a capability is declared once.
   same number as the hand-written query; an invalid expression is refused with the parser's
   message; the metrics table cannot contain a statement that reads outside the stats views. —
   `feat(ocd): self-describing stats and user-defined metrics`
-- [ ] **51.5** Agent identity. Every MCP token is an agent: name, kind (assistant, strategy
+- [x] **51.5** Agent identity. Every MCP token is an agent: name, kind (assistant, strategy
   bot, script), allowed scopes, allowed accounts, rate limit and daily call quota, last seen.
   The audit rows carry the agent id; the Settings screen lists agents with their last calls and
   a Revoke button. Tests: a revoked token is refused within one request; a token cannot see

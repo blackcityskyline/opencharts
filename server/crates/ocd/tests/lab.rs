@@ -1660,7 +1660,11 @@ async fn a_token_owns_its_lab_accounts_and_the_audit_names_it() {
     let again = payload(&mcp_tool(&state, &agent, "lab_finish", json!({ "id": id })).await);
     assert_eq!(again["error"]["code"], "already_finished", "{again}");
 
-    // The audit names the agent (the token's label), not just the tool.
+    // The audit names the agent's id, not just the tool (51.5).
+    let id: String = sqlx::query_scalar("SELECT id FROM api_tokens WHERE label = 'agent-a'")
+        .fetch_one(&state.pool)
+        .await
+        .expect("token id");
     let rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT actor, detail_json FROM audit WHERE action = 'mcp.call' ORDER BY ts, id",
     )
@@ -1669,7 +1673,8 @@ async fn a_token_owns_its_lab_accounts_and_the_audit_names_it() {
     .expect("audit rows");
     assert!(
         rows.iter()
-            .any(|(actor, detail)| actor == "token:agent-a" && detail.contains("\"lab_create\"")),
+            .any(|(actor, detail)| actor == &format!("agent:{id}")
+                && detail.contains("\"lab_create\"")),
         "{rows:?}"
     );
 }

@@ -123,6 +123,8 @@ pub struct SessionToken(pub String);
 pub struct AuthInfo {
     kind: &'static str,
     ip: Option<IpAddr>,
+    /// 51.5: the agent id of a bearer token, so its audit rows name it.
+    id: Option<String>,
 }
 
 impl AuthInfo {
@@ -131,6 +133,7 @@ impl AuthInfo {
         AuthInfo {
             kind: "session",
             ip: None,
+            id: None,
         }
     }
 
@@ -139,6 +142,7 @@ impl AuthInfo {
         AuthInfo {
             kind: "network",
             ip: Some(ip),
+            id: None,
         }
     }
 
@@ -148,6 +152,17 @@ impl AuthInfo {
         AuthInfo {
             kind: "token",
             ip: None,
+            id: None,
+        }
+    }
+
+    /// The same, once `require` has resolved the token row: the actor is the
+    /// agent id (51.5).
+    pub fn api_token_named(id: String) -> Self {
+        AuthInfo {
+            kind: "token",
+            ip: None,
+            id: Some(id),
         }
     }
 
@@ -162,6 +177,9 @@ impl AuthInfo {
 
     /// The `actor` column of the audit log (39.4).
     pub fn actor(&self) -> String {
+        if let Some(id) = &self.id {
+            return crate::agents::actor(id);
+        }
         match self.ip {
             Some(ip) => format!("{}:{ip}", self.kind),
             None => self.kind.to_owned(),
@@ -382,6 +400,7 @@ pub async fn require_session(
         request.extensions_mut().insert(AuthInfo {
             kind: "network",
             ip: Some(ip),
+            id: None,
         });
         return next.run(request).await;
     }
@@ -405,6 +424,7 @@ pub async fn require_session(
     request.extensions_mut().insert(AuthInfo {
         kind: "session",
         ip: None,
+        id: None,
     });
     next.run(request).await
 }

@@ -362,16 +362,14 @@ returned, so a race costs a retry and never an extra account. The owner is a
 column of the create itself (`CreateBody::lab_owner`, not an HTTP field), so a
 row is never briefly ownerless and never escapes the count. `lab_list` selects
 the owned ids first and builds rows only for them: another tenant's broken
-account cannot fail this list. Every MCP call is already
-audited as `mcp.call` with `actor: "token:<label>"`, so a lab write shows the
-agent, the tool and its arguments; the account's own row does not repeat it.
+account cannot fail this list. Every MCP call is audited as `mcp.call` with
+`actor: "agent:<id>"` (51.5), so a lab write shows the agent, the tool and its
+arguments; the account's own row does not repeat it.
 
-Known gap (predates this step): `journal_stats` and `journal_search` still
-answer for any account with a `journal` token, so the trades of an account one
-agent does not own are readable through the journal, while the lab tools
-answer `not_found`. The fix is one filter in `journal_api::where_of` (all
-journal readers go through it), not a check in the tool; it is not in 52.6
-because it changes what every existing token may read.
+The gap this section once recorded — `journal_stats` and `journal_search`
+answering for any account — is closed by 51.5: `journal_api::where_of` takes
+`TradeQuery::visible_accounts` and every journal reader goes through it, so a
+restricted agent sees only its own accounts (and, always, its own labs).
 
 Two pieces of this step wait for their own step: the
 `ocd://lab/{id}/report` resource is 51.2's primitive, and an agent trading a
@@ -768,6 +766,49 @@ over `/mcp`:
   and attachment writes, the account writes, the `lab_equity` insert, and
   `mcp::write_drawings`. One write, one event, for every writer (UI, CLI or
   agent) — not once per route.
+
+### Agents, quotas and audit (51.5)
+
+Every API token is an agent. `api_tokens` carries `kind` (assistant, strategy
+or script), `allowed_accounts` (empty means every configured account),
+`rate_limit_per_minute`, `daily_quota`, and the day/usage counters.
+
+- `server/crates/ocd/src/agents.rs` is the enforcement point. Every method but
+  `ping` goes through `admit`: a conditional `UPDATE … WHERE minute_start !=
+  minute OR calls_minute < rate_limit_per_minute` takes the per-minute slot,
+  then a second one takes a daily slot (`calls_day != today OR calls_today <
+  daily_quota`). Both are counters on the token row, not counts of finished
+  audit rows, so a burst of parallel calls cannot all see "one slot left", and
+  the row resets itself on a new minute and a new UTC day. A call refused for
+  either reason is audited with `result: "refused"`, the reason and the agent
+  id; refusal rows are capped at 5 per agent per minute, so a hammering agent
+  cannot grow the audit table. Inside `tools/call` the refusal keeps the
+  tool-result shape (`isError`); any other method gets a JSON-RPC error
+  (`-32000`, `data.code` = `quota_exhausted` / `rate_limited`).
+- The audit actor of a bearer token is `agent:<id>` — on MCP *and* on `/api`
+  once `require` has resolved the row; a password session stays `owner` and an
+  open network `network:<ip>`. `last_used_at` is the agent's last-seen stamp.
+  `GET /api/api-tokens` adds the kind, limits, today's usage and the five most
+  recent calls per agent, which is what Settings → Agents lists beside the
+  Revoke button (two-step; the plaintext is gone after creation). Revocation
+  deletes the row, so the very next request is `401`.
+- `allowed_accounts` is enforced where the data is: `journal_api::where_of`
+  ANDs the agent's visible set for `journal_search` and `journal_stats` (via
+  the skipped `TradeQuery::visible_accounts`/`include_unassigned`, which a
+  client cannot set), single trades and attachments are checked by account,
+  resource reads *and subscriptions* are checked before the URI is served, and
+  `resources/list` filters both the account list and the recent-trade list.
+  The visible set is `allowed_accounts ∩ configured accounts` (an empty list
+  means every configured account) plus the token's own labs; another token's
+  lab is never visible, and `allowedAccounts` refuses a lab id at creation. An
+  accountless trade is the owner's, so only an unrestricted agent sees one; an
+  empty intersection is `0 = 1`, never "everything".
+- `/api` has no per-account filtering, so a token with a non-empty
+  `allowed_accounts` is refused there (`403 restricted_agent`) and must use
+  MCP, the one surface with the check. `GET /api/audit` is owner-session only:
+  the rows carry every agent's arguments and account ids.
+- `kind` and the limits are descriptive data, not capability: they never grant
+  a scope.
 
 ### MCP prompts (51.3)
 

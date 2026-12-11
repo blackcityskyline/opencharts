@@ -209,6 +209,11 @@ async fn set_pin(state: &AppState) {
 
 /// Login, unlock and mint one token. Returns its plaintext.
 async fn mint(state: &AppState, label: &str, scopes: Value) -> String {
+    mint_with(state, label, scopes, json!({})).await
+}
+
+/// The same, with the 51.5 agent fields (kind, accounts, limits).
+async fn mint_with(state: &AppState, label: &str, scopes: Value, extra: Value) -> String {
     let cookie = login(state).await;
     let unlock = session_call(
         state,
@@ -246,6 +251,11 @@ async fn mint(state: &AppState, label: &str, scopes: Value) -> String {
                 // A `trade` token needs a lot cap; the lab tools keep it small.
                 body["maxLots"] = json!(1.0);
                 body["symbols"] = json!(["EURUSD"]);
+            }
+            if let Some(fields) = extra.as_object() {
+                for (key, value) in fields {
+                    body[key] = value.clone();
+                }
             }
             body.to_string()
         }))
@@ -1157,7 +1167,12 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
     }
     assert!(listed.is_some(), "list_changed");
 
-    // Audit: the call is stamped with the token's label.
+    // Audit: the call is stamped with the agent id (51.5).
+    let assistant: String =
+        sqlx::query_scalar("SELECT id FROM api_tokens WHERE label = 'assistant'")
+            .fetch_one(&state.pool)
+            .await
+            .expect("token id");
     let rows: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT actor, action, result FROM audit WHERE action = 'mcp.call' ORDER BY ts, id",
     )
@@ -1166,7 +1181,8 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
     .expect("audit rows");
     assert!(!rows.is_empty());
     assert!(
-        rows.iter().any(|(actor, _, _)| actor == "token:assistant"),
+        rows.iter()
+            .any(|(actor, _, _)| actor == &format!("agent:{assistant}")),
         "{rows:?}"
     );
     assert!(
@@ -1181,6 +1197,282 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
     .await
     .expect("audit detail");
     assert!(audit_total.0 >= 1);
+
+    // 51.5 — every token is an agent: a kind, the accounts it may see, a daily
+    // quota and a rate limit, all carried in the audit row by agent id.
+    sqlx::query(
+        "INSERT INTO accounts (id, label, platform, mode, created_at) VALUES \
+         ('a-1', 'FTMO A', 'ctrader', 'demo', 0), ('a-2', 'FTMO B', 'ctrader', 'demo', 0)",
+    )
+    .execute(&state.pool)
+    .await
+    .expect("accounts");
+    for (id, account) in [("t-a1", "a-1"), ("t-a2", "a-2")] {
+        sqlx::query(
+            "INSERT INTO trades (id, account_id, symbol, side, opened_at, closed_at, status, \
+             tick_size, lots_total, entry_avg, exit_avg, gross, net, source, created_at, \
+             updated_at) VALUES (?, ?, 'EURUSD', 'buy', ?, ?, 'closed', '0.0001', 1.0, \
+             11000, 11010, 10, 10, 'manual', ?, ?)",
+        )
+        .bind(id)
+        .bind(account)
+        .bind(FROM)
+        .bind(FROM + 600)
+        .bind(FROM)
+        .bind(FROM)
+        .execute(&state.pool)
+        .await
+        .expect("account trade");
+    }
+
+    let restricted = mint_with(
+        &state,
+        "restricted",
+        json!(["read", "journal"]),
+        json!({ "kind": "strategy", "allowedAccounts": ["a-1"] }),
+    )
+    .await;
+    let search = data(&tool(&state, &restricted, "journal_search", json!({})).await);
+    let ids: Vec<&str> = search["trades"]
+        .as_array()
+        .expect("trades")
+        .iter()
+        .filter_map(|trade| trade["id"].as_str())
+        .collect();
+    assert_eq!(ids, vec!["t-a1"], "{search}");
+    let grouped = data(
+        &tool(
+            &state,
+            &restricted,
+            "journal_stats",
+            json!({ "groupBy": "account" }),
+        )
+        .await,
+    );
+    let keys: Vec<&str> = grouped["groups"]
+        .as_array()
+        .expect("groups")
+        .iter()
+        .filter_map(|group| group["key"].as_str())
+        .collect();
+    assert_eq!(keys, vec!["a-1"], "{grouped}");
+    let hidden_trade = tool(&state, &restricted, "journal_get", json!({ "id": "t-a2" })).await;
+    assert_eq!(hidden_trade["result"]["isError"], true, "{hidden_trade}");
+    assert!(
+        hidden_trade["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text")
+            .contains("not_found"),
+        "{hidden_trade}"
+    );
+
+    // The same rule applies to resources: the list and both forms of read.
+    let listed = mcp(&state, &restricted, rpc(40, "resources/list", json!({}))).await;
+    let account_uris: Vec<String> = listed["result"]["resources"]
+        .as_array()
+        .expect("resources")
+        .iter()
+        .filter_map(|resource| resource["uri"].as_str())
+        .filter(|uri| uri.starts_with("ocd://account/"))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(account_uris, vec!["ocd://account/a-1"], "{listed}");
+    let hidden_account = mcp(
+        &state,
+        &restricted,
+        rpc(41, "resources/read", json!({ "uri": "ocd://account/a-2" })),
+    )
+    .await;
+    assert!(hidden_account.get("error").is_some(), "{hidden_account}");
+    let hidden_equity = mcp(
+        &state,
+        &restricted,
+        rpc(
+            42,
+            "resources/read",
+            json!({ "uri": "ocd://account/a-2/equity" }),
+        ),
+    )
+    .await;
+    assert!(hidden_equity.get("error").is_some(), "{hidden_equity}");
+    let hidden_resource = mcp(
+        &state,
+        &restricted,
+        rpc(
+            43,
+            "resources/read",
+            json!({ "uri": "ocd://journal/trade/t-a2" }),
+        ),
+    )
+    .await;
+    assert!(hidden_resource.get("error").is_some(), "{hidden_resource}");
+    // `not_found` (-32002), not some unrelated failure: the check ran and said
+    // "no such trade" instead of "internal".
+    assert_eq!(
+        hidden_resource["error"]["code"], -32002,
+        "{hidden_resource}"
+    );
+    // Subscriptions are held to the same rule.
+    let hidden_subscribe = mcp(
+        &state,
+        &restricted,
+        rpc(
+            48,
+            "resources/subscribe",
+            json!({ "uri": "ocd://account/a-2/equity" }),
+        ),
+    )
+    .await;
+    assert!(
+        hidden_subscribe.get("error").is_some(),
+        "{hidden_subscribe}"
+    );
+
+    // `/api` serves account data without an allowlist, so an account-restricted
+    // agent is refused there; only the MCP surface can enforce its list.
+    let api = call(
+        &state,
+        request(Method::GET, "/api/journal/trades", None, Some(&restricted)),
+    )
+    .await;
+    assert_eq!(api.status(), StatusCode::FORBIDDEN, "/api as restricted");
+    let audit_api = call(
+        &state,
+        request(Method::GET, "/api/audit", None, Some(&restricted)),
+    )
+    .await;
+    assert_eq!(audit_api.status(), StatusCode::FORBIDDEN, "/api/audit");
+    let audit_full = call(
+        &state,
+        request(Method::GET, "/api/audit", None, Some(&full)),
+    )
+    .await;
+    assert_eq!(audit_full.status(), StatusCode::FORBIDDEN, "{audit_full:?}");
+
+    // A default (unrestricted) agent still cannot read another token's lab.
+    let maker = mint(&state, "maker", json!(["read", "journal", "trade"])).await;
+    let made = data(
+        &tool(
+            &state,
+            &maker,
+            "lab_create",
+            json!({
+                "label": "Maker lab",
+                "startingBalance": 10000.0,
+                "costModel": {
+                    "commissionPerLot": 7.0,
+                    "slippagePips": 0.3,
+                    "spreadPips": 1.2
+                },
+                "limits": { "maxLots": 1.0 }
+            }),
+        )
+        .await,
+    );
+    let lab = made["id"].as_str().expect("lab id").to_owned();
+    let foreign_lab = mcp(
+        &state,
+        &full,
+        rpc(
+            49,
+            "resources/read",
+            json!({ "uri": format!("ocd://lab/{lab}/report") }),
+        ),
+    )
+    .await;
+    assert!(foreign_lab.get("error").is_some(), "{foreign_lab}");
+    let all_resources = mcp(&state, &full, rpc(50, "resources/list", json!({}))).await;
+    let named: Vec<&str> = all_resources["result"]["resources"]
+        .as_array()
+        .expect("resources")
+        .iter()
+        .filter_map(|resource| resource["uri"].as_str())
+        .collect();
+    assert!(
+        !named.iter().any(|uri| uri.contains(&lab)),
+        "a foreign lab leaked into the list: {all_resources}"
+    );
+
+    // The daily quota: the third call is refused, and the refusal is audited.
+    let quota = mint_with(&state, "quota", json!(["read"]), json!({ "dailyQuota": 2 })).await;
+    for _ in 0..2 {
+        let allowed = tool(&state, &quota, "sessions_list", json!({})).await;
+        assert_eq!(allowed["result"]["isError"], false, "{allowed}");
+    }
+    let over = tool(&state, &quota, "sessions_list", json!({})).await;
+    assert_eq!(over["result"]["isError"], true, "{over}");
+    assert!(
+        over["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text")
+            .contains("quota_exhausted"),
+        "{over}"
+    );
+    // The quota covers every method, not just `tools/call`.
+    let over_resource = mcp(&state, &quota, rpc(51, "resources/list", json!({}))).await;
+    assert!(over_resource.get("error").is_some(), "{over_resource}");
+    assert_eq!(
+        over_resource["error"]["data"]["code"], "quota_exhausted",
+        "{over_resource}"
+    );
+    let quota_id: String = sqlx::query_scalar("SELECT id FROM api_tokens WHERE label = 'quota'")
+        .fetch_one(&state.pool)
+        .await
+        .expect("quota id");
+    let refused: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM audit WHERE actor = ? AND result = 'refused'")
+            .bind(format!("agent:{quota_id}"))
+            .fetch_one(&state.pool)
+            .await
+            .expect("refusal rows");
+    assert_eq!(refused, 2);
+
+    // The per-minute limit keeps its own counter next to the quota.
+    let quick = mint_with(
+        &state,
+        "quick",
+        json!(["read"]),
+        json!({ "rateLimitPerMinute": 1 }),
+    )
+    .await;
+    let first = tool(&state, &quick, "sessions_list", json!({})).await;
+    assert_eq!(first["result"]["isError"], false, "{first}");
+    let second = tool(&state, &quick, "sessions_list", json!({})).await;
+    assert_eq!(second["result"]["isError"], true, "{second}");
+    assert!(second["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text")
+        .contains("rate_limited"));
+
+    // Revocation is effective on the very next request.
+    let doomed = mint(&state, "doomed", json!(["read"])).await;
+    let doomed_id: String = sqlx::query_scalar("SELECT id FROM api_tokens WHERE label = 'doomed'")
+        .fetch_one(&state.pool)
+        .await
+        .expect("doomed id");
+    let cookie = login(&state).await;
+    let revoked = call(
+        &state,
+        Request::builder()
+            .method(Method::DELETE)
+            .uri(format!("/api/api-tokens/{doomed_id}"))
+            .header(header::COOKIE, format!("ocd_session={cookie}"))
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(revoked.status(), StatusCode::OK);
+    let after = call(
+        &state,
+        request(
+            Method::POST,
+            "/mcp",
+            Some(rpc(44, "tools/list", json!({}))),
+            Some(&doomed),
+        ),
+    )
+    .await;
+    assert_eq!(after.status(), StatusCode::UNAUTHORIZED);
 
     std::env::remove_var("OCD_DATA_DIR");
     let _ = std::fs::remove_dir_all(root);

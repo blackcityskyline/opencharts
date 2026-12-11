@@ -402,12 +402,30 @@ pub(crate) async fn list(state: &AppState, token: &TokenRow) -> Result<Value, Va
 
         // A lab account is its token's, so it is listed only in the journal
         // branch below; a read token must not even see another token's id.
-        let accounts: Vec<(String, String)> = sqlx::query_as(
-            "SELECT id, label FROM accounts WHERE lab_owner IS NULL ORDER BY label, id LIMIT 100",
-        )
-        .fetch_all(state.reader())
-        .await
-        .map_err(internal)?;
+        // 51.5: only the configured accounts this agent may read. Its own labs
+        // are listed in the journal branch below.
+        let visible = crate::agents::visible_accounts(state, token)
+            .await
+            .map_err(api_error)?;
+        let ids: Vec<String> = visible
+            .accounts
+            .into_iter()
+            .filter(|id| !id.is_empty())
+            .collect();
+        let accounts: Vec<(String, String)> = if ids.is_empty() {
+            Vec::new()
+        } else {
+            let marks = vec!["?"; ids.len()].join(", ");
+            let sql = format!(
+                "SELECT id, label FROM accounts WHERE lab_owner IS NULL AND id IN ({marks}) \
+                 ORDER BY label, id LIMIT 100"
+            );
+            let mut query = sqlx::query_as(&sql);
+            for id in &ids {
+                query = query.bind(id);
+            }
+            query.fetch_all(state.reader()).await.map_err(internal)?
+        };
         for (id, label) in accounts {
             resources.push(json!({
                 "uri": account_uri(&id),
@@ -418,12 +436,30 @@ pub(crate) async fn list(state: &AppState, token: &TokenRow) -> Result<Value, Va
         }
     }
     if mcp::scope_allows(token, "journal") {
-        let trades: Vec<(String, String)> = sqlx::query_as(
-            "SELECT id, symbol FROM trades ORDER BY opened_at DESC, id DESC LIMIT 50",
-        )
-        .fetch_all(state.reader())
-        .await
-        .map_err(internal)?;
+        // 51.5: the recent list holds only trades the agent may read, and an
+        // accountless trade only when the agent is unrestricted.
+        let visible = crate::agents::visible_accounts(state, token)
+            .await
+            .map_err(api_error)?;
+        let ids = visible.accounts;
+        let trades: Vec<(String, String)> = if ids.is_empty() && !visible.unassigned {
+            Vec::new()
+        } else {
+            let marks = vec!["?"; ids.len()].join(", ");
+            let filter = match (ids.is_empty(), visible.unassigned) {
+                (true, _) => "account_id IS NULL".to_owned(),
+                (false, true) => format!("(account_id IN ({marks}) OR account_id IS NULL)"),
+                (false, false) => format!("account_id IN ({marks})"),
+            };
+            let sql = format!(
+                "SELECT id, symbol FROM trades WHERE {filter}                  ORDER BY opened_at DESC, id DESC LIMIT 50"
+            );
+            let mut query = sqlx::query_as(&sql);
+            for id in &ids {
+                query = query.bind(id);
+            }
+            query.fetch_all(state.reader()).await.map_err(internal)?
+        };
         for (id, symbol) in trades {
             resources.push(json!({
                 "uri": trade_uri(&id),
@@ -496,21 +532,34 @@ fn truncate_text(text: &str, cap: usize) -> String {
     )
 }
 
-/// A configured (non-lab) account is visible to every token, as its HTTP row
-/// is; a lab account is visible only to the token that owns it (52.6).
+/// 52.6 + 51.5: a configured account is visible when the agent's list names it
+/// (an empty list means every account); a lab account only to its own token.
 async fn account_visible(state: &AppState, token: &TokenRow, id: &str) -> Result<(), ApiError> {
-    let owner: Option<Option<String>> =
-        sqlx::query_scalar("SELECT lab_owner FROM accounts WHERE id = ?")
+    if crate::agents::account_visible(state, token, id).await? {
+        Ok(())
+    } else {
+        Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "no such account",
+        ))
+    }
+}
+
+/// The account a trade belongs to must be visible before its URI is.
+async fn trade_visible(state: &AppState, token: &TokenRow, id: &str) -> Result<(), ApiError> {
+    let account: Option<Option<String>> =
+        sqlx::query_scalar("SELECT account_id FROM trades WHERE id = ?")
             .bind(id)
             .fetch_optional(state.reader())
             .await
             .map_err(ApiError::internal)?;
-    match owner {
-        Some(owner) if owner.is_none() || owner.as_deref() == Some(token.id.as_str()) => Ok(()),
-        _ => Err(ApiError::new(
+    match account {
+        Some(account) => mcp::trade_visible(state, token, account.as_deref()).await,
+        None => Err(ApiError::new(
             StatusCode::NOT_FOUND,
             "not_found",
-            "no such account",
+            "no such trade",
         )),
     }
 }
@@ -523,6 +572,7 @@ async fn render(
     let json = "application/json";
     match target {
         Target::Trade(id) => {
+            trade_visible(state, token, &id).await?;
             let view = journal_api::get_trade(State(state.clone()), axum::extract::Path(id))
                 .await?
                 .0;
@@ -532,6 +582,7 @@ async fn render(
             ))
         }
         Target::Screenshots(id) => {
+            trade_visible(state, token, &id).await?;
             let rows = sqlx::query(
                 "SELECT id, kind, tf, taken_at, mime, bytes, caption, pinned FROM attachments \
                  WHERE trade_id = ? ORDER BY pinned DESC, taken_at, id",
@@ -660,7 +711,7 @@ async fn render(
 
 /// `resources/subscribe`: validate the URI and this token's scope, then
 /// remember it.
-pub(crate) fn subscribe(
+pub(crate) async fn subscribe(
     state: &AppState,
     token: &TokenRow,
     params: &Value,
@@ -675,8 +726,28 @@ pub(crate) fn subscribe(
     if !mcp::scope_allows(token, scope) {
         return Err(refused(scope));
     }
+    // 51.5: a URI the token cannot read is not subscribable either, or the
+    // notifications would leak that an account or trade exists.
+    visible_or_not_found(state, token, &target)
+        .await
+        .map_err(api_error)?;
     state.resources.subscribe(&token.id, uri);
     Ok(json!({}))
+}
+
+/// The visibility half of `render`, reused by `subscribe` so the two cannot
+/// drift apart.
+async fn visible_or_not_found(
+    state: &AppState,
+    token: &TokenRow,
+    target: &Target,
+) -> Result<(), ApiError> {
+    match target {
+        Target::Account(id) | Target::Equity(id) => account_visible(state, token, id).await,
+        Target::Trade(id) | Target::Screenshots(id) => trade_visible(state, token, id).await,
+        Target::Lab(id) => mcp::lab_owned(state, token, id).await,
+        _ => Ok(()),
+    }
 }
 
 /// `resources/unsubscribe`: forget it; unsubscribing twice is not an error.

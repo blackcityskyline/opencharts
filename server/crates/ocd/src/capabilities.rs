@@ -185,11 +185,9 @@ pub fn all() -> Vec<Capability> {
             input_schema: mcp::id_schema,
             output_schema: object_output,
         },
-        // ponytail: a `journal` token reads every account's trades, so an
-        // `accounts` filter is not checked against `lab_owner`. Per-token
-        // ownership of the journal belongs in `journal_api::where_of` (one
-        // place, every reader); do it when a token is handed to someone who
-        // should not see the owner's whole journal.
+        // 51.5 closed the old gap: `journal_api::where_of` now ANDs the
+        // token's visible set, so `journal_search`/`journal_stats` never read
+        // another token's lab or an account outside `allowed_accounts`.
         Capability {
             name: "journal_stats",
             title: "Journal statistics",
