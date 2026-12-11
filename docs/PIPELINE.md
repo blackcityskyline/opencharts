@@ -83,3 +83,11 @@ No `--force`, no `--force-with-lease`, no amend of a pushed commit on `main`. A 
 commit is fixed by a new commit. (Section 38.5 was amended and force-pushed after a deploy;
 CI and the box were rerun, so it did no harm, but the box had already pulled the
 earlier commit.)
+
+## Third-party reference material
+
+`docs/RESEARCH_BIASMACHINE.md` and the notes in `docs/STUDIES.md` describe a commercial product's methods.
+They are references for **ideas and definitions**. Never copy code, text, table layouts, constants-as-such or data
+from that product or its client bundles into the repository, never run an automated client against its site or API
+(the owner's account was flagged once), and never put captures or tokens from it in the repository. Every definition
+we use is rewritten in our own words in the roadmap and tested on our own fixtures.

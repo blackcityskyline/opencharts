@@ -2168,6 +2168,17 @@ use by agents. Check what 44.x already stores before adding columns.
   Tests: quota refusal; an agent cannot read or trade another agent's lab account unless
   granted; the audit shows the agent. — `feat(ocd): mcp tools for the lab`
 
+- [ ] **52.7** Fix found in review of 52.3: in `fixed` spread mode `costed_quote` widens the venue's
+  own bid and ask by half the model spread on each side, but the doc and the test say "half the
+  spread on each side of the mid". The test uses ticks with bid equal to ask, so it passes; on a real
+  feed (OANDA 0.7 pip, cTrader 1-12 pips) the lab account pays the feed's spread **plus** the model's.
+  Make `fixed` use the mid, `(bid+ask)/2 ± half`, so the round trip costs exactly `spread_pips` whatever
+  the feed's spread is; `archive` keeps the tick as it is. Tests (red first): a tick with bid 1.0999 and
+  ask 1.1001 and `spread_pips = 1.2` fills a buy at 1.10006 and the round trip costs 1.2 pips, not 1.6;
+  the zero-spread case is unchanged. Also: `swap` is stored and not charged (accepted by the owner's
+  planner as "no honest source yet"): the lab dashboard shows "swap: not charged" so nobody reads a result
+  as swap-inclusive. — `fix(oc-core): fixed spread is applied to the mid`
+
 ## 53. Operations: backups and liveness (the box is a single point of failure)
 
 The owner can back up only over SSH to his work laptop, which is not always on and not
@@ -2537,3 +2548,117 @@ site's own tables are not copied, every study states its own sample, control and
   holdout rules of 56.10, so a situation that looks promising is tested as a trade rather than argued.
   Test: the skeleton's trades are exactly the study's trigger samples with the rule's exits. —
   `feat(sdk): study to strategy`
+
+## 60. Sweep scenarios: pools, events, cohorts, live overlay
+
+Source of the method: `docs/RESEARCH_BIASMACHINE.md` (the agent's analysis of a third-party research
+product, plus the owner's page captures). **Rule: the document is a method reference. No code, text, table
+layout, constants copied as such, and no data from that product enter this repository; every definition below
+is ours and is tested against our own fixtures. No automated access to that site, ever** (the owner's account
+was flagged for abuse once; an automated client is also against that site's rules).
+
+What the product does, in our words: it never predicts. It counts **conditional frequencies**: when an event
+happens (a pool's high or low is swept), how often an outcome follows within a window, in how many cases and on how many
+distinct days. Three outcome types: **return** (price pulls back a distance R against the sweep), **chain**
+(pullback R, then continuation C from the R level; C is counted only among cases where R happened) and **range**
+(the full high-low over a window stays within a size). Distances are percents of one price fixed at the event
+(New York midnight, "NYM"); extra conditions never restart the clock. The numbers on the chart ("66-69%",
+"577 cases", "until 20:22") are such frequencies for the matching cohort.
+
+- [ ] **60.1** Spike, report only: **M1 history 2020 to now for the owner's assets** (US100, US500, DAX, gold,
+  EURUSD, GBPUSD and the crypto he uses). What cTrader trendbars give per symbol (depth, rate limit),
+  what public tick or minute archives exist, their licence terms, size per symbol-year, the price side
+  (bid, ask, mid). The engine needs about 1.75 million M1 bars per symbol for six years; our archive holds 12
+  months. Decision on source and archive depth after the report; the owner chooses. —
+  `docs(spikes): m1 history sources for scenarios`
+- [ ] **60.2** Normalisation in `oc-core`: the trading day runs 18:00 to 18:00 New York (DST aware, 18:00
+  is the evening open), time zone and holidays from the sessions of 38.x; a gap of more than 15 minutes in a row
+  inside trading time makes events inside it **unknown**; a regular break (17:00-18:00, weekends,
+  holidays) is not a gap; days with too few minutes are marked. Tests: a DST day, a holiday, a 16-minute gap,
+  a 14-minute gap. — `feat(oc-core): trading day normalisation and gap rule`
+- [ ] **60.3** Pools. A pool is the high and low of a time window of the trading day. Window sets: **fixed**
+  (from 18:00: sixteen of 90 minutes, six of 240, four of 360, 26 in all; the last three of the day
+  16:30-18:00, 14:00-18:00 and 12:00-18:00 are studied on the next trading day as "D-1") or a **15-minute grid**
+  with allowed formation hours; sets are data, not code, so the owner adds his own named windows (his session
+  list of 38.x). Tests: window arithmetic, the D-1 shift, a custom window. — `feat(oc-core): pools and window sets`
+- [ ] **60.4** Events table `events(symbol, kind, side, ts, level, window, day, first, price)` built from M1:
+  a **sweep** is the first minute after the window ends whose range passes the pool's high or low (first sweep
+  per window and side, repeats separately when asked: a repeat needs a full minute back inside and a new touch);
+  the state of the other pools is fixed at the close of the sweep minute (swept in that same minute is neither
+  target nor condition); also **previous-day level** events (high/low of the last 1-7 days, touch or breach)
+  and, once 60.7 exists, **Algo crossings**. Built nightly and after a backfill, versioned by a dataset
+  hash. Tests: hand-made days with one, two and repeat sweeps, the same-minute rule, an event on a gap day marked
+  unknown. — `feat(ocd): events table for sweep scenarios`
+- [ ] **60.5** Observations and outcomes in `oc-core`: for each event the minute path inside the horizon
+  (15-180 minutes) in percent of the event's NYM, with max favourable and adverse excursion, and for each
+  scenario `hit | miss | unknown`; `hit + miss + unknown = total`; **probability = hit / total** (unknown stays in the
+  denominator, the upper bound `(hit + unknown) / total` is shown beside it and is not a confidence interval);
+  reach tables for extra distances 0.1-1.0% forward and back (independent, their sum is not 100%); stages:
+  at the sweep, after the pullback R is confirmed, after the continuation C. Tests on hand fixtures: total
+  split, unknown from a gap, C counted only among confirmed R, forward and back tables independent. —
+  `feat(oc-core): scenario outcomes and reach tables`
+- [ ] **60.6** Cohorts and qualification: filters (formation hours, sweep hours, weekday, month, quarter, year,
+  extra conditions such as previous-day levels and hourly or four-hour extremes), a cohort is shown only with
+  at least 100 cases **and** 30 distinct days (configurable) and at most 10% unknown; every row carries
+  `n`, distinct days and unknown share; **ranking by a lower confidence bound (Wilson 95%), not by the raw
+  percent**; a cohort enters a top list only if its percent also holds in each half of the history and in the
+  held-out year (sign shown `up`, `down` or `?`); counters "found N variants, N qualified, N under minimum,
+  N over unknown limit" are always printed (this is the trial counter of 56.10). Tests: ranking differs from raw
+  percent on a planted small cohort; a cohort failing one half is dropped; counters add up. —
+  `feat(oc-core): cohort qualification and honest ranking`
+- [ ] **60.7** Deviation-quantile levels ("Algo", `docs/STUDIES.md` section 5): per 15-minute slot, hour and four
+  hours, the distribution of percent deviation from the slot's open and from the session's open across the
+  sample days, quantiles p50-p90 up and down; a level is where price crosses **both** a session quantile and
+  a slot quantile (names `A1` and `A2` are ours; default pairs p50+p60 and p70+p80, configurable); published as
+  a **versioned snapshot** with an id, recomputed daily, never per tick; sample choice by month and weekday,
+  without major-news days and contract rollovers. **Control built in:** an Algo effect is always compared
+  with the same hour's minutes where price moved the same way but there was no Algo, otherwise the level only
+  shows that the day had already moved. Tests: quantiles of a hand sample, the crossing needs both
+  bounds, the control group excludes the Algo minutes, the snapshot id changes with the data. —
+  `feat(oc-core): deviation quantile levels with control`
+- [ ] **60.8** Server: nightly materialisation, a cache keyed by (dataset version, query), `POST /api/scenarios/query`
+  and `GET /api/scenarios/describe` (controls, ranges and defaults as data, the self-describing way of 51.4), MCP tools
+  `scenario_describe` and `scenario_query`, jobs on the queue of 56.7, all reads on the read pool (49.1). Report
+  the size of the events and observation tables and the cold and warm query time as numbers. —
+  `feat(ocd): scenario query api`
+- [ ] **60.9** Scenarios screen (lazy chunk): scenario tabs (return, chain, range), event source, stage, pool and
+  sweep hour grids, R and C with windows, extra conditions, calendar filters, **draft and applied** (editing
+  controls makes no request; one Apply button), the state in the URL, result tables for sweeps of highs and lows
+  with the columns window, percent, n, distinct days, unknown; a cohort detail block (map by threshold, excursion
+  histogram, sample days) instead of many separate buttons. Each sample day opens the chart at the event with
+  the pool and levels drawn (59.6). Tests on real components: editing without Apply sends nothing; Apply sends one
+  query; a tiny cohort shows the warning. — `feat(ui): scenarios screen`
+- [ ] **60.10** Live scenario overlay on the chart (a chart primitive, mounted with the existing mounting points,
+  no change to the renderer): when a live event happens the engine finds the **pre-declared cohort** for the
+  situation (grouping rules fixed in advance, chosen by sufficiency of data, **never by the highest percent**),
+  draws the pool box, the swept level, the targets with their historical share as a **range of the
+  per-year values** and the sample size, the deadline, and checks the steps off as they happen (`done` or
+  `failed`, with the time and the historical share beside); a panel lists the active scenarios (pin, auto, off);
+  at most one main situation per side so percents of different events are never added; optional alert through
+  the channels of 29.x. Updates once a minute (every five at replay speed 10 or more). Tests with a scripted
+  tick stream: the right cohort is chosen, a failed step turns red, two situations on one side keep one, replay
+  does not change the shown shares. — `feat(ui): live scenario overlay`
+- [ ] **60.11** Forward scoring (the trust part): each scenario shown live is logged (event, cohort id, shown
+  shares, snapshot) and its outcome filled in by a nightly job; a weekly report gives hits, misses and unknown
+  per cohort **against the cohort's own historical share and against a broader group** (a **Brier score**
+  on the following period; if the detailed group does not beat the broad one, the detail is not worth showing);
+  the log keeps the last 300; a replay branch is marked and never mixes with live. The report is a screen and
+  an MCP resource. Tests: a logged scenario is not edited after the fact; the Brier score of a perfect and of a
+  constant forecast on a fixture; replay entries are separate. — `feat(ocd): forward scoring of live scenarios`
+- [ ] **60.12** The imbalance study (the owner's own FVG territory, and the reason to do it early): an
+  **imbalance** is three consecutive complete candles with a gap between the first and the third (on M5, M15,
+  H1), bullish or bearish, with filters for size, impulse and depth; outcomes: price **touches the edge**, reaches the
+  **middle**, **fills** the gap, and closes of candles inside; a reaction grid (windows by thresholds); the
+  split by session; the comparison **after a pool sweep versus the rest of the same hours**; the pullback from
+  the first candle's extreme to the running peak (a Fibonacci-style measure). **Control:** the same impulse
+  **without** a gap, with a virtual edge at several depths (30-70% of the impulse), capped per day, timeframe and
+  hour so it is not over-represented. The held-out year decides what is confirmed and a plain sentence
+  states that the comparison near a sweep is against more active markets and is a selection condition, not a
+  signal. It is the tested home for the owner's FVG rules when section 22 is revived. Tests: gap detection on
+  hand candles including a weekend, a control with no gap, a capped control. —
+  `feat(oc-core): imbalance events and controls`
+- [ ] **60.13** Blind replay and shuffled years (from the product's Turbo and robot tests, as an idea, rebuilt by us):
+  a replay mode that hides the date and the instrument so a manual test is not coloured by what the trader remembers
+  of that day, and synthetic years made of real days of the same month and weekday in random order for strategy
+  robustness (an addition to 56.10). Tests: a shuffled year contains each day once, keeps each day's minutes in order,
+  and is reproducible by seed. — `feat(oc-core): blind replay and shuffled history`

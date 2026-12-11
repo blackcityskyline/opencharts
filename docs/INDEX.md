@@ -11,6 +11,7 @@ Updated 2026-12-11. Read this first; everything else is linked from here.
 | `docs/PRODUCT_ROADMAP.md` | the owner (Russian) | the map of months ahead, milestone M1, open questions |
 | `docs/PIPELINE.md` | agent and planner | the working rules (tests first, no secrets, no history rewrite) |
 | `docs/STUDIES.md` | planner, agent | method and twelve study sheets for situation statistics |
+| `docs/RESEARCH_BIASMACHINE.md` | planner, agent | analysis of a third-party research product (reference only, see PIPELINE rule) |
 | `docs/TRADE_TOOL.md`, `JOURNAL.md`, `PLATFORMS.md`, `CTRADER.md`, `INDICATOR_SDK.md`, `EXTENSIBILITY.md` | agent | design of one area each |
 | `docs/BACKEND.md`, `OPERATIONS.md`, `SECURITY_MODEL.md` | owner, agent | what runs on the box, how to operate it, what protects money |
 | `docs/diagnostics/` | planner | the agent's reports with numbers |
@@ -29,7 +30,7 @@ Updated 2026-12-11. Read this first; everything else is linked from here.
 | 55 | licence attribution in About | next, small |
 | 54 | test round 1 (regression ledger, browser e2e, contracts, property tests) | after 52, 51 |
 | 56 | backtest: stepping, cost profiles, runner, experiment records, robustness | then |
-| 58, 59 | candle anatomy and news statistics; studies engine | then |
+| 58, 59, 60 | candle anatomy and news statistics; studies engine; sweep scenarios with live overlay and forward scoring | then |
 | (not written) | UI pass: minimal layout, themes, tiling, toolbar, hotkeys | to write |
 | 57 | real cTrader orders, reconciliation, copy, exposure | after milestone M1 |
 
