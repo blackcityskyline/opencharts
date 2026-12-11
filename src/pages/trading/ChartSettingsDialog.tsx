@@ -35,6 +35,7 @@ import { useDragOffset } from "../../hooks/useDragOffset.ts";
 import { PlansSettings } from "../../components/trading/PlansSettings.tsx";
 import { cn } from "../../lib/utils.ts";
 import { CHART_THEMES, chartThemeFor, type ChartColors } from "./constants.ts";
+import { BackupStatus } from "./BackupStatus.tsx";
 import { DataSourcesTab } from "./DataSourcesPanel.tsx";
 
 // ── Chart Settings dialog ─────────────────────────────────────────────────────
@@ -814,6 +815,10 @@ export function DataTab() {
           ? `Reaching back ${status.symbols[0].days} days per symbol (configured).`
           : "No symbols configured (OCD_ARCHIVE_SYMBOLS)."}
       </p>
+      <div className="mt-4">
+        <SectionTitle>Backup</SectionTitle>
+        <BackupStatus />
+      </div>
     </div>
   );
 }

@@ -4,12 +4,21 @@
 
 use std::{
     fs,
+    net::SocketAddr,
     path::{Path, PathBuf},
     time::Duration,
 };
 
-use ocd::{backup, db};
+use axum::{
+    body::{to_bytes, Body},
+    extract::ConnectInfo,
+    http::{header, Method, Request},
+    response::Response,
+};
+use ocd::{app, backup, db, AppState};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use tower::ServiceExt;
 
 /// A fresh directory per test: the box has one data dir, the tests do not.
 fn temp(name: &str) -> PathBuf {
@@ -216,4 +225,124 @@ async fn only_the_newest_three_snapshots_are_kept() {
         !left.contains(&"2026-01-02T00-00-00Z".to_owned()),
         "{left:?}"
     );
+}
+
+fn request(method: Method, uri: &str, body: Option<Value>, token: Option<&str>) -> Request<Body> {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if body.is_some() {
+        builder = builder.header(header::CONTENT_TYPE, "application/json");
+    }
+    if let Some(token) = token {
+        builder = builder.header(header::COOKIE, format!("ocd_session={token}"));
+    }
+    let body = body.map_or_else(Body::empty, |value| Body::from(value.to_string()));
+    let mut request = builder.body(body).expect("request");
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
+    request
+}
+
+async fn call(state: &AppState, request: Request<Body>) -> Response {
+    app(state.clone()).oneshot(request).await.expect("router")
+}
+
+async fn body_json(response: Response) -> Value {
+    let bytes = to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .expect("body");
+    serde_json::from_slice(&bytes).expect("json")
+}
+
+async fn login(state: &AppState) -> String {
+    let response = call(
+        state,
+        request(
+            Method::POST,
+            "/api/login",
+            Some(json!({ "password": "secret" })),
+            None,
+        ),
+    )
+    .await;
+    response
+        .headers()
+        .get(header::SET_COOKIE)
+        .expect("set-cookie")
+        .to_str()
+        .expect("ascii")
+        .split(';')
+        .next()
+        .expect("cookie pair")
+        .strip_prefix("ocd_session=")
+        .expect("cookie name")
+        .to_owned()
+}
+
+/// 53.4 — the Settings line reads the newest completed snapshot: an old one is
+/// `stale`, a directory without a manifest is not a backup, and a fresh
+/// snapshot clears it.
+#[tokio::test]
+async fn the_status_endpoint_reports_the_newest_snapshot_age() {
+    let root = temp("status");
+    let data = root.join("data");
+    let backups = data.join("backups");
+    let old = backups.join("2020-01-01T00-00-00Z");
+    fs::create_dir_all(&old).expect("old snapshot");
+    fs::write(
+        old.join("manifest.json"),
+        json!({"createdAt": "2020-01-01T00-00-00Z", "bytes": 4096}).to_string(),
+    )
+    .expect("manifest");
+    // Newer by name, but half-written: no manifest, so not a backup.
+    fs::create_dir_all(backups.join("2021-01-01T00-00-00Z")).expect("half snapshot");
+    std::env::set_var("OCD_DATA_DIR", &data);
+
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    let session = login(&state).await;
+    let stale = body_json(
+        call(
+            &state,
+            request(
+                Method::GET,
+                "/api/admin/backup/status",
+                None,
+                Some(&session),
+            ),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(stale["last"]["name"], "2020-01-01T00-00-00Z");
+    assert_eq!(stale["last"]["bytes"], 4096);
+    assert!(
+        stale["ageSeconds"].as_i64().expect("age") > 5 * 365 * 86_400,
+        "{stale}"
+    );
+    assert_eq!(stale["stale"], json!(true));
+    assert_eq!(stale["staleAfterSeconds"], 3 * 86_400);
+
+    // A real snapshot taken now is fresh.
+    let db_path = root.join("ocd.sqlite");
+    db::open(&db_path).await.expect("open").write.close().await;
+    let fresh = backup::create(&db_path, &data, &backups, false)
+        .await
+        .expect("snapshot");
+    let status = body_json(
+        call(
+            &state,
+            request(
+                Method::GET,
+                "/api/admin/backup/status",
+                None,
+                Some(&session),
+            ),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status["last"]["name"], fresh.manifest.created_at);
+    assert!(status["ageSeconds"].as_i64().expect("age") <= 5, "{status}");
+    assert_eq!(status["stale"], json!(false));
+    std::env::remove_var("OCD_DATA_DIR");
 }

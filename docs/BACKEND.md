@@ -445,6 +445,12 @@ Retention on the laptop: the union of the latest 14 distinct days and the
 latest 8 distinct ISO weeks, each keeping its newest snapshot; the new snapshot
 is always kept. Only directories with a `manifest.json` are candidates.
 
+`GET /api/admin/backup/status` (admin scope) names the newest completed
+snapshot — a directory under `OCD_DATA_DIR/backups` with a `manifest.json` — and
+its age: `{"last": {"name", "createdAt", "bytes"}, "ageSeconds",
+"staleAfterSeconds": 259200, "stale"}`. A half snapshot is skipped, so the line
+never names one. Settings → Data shows it and turns red past three days.
+
 ### Restoring a backup (53.3)
 
 ```bash

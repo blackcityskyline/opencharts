@@ -226,6 +226,15 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         },
         ApiRoute {
             method: Method::GET,
+            path: "/admin/backup/status",
+            mount: || get(backup::status_route),
+            summary: "The newest completed snapshot and its age (admin scope)",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
             path: "/lab/accounts",
             mount: || get(lab_api::list),
             summary: "Every paper account with its headline numbers",

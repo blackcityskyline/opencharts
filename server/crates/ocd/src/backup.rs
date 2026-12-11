@@ -325,6 +325,99 @@ pub fn answer(snapshot: &Snapshot) -> serde_json::Value {
     })
 }
 
+/// A backup older than this is red in Settings (docs/ROADMAP.md → 53.4).
+pub const STALE_AFTER_SECONDS: i64 = 3 * 86_400;
+
+/// Only the fields the status line needs: a manifest written by a later
+/// version must not make the endpoint fail.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StatusManifest {
+    created_at: String,
+    bytes: u64,
+}
+
+/// `GET /api/admin/backup/status`: the newest completed snapshot on this box.
+/// A directory without a manifest is a half snapshot (53.1 removes those on
+/// failure) and is not counted, so "last backup" never names a broken one.
+pub fn status_of(data_dir: &Path) -> Result<serde_json::Value, BackupError> {
+    let out = data_dir.join("backups");
+    let mut newest: Option<(String, PathBuf, StatusManifest)> = None;
+    if let Ok(entries) = fs::read_dir(&out) {
+        for path in entries
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.path())
+        {
+            if !path.is_dir() || !is_stamp(&path) {
+                continue;
+            }
+            let manifest = match fs::read(path.join("manifest.json"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<StatusManifest>(&bytes).ok())
+            {
+                Some(manifest) => manifest,
+                None => continue,
+            };
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default()
+                .to_owned();
+            let replace = newest
+                .as_ref()
+                .is_none_or(|(_, kept, _)| order_of(&path) > order_of(kept));
+            if replace {
+                newest = Some((name, path.clone(), manifest));
+            }
+        }
+    }
+    let now = crate::now_seconds();
+    let status = match newest {
+        Some((name, _, manifest)) => {
+            let age = age_seconds(&manifest.created_at, now);
+            serde_json::json!({
+                "last": {
+                    "name": name,
+                    "createdAt": manifest.created_at,
+                    "bytes": manifest.bytes,
+                },
+                "ageSeconds": age,
+                "staleAfterSeconds": STALE_AFTER_SECONDS,
+                "stale": age > STALE_AFTER_SECONDS,
+            })
+        }
+        None => serde_json::json!({
+            "last": serde_json::Value::Null,
+            "ageSeconds": serde_json::Value::Null,
+            "staleAfterSeconds": STALE_AFTER_SECONDS,
+            "stale": true,
+        }),
+    };
+    Ok(status)
+}
+
+/// `2026-12-11T08-00-00Z` (or `…-2`, a second snapshot that second) → seconds.
+/// An unreadable stamp is as old as time: the line must not claim freshness.
+fn age_seconds(stamp: &str, now: i64) -> i64 {
+    let base = stamp.get(..19).unwrap_or(stamp);
+    match chrono::NaiveDateTime::parse_from_str(base, "%Y-%m-%dT%H-%M-%S") {
+        Ok(moment) => (now - moment.and_utc().timestamp()).max(0),
+        Err(_) => i64::MAX,
+    }
+}
+
+/// `GET /api/admin/backup/status` (docs/ROADMAP.md → 53.4).
+pub async fn status_route() -> Result<axum::Json<serde_json::Value>, ApiError> {
+    let data_dir = PathBuf::from(
+        std::env::var("OCD_DATA_DIR")
+            .ok()
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "/data".to_owned()),
+    );
+    let status = status_of(&data_dir).map_err(|error| ApiError::internal(error.0))?;
+    Ok(axum::Json(status))
+}
+
 /// `POST /api/admin/backup?withArchive=true`: a snapshot from the running
 /// server. The path comes from the environment at call time, like every other
 /// setting, so a test can point it at a temp directory.

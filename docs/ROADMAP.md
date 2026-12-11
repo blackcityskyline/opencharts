@@ -2215,7 +2215,7 @@ reachable from the box. So the laptop **pulls**; the box never pushes. No new de
   compare with the box. Tests: a full round trip in CI (create → pull from a local fake ssh →
   restore → counts equal → the restored server starts and decrypts a stored secret). —
   `feat(ocd-cli): backup restore and verify`
-- [ ] **53.4** Docs and a laptop timer: `docs/OPERATIONS.md` gets "Backups" with the exact
+- [x] **53.4** Docs and a laptop timer: `docs/OPERATIONS.md` gets "Backups" with the exact
   commands, a systemd user timer (and a cron line) example that runs `backup pull` daily
   and when the laptop wakes, what to do when the master key is lost (every encrypted secret must
   be entered again: the owner is told this plainly), and a quarterly restore drill checklist.
