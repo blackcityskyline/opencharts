@@ -19,6 +19,7 @@ pub mod journal_attachments;
 pub mod journal_export;
 pub mod journal_import;
 pub mod kv;
+pub mod lab;
 pub mod manager;
 pub mod market;
 pub mod mcp;

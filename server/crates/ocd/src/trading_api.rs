@@ -286,7 +286,13 @@ pub async fn place(
         take: body.take,
     };
     let (store, cell) = cell(&state, &account).await?;
-    let (result, events, snapshot) = {
+    // 52.1: the lab model's limits are checked once, here, in front of the
+    // broker, so every order path (and the web UI) sees the same refusal.
+    // Status comes before `on_tick`: a paused account must not fill a resting
+    // order on the way to being refused.
+    let lab = crate::lab::account(&state.pool, &account).await?;
+    crate::lab::status(&lab).map_err(|breach| breach.api())?;
+    let (result, events, snapshot, breach) = {
         let mut broker = cell.lock().await;
         broker.set_symbol_spec(&symbol, spec);
         // The newest quote is what a market order fills at; the tick bus may
@@ -295,9 +301,53 @@ pub async fn place(
             broker.set_time(tick.ts);
             broker.on_tick(&symbol, tick.bid, tick.ask);
         }
-        let result = broker.place(&account, &intent, body.idempotency_key.trim());
-        let events = broker.events();
-        (result, events, broker.clone())
+        match crate::lab::check(&lab, &broker, &intent, crate::now_seconds()) {
+            Ok(()) => {
+                let result = broker.place(&account, &intent, body.idempotency_key.trim());
+                let events = broker.events();
+                (Some(result), events, broker.clone(), None)
+            }
+            Err(breach) => (None, Vec::new(), broker.clone(), Some(breach)),
+        }
+    };
+
+    // A breached limit is a refusal, not a crash: a drawdown breach pauses the
+    // account and keeps the reason, every other one only refuses this order.
+    let Some(result) = result else {
+        let breach = breach.expect("a missing result is a breach");
+        if breach.pause {
+            crate::lab::pause(&state.pool, &account, &breach).await?;
+            // A paused account keeps no working order: `paper::tick` fills a
+            // resting order without seeing the row's status.
+            let working = snapshot.orders(&account);
+            let (events, paused) = {
+                let mut broker = cell.lock().await;
+                for order in &working {
+                    let _ = broker.cancel(&account, &order.id);
+                }
+                (broker.events(), broker.clone())
+            };
+            store
+                .save(&account, &paused)
+                .await
+                .map_err(ApiError::internal)?;
+            paper::deliver(&state, &account, &paused, &events).await;
+        }
+        log(
+            &state,
+            auth,
+            "trade.place",
+            &account,
+            json!({
+                "symbol": symbol,
+                "lots": body.lots,
+                "key": body.idempotency_key,
+                "limit": breach.limit,
+            }),
+            "refused",
+        )
+        .await;
+        return Err(breach.api());
     };
 
     let ack = match result {
@@ -416,6 +466,8 @@ pub async fn modify(
     let account = header_account(&headers)?;
 
     let (store, cell) = cell(&state, &account).await?;
+    // Loaded before the lock: the check is pure, the row is not.
+    let lab = crate::lab::account(&state.pool, &account).await?;
     let (result, events, snapshot) = {
         let mut broker = cell.lock().await;
         let symbol = broker
@@ -432,6 +484,13 @@ pub async fn modify(
             });
         if let Some(symbol) = &symbol {
             enforce(policy, symbol, body.lots.unwrap_or(0.0))?;
+        }
+        // A modify can raise a working order past `maxLots`; the same check
+        // that guards `place` runs on the patched size (52.1).
+        crate::lab::status(&lab).map_err(|breach| breach.api())?;
+        if let (Some(symbol), Some(lots)) = (&symbol, body.lots) {
+            crate::lab::check_intent(&lab, symbol, lots, crate::now_seconds())
+                .map_err(|breach| breach.api())?;
         }
         let patch = OrderPatch {
             price: body.price,

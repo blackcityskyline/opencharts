@@ -170,6 +170,39 @@ restart therefore starts from the refreshed pair. `PATCH {"login": "…"}` sets
 the pick without touching the pair. Balance is not read: it needs a trader
 request that 50.1 does not make.
 
+### The paper lab (52.1)
+
+A `platform: "paper"` account is a lab account. The starting balance, currency
+and accounting mode stay in the `paper_broker` row that 44.2 wrote; the account
+row adds only what a paper account never had: `description`, `goal`,
+`hypothesis`, `leverage` (0 = the venue's), `costModel`, `limits`, `kind`
+(`human`, `agent`, `strategy`), `status` (`active`, `paused`, `finished`),
+`statusReason` and `finishedAt`. Every column has a default, so an account
+created before the model reads as an active human idea with no costs and no
+limits.
+
+`costModel` is `{spread: "fixed"|"archive", spreadPips, commissionPerLot,
+swap, slippagePips}`; 52.3's fills read it. `limits` is
+`{maxDailyLoss, maxTotalDrawdown, maxOpenPositions, maxLots, allowedSymbols,
+tradingHours: {from, to}}`, every field optional; a missing limit is not
+enforced. Limits are checked in front of the broker on
+`POST /api/trading/orders`, so every client sees one refusal: a breach answers
+`400 {"error":{"code":"limit_breach","message":"maxLots limit breached: …"}}`
+and names the limit. A total-drawdown breach instead answers
+`409 account_paused`, sets the row to `paused`, and writes the reason to
+`lab_journal` (`kind: "pause"`); later orders are refused with
+`account_paused` without reaching the broker. Drawdown is measured from the
+starting balance against live equity (balance plus open positions at the last
+quote), not from a running peak; 52.2's equity record is where a peak becomes
+available. Realized PnL is credited to `balance` by every closing deal, so a
+closed loss still counts against the limits. Closing and risk-reducing orders
+are not checked; a `PATCH` that raises a working order's lots is checked like a
+new order, and the status is read before the broker sees the tick. A pause
+cancels the account's working orders, because `paper::tick` fills a resting
+order without reading the account row. An unknown key inside `limits` or
+`costModel` is a hard `422`: a misspelt `maxDailyLos` would otherwise be a
+limit that silently does not exist.
+
 Instead of pasting a pair, `GET /api/oauth/ctrader/start?account=<id>` returns
 `{url, redirectUri, scope}` for the account's stored client id: the
 authorisation URL with scope `accounts` and a random `state` kept server-side

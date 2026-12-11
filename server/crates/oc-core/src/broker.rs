@@ -302,6 +302,10 @@ pub struct PaperBroker {
     /// symbol → contract spec, used to value a closing deal.
     #[serde(default)]
     specs: HashMap<String, SymbolSpec>,
+    /// What the account was funded with. Drawdown (52.1) is measured from it;
+    /// a state written before this field falls back to the current balance.
+    #[serde(default)]
+    initial_balance: f64,
     #[serde(default)]
     deals: Vec<Deal>,
     now: i64,
@@ -335,6 +339,7 @@ impl PaperBroker {
                 margin_used: 0.0,
                 free_margin: balance,
             },
+            initial_balance: balance,
             orders: Vec::new(),
             positions: Vec::new(),
             events: Vec::new(),
@@ -384,6 +389,48 @@ impl PaperBroker {
 
     /// The paper broker starts in USD; a paper account created with another
     /// currency keeps its balance in that currency (44.2).
+    /// Balance plus the open positions at the last quote; a position without
+    /// a quote or a spec counts as flat.
+    pub fn equity(&self) -> f64 {
+        let mut equity = self.balance.balance;
+        for position in &self.positions {
+            let Some((bid, ask)) = self.quotes.get(&position.symbol) else {
+                continue;
+            };
+            let price = match position.side {
+                Side::Buy => *bid,
+                Side::Sell => *ask,
+            };
+            if let Some(gross) = self.deal_gross(
+                &position.symbol,
+                position.side,
+                position.entry,
+                price,
+                position.lots,
+            ) {
+                equity += gross;
+            }
+        }
+        equity
+    }
+
+    /// Credit a deal to the account, then keep it. Realized PnL is the
+    /// balance's business: a closed loss must lower the balance, or equity
+    /// would be back at the funded amount and the drawdown limit blind to it.
+    fn book(&mut self, deal: Deal) {
+        self.balance.balance += deal.gross.unwrap_or_default() - deal.commission - deal.swap;
+        self.deals.push(deal);
+    }
+
+    /// The funded amount: the reference for the total-drawdown limit.
+    pub fn initial_balance(&self) -> f64 {
+        if self.initial_balance > 0.0 {
+            self.initial_balance
+        } else {
+            self.balance.balance
+        }
+    }
+
     pub fn set_currency(&mut self, currency: &str) {
         self.account.currency = currency.to_owned();
     }
@@ -398,7 +445,7 @@ impl PaperBroker {
             price,
             position.lots,
         );
-        self.deals.push(Deal {
+        self.book(Deal {
             position_id: position.id.clone(),
             symbol: position.symbol,
             ts: self.now,
@@ -541,7 +588,7 @@ impl PaperBroker {
             take,
             opened_at: self.now,
         });
-        self.deals.push(Deal {
+        self.book(Deal {
             position_id: id.clone(),
             symbol: symbol.to_owned(),
             ts: self.now,
@@ -592,7 +639,7 @@ impl PaperBroker {
             position.entry = (position.entry * position.lots + price * order.lots) / total;
             position.lots = total;
             let position_id = position.id.clone();
-            self.deals.push(Deal {
+            self.book(Deal {
                 position_id: position_id.clone(),
                 symbol: order.symbol.clone(),
                 ts: self.now,
@@ -625,7 +672,7 @@ impl PaperBroker {
             CloseReason::Partial
         };
         let gross = self.deal_gross(&order.symbol, order.side.opposite(), entry, price, closed);
-        self.deals.push(Deal {
+        self.book(Deal {
             position_id: position_id.clone(),
             symbol: order.symbol.clone(),
             ts: self.now,
@@ -712,7 +759,16 @@ impl BrokerAdapter for PaperBroker {
     }
 
     fn balance(&self, account: &str) -> Option<Balance> {
-        self.account_ok(account).then(|| self.balance.clone())
+        // Equity is the balance plus what the open positions are worth at the
+        // last quote (52.1 measures drawdown from it), so it is computed, not
+        // stored: a stale value would be a second source of truth.
+        self.account_ok(account).then(|| {
+            let equity = self.equity();
+            let mut balance = self.balance.clone();
+            balance.equity = equity;
+            balance.free_margin = equity - balance.margin_used;
+            balance
+        })
     }
 
     fn positions(&self, account: &str) -> Vec<Position> {
@@ -900,7 +956,7 @@ impl BrokerAdapter for PaperBroker {
             CloseReason::Partial
         };
         let gross = self.deal_gross(&symbol, side, entry, price, lots);
-        self.deals.push(Deal {
+        self.book(Deal {
             position_id: position_id.clone(),
             symbol,
             ts: self.now,

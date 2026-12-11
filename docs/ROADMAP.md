@@ -2128,7 +2128,7 @@ accounting mode, persisted, feeding the journal. Missing: purpose, limits, reali
 live equity record, a per-account dashboard, a finish-and-archive lifecycle, cloning, and
 use by agents. Check what 44.x already stores before adding columns.
 
-- [ ] **52.1** The lab account model. Fields: name, description, goal (free text, what is
+- [x] **52.1** The lab account model. Fields: name, description, goal (free text, what is
   being tested), hypothesis, tags, starting balance, currency, leverage, accounting mode, cost
   model (spread: fixed pips / from the archive; commission per lot; swap on/off; slippage
   pips), limits (max daily loss, max total drawdown, max open positions, max lots, allowed

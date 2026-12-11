@@ -72,50 +72,74 @@ pub struct StoredAccount {
     pub secret_id: Option<String>,
     pub trading_enabled: bool,
     pub created_at: i64,
+    // The lab model (52.1); 44.2's balance, currency and accounting mode stay
+    // in the `paper_broker` JSON and are not duplicated here.
+    pub description: String,
+    pub goal: String,
+    pub hypothesis: String,
+    pub leverage: f64,
+    pub cost_model: crate::lab::CostModel,
+    pub limits: crate::lab::Limits,
+    pub kind: String,
+    pub status: String,
+    pub status_reason: String,
+    pub finished_at: Option<i64>,
 }
 
-type Row = (
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    Option<String>,
-    i64,
-    i64,
-);
+/// The row as `sqlx` reads it: named columns, because the lab model takes the
+/// tuple past the sixteen fields a `FromRow` tuple can carry.
+#[derive(sqlx::FromRow)]
+struct AccountRow {
+    id: String,
+    label: String,
+    platform: String,
+    mode: String,
+    group_name: String,
+    tags: String,
+    policy_note: String,
+    secret_id: Option<String>,
+    trading_enabled: i64,
+    created_at: i64,
+    description: String,
+    goal: String,
+    hypothesis: String,
+    leverage: f64,
+    cost_model: String,
+    limits: String,
+    kind: String,
+    status: String,
+    status_reason: String,
+    finished_at: Option<i64>,
+}
 
-fn stored(row: Row) -> StoredAccount {
-    let (
-        id,
-        label,
-        platform,
-        mode,
-        group_name,
-        tags,
-        policy_note,
-        secret_id,
-        trading_enabled,
-        created_at,
-    ) = row;
+fn stored(row: AccountRow) -> StoredAccount {
     StoredAccount {
-        id,
-        label,
-        platform,
-        mode,
-        group_name,
-        tags: serde_json::from_str(&tags).unwrap_or_default(),
-        policy_note,
-        secret_id,
-        trading_enabled: trading_enabled != 0,
-        created_at,
+        id: row.id,
+        label: row.label,
+        platform: row.platform,
+        mode: row.mode,
+        group_name: row.group_name,
+        tags: serde_json::from_str(&row.tags).unwrap_or_default(),
+        policy_note: row.policy_note,
+        secret_id: row.secret_id,
+        trading_enabled: row.trading_enabled != 0,
+        created_at: row.created_at,
+        description: row.description,
+        goal: row.goal,
+        hypothesis: row.hypothesis,
+        leverage: row.leverage,
+        cost_model: serde_json::from_str(&row.cost_model).unwrap_or_default(),
+        limits: serde_json::from_str(&row.limits).unwrap_or_default(),
+        kind: row.kind,
+        status: row.status,
+        status_reason: row.status_reason,
+        finished_at: row.finished_at,
     }
 }
 
 const COLUMNS: &str = "id, label, platform, mode, group_name, tags, policy_note, secret_id, \
-                       trading_enabled, created_at";
+                       trading_enabled, created_at, description, goal, hypothesis, leverage, \
+                       cost_model, limits, kind, status, status_reason, finished_at";
 
 /// The wire shape: no `secret_id`, only whether one exists.
 #[derive(Serialize)]
@@ -131,6 +155,18 @@ pub struct AccountView {
     pub has_secret: bool,
     pub trading_enabled: bool,
     pub created_at: i64,
+    // The lab model (52.1).
+    pub description: String,
+    pub goal: String,
+    pub hypothesis: String,
+    pub leverage: f64,
+    pub cost_model: crate::lab::CostModel,
+    pub limits: crate::lab::Limits,
+    pub kind: String,
+    pub status: String,
+    pub status_reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<i64>,
     // cTrader accounts only (50.1): read from the stored secret, never echoed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connected: Option<bool>,
@@ -157,6 +193,16 @@ impl From<StoredAccount> for AccountView {
             has_secret: account.secret_id.is_some(),
             trading_enabled: account.trading_enabled,
             created_at: account.created_at,
+            description: account.description,
+            goal: account.goal,
+            hypothesis: account.hypothesis,
+            leverage: account.leverage,
+            cost_model: account.cost_model,
+            limits: account.limits,
+            kind: account.kind,
+            status: account.status,
+            status_reason: account.status_reason,
+            finished_at: account.finished_at,
             connected: None,
             environment: None,
             login: None,
@@ -195,6 +241,24 @@ pub struct CreateBody {
     pub currency: Option<String>,
     #[serde(default)]
     pub accounting: Option<String>,
+    /// The lab model (52.1); every field is optional and a paper account
+    /// created without them is an active human idea with no costs or limits.
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub goal: String,
+    #[serde(default)]
+    pub hypothesis: String,
+    #[serde(default)]
+    pub leverage: f64,
+    #[serde(default)]
+    pub cost_model: Option<crate::lab::CostModel>,
+    #[serde(default)]
+    pub limits: Option<crate::lab::Limits>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -224,6 +288,23 @@ pub struct PatchBody {
     /// `POST /api/accounts/:id/test` returned (50.1/50.2).
     #[serde(default)]
     pub login: Option<String>,
+    /// The lab model (52.1); omitted fields keep the stored value.
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub goal: Option<String>,
+    #[serde(default)]
+    pub hypothesis: Option<String>,
+    #[serde(default)]
+    pub leverage: Option<f64>,
+    #[serde(default)]
+    pub cost_model: Option<crate::lab::CostModel>,
+    #[serde(default)]
+    pub limits: Option<crate::lab::Limits>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
 }
 
 fn bad(message: impl Into<String>) -> ApiError {
@@ -240,6 +321,36 @@ fn validate(label: &str, platform: &str, mode: &str) -> Result<(), ApiError> {
     if !MODES.contains(&mode) {
         return Err(bad("`mode` must be demo, live or prop"));
     }
+    Ok(())
+}
+
+/// The lab model's own guard (52.1): a fixed kind and status, a sane leverage,
+/// and a cost/limit object that parses to what the fills and the order guard
+/// will read.
+fn check_lab(
+    leverage: f64,
+    cost: &crate::lab::CostModel,
+    limits: &crate::lab::Limits,
+    kind: &str,
+    status: &str,
+) -> Result<(), ApiError> {
+    if !crate::lab::KINDS.contains(&kind) {
+        return Err(bad(format!(
+            "`kind` must be one of {}, not {kind:?}",
+            crate::lab::KINDS.join(", ")
+        )));
+    }
+    if !crate::lab::STATUSES.contains(&status) {
+        return Err(bad(format!(
+            "`status` must be one of {}, not {status:?}",
+            crate::lab::STATUSES.join(", ")
+        )));
+    }
+    if !leverage.is_finite() || leverage < 0.0 {
+        return Err(bad("`leverage` must be zero or positive"));
+    }
+    cost.check().map_err(bad)?;
+    limits.check().map_err(bad)?;
     Ok(())
 }
 
@@ -274,11 +385,12 @@ fn new_id() -> String {
 }
 
 async fn fetch(pool: &SqlitePool, id: &str) -> Result<Option<StoredAccount>, ApiError> {
-    let row: Option<Row> = sqlx::query_as(&format!("SELECT {COLUMNS} FROM accounts WHERE id = ?"))
-        .bind(id)
-        .fetch_optional(pool)
-        .await
-        .map_err(ApiError::internal)?;
+    let row: Option<AccountRow> =
+        sqlx::query_as(&format!("SELECT {COLUMNS} FROM accounts WHERE id = ?"))
+            .bind(id)
+            .fetch_optional(pool)
+            .await
+            .map_err(ApiError::internal)?;
     Ok(row.map(stored))
 }
 
@@ -289,7 +401,7 @@ pub(crate) async fn require(pool: &SqlitePool, id: &str) -> Result<StoredAccount
 }
 
 pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<AccountView>>, ApiError> {
-    let rows: Vec<Row> = sqlx::query_as(&format!(
+    let rows: Vec<AccountRow> = sqlx::query_as(&format!(
         "SELECT {COLUMNS} FROM accounts ORDER BY created_at, id"
     ))
     .fetch_all(&state.pool)
@@ -462,6 +574,12 @@ pub async fn create(
     };
 
     let id = new_id();
+    let cost_model = body.cost_model.clone().unwrap_or_default();
+    let limits = body.limits.clone().unwrap_or_default();
+    let kind = body.kind.clone().unwrap_or_else(|| "human".to_owned());
+    let status = body.status.clone().unwrap_or_else(|| "active".to_owned());
+    check_lab(body.leverage, &cost_model, &limits, &kind, &status)?;
+
     // Validate and build the broker before the account row exists, so a bad
     // starting balance or accounting mode leaves nothing behind.
     let broker = paper
@@ -479,7 +597,9 @@ pub async fn create(
     let tags = serde_json::to_string(&body.tags).expect("tags serialise");
     sqlx::query(
         "INSERT INTO accounts (id, label, platform, mode, group_name, tags, policy_note, \
-         secret_id, trading_enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         secret_id, trading_enabled, created_at, description, goal, hypothesis, leverage, \
+         cost_model, limits, kind, status) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(body.label.trim())
@@ -491,6 +611,14 @@ pub async fn create(
     .bind(&secret_id)
     .bind(i64::from(trading_enabled))
     .bind(now_seconds())
+    .bind(&body.description)
+    .bind(&body.goal)
+    .bind(&body.hypothesis)
+    .bind(body.leverage)
+    .bind(serde_json::to_string(&cost_model).expect("cost model serialises"))
+    .bind(serde_json::to_string(&limits).expect("limits serialise"))
+    .bind(&kind)
+    .bind(&status)
     .execute(&state.pool)
     .await
     .map_err(ApiError::internal)?;
@@ -553,10 +681,21 @@ pub async fn patch(
         replaced = secret_id.replace(fresh);
     }
     let tags = serde_json::to_string(&body.tags.unwrap_or(current.tags)).expect("tags serialise");
+    let description = body.description.unwrap_or(current.description);
+    let goal = body.goal.unwrap_or(current.goal);
+    let hypothesis = body.hypothesis.unwrap_or(current.hypothesis);
+    let leverage = body.leverage.unwrap_or(current.leverage);
+    let cost_model = body.cost_model.unwrap_or(current.cost_model);
+    let limits = body.limits.unwrap_or(current.limits);
+    let kind = body.kind.unwrap_or(current.kind);
+    let status = body.status.unwrap_or(current.status);
+    check_lab(leverage, &cost_model, &limits, &kind, &status)?;
 
     sqlx::query(
         "UPDATE accounts SET label = ?, platform = ?, mode = ?, group_name = ?, tags = ?, \
-         policy_note = ?, secret_id = ?, trading_enabled = ? WHERE id = ?",
+         policy_note = ?, secret_id = ?, trading_enabled = ?, description = ?, goal = ?, \
+         hypothesis = ?, leverage = ?, cost_model = ?, limits = ?, kind = ?, status = ? \
+         WHERE id = ?",
     )
     .bind(label.trim())
     .bind(platform.trim())
@@ -566,6 +705,14 @@ pub async fn patch(
     .bind(body.policy_note.unwrap_or(current.policy_note))
     .bind(&secret_id)
     .bind(i64::from(trading_enabled))
+    .bind(&description)
+    .bind(&goal)
+    .bind(&hypothesis)
+    .bind(leverage)
+    .bind(serde_json::to_string(&cost_model).expect("cost model serialises"))
+    .bind(serde_json::to_string(&limits).expect("limits serialise"))
+    .bind(&kind)
+    .bind(&status)
     .bind(&id)
     .execute(&state.pool)
     .await
