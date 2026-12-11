@@ -46,7 +46,8 @@ impl Side {
     }
 }
 
-/// A hundredth of a pip, so a cost model compares exactly.
+/// One pip of a five-digit FX pair. A symbol with a coarser tick (JPY, metals,
+/// indices) uses `0.01`; `PaperBroker::pip_of` decides per symbol.
 pub const PIP: f64 = 1e-4;
 
 /// What one fill costs (docs/ROADMAP.md → 52.3). `spread` is `fixed` (the pips
@@ -102,19 +103,14 @@ impl CostModel {
         self.commission_per_lot * lots
     }
 
-    /// The half spread a side pays. `archive` adds nothing: the tick already
-    /// carries the spread of the bar it came from.
-    fn half_spread(&self) -> f64 {
-        if self.spread == "fixed" {
-            self.spread_pips * PIP / 2.0
-        } else {
-            0.0
-        }
+    /// The half spread a side pays around the mid, in `pip` units.
+    fn half_spread(&self, pip: f64) -> f64 {
+        self.spread_pips * pip / 2.0
     }
 
     /// A price moved against the order: a buy pays more, a sell receives less.
-    fn slip(&self, side: Side, price: f64) -> f64 {
-        let slip = self.slippage_pips * PIP;
+    fn slip(&self, side: Side, price: f64, pip: f64) -> f64 {
+        let slip = self.slippage_pips * pip;
         match side {
             Side::Buy => price + slip,
             Side::Sell => price - slip,
@@ -443,13 +439,31 @@ impl PaperBroker {
         self.costs = costs;
     }
 
-    /// The costed bid and ask: the venue quote widened by half the spread on
-    /// each side. Fills, protective exits and equity read this; the chart and
-    /// the order checks read the raw quote.
+    /// One pip of this symbol. A five-digit FX pair ticks at `1e-5` and a pip
+    /// is ten ticks; a JPY pair (`1e-3`) or a metal/`1e-2` quote uses `0.01`.
+    /// ponytail: a symbol with no spec reads as FX; the spec is set on every
+    /// path that can fill.
+    fn pip_of(&self, symbol: &str) -> f64 {
+        match self.specs.get(symbol) {
+            Some(spec) if spec.tick_size >= 1e-3 => 0.01,
+            _ => PIP,
+        }
+    }
+
+    /// The costed bid and ask. `fixed` with a spread set ignores the feed's own
+    /// spread and puts half the model's on each side of the mid, so a round
+    /// trip costs exactly the model's spread whatever the venue charges. A
+    /// zero spread, and `archive`, keep the tick as it is: the feed's spread is
+    /// then the cost. Fills, protective exits and equity read this; the chart
+    /// and the order checks read the raw quote.
     fn costed_quote(&self, symbol: &str) -> Option<(f64, f64)> {
         let (bid, ask) = self.quote(symbol)?;
-        let half = self.costs.half_spread();
-        Some((bid - half, ask + half))
+        if self.costs.spread == "fixed" && self.costs.spread_pips > 0.0 {
+            let half = self.costs.half_spread(self.pip_of(symbol));
+            let mid = (bid + ask) / 2.0;
+            return Some((mid - half, mid + half));
+        }
+        Some((bid, ask))
     }
 
     /// A market execution at the costed price of this side, slipped against
@@ -460,7 +474,7 @@ impl PaperBroker {
             Side::Buy => ask,
             Side::Sell => bid,
         };
-        Some(self.costs.slip(side, price))
+        Some(self.costs.slip(side, price, self.pip_of(symbol)))
     }
 
     /// The journal values a closing deal with this spec; without one the deal
@@ -641,14 +655,10 @@ impl PaperBroker {
                     Side::Sell => price <= take,
                 });
                 if take {
-                    // A take is a limit exit: its own level at worst, better
-                    // when the market gapped through it.
-                    let level = position.take.expect("take matched");
-                    let fill = match position.side {
-                        Side::Buy => self.close_price_of(index).max(level),
-                        Side::Sell => self.close_price_of(index).min(level),
-                    };
-                    return Some((position.id.clone(), fill));
+                    // A take is a limit exit: no slippage, and `price` is
+                    // already at its level or better, because that is what
+                    // triggered it.
+                    return Some((position.id.clone(), price));
                 }
                 None
             })
@@ -668,7 +678,11 @@ impl PaperBroker {
             .costed_quote(&position.symbol)
             .unwrap_or((position.entry, position.entry));
         let price = position.side.close_price(bid, ask);
-        self.costs.slip(position.side.opposite(), price)
+        self.costs.slip(
+            position.side.opposite(),
+            price,
+            self.pip_of(&position.symbol),
+        )
     }
 
     /// A dropped connection: report it, keep the book.
@@ -723,7 +737,9 @@ impl PaperBroker {
         // A stop is a market order once reached, so it slips; a limit fills at
         // its price or better and never slips.
         reached.then(|| match order.kind {
-            OrderType::Stop => self.costs.slip(order.side, market),
+            OrderType::Stop => self
+                .costs
+                .slip(order.side, market, self.pip_of(&order.symbol)),
             _ => market,
         })
     }
@@ -1111,7 +1127,11 @@ impl BrokerAdapter for PaperBroker {
             return Err(BrokerError::TooLarge);
         }
         let (bid, ask) = self.costed_quote(&symbol).unwrap_or((entry, entry));
-        let price = self.costs.slip(side.opposite(), side.close_price(bid, ask));
+        let price = self.costs.slip(
+            side.opposite(),
+            side.close_price(bid, ask),
+            self.pip_of(&symbol),
+        );
         let lots = part.lots.min(open);
         let position_id = part.position_id.clone();
         self.positions[index].lots -= lots;
@@ -1418,6 +1438,43 @@ mod tests {
         assert!((gross + 1.2).abs() < 1e-9, "gross {gross}");
     }
 
+    /// 52.7: a real feed already has a spread, and the model's spread is the
+    /// whole cost, not an extra one on top of the feed's.
+    #[test]
+    fn a_fixed_spread_is_applied_to_the_mid_of_a_real_feed() {
+        let mut broker = PaperBroker::hedging("demo", "Demo", 1_000.0);
+        spec(&mut broker);
+        broker.set_costs(CostModel {
+            spread_pips: 1.2,
+            ..CostModel::default()
+        });
+        // OANDA-like: a 2-pip feed spread would make a venue-plus-model buy
+        // fill at 1.10016 and the round trip cost 3.2 pips.
+        broker.on_tick("EURUSD", 1.0999, 1.1001);
+        let ack = broker.place("demo", &market(Side::Buy, 1.0), "m").unwrap();
+        assert!(
+            (ack.filled_price.unwrap() - 1.10006).abs() < 1e-9,
+            "{:?}",
+            ack.filled_price
+        );
+        let position = broker.positions("demo")[0].id.clone();
+        broker
+            .close(
+                "demo",
+                &PartClose {
+                    position_id: position,
+                    lots: 1.0,
+                },
+            )
+            .unwrap();
+        let gross: f64 = broker
+            .deals("demo", 0)
+            .iter()
+            .map(|deal| deal.gross.unwrap_or_default())
+            .sum();
+        assert!((gross + 1.2).abs() < 1e-9, "gross {gross}");
+    }
+
     #[test]
     fn equity_is_marked_at_the_costed_quote() {
         let mut broker = PaperBroker::hedging("demo", "Demo", 1_000.0);
@@ -1434,7 +1491,7 @@ mod tests {
     }
 
     #[test]
-    fn a_take_fills_at_its_level_and_never_through_it() {
+    fn a_take_fills_at_its_level_or_better_and_never_worse() {
         let mut broker = PaperBroker::hedging("demo", "Demo", 1_000.0);
         spec(&mut broker);
         broker.set_costs(CostModel {
@@ -1446,8 +1503,8 @@ mod tests {
         let mut buy = market(Side::Buy, 1.0);
         buy.take = Some(1.1010);
         broker.place("demo", &buy, "t").unwrap();
-        // The costed bid reaches the take, the costed-and-slipped exit price
-        // would be 1.10098: a limit exit fills at its own level, not below it.
+        // The costed bid 1.10101 is the price that reached the take, so it is
+        // the fill; a take pays no slippage and can never fill below 1.1010.
         broker.on_tick("EURUSD", 1.10107, 1.10107);
         let closed = broker
             .events()
@@ -1457,7 +1514,7 @@ mod tests {
                 _ => None,
             })
             .expect("the take fired");
-        assert!((closed - 1.1010).abs() < 1e-9, "{closed}");
+        assert!((closed - 1.10101).abs() < 1e-9, "{closed}");
     }
 
     #[test]
@@ -1473,6 +1530,45 @@ mod tests {
         let ack = broker.place("demo", &market(Side::Buy, 0.1), "a").unwrap();
         // The archived bar's own spread, already in the quote.
         assert_eq!(ack.filled_price, Some(1.1000));
+    }
+
+    #[test]
+    fn a_jpy_pair_charges_its_spread_in_its_own_pips() {
+        let mut broker = PaperBroker::hedging("demo", "Demo", 1_000.0);
+        broker.set_symbol_spec(
+            "USDJPY",
+            SymbolSpec {
+                tick_size: 1e-3,
+                tick_value: 0.01,
+                contract_size: 100_000.0,
+            },
+        );
+        broker.set_costs(CostModel {
+            spread_pips: 1.2,
+            ..CostModel::default()
+        });
+        broker.on_tick("USDJPY", 148.000, 148.002);
+        let ack = broker
+            .place(
+                "demo",
+                &OrderIntent {
+                    symbol: "USDJPY".into(),
+                    side: Side::Buy,
+                    kind: OrderType::Market,
+                    lots: 0.1,
+                    price: None,
+                    stop: None,
+                    take: None,
+                },
+                "j",
+            )
+            .unwrap();
+        // Mid 148.001 + 0.6 pip, where a JPY pip is 0.01.
+        assert!(
+            (ack.filled_price.unwrap() - 148.007).abs() < 1e-9,
+            "{:?}",
+            ack.filled_price
+        );
     }
 
     #[test]

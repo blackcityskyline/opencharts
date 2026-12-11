@@ -203,10 +203,13 @@ history is intact and a new period starts at `period + 1`. `GET
 `oc_core::broker::CostModel` is the account's `costModel` and the paper broker
 holds one. A fill's price is the venue tick moved by the model:
 
-- `spread: "fixed"` widens the quote by half of `spreadPips` on each side, so a
-  round trip pays the spread once. `spread: "archive"` adds nothing: the tick
-  already carries the spread of the bar it came from, so `spreadPips` is
-  ignored in that mode.
+- `spread: "fixed"` with a positive `spreadPips` replaces the feed's spread:
+  half the model's spread is put on each side of the **mid**, so a round trip
+  costs exactly `spreadPips` whatever the venue charges (an OANDA 0.7-pip feed
+  plus a 1.2-pip model is 1.2 pips, not 1.9). A zero `spreadPips`, and
+  `spread: "archive"`, keep the tick as it is — the feed's own spread is then
+  the cost. A pip is per symbol: `1e-4` for a five-digit FX pair, `0.01` for a
+  pair or metal whose tick is `1e-3` or coarser (`PaperBroker::pip_of`).
 - `slippagePips` is charged against the order only: a buy pays more, a sell
   receives less, and only on orders that are market executions (market and
   stop). A limit fills at the quote or at its own price, whichever is better,
@@ -221,8 +224,9 @@ The same widen-and-slip rule is used by protective exits (`check_protective`),
 a manual close and `equity()` (at the costed bid/ask, so the spread to close is
 already lost). Both stop paths decide the trigger on that same costed quote, so
 a working stop and a position stop cannot disagree about the level. A stop exit
-fills at the price it gapped to; a take-profit is a limit exit and fills at its
-own level at worst, better if the market gapped through it. `Filled` and
+fills at the price it gapped to; a take-profit is a limit exit — it pays no
+slippage and fills at the costed price that reached it, which is its own level
+or better. `Filled` and
 `Closed` carry the execution's `commission` (positive, as `Deal.commission`),
 and the journal stores it as a negative cost, so `trades.net` matches the
 balance a fill leaves behind. Fills are stamped with the `ts` of the tick that reached them

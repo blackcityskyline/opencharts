@@ -2168,7 +2168,7 @@ use by agents. Check what 44.x already stores before adding columns.
   Tests: quota refusal; an agent cannot read or trade another agent's lab account unless
   granted; the audit shows the agent. — `feat(ocd): mcp tools for the lab`
 
-- [ ] **52.7** Fix found in review of 52.3: in `fixed` spread mode `costed_quote` widens the venue's
+- [x] **52.7** Fix found in review of 52.3: in `fixed` spread mode `costed_quote` widens the venue's
   own bid and ask by half the model spread on each side, but the doc and the test say "half the
   spread on each side of the mid". The test uses ticks with bid equal to ask, so it passes; on a real
   feed (OANDA 0.7 pip, cTrader 1-12 pips) the lab account pays the feed's spread **plus** the model's.

@@ -1073,8 +1073,9 @@ async fn the_cost_model_costs_the_fill_exactly_and_a_patch_changes_it() {
     quote(&state, "EURUSD", 1.0999, 1.1000);
     let first = body(call(&state, order(&token, "k1", &id, "EURUSD", 1.0)).await).await;
     let fill = first["order"]["filled_price"].as_f64().expect("fill price");
-    // The ask, plus 0.6 pip of the 1.2-pip spread and 0.3 pip of slippage.
-    assert!((fill - 1.10009).abs() < 1e-9, "{first}");
+    // Half the 1.2-pip spread on each side of the mid (1.09995), plus 0.3 pip
+    // of adverse slippage.
+    assert!((fill - 1.10004).abs() < 1e-9, "{first}");
 
     let positions = body(
         call(
@@ -1108,7 +1109,7 @@ async fn the_cost_model_costs_the_fill_exactly_and_a_patch_changes_it() {
     .await;
     assert_eq!(closed.status(), StatusCode::OK, "{:?}", body(closed).await);
 
-    // −51.8 pips (spread and slippage on both sides) and 14 of commission.
+    // −50.8 pips (spread and slippage on both sides) and 14 of commission.
     let balance = body(
         call(
             &state,
@@ -1124,7 +1125,7 @@ async fn the_cost_model_costs_the_fill_exactly_and_a_patch_changes_it() {
     )
     .await;
     let money = balance["balance"]["balance"].as_f64().expect("balance");
-    assert!((money - 9_468.0).abs() < 0.01, "{balance}");
+    assert!((money - 9_478.0).abs() < 0.01, "{balance}");
 
     // A free model is live for the next fill, without a restart.
     let mut patch = request(
