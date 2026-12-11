@@ -32,6 +32,9 @@ Updated 2026-12-11. Read this first; everything else is linked from here.
 | 56 | backtest: stepping, cost profiles, runner, experiment records, robustness | then |
 | 58, 59, 60 | candle anatomy and news statistics; studies engine; sweep scenarios with live overlay and forward scoring | then |
 | 61 | UI pass: tokens and neutral theme, hideable panels, size floor, trade hotkeys (M1), then layouts, tiling, themes, key mode | written, 61.1-61.5 belong to M1 |
+| 63 | data providers: Hyperliquid, Lighter, Exness (own account), US stock data decision | written, after the spike 63.1 |
+| 64 | AI and MCP additions: chart state for agents, playbook, accepted not filled, quotas, safe writes, alert previews | written, extends 51 |
+| 65 | historical data contour: Dukascopy and Databento imports, history store, instrument mapping, an honest seam, quality report | written, starts with the spike 65.1 |
 | 62 | automations: rules (trigger, conditions, actions), dry run first, runtime, API and MCP, simulation | written, after M1 |
 | 57 | real cTrader orders, reconciliation, copy, exposure | after milestone M1 |
 
