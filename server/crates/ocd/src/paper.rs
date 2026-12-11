@@ -40,7 +40,7 @@ impl PaperDesk {
         if let Some(cell) = map.get(id) {
             return Ok(cell.clone());
         }
-        let broker = store
+        let mut broker = store
             .load(id)
             .await
             .map_err(ApiError::internal)?
@@ -51,6 +51,24 @@ impl PaperDesk {
                     "no paper broker for this account",
                 )
             })?;
+        // The cost model is an account setting (52.1), so the row is the
+        // source of truth and the snapshot only carries the last copy.
+        let costs: Option<String> =
+            sqlx::query_scalar("SELECT cost_model FROM accounts WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&store.pool)
+                .await
+                .map_err(ApiError::internal)?;
+        if let Some(costs) = costs {
+            match serde_json::from_str(&costs) {
+                Ok(costs) => broker.set_costs(costs),
+                // A broken cost model must be loud: defaulting it is a money
+                // setting quietly turning into free fills.
+                Err(error) => {
+                    tracing::error!(%id, %error, "the cost model could not be read; fills are free")
+                }
+            }
+        }
         let cell = Arc::new(Mutex::new(broker));
         map.insert(id.to_owned(), cell.clone());
         Ok(cell)

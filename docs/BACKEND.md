@@ -198,6 +198,44 @@ concurrent order cannot save the old book over the reset; the old rows keep thei
 history is intact and a new period starts at `period + 1`. `GET
 /api/accounts` carries `period`.
 
+### Realistic fills (52.3)
+
+`oc_core::broker::CostModel` is the account's `costModel` and the paper broker
+holds one. A fill's price is the venue tick moved by the model:
+
+- `spread: "fixed"` widens the quote by half of `spreadPips` on each side, so a
+  round trip pays the spread once. `spread: "archive"` adds nothing: the tick
+  already carries the spread of the bar it came from, so `spreadPips` is
+  ignored in that mode.
+- `slippagePips` is charged against the order only: a buy pays more, a sell
+  receives less, and only on orders that are market executions (market and
+  stop). A limit fills at the quote or at its own price, whichever is better,
+  and never slips past itself.
+- `commissionPerLot` is charged on every deal, entry and exit, as
+  `commissionPerLot × lots`; it lands in `Deal.commission` and leaves the
+  balance at once.
+- `swap` is a switch with nothing behind it: the paper feed carries no
+  financing rates, so no swap is charged.
+
+The same widen-and-slip rule is used by protective exits (`check_protective`),
+a manual close and `equity()` (at the costed bid/ask, so the spread to close is
+already lost). Both stop paths decide the trigger on that same costed quote, so
+a working stop and a position stop cannot disagree about the level. A stop exit
+fills at the price it gapped to; a take-profit is a limit exit and fills at its
+own level at worst, better if the market gapped through it. `Filled` and
+`Closed` carry the execution's `commission` (positive, as `Deal.commission`),
+and the journal stores it as a negative cost, so `trades.net` matches the
+balance a fill leaves behind. Fills are stamped with the `ts` of the tick that reached them
+(`PaperBroker::set_time`), so a later tick cannot move money at an earlier time
+and a candle's high is never used before it happens. A stop inside a gap fills
+at the gapped tick price, not at the stop level, because the fill price is the
+market's, not the order's.
+
+The cost model lives in the account row and is applied to the broker when it is
+loaded (`PaperDesk::broker`) and when `PATCH /api/accounts/:id` changes it; the
+broker's JSON copy is only a snapshot. `costs` carries `#[serde(default)]`, so
+a broker stored before 52.3 loads with free fills.
+
 ### The paper lab (52.1)
 
 A `platform: "paper"` account is a lab account. The starting balance, currency
@@ -210,7 +248,7 @@ created before the model reads as an active human idea with no costs and no
 limits.
 
 `costModel` is `{spread: "fixed"|"archive", spreadPips, commissionPerLot,
-swap, slippagePips}`; 52.3's fills read it. `limits` is
+swap, slippagePips}`; 52.3's fills read it (see below). `limits` is
 `{maxDailyLoss, maxTotalDrawdown, maxOpenPositions, maxLots, allowedSymbols,
 tradingHours: {from, to}}`, every field optional; a missing limit is not
 enforced. Limits are checked in front of the broker on

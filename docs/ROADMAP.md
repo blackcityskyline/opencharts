@@ -2143,7 +2143,7 @@ use by agents. Check what 44.x already stores before adding columns.
   rebuilt from rows equals the broker's equity at sample times; a reset keeps the history and
   starts a new period; an engine restart loses no sample longer than one interval. —
   `feat(ocd): lab equity record`
-- [ ] **52.3** Realistic fills. Market fills use the archive/tick price plus the cost model;
+- [x] **52.3** Realistic fills. Market fills use the archive/tick price plus the cost model;
   stops and limits fill by the same rules as live; no look-ahead (a candle's high is not used
   before its time). Tests with fixture candles: a spread of 1.2 pips changes fill and PnL by
   exactly that; a stop inside a gap fills at the gap price, not at the stop; slippage is

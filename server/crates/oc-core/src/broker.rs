@@ -46,6 +46,82 @@ impl Side {
     }
 }
 
+/// A hundredth of a pip, so a cost model compares exactly.
+pub const PIP: f64 = 1e-4;
+
+/// What one fill costs (docs/ROADMAP.md → 52.3). `spread` is `fixed` (the pips
+/// below) or `archive` (the spread of the bar being filled against); the spread
+/// is charged half on each side of the mid, so a round trip pays it once.
+///
+/// `swap` is a switch only: the paper feed carries no financing rates, so no
+/// swap is charged — the flag stays for the account's report.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct CostModel {
+    pub spread: String,
+    pub spread_pips: f64,
+    pub commission_per_lot: f64,
+    pub swap: bool,
+    pub slippage_pips: f64,
+}
+
+impl Default for CostModel {
+    fn default() -> Self {
+        Self {
+            spread: "fixed".to_owned(),
+            spread_pips: 0.0,
+            commission_per_lot: 0.0,
+            swap: true,
+            slippage_pips: 0.0,
+        }
+    }
+}
+
+impl CostModel {
+    pub fn check(&self) -> Result<(), String> {
+        if self.spread != "fixed" && self.spread != "archive" {
+            return Err(format!(
+                "`costModel.spread` must be fixed or archive, not {:?}",
+                self.spread
+            ));
+        }
+        for (name, value) in [
+            ("spreadPips", self.spread_pips),
+            ("commissionPerLot", self.commission_per_lot),
+            ("slippagePips", self.slippage_pips),
+        ] {
+            if !value.is_finite() || value < 0.0 {
+                return Err(format!("`costModel.{name}` must be zero or positive"));
+            }
+        }
+        Ok(())
+    }
+
+    /// What this many lots cost in commission, on one deal.
+    fn commission(&self, lots: f64) -> f64 {
+        self.commission_per_lot * lots
+    }
+
+    /// The half spread a side pays. `archive` adds nothing: the tick already
+    /// carries the spread of the bar it came from.
+    fn half_spread(&self) -> f64 {
+        if self.spread == "fixed" {
+            self.spread_pips * PIP / 2.0
+        } else {
+            0.0
+        }
+    }
+
+    /// A price moved against the order: a buy pays more, a sell receives less.
+    fn slip(&self, side: Side, price: f64) -> f64 {
+        let slip = self.slippage_pips * PIP;
+        match side {
+            Side::Buy => price + slip,
+            Side::Sell => price - slip,
+        }
+    }
+}
+
 /// One position per symbol (netting) or one per fill (hedging).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -224,6 +300,9 @@ pub enum BrokerEvent {
         side: Side,
         price: f64,
         lots: f64,
+        /// The cost of this execution: positive, as `Deal.commission`.
+        #[serde(default)]
+        commission: f64,
         ts: i64,
     },
     Closed {
@@ -231,6 +310,9 @@ pub enum BrokerEvent {
         price: f64,
         lots: f64,
         reason: CloseReason,
+        /// The cost of this execution: positive, as `Deal.commission`.
+        #[serde(default)]
+        commission: f64,
         ts: i64,
     },
     Cancelled {
@@ -299,6 +381,9 @@ pub struct PaperBroker {
     seen: HashMap<String, String>,
     /// symbol → (bid, ask).
     quotes: HashMap<String, (f64, f64)>,
+    /// What a fill costs (52.3); the default is a free, frictionless fill.
+    #[serde(default)]
+    costs: CostModel,
     /// symbol → contract spec, used to value a closing deal.
     #[serde(default)]
     specs: HashMap<String, SymbolSpec>,
@@ -345,11 +430,37 @@ impl PaperBroker {
             events: Vec::new(),
             seen: HashMap::new(),
             quotes: HashMap::new(),
+            costs: CostModel::default(),
             specs: HashMap::new(),
             deals: Vec::new(),
             now: 0,
             next_id: 0,
         }
+    }
+
+    /// The cost model the fills of this account pay (52.3).
+    pub fn set_costs(&mut self, costs: CostModel) {
+        self.costs = costs;
+    }
+
+    /// The costed bid and ask: the venue quote widened by half the spread on
+    /// each side. Fills, protective exits and equity read this; the chart and
+    /// the order checks read the raw quote.
+    fn costed_quote(&self, symbol: &str) -> Option<(f64, f64)> {
+        let (bid, ask) = self.quote(symbol)?;
+        let half = self.costs.half_spread();
+        Some((bid - half, ask + half))
+    }
+
+    /// A market execution at the costed price of this side, slipped against
+    /// the order.
+    fn market_price(&self, side: Side, symbol: &str) -> Option<f64> {
+        let (bid, ask) = self.costed_quote(symbol)?;
+        let price = match side {
+            Side::Buy => ask,
+            Side::Sell => bid,
+        };
+        Some(self.costs.slip(side, price))
     }
 
     /// The journal values a closing deal with this spec; without one the deal
@@ -394,12 +505,14 @@ impl PaperBroker {
     pub fn equity(&self) -> f64 {
         let mut equity = self.balance.balance;
         for position in &self.positions {
-            let Some((bid, ask)) = self.quotes.get(&position.symbol) else {
+            // The costed quote, not the raw one: the spread it would take to
+            // close is already lost, so equity is what a close would realise.
+            let Some((bid, ask)) = self.costed_quote(&position.symbol) else {
                 continue;
             };
             let price = match position.side {
-                Side::Buy => *bid,
-                Side::Sell => *ask,
+                Side::Buy => bid,
+                Side::Sell => ask,
             };
             if let Some(gross) = self.deal_gross(
                 &position.symbol,
@@ -487,7 +600,7 @@ impl PaperBroker {
             price,
             lots: position.lots,
             gross,
-            commission: 0.0,
+            commission: self.costs.commission(position.lots),
             swap: 0.0,
         });
         let event = BrokerEvent::Closed {
@@ -495,6 +608,7 @@ impl PaperBroker {
             price,
             lots: position.lots,
             reason: CloseReason::Full,
+            commission: self.costs.commission(position.lots),
             ts: self.now,
         };
         self.events.push(event.clone());
@@ -505,36 +619,56 @@ impl PaperBroker {
     /// short at the ask, exactly like a manual close. No event when neither is
     /// hit, and a position with no protective order is never touched.
     fn check_protective(&mut self) {
-        let reached: Vec<String> = self
+        let reached: Vec<(String, f64)> = self
             .positions
             .iter()
-            .filter_map(|position| {
-                let (bid, ask) = self.quote(&position.symbol)?;
+            .enumerate()
+            .filter_map(|(index, position)| {
+                // The same costed quote as the working-order path, so the two
+                // stop paths cannot disagree about the level that was reached.
+                let (bid, ask) = self.costed_quote(&position.symbol)?;
                 let price = position.side.close_price(bid, ask);
                 let stop = position.stop.is_some_and(|stop| match position.side {
                     Side::Buy => price <= stop,
                     Side::Sell => price >= stop,
                 });
+                if stop {
+                    // A stop is a market exit: it fills where it gapped to.
+                    return Some((position.id.clone(), self.close_price_of(index)));
+                }
                 let take = position.take.is_some_and(|take| match position.side {
                     Side::Buy => price >= take,
                     Side::Sell => price <= take,
                 });
-                (stop || take).then_some(position.id.clone())
+                if take {
+                    // A take is a limit exit: its own level at worst, better
+                    // when the market gapped through it.
+                    let level = position.take.expect("take matched");
+                    let fill = match position.side {
+                        Side::Buy => self.close_price_of(index).max(level),
+                        Side::Sell => self.close_price_of(index).min(level),
+                    };
+                    return Some((position.id.clone(), fill));
+                }
+                None
             })
             .collect();
-        for id in reached {
+        for (id, price) in reached {
             if let Some(index) = self.positions.iter().position(|position| position.id == id) {
-                self.exit(index, self.close_price_of(index));
+                self.exit(index, price);
             }
         }
     }
 
+    /// The price a position closes at right now: the costed bid for a long,
+    /// the costed ask for a short, slipped against the closing side.
     fn close_price_of(&self, index: usize) -> f64 {
         let position = &self.positions[index];
         let (bid, ask) = self
-            .quote(&position.symbol)
+            .costed_quote(&position.symbol)
             .unwrap_or((position.entry, position.entry));
-        position.side.close_price(bid, ask)
+        let price = position.side.close_price(bid, ask);
+        self.costs.slip(position.side.opposite(), price)
     }
 
     /// A dropped connection: report it, keep the book.
@@ -571,7 +705,7 @@ impl PaperBroker {
         if order.kind == OrderType::Market {
             return self.market_price(order.side, &order.symbol);
         }
-        let (bid, ask) = self.quote(&order.symbol)?;
+        let (bid, ask) = self.costed_quote(&order.symbol)?;
         let (market, wanted) = match (order.side, order.kind) {
             (Side::Buy, OrderType::Limit) => (ask, order.price?),
             (Side::Sell, OrderType::Limit) => (bid, order.price?),
@@ -586,14 +720,11 @@ impl PaperBroker {
             (OrderType::Stop, Side::Sell) => bid <= wanted,
             _ => false,
         };
-        reached.then_some(market)
-    }
-
-    fn market_price(&self, side: Side, symbol: &str) -> Option<f64> {
-        let (bid, ask) = self.quote(symbol)?;
-        Some(match side {
-            Side::Buy => ask,
-            Side::Sell => bid,
+        // A stop is a market order once reached, so it slips; a limit fills at
+        // its price or better and never slips.
+        reached.then(|| match order.kind {
+            OrderType::Stop => self.costs.slip(order.side, market),
+            _ => market,
         })
     }
 
@@ -630,7 +761,7 @@ impl PaperBroker {
             price,
             lots,
             gross: None,
-            commission: 0.0,
+            commission: self.costs.commission(lots),
             swap: 0.0,
         });
         id
@@ -681,7 +812,7 @@ impl PaperBroker {
                 price,
                 lots: order.lots,
                 gross: None,
-                commission: 0.0,
+                commission: self.costs.commission(order.lots),
                 swap: 0.0,
             });
             return position_id;
@@ -718,7 +849,7 @@ impl PaperBroker {
             price,
             lots: closed,
             gross,
-            commission: 0.0,
+            commission: self.costs.commission(closed),
             swap: 0.0,
         });
         self.events.push(BrokerEvent::Closed {
@@ -726,6 +857,7 @@ impl PaperBroker {
             price,
             lots: closed,
             reason,
+            commission: self.costs.commission(closed),
             ts: self.now,
         });
         if empty {
@@ -764,6 +896,7 @@ impl PaperBroker {
             side: filled.side,
             price,
             lots: filled.lots,
+            commission: self.costs.commission(filled.lots),
             ts: self.now,
         });
     }
@@ -977,8 +1110,8 @@ impl BrokerAdapter for PaperBroker {
             });
             return Err(BrokerError::TooLarge);
         }
-        let (bid, ask) = self.quote(&symbol).unwrap_or((entry, entry));
-        let price = side.close_price(bid, ask);
+        let (bid, ask) = self.costed_quote(&symbol).unwrap_or((entry, entry));
+        let price = self.costs.slip(side.opposite(), side.close_price(bid, ask));
         let lots = part.lots.min(open);
         let position_id = part.position_id.clone();
         self.positions[index].lots -= lots;
@@ -1002,7 +1135,7 @@ impl BrokerAdapter for PaperBroker {
             price,
             lots,
             gross,
-            commission: 0.0,
+            commission: self.costs.commission(lots),
             swap: 0.0,
         });
         self.events.push(BrokerEvent::Closed {
@@ -1010,6 +1143,7 @@ impl BrokerAdapter for PaperBroker {
             price,
             lots,
             reason,
+            commission: self.costs.commission(lots),
             ts: self.now,
         });
         Ok(())
@@ -1222,5 +1356,236 @@ mod tests {
         assert_eq!(positions.len(), 1);
         assert_eq!(positions[0].side, Side::Sell);
         assert_eq!(positions[0].lots, 0.5);
+    }
+
+    /// A one-lot EUR/USD spec: one tick (0.0001) is one unit of the account
+    /// currency, so a pip of gross PnL reads as the number of pips.
+    fn spec(broker: &mut PaperBroker) {
+        broker.set_symbol_spec(
+            "EURUSD",
+            SymbolSpec {
+                tick_size: 1e-4,
+                tick_value: 1.0,
+                contract_size: 100_000.0,
+            },
+        );
+    }
+
+    fn market(side: Side, lots: f64) -> OrderIntent {
+        OrderIntent {
+            symbol: "EURUSD".into(),
+            side,
+            kind: OrderType::Market,
+            lots,
+            price: None,
+            stop: None,
+            take: None,
+        }
+    }
+
+    #[test]
+    fn a_spread_of_1_2_pips_costs_exactly_1_2_pips_on_the_round_trip() {
+        let mut broker = PaperBroker::hedging("demo", "Demo", 1_000.0);
+        spec(&mut broker);
+        broker.set_costs(CostModel {
+            spread_pips: 1.2,
+            ..CostModel::default()
+        });
+        broker.on_tick("EURUSD", 1.1000, 1.1000);
+        let ack = broker.place("demo", &market(Side::Buy, 1.0), "a").unwrap();
+        // Half the spread on each side of the mid: 0.6 pip paid on entry,
+        // 0.6 received less on exit.
+        assert!(
+            (ack.filled_price.unwrap() - 1.10006).abs() < 1e-9,
+            "{:?}",
+            ack.filled_price
+        );
+        let position = broker.positions("demo")[0].id.clone();
+        broker
+            .close(
+                "demo",
+                &PartClose {
+                    position_id: position,
+                    lots: 1.0,
+                },
+            )
+            .unwrap();
+        let gross: f64 = broker
+            .deals("demo", 0)
+            .iter()
+            .map(|deal| deal.gross.unwrap_or_default())
+            .sum();
+        assert!((gross + 1.2).abs() < 1e-9, "gross {gross}");
+    }
+
+    #[test]
+    fn equity_is_marked_at_the_costed_quote() {
+        let mut broker = PaperBroker::hedging("demo", "Demo", 1_000.0);
+        spec(&mut broker);
+        broker.set_costs(CostModel {
+            spread_pips: 1.2,
+            ..CostModel::default()
+        });
+        broker.on_tick("EURUSD", 1.1000, 1.1000);
+        broker.place("demo", &market(Side::Buy, 1.0), "e").unwrap();
+        // Entry 1.10006; a close would hit the costed bid 1.09994: −1.2 pips.
+        let equity = broker.balance("demo").expect("balance").equity;
+        assert!((equity - 998.8).abs() < 1e-9, "{equity}");
+    }
+
+    #[test]
+    fn a_take_fills_at_its_level_and_never_through_it() {
+        let mut broker = PaperBroker::hedging("demo", "Demo", 1_000.0);
+        spec(&mut broker);
+        broker.set_costs(CostModel {
+            spread_pips: 1.2,
+            slippage_pips: 0.3,
+            ..CostModel::default()
+        });
+        broker.on_tick("EURUSD", 1.1000, 1.1000);
+        let mut buy = market(Side::Buy, 1.0);
+        buy.take = Some(1.1010);
+        broker.place("demo", &buy, "t").unwrap();
+        // The costed bid reaches the take, the costed-and-slipped exit price
+        // would be 1.10098: a limit exit fills at its own level, not below it.
+        broker.on_tick("EURUSD", 1.10107, 1.10107);
+        let closed = broker
+            .events()
+            .into_iter()
+            .find_map(|event| match event {
+                BrokerEvent::Closed { price, .. } => Some(price),
+                _ => None,
+            })
+            .expect("the take fired");
+        assert!((closed - 1.1010).abs() < 1e-9, "{closed}");
+    }
+
+    #[test]
+    fn an_archive_spread_uses_the_tick_and_not_the_model() {
+        let mut broker = PaperBroker::hedging("demo", "Demo", 1_000.0);
+        spec(&mut broker);
+        broker.set_costs(CostModel {
+            spread: "archive".to_owned(),
+            spread_pips: 5.0,
+            ..CostModel::default()
+        });
+        broker.on_tick("EURUSD", 1.0999, 1.1000);
+        let ack = broker.place("demo", &market(Side::Buy, 0.1), "a").unwrap();
+        // The archived bar's own spread, already in the quote.
+        assert_eq!(ack.filled_price, Some(1.1000));
+    }
+
+    #[test]
+    fn a_stop_inside_a_gap_fills_at_the_gap_price() {
+        let mut broker = PaperBroker::hedging("demo", "Demo", 1_000.0);
+        spec(&mut broker);
+        broker.on_tick("EURUSD", 1.1000, 1.1000);
+        let mut buy = market(Side::Buy, 1.0);
+        buy.stop = Some(1.0990);
+        broker.place("demo", &buy, "g").unwrap();
+        // The market jumps the stop: the fill is the price it gapped to.
+        broker.on_tick("EURUSD", 1.0980, 1.0980);
+        let closed = broker
+            .events()
+            .into_iter()
+            .find_map(|event| match event {
+                BrokerEvent::Closed { price, .. } => Some(price),
+                _ => None,
+            })
+            .expect("the stop fired");
+        assert!((closed - 1.0980).abs() < 1e-9, "{closed}");
+    }
+
+    #[test]
+    fn slippage_is_charged_only_in_the_adverse_direction() {
+        let mut broker = PaperBroker::hedging("demo", "Demo", 1_000.0);
+        spec(&mut broker);
+        broker.set_costs(CostModel {
+            slippage_pips: 0.3,
+            ..CostModel::default()
+        });
+        broker.on_tick("EURUSD", 1.1000, 1.1001);
+        let buy = broker.place("demo", &market(Side::Buy, 0.1), "b").unwrap();
+        assert!((buy.filled_price.unwrap() - 1.10013).abs() < 1e-9);
+        let sell = broker.place("demo", &market(Side::Sell, 0.1), "s").unwrap();
+        assert!((sell.filled_price.unwrap() - 1.09997).abs() < 1e-9);
+        // A limit fills at its price or better: slipping it would fill through
+        // the limit the trader asked for.
+        let limit = broker
+            .place(
+                "demo",
+                &OrderIntent {
+                    symbol: "EURUSD".into(),
+                    side: Side::Buy,
+                    kind: OrderType::Limit,
+                    lots: 0.1,
+                    price: Some(1.1002),
+                    stop: None,
+                    take: None,
+                },
+                "l",
+            )
+            .unwrap();
+        // The ask, not the limit: a fill is at its price or better, and a
+        // limit that would slip past itself is not a limit.
+        assert_eq!(limit.filled_price, Some(1.1001));
+    }
+
+    #[test]
+    fn a_stop_fills_on_the_tick_that_reaches_it_and_no_earlier() {
+        let mut broker = PaperBroker::hedging("demo", "Demo", 1_000.0);
+        spec(&mut broker);
+        broker.on_tick("EURUSD", 1.1000, 1.1000);
+        let mut buy = market(Side::Buy, 1.0);
+        buy.stop = Some(1.0990);
+        broker.place("demo", &buy, "t").unwrap();
+        broker.set_time(2_000);
+        broker.on_tick("EURUSD", 1.0995, 1.0995);
+        assert!(!broker
+            .events()
+            .iter()
+            .any(|event| matches!(event, BrokerEvent::Closed { .. })));
+        broker.set_time(3_000);
+        broker.on_tick("EURUSD", 1.0985, 1.0985);
+        let exit = broker
+            .deals("demo", 0)
+            .into_iter()
+            .find(|deal| deal.kind == FillKind::Exit)
+            .expect("the exit deal");
+        assert_eq!(
+            exit.ts, 3_000,
+            "a fill cannot predate the tick that caused it"
+        );
+    }
+
+    #[test]
+    fn commission_per_lot_is_charged_on_every_deal() {
+        let mut broker = PaperBroker::hedging("demo", "Demo", 1_000.0);
+        spec(&mut broker);
+        broker.set_costs(CostModel {
+            commission_per_lot: 7.0,
+            ..CostModel::default()
+        });
+        broker.on_tick("EURUSD", 1.1000, 1.1000);
+        let ack = broker.place("demo", &market(Side::Buy, 0.5), "c").unwrap();
+        assert_eq!(ack.status, OrderStatus::Filled);
+        let position = broker.positions("demo")[0].id.clone();
+        broker
+            .close(
+                "demo",
+                &PartClose {
+                    position_id: position,
+                    lots: 0.5,
+                },
+            )
+            .unwrap();
+        let commission: f64 = broker
+            .deals("demo", 0)
+            .iter()
+            .map(|deal| deal.commission)
+            .sum();
+        assert!((commission - 7.0).abs() < 1e-9, "{commission}");
+        let balance = broker.balance("demo").expect("balance").balance;
+        assert!((balance - 993.0).abs() < 1e-9, "{balance}");
     }
 }

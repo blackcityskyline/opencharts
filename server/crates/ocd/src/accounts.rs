@@ -131,7 +131,12 @@ fn stored(row: AccountRow) -> StoredAccount {
         goal: row.goal,
         hypothesis: row.hypothesis,
         leverage: row.leverage,
-        cost_model: serde_json::from_str(&row.cost_model).unwrap_or_default(),
+        // A broken value reads as the default for the response, but never
+        // silently in the log: the trace says which account it is.
+        cost_model: serde_json::from_str(&row.cost_model).unwrap_or_else(|error| {
+            tracing::error!(%error, "the cost model of an account could not be read");
+            Default::default()
+        }),
         limits: serde_json::from_str(&row.limits).unwrap_or_default(),
         kind: row.kind,
         status: row.status,
@@ -694,7 +699,7 @@ pub async fn create(
 
     // Validate and build the broker before the account row exists, so a bad
     // starting balance or accounting mode leaves nothing behind.
-    let broker = paper
+    let mut broker = paper
         .then(|| {
             paper_broker(
                 &id,
@@ -705,6 +710,9 @@ pub async fn create(
             )
         })
         .transpose()?;
+    if let Some(broker) = broker.as_mut() {
+        broker.set_costs(cost_model.clone());
+    }
 
     let tags = serde_json::to_string(&body.tags).expect("tags serialise");
     sqlx::query(
@@ -829,6 +837,15 @@ pub async fn patch(
     .execute(&state.pool)
     .await
     .map_err(ApiError::internal)?;
+
+    // A live broker keeps the old costs until it is told (52.3); the row is
+    // the source of truth on the next load either way.
+    if platform == "paper" {
+        let store = BrokerStore::new(state.pool.clone());
+        if let Ok(cell) = state.paper().broker(&store, &id).await {
+            cell.lock().await.set_costs(cost_model.clone());
+        }
+    }
 
     // Only after the row points at the new secret: a crash between the two
     // leaves an orphan, never a dangling pointer.

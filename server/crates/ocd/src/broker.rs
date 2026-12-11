@@ -10,7 +10,7 @@ use sqlx::SqlitePool;
 use crate::now_seconds;
 
 pub struct BrokerStore {
-    pool: SqlitePool,
+    pub(crate) pool: SqlitePool,
 }
 
 impl BrokerStore {

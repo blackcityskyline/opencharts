@@ -127,6 +127,13 @@ fn order(token: &str, key: &str, account: &str, symbol: &str, lots: f64) -> Requ
     request
 }
 
+/// The record and limit tests are about money movement, not friction: a free
+/// account keeps their numbers exact.
+fn free(mut payload: Value) -> Value {
+    payload["costModel"] = json!({});
+    payload
+}
+
 fn lab_limits(limits: Value) -> Value {
     json!({
         "label": "Idea: London breakout",
@@ -456,10 +463,10 @@ async fn closing_a_loser_does_not_reset_the_drawdown_guard() {
     let (status, created) = create(
         &state,
         &token,
-        lab_limits(json!({
+        free(lab_limits(json!({
             "maxTotalDrawdown": 450.0,
             "maxOpenPositions": 5
-        })),
+        }))),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{created}");
@@ -679,7 +686,7 @@ fn balance_op(token: &str, account: &str, kind: &str, amount: f64) -> Request<Bo
 async fn the_equity_curve_matches_the_broker_at_every_row() {
     let state = state().await;
     let token = login(&state).await;
-    let (status, created) = create(&state, &token, lab_limits(json!({}))).await;
+    let (status, created) = create(&state, &token, free(lab_limits(json!({})))).await;
     assert_eq!(status, StatusCode::OK, "{created}");
     let id = created["id"].as_str().expect("id").to_owned();
 
@@ -1046,4 +1053,97 @@ async fn a_close_before_a_reset_stays_in_the_old_period() {
         .find(|(kind, _)| kind == "reset")
         .expect("reset row");
     assert_eq!(reset_row.1, 1, "{rows:?}");
+}
+
+/// 52.3: the account's cost model is what a fill pays, on both sides of the
+/// round trip, and a patch reaches the live broker.
+#[tokio::test]
+async fn the_cost_model_costs_the_fill_exactly_and_a_patch_changes_it() {
+    let state = state().await;
+    let token = login(&state).await;
+    let (status, created) = create(&state, &token, {
+        let mut payload = lab_limits(json!({}));
+        payload["accounting"] = json!("hedging");
+        payload
+    })
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["id"].as_str().expect("id").to_owned();
+
+    quote(&state, "EURUSD", 1.0999, 1.1000);
+    let first = body(call(&state, order(&token, "k1", &id, "EURUSD", 1.0)).await).await;
+    let fill = first["order"]["filled_price"].as_f64().expect("fill price");
+    // The ask, plus 0.6 pip of the 1.2-pip spread and 0.3 pip of slippage.
+    assert!((fill - 1.10009).abs() < 1e-9, "{first}");
+
+    let positions = body(
+        call(
+            &state,
+            account_request(
+                &token,
+                Method::GET,
+                &format!("/api/trading/accounts/{id}/positions"),
+                None,
+                &id,
+            ),
+        )
+        .await,
+    )
+    .await;
+    let position = positions["positions"][0]["id"]
+        .as_str()
+        .expect("position id")
+        .to_owned();
+    ocd::paper::tick(&state, "EURUSD", 1.0950, 1.0951, 2_000).await;
+    let closed = call(
+        &state,
+        account_request(
+            &token,
+            Method::POST,
+            &format!("/api/trading/positions/{position}/close"),
+            Some(json!({})),
+            &id,
+        ),
+    )
+    .await;
+    assert_eq!(closed.status(), StatusCode::OK, "{:?}", body(closed).await);
+
+    // −51.8 pips (spread and slippage on both sides) and 14 of commission.
+    let balance = body(
+        call(
+            &state,
+            account_request(
+                &token,
+                Method::GET,
+                &format!("/api/trading/accounts/{id}/balance"),
+                None,
+                &id,
+            ),
+        )
+        .await,
+    )
+    .await;
+    let money = balance["balance"]["balance"].as_f64().expect("balance");
+    assert!((money - 9_468.0).abs() < 0.01, "{balance}");
+
+    // A free model is live for the next fill, without a restart.
+    let mut patch = request(
+        Method::PATCH,
+        &format!("/api/accounts/{id}"),
+        Some(json!({ "costModel": {} })),
+        Some(&token),
+    );
+    patch
+        .headers_mut()
+        .insert("x-ocd-account", id.parse().expect("header"));
+    let patched = call(&state, patch).await;
+    assert_eq!(
+        patched.status(),
+        StatusCode::OK,
+        "{:?}",
+        body(patched).await
+    );
+    quote(&state, "EURUSD", 1.0999, 1.1000);
+    let second = body(call(&state, order(&token, "k2", &id, "EURUSD", 1.0)).await).await;
+    assert_eq!(second["order"]["filled_price"], 1.1000, "{second}");
 }

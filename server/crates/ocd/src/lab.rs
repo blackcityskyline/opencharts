@@ -16,58 +16,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{accounts::StoredAccount, auth::ApiError, now_seconds};
 
-/// A hundredth of a pip, so a cost model compares exactly.
-pub const PIP: f64 = 1e-4;
+pub use oc_core::broker::{CostModel, PIP};
 
 /// `kind` and `status` are fixed sets: the columns decide behaviour, so a free
 /// string would be a setting nothing reads.
 pub const KINDS: [&str; 3] = ["human", "agent", "strategy"];
 pub const STATUSES: [&str; 3] = ["active", "paused", "finished"];
-
-/// What one fill costs (52.3 reads this). `spread` is `fixed` (the pips below)
-/// or `archive` (the spread of the bar being filled against).
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
-pub struct CostModel {
-    pub spread: String,
-    pub spread_pips: f64,
-    pub commission_per_lot: f64,
-    pub swap: bool,
-    pub slippage_pips: f64,
-}
-
-impl Default for CostModel {
-    fn default() -> Self {
-        Self {
-            spread: "fixed".to_owned(),
-            spread_pips: 0.0,
-            commission_per_lot: 0.0,
-            swap: true,
-            slippage_pips: 0.0,
-        }
-    }
-}
-
-impl CostModel {
-    pub fn check(&self) -> Result<(), String> {
-        if self.spread != "fixed" && self.spread != "archive" {
-            return Err(format!(
-                "`costModel.spread` must be fixed or archive, not {:?}",
-                self.spread
-            ));
-        }
-        for (name, value) in [
-            ("spreadPips", self.spread_pips),
-            ("commissionPerLot", self.commission_per_lot),
-            ("slippagePips", self.slippage_pips),
-        ] {
-            if !value.is_finite() || value < 0.0 {
-                return Err(format!("`costModel.{name}` must be zero or positive"));
-            }
-        }
-        Ok(())
-    }
-}
 
 /// The hours a lab account may trade, as UTC `HH:MM` (`from` inclusive, `to`
 /// exclusive; `to` before `from` crosses midnight).
