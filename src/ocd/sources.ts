@@ -39,6 +39,18 @@ export interface Source {
   updatedAt: number;
   /** Terminal ids (`ctrader:EURUSD`); empty means the kind's defaults (50.9). */
   symbols: string[];
+  /** Server seconds of the newest tick on this source (53.5); null = none. */
+  lastTick?: number | null;
+}
+
+/** "tick 4 s ago", "no tick yet": the Sources page's last-tick line (53.5). */
+export function lastTickLabel(lastTick: number | null | undefined, now = Date.now()): string {
+  if (lastTick == null) return "no tick yet";
+  const seconds = Math.max(0, Math.round(now / 1_000 - lastTick));
+  if (seconds < 5) return "tick now";
+  if (seconds < 60) return `tick ${seconds} s ago`;
+  const minutes = Math.floor(seconds / 60);
+  return minutes < 60 ? `tick ${minutes} min ago` : `tick ${Math.floor(minutes / 60)} h ago`;
 }
 
 /** One row of `/api/symbols`, cut to what the symbol picker reads. */

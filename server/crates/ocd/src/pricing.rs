@@ -892,6 +892,11 @@ impl Pricing {
                 line = tokio::time::timeout(self.heartbeat, feed.recv()) => match line {
                     Ok(Some(Ok(line))) => {
                         if let Some(tick) = self.source.parse(&line) {
+                            // The row id when this feed came from one (53.5):
+                            // two cTrader accounts share `ctrader:EURUSD`.
+                            self.state.record_tick(
+                                self.row.as_deref().unwrap_or(self.source.id().venue()),
+                            );
                             // Ticks carry the terminal id; native names are
                             // not unique across venues (`BTCUSDT`).
                             self.state.announce(ServerEvent::Tick {
@@ -1244,6 +1249,7 @@ mod tests {
         let mut events = state.subscribe();
         let mut bus = state.ticks().subscribe();
         let ticks = state.ticks().clone();
+        let watched = state.clone();
         let (source, first, _second) = fake();
         let calls = source.calls.clone();
 
@@ -1282,6 +1288,9 @@ mod tests {
         .await
         .expect("tick in time");
         assert_eq!(ticks.latest("EURUSD").expect("tick").bid, 1.1);
+        // 53.5 — OANDA ticks are bare (`EURUSD`), so the clock is keyed by the
+        // venue, not by splitting the instrument.
+        assert!(watched.last_tick("oanda").is_some());
 
         // Dropping the sender closes the feed, as a dropped connection would.
         drop(first);

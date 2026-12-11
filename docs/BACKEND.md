@@ -478,6 +478,38 @@ hash is re-checked, each attachment in the store is re-hashed when the store is
 present, and every database is opened for `integrity_check` and counts. Run it
 after a pull and before a restore.
 
+### Liveness and outages (53.5)
+
+Two tasks in `src/liveness.rs`, both started by `main`; neither touches a
+request path.
+
+- **Heartbeat.** Once a minute, `GET` the URL in `oc_watch.heartbeatUrl` (for
+  example a healthchecks.io ping URL; empty is off). A failing beat is one
+  `warn!` line and nothing else: the loop never retries early, so a dead
+  endpoint cannot slow the server. A URL that is not `http(s)` is refused with
+  a log line.
+- **Source outage.** Every five seconds, each enabled source's newest tick
+  (`AppState::last_tick(row.id)`, written in memory by the pricing feed under
+  the registry row id, or the venue when the feed came from the environment) is
+  compared with `oc_watch.sourceTimeoutSeconds` (default 120, non-positive means
+  the default). Keying by row, not by the tick's symbol, is what lets two
+  cTrader accounts and bare OANDA ids (`EURUSD`) be told apart. Silence past the window sends one message through every configured
+  channel (`binance: no tick for 3 min`) and the first tick afterwards sends one
+  recovery (`binance: ticks are back`). The set of namespaces already reported
+  is the state, so a silent source does not flood the chat once per poll; a
+  recovery needs two consecutive polls with a tick, so a feed flapping around
+  the window does not send a message pair per cycle. A row that is disabled or
+  deleted while down leaves no state and no recovery. A heartbeat URL is the
+  credential of a ping service, so its path is never logged: only the host and
+  the failure class.
+
+`oc_watch` is an ordinary kv row (`GET`/`PUT /api/kv/oc_watch`), so Settings →
+Notifications owns it and a change applies on the next poll. Writing it needs
+the `admin` scope (`api_tokens::required_scope`), unlike other kv keys: a
+journal token minted for a phone must not be able to repoint the heartbeat. `GET /api/sources`
+carries `lastTick` per row (server seconds, `null` when none since start), which
+is what the Sources page's "tick 4 s ago / no tick yet" line reads.
+
 The restored directory is what the box's `OCD_DATA_DIR`/`OCD_DB` and
 `OCD_MASTER_KEY_FILE` point at: `ocd.sqlite` plus `master.key`, so the server
 starts on it and decrypts every stored credential. The key file fetched at pull

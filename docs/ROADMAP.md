@@ -2222,7 +2222,7 @@ reachable from the box. So the laptop **pulls**; the box never pushes. No new de
   The Settings screen shows "last backup" from `/api/admin/backup/status` (time and size, or a
   red "no backup for N days" past 3 days). Tests: the status endpoint reports a snapshot's
   age; the red state appears past the threshold. — `docs(ops): backups and the restore drill`
-- [ ] **53.5** Liveness. `ocd` sends a heartbeat (HTTPS GET, once a minute) to a URL the owner
+- [x] **53.5** Liveness. `ocd` sends a heartbeat (HTTPS GET, once a minute) to a URL the owner
   sets in Settings → Notifications (a dead-man's-switch service such as healthchecks.io,
   chosen by him; empty means off), so silence of the box is noticed from outside; and it
   pushes a Telegram/Web Push message when a data source stays disconnected for more than a

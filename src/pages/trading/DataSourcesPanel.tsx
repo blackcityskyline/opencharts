@@ -19,6 +19,7 @@ import {
   emptyFields,
   listSourceKinds,
   listSources,
+  lastTickLabel,
   listSymbols,
   patchSource,
   testSource,
@@ -415,6 +416,11 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
                   <span className="text-[10px] text-muted-foreground">{source.kind}</span>
                   {source.environment && (
                     <span className="text-[10px] text-muted-foreground">· {source.environment}</span>
+                  )}
+                  {source.enabled && (
+                    <span className="text-[10px] text-muted-foreground">
+                      · {lastTickLabel(source.lastTick)}
+                    </span>
                   )}
                   {!source.enabled && (
                     <span className="text-[10px] text-amber-500">· disabled</span>

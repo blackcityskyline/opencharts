@@ -90,9 +90,10 @@ describe("server alerts", () => {
     vi.stubEnv("VITE_OCD", "1");
     rerender(<NotificationTest />);
     await userEvent.click(screen.getByRole("button", { name: "Send test notification" }));
-    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
-    const [url] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe("/api/notify/test");
+    const calls = fetchMock.mock.calls as unknown as Array<[string]>;
+    await waitFor(() =>
+      expect(calls.map(([url]) => String(url))).toContain("/api/notify/test"),
+    );
   });
 
   it("fetches the log only in an ocd build", async () => {

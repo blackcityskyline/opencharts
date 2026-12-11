@@ -22,6 +22,7 @@ pub mod journal_import;
 pub mod kv;
 pub mod lab;
 pub mod lab_api;
+pub mod liveness;
 pub mod manager;
 pub mod market;
 pub mod mcp;
@@ -148,6 +149,10 @@ pub struct AppState {
     notifiers: Arc<Vec<Arc<dyn Notifier>>>,
     events: broadcast::Sender<ServerEvent>,
     ticks: TickBus,
+    /// Receive time of the newest tick, per source namespace (`oanda:`), for
+    /// the outage monitor and the Sources page (53.5). In memory: a restart
+    /// starts the clock again, which is what a liveness signal is.
+    tick_times: Arc<Mutex<HashMap<String, i64>>>,
     /// The archive set, its job queue and the per-source budgets (38.5).
     archive: Arc<archive::ArchiveService>,
     /// `OCD_SESSIONS`, before the kv override is applied at read time.
@@ -265,6 +270,7 @@ impl AppState {
             notifiers: Arc::new(Vec::new()),
             events,
             ticks: TickBus::default(),
+            tick_times: Arc::new(Mutex::new(HashMap::new())),
             archive: Arc::new(archive::ArchiveService::new(
                 archive::BackfillConfig::default(),
             )),
@@ -554,6 +560,27 @@ impl AppState {
 
     pub fn ticks(&self) -> &TickBus {
         &self.ticks
+    }
+
+    /// Note that `key` ticked, for the outage monitor (53.5). `key` is the
+    /// registry row id when the feed came from one, otherwise the venue: a
+    /// tick id alone cannot name the row (`ctrader:EURUSD` is every cTrader
+    /// account at once).
+    pub fn record_tick(&self, key: &str) {
+        self.tick_times
+            .lock()
+            .expect("tick times lock")
+            .insert(key.to_owned(), crate::now_seconds());
+    }
+
+    /// When the newest tick of `key` arrived, in the server's seconds. `None`
+    /// means no tick since this process started.
+    pub fn last_tick(&self, key: &str) -> Option<i64> {
+        self.tick_times
+            .lock()
+            .expect("tick times lock")
+            .get(key)
+            .copied()
     }
 
     pub(crate) fn set_state(&self, source: SourceId, state: LinkState) {

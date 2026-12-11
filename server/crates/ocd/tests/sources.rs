@@ -990,3 +990,37 @@ async fn a_symbol_list_is_stored_and_an_unknown_name_is_refused_with_its_nearest
     let body = text(response).await;
     assert!(body.contains("at most 200"), "{body}");
 }
+
+/// 53.5 — `/api/sources` carries the newest tick per row, so the Sources page
+/// can say "tick 4 s ago" or "no tick yet" without a second request.
+#[tokio::test]
+async fn the_list_carries_the_last_tick_time_per_source() {
+    let (state, _store) = state().await;
+    let token = login(&state).await;
+    let (status, binance) = create(
+        &state,
+        &token,
+        json!({"kind": "binance", "label": "Binance"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let id = binance["id"].as_str().expect("id").to_owned();
+
+    let list = || async {
+        let body = text(
+            call(
+                &state,
+                request(Method::GET, "/api/sources", None, Some(&token)),
+            )
+            .await,
+        )
+        .await;
+        serde_json::from_str::<Value>(&body).expect("list")
+    };
+    let before = list().await;
+    assert!(before[0]["lastTick"].is_null(), "{before}");
+
+    state.record_tick(&id);
+    let after = list().await;
+    assert!(after[0]["lastTick"].is_i64(), "{after}");
+}

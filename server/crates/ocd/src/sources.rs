@@ -422,6 +422,9 @@ pub struct SourceView {
     pub updated_at: i64,
     /// Empty means the kind's defaults (50.9); otherwise the row's own set.
     pub symbols: Vec<String>,
+    /// Server seconds of the newest tick on this row's namespace (53.5);
+    /// `None` means none since the process started.
+    pub last_tick: Option<i64>,
 }
 
 impl From<SourceRow> for SourceView {
@@ -436,6 +439,7 @@ impl From<SourceRow> for SourceView {
             has_secret: row.secret_id.is_some(),
             updated_at: row.updated_at,
             symbols: row.symbols,
+            last_tick: None,
         }
     }
 }
@@ -767,7 +771,15 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<SourceView>>
     let rows = rows(&state.pool, &owner())
         .await
         .map_err(ApiError::internal)?;
-    Ok(Json(rows.into_iter().map(SourceView::from).collect()))
+    Ok(Json(
+        rows.iter()
+            .map(|row| {
+                let mut view = SourceView::from(row.clone());
+                view.last_tick = state.last_tick(&row.id);
+                view
+            })
+            .collect(),
+    ))
 }
 
 /// `GET /api/sources/kinds`: the declarations the generic form renders.

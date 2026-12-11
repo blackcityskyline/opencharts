@@ -36,6 +36,7 @@ import { PlansSettings } from "../../components/trading/PlansSettings.tsx";
 import { cn } from "../../lib/utils.ts";
 import { CHART_THEMES, chartThemeFor, type ChartColors } from "./constants.ts";
 import { BackupStatus } from "./BackupStatus.tsx";
+import { WatchForm } from "./WatchForm.tsx";
 import { DataSourcesTab } from "./DataSourcesPanel.tsx";
 
 // ── Chart Settings dialog ─────────────────────────────────────────────────────
@@ -541,6 +542,7 @@ export function NotificationTest() {
           </p>
         )}
       </div>
+      <WatchForm />
     </div>
   );
 }

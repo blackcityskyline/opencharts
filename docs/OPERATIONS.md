@@ -430,3 +430,25 @@ Once a quarter, on the laptop, with the box untouched:
       stored credentials decrypt (the form says `ok`, not `auth failed`).
 - [ ] Delete `/tmp/ocd-drill-<date>`; the drill never touches the box or the
       live data directory.
+
+## 11. Liveness
+
+The box tells an outside service it is alive, and tells the owner when a feed
+goes quiet. Both are configured in Settings → Notifications and stored as the
+`oc_watch` kv row; nothing is an environment variable.
+
+1. Create a check on the dead-man's-switch service the owner chose (for
+   example healthchecks.io, period one minute, grace a few minutes) and copy
+   its ping URL.
+2. Settings → Notifications → Heartbeat URL: paste `https://hc-ping.com/…`,
+   Save. `ocd` GETs it once a minute. Empty is off. A wrong URL is a log line,
+   not a stalled server.
+3. Same form: "Tell me when a source has not ticked for N minutes" (default 2).
+   A silent source sends one Telegram/Web Push message, and one more when its
+   ticks return — not one per check. Settings → Data → Sources shows
+   "tick 4 s ago" or "no tick yet" per source; a red-ish `unreachable` status
+   there means the credential or the venue, not the heartbeat.
+
+If the outside check turns red, the box or its network is down; that is what the
+heartbeat is for. If it stays green while a chart is frozen, the box is alive
+and a feed is down — the outage message (or the Sources page) says which.

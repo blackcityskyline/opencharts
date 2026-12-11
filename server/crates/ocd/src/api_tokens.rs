@@ -327,6 +327,10 @@ pub(crate) fn required_scope(method: &Method, path: &str) -> &'static str {
         "read"
     } else if *method == Method::GET || *method == Method::HEAD {
         "read"
+    } else if path == "/kv/oc_watch" {
+        // 53.5: the heartbeat URL and the silence window are an admin setting,
+        // not something a journal token minted for a phone may repoint.
+        "admin"
     } else if path.starts_with("/kv") {
         "journal"
     } else {
@@ -445,6 +449,7 @@ mod tests {
             "journal"
         );
         assert_eq!(required_scope(&Method::PUT, "/kv/x"), "journal");
+        assert_eq!(required_scope(&Method::PUT, "/kv/oc_watch"), "admin");
         assert_eq!(required_scope(&Method::DELETE, "/kv/x"), "journal");
         assert_eq!(required_scope(&Method::POST, "/accounts"), "trade");
     }
