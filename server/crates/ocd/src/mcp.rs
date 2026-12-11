@@ -370,6 +370,9 @@ async fn execute(
 ) -> Result<Value, ApiError> {
     let reply = match name {
         "stats_query" => stats_query(state, args).await?,
+        "stats_describe" => Reply::Data(crate::stats_registry::describe(state, token).await?),
+        "metric_define" => Reply::Data(crate::stats_registry::metric_define(state, args).await?),
+        "stats_saved" => Reply::Data(crate::stats_registry::saved(state, args).await?),
         "candles_get" => candles_get(state, args).await?,
         "symbols_search" => symbols_search(state, args).await?,
         "sessions_list" => sessions_list(state).await?,
@@ -508,7 +511,10 @@ fn truncate_strings(value: &mut Value, limit: usize) {
 async fn stats_query(state: &AppState, args: &Value) -> Result<Reply, ApiError> {
     let body: stats::QueryBody =
         serde_json::from_value(args.clone()).map_err(|error| bad(error.to_string()))?;
-    let report = stats::run(state, body).await?;
+    // The same budget the HTTP route uses: a read token cannot hold a scan.
+    let report = state
+        .within_query_budget(async { stats::run(state, body).await })
+        .await?;
     let value = serde_json::to_value(report).map_err(ApiError::internal)?;
     Ok(Reply::Data(value))
 }
@@ -904,13 +910,38 @@ pub(crate) fn stats_schema() -> Value {
                     "exclude_days": { "type": "array", "items": { "type": "string" }, "description": "YYYY-MM-DD dates to skip, e.g. high-impact event days" }
                 }
             },
-            "metric": { "type": "string", "enum": ["range","true_range","open_to_close","high_from_open","low_from_open","abs_return","volume"] },
-            "unit": { "type": "string", "enum": ["price","ticks","pips","percent"] },
+            "metric": { "type": "string", "description": "One of range, true_range, open_to_close, high_from_open, low_from_open, abs_return, volume — or a named metric from stats_describe" },
+            "unit": { "type": "string", "enum": ["price","ticks","pips","percent"], "description": "Defaults to the named metric's unit, else price" },
             "group_by": { "type": "string", "enum": ["session_hour","clock_hour","weekday","month","day","symbol"] },
-            "aggregates": { "type": "array", "items": { "type": "string", "enum": ["count","min","max","mean","median","p10","p25","p75","p90","stddev"] } },
+            "aggregates": { "type": "array", "items": { "type": "string", "enum": ["count","min","max","mean","median","p10","p25","p75","p90","stddev"] }, "description": "Defaults to the named metric's aggregates, else count/min/max/mean/median" },
             "with_days": { "type": "boolean", "description": "Add the dates behind min and max" }
         }),
         json!(["symbols", "from", "to"]),
+    )
+}
+
+pub(crate) fn metric_define_schema() -> Value {
+    object(
+        json!({
+            "name": { "type": "string", "description": "Identifier; cannot shadow a built-in metric" },
+            "description": { "type": "string" },
+            "metric": { "type": "string", "enum": oc_core::stats::Metric::NAMES },
+            "unit": { "type": "string", "enum": oc_core::stats::Unit::NAMES, "description": "Default price" },
+            "aggregates": { "type": "array", "items": { "type": "string", "enum": oc_core::stats::Aggregate::NAMES }, "description": "Default [\"mean\"]" }
+        }),
+        json!(["name", "metric"]),
+    )
+}
+
+pub(crate) fn stats_saved_schema() -> Value {
+    object(
+        json!({
+            "action": { "type": "string", "enum": ["list", "save", "run", "remove"], "description": "Default list" },
+            "name": { "type": "string", "description": "The saved query's name" },
+            "description": { "type": "string" },
+            "query": { "type": "object", "description": "A complete stats_query body, validated before it is stored" }
+        }),
+        json!([]),
     )
 }
 
@@ -1294,7 +1325,7 @@ mod tests {
         // 51.1: the list lives in `capabilities.rs`; this only pins what
         // `tools/list` shows on top of it.
         let tools = capabilities::all();
-        assert_eq!(tools.len(), 20);
+        assert_eq!(tools.len(), 23);
         for tool in &tools {
             let schema = (tool.input_schema)();
             assert_eq!(schema["type"], "object", "{}", tool.name);

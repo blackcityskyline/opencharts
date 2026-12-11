@@ -40,6 +40,7 @@ pub mod sessions;
 pub mod source;
 pub mod sources;
 pub mod stats;
+pub mod stats_registry;
 pub mod trading;
 pub mod trading_api;
 pub mod webpush;

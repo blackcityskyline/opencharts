@@ -790,6 +790,41 @@ arguments to one user message: `review_trade(trade_id)`,
 - The prompts are text, not code: they tell the client which tool to call and
   what to answer, and every number still comes from a tool result.
 
+### Self-describing statistics (51.4)
+
+`server/crates/ocd/src/stats_registry.rs` adds three tools:
+
+- `stats_describe` (`read`) returns what the two statistics engines understand:
+  for `stats_query` the dimensions (`session_hour` needs a session, then
+  `clock_hour`, `weekday`, `month`, `day`, `symbol`), the primitive metrics and
+  what each measures, the units (including the pip convention), the
+  aggregates and the filters, plus `limits.cells`; for `journal_stats` the
+  `group_by` values, the measure names and the filters. The lists are arrays in
+  the module and a unit test compares them with `Metric::NAMES`,
+  `Unit::NAMES`, `Aggregate::NAMES`, `journal_api::GROUPS` and the serialised
+  `journal_stats::Stats` keys, so they cannot drift.
+- `metric_define` (`journal`) stores a named metric: a measure over the
+  existing primitives, `{metric, unit, aggregates}`, with a description. The
+  same `Metric::parse`/`Unit::parse`/`Aggregate::parse` that validate a query
+  validate it, so an invalid expression fails with the query's own message. The
+  name must be an identifier and cannot shadow a primitive, so resolution is
+  unambiguous. `stats_query` accepts the name in `metric`; an explicit `unit`
+  or `aggregates` still wins, otherwise the named metric's are used. No new
+  code is needed per question; only a genuinely new primitive (a measure over
+  raw data) is one function in `oc_core::stats`.
+- `stats_saved` (`journal`) stores, lists, runs and removes named
+  `stats_query` bodies (`london_open_volatility`). A body is validated by
+  `stats::spec_of` — the function the query itself uses — before it is stored,
+  including the symbol universe and the session ids, so a typo fails at save
+  time; a symbol or session removed later fails at run time with the same clear
+  error a direct query gives. `action: "run"` executes it through the same
+  budget and returns the report with `saved` naming it.
+
+A metric or saved query is a row, never SQL: the only strings stored are enum
+values that the parsers accept, and the identifier check refuses spaces,
+semicolons and a leading digit. Nothing in the table is interpolated into a
+statement.
+
 ## Alert engine
 
 Source of truth for line alerts is the drawing itself (`alertEnabled` on a

@@ -413,8 +413,9 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
     // Every tool, with a schema, and a deterministic order.
     let listed = mcp(&state, &full, rpc(6, "tools/list", json!({}))).await;
     let tools = listed["result"]["tools"].as_array().expect("tools");
-    // 52.6 added seven lab tools; this token carries `read` and `journal`.
-    assert_eq!(tools.len(), 17, "{listed}");
+    // 52.6 added seven lab tools, 51.4 three statistics tools; this token
+    // carries `read` and `journal`.
+    assert_eq!(tools.len(), 20, "{listed}");
     for tool in tools {
         assert!(tool["inputSchema"].is_object(), "{tool}");
         // 51.1: no `outputSchema` in `tools/list` — replies are content blocks,
@@ -429,11 +430,17 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
         let annotations = &tool["annotations"];
         let writes = matches!(
             name,
-            "alerts_create" | "alerts_delete" | "lab_create" | "lab_finish" | "lab_clone"
+            "alerts_create"
+                | "alerts_delete"
+                | "lab_create"
+                | "lab_finish"
+                | "lab_clone"
+                | "metric_define"
+                | "stats_saved"
         );
         assert_eq!(annotations["readOnlyHint"], json!(!writes), "{name}");
         assert_eq!(annotations["openWorldHint"], json!(false), "{name}");
-        let destructive = matches!(name, "alerts_delete" | "lab_finish");
+        let destructive = matches!(name, "alerts_delete" | "lab_finish" | "stats_saved");
         assert_eq!(annotations["destructiveHint"], json!(destructive), "{name}");
         let idempotent = !matches!(
             name,
@@ -455,11 +462,13 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
         .iter()
         .filter_map(|tool| tool["name"].as_str())
         .collect();
-    assert_eq!(read_names.len(), 7, "{read_list}");
+    assert_eq!(read_names.len(), 8, "{read_list}");
+    assert_eq!(read_names[1], "stats_describe");
     assert!(!read_names.contains(&"journal_get"));
     assert!(!read_names.contains(&"alerts_create"));
+    assert!(!read_names.contains(&"metric_define"));
 
-    // A `trade` token also sees the three trade-scoped lab tools: 20 in all.
+    // A `trade` token also sees the three trade-scoped lab tools: 23 in all.
     let trading = mint(&state, "bot", json!(["read", "journal", "trade"])).await;
     let trade_list = mcp(&state, &trading, rpc(8, "tools/list", json!({}))).await;
     let trade_names: Vec<&str> = trade_list["result"]["tools"]
@@ -468,7 +477,7 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
         .iter()
         .filter_map(|tool| tool["name"].as_str())
         .collect();
-    assert_eq!(trade_names.len(), 20, "{trade_list}");
+    assert_eq!(trade_names.len(), 23, "{trade_list}");
     assert!(trade_names.contains(&"lab_create") && trade_names.contains(&"lab_finish"));
 
     // 51.1 — every row in the registry has a dispatch arm: an empty argument
@@ -558,6 +567,196 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
 
     let journal = data(&tool(&state, &full, "journal_stats", json!({})).await);
     assert!(journal.as_object().is_some(), "{journal}");
+
+    // 51.4 — the engine describes itself, and a named metric is data: it is
+    // validated by the query's own parsers and resolves to the same report as
+    // the hand-written query.
+    let window = json!({
+        "symbols": ["EURUSD"],
+        "from": "2026-03-23",
+        "to": "2026-03-24",
+        "timezone": "Europe/London",
+        "group_by": "clock_hour",
+        "metric": "range",
+        "unit": "pips",
+        "aggregates": ["mean", "p90"],
+    });
+    let inline = data(&tool(&state, &full, "stats_query", window.clone()).await);
+    assert!(!inline["groups"].as_array().expect("groups").is_empty());
+
+    let described = data(&tool(&state, &read, "stats_describe", json!({})).await);
+    let metric_names = |payload: &Value| -> Vec<String> {
+        payload["price"]["metrics"]
+            .as_array()
+            .expect("metrics")
+            .iter()
+            .filter_map(|row| row["name"].as_str().map(str::to_owned))
+            .collect()
+    };
+    assert_eq!(
+        metric_names(&described),
+        vec![
+            "range",
+            "true_range",
+            "open_to_close",
+            "high_from_open",
+            "low_from_open",
+            "abs_return",
+            "volume"
+        ],
+        "{described}"
+    );
+    assert_eq!(described["price"]["limits"]["cells"], 10_000);
+    assert!(described["journal"]["group_by"]
+        .as_array()
+        .expect("group_by")
+        .contains(&json!("tag")));
+    assert_eq!(described["metrics"], json!([]), "{described}");
+
+    let defined = data(
+        &tool(
+            &state,
+            &full,
+            "metric_define",
+            json!({
+                "name": "london_range",
+                "description": "Mean London range in pips",
+                "metric": "range",
+                "unit": "pips",
+                "aggregates": ["mean", "p90"],
+            }),
+        )
+        .await,
+    );
+    assert_eq!(defined["defined"], "london_range", "{defined}");
+    let described = data(&tool(&state, &full, "stats_describe", json!({})).await);
+    assert_eq!(described["metrics"][0]["name"], "london_range");
+    assert_eq!(described["metrics"][0]["unit"], "pips");
+    assert_eq!(
+        described["metrics"][0]["aggregates"],
+        json!(["mean", "p90"])
+    );
+
+    // The named metric needs no unit or aggregates of its own at query time.
+    let mut named_window = window.clone();
+    named_window["metric"] = json!("london_range");
+    named_window["unit"] = Value::Null;
+    named_window["aggregates"] = Value::Null;
+    let named = data(&tool(&state, &full, "stats_query", named_window).await);
+    assert_eq!(named["unit"], "pips", "{named}");
+    assert_eq!(named["groups"], inline["groups"], "{named}");
+
+    // An invalid expression is refused with the parser's message, and a name
+    // cannot shadow a primitive or smuggle a statement.
+    let refused = tool(
+        &state,
+        &full,
+        "metric_define",
+        json!({ "name": "bad_metric", "metric": "range; DROP TABLE trades" }),
+    )
+    .await;
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    let message = refused["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text");
+    assert!(message.contains("unknown metric"), "{message}");
+    let shadow = tool(
+        &state,
+        &full,
+        "metric_define",
+        json!({ "name": "range", "metric": "range" }),
+    )
+    .await;
+    assert_eq!(shadow["result"]["isError"], true, "{shadow}");
+    let statement = tool(
+        &state,
+        &full,
+        "metric_define",
+        json!({ "name": "x; DELETE FROM trades", "metric": "range" }),
+    )
+    .await;
+    assert_eq!(statement["result"]["isError"], true, "{statement}");
+
+    // A saved query is validated by the same function that would run it.
+    let saved = data(
+        &tool(
+            &state,
+            &full,
+            "stats_saved",
+            json!({ "action": "save", "name": "london_open_volatility", "description": "Clock-hour range", "query": window }),
+        )
+        .await,
+    );
+    assert_eq!(saved["saved"], "london_open_volatility", "{saved}");
+    let listed = data(&tool(&state, &full, "stats_saved", json!({ "action": "list" })).await);
+    assert_eq!(listed["saved"][0]["name"], "london_open_volatility");
+    assert_eq!(listed["saved"][0]["query"]["unit"], "pips");
+    let ran = data(
+        &tool(
+            &state,
+            &full,
+            "stats_saved",
+            json!({ "action": "run", "name": "london_open_volatility" }),
+        )
+        .await,
+    );
+    assert_eq!(ran["saved"], "london_open_volatility");
+    assert_eq!(ran["groups"], inline["groups"], "{ran}");
+    let missing = tool(
+        &state,
+        &full,
+        "stats_saved",
+        json!({ "action": "run", "name": "nope" }),
+    )
+    .await;
+    assert_eq!(missing["result"]["isError"], true, "{missing}");
+    let backwards = tool(
+        &state,
+        &full,
+        "stats_saved",
+        json!({
+            "action": "save",
+            "name": "backwards",
+            "query": {
+                "symbols": ["EURUSD"],
+                "from": "2026-03-24",
+                "to": "2026-03-23",
+                "group_by": "clock_hour",
+                "metric": "range"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(backwards["result"]["isError"], true, "{backwards}");
+    assert!(backwards["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text")
+        .contains("`to` must be after `from`"));
+    let removed = data(
+        &tool(
+            &state,
+            &full,
+            "stats_saved",
+            json!({ "action": "remove", "name": "london_open_volatility" }),
+        )
+        .await,
+    );
+    assert_eq!(removed["removed"], "london_open_volatility");
+    let listed = data(&tool(&state, &full, "stats_saved", json!({ "action": "list" })).await);
+    assert_eq!(listed["saved"], json!([]));
+
+    // The read token may describe but not define.
+    let refused_define = mcp(
+        &state,
+        &read,
+        rpc(
+            37,
+            "tools/call",
+            json!({ "name": "metric_define", "arguments": { "name": "x", "metric": "range" } }),
+        ),
+    )
+    .await;
+    assert_eq!(refused_define["error"]["code"], -32001, "{refused_define}");
 
     let attachment = tool(&state, &full, "attachment_get", json!({ "id": "a-1" })).await;
     assert_eq!(

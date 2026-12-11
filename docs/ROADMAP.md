@@ -2028,7 +2028,7 @@ registry (44.1), so a capability is declared once.
   Each prompt only references tools and resources the token may use. Tests: `prompts/list`
   and `prompts/get` return valid messages; a prompt naming a tool above the token's scope is
   not listed. — `feat(ocd): mcp prompts`
-- [ ] **51.4** Aggregates without new code per question. Owner asked whether every aggregate
+- [x] **51.4** Aggregates without new code per question. Owner asked whether every aggregate
   must be coded in advance: no. `stats_describe` returns the dimensions (hour, weekday,
   session, symbol, tag, account, direction, month, R bucket, …), the measures (count, win rate,
   average R, expectancy, profit factor, drawdown, MAE, MFE, volatility measures) and the filters

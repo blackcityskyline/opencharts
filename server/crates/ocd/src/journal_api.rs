@@ -480,7 +480,7 @@ pub async fn get_trade(
     }))
 }
 
-const GROUPS: [&str; 8] = [
+pub(crate) const GROUPS: [&str; 8] = [
     "tag", "session", "weekday", "hour", "symbol", "setup", "account", "month",
 ];
 
