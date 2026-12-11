@@ -1,0 +1,263 @@
+//! 53.3 — the full round trip: the box snapshots itself, the laptop pulls it
+//! through the same fake `ssh` the pull tests use, restores it, and the
+//! restored data directory opens with the server's own key and secret store.
+//!
+//! The "restored server starts" half is `db::open` + `SecretStore::from_file`
+//! on the restored directory, which is exactly what `run()` does at boot after
+//! `Config::from_env`; spawning a server and a port in CI would add nothing.
+
+use std::{
+    fs,
+    future::Future,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+
+use ocd::secrets::SecretStore;
+
+/// `OCD_DB` and `OCD_DATA_DIR` are process-wide and the fake `ssh` inherits
+/// them, so the two tests that set them take turns.
+static ENV: Mutex<()> = Mutex::new(());
+
+const KEY: [u8; 32] = [7; 32];
+const PASSPHRASE: &str = "a long passphrase for the laptop";
+
+fn temp(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("ocd-roundtrip-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("temp dir");
+    dir
+}
+
+fn run<F: Future>(future: F) -> F::Output {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime")
+        .block_on(future)
+}
+
+/// A fake ssh that ignores the host and runs the command locally: the pull's
+/// argv is unchanged, the box binary really runs.
+fn fake_ssh(root: &Path) -> PathBuf {
+    let path = root.join("ssh");
+    fs::write(&path, "#!/bin/sh\nshift\nexec sh -c \"$*\"\n").expect("script");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("mode");
+    path
+}
+
+async fn seed(path: &Path) -> String {
+    let pools = ocd::db::open(path).await.expect("the box's database");
+    let pool = pools.write.clone();
+    sqlx::query(
+        "INSERT INTO trades (id, symbol, side, opened_at, status, tick_size, lots_total,
+         entry_avg, source, created_at, updated_at)
+         VALUES ('t1', 'EURUSD', 'buy', 1, 'closed', '0.00001', 1, 108000, 'manual', 1, 2)",
+    )
+    .execute(&pool)
+    .await
+    .expect("trade");
+    sqlx::query("INSERT INTO notes (id, trade_id, ts, body_md) VALUES ('n1', 't1', 3, 'ok')")
+        .execute(&pool)
+        .await
+        .expect("note");
+    sqlx::query(
+        "INSERT INTO attachments (id, trade_id, kind, path, mime, bytes)
+         VALUES ('a1', 't1', 'upload', 'attachments/2026/12/shot.png', 'image/png', 9)",
+    )
+    .execute(&pool)
+    .await
+    .expect("attachment");
+    sqlx::query(
+        "INSERT INTO sources (id, kind, label, created_at, updated_at)
+         VALUES ('s1', 'oanda', 'practice', 1, 1)",
+    )
+    .execute(&pool)
+    .await
+    .expect("source");
+    let id = SecretStore::for_tests(KEY, pool.clone())
+        .put("sk-live-1234567890")
+        .await
+        .expect("secret");
+    pools.read.close().await;
+    pools.write.close().await;
+    id
+}
+
+#[test]
+fn a_snapshot_goes_box_to_laptop_to_a_starting_server() {
+    let _guard = ENV.lock().expect("env lock");
+    let root = temp("roundtrip");
+    let data = root.join("box");
+    fs::create_dir_all(data.join("attachments/2026/12")).expect("data dir");
+    let db = data.join("ocd.sqlite");
+    let id = run(seed(&db));
+    fs::write(data.join("master.key"), KEY).expect("master key");
+    fs::write(data.join("attachments/2026/12/shot.png"), b"png bytes").expect("attachment");
+
+    let backups = root.join("laptop");
+    fs::create_dir_all(&backups).expect("laptop");
+    let ssh = fake_ssh(&root);
+    let boxed = env!("CARGO_BIN_EXE_ocd");
+    std::env::set_var("OCD_DB", &db);
+    std::env::set_var("OCD_DATA_DIR", &data);
+
+    let pull = ocd_cli::backup::pull(&ocd_cli::backup::Options {
+        ssh: ocd_cli::backup::Ssh::with_binary(ssh.display().to_string(), "box"),
+        local: backups.clone(),
+        remote_cmd: format!("'{}'", boxed),
+        remote_dir: data.display().to_string(),
+        remote_key: data.join("master.key").display().to_string(),
+        key_file: backups.join("master.key.enc"),
+        passphrase: Some(PASSPHRASE.to_owned()),
+    })
+    .expect("pull");
+    assert_eq!(pull.fetched, 2, "the database and the attachment");
+    assert!(pull.key_written);
+
+    let snapshot = backups.join(&pull.snapshot);
+    let store = backups.join("attachments");
+    let verified = ocd_cli::restore::verify(&snapshot, Some(&store)).expect("verify");
+    assert_eq!(verified.attachments, Some(1));
+    let expected = (
+        1_i64, // trades
+        1_i64, // notes
+        1_i64, // attachments
+        1_i64, // sources
+    );
+    assert_eq!(
+        (
+            verified.databases[0].1.trades,
+            verified.databases[0].1.notes,
+            verified.databases[0].1.attachments,
+            verified.databases[0].1.sources
+        ),
+        expected
+    );
+
+    let restored = root.join("restored");
+    let report = ocd_cli::restore::restore(&ocd_cli::restore::Options {
+        snapshot: snapshot.clone(),
+        to: restored.clone(),
+        store: store.clone(),
+        key_file: backups.join("master.key.enc"),
+        passphrase: Some(PASSPHRASE.to_owned()),
+        force: false,
+    })
+    .expect("restore");
+    assert_eq!(report.files, 1);
+    assert_eq!(report.attachments, 1);
+    assert_eq!(
+        (
+            report.databases[0].1.trades,
+            report.databases[0].1.notes,
+            report.databases[0].1.attachments,
+            report.databases[0].1.sources
+        ),
+        expected,
+        "the restored counts equal the box's"
+    );
+    assert_eq!(
+        fs::read(restored.join("attachments/2026/12/shot.png")).expect("attachment"),
+        b"png bytes"
+    );
+    let mode = fs::metadata(restored.join("master.key"))
+        .expect("metadata")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600, "the restored key is private");
+
+    // The restored server starts: its database opens, its key file is the
+    // box's, and a stored secret decrypts.
+    let pools = run(ocd::db::open(&restored.join("ocd.sqlite"))).expect("restored db");
+    let secrets =
+        SecretStore::from_file(&restored.join("master.key"), pools.write.clone()).expect("store");
+    let plain = run(secrets.get(&id)).expect("get").expect("the secret");
+    assert_eq!(plain, "sk-live-1234567890");
+    run(pools.write.close());
+
+    // A non-empty destination needs `force`, and `force` still restores.
+    let again = ocd_cli::restore::restore(&ocd_cli::restore::Options {
+        snapshot: snapshot.clone(),
+        to: restored.clone(),
+        store: store.clone(),
+        key_file: backups.join("master.key.enc"),
+        passphrase: Some(PASSPHRASE.to_owned()),
+        force: false,
+    });
+    assert!(
+        matches!(again, Err(ocd_cli::restore::RestoreError::NotEmpty(_))),
+        "{again:?}"
+    );
+    // A leftover WAL from the directory being replaced must not be replayed
+    // into the restored database.
+    fs::write(restored.join("ocd.sqlite-wal"), b"stale").expect("stale wal");
+    ocd_cli::restore::restore(&ocd_cli::restore::Options {
+        snapshot: snapshot.clone(),
+        to: restored.clone(),
+        store: store.clone(),
+        key_file: backups.join("master.key.enc"),
+        passphrase: Some(PASSPHRASE.to_owned()),
+        force: true,
+    })
+    .expect("force restores over it");
+    assert!(
+        !restored.join("ocd.sqlite-wal").exists(),
+        "a stale wal is removed, not replayed"
+    );
+
+    // A damaged attachment in the store fails `verify`, so the CLI's
+    // `Some(store)` is a real check and not a silent skip.
+    let manifest: ocd_cli::backup::Manifest =
+        serde_json::from_slice(&fs::read(snapshot.join("manifest.json")).expect("manifest"))
+            .expect("manifest json");
+    let attachment = store.join(&manifest.attachments[0].sha256);
+    let mut bytes = fs::read(&attachment).expect("attachment");
+    bytes[0] ^= 1;
+    fs::write(&attachment, bytes).expect("damage");
+    let error = ocd_cli::restore::verify(&snapshot, Some(&store)).expect_err("damaged");
+    assert!(
+        error.to_string().contains("does not match its hash"),
+        "{error}"
+    );
+}
+
+/// A snapshot whose bytes no longer hash is refused before anything is opened.
+#[test]
+fn verify_refuses_an_edited_database() {
+    let _guard = ENV.lock().expect("env lock");
+    let root = temp("edited");
+    let data = root.join("box");
+    fs::create_dir_all(&data).expect("data dir");
+    let db = data.join("ocd.sqlite");
+    run(seed(&db));
+    fs::write(data.join("master.key"), KEY).expect("master key");
+    std::env::set_var("OCD_DB", &db);
+    std::env::set_var("OCD_DATA_DIR", &data);
+
+    let backups = root.join("laptop");
+    let pulled = ocd_cli::backup::pull(&ocd_cli::backup::Options {
+        ssh: ocd_cli::backup::Ssh::with_binary(fake_ssh(&root).display().to_string(), "box"),
+        local: backups.clone(),
+        remote_cmd: format!("'{}'", env!("CARGO_BIN_EXE_ocd")),
+        remote_dir: data.display().to_string(),
+        remote_key: data.join("master.key").display().to_string(),
+        key_file: backups.join("master.key.enc"),
+        passphrase: Some(PASSPHRASE.to_owned()),
+    })
+    .expect("pull");
+    let snapshot = backups.join(&pulled.snapshot);
+    let database = snapshot.join("ocd.sqlite");
+    let mut bytes = fs::read(&database).expect("database");
+    bytes[100] ^= 1;
+    fs::write(&database, bytes).expect("edit");
+
+    let error = ocd_cli::restore::verify(&snapshot, None).expect_err("edited");
+    assert!(
+        error
+            .to_string()
+            .contains("does not match its manifest hash"),
+        "{error}"
+    );
+}

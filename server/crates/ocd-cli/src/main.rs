@@ -1,11 +1,20 @@
-//! `ocd-cli` (docs/ROADMAP.md → 53.2; 51.10 adds `run`, `batch` and `mcp`).
+//! `ocd-cli` (docs/ROADMAP.md → 53.2, 53.3; 51.10 adds `run`, `batch` and
+//! `mcp`).
 //!
 //! Exit codes: 0 on success, 1 on any failure with one line on stderr. A pull
-//! that cannot reach the box changes nothing.
+//! that cannot reach the box changes nothing; a restore that cannot verify a
+//! snapshot writes nothing.
 
-use std::{path::PathBuf, process::ExitCode};
+use std::{
+    io::{IsTerminal, Write},
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
-use ocd_cli::backup::{self, Options, Ssh};
+use ocd_cli::{
+    backup::{self, Options, Ssh},
+    restore::{self, Counts, Options as RestoreOptions},
+};
 
 fn main() -> ExitCode {
     match run() {
@@ -22,6 +31,8 @@ fn run() -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("backup") => match args.get(1).map(String::as_str) {
             Some("pull") => pull(&args[2..]),
+            Some("restore") => restore(&args[2..]),
+            Some("verify") => verify(&args[2..]),
             Some("--help" | "-h") | None => Err(usage()),
             Some(other) => Err(format!("unknown backup command `{other}`\n{}", usage())),
         },
@@ -35,10 +46,15 @@ fn usage() -> String {
         "usage:",
         "  ocd-cli backup pull [--from <ssh target>] [--remote <dir>] [--local <dir>]",
         "                      [--cmd <remote command>] [--master-key <remote path>]",
+        "  ocd-cli backup restore <snapshot> --to <dir> [--local <dir>] [--key <sealed>]",
+        "                        [--force --confirm restore]",
+        "  ocd-cli backup verify <snapshot> [--local <dir>]",
         "",
-        "Options default to OCD_CLI_BOX, /data, ~/.local/share/ocd-backups,",
-        "`ocd`, /data/master.key. The passphrase for a newly fetched master key",
-        "is asked once, or read from OCD_CLI_PASSPHRASE.",
+        "Defaults: OCD_CLI_BOX for the host, /data for the box's data directory,",
+        "`ocd` for the box command, ~/.local/share/ocd-backups for the laptop's",
+        "snapshots and <local>/master.key.enc for the sealed key.",
+        "The passphrase is read from OCD_CLI_PASSPHRASE or asked on the terminal.",
+        "A restore over a non-empty directory needs --force and the word `restore`.",
     ]
     .join("\n")
 }
@@ -50,22 +66,42 @@ struct Flags {
     local: Option<String>,
     command: Option<String>,
     master_key: Option<String>,
+    to: Option<String>,
+    key: Option<String>,
+    confirm: Option<String>,
+    force: bool,
+    /// The snapshot name, after every option.
+    rest: Vec<String>,
 }
 
 fn flags(args: &[String]) -> Result<Flags, String> {
     let mut flags = Flags::default();
     let mut round = 0;
     while round < args.len() {
+        let flag = args[round].as_str();
+        if flag == "--force" {
+            flags.force = true;
+            round += 1;
+            continue;
+        }
+        if !flag.starts_with("--") {
+            flags.rest.push(flag.to_owned());
+            round += 1;
+            continue;
+        }
         let value = args
             .get(round + 1)
             .cloned()
-            .ok_or_else(|| format!("{} needs a value\n{}", args[round], usage()))?;
-        match args[round].as_str() {
+            .ok_or_else(|| format!("{flag} needs a value\n{}", usage()))?;
+        match flag {
             "--from" => flags.from = Some(value),
             "--remote" => flags.remote = Some(value),
             "--local" => flags.local = Some(value),
             "--cmd" => flags.command = Some(value),
             "--master-key" => flags.master_key = Some(value),
+            "--to" => flags.to = Some(value),
+            "--key" => flags.key = Some(value),
+            "--confirm" => flags.confirm = Some(value),
             other => return Err(format!("unknown option `{other}`\n{}", usage())),
         }
         round += 2;
@@ -81,6 +117,31 @@ fn home() -> String {
     variable("HOME").unwrap_or_else(|| ".".to_owned())
 }
 
+fn backup_root(local: Option<String>) -> PathBuf {
+    PathBuf::from(
+        local
+            .or_else(|| variable("OCD_CLI_BACKUP_DIR"))
+            .unwrap_or_else(|| format!("{}/.local/share/ocd-backups", home())),
+    )
+}
+
+fn sealed_key(local: &Path, flag: Option<String>) -> PathBuf {
+    PathBuf::from(
+        flag.or_else(|| variable("OCD_CLI_KEY_FILE"))
+            .unwrap_or_else(|| format!("{}/master.key.enc", local.display())),
+    )
+}
+
+/// A snapshot is a name inside the backup root, or a path.
+fn snapshot_path(local: &Path, name: &str) -> PathBuf {
+    let direct = PathBuf::from(name);
+    if direct.is_absolute() || direct.exists() {
+        direct
+    } else {
+        local.join(name)
+    }
+}
+
 fn pull(args: &[String]) -> Result<(), String> {
     let flags = flags(args)?;
     let target = flags
@@ -91,21 +152,11 @@ fn pull(args: &[String]) -> Result<(), String> {
         .remote
         .or_else(|| variable("OCD_CLI_REMOTE_DIR"))
         .unwrap_or_else(|| "/data".to_owned());
-    let local = PathBuf::from(
-        flags
-            .local
-            .or_else(|| variable("OCD_CLI_BACKUP_DIR"))
-            .unwrap_or_else(|| format!("{}/.local/share/ocd-backups", home())),
-    );
+    let local = backup_root(flags.local);
     std::fs::create_dir_all(&local)
         .map_err(|error| format!("cannot create {}: {error}", local.display()))?;
-    let key_file = PathBuf::from(
-        variable("OCD_CLI_KEY_FILE")
-            .unwrap_or_else(|| format!("{}/master.key.enc", local.display())),
-    );
     let options = Options {
         ssh: Ssh::new(target),
-        local,
         remote_cmd: flags
             .command
             .or_else(|| variable("OCD_CLI_REMOTE_CMD"))
@@ -114,8 +165,9 @@ fn pull(args: &[String]) -> Result<(), String> {
             .master_key
             .unwrap_or_else(|| format!("{remote}/master.key")),
         remote_dir: remote,
-        key_file,
+        key_file: sealed_key(&local, None),
         passphrase: variable("OCD_CLI_PASSPHRASE"),
+        local,
     };
     let outcome = backup::pull(&options).map_err(|error| error.to_string())?;
     println!(
@@ -135,4 +187,112 @@ fn pull(args: &[String]) -> Result<(), String> {
         println!("retention removed {}", outcome.removed.join(", "));
     }
     Ok(())
+}
+
+fn restore(args: &[String]) -> Result<(), String> {
+    let flags = flags(args)?;
+    let name = flags
+        .rest
+        .first()
+        .ok_or_else(|| format!("which snapshot?\n{}", usage()))?;
+    let to = flags
+        .to
+        .clone()
+        .ok_or_else(|| format!("restore needs --to <dir>\n{}", usage()))?;
+    let to = PathBuf::from(to);
+
+    // The library refuses a non-empty destination unless `force`; the CLI
+    // additionally asks for the word, so a `--force` in a cron line still
+    // cannot silently overwrite a live data directory.
+    let occupied = std::fs::read_dir(&to)
+        .map(|mut entries| entries.next().is_some())
+        .unwrap_or(false);
+    if occupied {
+        if !flags.force {
+            return Err(format!(
+                "{} is not empty; pass --force and type `restore` to overwrite it",
+                to.display()
+            ));
+        }
+        confirm(&flags)?;
+    }
+
+    let local = backup_root(flags.local);
+    let snapshot = snapshot_path(&local, name);
+    let options = RestoreOptions {
+        snapshot,
+        to,
+        store: local.join("attachments"),
+        key_file: sealed_key(&local, flags.key),
+        passphrase: variable("OCD_CLI_PASSPHRASE"),
+        force: flags.force,
+    };
+    let report = restore::restore(&options).map_err(|error| error.to_string())?;
+    println!(
+        "restored {} database(s) and {} attachment(s) into {}",
+        report.files,
+        report.attachments,
+        options.to.display()
+    );
+    println!(
+        "master key written to {}",
+        options.to.join("master.key").display()
+    );
+    print_counts(&report.databases);
+    Ok(())
+}
+
+fn verify(args: &[String]) -> Result<(), String> {
+    let flags = flags(args)?;
+    let name = flags
+        .rest
+        .first()
+        .ok_or_else(|| format!("which snapshot?\n{}", usage()))?;
+    let local = backup_root(flags.local);
+    let snapshot = snapshot_path(&local, name);
+    let store = local.join("attachments");
+    // Always hand `verify` the store: a snapshot that lists attachments must
+    // fail when they cannot be checked, not print `0 verified`.
+    let report =
+        restore::verify(&snapshot, Some(store.as_path())).map_err(|error| error.to_string())?;
+    println!(
+        "{}: {} database(s) and {} attachment(s) verified",
+        snapshot.display(),
+        report.files,
+        report.attachments.unwrap_or(0)
+    );
+    print_counts(&report.databases);
+    Ok(())
+}
+
+fn print_counts(databases: &[(String, Counts)]) {
+    for (name, counts) in databases {
+        println!(
+            "{name}: {} trades, {} journal notes, {} attachments, {} sources",
+            counts.trades, counts.notes, counts.attachments, counts.sources
+        );
+    }
+}
+
+/// `--confirm restore`, or the same word typed on the terminal.
+fn confirm(flags: &Flags) -> Result<(), String> {
+    if flags.confirm.as_deref() == Some("restore") {
+        return Ok(());
+    }
+    if !std::io::stdin().is_terminal() {
+        return Err("pass --confirm restore when stdin is not a terminal".to_owned());
+    }
+    print!("type `restore` to overwrite this directory: ");
+    std::io::stdout()
+        .flush()
+        .map_err(|error| error.to_string())?;
+    let mut line = String::new();
+    std::io::stdin()
+        .read_line(&mut line)
+        .map_err(|error| error.to_string())?;
+    if line.trim() == "restore" {
+        Ok(())
+    } else {
+        Err("the restore was not confirmed".to_owned())
+    }
 }

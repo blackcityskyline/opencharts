@@ -182,8 +182,12 @@ pub fn pull(options: &Options) -> Result<Outcome, PullError> {
     let created = options
         .ssh
         .run(&format!("{} backup create --json", options.remote_cmd))?;
-    let created: serde_json::Value = serde_json::from_slice(&created)
-        .map_err(|_| PullError::Protocol("`backup create --json` did not print JSON".to_owned()))?;
+    let created: serde_json::Value = serde_json::from_slice(&created).map_err(|error| {
+        PullError::Protocol(format!(
+            "`backup create --json` did not print JSON ({error}); it printed: {}",
+            String::from_utf8_lossy(&created).trim()
+        ))
+    })?;
     let manifest: Manifest = serde_json::from_value(
         created
             .get("manifest")
@@ -293,7 +297,7 @@ pub fn pull(options: &Options) -> Result<Outcome, PullError> {
 
 /// `2026-12-11T08-00-00Z`, and nothing else: it names a directory under the
 /// laptop's backup root.
-fn valid_stamp(name: &str) -> bool {
+pub(crate) fn valid_stamp(name: &str) -> bool {
     let bytes = name.as_bytes();
     bytes.len() >= 20
         && bytes.len() <= 40
@@ -313,7 +317,7 @@ fn valid_stamp(name: &str) -> bool {
 /// A database file: a bare name in the snapshot directory, hashed with sha256.
 /// An attachment is the same check; its path lives on the box and is only read
 /// from there.
-fn valid_entry(name: &str, sha256: &str) -> bool {
+pub(crate) fn valid_entry(name: &str, sha256: &str) -> bool {
     let bare = !name.is_empty()
         && !name.starts_with('/')
         && !name.contains('\0')
@@ -325,7 +329,7 @@ fn valid_entry(name: &str, sha256: &str) -> bool {
 
 /// The sealed key is written beside its final name, mode 0600, then renamed:
 /// an interrupted write cannot leave a half file that every later pull trusts.
-fn write_private(path: &Path, bytes: &[u8]) -> Result<(), PullError> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
     use std::io::Write;
     let name = path
         .file_name()
@@ -370,11 +374,28 @@ fn write_verified(path: &Path, bytes: &[u8], expected: &str, name: &str) -> Resu
     Ok(())
 }
 
-fn hash(path: &Path) -> Result<String, PullError> {
-    Ok(hash_of(&fs::read(path)?))
+/// Streamed in 64 KiB chunks: a database can be larger than the machine's
+/// memory, and so can an attachment.
+pub(crate) fn hash(path: &Path) -> Result<String, std::io::Error> {
+    use std::io::Read;
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0_u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
 }
 
-fn hash_of(bytes: &[u8]) -> String {
+pub(crate) fn hash_of(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -387,7 +408,7 @@ fn quote(path: &str) -> String {
     format!("'{}'", path.replace('\'', "'\\''"))
 }
 
-fn ask_passphrase() -> Result<String, PullError> {
+pub(crate) fn ask_passphrase() -> Result<String, std::io::Error> {
     use std::io::{BufRead, Write};
     // stty, not a terminal crate: one fewer dependency on the laptop.
     let _ = Command::new("stty").arg("-echo").status();
@@ -400,7 +421,10 @@ fn ask_passphrase() -> Result<String, PullError> {
     println!();
     let passphrase = line.trim_end_matches(['\r', '\n']).to_owned();
     if passphrase.is_empty() {
-        return Err(PullError::Protocol("an empty passphrase".to_owned()));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "an empty passphrase",
+        ));
     }
     Ok(passphrase)
 }

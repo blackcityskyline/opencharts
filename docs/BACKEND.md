@@ -445,6 +445,39 @@ Retention on the laptop: the union of the latest 14 distinct days and the
 latest 8 distinct ISO weeks, each keeping its newest snapshot; the new snapshot
 is always kept. Only directories with a `manifest.json` are candidates.
 
+### Restoring a backup (53.3)
+
+```bash
+ocd-cli backup restore 2026-12-11T08-00-00Z --to /srv/ocd-restored
+ocd-cli backup verify 2026-12-11T08-00-00Z
+```
+
+`restore` builds a complete data directory: every database in the snapshot
+(hash-checked before it is written, copied to `*.partial` and renamed), every
+attachment pulled into `<local>/attachments/<sha256>` written back to its path
+under `--to`, and the sealed `master.key.enc` opened with the passphrase and
+written as `<to>/master.key` at mode 0600. It then opens each database
+read-only, runs `PRAGMA integrity_check` and prints the counts (trades, journal
+notes, attachments, sources) next to the ones `verify` prints for the same
+snapshot, which is the comparison with the box.
+
+The destination must be empty. `--force` allows a non-empty one, and the CLI
+still asks for the word `restore` (or `--confirm restore` when stdin is not a
+terminal) so a `--force` in a timer cannot silently overwrite a live data
+directory. A forced restore removes stale `ocd.sqlite-wal`/`-shm` beside the
+database it replaces: SQLite would otherwise replay them into the fresh copy.
+
+`verify` is the read-only half: manifest names are validated, every database
+hash is re-checked, each attachment in the store is re-hashed when the store is
+present, and every database is opened for `integrity_check` and counts. Run it
+after a pull and before a restore.
+
+The restored directory is what the box's `OCD_DATA_DIR`/`OCD_DB` and
+`OCD_MASTER_KEY_FILE` point at: `ocd.sqlite` plus `master.key`, so the server
+starts on it and decrypts every stored credential. The key file fetched at pull
+time is never plaintext on disk; restore is where it becomes the plaintext key
+the server reads, and only inside the restored directory the operator chose.
+
 ### Push
 
 - `GET /api/push/key` → `{ "publicKey": "…" }`, or `null` when the server has

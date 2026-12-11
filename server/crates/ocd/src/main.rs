@@ -5,9 +5,14 @@ use tokio::net::TcpListener;
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    tracing_subscriber::fmt()
-        .with_env_filter(ocd::log_filter())
-        .init();
+    let format = tracing_subscriber::fmt().with_env_filter(ocd::log_filter());
+    // `backup create --json` is parsed by the laptop's ocd-cli, so a warning
+    // must not land in the middle of the JSON on stdout.
+    if std::env::args().any(|arg| arg == "--json") {
+        format.with_writer(std::io::stderr).init();
+    } else {
+        format.init();
+    }
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

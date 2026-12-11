@@ -2208,7 +2208,7 @@ reachable from the box. So the laptop **pulls**; the box never pushes. No new de
   transfer, hash mismatch is refused and the partial file removed, retention keeps the right
   set, the passphrase never appears in a process argument list or a log. —
   `feat(ocd-cli): backup pull over ssh`
-- [ ] **53.3** `ocd-cli backup restore <snapshot> --to <dir>` and `backup verify <snapshot>`:
+- [x] **53.3** `ocd-cli backup restore <snapshot> --to <dir>` and `backup verify <snapshot>`:
   restore into an empty directory (never over a live data directory without `--force` and a
   typed confirmation), decrypt `master.key` with the passphrase, open every database,
   run `integrity_check`, and print counts (trades, journal notes, attachments, sources) to

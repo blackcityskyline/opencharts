@@ -13,6 +13,8 @@
 
 pub mod backup;
 pub mod key;
+pub mod restore;
 
 pub use backup::{pull, Options, Outcome, PullError, Ssh, KEEP_DAILY, KEEP_WEEKLY};
 pub use key::{open, seal, PassphraseError};
+pub use restore::{restore, verify, Counts, Options as RestoreOptions, Report, RestoreError};
