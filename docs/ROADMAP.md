@@ -2148,7 +2148,7 @@ use by agents. Check what 44.x already stores before adding columns.
   before its time). Tests with fixture candles: a spread of 1.2 pips changes fill and PnL by
   exactly that; a stop inside a gap fills at the gap price, not at the stop; slippage is
   applied only in the adverse direction. — `feat(oc-core): lab fills with costs`
-- [ ] **52.4** Live dashboard. A Lab screen: list of accounts with status and headline numbers;
+- [x] **52.4** Live dashboard. A Lab screen: list of accounts with status and headline numbers;
   an account page with equity and balance curves, drawdown, open positions, trades, and the
   stats of the engine of 48.2 (win rate, expectancy, profit factor, R distribution, by
   session/hour/symbol), updating live over the existing websocket; an overlay compare of

@@ -1,0 +1,151 @@
+/**
+ * The lab dashboard's client (docs/ROADMAP.md → 52.4).
+ *
+ * Two read-only endpoints: every paper account with its headline, and one
+ * account with its book, curve and drawdown. The journal client (42.x) answers
+ * the statistics; nothing here writes money.
+ */
+
+import { ocdBaseUrl } from "./alerts.ts";
+import type { OcdAccount } from "./trading.ts";
+
+/** `CostModel` of 52.1, as the account row serves it. */
+export interface LabCostModel {
+  spread: "fixed" | "archive" | string;
+  spreadPips: number;
+  commissionPerLot: number;
+  swap: boolean;
+  slippagePips: number;
+}
+
+export interface LabLimits {
+  maxDailyLoss?: number | null;
+  maxTotalDrawdown?: number | null;
+  maxOpenPositions?: number | null;
+  maxLots?: number | null;
+  allowedSymbols?: string[];
+  tradingHours?: { from: string; to: string } | null;
+}
+
+/** One account of the lab, with the fields 52.1 added to `OcdAccount`. */
+export interface LabAccount extends OcdAccount {
+  description: string;
+  goal: string;
+  hypothesis: string;
+  leverage: number;
+  costModel: LabCostModel;
+  limits: LabLimits;
+  kind: "human" | "agent" | "strategy" | string;
+  status: "active" | "paused" | "finished" | string;
+  statusReason: string;
+  finishedAt?: number | null;
+  period: number;
+}
+
+/** One line of `GET /api/lab/accounts`. */
+export interface LabRow {
+  account: LabAccount;
+  balance: number;
+  equity: number;
+  openPositions: number;
+  /** `initialBalance - equity`; negative while the account is up. */
+  drawdown: number;
+}
+
+/** One point of the 52.2 equity record. */
+export interface LabEquityPoint {
+  ts: number;
+  period: number;
+  kind: "fill" | "close" | "deposit" | "withdrawal" | "reset" | "sample" | string;
+  balance: number;
+  equity: number;
+}
+
+/** One open position, as the broker serialises it (snake_case fields). */
+export interface LabPosition {
+  id: string;
+  symbol: string;
+  side: "buy" | "sell";
+  lots: number;
+  entry: number;
+  stop: number | null;
+  take: number | null;
+  opened_at: number;
+}
+
+/** `GET /api/lab/accounts/:id`. */
+export interface LabDetail {
+  account: LabAccount;
+  balance: number;
+  equity: number;
+  initialBalance: number;
+  drawdown: number;
+  positions: LabPosition[];
+  curve: LabEquityPoint[];
+}
+
+async function get<T>(path: string, baseUrl: string): Promise<T> {
+  const response = await fetch(`${baseUrl}/api/lab/${path}`, { credentials: "include" });
+  if (!response.ok) throw new Error(`ocd: lab → ${response.status}`);
+  return (await response.json()) as T;
+}
+
+export const labApi = {
+  list: (baseUrl = ocdBaseUrl()) => get<LabRow[]>("accounts", baseUrl),
+  get: (id: string, baseUrl = ocdBaseUrl()) =>
+    get<LabDetail>(`accounts/${encodeURIComponent(id)}`, baseUrl),
+};
+
+/**
+ * `<svg>` geometry for one or more equity curves on one chart: each series is
+ * normalized to its own first value, so accounts that started with different
+ * balances are comparable. 0 is 100 % of the starting equity.
+ */
+export interface CurveSeries {
+  id: string;
+  label: string;
+  values: { ts: number; equity: number }[];
+  /** The account's starting equity; defaults to its first sample. */
+  base?: number;
+}
+
+export function curveGeometry(series: CurveSeries[]): {
+  width: number;
+  height: number;
+  lines: { id: string; label: string; points: string; last: number; color: string }[];
+  min: number;
+} {
+  const COLORS = ["#22c55e", "#60a5fa", "#f59e0b", "#f472b6"];
+  const usable = series.filter((one) => one.values.length > 0);
+  const norms = usable.map((one) => {
+    const base = one.base || one.values[0]?.equity || 1;
+    return { id: one.id, label: one.label, points: one.values.map((point) => point.equity / base) };
+  });
+  const all = norms.flatMap((one) => one.points);
+  const min = all.length > 0 ? Math.min(...all, 1) : 0.99;
+  const max = all.length > 0 ? Math.max(...all, 1) : 1.01;
+  const span = max - min || 0.01;
+  const width = 100;
+  const height = 40;
+  return {
+    width,
+    height,
+    min,
+    lines: norms.map((one, index) => {
+      const points = one.points
+        .map((value, at) => {
+          const x = one.points.length === 1 ? width : (at / (one.points.length - 1)) * width;
+          const y = height - 2 - ((value - min) / span) * (height - 4);
+          return `${x.toFixed(2)},${y.toFixed(2)}`;
+        })
+        .join(" ");
+      return {
+        id: one.id,
+        label: one.label,
+        points,
+        last: one.points[one.points.length - 1] ?? 1,
+        color: COLORS[index % COLORS.length]!,
+      };
+    }),
+  };
+}

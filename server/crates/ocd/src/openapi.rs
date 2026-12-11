@@ -25,8 +25,8 @@ use utoipa::ToSchema;
 
 use crate::{
     accounts, alerts, api_tokens, archive, audit, auth, calendar, journal_api, journal_attachments,
-    journal_export, journal_import, kv, market, mcp, notifier, oauth, sources, stats, trading,
-    trading_api, webpush, ws, AppState,
+    journal_export, journal_import, kv, lab_api, market, mcp, notifier, oauth, sources, stats,
+    trading, trading_api, webpush, ws, AppState,
 };
 
 pub struct ApiRoute {
@@ -193,6 +193,24 @@ pub fn protected_routes() -> Vec<ApiRoute> {
             path: "/accounts/{id}",
             mount: || delete(accounts::remove),
             summary: "Delete a broker account",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/lab/accounts",
+            mount: || get(lab_api::list),
+            summary: "Every paper account with its headline numbers",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/lab/accounts/{id}",
+            mount: || get(lab_api::get),
+            summary: "One paper account: book, curve and drawdown",
             query: &[],
             body: false,
             public: false,

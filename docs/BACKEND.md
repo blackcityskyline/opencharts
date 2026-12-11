@@ -294,6 +294,22 @@ afterwards shows connected / token expired, environment, login, expiry and a
 Reconnect button that opens the same form for a new pair. Cancel after a Test
 deletes the draft the test created — testing never leaves a stray account.
 
+### The lab dashboard (52.4)
+
+`GET /api/lab/accounts` is the screen's list: every `platform: "paper"` row with
+`balance`, `equity`, `openPositions` and `drawdown` (`initial - equity`, so it
+is negative while the account is up), read from the broker the server already
+runs — no second bookkeeping. `GET /api/lab/accounts/:id` is one account's
+page: the same row plus `initialBalance`, the open `positions` as the broker
+serialises them, and `curve`, the `lab_equity` rows of 52.2 oldest first
+(capped at 5 000). A non-paper account answers `400 bad_request`; neither
+endpoint writes, so a lab page cannot place an order. The UI is the bottom
+panel's Lab tab (`src/pages/trading/LabPanel.tsx`, lazy-loaded like the
+journal): it reloads when `/ws` reports a trade for an account it lists, and
+its compare chart normalizes each curve to that account's first sample, so
+accounts funded differently are comparable. The cost line spells out that a
+result is not swap-inclusive ("swap: not charged", 52.7).
+
 ### Push
 
 - `GET /api/push/key` → `{ "publicKey": "…" }`, or `null` when the server has

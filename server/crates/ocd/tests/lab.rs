@@ -1148,3 +1148,91 @@ async fn the_cost_model_costs_the_fill_exactly_and_a_patch_changes_it() {
     let second = body(call(&state, order(&token, "k2", &id, "EURUSD", 1.0)).await).await;
     assert_eq!(second["order"]["filled_price"], 1.1000, "{second}");
 }
+
+/// 52.4: the dashboard's two read-only endpoints. The list carries the book's
+/// headline, the account page the curve and the positions, so the screen needs
+/// no second implementation of either; a fill moves both without a restart.
+#[tokio::test]
+async fn the_lab_dashboard_answers_the_list_and_the_account_page() {
+    let state = state().await;
+    let token = login(&state).await;
+    let (status, created) = create(&state, &token, free(lab_limits(json!({})))).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["id"].as_str().expect("id").to_owned();
+
+    let list = body(
+        call(
+            &state,
+            request(Method::GET, "/api/lab/accounts", None, Some(&token)),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(list[0]["account"]["id"], id.as_str(), "{list}");
+    assert_eq!(list[0]["openPositions"], 0, "{list}");
+    let equity = list[0]["equity"].as_f64().expect("equity");
+    assert!((equity - 10_000.0).abs() < 0.01, "{list}");
+    assert!(
+        list[0]["drawdown"].as_f64().expect("dd").abs() < 0.01,
+        "{list}"
+    );
+
+    quote(&state, "EURUSD", 1.1009, 1.1010);
+    let opened = call(&state, order(&token, "d1", &id, "EURUSD", 1.0)).await;
+    assert_eq!(opened.status(), StatusCode::OK, "{:?}", body(opened).await);
+    // One lot bought at 1.1010, marked at the 1.1019 bid: +90.
+    ocd::paper::tick(&state, "EURUSD", 1.1019, 1.1020, 2_000).await;
+
+    let list = body(
+        call(
+            &state,
+            request(Method::GET, "/api/lab/accounts", None, Some(&token)),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(list[0]["openPositions"], 1, "{list}");
+    let equity = list[0]["equity"].as_f64().expect("equity");
+    assert!((equity - 10_090.0).abs() < 0.01, "{list}");
+    let drawdown = list[0]["drawdown"].as_f64().expect("drawdown");
+    assert!((drawdown + 90.0).abs() < 0.01, "{list}");
+
+    let page = body(
+        call(
+            &state,
+            request(
+                Method::GET,
+                &format!("/api/lab/accounts/{id}"),
+                None,
+                Some(&token),
+            ),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(page["positions"][0]["symbol"], "EURUSD", "{page}");
+    assert_eq!(page["curve"][0]["kind"], "fill", "{page}");
+    let initial = page["initialBalance"].as_f64().expect("initial");
+    assert!((initial - 10_000.0).abs() < 0.01, "{page}");
+
+    // A non-paper account has no lab page.
+    let (status, other) = create(
+        &state,
+        &token,
+        json!({"label": "cTrader", "platform": "ctrader", "mode": "demo"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{other}");
+    let other = other["id"].as_str().expect("id");
+    let refused = call(
+        &state,
+        request(
+            Method::GET,
+            &format!("/api/lab/accounts/{other}"),
+            None,
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+}

@@ -167,7 +167,7 @@ export function TradingPage() {
   /** Indicator whose settings sit in the floating panel over the chart. */
   const [indicatorSettingsUid, setIndicatorSettingsUid] = useState<string | null>(null);
   const [bottomTab, setBottomTab] = useState<
-    "positions" | "orders" | "history" | "journal" | "calendar" | "news"
+    "positions" | "orders" | "history" | "journal" | "lab" | "calendar" | "news"
   >("positions");
   // A chart bubble's popover link opens the Calendar tab under the chart.
   useEffect(() => {

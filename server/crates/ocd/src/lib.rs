@@ -20,6 +20,7 @@ pub mod journal_export;
 pub mod journal_import;
 pub mod kv;
 pub mod lab;
+pub mod lab_api;
 pub mod manager;
 pub mod market;
 pub mod mcp;

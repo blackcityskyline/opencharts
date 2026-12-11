@@ -507,7 +507,7 @@ pub(crate) async fn credential_fields(
 
 /// A row plus what only its secret knows (50.1). The secret is read on the
 /// server and never leaves it: the view carries `hasSecret` and metadata.
-async fn view(state: &AppState, account: StoredAccount) -> AccountView {
+pub(crate) async fn view(state: &AppState, account: StoredAccount) -> AccountView {
     let mut view = AccountView::from(account.clone());
     if account.platform != "ctrader" {
         return view;

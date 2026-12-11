@@ -16,6 +16,25 @@ import { sessionExpired } from "./session.ts";
 type KvListener = (key: string) => void;
 
 const listeners = new Set<KvListener>();
+
+/** A paper trade the server pushed: the account it belongs to, its event. */
+export interface OcdTrade {
+  account: string;
+  event: unknown;
+}
+
+type TradeListener = (trade: OcdTrade) => void;
+
+const tradeListeners = new Set<TradeListener>();
+
+/**
+ * A `{"t":"trade"}` message on the same socket: the lab dashboard and the
+ * trading store both need it, and it is not a key.
+ */
+export function onOcdTrade(listener: TradeListener): () => void {
+  tradeListeners.add(listener);
+  return () => tradeListeners.delete(listener);
+}
 const UPLOADED_KEY = "ocd.uploaded";
 const RECONNECT_MS = 3_000;
 
@@ -155,6 +174,19 @@ export function startOcdSync(baseUrl = ""): OcdSync {
         void import("./captures.ts")
           .then((module) => module.handleCapture(message.request as never, baseUrl))
           .catch((err) => console.error("[ocd] capture", err));
+        return;
+      }
+      if (message.t === "trade") {
+        const account = (message as { account?: unknown }).account;
+        if (typeof account !== "string") return;
+        const trade = { account, event: (message as { event?: unknown }).event };
+        for (const listener of [...tradeListeners]) {
+          try {
+            listener(trade);
+          } catch (err) {
+            console.error("[ocd] trade listener threw", err);
+          }
+        }
         return;
       }
       if (message.t !== "kv" || typeof message.key !== "string") return;
