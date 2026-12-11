@@ -2974,16 +2974,25 @@ Databento is postponed until the owner has a payment card; steps 65.4 and 65.6 a
   (UTC, no local time), skip weekends by the dealer's calendar. The licence note shows in the UI beside the source and in
   `THIRD_PARTY.md`. Tests on a small fixture file: decoding, the minute split at a boundary, a DST week, a missing hour
   leaves a gap and not a filled bar. — `feat(ocd-cli): dukascopy history importer`
-- [ ] **65.5** Databento importer, **blocked until the owner has a key and a card**: the key lives in the registry of
-  50.4; before any request the importer asks the vendor's cost query and **refuses above a per-request cap and above a
-  monthly budget** set in the settings; minute bars only by default; every request is logged with its cost; roll rules
-  are in 65.6. `> blocked:` until credentials exist. Tests with a fake client: the cap refuses, the budget refuses, a cost
-  query is made before each download, a key never appears in the log. — `feat(ocd-cli): databento history importer`
+- [ ] **65.5** Databento **one-off bulk download** (owner's plan: a single pull of 10-20 years of the needed
+  instruments with the starting credit of about 125 USD, then never again), **blocked until the owner has a key and a
+  card**: the key lives in the registry of 50.4. Rules: minute bars only (no trades, no depth: those cost orders of
+  magnitude more), the vendor's **continuous** symbols for the front contract (so the whole history is one request per
+  instrument, not every expiry), with the contract id kept on every bar so rolls can be found and adjusted by us in
+  65.6; the history on the exchange side starts around mid-2010 by our knowledge, so "20 years" is at most about 16 (the
+  cost query of 65.1 confirms the real start date per instrument). **Before any download the importer asks the vendor's
+  cost query for the whole job, prints the total, stops if it exceeds the budget set in the settings (default: the
+  remaining credit) and needs an explicit `--yes` with the quoted total.** The raw files are saved untouched in
+  `/data/history/raw/databento/` with their hashes and **never downloaded twice**; every later rebuild reads the raw
+  files. No scheduled Databento job exists; nightly updates in 65.10 use free sources only. Every request is logged with
+  its cost, a key never appears in a log. `> blocked:` until credentials exist. Tests with a fake client: the cost
+  query runs first, a total above the budget refuses, no `--yes` means no download, a second run reads the raw cache and
+  makes no request, a roll shows as a change of contract id. — `feat(ocd-cli): databento one-off history import`
 - [ ] **65.6** Instruments and continuous futures: a mapping table that says which venue symbols describe the same
   underlying (US100 CFD, NQ future, and so on) **without ever substituting one for the other**; for futures the raw
   contracts are stored and a continuous series is built by an explicit rule (calendar roll or volume roll; ratio or
   difference adjustment) with the adjustment factors kept so the series can be rebuilt; the series name says it is a
-  future. Tests: a roll on a fixture changes the series by the stated adjustment and the raw rows stay, switching the rule
+  future, and a futures chart is a separate instrument in the symbol list that never stands in for the CFD (owner's rule). Tests: a roll on a fixture changes the series by the stated adjustment and the raw rows stay, switching the rule
   rebuilds, a CFD request never returns a future. — `feat(oc-core): instrument mapping and continuous futures`
 - [ ] **65.7** The seam: one reader `history_read(symbol, tf, from, to, mode)` with modes `single` (one source, the
   default, never mixed), `composite` (older range from the history store, newer from the live archive). In `composite`
