@@ -325,12 +325,12 @@ async fn tokens_are_minted_only_unlocked_hashed_at_rest_and_scoped_per_route() {
         StatusCode::FORBIDDEN
     );
 
-    // A trade token needs a lot cap and a symbol list.
+    // An unknown scope is refused; `admin` (53.1) is one of the four.
     let (bad_scope, _) = mint(
         &state,
         &session,
         &trading,
-        json!({"label": "X", "scopes": ["admin"]}),
+        json!({"label": "X", "scopes": ["owner"]}),
     )
     .await;
     assert_eq!(bad_scope, StatusCode::BAD_REQUEST);

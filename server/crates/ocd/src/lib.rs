@@ -4,6 +4,7 @@ pub mod api_tokens;
 pub mod archive;
 pub mod audit;
 pub mod auth;
+pub mod backup;
 pub mod binance;
 pub mod broker;
 pub mod bybit;

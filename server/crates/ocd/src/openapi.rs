@@ -24,9 +24,9 @@ use serde_json::{json, Map, Value};
 use utoipa::ToSchema;
 
 use crate::{
-    accounts, alerts, api_tokens, archive, audit, auth, calendar, journal_api, journal_attachments,
-    journal_export, journal_import, kv, lab_api, market, mcp, notifier, oauth, sources, stats,
-    trading, trading_api, webpush, ws, AppState,
+    accounts, alerts, api_tokens, archive, audit, auth, backup, calendar, journal_api,
+    journal_attachments, journal_export, journal_import, kv, lab_api, market, mcp, notifier, oauth,
+    sources, stats, trading, trading_api, webpush, ws, AppState,
 };
 
 pub struct ApiRoute {
@@ -213,6 +213,15 @@ pub fn protected_routes() -> Vec<ApiRoute> {
             summary: "Clone a lab account's settings into a new one",
             query: &[],
             body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/admin/backup",
+            mount: || post(backup::route),
+            summary: "Snapshot the databases and the attachment index (admin scope)",
+            query: &["withArchive"],
+            body: false,
             public: false,
         },
         ApiRoute {

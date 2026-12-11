@@ -17,7 +17,45 @@ async fn main() -> ExitCode {
     }
 }
 
+/// `ocd backup create [--with-archive]`: one snapshot in
+/// `OCD_DATA_DIR/backups/<utc timestamp>/`, old ones pruned to three.
+async fn backup_command() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    if args.first().map(String::as_str) != Some("create") {
+        return Err("usage: ocd backup create [--with-archive]".into());
+    }
+    let data_dir = std::path::PathBuf::from(
+        std::env::var("OCD_DATA_DIR")
+            .ok()
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "/data".to_owned()),
+    );
+    let db = std::env::var("OCD_DB")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "/data/ocd.sqlite".to_owned());
+    let snapshot = ocd::backup::create(
+        std::path::Path::new(&db),
+        &data_dir,
+        &data_dir.join("backups"),
+        args.iter().any(|arg| arg == "--with-archive"),
+    )
+    .await?;
+    println!(
+        "{} ({} bytes, {} attachment(s))",
+        snapshot.dir.display(),
+        snapshot.manifest.bytes,
+        snapshot.manifest.attachments.len()
+    );
+    Ok(())
+}
+
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    // The backup reads `OCD_DB` and `OCD_DATA_DIR` and nothing else: a box
+    // whose trader password changed can still snapshot itself (53.1).
+    if std::env::args().nth(1).as_deref() == Some("backup") {
+        return backup_command().await;
+    }
     let config = Config::from_env()?;
     let pools = db::open(&config.db).await?;
     let pool = pools.write;

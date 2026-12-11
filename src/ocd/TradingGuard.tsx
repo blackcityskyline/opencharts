@@ -934,7 +934,7 @@ function NewTokenForm({
       />
       <fieldset className="space-y-1">
         <legend className="font-medium">Scopes</legend>
-        {["read", "journal", "trade"].map((scope) => (
+        {["read", "journal", "trade", "admin"].map((scope) => (
           <label key={scope} className="mr-3 inline-flex items-center gap-1">
             <input
               type="checkbox"

@@ -31,8 +31,8 @@ use crate::{
     now_seconds, trading, AppState,
 };
 
-/// The three scopes; anything else is a 400.
-pub const SCOPES: [&str; 3] = ["read", "journal", "trade"];
+/// The scopes; anything else is a 400. `admin` is the backup route (53.1).
+pub const SCOPES: [&str; 4] = ["read", "journal", "trade", "admin"];
 /// A token with no explicit scopes can read and write the journal only.
 const DEFAULT_SCOPES: [&str; 2] = ["read", "journal"];
 
@@ -320,6 +320,8 @@ pub(crate) fn required_scope(method: &Method, path: &str) -> &'static str {
         } else {
             "journal"
         }
+    } else if path.starts_with("/admin") {
+        "admin"
     } else if path.starts_with("/stats") {
         // `POST /stats/query` only reads the archive.
         "read"

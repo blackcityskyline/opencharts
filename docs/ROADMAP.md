@@ -2187,7 +2187,7 @@ The owner can back up only over SSH to his work laptop, which is not always on a
 reachable from the box. So the laptop **pulls**; the box never pushes. No new dependencies
 (the existing XChaCha20-Poly1305 and argon2id crates are enough).
 
-- [ ] **53.1** `ocd backup create` on the box (also `POST /api/admin/backup`, admin scope):
+- [x] **53.1** `ocd backup create` on the box (also `POST /api/admin/backup`, admin scope):
   a consistent snapshot of every SQLite database with SQLite's online backup (not a file
   copy of a live WAL database), written to `/data/backups/<utc timestamp>/` together with a
   `manifest.json` (file names, sizes, sha256, schema version, `ocd` version) and the

@@ -378,6 +378,36 @@ Two pieces of this step wait for their own step: the
 lab account on its own is the `auto` mode of 51.6. Until then an agent reads and
 manages accounts; the owner (or the terminal) places the orders.
 
+### Backups (53.1)
+
+`ocd backup create [--with-archive]` writes one snapshot to
+`OCD_DATA_DIR/backups/<utc timestamp>/` (on the box `/data/backups/…`) and keeps
+the newest three. `POST /api/admin/backup?withArchive=true` does the same from
+the running server; it is the one route behind the `admin` token scope, so a
+`read`/`journal`/`trade` token cannot reach it while the owner's session can.
+Neither needs the trader password: the command reads `OCD_DB` and
+`OCD_DATA_DIR` only, so a box whose password changed can still back itself up.
+
+The database copy is `VACUUM INTO`, not a file copy: SQLite holds a read
+transaction for the copy's duration, so the snapshot carries every row
+committed before it started, has no `-wal` beside it, and the live writer keeps
+running. `PRAGMA integrity_check` runs on the copy and a failure removes it.
+`archive_candles` is deleted (and `VACUUM`ed) from the copy unless
+`--with-archive`: the archive can be fetched again and would otherwise be most
+of the file. `master.key` is never part of a snapshot — a backup that carried
+the key would carry the secrets it protects; 53.2 fetches the key separately
+and stores it encrypted.
+
+`manifest.json` carries `createdAt` (the directory's own name, so two snapshots
+in one second stay distinct as `<stamp>` and `<stamp>-2`), `schema_version`
+(the newest applied migration, read from the copy), `ocd_version`,
+`withArchive`, `bytes`, `files` (`name`, `bytes`, `sha256` of each database) and
+`attachments` — every row of the attachment store with the sha256 of the file,
+so the pull can copy only what it does not have. A missing database is a clear
+error before anything is created; any later failure removes the directory, so a
+timestamp in `/data/backups` is always a complete snapshot. The directory is
+claimed with `create_dir`, so two concurrent snapshots cannot merge.
+
 ### Push
 
 - `GET /api/push/key` → `{ "publicKey": "…" }`, or `null` when the server has
