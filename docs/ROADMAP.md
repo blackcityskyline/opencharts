@@ -3094,3 +3094,20 @@ exit address can be an account-risk of its own. Priority: early, after 53.x (bac
   neither checks nor decides. `docs/PROXY.md`: profile fields, routing rules, a worked example with a proxy on a small server
   of his own, what is logged (never credentials). Tests: a PIN-less change on a trading account is refused, the audit row has
   no secret, the docs example validates against the schema. — `feat(ocd): proxy audit, warnings and docs`
+- [ ] **66.6** Optional proxy client as a sidecar: a `docker compose --profile proxy` service that runs a proxy client
+  (the owner's example: mihomo) from a **pinned image digest**, listening only on the internal network or `127.0.0.1`, with
+  its config mounted from a file of mode 600 that is not in the repository and not in backups in clear text; a proxy profile
+  of 66.1 points at its local port. `ocd` gets no container socket and never downloads or starts programs. The Sources tab
+  shows the exact command to start the profile and the container's state (the heartbeat of 53.5 includes it).
+  `docs/PROXY.md` gets a worked example. Tests: the compose file validates, the listener is not bound to a public
+  address, a profile pointing at the sidecar passes the test of 66.1 against a fake local listener. —
+  `feat(deploy): optional proxy client sidecar`
+- [ ] **66.7** (later, optional) Managed client config: the UI takes a **subscription link**, a **single share link** or a
+  **pasted YAML** (a QR image is decoded in the browser as a last sub-step and needs a decoder library named in the step
+  when it starts), stores the link in the secrets store, writes the client's config into the shared folder and asks the
+  client to reload through its local control interface (protected by a secret that never leaves the box). Subscription
+  links go to the client's own subscription support; of single links only a short list of common schemes is converted by us
+  with tests, anything else is refused with the name of the scheme. Routing stays in `ocd` (66.2): the client is one local
+  exit, we add no second rule table. A reload failure keeps the previous working config. Tests: each supported link converts
+  to the expected config, an unsupported scheme is refused by name, a broken config does not replace a working one, the link
+  never appears in a log or an API answer. — `feat(ocd): managed proxy client config`
