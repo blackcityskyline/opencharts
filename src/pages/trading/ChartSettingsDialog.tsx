@@ -1,6 +1,7 @@
 import {
   CalendarDays,
   Camera,
+  Info,
   CandlestickChart,
   Crosshair,
   Database,
@@ -35,6 +36,7 @@ import { useDragOffset } from "../../hooks/useDragOffset.ts";
 import { PlansSettings } from "../../components/trading/PlansSettings.tsx";
 import { cn } from "../../lib/utils.ts";
 import { CHART_THEMES, chartThemeFor, type ChartColors } from "./constants.ts";
+import { AboutTab } from "./AboutTab.tsx";
 import { BackupStatus } from "./BackupStatus.tsx";
 import { WatchForm } from "./WatchForm.tsx";
 import { DataSourcesTab } from "./DataSourcesPanel.tsx";
@@ -57,9 +59,11 @@ export interface ChartSettingsDialogProps {
   hasAccount: boolean;
   /** The visible chart, for the Journal tab's test screenshots (42.9a). */
   journal?: JournalTabProps;
+  /** Opened from the chart's "About" item straight onto that tab (55.1). */
+  initialTab?: TabId;
 }
 
-type TabId =
+export type TabId =
   | "appearance"
   | "colors"
   | "trading"
@@ -68,7 +72,8 @@ type TabId =
   | "challenge"
   | "data"
   | "sources"
-  | "journal";
+  | "journal"
+  | "about";
 
 const TABS: Array<{ id: TabId; label: string; icon: ReactNode }> = [
   { id: "appearance", label: "Appearance", icon: <CandlestickChart className="h-3.5 w-3.5" /> },
@@ -80,6 +85,7 @@ const TABS: Array<{ id: TabId; label: string; icon: ReactNode }> = [
   { id: "data", label: "Data", icon: <Database className="h-3.5 w-3.5" /> },
   { id: "sources", label: "Sources", icon: <Plug className="h-3.5 w-3.5" /> },
   { id: "journal", label: "Journal", icon: <Camera className="h-3.5 w-3.5" /> },
+  { id: "about", label: "About", icon: <Info className="h-3.5 w-3.5" /> },
 ];
 
 /** Per-tab "Reset to defaults" payloads. Events tab has none (plugin-driven). */
@@ -848,6 +854,7 @@ function TabBody({
   if (tab === "data") return <DataTab />;
   if (tab === "sources") return <DataSourcesTab />;
   if (tab === "journal") return <JournalTab {...props.journal} />;
+  if (tab === "about") return <AboutTab />;
   if (tab === "events") {
     return (
       <EventsTab
@@ -1150,8 +1157,8 @@ export function JournalTab({
 }
 
 export function ChartSettingsDialog(props: ChartSettingsDialogProps) {
-  const { open, onClose } = props;
-  const [tab, setTab] = useState<TabId>("appearance");
+  const { open, onClose, initialTab } = props;
+  const [tab, setTab] = useState<TabId>(initialTab ?? "appearance");
   const drag = useDragOffset();
   if (!open) return null;
 

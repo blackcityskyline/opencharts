@@ -3,6 +3,7 @@ import {
   ArrowUpFromLine,
   Bell,
   ClipboardCopy,
+  Info,
   ListTree,
   RotateCcw,
   Settings,
@@ -34,6 +35,8 @@ export interface ChartContextMenuProps {
   onRemoveAllDrawings?: () => void;
   onClearIndicators?: () => void;
   onOpenSettings: () => void;
+  /** 55.1: the same dialog, on its About tab. */
+  onOpenAbout: () => void;
 }
 
 function MenuItem({
@@ -141,6 +144,7 @@ export function ChartContextMenu(props: ChartContextMenuProps) {
     onRemoveAllDrawings,
     onClearIndicators,
     onOpenSettings,
+    onOpenAbout,
   } = props;
 
   const menuRef = useRef<HTMLDivElement>(null);
@@ -242,6 +246,14 @@ export function ChartContextMenu(props: ChartContextMenuProps) {
           label="Chart Settings…"
           onClick={() => {
             onOpenSettings();
+            onClose();
+          }}
+        />
+        <MenuItem
+          icon={<Info className="h-3.5 w-3.5" />}
+          label="About OpenCharts…"
+          onClick={() => {
+            onOpenAbout();
             onClose();
           }}
         />

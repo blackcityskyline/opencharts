@@ -2287,7 +2287,7 @@ the README states the project never overrides it. Lightweight Charts is Apache-2
 requires the notice from its `NOTICE` file and a link to tradingview.com on a page of the app
 users can reach; hiding the logo is allowed only if that is placed elsewhere.
 
-- [ ] **55.1** Add Settings → About (reachable from the chart context menu too) showing the
+- [x] **55.1** Add Settings → About (reachable from the chart context menu too) showing the
   `TradingView Lightweight Charts™ / Copyright (c) 2025 TradingView, Inc.` notice with a link to
   https://www.tradingview.com/, the Apache-2.0 reference, and the third-party licence list
   (generated from `package.json`/`Cargo.lock` by a script, checked into `docs/THIRD_PARTY.md`).

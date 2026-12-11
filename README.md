@@ -387,12 +387,17 @@ project's license.
   Copyright (с) 2025 TradingView, Inc. https://www.tradingview.com/
   ```
 
-- **OpenCharts satisfies this via the chart's built-in attribution logo.** The
-  `attributionLogo` layout option defaults to `true` and this project never
-  overrides it, so the TradingView link renders on the chart pane. **Do not set
-  `attributionLogo: false` unless you place the notice and link somewhere else
-  users can see.** The option is set (or, here, left alone) where the chart is
-  created in [`src/pages/trading/ChartPanel.tsx`](src/pages/trading/ChartPanel.tsx).
+- **Where the notice lives.** Settings → About shows the notice above, the
+  link to <https://www.tradingview.com/>, the Apache-2.0 reference, and the
+  generated third-party list (also checked in as
+  [`docs/THIRD_PARTY.md`](docs/THIRD_PARTY.md)). The same dialog opens from the
+  chart's right-click menu ("About OpenCharts…"). The chart's built-in
+  attribution logo stays on as well: `attributionLogo` defaults to `true` and
+  this project never overrides it. The option is set (or, here, left alone)
+  where the chart is created in
+  [`src/pages/trading/ChartPanel.tsx`](src/pages/trading/ChartPanel.tsx).
+  `npm run check:notice` fails CI if the built bundle no longer carries the
+  notice text.
 - **Keep the notice when you redistribute.** Apache 2.0 requires that you pass
   along the license and notice with any copy or derivative — that includes the
   adapted plugin code in `src/lib/chart-plugins/`.

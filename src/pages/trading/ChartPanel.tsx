@@ -1413,6 +1413,8 @@ export function ChartPanel({
     null,
   );
   const [showChartSettings, setShowChartSettings] = useState(false);
+  /** Which tab the Settings dialog opens on; the context menu's About sets it. */
+  const [settingsTab, setSettingsTab] = useState<"appearance" | "about">("appearance");
   // The alerts panel's gear opens the settings dialog that lives here.
   useEffect(() => {
     const open = () => setShowChartSettings(true);
@@ -2578,7 +2580,14 @@ export function ChartPanel({
           onOpenObjectTree={() => setShowObjectTree(true)}
           onRemoveAllDrawings={onClearDrawings}
           onClearIndicators={onClearIndicators}
-          onOpenSettings={() => setShowChartSettings(true)}
+          onOpenSettings={() => {
+            setSettingsTab("appearance");
+            setShowChartSettings(true);
+          }}
+          onOpenAbout={() => {
+            setSettingsTab("about");
+            setShowChartSettings(true);
+          }}
         />
         </Suspense>
       )}
@@ -2587,6 +2596,7 @@ export function ChartPanel({
         <Suspense fallback={null}>
           <ChartSettingsDialog
             open
+            initialTab={settingsTab}
             onClose={() => setShowChartSettings(false)}
             prefs={chartPrefs}
             isDark={isDark}
