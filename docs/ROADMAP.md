@@ -2556,8 +2556,9 @@ site's own tables are not copied, every study states its own sample, control and
 Source of the method: `docs/RESEARCH_BIASMACHINE.md` (the agent's analysis of a third-party research
 product, plus the owner's page captures). **Rule: the document is a method reference. No code, text, table
 layout, constants copied as such, and no data from that product enter this repository; every definition below
-is ours and is tested against our own fixtures. No automated access to that site, ever** (the owner's account
-was flagged for abuse once; an automated client is also against that site's rules).
+is ours and is tested against our own fixtures. No login, cookies, tokens or `/api/*` of that site from a script
+or an agent, no automation of its paid sections** (the owner's account was flagged once). Its public pages may be read
+slowly by hand or in a browser; see `docs/PIPELINE.md`.
 
 What the product does, in our words: it never predicts. It counts **conditional frequencies**: when an event
 happens (a pool's high or low is swept), how often an outcome follows within a window, in how many cases and on how many
@@ -2567,11 +2568,50 @@ distinct days. Three outcome types: **return** (price pulls back a distance R ag
 (New York midnight, "NYM"); extra conditions never restart the clock. The numbers on the chart ("66-69%",
 "577 cases", "until 20:22") are such frequencies for the matching cohort.
 
+Confirmed from the public pages (read 2026-12-11, no login), restated in our words; what is still unknown is listed
+last and must not be guessed in code:
+
+- A range such as "66-69%" is **not** a confidence interval and not a spread over years: its width is the share of
+  cases whose outcome stayed unknown (the minute data could not decide). The low end counts unknown as a miss, the
+  high end as a hit. This is exactly our `hit / total` and `(hit + unknown) / total` of 60.5. The numbers are the
+  frequencies of the research version at the moment the scenario appeared and are **not recomputed while the
+  move develops**. A separate display setting ("uncertainty band, plus or minus N points") only changes how the
+  reader colours the numbers.
+- A cohort is "the same situation": same asset, same pool (window and side), same formation hours and sweep hours,
+  first or repeated sweep, plus optional filters (weekday, month, year, event type). The deadline of a scenario is the
+  observation window from the sweep minute (default 90 minutes, engine range 15-180): sweep at 19:43 means "until 21:13".
+- Percent distances are measured **from the swept level**, not from the New York midnight price and not from the
+  entry. A worked example uses entry at the swept level in the direction of the more frequent outcome, a stop beyond
+  the level at a distance that "70% of excursions did not reach" (usually 0.2-0.3%), two targets at 0.1% and 0.3%
+  with half the size each. When stop and target are touched in the same minute, the stop counts. No spread or
+  commission in these examples. This matches our same-minute rule of 60.4/60.5.
+- "Range up to 0.5%" is its own outcome type (the full high-low of the window), so it must not be added to the
+  pullback and continuation probabilities; it overlaps with small moves in both directions.
+- The daily "worked / did not work" reports mean "the historically more frequent outcome happened", never profit.
+  Weekly totals just add days and assets, nothing is selected, and there is no comparison to a base rate except one
+  separate "myth check" against a mirrored level (52/48 after an Asia sweep against 50/50 for a random level). Our
+  60.11 goes further: forward scoring with a base rate and a Brier score.
+- Limits they state themselves: typical spread charged once per trade and wider in reality at a session open (so
+  results are flattering); the latest year was kept out of rule selection; an "80% rule" hit 46-54% in practice;
+  small samples are unreliable; "probability of the outcome" is not "probability of making money".
+- **Owner's answers from the Pro interface (2026-12-11):** TP1-TP4 on the chart are take-profit levels one to four,
+  in order, and mark the size of the expected move (volatility); how the levels are picked is not known. The ninth
+  topic "state assessment" opens a chart with a vertical thermometer-like indicator split into long and short; what
+  it computes is not known. Our counterpart: targets are levels from the reach tables of 60.5 (the distance reached
+  in a stated share of cases), and the state indicator is a later view over the same cohort numbers, not a new engine.
+- **Still unknown. Do not guess in code; the owner will clarify after his Pro restriction ends (not before
+  2026-12-12 01:46 UTC), by hand and without automation:** the default uncertainty band (fixed or sample-size based),
+  the exact rule for choosing the "seven past days" and handling of holidays, the default filter set of a live cohort,
+  the metric behind "up to five scenarios" and "strongest", how many years the shuffled virtual market uses and how
+  its random pieces are cut, and whether weekly reports are normalised to a base rate. Until then 60.6 and 60.10 fix
+  our own rules and write them down.
+
 - [ ] **60.1** Spike, report only: **M1 history 2020 to now for the owner's assets** (US100, US500, DAX, gold,
   EURUSD, GBPUSD and the crypto he uses). What cTrader trendbars give per symbol (depth, rate limit),
   what public tick or minute archives exist, their licence terms, size per symbol-year, the price side
   (bid, ask, mid). The engine needs about 1.75 million M1 bars per symbol for six years; our archive holds 12
-  months. Decision on source and archive depth after the report; the owner chooses. —
+  months. Decision on source and archive depth after the report; the owner chooses.
+  **This spike is done once, as part of 65.1 (one report for both questions); do 65.1 and skip a second report.** —
   `docs(spikes): m1 history sources for scenarios`
 - [ ] **60.2** Normalisation in `oc-core`: the trading day runs 18:00 to 18:00 New York (DST aware, 18:00
   is the evening open), time zone and holidays from the sessions of 38.x; a gap of more than 15 minutes in a row
@@ -2664,3 +2704,397 @@ distinct days. Three outcome types: **return** (price pulls back a distance R ag
   of that day, and synthetic years made of real days of the same month and weekday in random order for strategy
   robustness (an addition to 56.10). Tests: a shuffled year contains each day once, keeps each day's minutes in order,
   and is reproducible by seed. — `feat(oc-core): blind replay and shuffled history`
+
+## 61. UI pass: minimal terminal, themes, layouts, hotkeys (planner, 2026-12-11)
+
+Owner's rule: features first, UI second; but "fast trade management by hotkeys" and "chart tools without bugs"
+are part of milestone M1, so steps 61.1-61.5 belong to M1 and the rest follows it. Facts come from the audit
+`docs/diagnostics/2026-12-ui-audit/README.md` (33.1): on a 1440x900 screen the empty terminal shows 54 controls, 49 of
+them under 32 px and 42 texts under 12 px; below the desktop breakpoint (390 px) there is no watchlist panel at all.
+Principles: the chart is the product, everything else hides; one neutral grey default without red and green on order
+buttons; every action is a registered command (44.1) so hotkeys, palette, MCP (51.x) and the later vim mode share
+one list; no new key handler outside the registry. `ChartPanel.tsx` changes stay limited to mounting points.
+
+- [ ] **61.1** Tokens and the neutral default. Every colour, radius, spacing step and font size comes from one token
+  file (`src/styles/tokens.ts` or the existing theme object of 7.x); no hex colour literal outside it and the theme
+  files. The default theme is grey; order buttons and risk bar use neutral tokens plus an accent, the long and short
+  colours are optional per theme. Tests: a script test fails when a hex literal appears in `src/components` or
+  `src/pages` outside an allow-list; a theme swap changes the computed colour of the order bar and the legend in
+  a Playwright test. — `refactor(ui): colour tokens only, neutral default`
+- [ ] **61.2** Panels hide, the chart stays. Header, side panel, bottom panel, risk bar, legends and clock each have a
+  visibility command (`ui.panel.<name>.toggle`) and a persisted state; one command `ui.zen` (default `Shift+Z`)
+  hides everything except the chart and the crosshair readout and restores the previous state on a second press;
+  below the desktop breakpoint the watchlist opens as a drawer (the audit found it missing at 390 px). Tests on the
+  real shell: zen hides and restores, a persisted state survives reload, the drawer opens at 390 px and lists the
+  watchlist. — `feat(ui): hideable panels, zen mode, watchlist drawer on narrow screens`
+- [ ] **61.3** Size floor. Text is at least 12 px everywhere except tick labels on the axis; mouse targets at least
+  24 px high (touch 40 px) for anything the user clicks more than once a day: timeframe, symbol, tools, order buttons,
+  panel tabs; list rows may stay compact when the whole row is the target. Counted by a Playwright test over the
+  eight screens of 33.1 with the numbers stored in `docs/diagnostics/ui-floor.json`: **no screen may get worse**, the
+  numbers must go down step by step. Tests: the counter itself on a fixture page; a regression fails the e2e job of
+  54.x. — `feat(ui): text and target size floor with a regression counter`
+- [ ] **61.4** Trade hotkeys (M1). Registered commands with default keys, all remappable, all shown as hints on the
+  buttons they belong to: `trade.market` (W) and `trade.limit` (Q) already exist; add `trade.close_all` (current
+  symbol), `trade.close_half`, `trade.stop_to_break_even`, `trade.cancel_orders` (current symbol), `trade.flatten`
+  (every position of the selected accounts), `trade.reverse`, `trade.risk_up` and `trade.risk_down`. Rules: on
+  `paper` accounts they run at once; on a real account `flatten` and `reverse` ask for one confirmation Enter-key
+  press that expires in 3 seconds, the others run at once, all go through the same guards as 44.2 and write an audit
+  row. A key in a text field does nothing. Tests on the real components with a fake store: each command calls the
+  right route with its idempotency key; a held key does not repeat an order; the confirmation expires; the hint
+  follows a remapped key. — `feat(ui): trade management hotkeys`
+- [ ] **61.5** Hotkey editor. A settings screen listing every command with its key, a search box, rebind by pressing
+  keys, conflicts shown and refused, reset one or all, export and import as JSON, up to three named profiles
+  (for example "scalp" and "review") switched by a command. Tests: a rebind persists, a conflict is refused with the
+  name of the other command, an imported file with an unknown command is rejected naming it, a profile switch
+  changes the active map. — `feat(ui): hotkey editor and profiles`
+- [ ] **61.6** Drawing toolbar as split buttons. Each group (lines, fib, shapes, text) is one button that repeats its
+  last tool plus a small arrow that opens the rest; the toolbar can sit left or top and hide; a tool has a command id
+  and an optional key; `Ctrl` plus right click multi-selects drawings, `Delete` removes the selection, `Escape`
+  leaves the tool. Tests: choosing from the arrow changes the button face, a multi-selection moves and deletes as one
+  undo step. — `feat(ui): drawing toolbar split buttons and multi-select`
+- [ ] **61.7** Layouts of 1 to 16 charts. A layout is data (grid cells with sizes) saved by name; each cell holds a chart
+  with its own symbol and interval; sync switches per layout: symbol, interval, crosshair, visible time range, replay
+  cursor (already recorded in 34.x as mounting one chart, so this step adds the host, not a second chart engine).
+  Tests: switching a layout keeps each chart's symbol; the crosshair sync moves in the others; a saved layout restores
+  after reload. — `feat(ui): chart layouts and sync`
+- [ ] **61.8** Tiling of panels and charts (dwindle, master, scrolling) as presets on top of 61.7, switched by command,
+  every cell resizable with keyboard and mouse. Tests: each preset places N cells without overlap and with no
+  gap larger than the gutter; resize keeps the minimum cell size. — `feat(ui): tiling presets`
+- [ ] **61.9** Themes as data. Each theme is one JSON file of tokens (chart, panels, accents, optional long/short
+  colours) loaded from `src/themes/*.json` and from the user's own folder on the server; the first batch is the
+  neutral default, a light one, and the named set the owner chose (Catppuccin, Tokyo Night, Gruvbox, Nord, Dracula,
+  Solarized, One Dark, Rose Pine, Everforest, Kanagawa, Monokai, Ayu, GitHub, Material, Nightfox; **the final list
+  is confirmed by the owner before this step**). Tests: every theme passes an automatic contrast check (text on
+  background at least 4.5:1, grid visible against background), a broken theme file is rejected with the key name.
+  — `feat(ui): themes as data with a contrast check`
+- [ ] **61.10** Candle types by data: bars, candles, hollow, line, area, Heikin Ashi, Renko, range; footprint and TPO
+  appear only where tick data exist for the symbol. Tests: each type draws the same fixture with the expected
+  count of primitives; a type without data is not offered. — `feat(ui): chart types`
+- [ ] **61.11** (last, only after the owner asks) Vim-style key mode: a mode toggled by a key where single keys run
+  commands from the registry (panes, timeframe, symbol, tools, trade commands), a visible mode indicator, no key
+  handler outside the registry. Tests: mode on and off, a mapped single key runs its command, the mode never
+  captures keys inside text fields. — `feat(ui): key mode`
+
+## 62. Automations: trigger, conditions, actions (design: `docs/PRODUCT_ROADMAP.md`, phase 6)
+
+A rule is JSON: **trigger -> conditions -> actions**, executed on the server 24/7, written by the owner by hand or
+by an AI agent. Safety first: a new rule is created **disabled**, runs as a **dry run** (logs what it would do)
+until the owner enables it, has limits and a firing log from the start, and any action that moves money goes through
+the same gate as agent trading (51.6 and 51.9), never a weaker path. Every action is a command of the registry
+(51.1), so what a rule can do is exactly what the capability table allows.
+
+- [ ] **62.1** Rule format in `oc-core::automation`: `{id, name, version, enabled, mode: dry|live, trigger, conditions,
+  actions, limits}`; unknown fields, unknown trigger or action kinds and actions that need a scope the rule does
+  not have are errors naming the field; a JSON Schema is generated and published with the OpenAPI document; rules
+  are versioned and an old version loads through a migration. Tests: valid and invalid fixtures, a migration, the
+  schema accepts every example of 62.8. — `feat(oc-core): automation rule format and validator`
+- [ ] **62.2** Triggers as a pure evaluator (events in, matches out, no clock inside): alert fired; price crosses a level;
+  bar close on a symbol and interval; indicator signal from the SDK; economic calendar event (from N minutes before to
+  N minutes after, with impact filter); trade event (opened, closed, stop hit, take hit, plan step done); session
+  event (open, close, from 38.x); schedule (cron expression with a time zone, DST aware). Tests with scripted event
+  streams: each trigger fires once, a DST day schedule fires at the right local time, a calendar window opens and
+  closes. — `feat(oc-core): automation triggers`
+- [ ] **62.3** Conditions: comparisons on price, indicator values, spread, time of day, weekday, session, open
+  positions and their count and risk, account equity and drawdown, the state of the kill switch; all, any and not
+  combinators; evaluated on the event's snapshot, not on a later read. Tests: each condition on a fixture, nested
+  combinators, a missing value means the condition is false and is logged as such. — `feat(oc-core): automation conditions`
+- [ ] **62.4** Actions: `notify` (the existing channels: Telegram, Web Push), `journal.tag` and `journal.note` on a
+  trade, `screenshot` (saved to the journal of the trade or the day), `webhook` (outgoing, signed with HMAC, private
+  and local addresses refused, timeout and size limit), `order` and `close` and `move_stop` (paper accounts and Paper
+  Lab accounts by default; real accounts only through 51.6 with the account's `trading_enabled` and caps), `script`
+  (SDK script in the QuickJS runtime with a time limit). Every action returns a result stored in the firing log.
+  Tests: each action with a fake backend; a webhook to a private address is refused; an order action on a real
+  account without the gate is refused with its own code. — `feat(ocd): automation actions`
+- [ ] **62.5** Runtime in `ocd`: events from the tick bus, the alert engine, the calendar, the trade stream and a
+  scheduler feed the evaluator; per rule limits (cooldown, fires per hour and per day, concurrent runs); an
+  idempotency key per firing so a restart or a replayed event never doubles an action; the global kill switch and
+  maintenance mode stop all `live` rules; a failing action is retried a limited number of times and then pauses the
+  rule and notifies the owner; every firing, skip (with the reason) and dry run is written to an append-only log. State
+  survives restarts. Tests with a scripted bus: cooldown, hourly cap, a restart in the middle without a repeated
+  action, kill switch stops live rules, a failing webhook pauses the rule. — `feat(ocd): automation runtime and firing log`
+- [ ] **62.6** API and MCP: `/api/automations` (list, create, update, enable, dry-run once, delete, firings) with
+  token scopes (`read` lists, `journal` manages rules whose actions are only notify and journal, `trade` is needed
+  for any money action); MCP tools `automation_list`, `automation_create_draft`, `automation_explain`,
+  `automation_firings`; **a rule created by an agent is always a disabled draft** and enabling a rule with a money
+  action on a real account needs the owner's personal confirmation in the UI, impossible with an MCP token.
+  Tests: scope matrix, an agent-created rule arrives disabled, enabling through an MCP token is refused for a money
+  rule. — `feat(ocd): automation api and mcp tools`
+- [ ] **62.7** Backtest of a rule: `POST /api/automations/:id/simulate {from, to}` runs the rule over stored archive
+  events (candles, calendar, recorded trade events) in dry mode and returns the list of firings it would have made and
+  their count per day, no real action and no look-ahead; the same run is available as an MCP tool. Tests on a fixture
+  archive: the count and times match a hand calculation, no future event is visible, a rule with a schedule trigger
+  simulates across a DST change. — `feat(ocd): automation simulation over the archive`
+- [ ] **62.8** Screen and examples. A rules screen (lazy chunk): list with enabled, mode and last firing, a JSON editor
+  with live validation messages, a "dry run now" button, the firing log with filters and the simulation of 62.7; no
+  visual rule builder yet. Documentation `docs/AUTOMATIONS.md` with six tested examples: calendar red news (notify and
+  tighten stops on paper), flatten on a Paper Lab account at session end, screenshot at a session open, alert tags the
+  open trade in the journal, a daily summary message, a drawdown guard that pauses a Paper Lab account. Tests: each
+  example validates and simulates on a fixture; the screen renders errors of an invalid rule at the right line.
+  — `feat(ui): automation rules screen and examples`
+
+## 61 (continued). Ideas from the charting.com review (planner, 2026-12-11)
+
+Source: the owner's research folder `chartingcom/` (reports `C-top10-and-gaps.md`, `FEATURES-TO-STEAL.md`, `UI-CHART-AUDIT.md`).
+We take functions, never text, code or layout. **The review compared against an older checkout (`0a5ad18`); before each
+step the agent greps the current `main` for what already exists and reports the difference in one line instead of
+building a second copy.** Order: after 61.5, before 61.6.
+
+- [ ] **61.12** Command line search. The palette of 44.1 also searches instruments and settings, opens on `Ctrl+K` and
+  on typing on the chart, and `Alt+W` adds the current symbol to the active watchlist; search never steals keys
+  from the order fields. Tests: change symbol, add an indicator and open settings from the keyboard only; typing in the
+  order field does not open the palette. — `feat(ui): one command line for symbols, commands and settings`
+- [ ] **61.13** Indicator templates and sets: named presets of inputs per indicator (one marked default), and a **set**
+  that adds several indicators at once; versioned storage next to the existing indicator state. Tests: a preset
+  survives reload, keys that no longer exist are skipped while the rest apply, a set does not duplicate an indicator
+  already on the chart. — `feat(ui): indicator templates and sets`
+- [ ] **61.14** Replay additions on the existing replay (no second module): a random start date with at least 50 bars
+  of context, custom speeds (0.1-100, saved), the position survives reload, a note that indicators show final values.
+  Tests: a random start never falls into the first 50 bars, after reload the position is the same. —
+  `feat(replay): random start, custom speeds, persisted position`
+- [ ] **61.15** Order preview everywhere a price is clicked (chart, depth, ladder): a click opens a pre-filled preview and
+  nothing is sent without Confirm; the instant mode of the ladder is a separate explicit switch, off by default; the
+  journal shows that the order was sent after a Confirm. Works with the hotkeys of 61.4 (a hotkey opens the preview
+  unless the account is `paper` or the owner turned the preview off for it). Tests: no price click sends an order, the
+  journal row records the confirm, instant mode is off by default. — `feat(ui): order preview before send`
+- [ ] **61.16** Fixed-range volume profile (POC, value area of 70%, high and low) on a drawn rectangle, and anchored VWAP
+  with a draggable anchor. Volume is labelled **tick volume** whenever the source gives tick volume. Tests: the POC is
+  the bin with the most volume, the value area holds at least 70% around it, anchored VWAP equals a hand calculation. —
+  `feat(chart): volume profile and anchored vwap`
+- [ ] **61.17** Compare symbol: a second instrument over the chart normalised in percent from the first visible bar
+  (not on Renko). Tests: both series start at 0% on the first visible bar, scrolling re-bases. —
+  `feat(chart): compare symbol overlay`
+
+## 63. Data providers: crypto without contracts, brokers on the owner's own account (planner, 2026-12-11)
+
+Source: `chartingcom/B-data-providers.md`. Principle: every source is a row of the registry of 50.4 with an owner and
+its own key; the terminal never redistributes data; each user connects his own access. Honest labels everywhere:
+source name, depth of history, type of volume.
+
+- [ ] **63.1** Spike, report only: **terms and depth**. Read and summarise in our words the terms for Hyperliquid
+  and Lighter public data (the review did not read them), the terms for archives of Hyperliquid, the Exness API terms for
+  a single-owner self-hosted terminal using his own account (the review says personal and no redistribution; does one
+  owner reading his own account into his own terminal fit that), and measure the depth of Lighter candles with a
+  handful of public requests (one at a time, inside the documented limits). Output `docs/spikes/data-providers.md`
+  with a yes, no or unclear per provider. — `docs(spikes): data provider terms and depth`
+- [ ] **63.2** Hyperliquid source (kind `hyperliquid`, no key): the instrument list, `candleSnapshot` (the provider
+  keeps only the latest 5 000 candles per interval, about 3.5 days of 1m, and the UI says so), the order book, streams for
+  candles and trades; request weight counted by the provider's rules; registered in the registry with symbol list
+  50.9. Tests on fixtures: instrument mapping, interval and bound arithmetic, a request deeper than the limit returns a
+  clear message and not an empty chart. — `feat(ocd): hyperliquid data source`
+- [ ] **63.3** Lighter source (kind `lighter`, no key): markets list, candles (500 per call), the order book **only over the
+  stream** (snapshot plus deltas, a gap in the sequence number forces a resubscribe), trades. The UI shows the measured
+  depth of 63.1 and never an assumed one. Tests: candle fixtures, a first book message, a sequence gap. —
+  `feat(ocd): lighter data source`
+- [ ] **63.4** Short-history sources feed the archive: the nightly archive job of 38.x also stores Hyperliquid and
+  Lighter candles it receives (dedupe by source, symbol, interval, open time), so charts and backtests reach beyond the
+  provider's own limit after some days of running. Tests: a second run adds no duplicates, a chart opens deeper than 5 000
+  bars after the fixture days. — `feat(ocd): archive candles of short-history sources`
+- [ ] **63.5** Exness source on the owner's own account, **only if 63.1 says yes**: key, secret and account id in the
+  registry, depth per interval as the provider gives it, a visible note that the licence is personal. Marked
+  `> blocked:` until the owner has API credentials. Tests with fixtures: missing key explains what is needed and does not
+  crash; the source never appears in any export or MCP resource as shareable data. — `feat(ocd): exness data source`
+- [ ] **63.6** Decision record for US stocks (no code): `docs/DATA_DECISIONS.md` writes down that direct Cboe EDGX data is
+  a licensed product (the review found prices from about 1 500 per month inside a firm, more for outside distribution,
+  plus a per-user fee for non-professionals) and is not bought for a personal terminal now; the options when the owner
+  wants US stocks (delayed data, a data distributor, a broker data subscription with his own account) are listed with
+  their costs as found, so the question is not reopened every month; the UI always names the feed and the type of volume
+  of any stock source. — `docs(data): decision on us stock data`
+
+- [ ] **63.7** Spike, report only, **later (after milestone M1)**: is real-time CME futures data realistic for this terminal.
+  Questions: (1) the exchange's own fees for a **non-professional** who only **displays** data to himself (per exchange,
+  per month, Level 1 and depth) and what proves non-professional status; (2) which licensed vendors give an API a private
+  terminal can use (Databento live, a flat-rate vendor, a broker API on the owner's own account such as Interactive Brokers, Tradovate or Rithmic, including the account
+  minimum, the market data subscription for a non-professional and what the broker says about a self-written client) with price, the account
+  minimum and the approval a private app needs; (3) the dividing line between **display** and **non-display** use: our
+  server also evaluates alerts, scenarios and automations on the stream, which may count as non-display and need a separate
+  licence per application, so ask the vendor and the exchange's data desk **in writing** and quote the answer in the report;
+  (4) total monthly cost for the owner's three instruments (NQ, ES, one metal or currency future) in the display-only
+  design and in the design with alerts. Output `docs/spikes/cme-realtime.md` with a go, no-go or later, and the owner
+  decides. Until then futures are history only (65.5) and live work uses the CFD feeds. — `docs(spikes): cme real-time data`
+
+## 64. AI and MCP additions from the charting.com review (planner, 2026-12-11)
+
+Source: `chartingcom/A-ai-integration.md`. Their assistant wraps deterministic tools; the weak spots they leave open are
+what we do: the agent can see the chart state, and money actions need modes, drafts and confirmation. These steps extend
+section 51; before each, check what 51.x already built and report the difference.
+
+- [ ] **64.1** Chart state for agents, read only: drawings (id, kind, points in price and time, properties), the current
+  selection, visible range, panels, active symbol and interval, replay state, through `ui_state` or a resource; nothing in
+  it can change state. Tests: an agent lists the lines and the selection of a fixture chart; no tool in the set writes. —
+  `feat(ocd): chart state tools for agents`
+- [ ] **64.2** Playbook and prompt pack: a short **SDK playbook** resource (the language rules, the allowed functions,
+  the common errors with fixes, five worked examples, all in our own words) and prompts: write an indicator, fix a script
+  from its error, explain a script, build a backtest, review a trade. A `capabilities` call tells an agent what it may do
+  in its current mode. Tests: a fixture client writes a working indicator using only the playbook and the tool list; the
+  playbook examples compile in CI. — `feat(ocd): sdk playbook, prompts and capabilities`
+- [ ] **64.3** Accepted is not filled: every money call takes an idempotency key and answers `accepted` with an id; the
+  outcome comes as an event (filled, rejected, cancelled) on the stream; a repeat with the same key returns the same
+  answer; keys expire after a day. Tests: a double retry makes one order, an agent cannot read `accepted` as filled. —
+  `feat(ocd): accepted and executed are separate`
+- [ ] **64.4** Quotas per agent identity (not per account), the used share visible in the UI, one button "stop all agents"
+  in a visible place, a journal of what each agent did. Tests: exceeding a quota gives a clear error with the reset time,
+  the button stops every agent at once and writes one event. — `feat(ui): agent quotas and stop-all`
+- [ ] **64.5** Safe writes for scripts and lists: saving a script creates a **new version** and never overwrites an
+  unsaved working copy; deleting a script, a watchlist or an alert group by an agent needs the exact current name in
+  the call. Tests: a save keeps the old version, a delete with a near name is refused naming the difference. —
+  `feat(ocd): versioned script saves and exact-name deletes`
+- [ ] **64.6** Alerts: a preview before creating ("what would have fired in the last N days", on the archive), an alert
+  history per alert, and alerts on drawings by geometry (horizontal, sloped line, channel, rectangle; cross up, cross down,
+  enter, leave) with a clear rule for what happens to the alert when its drawing is deleted (delete or detach, shown before
+  it happens; the existing line alerts are the base). Tests: a sloped-line alert fires on a scripted crossing in the stated
+  direction, deleting the drawing shows the choice, the preview count matches a hand count. —
+  `feat(alerts): preview, history and geometry alerts`
+
+## 65. Historical data contour: deep history, live feeds, an honest seam (owner's idea, planner's decomposition)
+
+The idea in plain words: get **deep history once** from two kinds of source (exchange futures history, and a free
+over-the-counter tick and minute archive) into one local store, keep it **apart from the live feeds** (OANDA, cTrader),
+and let the chart and the backtest read both through one reader with an honest seam. Verdict: **good and needed**
+(backtests of section 56, scenarios of section 60 and the owner's own statistics all need years of M1; the archive of
+38.x holds 12 months). Four things make it harder than it sounds, and the steps below answer each:
+1. **Different venues give different prices.** The bid of one dealer, the mid of a CFD broker and a CME future are
+   different series (a future carries a basis and rolls). A seam between venues is never invisible: it is measured,
+   shown and optional. Nothing is silently replaced by another instrument (NQ is not a US100 CFD).
+2. **Licences.** Neither source's terms are verified yet (the review of December 2026 could not read the dealer's data
+   terms and the exchange-data vendor's price page needs a browser with scripts). 65.1 settles it before code.
+3. **Size.** Ticks are heavy. The store holds minute bars; ticks are fetched on demand for the ambiguous minute (decision
+   of 56.x) or kept for a short window if the owner wants 30-second bars from the dealer's ticks.
+4. **Budget.** The exchange-data vendor charges by usage; every request is priced before it runs and capped.
+Databento is postponed until the owner has a payment card; steps 65.4 and 65.6 are written now and marked blocked.
+
+- [ ] **65.1** Spike, report only (replaces the report of 60.1): **sources, terms, depth, size and price**. For the
+  over-the-counter archive of Dukascopy (instruments the owner needs: EURUSD, GBPUSD, USDJPY, gold, silver, the US index
+  CFDs, DAX, and what crypto exists; ticks and minutes, depth per instrument, file format, request limits, what its terms
+  say about private use and storage, which side is quoted) and for Databento CME Globex data (instruments NQ, ES, YM,
+  GC, 6E and the crypto futures; schemas minute bars and trades; the history start date; price per instrument-year found by
+  its own cost query; free starting credit; licence for non-display personal use). Also for cTrader trendbars: depth
+  and rate limits per symbol (measure with the existing source). Output `docs/spikes/history-sources.md` with a table
+  (source, instrument, tick or minute, first date, size per year, price, terms: allowed, forbidden, unclear) and a
+  recommendation per instrument; **the owner decides**. — `docs(spikes): history sources, terms and prices`
+- [ ] **65.2** Store design: a separate **history store**, not the live archive: one SQLite file per symbol and year under
+  `/data/history/` (small files, easy to re-download), table `bars(ts, o, h, l, c, v, n_ticks)`, and
+  `meta(source, venue, symbol_in_source, price_side, tf, batch_id, imported_at, dataset_hash)`; import batches are
+  immutable; the same minute from two sources keeps both rows distinguished by source; a manifest file lists coverage
+  and hash per file. Budget stated in the design (size per instrument-year from 65.1). Documentation `docs/HISTORY.md`. No
+  new database engine. Tests: schema, a batch cannot be edited, two sources for one minute coexist, the manifest matches
+  the files. — `feat(ocd): history store layout and manifest`
+- [ ] **65.3** Importer framework: `ocd-cli history import --source <kind> --symbol <id> --from <date> --to <date>`;
+  resumable (a day is the unit, already imported days are skipped), rate limited per source, writes an import log with
+  counts and the dataset hash, never prints keys, a dry run lists what it would download and its size. Runs on the box or
+  on the laptop and uploads the result. Tests with a fake source: resume after a break, a repeated run changes nothing,
+  the dry run touches nothing. — `feat(ocd-cli): history import framework`
+- [ ] **65.3a** Download jobs in `ocd`: the importer of 65.3 also runs as a background job on the server (create, pause,
+  resume, cancel; one job at a time because the box has 1.6 GB of memory; data streamed to disk, a stop when the disk
+  budget would be exceeded). `/api/history/jobs` (list, create, dry run, start, pause, resume, cancel, log) and the same
+  commands in `ocd-cli`. Scopes: `read` lists, `journal`-level tokens may create a **dry run**, starting a download that
+  costs money needs its own scope (`spend`) that no token has by default, so an agent through MCP can estimate but never
+  start a paid pull. Tests with a fake source: one job at a time, pause and resume continue on the next day, a stop on a full
+  disk budget, a token without `spend` cannot start a paid job. — `feat(ocd): history download jobs`
+- [ ] **65.3b** Screen "History library" (lazy chunk), after 65.4 works: choose the source, instruments from the mapping of
+  65.6, the period and the kind of data; an **Estimate** button shows size and, for a paid source, the vendor's quoted
+  cost; starting a paid job needs the quoted total typed by hand; then progress per day, the log, pause and cancel; below it
+  the coverage per instrument (downloaded ranges and gaps; filled by the quality report of 65.9 later). The keys are entered
+  on the sources screen of section 50, never here. Tests on the real component with a fake server: estimate before start,
+  a wrong typed total does not start, progress updates, a gap is drawn. — `feat(ui): history library screen`
+- [ ] **65.4** Dukascopy importer (**only if 65.1 allows it**): download the hourly files, decode them, build minute bars
+  (and 30-second bars when the owner chose to keep them), record which price side is stored, convert time carefully
+  (UTC, no local time), skip weekends by the dealer's calendar. The licence note shows in the UI beside the source and in
+  `THIRD_PARTY.md`. Tests on a small fixture file: decoding, the minute split at a boundary, a DST week, a missing hour
+  leaves a gap and not a filled bar. — `feat(ocd-cli): dukascopy history importer`
+- [ ] **65.5** Databento **one-off bulk download** (owner's plan: a single pull of 10-20 years of the needed
+  instruments with the starting credit of about 125 USD, then never again), **blocked until the owner has a key and a
+  card**: the key lives in the registry of 50.4. Rules: minute bars only (no trades, no depth: those cost orders of
+  magnitude more), the vendor's **continuous** symbols for the front contract (so the whole history is one request per
+  instrument, not every expiry), with the contract id kept on every bar so rolls can be found and adjusted by us in
+  65.6; the history on the exchange side starts around mid-2010 by our knowledge, so "20 years" is at most about 16 (the
+  cost query of 65.1 confirms the real start date per instrument). **Before any download the importer asks the vendor's
+  cost query for the whole job, prints the total, stops if it exceeds the budget set in the settings (default: the
+  remaining credit) and needs an explicit `--yes` with the quoted total.** The raw files are saved untouched in
+  `/data/history/raw/databento/` with their hashes and **never downloaded twice**; every later rebuild reads the raw
+  files. No scheduled Databento job exists; nightly updates in 65.10 use free sources only. Every request is logged with
+  its cost, a key never appears in a log. `> blocked:` until credentials exist. Tests with a fake client: the cost
+  query runs first, a total above the budget refuses, no `--yes` means no download, a second run reads the raw cache and
+  makes no request, a roll shows as a change of contract id. — `feat(ocd-cli): databento one-off history import`
+- [ ] **65.6** Instruments and continuous futures: a mapping table that says which venue symbols describe the same
+  underlying (US100 CFD, NQ future, and so on) **without ever substituting one for the other**; for futures the raw
+  contracts are stored and a continuous series is built by an explicit rule (calendar roll or volume roll; ratio or
+  difference adjustment) with the adjustment factors kept so the series can be rebuilt; the series name says it is a
+  future, and a futures chart is a separate instrument in the symbol list that never stands in for the CFD (owner's rule). Tests: a roll on a fixture changes the series by the stated adjustment and the raw rows stay, switching the rule
+  rebuilds, a CFD request never returns a future. — `feat(oc-core): instrument mapping and continuous futures`
+- [ ] **65.7a** Dataset kinds (owner's rule): every history series carries `kind = live_extendable | backtest_only`.
+  Futures history from the one-off pull (65.5) is `backtest_only`: it is read by the backtest, the statistics and the
+  scenario engines and may be opened as a static chart, but it has **no live counterpart, no seam and never appears
+  as a live feed**; only series with a live feed of the same instrument (for example Dukascopy against cTrader or OANDA
+  CFD) are `live_extendable` and can use `composite` mode of 65.7. Tests: `composite` on a `backtest_only` series is a
+  clear 400, the symbol list marks the kind. — `feat(ocd): history dataset kinds`
+- [ ] **65.7** The seam (only for `live_extendable` series): one reader `history_read(symbol, tf, from, to, mode)` with modes `single` (one source, the
+  default, never mixed), `composite` (older range from the history store, newer from the live archive). In `composite`
+  the seam time is the first moment where the live archive is complete, the **offset between the two sources is measured on
+  the overlap** (median and 95th percentile of the difference over up to five days) and shown; an optional offset
+  adjustment moves the older part and is never written to storage; if the overlap is shorter than a day or the
+  difference is larger than a stated tolerance the reader says so and does not pretend. Tests on synthetic overlapping
+  series: the seam time, the offset equals the injected one, adjustment off by default, a short overlap warns, DST. —
+  `feat(oc-core): history seam and offset measurement`
+- [ ] **65.8** The chart reads it: scrolling back loads older chunks lazily from the reader; the chart shows the source name
+  and the seam as a thin line with the measured offset on hover; indicators computed across a seam carry a small warning;
+  30-second bars are offered only where ticks were stored for that range. `ChartPanel.tsx` changes stay at mounting points.
+  Tests on the real component with a fake server: scrolling back requests older chunks, the seam marker appears only in
+  `composite`, an unavailable interval is not offered. — `feat(ui): chart reads deep history with a visible seam`
+- [ ] **65.9** Quality report per symbol: coverage by day, bars per day against the session's expectation, gaps longer than
+  15 minutes, price jumps beyond a stated multiple of ATR, weekend and holiday handling, and a comparison of the history
+  source against a live source on their overlap (return correlation, median and 95th percentile of difference). Exposed as
+  a screen and an MCP resource `history_coverage`. Tests: a hand-made series with a gap and a jump is reported
+  correctly, a perfect copy of a source shows zero difference. — `feat(ocd): history quality report`
+- [ ] **65.10** Operations: a nightly incremental update of the last days from the history sources that allow it; history
+  files are **not** in the backup (they can be downloaded again) but the manifest and the import log are, so a restore knows
+  what to fetch (`ocd backup` of 53.x gets a note and a test); a disk budget with a warning at 80% of the allowance on
+  the box. Tests: the backup holds the manifest and no bar files, a restore lists the missing ranges. —
+  `feat(ocd): history maintenance and backup manifest`
+- [ ] **65.11** Consumers: the backtest runner (56.x), the scenario engine (60.x), the statistics of 58.x and 59.x read
+  M1 through `history_read` only, and every experiment record stores the dataset hash and the source names of what it
+  read. Tests: a rerun with the same hash reproduces a fixture result, changing a source changes the hash and the record
+  says so. — `feat(ocd): backtests and statistics read the history store`
+
+## 66. Outbound proxy support in the core (owner's request, 2026-12-12)
+
+Reason: a provider, a broker, a prop firm or a Telegram endpoint may become unreachable from the box (a block, a routing
+problem, a region rule). The fix must be a setting, not a code change. Principles: **one place builds every outbound
+connection**; a proxy is chosen per source and per account, with a global default; credentials live in the secrets store;
+nothing falls back to a direct connection unless the owner said so, because for a trading connection a silent change of
+exit address can be an account-risk of its own. Priority: early, after 53.x (backups) and before the data providers of 63.
+
+- [ ] **66.1** Proxy profiles in the registry: `proxies(id, owner, name, kind, host, port, username, password_ref,
+  created_at)` with `kind` = `http` (CONNECT), `socks5`, `socks5h` (the name is resolved by the proxy, so no DNS leak);
+  the password goes to the secrets store like any other secret and never appears in an API answer, a log, a URL in an error
+  message or a diagnostics file. `/api/proxies` (list without secrets, create, update, delete, **test**), a Sources-tab
+  section "Proxies" in the UI. The test connects through the proxy to a host the user names (by default the host of the
+  source it is attached to), reports success, the time to connect and the error class, and never calls a third-party "what
+  is my address" service unless the owner types that address himself. Tests: a secret never leaves the store, an unknown
+  kind is a 400 naming the field, the test reports a refused connection and a wrong password with different messages. —
+  `feat(ocd): proxy profiles and test`
+- [ ] **66.2** One connection factory. Every outbound HTTP, WebSocket and push call in `ocd` (OANDA, Binance, Bybit,
+  Hyperliquid, Lighter, Exness, the calendar fetch, Telegram, Web Push, outgoing webhooks of 62.4, update checks) gets its
+  client from one factory that takes the **source or account id** and returns a client routed by that row's `proxy_id`
+  (`null` = the global default, `direct` = no proxy). The standard environment variables `ALL_PROXY` and `NO_PROXY` are only
+  a seed for the global default at first run, like other seeds. A CI check fails when code outside the factory builds a
+  client directly. Tests: a source with a proxy reaches a local test host only through the local test proxy, a source set
+  to `direct` ignores the default, the CI check catches a direct client in a fixture file. —
+  `refactor(ocd): one outbound connection factory with proxy routing`
+- [ ] **66.3** Raw connections: the cTrader feed (JSON over TLS on a plain TCP port) and any later raw socket go through the
+  same factory using SOCKS5 or HTTP CONNECT, with TLS started **after** the tunnel is up and the server name checked
+  against the real host, not the proxy. Tests against a local SOCKS5 and a local CONNECT proxy with a fake TLS server:
+  the handshake succeeds through each, a certificate for the wrong name is refused. — `feat(ocd): tunnelled raw connections`
+- [ ] **66.4** Failure policy and visibility. A source or account whose proxy fails shows the state `proxy_error` with the
+  class of the error and **never** switches to a direct connection by itself; a per-row option `fallback: direct`
+  exists, is off by default, and cannot be turned on for a trading account without the PIN. Reconnect with backoff, the
+  state goes into the notifications and the heartbeat of 53.5, the Sources tab shows which proxy each source uses and its
+  last test. Tests with a proxy that dies in the middle of a stream: the state changes, no direct request is made, a source
+  with the fallback on switches and says so in the log. — `feat(ocd): proxy failure policy and status`
+- [ ] **66.5** Safety, audit and documentation: setting or changing a proxy on a **trading** account needs the PIN and writes
+  an audit row; the UI warns, in plain words, that some firms treat a changed connection address as a rule matter and that
+  using a proxy to get around a provider's regional restriction may break that provider's own terms, which the terminal
+  neither checks nor decides. `docs/PROXY.md`: profile fields, routing rules, a worked example with a proxy on a small server
+  of his own, and one paragraph for a local proxy client the owner installs himself (for example mihomo or xray): run it
+  on the box, point the profile at its `localhost` port, test; the terminal does **not** install, configure or start such
+  clients, and no step for that is planned. What is logged (never credentials). Tests: a PIN-less change on a trading account is refused, the audit row has
+  no secret, the docs example validates against the schema. — `feat(ocd): proxy audit, warnings and docs`
