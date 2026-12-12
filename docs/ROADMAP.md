@@ -2262,7 +2262,7 @@ commit shows it red.
   a paper account can be created and a paper order placed and seen in the journal, an alert
   fires and arrives on `/ws`, reload keeps state. Screenshots on failure are artefacts. —
   `test(e2e): the terminal against a real ocd in ci`
-- [ ] **54.3** Contract tests for every external API from recorded real responses
+- [x] **54.3** Contract tests for every external API from recorded real responses
   (OANDA, Binance, Bybit, cTrader): fixtures in `server/fixtures/` replayed by a local fake;
   a script lists each fixture's capture date and CI warns (not fails) past 90 days. Reconnect,
   token refresh, rate-limit and malformed-frame cases are covered per venue. —

@@ -68,6 +68,14 @@ and expected outputs that both `vitest` and `cargo test` read. A TS change that
 alters behaviour must update the fixture, and the Rust test then fails until
 the port follows.
 
+The venue fixtures (`binance-*.json`, `bybit-*.json`, `oanda*.json`,
+`ctrader/*.json`) are recorded real replies, replayed by the parser and router
+tests; `tests/venue_contracts.rs` adds the failure paths the happy replays
+cannot show (malformed frame, rate-limit reply, cTrader rate limit versus an
+expired token). `server/fixtures/venues.json` holds each file's capture date
+and `npm run check:fixtures` lists them, warning in CI — never failing — once a
+fixture is older than 90 days. Re-record the reply and bump the date.
+
 ### Stack
 
 `axum`, `tokio`, `sqlx` (SQLite, migrations embedded), `reqwest` (rustls),

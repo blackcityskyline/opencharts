@@ -1,0 +1,28 @@
+{
+  "note": "54.3 — capture date of every venue response replayed by the contract tests. `scripts/check-venue-fixtures.mjs` warns (not fails) past 90 days; re-record and update the date.",
+  "fixtures": {
+    "binance-perp-bookticker.json": "2026-12-06",
+    "binance-perp-exchangeinfo.json": "2026-12-06",
+    "binance-perp-klines.json": "2026-12-06",
+    "binance-spot-bookticker.json": "2026-12-06",
+    "binance-spot-exchangeinfo.json": "2026-12-06",
+    "binance-spot-klines.json": "2026-12-06",
+    "bybit-linear-closed-ftt.json": "2026-12-07",
+    "bybit-linear-instruments-info.json": "2026-12-06",
+    "bybit-linear-kline.json": "2026-12-06",
+    "bybit-linear-page1.json": "2026-12-07",
+    "bybit-linear-page2.json": "2026-12-07",
+    "bybit-linear-tickers.json": "2026-12-06",
+    "bybit-spot-instruments-info.json": "2026-12-06",
+    "bybit-spot-kline.json": "2026-12-06",
+    "bybit-spot-orderbook1.json": "2026-12-06",
+    "ctrader/account-auth-res.json": "2026-12-10",
+    "ctrader/account-list-res.json": "2026-12-10",
+    "ctrader/app-auth-res.json": "2026-12-10",
+    "ctrader/error-res.json": "2026-12-10",
+    "ctrader/symbols-by-id-res.json": "2026-12-10",
+    "ctrader/symbols-res.json": "2026-12-10",
+    "ctrader/trendbars-res.json": "2026-12-10",
+    "oanda-eurusd-m15.json": "2026-12-06"
+  }
+}

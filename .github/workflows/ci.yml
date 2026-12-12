@@ -64,6 +64,11 @@ jobs:
       - name: Check regression ledger
         run: npm run check:regressions
 
+      # 54.3: a captured venue reply that is over 90 days old is a stale
+      # contract. This prints a warning annotation and never fails the gate.
+      - name: Check venue fixture age
+        run: npm run check:fixtures
+
       # The npm package is a separate build from the demo; build it too so a
       # packaging regression fails here, not in an integrator's install. The
       # CSS step also fails if any selector escapes the .opencharts scope.
