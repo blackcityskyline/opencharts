@@ -76,6 +76,13 @@ expired token). `server/fixtures/venues.json` holds each file's capture date
 and `npm run check:fixtures` lists them, warning in CI — never failing — once a
 fixture is older than 90 days. Re-record the reply and bump the date.
 
+`oc-core/tests/properties.rs` adds the statements a table cannot: a size never
+risks more than the budget, the manager never closes more than the position
+holds, a stop only moves toward profit, and session windows advance across a
+DST change. `proptest` is a dev-dependency of `oc-core` alone. The stop property
+found a loosening BE move after a trailing stop had run past breakeven; the
+manager now skips a BE move that does not improve the live stop.
+
 ### Stack
 
 `axum`, `tokio`, `sqlx` (SQLite, migrations embedded), `reqwest` (rustls),

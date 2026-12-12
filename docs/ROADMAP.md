@@ -2267,7 +2267,7 @@ commit shows it red.
   a script lists each fixture's capture date and CI warns (not fails) past 90 days. Reconnect,
   token refresh, rate-limit and malformed-frame cases are covered per venue. —
   `test(ocd): replay contract tests for market data venues`
-- [ ] **54.4** Property tests on the pure core (`oc-core`: sizing, trade manager state
+- [x] **54.4** Property tests on the pure core (`oc-core`: sizing, trade manager state
   machine, stats, sessions): the new dev-dependency `proptest` is named here and nowhere else.
   Properties include: size never risks more than requested, closing parts never exceeds the
   position, the manager never moves a stop against the position, session boundaries are
