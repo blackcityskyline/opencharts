@@ -1027,6 +1027,30 @@ widen its own permission. Settings → Agents shows the switch per account row.
 `ui_screenshot` renders the view the tab is showing; a given symbol/timeframe is
 not rendered off-screen by this tool.
 
+### The headless CLI (51.10)
+
+`ocd-cli` is a thin client of `POST /mcp`: `run --cmd <name> --params <json>`
+calls one capability and prints the command's own JSON, `batch <file>` takes a
+JSON array of `{"cmd","params"}` and prints one line per entry, stopping at the
+first failure with its one-based index, and `mcp` is a stdio MCP server that
+forwards every line to the box. There is no second copy of the registry or of
+any command logic in the binary; `crates/ocd-cli/src/client.rs` only moves
+JSON-RPC.
+
+The box is `OCD_CLI_URL` (default `http://127.0.0.1:8787`) and the token is
+`OCD_CLI_TOKEN`; `--url` and `--token` override both. The token carries the
+scopes of the commands used, so a `read` token can run `stats_describe` and
+nothing that writes. `batch` is the scripting shape: a saved-view capture or a
+lab session is a list of registry calls, not a shell script.
+
+The gate is `crates/ocd-cli/tests/cli.rs`: it binds `ocd::app` on a socket,
+mints a token the way the owner does, then drives the compiled binary.
+`run stats_describe` must print the same JSON as `tools/call` over HTTP; a
+batch with a bad command must stop at index 2 and leave one line on stdout;
+`mcp` must answer `initialize`, list exactly the `x-ocd-tools` registry, and
+call a tool through the proxy. The proxy is the same transport code the binary
+uses, so the 51.8 conformance run holds through it.
+
 ### MCP prompts (51.3)
 
 `server/crates/ocd/src/mcp_prompts.rs` holds six prompts, each a function from

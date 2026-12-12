@@ -2095,7 +2095,7 @@ registry (44.1), so a capability is declared once.
   off, goes through the 51.6 caps when on, and a cap refusal is identical to the `order_*` one;
   enabling the setting through an MCP token is impossible. —
   `feat(ocd): mcp tools that drive the terminal ui`
-- [ ] **51.10** Headless CLI over the same registry. `ocd-cli run --cmd <name> --params <json>`
+- [x] **51.10** Headless CLI over the same registry. `ocd-cli run --cmd <name> --params <json>`
   (one command), `ocd-cli batch <file>` (a list of commands against a saved view or a lab
   account), `ocd-cli mcp` (stdio MCP server that proxies to the box with a token from the
   environment). The CLI is a thin client of the HTTP API and the registry, no logic of its own.

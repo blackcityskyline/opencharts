@@ -1716,7 +1716,6 @@ dependencies = [
  "chrono",
  "futures-util",
  "oc-core",
- "ocd-cli",
  "openssl",
  "reqwest",
  "serde",
@@ -1738,13 +1737,17 @@ name = "ocd-cli"
 version = "0.1.0"
 dependencies = [
  "argon2",
+ "axum",
  "chacha20poly1305",
  "chrono",
+ "ocd",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "sqlx",
  "tokio",
+ "tower",
 ]
 
 [[package]]

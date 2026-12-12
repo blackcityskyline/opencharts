@@ -1,5 +1,4 @@
-//! `ocd-cli` (docs/ROADMAP.md → 53.2, 53.3; 51.10 adds `run`, `batch` and
-//! `mcp`).
+//! `ocd-cli` (docs/ROADMAP.md → 51.10, 53.2, 53.3).
 //!
 //! Exit codes: 0 on success, 1 on any failure with one line on stderr. A pull
 //! that cannot reach the box changes nothing; a restore that cannot verify a
@@ -13,7 +12,9 @@ use std::{
 
 use ocd_cli::{
     backup::{self, Options, Ssh},
+    block_on,
     restore::{self, Counts, Options as RestoreOptions},
+    Client,
 };
 
 fn main() -> ExitCode {
@@ -29,6 +30,9 @@ fn main() -> ExitCode {
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("run") => command(&args[1..]),
+        Some("batch") => batch(&args[1..]),
+        Some("mcp") => mcp(&args[1..]),
         Some("backup") => match args.get(1).map(String::as_str) {
             Some("pull") => pull(&args[2..]),
             Some("restore") => restore(&args[2..]),
@@ -44,6 +48,9 @@ fn run() -> Result<(), String> {
 fn usage() -> String {
     [
         "usage:",
+        "  ocd-cli run --cmd <name> [--params <json>] [--url <url>] [--token <token>]",
+        "  ocd-cli batch <file.json> [--url <url>] [--token <token>]",
+        "  ocd-cli mcp [--url <url>] [--token <token>]  (stdio MCP proxy)",
         "  ocd-cli backup pull [--from <ssh target>] [--remote <dir>] [--local <dir>]",
         "                      [--cmd <remote command>] [--master-key <remote path>]",
         "  ocd-cli backup restore <snapshot> --to <dir> [--local <dir>] [--key <sealed>]",
@@ -54,6 +61,8 @@ fn usage() -> String {
         "`ocd` for the box command, ~/.local/share/ocd-backups for the laptop's",
         "snapshots and <local>/master.key.enc for the sealed key.",
         "The passphrase is read from OCD_CLI_PASSPHRASE or asked on the terminal.",
+        "run/batch/mcp read OCD_CLI_URL (default http://127.0.0.1:8787) and",
+        "OCD_CLI_TOKEN; the token carries the scopes the command needs.",
         "A restore over a non-empty directory needs --force and the word `restore`.",
     ]
     .join("\n")
@@ -69,6 +78,9 @@ struct Flags {
     to: Option<String>,
     key: Option<String>,
     confirm: Option<String>,
+    params: Option<String>,
+    url: Option<String>,
+    token: Option<String>,
     force: bool,
     /// The snapshot name, after every option.
     rest: Vec<String>,
@@ -102,6 +114,9 @@ fn flags(args: &[String]) -> Result<Flags, String> {
             "--to" => flags.to = Some(value),
             "--key" => flags.key = Some(value),
             "--confirm" => flags.confirm = Some(value),
+            "--params" => flags.params = Some(value),
+            "--url" => flags.url = Some(value),
+            "--token" => flags.token = Some(value),
             other => return Err(format!("unknown option `{other}`\n{}", usage())),
         }
         round += 2;
@@ -263,6 +278,76 @@ fn verify(args: &[String]) -> Result<(), String> {
     );
     print_counts(&report.databases);
     Ok(())
+}
+
+/// The box this CLI talks to: `--url`, `OCD_CLI_URL`, or the box's own port.
+fn client(flags: &Flags) -> Result<Client, String> {
+    let url = flags
+        .url
+        .clone()
+        .or_else(|| variable("OCD_CLI_URL"))
+        .unwrap_or_else(|| "http://127.0.0.1:8787".to_owned());
+    let token = flags
+        .token
+        .clone()
+        .or_else(|| variable("OCD_CLI_TOKEN"))
+        .ok_or_else(|| "no token: pass --token or set OCD_CLI_TOKEN".to_owned())?;
+    Ok(Client::new(&url, &token))
+}
+
+/// `run`: one registry command, the command's own JSON on stdout.
+fn command(args: &[String]) -> Result<(), String> {
+    let flags = flags(args)?;
+    let name = flags
+        .command
+        .as_deref()
+        .ok_or_else(|| format!("run needs --cmd <name>\n{}", usage()))?;
+    let params = match flags.params.as_deref() {
+        Some(text) => {
+            serde_json::from_str(text).map_err(|error| format!("--params is not JSON: {error}"))?
+        }
+        None => serde_json::json!({}),
+    };
+    let result = block_on(client(&flags)?.call(name, params))?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&result).map_err(|error| error.to_string())?
+    );
+    Ok(())
+}
+
+/// `batch`: a JSON array of `{ "cmd", "params" }`, one line of output each,
+/// stopped at the first failure with its one-based index.
+fn batch(args: &[String]) -> Result<(), String> {
+    let flags = flags(args)?;
+    let path = flags
+        .rest
+        .first()
+        .ok_or_else(|| format!("batch needs a file\n{}", usage()))?;
+    let text =
+        std::fs::read_to_string(path).map_err(|error| format!("cannot read {path}: {error}"))?;
+    let entries: Vec<serde_json::Value> =
+        serde_json::from_str(&text).map_err(|error| format!("{path}: {error}"))?;
+    let client = client(&flags)?;
+    for (index, entry) in entries.iter().enumerate() {
+        let name = entry["cmd"]
+            .as_str()
+            .ok_or_else(|| format!("{path}: entry {} has no `cmd`", index + 1))?;
+        let params = entry
+            .get("params")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}));
+        let result = block_on(client.call(name, params))
+            .map_err(|error| format!("batch: command {} ({name}) failed: {error}", index + 1))?;
+        println!("{result}");
+    }
+    Ok(())
+}
+
+/// `mcp`: a stdio MCP server that forwards to the box unchanged.
+fn mcp(args: &[String]) -> Result<(), String> {
+    let flags = flags(args)?;
+    client(&flags)?.serve_stdio(std::io::stdin().lock(), std::io::stdout().lock())
 }
 
 fn print_counts(databases: &[(String, Counts)]) {
