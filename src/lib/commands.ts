@@ -14,7 +14,8 @@ export interface Command {
   id: string;
   /** Human title shown in the palette. */
   title: string;
-  run: () => void;
+  /** UI commands take no params; `ui_command` passes the gated account. */
+  run: (params?: Record<string, unknown>) => void;
   /** A command that does not apply right now is listed but refused. */
   enabled?: () => boolean;
   /** Default binding, e.g. `w` or `ctrl+k`. */

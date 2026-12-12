@@ -78,6 +78,9 @@ pub async fn handler(
     let hub = state.captures();
     let service = state.capture_service();
     let (client, capture_rx, last_active) = hub.register();
+    // 51.9: the same socket carries the requests `ui_*` relays to this tab.
+    let ui_hub = state.ui();
+    let (ui_client, ui_rx, ui_active) = ui_hub.register();
     ws.on_upgrade(move |socket| {
         run(
             socket,
@@ -92,6 +95,10 @@ pub async fn handler(
                 hub,
                 client,
                 service,
+                ui: ui_rx,
+                ui_active,
+                ui_hub,
+                ui_client,
             },
         )
     })
@@ -104,6 +111,11 @@ struct Sockets {
     hub: Arc<CaptureHub>,
     client: u64,
     service: CaptureService,
+    /// The UI requests and answers for this tab (51.9).
+    ui: mpsc::Receiver<String>,
+    ui_active: Arc<AtomicI64>,
+    ui_hub: Arc<crate::ui_bridge::UiHub>,
+    ui_client: u64,
 }
 
 /// The session is gone: tell the browser with an application close code so the
@@ -167,9 +179,9 @@ async fn run(
             incoming = socket.recv() => {
                 if incoming.is_some() {
                     last_seen = Instant::now();
-                    sockets
-                        .last_active
-                        .store(crate::now_seconds(), Ordering::Relaxed);
+                    let now = crate::now_seconds();
+                    sockets.last_active.store(now, Ordering::Relaxed);
+                    sockets.ui_active.store(now, Ordering::Relaxed);
                 }
                 match incoming {
                     Some(Ok(Message::Close(_))) | None => break,
@@ -179,6 +191,12 @@ async fn run(
                         }
                     }
                     Some(Ok(Message::Text(text))) => {
+                        // 51.9: the tab's answer to a `ui_*` request. It is not
+                        // interest, so it never falls through to the symbol set.
+                        if let Some((id, reply)) = ui_result(&text) {
+                            sockets.ui_hub.resolve(sockets.ui_client, id, reply).await;
+                            continue;
+                        }
                         match set_interest(&interest, &mut watched, &text) {
                             Some(error) => {
                                 if !send(&mut socket, error).await {
@@ -211,6 +229,13 @@ async fn run(
                     }
                 }
             },
+            requested = sockets.ui.recv() => {
+                if let Some(message) = requested {
+                    if socket.send(Message::Text(message.into())).await.is_err() {
+                        break;
+                    }
+                }
+            }
             captured = sockets.captures.recv() => {
                 if let Some(message) = captured {
                     if socket.send(Message::Text(message.into())).await.is_err() {
@@ -255,6 +280,16 @@ async fn run(
         interest.remove(&watched.into_iter().collect::<Vec<_>>());
     }
     sockets.hub.unregister(sockets.client);
+    sockets.ui_hub.unregister(sockets.ui_client);
+}
+
+/// `{"t":"ui_result","id":<u64>,…}`; the reply body is handed to the waiter.
+fn ui_result(text: &str) -> Option<(u64, serde_json::Value)> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    if value["t"].as_str() != Some("ui_result") {
+        return None;
+    }
+    Some((value["id"].as_u64()?, value))
 }
 
 /// Keep exactly one receiver per watched symbol, created on first interest so

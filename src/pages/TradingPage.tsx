@@ -8,6 +8,7 @@ import { useTerminal } from "../terminal/use-terminal.ts";
 import { BottomPanel } from "./trading/BottomPanel.tsx";
 import { ChartPanel, OPEN_CHART_SETTINGS } from "./trading/ChartPanel.tsx";
 import { ChartToolbar, ChartToolbarTools, type ChartToolbarProps } from "./trading/ChartToolbar.tsx";
+import { UiBridge } from "../ocd/UiBridge.tsx";
 import { chartThemeFor, REPLAY_ENABLED } from "./trading/constants.ts";
 import { collectAlerts, withoutAlert } from "./trading/alerts-view.ts";
 import { toggleReplayArming } from "./trading/replay-actions.ts";
@@ -283,6 +284,8 @@ export function TradingPage() {
   return (
 
     <div className="flex flex-col h-full overflow-hidden bg-background">
+      {/* 51.9: relays the `ui_*` MCP tools to this tab. */}
+      <UiBridge />
       {/* ── Mobile Account Bar (small screens only) ────── */}
       <div className="md:hidden">
         <Suspense fallback={<div className="h-10" />}>

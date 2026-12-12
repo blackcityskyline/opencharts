@@ -26,7 +26,7 @@ use utoipa::ToSchema;
 use crate::{
     accounts, alerts, api_tokens, archive, audit, auth, backup, calendar, capabilities,
     journal_api, journal_attachments, journal_export, journal_import, kv, lab_api, market, mcp,
-    notifier, oauth, sources, stats, trading, trading_api, webpush, ws, AppState,
+    notifier, oauth, sources, stats, trading, trading_api, ui_bridge, webpush, ws, AppState,
 };
 
 pub struct ApiRoute {
@@ -438,6 +438,15 @@ pub fn protected_routes() -> Vec<ApiRoute> {
             summary: "Reject an agent's draft",
             query: &[],
             body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/trading/agents/{id}/ui-money",
+            mount: || post(ui_bridge::set_ui_money),
+            summary: "Allow or stop one agent's money commands in the terminal UI",
+            query: &[],
+            body: true,
             public: false,
         },
         ApiRoute {

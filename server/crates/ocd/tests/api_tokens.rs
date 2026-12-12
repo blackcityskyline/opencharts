@@ -621,7 +621,7 @@ async fn a_token_carries_its_mode_and_caps_for_the_named_accounts() {
     assert_eq!(status, StatusCode::OK, "{minted}");
     assert_eq!(
         minted["tokenInfo"]["modes"],
-        json!([{ "accountId": paper, "mode": "auto" }]),
+        json!([{ "accountId": paper, "mode": "auto", "uiMoney": false }]),
         "{minted}"
     );
     let row: (String, Option<f64>, Option<f64>, Option<i64>) = sqlx::query_as(
@@ -647,7 +647,7 @@ async fn a_token_carries_its_mode_and_caps_for_the_named_accounts() {
     assert_eq!(tokens.len(), 1);
     assert_eq!(
         tokens[0]["modes"],
-        json!([{ "accountId": paper, "mode": "auto" }])
+        json!([{ "accountId": paper, "mode": "auto", "uiMoney": false }])
     );
 
     // `auto` on an account that is not simulated is refused.

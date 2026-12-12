@@ -122,6 +122,40 @@ async fn pin_hash(state: &AppState) -> Result<Option<String>, ApiError> {
         .map_err(ApiError::internal)
 }
 
+/// 51.9: verify the PIN for one owner action (enabling a live agent's money
+/// commands) without issuing an unlock token. Throttled like `unlock`.
+pub(crate) async fn check_pin(
+    state: &AppState,
+    ip: std::net::IpAddr,
+    pin: String,
+) -> Result<(), ApiError> {
+    let Some(existing) = pin_hash(state).await? else {
+        return Err(bad("no PIN is set yet"));
+    };
+    let now = now_seconds();
+    if auth::is_locked(&state.pin_failures, ip, now, PIN_WINDOW_SECONDS) {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too_many_attempts",
+            "too many wrong PINs, retry in ten minutes",
+        ));
+    }
+    if !verify(pin, existing).await? {
+        auth::record_failure(&state.pin_failures, ip, now, PIN_WINDOW_SECONDS);
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "wrong PIN",
+        ));
+    }
+    state
+        .pin_failures
+        .lock()
+        .expect("pin failure map")
+        .remove(&ip);
+    Ok(())
+}
+
 pub(crate) async fn kill_switch(state: &AppState) -> Result<bool, ApiError> {
     let value: i64 = sqlx::query_scalar("SELECT kill_switch FROM trading_state WHERE id = 1")
         .fetch_one(&state.pool)

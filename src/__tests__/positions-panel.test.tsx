@@ -5,6 +5,7 @@ import { PositionsPanel } from "@/pages/trading/PositionsPanel";
 import type { TradingState, TradingStore } from "@/lib/trading-store";
 import { writeTradingPrefs } from "@/lib/trading-prefs";
 import { DEFAULT_TRADE_PLAN } from "@/lib/trade-plan";
+import { listCommands } from "@/lib/commands";
 
 /**
  * The positions panel on a fake store and a fake `fetch`: every button must
@@ -190,6 +191,19 @@ describe("positions panel", () => {
     fireEvent.click(screen.getByLabelText("Close EURUSD half"));
     await waitFor(() => expect(calls).toHaveLength(1));
     expect(JSON.parse(calls[0]!.body)).toEqual({ lots: 0.1 });
+  });
+
+  it("never runs a ui command against another account's row", () => {
+    renderPanel();
+    const beta = [...document.querySelectorAll("tbody tr[data-kind]")].find((row) =>
+      row.textContent?.includes("USDJPY"),
+    );
+    fireEvent.click(beta!);
+    const close = listCommands().find((command) => command.id === "trade.close");
+    expect(close).toBeTruthy();
+    // 51.9: the server gated the command for account `a`; row `b` is selected.
+    expect(() => close!.run({ accountId: "a" })).toThrowError();
+    expect(calls).toHaveLength(0);
   });
 
   it("moves a stop to break-even and cancels a working order", async () => {

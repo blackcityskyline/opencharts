@@ -32,9 +32,28 @@ impl Effect {
     }
 }
 
+/// Where a capability runs. A `Server` row dispatches inside `mcp::execute`;
+/// a `Browser` row is a command of the terminal's own registry, relayed to the
+/// connected tab by `ui_command` (51.9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Server,
+    Browser,
+}
+
+impl Side {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Server => "server",
+            Self::Browser => "browser",
+        }
+    }
+}
+
 /// One capability. `input_schema` and `output_schema` are builders so a tool's
 /// schema is declared next to its dispatch code but listed from here.
 pub struct Capability {
+    pub side: Side,
     pub name: &'static str,
     pub title: &'static str,
     /// The `description` a client sees, and the OpenAPI summary for 51.1's
@@ -72,6 +91,7 @@ pub fn all() -> Vec<Capability> {
             summary: "Session statistics over archive M1 bars: one metric, one unit, one grouping, aggregates. A bucket is one group on one local date for one symbol.",
             scope: "read",
             effect: Effect::ReadOnly,
+            side: Side::Server,
             idempotent: true,
             destructive: false,
             max_output_bytes: mcp::CAP_BYTES,
@@ -84,6 +104,7 @@ pub fn all() -> Vec<Capability> {
             summary: "The dimensions, measures, units, aggregates and filters of stats_query and journal_stats, plus the named metrics and saved queries. Compose a query from this instead of guessing.",
             scope: "read",
             effect: Effect::ReadOnly,
+            side: Side::Server,
             idempotent: true,
             destructive: false,
             max_output_bytes: mcp::CAP_BYTES,
@@ -96,6 +117,7 @@ pub fn all() -> Vec<Capability> {
             summary: "Store a measure over the existing primitives (metric, unit, aggregates) under a name; stats_query accepts that name. Validated by the query's own parsers.",
             scope: "journal",
             effect: Effect::WritesData,
+            side: Side::Server,
             idempotent: true,
             destructive: false,
             max_output_bytes: mcp::CAP_BYTES,
@@ -108,6 +130,7 @@ pub fn all() -> Vec<Capability> {
             summary: "List, save, run or remove a named stats_query body. A saved query is validated before it is stored.",
             scope: "journal",
             effect: Effect::WritesData,
+            side: Side::Server,
             idempotent: true,
             destructive: true,
             max_output_bytes: mcp::CAP_BYTES,
@@ -120,6 +143,7 @@ pub fn all() -> Vec<Capability> {
             summary: "M1/M5/... candles for one symbol between two epoch seconds. At most 5000 rows; the newest are dropped and `truncated` is true.",
             scope: "read",
             effect: Effect::ReadOnly,
+            side: Side::Server,
             idempotent: true,
             destructive: false,
             max_output_bytes: mcp::CAP_BYTES,
@@ -132,6 +156,7 @@ pub fn all() -> Vec<Capability> {
             summary: "Tradable symbols across the configured venues, filtered by a substring of the id or name.",
             scope: "read",
             effect: Effect::ReadOnly,
+            side: Side::Server,
             idempotent: true,
             destructive: false,
             max_output_bytes: mcp::CAP_BYTES,
@@ -144,6 +169,7 @@ pub fn all() -> Vec<Capability> {
             summary: "The configured sessions (id, label, local opening and closing time, timezone).",
             scope: "read",
             effect: Effect::ReadOnly,
+            side: Side::Server,
             idempotent: true,
             destructive: false,
             max_output_bytes: mcp::CAP_BYTES,
@@ -156,6 +182,7 @@ pub fn all() -> Vec<Capability> {
             summary: "Stored M1 coverage per tracked symbol, plus the database size.",
             scope: "read",
             effect: Effect::ReadOnly,
+            side: Side::Server,
             idempotent: true,
             destructive: false,
             max_output_bytes: mcp::CAP_BYTES,
@@ -168,6 +195,7 @@ pub fn all() -> Vec<Capability> {
             summary: "Journal trades by symbol, tag, setup, side, result, source, account or time range.",
             scope: "journal",
             effect: Effect::ReadOnly,
+            side: Side::Server,
             idempotent: true,
             destructive: false,
             max_output_bytes: mcp::CAP_BYTES,
@@ -180,6 +208,7 @@ pub fn all() -> Vec<Capability> {
             summary: "One journal trade with its fills, notes, tags and attachment list.",
             scope: "journal",
             effect: Effect::ReadOnly,
+            side: Side::Server,
             idempotent: true,
             destructive: false,
             max_output_bytes: mcp::CAP_BYTES,
@@ -195,6 +224,7 @@ pub fn all() -> Vec<Capability> {
             summary: "Win rate, net and expectancy, optionally grouped by tag, session, weekday, hour, symbol, setup, account or month.",
             scope: "journal",
             effect: Effect::ReadOnly,
+            side: Side::Server,
             idempotent: true,
             destructive: false,
             max_output_bytes: mcp::CAP_BYTES,
@@ -207,6 +237,7 @@ pub fn all() -> Vec<Capability> {
             summary: "One journal attachment as MCP image content. Larger than 1 MiB comes back as text.",
             scope: "journal",
             effect: Effect::ReadOnly,
+            side: Side::Server,
             idempotent: true,
             destructive: false,
             // The image is bounded by MAX_IMAGE_BYTES before encoding, and
@@ -222,6 +253,7 @@ pub fn all() -> Vec<Capability> {
             summary: "Calendar events between two epoch seconds, filtered by currency and impact. At most 31 days per call.",
             scope: "read",
             effect: Effect::ReadOnly,
+            side: Side::Server,
             idempotent: true,
             destructive: false,
             max_output_bytes: mcp::CAP_BYTES,
@@ -234,6 +266,7 @@ pub fn all() -> Vec<Capability> {
             summary: "Placed drawings that have an alert enabled, across symbols or one symbol.",
             scope: "read",
             effect: Effect::ReadOnly,
+            side: Side::Server,
             idempotent: true,
             destructive: false,
             max_output_bytes: mcp::CAP_BYTES,
@@ -246,6 +279,7 @@ pub fn all() -> Vec<Capability> {
             summary: "Add a horizontal price line with an alert to a symbol's drawings. The server watches it with every tab closed.",
             scope: "journal",
             effect: Effect::WritesData,
+            side: Side::Server,
             idempotent: false,
             destructive: false,
             max_output_bytes: mcp::CAP_BYTES,
@@ -258,10 +292,50 @@ pub fn all() -> Vec<Capability> {
             summary: "Remove one drawing (and its alert) from a symbol.",
             scope: "journal",
             effect: Effect::WritesData,
+            side: Side::Server,
             idempotent: true,
             destructive: true,
             max_output_bytes: mcp::CAP_BYTES,
             input_schema: mcp::alerts_delete_schema,
+            output_schema: object_output,
+        },
+        Capability {
+            side: Side::Server,
+            name: "ui_state",
+            title: "Read the terminal's view",
+            summary: "What the connected terminal tab shows: symbol, timeframe, layout, indicators, drawings, visible range and replay state. With no tab open the answer is `no_ui_session`.",
+            scope: "ui",
+            effect: Effect::ReadOnly,
+            idempotent: true,
+            destructive: false,
+            max_output_bytes: mcp::CAP_BYTES,
+            input_schema: mcp::empty_schema,
+            output_schema: object_output,
+        },
+        Capability {
+            side: Side::Server,
+            name: "ui_command",
+            title: "Run a terminal command",
+            summary: "Run one command of the terminal's registry in the connected tab (chart.symbol, chart.timeframe, chart.indicator.add, chart.drawing.add, chart.replay, trade.market, ...). A money command needs `accountId` and passes the same gate and caps as order_execute.",
+            scope: "ui",
+            effect: Effect::WritesData,
+            idempotent: false,
+            destructive: false,
+            max_output_bytes: mcp::CAP_BYTES,
+            input_schema: mcp::ui_command_schema,
+            output_schema: object_output,
+        },
+        Capability {
+            side: Side::Server,
+            name: "ui_screenshot",
+            title: "Screenshot the chart",
+            summary: "Render the chart in the connected tab and return it as an image. An optional symbol and timeframe select a view instead of the one on screen.",
+            scope: "ui",
+            effect: Effect::ReadOnly,
+            idempotent: true,
+            destructive: false,
+            max_output_bytes: mcp::MAX_IMAGE_BYTES,
+            input_schema: mcp::empty_schema,
             output_schema: object_output,
         },
         // 51.6 — agent trading. `order_propose` and `order_cancel_draft` are
@@ -273,6 +347,7 @@ pub fn all() -> Vec<Capability> {
             summary: "Write an order draft for the owner to confirm (51.6). Nothing reaches the broker. Expires in 15 minutes.",
             scope: "trade",
             effect: Effect::WritesData,
+            side: Side::Server,
             idempotent: false,
             destructive: false,
             max_output_bytes: mcp::CAP_BYTES,
@@ -285,6 +360,7 @@ pub fn all() -> Vec<Capability> {
             summary: "Execute one of this agent's own drafts, once. `auto` only: a `confirm` draft is placed by the owner (51.7).",
             scope: "trade",
             effect: Effect::MovesMoney,
+            side: Side::Server,
             idempotent: false,
             destructive: false,
             max_output_bytes: mcp::CAP_BYTES,
@@ -297,6 +373,7 @@ pub fn all() -> Vec<Capability> {
             summary: "Place an order at once, with the caps of `auto` mode. No draft, no human step.",
             scope: "trade",
             effect: Effect::MovesMoney,
+            side: Side::Server,
             idempotent: false,
             destructive: false,
             max_output_bytes: mcp::CAP_BYTES,
@@ -309,6 +386,7 @@ pub fn all() -> Vec<Capability> {
             summary: "Cancel one of this agent's own open drafts. An executed or expired draft cannot be cancelled.",
             scope: "trade",
             effect: Effect::WritesData,
+            side: Side::Server,
             idempotent: true,
             destructive: false,
             max_output_bytes: mcp::CAP_BYTES,
@@ -321,6 +399,7 @@ pub fn all() -> Vec<Capability> {
             summary: "Create a paper lab account owned by this token (52.6). The quota of active accounts per token applies.",
             scope: "trade",
             effect: Effect::WritesData,
+            side: Side::Server,
             idempotent: false,
             destructive: false,
             max_output_bytes: mcp::CAP_BYTES,
@@ -333,6 +412,7 @@ pub fn all() -> Vec<Capability> {
             summary: "Every paper account this token owns, with balance, equity, open positions and drawdown.",
             scope: "journal",
             effect: Effect::ReadOnly,
+            side: Side::Server,
             idempotent: true,
             destructive: false,
             max_output_bytes: mcp::CAP_BYTES,
@@ -345,6 +425,7 @@ pub fn all() -> Vec<Capability> {
             summary: "One account this token owns: settings, balance, open positions, the equity curve and drawdown.",
             scope: "journal",
             effect: Effect::ReadOnly,
+            side: Side::Server,
             idempotent: true,
             destructive: false,
             max_output_bytes: mcp::CAP_BYTES,
@@ -357,6 +438,7 @@ pub fn all() -> Vec<Capability> {
             summary: "The journal statistics of one account this token owns: win rate, expectancy, profit factor, net, drawdown.",
             scope: "journal",
             effect: Effect::ReadOnly,
+            side: Side::Server,
             idempotent: true,
             destructive: false,
             max_output_bytes: mcp::CAP_BYTES,
@@ -369,6 +451,7 @@ pub fn all() -> Vec<Capability> {
             summary: "The equity curve of one account this token owns, oldest first.",
             scope: "journal",
             effect: Effect::ReadOnly,
+            side: Side::Server,
             idempotent: true,
             destructive: false,
             max_output_bytes: mcp::CAP_BYTES,
@@ -381,6 +464,7 @@ pub fn all() -> Vec<Capability> {
             summary: "Finish one account this token owns with a closing note. It becomes read-only and its report is kept.",
             scope: "trade",
             effect: Effect::WritesData,
+            side: Side::Server,
             idempotent: false,
             destructive: true,
             max_output_bytes: mcp::CAP_BYTES,
@@ -393,6 +477,7 @@ pub fn all() -> Vec<Capability> {
             summary: "Create a new account this token owns from the settings of one it owns; history is not copied.",
             scope: "trade",
             effect: Effect::WritesData,
+            side: Side::Server,
             idempotent: false,
             destructive: false,
             max_output_bytes: mcp::CAP_BYTES,
@@ -403,8 +488,338 @@ pub fn all() -> Vec<Capability> {
 }
 
 /// Look one capability up by name; `None` is an unknown tool, not a refusal.
+/// Browser rows are not tools: `find` stays the MCP dispatch table.
 pub fn find(name: &str) -> Option<Capability> {
     all().into_iter().find(|capability| capability.name == name)
+}
+
+/// The terminal's commands an agent may run through `ui_command` (51.9). Each
+/// row is declared here so the schema, the effect and the money gate live in
+/// one place; the browser implements the id.
+pub fn browser_all() -> Vec<Capability> {
+    let writes = |name, title, summary, schema| {
+        browser_command(name, title, summary, Effect::WritesData, false, schema)
+    };
+    let mut rows = vec![
+        writes(
+            "chart.symbol",
+            "Open a symbol",
+            "Switch the chart to one symbol.",
+            browser_symbol_schema,
+        ),
+        writes(
+            "chart.timeframe",
+            "Set the timeframe",
+            "Change the chart's timeframe, e.g. 5m, 1h, 1d.",
+            browser_timeframe_schema,
+        ),
+        writes(
+            "chart.indicator.add",
+            "Add an indicator",
+            "Place one indicator plugin on the chart with its default settings.",
+            browser_indicator_add_schema,
+        ),
+        writes(
+            "chart.indicator.remove",
+            "Remove an indicator",
+            "Remove the placed indicator whose plugin id is given.",
+            browser_indicator_remove_schema,
+        ),
+        writes(
+            "chart.drawing.add",
+            "Draw an object",
+            "Create a drawing (horizontal line, trend line, rectangle) at the given points; it is tagged with the agent's name.",
+            browser_drawing_add_schema,
+        ),
+        writes(
+            "chart.drawing.move",
+            "Move a drawing",
+            "Move an existing drawing's price or time.",
+            browser_drawing_move_schema,
+        ),
+        writes(
+            "chart.drawing.remove",
+            "Remove a drawing",
+            "Delete one drawing by id.",
+            browser_drawing_remove_schema,
+        ),
+        writes(
+            "chart.layout",
+            "Switch the layout",
+            "Apply a saved chart template by name.",
+            browser_layout_schema,
+        ),
+        writes(
+            "chart.replay",
+            "Drive replay",
+            "Start, pause, stop or seek the replay on the selected account.",
+            browser_replay_schema,
+        ),
+        writes(
+            "chart.alert.create",
+            "Create an alert",
+            "Draw a horizontal line with a price alert.",
+            browser_alert_schema,
+        ),
+        browser_command(
+            "chart.screenshot",
+            "Screenshot the chart",
+            "Render the current chart; prefer the ui_screenshot tool, which returns the image.",
+            Effect::ReadOnly,
+            true,
+            browser_no_args_schema,
+        ),
+        browser_command(
+            "trade.market",
+            "Arm a market entry",
+            "Arm the risk bar for a market entry. Moves money: needs the owner's per-account switch and the 51.6 caps.",
+            Effect::MovesMoney,
+            false,
+            browser_account_schema,
+        ),
+        browser_command(
+            "trade.limit",
+            "Arm a limit entry",
+            "Arm the risk bar for a limit entry. Moves money: same gate as trade.market.",
+            Effect::MovesMoney,
+            false,
+            browser_account_schema,
+        ),
+        browser_command(
+            "trade.cancel",
+            "Disarm the entry",
+            "Disarm a pending entry. Moves money: same gate as trade.market.",
+            Effect::MovesMoney,
+            false,
+            browser_account_schema,
+        ),
+        browser_command(
+            "trade.close",
+            "Close the position",
+            "Close the selected account's position, fully or in part. Moves money: same gate as trade.market.",
+            Effect::MovesMoney,
+            false,
+            browser_close_schema,
+        ),
+        browser_command(
+            "trade.closeHalf",
+            "Close half the position",
+            "Close half of the selected account's position. Moves money: same gate as trade.market.",
+            Effect::MovesMoney,
+            false,
+            browser_account_schema,
+        ),
+        browser_command(
+            "trade.closeAll",
+            "Close every position",
+            "Close every open position on the selected account. Moves money: same gate as trade.market.",
+            Effect::MovesMoney,
+            false,
+            browser_account_schema,
+        ),
+        browser_command(
+            "trade.breakeven",
+            "Move the stop to break-even",
+            "Move the position's stop to its entry. Moves money: same gate as trade.market.",
+            Effect::MovesMoney,
+            false,
+            browser_account_schema,
+        ),
+        browser_command(
+            "trade.cancelOrder",
+            "Cancel a working order",
+            "Cancel one working order on the selected account. Moves money: same gate as trade.market.",
+            Effect::MovesMoney,
+            false,
+            browser_order_schema,
+        ),
+    ];
+    if let Some(row) = rows
+        .iter_mut()
+        .find(|row| row.name == "chart.drawing.remove")
+    {
+        // Deleting a drawing removes owner data.
+        row.destructive = true;
+    }
+    rows
+}
+
+fn browser_command(
+    name: &'static str,
+    title: &'static str,
+    summary: &'static str,
+    effect: Effect,
+    idempotent: bool,
+    input_schema: fn() -> Value,
+) -> Capability {
+    Capability {
+        side: Side::Browser,
+        name,
+        title,
+        summary,
+        scope: "ui",
+        effect,
+        idempotent,
+        destructive: false,
+        max_output_bytes: 8_000,
+        input_schema,
+        output_schema: object_output,
+    }
+}
+
+/// One browser command row by id.
+pub fn browser(name: &str) -> Option<Capability> {
+    browser_all()
+        .into_iter()
+        .find(|capability| capability.name == name)
+}
+
+pub fn browser_no_args_schema() -> Value {
+    json!({ "type": "object", "properties": {}, "additionalProperties": false })
+}
+
+pub fn browser_symbol_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": { "symbol": { "type": "string", "description": "e.g. EURUSD" } },
+        "required": ["symbol"],
+        "additionalProperties": false,
+    })
+}
+
+pub fn browser_timeframe_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": { "timeframe": { "type": "string", "description": "1m, 5m, 15m, 1h, 4h, 1d" } },
+        "required": ["timeframe"],
+        "additionalProperties": false,
+    })
+}
+
+pub fn browser_indicator_add_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "indicator": { "type": "string", "description": "Plugin id, e.g. TT_EMA" }
+        },
+        "required": ["indicator"],
+        "additionalProperties": false,
+    })
+}
+
+pub fn browser_indicator_remove_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": { "indicator": { "type": "string", "description": "Plugin id to remove" } },
+        "required": ["indicator"],
+        "additionalProperties": false,
+    })
+}
+
+pub fn browser_drawing_add_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "type": { "type": "string", "enum": ["horizontal", "trendline", "rectangle"], "description": "Stored drawing kind" },
+            "price": { "type": "number" },
+            "time": { "type": "integer", "description": "Seconds; omit for a horizontal line" },
+            "price2": { "type": "number" },
+            "time2": { "type": "integer" },
+            "color": { "type": "string" }
+        },
+        "required": ["type", "price"],
+        "additionalProperties": false,
+    })
+}
+
+pub fn browser_drawing_move_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string" },
+            "price": { "type": "number" },
+            "time": { "type": "integer" }
+        },
+        "required": ["id"],
+        "additionalProperties": false,
+    })
+}
+
+pub fn browser_drawing_remove_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": { "id": { "type": "string" } },
+        "required": ["id"],
+        "additionalProperties": false,
+    })
+}
+
+pub fn browser_layout_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": { "layout": { "type": "string", "description": "Saved template name" } },
+        "required": ["layout"],
+        "additionalProperties": false,
+    })
+}
+
+pub fn browser_replay_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "action": { "type": "string", "enum": ["start", "pause", "stop", "seek"] },
+            "date": { "type": "string", "description": "YYYY-MM-DD for start" },
+            "seconds": { "type": "integer", "description": "Bars forward for seek" }
+        },
+        "required": ["action"],
+        "additionalProperties": false,
+    })
+}
+
+pub fn browser_alert_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "price": { "type": "number" },
+            "message": { "type": "string" }
+        },
+        "required": ["price"],
+        "additionalProperties": false,
+    })
+}
+
+/// A money command names the account whose mode and caps it must pass.
+pub fn browser_account_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": { "accountId": { "type": "string" } },
+        "required": ["accountId"],
+        "additionalProperties": false,
+    })
+}
+
+pub fn browser_close_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "accountId": { "type": "string" },
+            "lots": { "type": "number", "description": "Omit to close the whole position" }
+        },
+        "required": ["accountId"],
+        "additionalProperties": false,
+    })
+}
+
+pub fn browser_order_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "accountId": { "type": "string" },
+            "orderId": { "type": "string" }
+        },
+        "required": ["accountId", "orderId"],
+        "additionalProperties": false,
+    })
 }
 
 #[cfg(test)]
@@ -414,7 +829,8 @@ mod tests {
     #[test]
     fn names_are_unique_and_every_row_is_complete() {
         let mut seen = std::collections::HashSet::new();
-        for capability in all() {
+        // 51.9: the browser rows are capabilities too, same rules, one scope.
+        for capability in all().into_iter().chain(browser_all()) {
             assert!(
                 seen.insert(capability.name),
                 "duplicate {}",
@@ -431,11 +847,27 @@ mod tests {
                 capability.name
             );
             assert!(
-                matches!(capability.scope, "read" | "journal" | "trade" | "admin"),
+                matches!(
+                    capability.scope,
+                    "read" | "journal" | "trade" | "admin" | "ui"
+                ),
                 "{} has scope {}",
                 capability.name,
                 capability.scope
             );
+            assert!(
+                capability.side != Side::Browser || capability.scope == "ui",
+                "{} runs in the browser with scope {}",
+                capability.name,
+                capability.scope
+            );
+            if capability.side == Side::Browser {
+                assert!(
+                    capability.name.contains('.'),
+                    "{} is not a command id",
+                    capability.name
+                );
+            }
             assert!(capability.max_output_bytes > 0, "{}", capability.name);
             assert!(
                 (capability.input_schema)().is_object(),
@@ -469,5 +901,29 @@ mod tests {
         assert_eq!(names.first().copied(), Some("stats_query"));
         assert!(find("alerts_delete").is_some());
         assert!(find("no_such_tool").is_none());
+    }
+
+    /// The money gate is only as good as this list: a command that can lose
+    /// money must say so, and `ui_command` refuses it without the switch.
+    #[test]
+    fn every_money_command_is_marked_and_needs_an_account() {
+        let rows: Vec<Capability> = browser_all()
+            .into_iter()
+            .filter(|row| row.effect == Effect::MovesMoney)
+            .collect();
+        assert!(rows.iter().any(|row| row.name == "trade.market"));
+        for row in rows {
+            let schema = (row.input_schema)();
+            assert!(
+                schema["required"]
+                    .as_array()
+                    .is_some_and(|required| required.contains(&json!("accountId"))),
+                "{} does not require an account",
+                row.name
+            );
+        }
+        for row in browser_all() {
+            assert_eq!(row.scope, "ui", "{}", row.name);
+        }
     }
 }

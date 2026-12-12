@@ -973,6 +973,60 @@ generated report with the file and fails on any change, so a size regression is
 a red gate rather than a silent rewrite; regenerate with
 `UPDATE_MCP_CONFORMANCE=1 cargo test -p ocd --test mcp_conformance`.
 
+### Driving the terminal from MCP (51.9)
+
+Three tools act on the connected tab, not on the database: `ui_state` returns
+what it shows (symbol, timeframe, layout, placed indicators, drawings, visible
+range, replay state), `ui_command` runs one command of the terminal's own
+registry in it, and `ui_screenshot` returns its PNG. All three need the separate
+`ui` scope; `read` does not include them, and `tools/list` hides them from a
+token without it.
+
+`src/ui_bridge.rs` is the transport. `UiHub` mirrors 42.9's `CaptureHub`: one
+registration per `/ws` socket, a request goes to the tab that was active most
+recently, and the frame is `{"t":"ui","id":N,"op":…,"params":…}`. The tab answers
+`{"t":"ui_result","id":N,"ok":true,"result":…}` or `ok:false` with an
+`{code,message}`, which `ws.rs` hands to the waiting call. No connected tab is
+`no_ui_session` — nothing is queued, because a command without a view has no
+meaning — and ten seconds without an answer is `ui_timeout`.
+
+The registry is `capabilities::browser_all()`: one row per command (open a
+symbol, set a timeframe, add/remove an indicator, add/move/remove a drawing,
+apply a template, drive replay, create an alert, screenshot, and the position
+and risk-bar actions), each with `side: browser` and scope `ui`. The browser
+implements the id in `src/ocd/ui-bridge.ts` (pure dispatch, tested), `sync.ts`
+carries the frames, and `UiBridge.tsx` maps each id to the same terminal action
+the menu calls. A drawing or alert line an agent creates carries
+`origin: agent:<label>` and is removed through the ordinary drawing list; the
+tab refuses to move or remove a drawing another agent or the owner made.
+
+Money commands (`trade.market`, `trade.limit`, `trade.cancel`, `trade.close`,
+`trade.closeHalf`, `trade.closeAll`, `trade.breakeven`, `trade.cancelOrder`)
+require `accountId` and run `agent_trade::guard_ui` before anything is relayed:
+the token must have a mode other than `none` on that account, the owner's
+per-account `agent_modes.ui_money` switch must be on, and the 51.6 caps, kill
+switch and account state pass through the same `guard_caps` as `order_*`, with
+the same refusal codes, under `agent_trade::ORDERS`. It runs as the owner's own
+path (`needed = "owner"`), so a live account with `max_open_lots` set is refused
+rather than measured from the paper broker, and the simulated-only `auto` rule
+does not apply to arming. The owner still submits the armed order with the risk
+bar. A position command also refuses when the panel's selected row belongs to a
+different account than the gated one (`account_mismatch`), so a mode on one
+account cannot close a position on another. Because these commands arm a view
+rather than name an order, `symbol_not_allowed` is enforced on the order path;
+`max_lots` applies when the command names a size (`trade.close` with `lots`) and
+the per-hour, daily-loss, open-lots, kill-switch and account checks always run.
+
+The switch itself is the owner's: `POST /api/trading/agents/{id}/ui-money`
+`{accountId, enabled}` is session-only and needs unlocked trading (`locked`);
+enabling it for a live (non-simulated) account also needs the exact account label
+and the PIN, checked by `trading::check_pin`. It writes `agent_modes.ui_money`
+and audits `agent.ui_money`. There is no MCP tool for it, so an agent cannot
+widen its own permission. Settings → Agents shows the switch per account row.
+
+`ui_screenshot` renders the view the tab is showing; a given symbol/timeframe is
+not rendered off-screen by this tool.
+
 ### MCP prompts (51.3)
 
 `server/crates/ocd/src/mcp_prompts.rs` holds six prompts, each a function from

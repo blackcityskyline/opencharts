@@ -74,7 +74,7 @@ export interface OcdToken {
   callsToday: number;
   recentCalls: AgentCall[];
   /** 51.8 — one row per account the agent may trade on with a mode. */
-  modes: { accountId: string; mode: string }[];
+  modes: { accountId: string; mode: string; uiMoney: boolean }[];
 }
 
 /** A refused request; `code` is the server's, for the paths that branch on it. */
@@ -158,6 +158,23 @@ export const draftsApi = {
       method: "POST",
       headers: { "x-ocd-account": draft.accountId },
     }),
+};
+
+export interface UiMoneyBody {
+  accountId: string;
+  enabled: boolean;
+  pin?: string;
+  accountName?: string;
+}
+
+/** 51.9: the owner's switch for money commands through the terminal UI. */
+export const agentsApi = {
+  setUiMoney: (baseUrl: string, id: string, body: UiMoneyBody) =>
+    call<{ accountId: string; uiMoney: boolean }>(
+      baseUrl,
+      `/trading/agents/${id}/ui-money`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
 };
 
 export interface NewAccount {

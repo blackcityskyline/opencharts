@@ -45,6 +45,7 @@ pub mod stats;
 pub mod stats_registry;
 pub mod trading;
 pub mod trading_api;
+pub mod ui_bridge;
 pub mod webpush;
 pub mod wiring;
 pub mod ws;
@@ -176,6 +177,8 @@ pub struct AppState {
     trading_idle: i64,
     /// Connected tabs for the automatic trade screenshots (42.9).
     captures: Arc<captures::CaptureHub>,
+    /// Connected tabs that can run UI commands over MCP (51.9).
+    ui: Arc<ui_bridge::UiHub>,
     /// The live paper brokers; sqlite holds the truth (44.2).
     paper: paper::PaperDesk,
     /// Contract specs the server trades with, when no venue list is at hand
@@ -289,6 +292,7 @@ impl AppState {
             pin_failures: Arc::new(Mutex::new(HashMap::new())),
             trading_idle: 900,
             captures: Arc::new(captures::CaptureHub::new()),
+            ui: Arc::new(ui_bridge::UiHub::new()),
             paper: paper::PaperDesk::default(),
             trading_specs: Arc::new(Mutex::new(HashMap::new())),
             query_timeout: Duration::from_secs(30),
@@ -346,6 +350,10 @@ impl AppState {
             .expect("trading specs lock")
             .get(symbol)
             .copied()
+    }
+
+    pub fn ui(&self) -> Arc<ui_bridge::UiHub> {
+        self.ui.clone()
     }
 
     pub fn captures(&self) -> Arc<captures::CaptureHub> {

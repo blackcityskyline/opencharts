@@ -33,6 +33,7 @@ type PolicyRow = (
     String,
     Option<f64>,
     Option<i64>,
+    i64,
 );
 
 /// The `order_drafts` row `confirm` reads.
@@ -51,7 +52,7 @@ type DraftRow = (
 );
 
 const MODE_COLUMNS: &str = "mode, max_lots_per_order, max_open_lots, symbols, \
-     max_loss_per_day, max_orders_per_hour";
+     max_loss_per_day, max_orders_per_hour, ui_money";
 
 /// Serialises an agent's caps-check with the placement it authorises, so two
 /// parallel calls cannot both fit the last open-lot slot. `ponytail:` one
@@ -66,6 +67,8 @@ pub(crate) struct Policy {
     pub symbols: Vec<String>,
     pub max_loss_per_day: Option<f64>,
     pub max_orders_per_hour: Option<i64>,
+    /// 51.9 — the owner let this agent run money commands through the tab.
+    pub ui_money: bool,
 }
 
 impl Policy {
@@ -94,7 +97,7 @@ pub(crate) async fn policy(
     .map_err(ApiError::internal)?;
     Ok(match row {
         None => Policy::default(),
-        Some((mode, lots, open, symbols, loss, orders)) => Policy {
+        Some((mode, lots, open, symbols, loss, orders, ui_money)) => Policy {
             mode,
             max_lots_per_order: lots,
             max_open_lots: open,
@@ -102,6 +105,7 @@ pub(crate) async fn policy(
             symbols: serde_json::from_str(&symbols).unwrap_or_else(|_| vec!["\u{0}".to_owned()]),
             max_loss_per_day: loss,
             max_orders_per_hour: orders,
+            ui_money: ui_money != 0,
         },
     })
 }
@@ -140,7 +144,16 @@ pub(crate) async fn guard(
             ),
         ));
     }
-    guard_caps(state, token, account, policy, needed, body).await
+    guard_caps(
+        state,
+        token,
+        account,
+        policy,
+        needed,
+        body.symbol.trim(),
+        body.lots,
+    )
+    .await
 }
 
 /// The caps of every mode, plus the kill switch and the account's own state.
@@ -152,7 +165,8 @@ async fn guard_caps(
     account: &str,
     policy: &Policy,
     needed: &str,
-    body: &PlaceBody,
+    symbol: &str,
+    lots: f64,
 ) -> Result<(), ApiError> {
     if crate::trading::kill_switch(state).await? {
         return Err(refuse(
@@ -188,15 +202,20 @@ async fn guard_caps(
             "only a simulated (paper, lab or demo) account may trade in `auto` mode",
         ));
     }
-    let symbol = body.symbol.trim().to_uppercase();
-    if !policy.symbols.is_empty() && !policy.symbols.iter().any(|held| held == &symbol) {
+    // 51.9: a browser command may have no symbol of its own; the order path
+    // always sends one, so an empty symbol only skips the list here.
+    let symbol = symbol.to_uppercase();
+    if !symbol.is_empty()
+        && !policy.symbols.is_empty()
+        && !policy.symbols.iter().any(|held| held == &symbol)
+    {
         return Err(refuse(
             "symbol_not_allowed",
             format!("the agent's list does not allow {symbol}"),
         ));
     }
     if let Some(cap) = policy.max_lots_per_order {
-        if body.lots > cap {
+        if lots > cap {
             return Err(refuse(
                 "max_lots",
                 format!("the agent's cap is {cap} lots per order"),
@@ -220,7 +239,7 @@ async fn guard_caps(
         }
         let open = open_lots(state, account).await?;
         // 0.1 + 0.1 is 0.20000000000000001 in binary; a lot is a real number.
-        if open + body.lots > cap + 1e-9 {
+        if open + lots > cap + 1e-9 {
             return Err(refuse(
                 "max_open_lots",
                 format!("the agent's cap is {cap} lots open (currently {open})"),
@@ -282,15 +301,17 @@ pub(crate) async fn modes_of(
     pool: &sqlx::SqlitePool,
     token: &str,
 ) -> Result<Vec<Value>, sqlx::Error> {
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT account_id, mode FROM agent_modes WHERE token_id = ? ORDER BY account_id",
+    let rows: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT account_id, mode, ui_money FROM agent_modes WHERE token_id = ? ORDER BY account_id",
     )
     .bind(token)
     .fetch_all(pool)
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(account, mode)| json!({ "accountId": account, "mode": mode }))
+        .map(|(account, mode, ui_money)| {
+            json!({ "accountId": account, "mode": mode, "uiMoney": ui_money != 0 })
+        })
         .collect())
 }
 
@@ -304,7 +325,48 @@ pub(crate) async fn guard_owner(
     policy: &Policy,
     body: &PlaceBody,
 ) -> Result<(), ApiError> {
-    guard_caps(state, token, account, policy, "owner", body).await
+    guard_caps(
+        state,
+        token,
+        account,
+        policy,
+        "owner",
+        body.symbol.trim(),
+        body.lots,
+    )
+    .await
+}
+
+/// 51.9: a money command in the tab passes the order gate before it runs. The
+/// agent needs an active mode on that account and the owner's switch; the caps,
+/// kill switch and account state are `guard_caps`, so a refusal reads the same
+/// as `order_execute`'s.
+pub(crate) async fn guard_ui(
+    state: &AppState,
+    token: &TokenRow,
+    account: &str,
+    symbol: &str,
+    lots: f64,
+) -> Result<(), ApiError> {
+    let policy = policy(state, token, account).await?;
+    if policy.mode() == "none" {
+        return Err(refuse(
+            "agent_mode",
+            format!("the agent has no mode on {account}"),
+        ));
+    }
+    if !policy.ui_money {
+        return Err(refuse(
+            "ui_money_disabled",
+            "money commands through the terminal UI are off for this agent and account",
+        ));
+    }
+    // `owner`, not `propose`: the arm is the owner's action and a live account
+    // with an unmeasurable open-lots cap is refused, exactly as 51.7 does. The
+    // order lock serialises the cap check with the placing paths, and a command
+    // that names a size (`trade.close` with `lots`) gets `max_lots` too.
+    let _orders = ORDERS.lock().await;
+    guard_caps(state, token, account, &policy, "owner", symbol, lots).await
 }
 
 /// Lots already committed on this account: open positions plus working orders.

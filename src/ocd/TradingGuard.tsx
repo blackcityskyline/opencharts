@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { toast } from "@/services/toast.ts";
 import {
   accountsApi,
+  agentsApi,
   codeOf,
   draftsApi,
   oauthApi,
@@ -1079,6 +1080,50 @@ function TokensTab({ baseUrl, unlocked }: { baseUrl: string; unlocked: boolean }
     };
   }, [baseUrl]);
 
+  const [asking, setAsking] = useState<{
+    token: OcdToken;
+    accountId: string;
+    enabled: boolean;
+  } | null>(null);
+
+  async function toggleUiMoney(
+    token: OcdToken,
+    mode: { accountId: string; mode: string; uiMoney: boolean },
+  ) {
+    try {
+      await agentsApi.setUiMoney(baseUrl, token.id, {
+        accountId: mode.accountId,
+        enabled: !mode.uiMoney,
+      });
+      await load();
+    } catch (error) {
+      // A live account needs the typed name and the PIN, in this dialog.
+      if (codeOf(error) === "pin_required" || codeOf(error) === "account_name") {
+        setAsking({ token, accountId: mode.accountId, enabled: !mode.uiMoney });
+        return;
+      }
+      toast.error("Agent permission", messageOf(error));
+    }
+  }
+
+  async function confirmUiMoney(event: FormEvent) {
+    event.preventDefault();
+    if (!asking) return;
+    const form = new FormData(event.currentTarget as HTMLFormElement);
+    try {
+      await agentsApi.setUiMoney(baseUrl, asking.token.id, {
+        accountId: asking.accountId,
+        enabled: asking.enabled,
+        accountName: String(form.get("accountName") ?? ""),
+        pin: String(form.get("pin") ?? ""),
+      });
+      setAsking(null);
+      await load();
+    } catch (error) {
+      toast.error("Agent permission", messageOf(error));
+    }
+  }
+
   async function revoke(id: string) {
     try {
       await tokensApi.revoke(baseUrl, id);
@@ -1206,8 +1251,19 @@ function TokensTab({ baseUrl, unlocked }: { baseUrl: string; unlocked: boolean }
                 </span>
               )}
               {token.modes?.length > 0 && (
-                <span className="text-muted-foreground">
-                  {token.modes.map((mode) => `${mode.accountId}: ${mode.mode}`).join(", ")}
+                <span className="flex flex-wrap items-center gap-1 text-muted-foreground">
+                  {token.modes.map((mode) => (
+                    <button
+                      key={mode.accountId}
+                      type="button"
+                      title="Allow or stop money commands through the terminal UI"
+                      className="rounded border border-border/60 px-1 hover:bg-muted"
+                      onClick={() => void toggleUiMoney(token, mode)}
+                    >
+                      {mode.accountId}: {mode.mode}
+                      {mode.uiMoney ? " · ui money on" : ""}
+                    </button>
+                  ))}
                 </span>
               )}
               {last && (
@@ -1233,6 +1289,43 @@ function TokensTab({ baseUrl, unlocked }: { baseUrl: string; unlocked: boolean }
             );
           })}
         </ul>
+      )}
+      {asking && (
+        <form
+          onSubmit={confirmUiMoney}
+          className="space-y-1 rounded-md border border-border/60 p-2"
+        >
+          <p className="font-medium">
+            Allow money commands on {asking.accountId}?
+          </p>
+          <p className="text-muted-foreground">
+            A live account needs its exact name and the trading PIN.
+          </p>
+          <div className="flex gap-2">
+            <input
+              name="accountName"
+              aria-label="Account name"
+              placeholder="Account name"
+              className="flex-1 rounded-md border border-border bg-background px-2 py-1"
+            />
+            <input
+              name="pin"
+              aria-label="PIN"
+              type="password"
+              inputMode="numeric"
+              placeholder="PIN"
+              className="w-24 rounded-md border border-border bg-background px-2 py-1"
+            />
+          </div>
+          <div className="flex gap-2">
+            <Button type="submit" size="sm">
+              Enable
+            </Button>
+            <Button type="button" size="sm" variant="ghost" onClick={() => setAsking(null)}>
+              Cancel
+            </Button>
+          </div>
+        </form>
       )}
       {showForm ? (
         <NewTokenForm

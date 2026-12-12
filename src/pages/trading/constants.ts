@@ -526,6 +526,8 @@ export interface DrawingLine {
   /** When set, the platform alerts when price crosses this line. */
   alertEnabled?: boolean;
   alertMessage?: string;
+  /** 51.9: `agent:<name>` when an MCP caller drew it, absent for the owner. */
+  origin?: string;
 }
 
 /** Swatch palette for the floating drawing toolbar (TradingView-style). */

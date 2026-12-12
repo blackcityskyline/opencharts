@@ -32,7 +32,7 @@ use crate::{
 };
 
 /// The scopes; anything else is a 400. `admin` is the backup route (53.1).
-pub const SCOPES: [&str; 4] = ["read", "journal", "trade", "admin"];
+pub const SCOPES: [&str; 5] = ["read", "journal", "trade", "admin", "ui"];
 /// A token with no explicit scopes can read and write the journal only.
 const DEFAULT_SCOPES: [&str; 2] = ["read", "journal"];
 
@@ -244,7 +244,7 @@ pub struct CreateBody {
     pub max_orders_per_hour: Option<i64>,
 }
 
-async fn session_only(auth: Option<&AuthInfo>) -> Result<(), ApiError> {
+pub(crate) async fn session_only(auth: Option<&AuthInfo>) -> Result<(), ApiError> {
     if auth.is_some_and(AuthInfo::is_session) {
         Ok(())
     } else {
@@ -490,7 +490,7 @@ pub async fn create(
     if mode != "none" {
         view.modes = accounts
             .iter()
-            .map(|account| json!({ "accountId": account, "mode": mode }))
+            .map(|account| json!({ "accountId": account, "mode": mode, "uiMoney": false }))
             .collect();
     }
     Ok(Json(json!({

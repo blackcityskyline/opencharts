@@ -461,7 +461,13 @@ fn args_for(name: &str, ids: &Ids) -> Value {
     match name {
         "stats_query" => window(),
         "stats_describe" | "sessions_list" | "archive_status" | "journal_search"
-        | "journal_stats" | "alerts_list" | "lab_list" => json!({}),
+        | "journal_stats" | "alerts_list" | "lab_list" | "ui_state" | "ui_screenshot" => {
+            json!({})
+        }
+        "ui_command" => json!({
+            "command": "chart.symbol",
+            "params": { "symbol": "GBPUSD" }
+        }),
         "metric_define" => json!({
             "name": "conformance_range",
             "description": "Mean range in pips",
@@ -529,7 +535,35 @@ async fn every_capability_resource_and_prompt_answers_over_the_real_transport() 
     let (state, root) = fixture().await;
     set_pin(&state).await;
     let account = paper_account(&state).await;
-    let (token, token_id) = mint(&state, "conformance", json!(["read", "journal", "trade"])).await;
+    let (token, token_id) = mint(
+        &state,
+        "conformance",
+        json!(["read", "journal", "trade", "ui"]),
+    )
+    .await;
+
+    // 51.9: the three `ui_*` tools relay to a tab. This one answers them, so
+    // every registry row can succeed in one run.
+    let (ui_id, mut ui_rx, _) = state.ui().register();
+    let ui_state_handle = state.clone();
+    tokio::spawn(async move {
+        while let Some(text) = ui_rx.recv().await {
+            let frame: Value = serde_json::from_str(&text).expect("ui frame");
+            let reply = match frame["op"].as_str() {
+                Some("state") => json!({ "symbol": "EURUSD", "timeframe": "1h" }),
+                Some("screenshot") => json!({ "png": "aGk=", "mimeType": "image/png" }),
+                _ => json!({ "applied": true }),
+            };
+            ui_state_handle
+                .ui()
+                .resolve(
+                    ui_id,
+                    frame["id"].as_u64().expect("id"),
+                    json!({ "ok": true, "result": reply }),
+                )
+                .await;
+        }
+    });
 
     // 51.6: the order tools exist only where the agent has a mode, and `auto`
     // is what lets one call confirm and execute.

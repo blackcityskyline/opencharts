@@ -347,7 +347,7 @@ async fn call_tool(state: &AppState, token: &TokenRow, params: &Value) -> Result
     // 51.6: an order attempt is worth finding by account; a draft tool names
     // it only by id.
     let account = match name {
-        "order_propose" | "order_execute" => args
+        "order_propose" | "order_execute" | "ui_command" => args
             .get("accountId")
             .and_then(Value::as_str)
             .map(str::to_owned),
@@ -467,6 +467,25 @@ async fn execute(
         "order_cancel_draft" => {
             let id = required(args, "id")?;
             Reply::Data(crate::agent_trade::cancel(state, token, id).await?)
+        }
+        "ui_state" => Reply::Data(crate::ui_bridge::state(state).await?),
+        "ui_command" => Reply::Data(crate::ui_bridge::command(state, token, args).await?),
+        "ui_screenshot" => {
+            let (base64, mime) = crate::ui_bridge::screenshot(state).await?;
+            if base64.len() > MAX_IMAGE_BYTES {
+                // A full-size PNG is not a chat attachment; say how big it is.
+                Reply::Data(json!({
+                    "tooLarge": true,
+                    "bytes": base64.len() / 4 * 3,
+                    "maxBytes": MAX_IMAGE_BYTES,
+                }))
+            } else {
+                Reply::Image {
+                    base64,
+                    mime,
+                    caption: json!({ "tool": "ui_screenshot" }),
+                }
+            }
         }
         "lab_create" => lab_create(state, token, args).await?,
         "lab_list" => lab_list(state, token).await?,
@@ -1062,6 +1081,17 @@ pub(crate) fn object(properties: Value, required: Value) -> Value {
     Value::Object(schema)
 }
 
+pub(crate) fn ui_command_schema() -> Value {
+    object(
+        json!({
+            "command": { "type": "string", "description": "Command id, e.g. chart.symbol or trade.market" },
+            "params": { "type": "object", "description": "Arguments the command takes" },
+            "accountId": { "type": "string", "description": "Required by a money command: the account whose mode and caps apply" }
+        }),
+        json!(["command"]),
+    )
+}
+
 pub(crate) fn empty_schema() -> Value {
     object(json!({}), json!([]))
 }
@@ -1563,7 +1593,7 @@ mod tests {
         // 51.1: the list lives in `capabilities.rs`; this only pins what
         // `tools/list` shows on top of it.
         let tools = capabilities::all();
-        assert_eq!(tools.len(), 27);
+        assert_eq!(tools.len(), 30);
         for tool in &tools {
             let schema = (tool.input_schema)();
             assert_eq!(schema["type"], "object", "{}", tool.name);

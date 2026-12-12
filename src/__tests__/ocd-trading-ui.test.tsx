@@ -123,6 +123,15 @@ function installServer() {
       server.tokens = server.tokens.filter((token) => token.id !== revokedToken[1]);
       return json({ ok: true });
     }
+    const uiMoney = url.match(/\/api\/trading\/agents\/([^/]+)\/ui-money$/);
+    if (uiMoney && method === "POST") {
+      const token = server.tokens.find((row) => row.id === uiMoney[1]);
+      const modes = (token?.modes as { accountId: string; mode: string; uiMoney?: boolean }[]) ?? [];
+      const mode = modes.find((row) => row.accountId === body.accountId);
+      if (!token || !mode) return json({ error: { message: "no mode" } }, 400);
+      mode.uiMoney = Boolean(body.enabled);
+      return json({ accountId: mode.accountId, uiMoney: mode.uiMoney });
+    }
     if (url.endsWith("/api/api-tokens") && method === "POST") {
       const accounts = (body.allowedAccounts as string[] | undefined) ?? [];
       const mode = body.mode as string | undefined;
@@ -141,7 +150,7 @@ function installServer() {
         recentCalls: [],
         modes:
           mode && mode !== "none"
-            ? accounts.map((account) => ({ accountId: account, mode }))
+            ? accounts.map((account) => ({ accountId: account, mode, uiMoney: false }))
             : [],
       };
       server.tokens.push(token);
@@ -314,6 +323,13 @@ describe("the connection page (51.8)", () => {
       maxOrdersPerHour: 5,
     });
     expect(await screen.findByText("paper-1: auto")).toBeTruthy();
+
+    // 51.9: the owner's money-command switch, per account row.
+    await user.click(screen.getByRole("button", { name: "paper-1: auto" }));
+    expect(await screen.findByText("paper-1: auto · ui money on")).toBeTruthy();
+    expect(
+      server.bodies.map((raw) => raw && JSON.parse(raw)).find((entry) => entry?.accountId === "paper-1"),
+    ).toMatchObject({ accountId: "paper-1", enabled: true });
   });
 });
 
