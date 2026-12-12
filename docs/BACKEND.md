@@ -943,9 +943,9 @@ log. A lost prompt is not retried; the draft is still in the list.
 ### The connection page and the conformance run (51.8)
 
 Settings → Agents (`TokensTab` in `src/ocd/TradingGuard.tsx`) is the connection
-page: the MCP URL, a copy button, and snippets for Claude Desktop, Claude Code
-and a generic HTTP client, with `<token>` left as a placeholder — the value is
-shown once, right after creation, and never stored in the page.
+page: the MCP URL, a copy button, and snippets for each harness, with the token
+left as a placeholder — the value is shown once, right after creation, and
+never stored in the page.
 
 The token creator now writes the 51.6 trading mode and caps as well. `POST
 /api/api-tokens` takes `mode` (`none`/`propose`/`confirm`/`auto`) plus
@@ -1026,6 +1026,42 @@ widen its own permission. Settings → Agents shows the switch per account row.
 
 `ui_screenshot` renders the view the tab is showing; a given symbol/timeframe is
 not rendered off-screen by this tool.
+
+### Harness snippets (51.11)
+
+`src/ocd/harness-snippets.json` is the single source for the connection page
+and for the conformance test. Each entry carries the exact `headers` a real
+client sends, a display `snippet` (a JSON object or a shell/markdown string
+with `{url}`) and a one-paragraph `note`. `harnessSnippets(url)` in
+`src/ocd/harness-snippets.ts` substitutes `{url}`; the token stays a
+placeholder.
+
+| Harness | File and shape |
+|---|---|
+| opencode v2 | `opencode.json`, `mcp.servers.opencharts`: `type: "remote"`, `url`, `oauth: false`, `headers.Authorization: "Bearer {env:OCD_MCP_TOKEN}"` |
+| Kilo Code | `kilo.jsonc`, `mcp.opencharts`: `type: "remote"`, `url`, `enabled: true`, `headers.Authorization` |
+| Claude Code | `claude mcp add --transport http opencharts <url> --header "Authorization: Bearer <token>"` |
+| Claude Desktop | `mcpServers` with `npx -y mcp-remote <url> --header …` |
+| Any client | `curl` with the bearer header |
+| AGENTS.md | a project block: the tools, the six prompts, "propose, do not execute unless the mode says so" |
+
+The opencode layout was checked against the installed v2.5 (`opencode mcp
+list` reads `mcp.servers`; a server directly under `mcp` is the v1 file). Kilo
+reads `{env:...}` in both `kilo.jsonc` and its CLI, so neither file needs the
+token written down. Snippets never hold a token: the vitest asserts every
+entry has a placeholder and no long opaque bearer.
+
+The same JSON drives the conformance run: `mcp_conformance.rs` sends
+`tools/list` once with the opencode headers and once with the Kilo headers,
+after asserting the nested header object in each snippet equals the tested
+map. That is a plain HTTP request, not the harness program.
+
+Whatever a harness does, the server is the authority: scopes, per-account
+modes and caps are checked on every call, so a client-side "always allow"
+widens nothing, and every call carries the agent's token, so the audit names
+it. The page's TLS paragraph covers the self-signed certificate case — install
+the box's CA on the agent's machine, or use the public host, or run the agent
+on the box and use `http://127.0.0.1:8787/mcp`.
 
 ### The headless CLI (51.10)
 

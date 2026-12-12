@@ -2103,7 +2103,7 @@ registry (44.1), so a capability is declared once.
   failure with its index; the stdio MCP passes the conformance run of 51.8. —
   `feat(ocd-cli): run, batch and stdio mcp over the registry`
 
-- [ ] **51.11** Agent harnesses (owner uses opencode and Kilo Code; Claude Code, Hermes and
+- [x] **51.11** Agent harnesses (owner uses opencode and Kilo Code; Claude Code, Hermes and
   others follow the same path). The integration is the standard MCP endpoint, no per-harness
   code on the server. Per harness the connection page (51.8) shows a ready snippet and a
   one-paragraph note, checked against the harness docs at the time of the step:

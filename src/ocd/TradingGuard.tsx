@@ -3,6 +3,7 @@ import { Lock, LockOpen, OctagonX, Settings } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { toast } from "@/services/toast.ts";
+import { HARNESS_TLS_NOTE, harnessSnippets } from "./harness-snippets";
 import {
   accountsApi,
   agentsApi,
@@ -1134,39 +1135,7 @@ function TokensTab({ baseUrl, unlocked }: { baseUrl: string; unlocked: boolean }
   }
 
   const mcpUrl = `${(baseUrl || window.location.origin).replace(/\/$/, "")}/mcp`;
-  const snippets: { label: string; text: string }[] = [
-    {
-      // Desktop's config file only takes `command`/`args`/`env`, so a remote
-      // server goes through mcp-remote; its connector UI needs a public host.
-      label: "Claude Desktop (mcp-remote)",
-      text: JSON.stringify(
-        {
-          mcpServers: {
-            opencharts: {
-              command: "npx",
-              args: [
-                "-y",
-                "mcp-remote",
-                mcpUrl,
-                "--header",
-                "Authorization: Bearer <token>",
-              ],
-            },
-          },
-        },
-        null,
-        2,
-      ),
-    },
-    {
-      label: "Claude Code",
-      text: `claude mcp add --transport http opencharts ${mcpUrl} --header "Authorization: Bearer <token>"`,
-    },
-    {
-      label: "Any client",
-      text: `curl -s ${mcpUrl} -H "Authorization: Bearer <token>" -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'`,
-    },
-  ];
+  const snippets = harnessSnippets(mcpUrl);
 
   return (
     <div className="space-y-2 pt-2 text-xs">
@@ -1182,7 +1151,7 @@ function TokensTab({ baseUrl, unlocked }: { baseUrl: string; unlocked: boolean }
           <summary className="cursor-pointer text-muted-foreground">Client snippets</summary>
           <div className="mt-1 space-y-1">
             {snippets.map((snippet) => (
-              <div key={snippet.label} className="space-y-0.5">
+              <div key={snippet.id} className="space-y-0.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-muted-foreground">{snippet.label}</span>
                   <Button
@@ -1196,6 +1165,7 @@ function TokensTab({ baseUrl, unlocked }: { baseUrl: string; unlocked: boolean }
                 <pre className="overflow-x-auto rounded-md border border-border/60 bg-muted/40 p-2 font-mono text-[11px]">
                   {snippet.text}
                 </pre>
+                <p className="text-muted-foreground">{snippet.note}</p>
               </div>
             ))}
           </div>
@@ -1205,6 +1175,7 @@ function TokensTab({ baseUrl, unlocked }: { baseUrl: string; unlocked: boolean }
           A remote connector in Claude Desktop needs a public host; this URL works from
           this machine or the LAN.
         </p>
+        <p className="text-muted-foreground">{HARNESS_TLS_NOTE}</p>
       </div>
       {minted && (
         <div className="space-y-1 rounded-md border border-primary/40 bg-primary/5 p-2">

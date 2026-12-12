@@ -754,6 +754,54 @@ async fn every_capability_resource_and_prompt_answers_over_the_real_transport() 
         .await;
     assert_eq!(unknown["error"]["code"], -32602, "{unknown}");
 
+    // 51.11: the connection page's snippets, sent as plain HTTP. `opencode`
+    // and Kilo Code reference the token through `{env:OCD_MCP_TOKEN}`; the
+    // exact header map those files carry must reach this server.
+    let snippets: Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../src/ocd/harness-snippets.json"),
+        )
+        .expect("harness-snippets.json"),
+    )
+    .expect("harness snippets");
+    for id in ["opencode", "kilo"] {
+        let harness = snippets["harnesses"]
+            .as_array()
+            .expect("harnesses")
+            .iter()
+            .find(|harness| harness["id"] == id)
+            .unwrap_or_else(|| panic!("no {id} snippet"));
+        let snippet = &harness["snippet"];
+        let nested = if id == "opencode" {
+            &snippet["mcp"]["servers"]["opencharts"]["headers"]
+        } else {
+            &snippet["mcp"]["opencharts"]["headers"]
+        };
+        assert_eq!(nested, &harness["headers"], "{id}: snippet headers drifted");
+        let mut request = reqwest::Client::new().post(format!("http://{addr}/mcp"));
+        for (name, value) in harness["headers"].as_object().expect("headers") {
+            request = request.header(
+                name,
+                value
+                    .as_str()
+                    .expect("header value")
+                    .replace("{env:OCD_MCP_TOKEN}", &token),
+            );
+        }
+        let response = request
+            .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }))
+            .send()
+            .await
+            .expect("harness request");
+        assert_eq!(response.status().as_u16(), 200, "{id}");
+        let reply: Value = response.json().await.expect("harness reply");
+        assert_eq!(
+            reply["result"]["tools"].as_array().map(Vec::len),
+            Some(registry.len()),
+            "{id}: {reply}"
+        );
+    }
+
     // The report: per-tool reply size, no ids, no dates.
     let mut report = String::new();
     report.push_str("# MCP conformance report\n\n");
