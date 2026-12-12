@@ -140,6 +140,20 @@ pub(crate) async fn guard(
             ),
         ));
     }
+    guard_caps(state, token, account, policy, needed, body).await
+}
+
+/// The caps of every mode, plus the kill switch and the account's own state.
+/// `needed = "owner"` skips the simulated-account rule: a human may confirm a
+/// live draft once the PIN has unlocked trading.
+async fn guard_caps(
+    state: &AppState,
+    token: &TokenRow,
+    account: &str,
+    policy: &Policy,
+    needed: &str,
+    body: &PlaceBody,
+) -> Result<(), ApiError> {
     if crate::trading::kill_switch(state).await? {
         return Err(refuse(
             "kill_switch",
@@ -190,6 +204,20 @@ pub(crate) async fn guard(
         }
     }
     if let Some(cap) = policy.max_open_lots {
+        // 51.7: a live account's working orders live in the adapter, not in the
+        // paper broker, so this path cannot measure its exposure. Refuse rather
+        // than read 0 and let the owner stack past the cap.
+        if needed == "owner"
+            && !crate::trading_api::simulated(state, &platform, account, secret_id.as_deref())
+                .await?
+        {
+            return Err(refuse(
+                "max_open_lots",
+                format!(
+                    "the agent's cap is {cap} lots open and a live account's exposure cannot be measured here"
+                ),
+            ));
+        }
         let open = open_lots(state, account).await?;
         // 0.1 + 0.1 is 0.20000000000000001 in binary; a lot is a real number.
         if open + body.lots > cap + 1e-9 {
@@ -247,6 +275,19 @@ pub(crate) async fn guard(
         }
     }
     Ok(())
+}
+
+/// 51.7: the owner confirms a draft a `confirm`-mode agent wrote. The mode and
+/// the simulated-account rule do not apply (a human is the gate, and a live
+/// account is exactly what this mode is for); the caps still do.
+pub(crate) async fn guard_owner(
+    state: &AppState,
+    token: &TokenRow,
+    account: &str,
+    policy: &Policy,
+    body: &PlaceBody,
+) -> Result<(), ApiError> {
+    guard_caps(state, token, account, policy, "owner", body).await
 }
 
 /// Lots already committed on this account: open positions plus working orders.
@@ -357,7 +398,33 @@ pub(crate) async fn propose(
     .execute(&state.pool)
     .await
     .map_err(ApiError::internal)?;
-    Ok(draft_json(&id, account, token, &body, now, expires, "open"))
+    let value = draft_json(&id, account, token, &body, now, expires, "open");
+    // 51.7: a `confirm`-mode draft also goes to Telegram, with buttons. A
+    // `propose` draft waits in the terminal only.
+    if policy.mode() == "confirm" {
+        let notice = crate::notifier::DraftNotice {
+            id: &id,
+            account,
+            symbol: &body.symbol,
+            side: match body.side {
+                oc_core::broker::Side::Buy => "buy",
+                oc_core::broker::Side::Sell => "sell",
+            },
+            lots: body.lots,
+            price: body.price,
+            stop: body.stop,
+            take: body.take,
+            expires_at: expires,
+            note,
+        };
+        let mut text = crate::notifier::draft_text(&notice);
+        let simulated = simulated_account(state, account).await;
+        if !simulated {
+            text.push_str("\nConfirm in the terminal: a live account needs the PIN.");
+        }
+        tokio::spawn(crate::notifier::draft_prompt(id.clone(), text, simulated));
+    }
+    Ok(value)
 }
 
 /// `order_cancel_draft`: only this token's own, only while open.
@@ -426,7 +493,16 @@ pub(crate) async fn confirm(
     let _slot = ORDERS.lock().await;
     sweep(state).await?;
     guard(state, token, &account, &policy, "auto", &body).await?;
-    execute_draft(state, token, id, &account, body).await
+    execute_draft(
+        state,
+        token,
+        id,
+        &account,
+        body,
+        &crate::agents::actor(&token.id),
+        "agent",
+    )
+    .await
 }
 
 /// `order_execute`: `auto` only, no draft.
@@ -464,6 +540,8 @@ async fn execute_draft(
     id: &str,
     account: &str,
     body: PlaceBody,
+    actor: &str,
+    client: &str,
 ) -> Result<Value, ApiError> {
     let claimed = sqlx::query(
         "UPDATE order_drafts SET state = 'executed' WHERE id = ? AND token_id = ? \
@@ -496,12 +574,12 @@ async fn execute_draft(
         state,
         account,
         body,
-        &crate::agents::actor(&token.id),
+        actor,
         Some(&crate::api_tokens::TokenPolicy {
             max_lots: token.max_lots(),
             symbols: token.symbols(),
         }),
-        "agent",
+        client,
     )
     .await;
     match &placed {
@@ -527,6 +605,341 @@ async fn execute_draft(
     }
     let value = placed?;
     Ok(json!({ "executed": true, "id": id, "accountId": account, "order": value }))
+}
+
+/// One draft as the owner's list and sheet need it.
+struct Draft {
+    token_id: String,
+    account: String,
+    symbol: String,
+    side: String,
+    kind: String,
+    lots: f64,
+    price: Option<f64>,
+    stop: Option<f64>,
+    take: Option<f64>,
+    expires_at: i64,
+    state: String,
+}
+
+type FullDraft = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    f64,
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+    i64,
+    String,
+);
+
+/// The join `list` reads: the draft, its account label, and the note.
+type DraftListRow = (
+    String,
+    String,
+    Option<String>,
+    String,
+    String,
+    String,
+    String,
+    f64,
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+    String,
+    i64,
+    i64,
+);
+
+const DRAFT_COLUMNS: &str =
+    "token_id, account_id, symbol, side, kind, lots, price, stop, take, expires_at, state";
+
+async fn draft_of(state: &AppState, id: &str) -> Result<Option<Draft>, ApiError> {
+    let row: Option<FullDraft> = sqlx::query_as(&format!(
+        "SELECT {DRAFT_COLUMNS} FROM order_drafts WHERE id = ?"
+    ))
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    Ok(row.map(
+        |(token_id, account, symbol, side, kind, lots, price, stop, take, expires_at, state)| {
+            Draft {
+                token_id,
+                account,
+                symbol,
+                side,
+                kind,
+                lots,
+                price,
+                stop,
+                take,
+                expires_at,
+                state,
+            }
+        },
+    ))
+}
+
+/// What a draft risks, in money and in percent of the account's equity. The
+/// distance is measured on the entry the draft would fill at: its own limit
+/// price, else the newest quote. No stop, no entry or no contract spec means
+/// no number, never a guessed one.
+async fn risk(
+    state: &AppState,
+    account: &str,
+    symbol: &str,
+    lots: f64,
+    price: Option<f64>,
+    stop: Option<f64>,
+) -> (Option<f64>, Option<f64>) {
+    let entry = price.or_else(|| {
+        state
+            .ticks()
+            .latest(symbol)
+            .map(|tick| (tick.bid + tick.ask) / 2.0)
+    });
+    let (Some(entry), Some(stop)) = (entry, stop) else {
+        return (None, None);
+    };
+    let Some(spec) = crate::paper::symbol_spec(state, symbol) else {
+        return (None, None);
+    };
+    let money = lots * (entry - stop).abs() / spec.tick_size * spec.tick_value;
+    let store = crate::broker::BrokerStore::new(state.pool.clone());
+    let equity = match state.paper().broker(&store, account).await {
+        Ok(cell) => cell.lock().await.balance(account).map(|row| row.equity),
+        Err(_) => None,
+    };
+    let percent = equity
+        .filter(|value| *value > 0.0)
+        .map(|value| money / value * 100.0);
+    (Some(money), percent)
+}
+
+/// `GET /api/trading/drafts`: the open drafts, oldest expiry first. The owner
+/// sees every account, as with the rest of `/api`.
+pub(crate) async fn list(state: &AppState) -> Result<Value, ApiError> {
+    sweep(state).await?;
+    let rows: Vec<DraftListRow> = sqlx::query_as(
+        "SELECT d.id, d.account_id, a.label, d.token_id, d.symbol, d.side, d.kind, d.lots, \
+             d.price, d.stop, d.take, d.note, d.created_at, d.expires_at \
+             FROM order_drafts d LEFT JOIN accounts a ON a.id = d.account_id \
+             WHERE d.state = 'open' ORDER BY d.expires_at ASC LIMIT 100",
+    )
+    .fetch_all(state.reader())
+    .await
+    .map_err(ApiError::internal)?;
+    let mut drafts = Vec::with_capacity(rows.len());
+    for (
+        id,
+        account,
+        label,
+        token_id,
+        symbol,
+        side,
+        kind,
+        lots,
+        price,
+        stop,
+        take,
+        note,
+        created,
+        expires,
+    ) in rows
+    {
+        let (risk_money, risk_percent) = risk(state, &account, &symbol, lots, price, stop).await;
+        drafts.push(json!({
+            "id": id,
+            "accountId": account,
+            "accountLabel": label,
+            "origin": crate::agents::actor(&token_id),
+            "symbol": symbol,
+            "side": serde_json::from_str::<Value>(&side).unwrap_or(Value::Null),
+            "kind": serde_json::from_str::<Value>(&kind).unwrap_or(Value::Null),
+            "lots": lots,
+            "price": price,
+            "stop": stop,
+            "take": take,
+            "note": note,
+            "riskMoney": risk_money,
+            "riskPercent": risk_percent,
+            "createdAt": created,
+            "expiresAt": expires,
+        }));
+    }
+    Ok(json!({ "drafts": drafts }))
+}
+
+/// `POST /api/trading/drafts/{id}/confirm`: the owner places a draft. The caps
+/// still apply; the mode and the simulated-account rule do not (the PIN is the
+/// gate on a live account). The trade is audited as the agent's, the
+/// confirmation as the owner's.
+pub(crate) async fn owner_confirm(
+    state: &AppState,
+    id: &str,
+    actor: &str,
+    channel: &str,
+) -> Result<Value, ApiError> {
+    sweep(state).await?;
+    let Some(draft) = draft_of(state, id).await? else {
+        return Err(not_found());
+    };
+    // The sweep above turns a stale row into `expired`, so test both: a draft
+    // that died on its own says `draft_expired`, one already acted on says
+    // `draft_not_open`.
+    if draft.state == "expired" || draft.expires_at <= crate::now_seconds() {
+        return Err(refuse("draft_expired", "the draft expired unconfirmed"));
+    }
+    if draft.state != "open" {
+        return Err(refuse(
+            "draft_not_open",
+            "the draft is already confirmed, cancelled, rejected or expired",
+        ));
+    }
+    let token = crate::api_tokens::by_id(state, &draft.token_id)
+        .await?
+        .ok_or_else(not_found)?;
+    let policy = policy(state, &token, &draft.account).await?;
+    // `none` is the owner's pause: it also stops drafts written before the
+    // pause. `propose` and `confirm` both expect this sheet to execute.
+    if policy.mode() == "none" {
+        return Err(refuse(
+            "agent_mode",
+            "the agent's mode on this account is none; drafts are paused",
+        ));
+    }
+    let body = PlaceBody {
+        idempotency_key: format!("draft:{id}"),
+        symbol: draft.symbol,
+        side: serde_json::from_str(&draft.side).map_err(|_| not_found())?,
+        kind: serde_json::from_str(&draft.kind).map_err(|_| not_found())?,
+        lots: draft.lots,
+        price: draft.price,
+        stop: draft.stop,
+        take: draft.take,
+        plan: None,
+    };
+    let _slot = ORDERS.lock().await;
+    guard_owner(state, &token, &draft.account, &policy, &body).await?;
+    let value = execute_draft(
+        state,
+        &token,
+        id,
+        &draft.account,
+        body,
+        &crate::agents::actor(&token.id),
+        "agent",
+    )
+    .await?;
+    if let Err(error) = crate::audit::record(
+        &state.pool,
+        actor,
+        "draft.confirm",
+        Some(&draft.account),
+        json!({ "id": id, "origin": crate::agents::actor(&token.id), "channel": channel }),
+        "ok",
+    )
+    .await
+    {
+        tracing::warn!("audit write failed for draft.confirm: {error}");
+    }
+    Ok(value)
+}
+
+/// `POST /api/trading/drafts/{id}/reject`: no order, and the row says why.
+pub(crate) async fn owner_reject(
+    state: &AppState,
+    id: &str,
+    actor: &str,
+    channel: &str,
+) -> Result<Value, ApiError> {
+    let changed =
+        sqlx::query("UPDATE order_drafts SET state = 'rejected' WHERE id = ? AND state = 'open'")
+            .bind(id)
+            .execute(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
+    if changed.rows_affected() == 0 {
+        return Err(not_found());
+    }
+    if let Err(error) = crate::audit::record(
+        &state.pool,
+        actor,
+        "draft.reject",
+        None,
+        json!({ "id": id, "channel": channel }),
+        "ok",
+    )
+    .await
+    {
+        tracing::warn!("audit write failed for draft.reject: {error}");
+    }
+    Ok(json!({ "id": id, "state": "rejected" }))
+}
+
+/// 51.7: one Telegram button press. Returns the text to show on the button.
+pub(crate) async fn callback(state: &AppState, data: &str) -> String {
+    let Some((action, id)) = crate::notifier::parse_callback(data) else {
+        return "Unknown action".to_owned();
+    };
+    if action == "reject" {
+        return match owner_reject(state, id, "owner", "telegram").await {
+            Ok(_) => "Rejected".to_owned(),
+            Err(error) => {
+                tracing::warn!("telegram reject {id}: {}", error.parts().1);
+                if error.parts().0 == "draft_expired" {
+                    "The draft expired".to_owned()
+                } else {
+                    "Could not reject the draft".to_owned()
+                }
+            }
+        };
+    }
+    match draft_account(state, id).await {
+        Ok(Some(account)) => {
+            if !simulated_account(state, &account).await {
+                // A button cannot type the PIN a live account needs.
+                return "Confirm this draft in the terminal: a live account needs the PIN"
+                    .to_owned();
+            }
+        }
+        Ok(None) => return "No such draft".to_owned(),
+        Err(error) => {
+            tracing::warn!("telegram confirm {id}: {}", error.parts().1);
+            return "Could not confirm the draft".to_owned();
+        }
+    }
+    match owner_confirm(state, id, "owner", "telegram").await {
+        Ok(_) => "Confirmed and placed".to_owned(),
+        Err(error) => {
+            tracing::warn!("telegram confirm {id}: {}", error.parts().1);
+            if error.parts().0 == "draft_expired" {
+                "The draft expired".to_owned()
+            } else {
+                "Could not confirm the draft".to_owned()
+            }
+        }
+    }
+}
+
+async fn simulated_account(state: &AppState, account: &str) -> bool {
+    let row: Option<(String, Option<String>)> =
+        sqlx::query_as("SELECT platform, secret_id FROM accounts WHERE id = ?")
+            .bind(account)
+            .fetch_optional(state.reader())
+            .await
+            .ok()
+            .flatten();
+    let Some((platform, secret_id)) = row else {
+        return false;
+    };
+    crate::trading_api::simulated(state, &platform, account, secret_id.as_deref())
+        .await
+        .unwrap_or(false)
 }
 
 fn not_found() -> ApiError {

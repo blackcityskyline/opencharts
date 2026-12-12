@@ -5,12 +5,15 @@ import { Button } from "@/components/ui/button";
 import { toast } from "@/services/toast.ts";
 import {
   accountsApi,
+  codeOf,
+  draftsApi,
   oauthApi,
   tokensApi,
   tradingApi,
   type CtraderFields,
   type OcdAccount,
   type OcdToken,
+  type OrderDraft,
   type TraderAccount,
   type TradingState,
 } from "./trading";
@@ -130,6 +133,8 @@ function Guard({ baseUrl }: { baseUrl: string }) {
         <SettingsDialog
           baseUrl={baseUrl}
           unlocked={state.unlocked}
+          pinSet={state.pinSet}
+          onChanged={refresh}
           onClose={() => setDialog(null)}
         />
       )}
@@ -141,11 +146,20 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : "Request failed";
 }
 
-function Overlay({ children, onClose }: { children: ReactNode; onClose: () => void }) {
+function Overlay({
+  children,
+  onClose,
+  labelledBy,
+}: {
+  children: ReactNode;
+  onClose: () => void;
+  labelledBy?: string;
+}) {
   return (
     <div
       role="dialog"
       aria-modal="true"
+      aria-labelledby={labelledBy}
       className="fixed inset-0 z-[95] flex items-center justify-center bg-black/50 p-4"
       onClick={onClose}
     >
@@ -229,16 +243,23 @@ function UnlockDialog({
   );
 }
 
+const SETTINGS_TABS = ["accounts", "tokens", "drafts"] as const;
+const SETTINGS_LABELS = { accounts: "Accounts", tokens: "Agents", drafts: "Drafts" } as const;
+
 function SettingsDialog({
   baseUrl,
   unlocked,
+  pinSet,
+  onChanged,
   onClose,
 }: {
   baseUrl: string;
   unlocked: boolean;
+  pinSet: boolean;
+  onChanged: () => Promise<void>;
   onClose: () => void;
 }) {
-  const [tab, setTab] = useState<"accounts" | "tokens">("accounts");
+  const [tab, setTab] = useState<(typeof SETTINGS_TABS)[number]>("accounts");
   return (
     <Overlay onClose={onClose}>
       <div className="flex items-center justify-between">
@@ -248,7 +269,7 @@ function SettingsDialog({
         </Button>
       </div>
       <div className="flex gap-1 border-b border-border pb-1">
-        {(["accounts", "tokens"] as const).map((name) => (
+        {SETTINGS_TABS.map((name) => (
           <button
             key={name}
             type="button"
@@ -259,19 +280,242 @@ function SettingsDialog({
                 : "rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-secondary/60"
             }
           >
-            {name === "accounts" ? "Accounts" : "Agents"}
+            {SETTINGS_LABELS[name]}
           </button>
         ))}
       </div>
       <div className="max-h-[65vh] overflow-y-auto pr-1">
-        {tab === "accounts" ? (
-          <AccountsTab baseUrl={baseUrl} />
-        ) : (
-          <TokensTab baseUrl={baseUrl} unlocked={unlocked} />
+        {tab === "accounts" && <AccountsTab baseUrl={baseUrl} />}
+        {tab === "tokens" && <TokensTab baseUrl={baseUrl} unlocked={unlocked} />}
+        {tab === "drafts" && (
+          <DraftsTab baseUrl={baseUrl} pinSet={pinSet} onChanged={onChanged} />
         )}
       </div>
     </Overlay>
   );
+}
+
+/** 51.7: drafts an agent proposed, and the sheet the owner confirms them in.
+ * The server owns expiry, caps and the live PIN; this list only shows what
+ * `GET /api/trading/drafts` returns and sends the owner's answer back. */
+function DraftsTab({
+  baseUrl,
+  pinSet,
+  onChanged,
+}: {
+  baseUrl: string;
+  pinSet: boolean;
+  onChanged: () => Promise<void>;
+}) {
+  const [drafts, setDrafts] = useState<OrderDraft[] | null>(null);
+  // The sheet is derived from the polled list: a Telegram confirm makes a stale
+  // snapshot offer Confirm on a draft that is already gone.
+  const [sheetId, setSheetId] = useState<string | null>(null);
+  const [unlocking, setUnlocking] = useState<OrderDraft | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setDrafts((await draftsApi.list(baseUrl)).drafts);
+    } catch (error) {
+      toast.error("Drafts", messageOf(error));
+      setDrafts([]);
+    }
+  }, [baseUrl]);
+
+  useEffect(() => {
+    let cancelled = false;
+    // A draft lives 15 minutes; a slow poll keeps the countdown honest
+    // without streaming.
+    const tick = () => {
+      void draftsApi
+        .list(baseUrl)
+        .then((next) => {
+          if (!cancelled) setDrafts(next.drafts);
+        })
+        .catch(() => {
+          if (!cancelled) setDrafts([]);
+        });
+    };
+    tick();
+    const timer = setInterval(tick, 15_000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [baseUrl]);
+
+  async function resolve(draft: OrderDraft, action: "confirm" | "reject") {
+    setBusy(draft.id);
+    try {
+      if (action === "confirm") {
+        await draftsApi.confirm(baseUrl, draft);
+        toast.success("Draft placed", `${draft.side} ${draft.lots} ${draft.symbol}`);
+      } else {
+        await draftsApi.reject(baseUrl, draft);
+        toast.info("Draft rejected", `${draft.side} ${draft.lots} ${draft.symbol}`);
+      }
+      setSheetId(null);
+      await onChanged();
+    } catch (error) {
+      // A live account needs the PIN; the server's `locked` is the gate.
+      if (action === "confirm" && codeOf(error) === "locked") {
+        setUnlocking(draft);
+      } else {
+        toast.error(action === "confirm" ? "Confirm failed" : "Reject failed", messageOf(error));
+      }
+    } finally {
+      setBusy(null);
+      await load();
+    }
+  }
+
+  const sheet = drafts?.find((draft) => draft.id === sheetId) ?? null;
+
+  return (
+    <div className="space-y-2 p-1">
+      {drafts === null && (
+        <p className="p-2 text-xs text-muted-foreground">Loading drafts…</p>
+      )}
+      {drafts?.length === 0 && (
+        <p className="p-2 text-xs text-muted-foreground">No drafts waiting for you.</p>
+      )}
+      {drafts !== null && drafts.length > 0 && (
+        <p className="text-xs text-muted-foreground">
+          An agent proposed these. Each expires 15 minutes after it was written.
+        </p>
+      )}
+      {drafts?.map((draft) => (
+        <div key={draft.id} className="rounded-md border border-border p-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-mono text-xs font-medium">
+              {draft.symbol} · {draft.side} {draft.lots}
+            </span>
+            <span className="text-xs text-muted-foreground">
+              {draft.accountLabel ?? draft.accountId}
+            </span>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {draft.kind} · entry {priceText(draft.price)} · stop {priceText(draft.stop)} · take{" "}
+            {priceText(draft.take)}
+          </p>
+          <p className="text-xs text-muted-foreground">
+            Risk {moneyText(draft.riskMoney)} ({percentText(draft.riskPercent)}) · expires in{" "}
+            {expiresText(draft.expiresAt)}
+          </p>
+          {draft.note.trim().length > 0 && (
+            <p className="mt-1 whitespace-pre-wrap text-xs">{draft.note}</p>
+          )}
+          <div className="mt-2 flex justify-end gap-1">
+            <Button
+              size="sm"
+              variant="outline"
+              loading={busy === draft.id}
+              onClick={() => void resolve(draft, "reject")}
+            >
+              Reject
+            </Button>
+            <Button size="sm" onClick={() => setSheetId(draft.id)}>
+              Review
+            </Button>
+          </div>
+        </div>
+      ))}
+
+      {sheet && (
+        <Overlay onClose={() => setSheetId(null)} labelledBy="draft-sheet-title">
+          <div className="flex items-center justify-between">
+            <h2 id="draft-sheet-title" className="font-semibold">
+              {sheet.symbol} · {sheet.side} {sheet.lots}
+            </h2>
+            <Button variant="ghost" size="sm" onClick={() => setSheetId(null)}>
+              Close
+            </Button>
+          </div>
+          <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+            <Field label="Account" value={sheet.accountLabel ?? sheet.accountId} />
+            <Field label="Agent" value={sheet.origin} />
+            <Field label="Type" value={sheet.kind} />
+            <Field label="Size" value={`${sheet.lots} lots`} />
+            <Field label="Entry" value={priceText(sheet.price)} mono />
+            <Field label="Stop" value={priceText(sheet.stop)} mono />
+            <Field label="Take" value={priceText(sheet.take)} mono />
+            <Field
+              label="Risk"
+              value={`${moneyText(sheet.riskMoney)} (${percentText(sheet.riskPercent)})`}
+            />
+            <Field label="Expires" value={`in ${expiresText(sheet.expiresAt)}`} />
+          </dl>
+          {sheet.note.trim().length > 0 && (
+            <p className="whitespace-pre-wrap rounded-md bg-secondary/60 p-2 text-xs">
+              {sheet.note}
+            </p>
+          )}
+          <p className="text-xs text-muted-foreground">
+            Confirming places the order on {sheet.accountLabel ?? sheet.accountId}. A live account
+            asks for the trading PIN.
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              loading={busy === sheet.id}
+              onClick={() => void resolve(sheet, "reject")}
+            >
+              Reject
+            </Button>
+            <Button
+              size="sm"
+              loading={busy === sheet.id}
+              onClick={() => void resolve(sheet, "confirm")}
+            >
+              Confirm
+            </Button>
+          </div>
+        </Overlay>
+      )}
+
+      {unlocking && (
+        <UnlockDialog
+          baseUrl={baseUrl}
+          pinSet={pinSet}
+          onClose={() => setUnlocking(null)}
+          onDone={async () => {
+            const draft = unlocking;
+            setUnlocking(null);
+            if (draft) void resolve(draft, "confirm");
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function Field({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
+  return (
+    <>
+      <dt className="text-muted-foreground">{label}</dt>
+      <dd className={mono ? "font-mono" : undefined}>{value}</dd>
+    </>
+  );
+}
+
+function priceText(value: number | null): string {
+  return value === null ? "market" : value.toFixed(5);
+}
+
+function moneyText(value: number | null): string {
+  return value === null ? "not measured" : value.toFixed(2);
+}
+
+function percentText(value: number | null): string {
+  return value === null ? "not measured" : `${value.toFixed(2)}%`;
+}
+
+function expiresText(expiresAt: number): string {
+  const seconds = Math.max(0, expiresAt - Math.floor(Date.now() / 1000));
+  const minutes = Math.ceil(seconds / 60);
+  return `${minutes} min`;
 }
 
 function AccountsTab({ baseUrl }: { baseUrl: string }) {

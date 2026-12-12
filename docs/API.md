@@ -170,6 +170,9 @@ is not enough while the kill switch is on.
 | GET | `/api/trading/accounts/{id}/positions` | trade | — | — | Open positions of an account | `curl -s -H "Authorization: Bearer $TOKEN" $OCD/api/trading/accounts/{id}/positions` |
 | GET | `/api/trading/accounts/{id}/orders` | trade | — | — | Pending orders of an account | `curl -s -H "Authorization: Bearer $TOKEN" $OCD/api/trading/accounts/{id}/orders` |
 | GET | `/api/trading/accounts/{id}/balance` | trade | — | — | Balance of an account | `curl -s -H "Authorization: Bearer $TOKEN" $OCD/api/trading/accounts/{id}/balance` |
+| GET | `/api/trading/drafts` | trade | — | — | Agent drafts waiting for the owner (session only) | `curl -s $OCD/api/trading/drafts -H "Cookie: $SESSION"` |
+| POST | `/api/trading/drafts/{id}/confirm` | trade | — | — | Confirm and place a draft | `curl -s -X POST $OCD/api/trading/drafts/{id}/confirm -H "Cookie: $SESSION" -H 'x-ocd-account: …'` |
+| POST | `/api/trading/drafts/{id}/reject` | trade | — | — | Reject a draft | `curl -s -X POST $OCD/api/trading/drafts/{id}/reject -H "Cookie: $SESSION" -H 'x-ocd-account: …'` |
 
 ## Key-value
 

@@ -2061,7 +2061,7 @@ registry (44.1), so a capability is declared once.
   15 minutes expires; killing the switch stops an `auto` agent mid-run; every attempt is
   audited with the agent id; token scopes `trade` and the mode must both allow. —
   `feat(ocd): agent trading modes with caps and drafts`
-- [ ] **51.7** The terminal side of confirmation: the Drafts list and a confirmation sheet
+- [x] **51.7** The terminal side of confirmation: the Drafts list and a confirmation sheet
   (entry, stop, take, size, risk in money and percent, the agent's note), Confirm requires the PIN
   on live accounts; the same confirmation can come through the Telegram bot as buttons for
   `confirm` mode. Tests on real components: confirm and reject paths, expired draft, PIN

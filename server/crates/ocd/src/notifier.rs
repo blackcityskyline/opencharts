@@ -227,6 +227,181 @@ impl Telegram {
     }
 }
 
+impl Telegram {
+    /// 51.7: one draft prompt with Confirm/Reject buttons. One attempt, no
+    /// retry: a lost prompt is still in the terminal's Drafts list.
+    pub async fn send_draft(
+        &self,
+        id: &str,
+        text: &str,
+        buttons: bool,
+    ) -> Result<(), NotifierError> {
+        let url = format!("{}/bot{}/sendMessage", self.endpoint, self.token);
+        let mut body = serde_json::json!({
+            "chat_id": &self.chat_id,
+            "text": text,
+            "disable_web_page_preview": true,
+        });
+        if buttons {
+            body["reply_markup"] = serde_json::json!({
+                "inline_keyboard": [[
+                    { "text": "Confirm", "callback_data": format!("confirm:{id}") },
+                    { "text": "Reject", "callback_data": format!("reject:{id}") },
+                ]]
+            });
+        }
+        let response = self
+            .http
+            .post(&url)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|error| NotifierError(error.without_url().to_string()))?;
+        if !response.status().is_success() {
+            return Err(NotifierError(format!("telegram: {}", response.status())));
+        }
+        Ok(())
+    }
+
+    /// Long polling for button presses. `offset` is the next update id.
+    async fn poll(&self, state: &AppState, offset: &mut i64) -> Result<(), NotifierError> {
+        let url = format!(
+            "{}/bot{}/getUpdates?offset={}&timeout=25&allowed_updates=%5B%22callback_query%22%5D",
+            self.endpoint, self.token, *offset
+        );
+        let response = self
+            .http
+            .get(&url)
+            // The shared client gives up at 20 s; long polling needs longer
+            // than its own `timeout` parameter.
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+            .map_err(|error| NotifierError(error.without_url().to_string()))?;
+        if !response.status().is_success() {
+            return Err(NotifierError(format!("telegram: {}", response.status())));
+        }
+        let body: serde_json::Value = response.json().await.unwrap_or_default();
+        let updates = body["result"].as_array().cloned().unwrap_or_default();
+        for update in updates {
+            if let Some(id) = update["update_id"].as_i64() {
+                *offset = (*offset).max(id + 1);
+            }
+            let callback = &update["callback_query"];
+            let Some(data) = callback["data"].as_str() else {
+                continue;
+            };
+            let chat = callback["message"]["chat"]["id"].as_i64();
+            let confirm_id = callback["id"].as_str().unwrap_or_default();
+            // `message` is optional in Telegram's update; a callback without a
+            // chat must not confirm. Compare trimmed, the env may carry spaces.
+            let ours = chat.is_some_and(|id| id.to_string() == self.chat_id.trim());
+            let answer = if ours {
+                crate::agent_trade::callback(state, data).await
+            } else {
+                "This chat does not confirm this terminal's drafts".to_owned()
+            };
+            self.answer(confirm_id, &answer).await;
+        }
+        Ok(())
+    }
+
+    async fn answer(&self, callback_id: &str, text: &str) {
+        let url = format!("{}/bot{}/answerCallbackQuery", self.endpoint, self.token);
+        if let Err(error) = self
+            .http
+            .post(&url)
+            .json(&serde_json::json!({
+                "callback_query_id": callback_id,
+                "text": text,
+            }))
+            .send()
+            .await
+        {
+            tracing::warn!("telegram answer: {}", error.without_url());
+        }
+    }
+}
+
+/// `confirm:<id>` / `reject:<id>`; anything else is not ours.
+pub fn parse_callback(data: &str) -> Option<(&str, &str)> {
+    let (action, id) = data.split_once(':')?;
+    if id.is_empty() || !matches!(action, "confirm" | "reject") {
+        return None;
+    }
+    Some((action, id))
+}
+
+/// The prompt a `confirm`-mode draft sends to Telegram.
+pub struct DraftNotice<'a> {
+    pub id: &'a str,
+    pub account: &'a str,
+    pub symbol: &'a str,
+    pub side: &'a str,
+    pub lots: f64,
+    pub price: Option<f64>,
+    pub stop: Option<f64>,
+    pub take: Option<f64>,
+    pub expires_at: i64,
+    pub note: &'a str,
+}
+
+pub fn draft_text(draft: &DraftNotice<'_>) -> String {
+    let entry = draft
+        .price
+        .map(|price| format!("{price:.5}"))
+        .unwrap_or_else(|| "market".to_owned());
+    let mut text = format!(
+        "Draft {} · {}\n{} {} {:.2} lots, entry {entry}",
+        &draft.id[..draft.id.len().min(8)],
+        draft.account,
+        draft.side,
+        draft.symbol,
+        draft.lots,
+    );
+    if let Some(stop) = draft.stop {
+        text.push_str(&format!(", stop {stop:.5}"));
+    }
+    if let Some(take) = draft.take {
+        text.push_str(&format!(", take {take:.5}"));
+    }
+    if !draft.note.trim().is_empty() {
+        text.push_str(&format!("\n{}", draft.note.trim()));
+    }
+    let minutes = (draft.expires_at - crate::now_seconds()).max(0) / 60;
+    text.push_str(&format!("\nExpires in {minutes} minutes."));
+    text
+}
+
+/// Send one prompt when an agent proposes in `confirm` mode; silent when
+/// Telegram is not configured.
+pub async fn draft_prompt(id: String, text: String, buttons: bool) {
+    let Some(bot) = Telegram::from_env() else {
+        return;
+    };
+    if let Err(error) = bot.send_draft(&id, &text, buttons).await {
+        tracing::warn!("telegram draft prompt failed: {error}");
+    }
+}
+
+/// Poll Telegram for draft button presses. Does nothing without credentials.
+pub fn spawn(state: AppState) {
+    let Some(bot) = Telegram::from_env() else {
+        return;
+    };
+    tokio::spawn(async move {
+        let mut offset = 0;
+        loop {
+            // `getUpdates` holds the request for up to 25 s; sleeping after a
+            // successful poll would only add latency. A failure backs off.
+            if let Err(error) = bot.poll(&state, &mut offset).await {
+                tracing::warn!("telegram poll: {error}");
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        }
+    });
+}
+
 impl Notifier for Telegram {
     fn send<'a>(&'a self, notification: &'a Notification) -> SendFuture<'a> {
         Box::pin(async move {
@@ -342,6 +517,36 @@ mod tests {
             "EURUSD ↗ crossed trendline 1.08452 · 14:32 MSK\nhttps://box:3443/?symbol=EURUSD"
         );
         assert!(format_message(&notification(false), "").starts_with("EURUSD ↘"));
+    }
+
+    #[test]
+    fn a_button_press_names_an_action_and_a_draft() {
+        assert_eq!(parse_callback("confirm:abc"), Some(("confirm", "abc")));
+        assert_eq!(parse_callback("reject:abc"), Some(("reject", "abc")));
+        assert_eq!(parse_callback("confirm:"), None);
+        assert_eq!(parse_callback("delete:abc"), None);
+        assert_eq!(parse_callback("confirm"), None);
+    }
+
+    #[test]
+    fn the_draft_prompt_names_the_order_and_the_note() {
+        let text = draft_text(&DraftNotice {
+            id: "0123456789abcdef",
+            account: "Paper",
+            symbol: "EURUSD",
+            side: "buy",
+            lots: 0.1,
+            price: Some(1.1),
+            stop: Some(1.09),
+            take: None,
+            expires_at: crate::now_seconds() + 900,
+            note: "break of the box\nsecond line",
+        });
+        assert!(text.starts_with("Draft 01234567 · Paper\nbuy EURUSD 0.10 lots, entry 1.10000"));
+        assert!(text.contains("stop 1.09000"));
+        assert!(text.contains("break of the box\nsecond line"));
+        assert!(text.ends_with("Expires in 15 minutes."));
+        assert!(!text.contains("take"));
     }
 
     #[test]

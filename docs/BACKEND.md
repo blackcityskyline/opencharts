@@ -884,6 +884,62 @@ same `authorize`/`enforce`/kill-switch/audit code.
   and this document's table becomes its default. Until then `tests/agent_trading.rs`
   writes the row the way the UI will.
 
+### The owner's side of a draft (51.7)
+
+`GET /api/trading/drafts` lists the rows a `propose` or `confirm` agent left,
+oldest expiry first, after sweeping the dead ones, so every state the UI sees is
+`open`. It is session-only: a bearer token gets `401`, because confirming is the
+owner's act. Each row carries the account label, `origin: agent:<token id>`,
+symbol/side/kind/lots, entry/stop/take, the agent's note and the risk.
+
+Risk is computed on the entry the draft would fill at — its own limit price, else
+the newest mid — times lots and the symbol's tick value, as `riskMoney`; the same
+number over the account's equity is `riskPercent`. No stop, no quote or no
+contract spec means `null`, never a guess.
+
+`POST /api/trading/drafts/{id}/confirm` places the draft; `…/reject` writes
+`state = 'rejected'` and places nothing. Both need the session, the account in
+`X-OCD-Account` to be the draft's, and they reuse 51.6's `order_drafts` row:
+
+- The simulated-account rule and the `auto`≠`live` rule do not apply — a human
+  is the gate, and `confirm` mode exists for exactly that. The caps and their
+  reasons still do (`guard_owner`), and the caps check shares
+  `agent_trade::ORDERS` with the placement. A mode of `none` (the owner's pause)
+  refuses the confirmation with `agent_mode`, including drafts written before the
+  pause; `propose` and `confirm` both confirm from this sheet.
+- `max_open_lots` on a live account is a refusal, not a 0: the owner's working
+  orders live in the adapter, not the paper broker, so the exposure cannot be
+  measured here and the cap cannot be enforced (`max_open_lots`). The other four
+  caps read rows and hold on every account.
+- Expiry and the single-claim `UPDATE` are the ones 51.6 wrote, so a double
+  confirm, a draft that died between two statements, or a draft that expired
+  while the sheet was open all place nothing. `draft_expired` and
+  `draft_not_open` stay distinct.
+- A live or prop account needs the unlock (`locked` comes from the same
+  `trading_api::authorize` the owner's order route uses); a paper account does
+  not. The terminal catches `locked` and opens the PIN dialog, then retries once.
+- The order is audited as the agent's (`trade.place`, `actor: agent:<id>`); the
+  confirmation itself is `draft.confirm` with the owner's actor and
+  `channel: "terminal"` or `"telegram"`, and a rejection is `draft.reject`.
+
+The terminal side is the Settings dialog's third tab (`Drafts`) in
+`src/ocd/TradingGuard.tsx`: a list with the risk and a countdown, and a sheet
+with entry/stop/take/size/risk/note and Confirm/Reject. `draftsApi` in
+`src/ocd/trading.ts` is the only fetch layer; it polls every 15 s while the tab
+is open.
+
+Telegram is the second channel for `confirm` mode only. `propose` sends nothing:
+that mode is the terminal's. A `confirm` draft spawns one `sendMessage`; on a
+simulated account it carries a Confirm/Reject inline keyboard. The poll loop in
+`notifier::spawn` long-polls `getUpdates` (`timeout=25`,
+`allowed_updates=["callback_query"]`) and answers a callback **only** when the
+update carries a chat id equal to `TELEGRAM_CHAT_ID` — a missing `message` is a
+refusal, not a pass. Confirming from a button is allowed only on a simulated
+account: a bot button cannot type the PIN a live account needs, so a live draft
+is sent as text ("confirm in the terminal") with no buttons, and the callback
+refuses anyway. The button's answer is a fixed string; the detail goes to the
+log. A lost prompt is not retried; the draft is still in the list.
+
 ### MCP prompts (51.3)
 
 `server/crates/ocd/src/mcp_prompts.rs` holds six prompts, each a function from

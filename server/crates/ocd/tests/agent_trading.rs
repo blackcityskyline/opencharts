@@ -336,6 +336,242 @@ async fn an_expired_draft_never_executes_and_a_scope_is_not_a_mode() {
 }
 
 #[tokio::test]
+async fn the_owner_confirms_or_rejects_what_the_agent_proposed() {
+    let state = state().await;
+    let session = login(&state).await;
+    let unlock = pin_and_unlock(&state, &session).await;
+    let account = paper(&state, &session).await;
+    quote(&state, "EURUSD", 1.1000, 1.1002);
+    let propose = agent(&state, &session, &unlock, &account, "propose", json!({})).await;
+
+    let draft = tool(&state, &propose, "order_propose", order(&account, 0.1)).await;
+    let parsed: Value = serde_json::from_str(
+        draft["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text"),
+    )
+    .expect("draft json");
+    let id = parsed["id"].as_str().expect("id").to_owned();
+
+    // The list is the owner's, with the numbers the sheet shows.
+    let listed = drags(&state, &session).await;
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["id"].as_str(), Some(id.as_str()));
+    assert_eq!(listed[0]["note"], "");
+    assert!(
+        listed[0]["riskMoney"].as_f64().expect("risk") > 0.0,
+        "{listed:?}"
+    );
+    assert!(
+        listed[0]["riskPercent"].as_f64().expect("percent") > 0.0,
+        "{listed:?}"
+    );
+
+    // Reject: no order, and the draft never comes back.
+    let (status, rejected) = resolve(&state, &session, &id, "reject", &account, None).await;
+    assert_eq!(status, StatusCode::OK, "{rejected}");
+    assert_eq!(rejected["state"], "rejected");
+    assert!(positions(&state, &session, &account).await.is_empty());
+    assert!(drags(&state, &session).await.is_empty());
+
+    // Confirm: one order, the draft is spent, and a second confirm is refused.
+    let draft = tool(&state, &propose, "order_propose", order(&account, 0.1)).await;
+    let parsed: Value = serde_json::from_str(
+        draft["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text"),
+    )
+    .expect("draft json");
+    let id = parsed["id"].as_str().expect("id").to_owned();
+    let (status, confirmed) = resolve(&state, &session, &id, "confirm", &account, None).await;
+    assert_eq!(status, StatusCode::OK, "{confirmed}");
+    assert_eq!(confirmed["executed"], true, "{confirmed}");
+    assert_eq!(positions(&state, &session, &account).await.len(), 1);
+    let (status, again) = resolve(&state, &session, &id, "confirm", &account, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{again}");
+    assert_eq!(again["error"]["code"], "draft_not_open", "{again}");
+    assert_eq!(positions(&state, &session, &account).await.len(), 1);
+
+    // An expired draft is refused and says why.
+    let draft = tool(&state, &propose, "order_propose", order(&account, 0.1)).await;
+    let parsed: Value = serde_json::from_str(
+        draft["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text"),
+    )
+    .expect("draft json");
+    let id = parsed["id"].as_str().expect("id").to_owned();
+    sqlx::query("UPDATE order_drafts SET expires_at = 0 WHERE id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await
+        .expect("expire");
+    let (status, expired) = resolve(&state, &session, &id, "confirm", &account, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{expired}");
+    assert_eq!(expired["error"]["code"], "draft_expired", "{expired}");
+    assert_eq!(positions(&state, &session, &account).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_live_draft_needs_the_pin_to_confirm() {
+    let state = state().await;
+    let session = login(&state).await;
+    let unlock = pin_and_unlock(&state, &session).await;
+    let account = paper(&state, &session).await;
+    quote(&state, "EURUSD", 1.1000, 1.1002);
+    sqlx::query(
+        "INSERT INTO accounts (id, label, platform, mode, trading_enabled, created_at) \
+         VALUES ('live-2', 'Live', 'ctrader', 'live', 1, 0)",
+    )
+    .execute(&state.pool)
+    .await
+    .expect("live account");
+    let agent = agent(
+        &state,
+        &session,
+        &unlock,
+        "live-2",
+        "confirm",
+        json!({"maxOpenLots": 1.0}),
+    )
+    .await;
+
+    let draft = tool(&state, &agent, "order_propose", order("live-2", 0.1)).await;
+    assert!(!failed(&draft), "{draft}");
+    let parsed: Value = serde_json::from_str(
+        draft["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text"),
+    )
+    .expect("draft json");
+    let id = parsed["id"].as_str().expect("id").to_owned();
+
+    let (status, locked) = resolve(&state, &session, &id, "confirm", "live-2", None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{locked}");
+    assert_eq!(locked["error"]["code"], "locked", "{locked}");
+    // Nothing was spent: the draft is still open for a real confirmation.
+    let row: String = sqlx::query_scalar("SELECT state FROM order_drafts WHERE id = ?")
+        .bind(&id)
+        .fetch_one(&state.pool)
+        .await
+        .expect("state");
+    assert_eq!(row, "open");
+
+    // Unlocked, the live path still cannot measure its open lots, so a
+    // `max_open_lots` cap is a refusal rather than an assumed 0.
+    let (status, capped) = resolve(&state, &session, &id, "confirm", "live-2", Some(&unlock)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{capped}");
+    assert_eq!(capped["error"]["code"], "max_open_lots", "{capped}");
+    let _ = account;
+}
+
+#[tokio::test]
+async fn an_agent_token_cannot_read_or_approve_its_own_draft() {
+    let state = state().await;
+    let session = login(&state).await;
+    let unlock = pin_and_unlock(&state, &session).await;
+    let account = paper(&state, &session).await;
+    quote(&state, "EURUSD", 1.1000, 1.1002);
+    let token = agent(&state, &session, &unlock, &account, "confirm", json!({})).await;
+    let draft = tool(&state, &token, "order_propose", order(&account, 0.1)).await;
+    assert!(!failed(&draft), "{draft}");
+    let parsed: Value = serde_json::from_str(
+        draft["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text"),
+    )
+    .expect("draft json");
+    let id = parsed["id"].as_str().expect("id").to_owned();
+
+    // A bearer token is not the owner, whatever its scope: the human gate
+    // cannot be the agent itself.
+    for (method, uri, with_account) in [
+        (Method::GET, "/api/trading/drafts".to_owned(), true),
+        (
+            Method::POST,
+            format!("/api/trading/drafts/{id}/confirm"),
+            true,
+        ),
+        (
+            Method::POST,
+            format!("/api/trading/drafts/{id}/reject"),
+            true,
+        ),
+    ] {
+        let mut request = request(method, &uri, None, None);
+        request.headers_mut().insert(
+            header::AUTHORIZATION,
+            format!("Bearer {token}").parse().expect("header"),
+        );
+        if with_account {
+            request
+                .headers_mut()
+                .insert("x-ocd-account", account.parse().expect("header"));
+        }
+        let response = call(&state, request).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "{uri}: {:?}",
+            body(response).await
+        );
+    }
+
+    // Still open, and still zero orders.
+    let row: String = sqlx::query_scalar("SELECT state FROM order_drafts WHERE id = ?")
+        .bind(&id)
+        .fetch_one(&state.pool)
+        .await
+        .expect("draft row");
+    assert_eq!(row, "open");
+    assert!(positions(&state, &session, &account).await.is_empty());
+}
+
+#[tokio::test]
+async fn the_owner_confirm_still_obeys_caps_and_a_paused_agent() {
+    let state = state().await;
+    let session = login(&state).await;
+    let unlock = pin_and_unlock(&state, &session).await;
+    let account = paper(&state, &session).await;
+    quote(&state, "EURUSD", 1.1000, 1.1002);
+    let token = agent(&state, &session, &unlock, &account, "confirm", json!({})).await;
+
+    let draft = tool(&state, &token, "order_propose", order(&account, 0.1)).await;
+    let parsed: Value = serde_json::from_str(
+        draft["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text"),
+    )
+    .expect("draft json");
+    let id = parsed["id"].as_str().expect("id").to_owned();
+
+    // The cap tightened after the draft was written still applies to the
+    // owner's confirmation.
+    sqlx::query("UPDATE agent_modes SET max_lots_per_order = 0.05 WHERE account_id = ?")
+        .bind(&account)
+        .execute(&state.pool)
+        .await
+        .expect("tighten");
+    let (status, refused) = resolve(&state, &session, &id, "confirm", &account, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    assert_eq!(refused["error"]["code"], "max_lots", "{refused}");
+    assert!(positions(&state, &session, &account).await.is_empty());
+
+    // `none` is the owner's pause: it stops drafts written before the pause.
+    sqlx::query(
+        "UPDATE agent_modes SET mode = 'none', max_lots_per_order = NULL WHERE account_id = ?",
+    )
+    .bind(&account)
+    .execute(&state.pool)
+    .await
+    .expect("pause");
+    let (status, paused) = resolve(&state, &session, &id, "confirm", &account, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{paused}");
+    assert_eq!(paused["error"]["code"], "agent_mode", "{paused}");
+    assert!(positions(&state, &session, &account).await.is_empty());
+}
+
+#[tokio::test]
 async fn revoking_an_agent_removes_its_modes_and_drafts() {
     let state = state().await;
     let session = login(&state).await;
@@ -374,6 +610,44 @@ async fn revoking_an_agent_removes_its_modes_and_drafts() {
         .await
         .expect("drafts");
     assert_eq!((modes, drafts), (0, 0), "a revoked agent leaves nothing");
+}
+
+async fn drags(state: &AppState, session: &str) -> Vec<Value> {
+    let value = body(
+        call(
+            state,
+            request(Method::GET, "/api/trading/drafts", None, Some(session)),
+        )
+        .await,
+    )
+    .await;
+    value["drafts"].as_array().cloned().unwrap_or_default()
+}
+
+async fn resolve(
+    state: &AppState,
+    session: &str,
+    id: &str,
+    action: &str,
+    account: &str,
+    unlock: Option<&str>,
+) -> (StatusCode, Value) {
+    let mut req = request(
+        Method::POST,
+        &format!("/api/trading/drafts/{id}/{action}"),
+        None,
+        Some(session),
+    );
+    req.headers_mut()
+        .insert("x-ocd-account", account.parse().expect("header"));
+    if let Some(unlock) = unlock {
+        req.headers_mut().append(
+            header::COOKIE,
+            format!("ocd_trading={unlock}").parse().expect("cookie"),
+        );
+    }
+    let response = call(state, req).await;
+    (response.status(), body(response).await)
 }
 
 fn order(account: &str, lots: f64) -> Value {

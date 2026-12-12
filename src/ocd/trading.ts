@@ -75,7 +75,20 @@ export interface OcdToken {
   recentCalls: AgentCall[];
 }
 
-/** One password dialog: the first PIN, then a new one. */
+/** A refused request; `code` is the server's, for the paths that branch on it. */
+export class ApiFailure extends Error {
+  code: string | undefined;
+
+  constructor(message: string, code?: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+export function codeOf(error: unknown): string | undefined {
+  return error instanceof ApiFailure ? error.code : undefined;
+}
+
 async function call<T>(baseUrl: string, path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(`${baseUrl}/api${path}`, {
     credentials: "include",
@@ -83,10 +96,13 @@ async function call<T>(baseUrl: string, path: string, init: RequestInit = {}): P
     ...init,
   });
   const payload = (await response.json().catch(() => null)) as
-    | (T & { error?: { message?: string } })
+    | (T & { error?: { code?: string; message?: string } })
     | null;
   if (!response.ok) {
-    throw new Error(payload?.error?.message ?? `Request failed (${response.status})`);
+    throw new ApiFailure(
+      payload?.error?.message ?? `Request failed (${response.status})`,
+      payload?.error?.code,
+    );
   }
   return payload as T;
 }
@@ -105,6 +121,41 @@ export const tradingApi = {
     }),
   lock: (baseUrl: string) => call<{ ok: true }>(baseUrl, "/trading/lock", { method: "POST" }),
   kill: (baseUrl: string) => call<{ ok: true }>(baseUrl, "/trading/kill", { method: "POST" }),
+};
+
+/** 51.7: a draft an agent proposed, as the owner's confirmation sheet shows it. */
+export interface OrderDraft {
+  id: string;
+  accountId: string;
+  accountLabel: string | null;
+  /** `agent:<token id>`; the Settings list shows the token's label instead. */
+  origin: string;
+  symbol: string;
+  side: string;
+  kind: string;
+  lots: number;
+  price: number | null;
+  stop: number | null;
+  take: number | null;
+  note: string;
+  riskMoney: number | null;
+  riskPercent: number | null;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export const draftsApi = {
+  list: (baseUrl: string) => call<{ drafts: OrderDraft[] }>(baseUrl, "/trading/drafts"),
+  confirm: (baseUrl: string, draft: OrderDraft) =>
+    call<{ executed: true; order: unknown }>(baseUrl, `/trading/drafts/${draft.id}/confirm`, {
+      method: "POST",
+      headers: { "x-ocd-account": draft.accountId },
+    }),
+  reject: (baseUrl: string, draft: OrderDraft) =>
+    call<{ id: string; state: string }>(baseUrl, `/trading/drafts/${draft.id}/reject`, {
+      method: "POST",
+      headers: { "x-ocd-account": draft.accountId },
+    }),
 };
 
 export interface NewAccount {

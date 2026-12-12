@@ -115,6 +115,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut feeds = wiring::Feeds::new();
     feeds.poll(&state, &config).await;
     ocd::alerts::spawn(state.clone(), state.notifiers());
+    ocd::notifier::spawn(state.clone());
     ocd::liveness::spawn(state.clone());
     ocd::archive::spawn(state.clone());
     ocd::paper::spawn(state.clone());

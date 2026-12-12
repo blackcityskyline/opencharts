@@ -766,6 +766,72 @@ pub async fn positions(
     Ok(Json(json!({ "positions": broker.positions(&id) })))
 }
 
+/// 51.7: drafts are the owner's surface end to end. A bearer token may trade
+/// under 51.6, but it may not see, confirm or reject its own draft — that would
+/// be the human gate approving itself.
+fn session_only(auth: Option<&AuthInfo>) -> Result<(), ApiError> {
+    match auth {
+        Some(info) if info.is_session() => Ok(()),
+        _ => Err(ApiError::unauthorized()),
+    }
+}
+
+pub async fn drafts(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+) -> Result<Json<Value>, ApiError> {
+    session_only(auth.as_ref().map(|Extension(info)| info))?;
+    Ok(Json(crate::agent_trade::list(&state).await?))
+}
+
+/// The draft's account must be the one `X-OCD-Account` names, so a paper
+/// header cannot unlock a live draft's PIN check by accident.
+async fn draft_for_owner(
+    state: &AppState,
+    auth: Option<&AuthInfo>,
+    headers: &HeaderMap,
+    id: &str,
+) -> Result<(), ApiError> {
+    session_only(auth)?;
+    authorize(state, auth, headers, None).await?;
+    let account = header_account(headers)?;
+    match crate::agent_trade::draft_account(state, id).await? {
+        Some(owner) if owner == account => Ok(()),
+        Some(_) => Err(bad("`X-OCD-Account` must name the draft's account")),
+        None => Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "no such draft",
+        )),
+    }
+}
+
+pub async fn confirm_draft(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let auth = auth.as_ref().map(|Extension(info)| info);
+    draft_for_owner(&state, auth, &headers, &id).await?;
+    Ok(Json(
+        crate::agent_trade::owner_confirm(&state, &id, &audit::actor(auth), "terminal").await?,
+    ))
+}
+
+pub async fn reject_draft(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let auth = auth.as_ref().map(|Extension(info)| info);
+    draft_for_owner(&state, auth, &headers, &id).await?;
+    Ok(Json(
+        crate::agent_trade::owner_reject(&state, &id, &audit::actor(auth), "terminal").await?,
+    ))
+}
+
 pub async fn orders(
     State(state): State<AppState>,
     auth: Option<Extension<AuthInfo>>,
