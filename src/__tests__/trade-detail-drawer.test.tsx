@@ -130,13 +130,16 @@ it("uploads one image for one paste gesture", async () => {
 
   const note = await screen.findByLabelText("Note");
   const file = new File(["png"], "shot.png", { type: "image/png" });
+  // Browsers can deliver the same gesture as two paste events. Both must land
+  // inside the 100 ms dedupe window, so send them together: waiting for the
+  // first upload before the second event assumes a fast machine and makes this
+  // test fail under load.
+  fireEvent.paste(note, { clipboardData: { files: [file] } });
   fireEvent.paste(note, { clipboardData: { files: [file] } });
 
   await waitFor(() =>
     expect(calls.posts.filter((url) => url.pathname.endsWith("/attachments"))).toHaveLength(1),
   );
-  // A second event in the same gesture is not a second upload.
-  fireEvent.paste(note, { clipboardData: { files: [file] } });
   await new Promise((resolve) => setTimeout(resolve, 150));
   expect(calls.posts.filter((url) => url.pathname.endsWith("/attachments"))).toHaveLength(1);
 });
