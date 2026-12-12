@@ -1716,6 +1716,7 @@ dependencies = [
  "chrono",
  "futures-util",
  "oc-core",
+ "ocd-cli",
  "openssl",
  "reqwest",
  "serde",

@@ -1,0 +1,33 @@
+//! 54.1 — the deploy guards the ledger pins. Two of the fixed defects lived in
+//! `scripts/smoke.sh` and one in `deploy/nginx.conf`; nothing executed them, so
+//! these tests read the files and fail if the fix is reverted. They are text
+//! pins on purpose: the defect was the line, and there is no smaller seam.
+import { describe, expect, it } from "vitest";
+
+import nginx from "../../deploy/nginx.conf?raw";
+import smoke from "../../scripts/smoke.sh?raw";
+
+describe("deploy guards (54.1)", () => {
+  it("the ctrader smoke check matches the symbol id, not the venue name", () => {
+    // a323fbf: cTrader's `name` is the venue's own `EURUSD`; the id carries
+    // the venue, which is what a client sends and what the check needs.
+    expect(smoke).toContain('symbol.id === "ctrader:EURUSD"');
+    expect(smoke).not.toContain('names.has("ctrader:EURUSD")');
+  });
+
+  it("the ctrader candle check allows a gapped venue's short window", () => {
+    // 241ec32: 100 bars are asked for; a weekend inside the window leaves 96.
+    // The floor is 50 bars, so the count cannot be the lie.
+    expect(smoke).toContain("candles.length < 50");
+    expect(smoke).not.toContain("candles.length < 100");
+  });
+
+  it("nginx never lets a browser cache the shell", () => {
+    const start = nginx.indexOf("location / {");
+    expect(start, "the root location block").toBeGreaterThan(-1);
+    const root = nginx.slice(start, nginx.indexOf("}", start));
+    // A cached `index.html` hides every new bundle from a returning tab.
+    expect(root).toContain('add_header Cache-Control "no-cache"');
+    expect(root).toContain("try_files $uri $uri/ /index.html");
+  });
+});

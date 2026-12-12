@@ -1163,6 +1163,27 @@ mod context_tests {
         assert_eq!(session.as_deref(), Some("asia"));
     }
 
+    /// 5058134: the source is a row in `archive_ranges`; a symbol lookup over
+    /// the candle table has no index and scanned 6 M rows on the box. A decoy
+    /// candle row under another source would win that scan and find no bars.
+    #[tokio::test]
+    async fn the_source_comes_from_the_range_table_not_a_candle_scan() {
+        let service = service().await;
+        let id = buy(&service).await;
+        sqlx::query(
+            "INSERT INTO archive_candles (source, symbol, ts, open, high, low, close, volume, \
+             tick_size) VALUES ('aaa', 'EURUSD', 60, 11000, 11000, 11000, 11000, 0, '0.0001')",
+        )
+        .execute(&service.pool)
+        .await
+        .expect("decoy bar");
+
+        service.refresh_trade(&id, None).await.expect("context");
+        let (mae, mfe, _, _, pending) = context(&service, &id).await;
+        assert_eq!((mae, mfe), (Some(10_970), Some(11_045)));
+        assert_eq!(pending, 0, "the range table named the bars' source");
+    }
+
     #[tokio::test]
     async fn a_trade_in_a_gap_has_no_excursion_and_a_pending_flag() {
         let service = service().await;

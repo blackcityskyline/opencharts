@@ -2243,7 +2243,7 @@ commit shows it red.
 
 **Round 1** (covers sections 30–52 as built):
 
-- [ ] **54.1** Regression ledger. `docs/REGRESSIONS.md` lists every defect found so far with a
+- [x] **54.1** Regression ledger. `docs/REGRESSIONS.md` lists every defect found so far with a
   link to its pinning test: sandbox escape by name shadowing (30.12), archive instrument
   matched by index (40.1), end-anchored fetch dropping the first minute (3b079da), CSV formula
   injection and YAML frontmatter quoting (43.1), import close time (43.2), paper exemption by

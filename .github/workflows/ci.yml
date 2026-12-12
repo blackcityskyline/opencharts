@@ -59,6 +59,11 @@ jobs:
       - name: Check first-load payload
         run: npm run check:size
 
+      # docs/REGRESSIONS.md → 54.1: every fixed defect names a test that
+      # exists, so a deleted or renamed pin cannot silently drop the guard.
+      - name: Check regression ledger
+        run: npm run check:regressions
+
       # The npm package is a separate build from the demo; build it too so a
       # packaging regression fails here, not in an integrator's install. The
       # CSS step also fails if any selector escapes the .opencharts scope.
