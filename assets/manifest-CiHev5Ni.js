@@ -1,0 +1,1 @@
+const t=["BTCUSD","ETHUSD","SOLUSD","BNBUSD","XRPUSD","ADAUSD"],s=["1m","5m","15m","30m","1h","4h","1d","1w"],e="2026-06-13T07:41:36.274Z",m={symbols:t,timeframes:s,generatedAt:e};export{m as default,e as generatedAt,t as symbols,s as timeframes};
