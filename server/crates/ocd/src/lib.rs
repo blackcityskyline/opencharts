@@ -1,4 +1,5 @@
 pub mod accounts;
+pub mod agent_trade;
 pub mod agents;
 pub mod alerts;
 pub mod api_tokens;

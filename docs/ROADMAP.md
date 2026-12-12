@@ -2047,7 +2047,7 @@ registry (44.1), so a capability is declared once.
   a Revoke button. Tests: a revoked token is refused within one request; a token cannot see
   accounts outside its list (also in resources); quota exhaustion returns a clear error and is
   audited. — `feat(ocd): mcp agents with quotas and audit`
-- [ ] **51.6** Trading by an agent, designed now, off by default. Per agent and per account a
+- [x] **51.6** Trading by an agent, designed now, off by default. Per agent and per account a
   mode: `none` (default), `propose` (the agent creates a draft, only a human executes), `confirm`
   (executes after the owner confirms in the terminal or in Telegram), `auto` (executes
   alone). Caps on top of any mode: max lots per order, max open lots, allowed symbols, max loss per

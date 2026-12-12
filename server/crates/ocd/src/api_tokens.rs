@@ -52,7 +52,7 @@ fn unauthorized() -> ApiError {
     )
 }
 
-fn hash_of(token: &str) -> String {
+pub(crate) fn hash_of(token: &str) -> String {
     let digest = Sha256::digest(token.as_bytes());
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -64,7 +64,7 @@ fn bearer(headers: &HeaderMap) -> Option<String> {
     (!token.is_empty()).then(|| token.to_owned())
 }
 
-fn random_hex<const N: usize>() -> std::io::Result<String> {
+pub(crate) fn random_hex<const N: usize>() -> std::io::Result<String> {
     use std::io::Read;
     let mut bytes = [0_u8; N];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
@@ -91,6 +91,17 @@ pub(crate) struct TokenRow {
     calls_today: i64,
 }
 
+impl TokenRow {
+    /// 44.2's limits, for a path that has no `TokenPolicy` extension (MCP).
+    pub(crate) fn max_lots(&self) -> Option<f64> {
+        self.max_lots
+    }
+
+    pub(crate) fn symbols(&self) -> Vec<String> {
+        self.symbols.clone()
+    }
+}
+
 type Row = (
     String,
     String,
@@ -110,6 +121,18 @@ type Row = (
 );
 
 const COLUMNS: &str = "id, label, prefix, scopes, max_lots, symbols, created_at, last_used_at,      max_lab_accounts, kind, allowed_accounts, rate_limit_per_minute, daily_quota, calls_day,      calls_today";
+
+/// 51.6: the row of a bearer token already admitted by `require`, so a
+/// trading route can read its `agent_modes` row.
+pub(crate) async fn by_id(state: &AppState, id: &str) -> Result<Option<TokenRow>, ApiError> {
+    let row: Option<Row> =
+        sqlx::query_as(&format!("SELECT {COLUMNS} FROM api_tokens WHERE id = ?"))
+            .bind(id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
+    Ok(row.map(row_of))
+}
 
 fn row_of(row: Row) -> TokenRow {
     TokenRow {
@@ -387,6 +410,19 @@ pub async fn revoke(
             "not_found",
             "no such token",
         ));
+    }
+    // 51.6: a revoked agent leaves no half-live trading permission behind. Its
+    // drafts cannot be confirmed later by the owner either — the agent that
+    // proposed them is gone.
+    for statement in [
+        "DELETE FROM agent_modes WHERE token_id = ?",
+        "DELETE FROM order_drafts WHERE token_id = ?",
+    ] {
+        sqlx::query(statement)
+            .bind(&id)
+            .execute(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
     }
     if let Err(error) = audit::record(
         &state.pool,

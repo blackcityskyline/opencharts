@@ -66,6 +66,23 @@ async fn log(
     }
 }
 
+/// The same as `log`, for a caller that already knows its actor (the agent
+/// path, 51.6).
+async fn log_as(
+    state: &AppState,
+    actor: &str,
+    action: &str,
+    account: &str,
+    detail: Value,
+    result: &str,
+) {
+    if let Err(error) =
+        audit::record(&state.pool, actor, action, Some(account), detail, result).await
+    {
+        tracing::warn!("audit write failed for {action}: {error}");
+    }
+}
+
 fn header_account(headers: &HeaderMap) -> Result<String, ApiError> {
     headers
         .get("x-ocd-account")
@@ -132,7 +149,7 @@ async fn authorize(
 /// Does the account really run an in-memory broker? A paper account answers
 /// through its loaded `PaperBroker`; any other platform asks the adapter
 /// factory, and one that cannot be built counts as real (unlock required).
-async fn simulated(
+pub(crate) async fn simulated(
     state: &AppState,
     platform: &str,
     account: &str,
@@ -248,6 +265,61 @@ pub async fn place(
         .unwrap_or_default()
         .to_owned();
 
+    let value = match auth.and_then(AuthInfo::token_id) {
+        // 51.6: an agent uses `/api` only in `auto` mode, with its caps. The
+        // same gate runs for MCP `order_execute` before it reaches `submit`.
+        Some(id) => {
+            let row = crate::api_tokens::by_id(&state, id)
+                .await?
+                .ok_or_else(ApiError::unauthorized)?;
+            let agent = crate::agent_trade::policy(&state, &row, &account).await?;
+            let _slot = crate::agent_trade::ORDERS.lock().await;
+            crate::agent_trade::guard(&state, &row, &account, &agent, "auto", &body).await?;
+            submit(&state, &account, body, &audit::actor(auth), policy, &client).await?
+        }
+        None => submit(&state, &account, body, &audit::actor(auth), policy, &client).await?,
+    };
+    Ok(Json(value))
+}
+
+/// 51.6: an API token may modify, cancel or close over /api only in `auto`
+/// mode on that account. Drafts and the caps live on the MCP surface.
+async fn agent_api_gate(
+    state: &AppState,
+    auth: Option<&AuthInfo>,
+    account: &str,
+) -> Result<(), ApiError> {
+    let Some(id) = auth.and_then(AuthInfo::token_id) else {
+        return Ok(());
+    };
+    let row = crate::api_tokens::by_id(state, id)
+        .await?
+        .ok_or_else(ApiError::unauthorized)?;
+    let policy = crate::agent_trade::policy(state, &row, account).await?;
+    if policy.mode() != "auto" {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "agent_mode",
+            format!(
+                "the agent's mode on this account is {:?}; /api write routes need `auto` (use MCP for drafts)",
+                policy.mode()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The order path shared by `POST /api/trading/orders` and an agent's
+/// `order_execute`/`order_confirm` (51.6). `actor` is the audit actor, so the
+/// row names the agent when an agent placed it.
+pub(crate) async fn submit(
+    state: &AppState,
+    account: &str,
+    body: PlaceBody,
+    actor: &str,
+    policy: Option<&TokenPolicy>,
+    client: &str,
+) -> Result<Value, ApiError> {
     let symbol = body.symbol.trim().to_uppercase();
     if symbol.is_empty() {
         return Err(bad("`symbol` is required"));
@@ -259,7 +331,7 @@ pub async fn place(
         return Err(bad("`lots` must be positive"));
     }
     enforce(policy, &symbol, body.lots)?;
-    let spec = paper::symbol_spec(&state, &symbol)
+    let spec = paper::symbol_spec(state, &symbol)
         .ok_or_else(|| bad(format!("no contract spec for {symbol}")))?;
     let plan = match body.plan.as_ref() {
         Some(value) => {
@@ -285,7 +357,7 @@ pub async fn place(
         stop: body.stop,
         take: body.take,
     };
-    let (store, cell) = cell(&state, &account).await?;
+    let (store, cell) = cell(state, account).await?;
     let (result, events, snapshot, breach) = {
         let mut broker = cell.lock().await;
         // 52.1: the lab model's limits are checked once, here, in front of the
@@ -294,7 +366,7 @@ pub async fn place(
         // cannot be overtaken by an order that read `active` before it; and
         // status still comes before `on_tick`, so a paused account cannot fill
         // a resting order on the way to being refused.
-        let lab = crate::lab::account(&state.pool, &account).await?;
+        let lab = crate::lab::account(&state.pool, account).await?;
         crate::lab::status(&lab).map_err(|breach| breach.api())?;
         broker.set_symbol_spec(&symbol, spec);
         // The newest quote is what a market order fills at; the tick bus may
@@ -305,7 +377,7 @@ pub async fn place(
         }
         match crate::lab::check(&lab, &broker, &intent, crate::now_seconds()) {
             Ok(()) => {
-                let result = broker.place(&account, &intent, body.idempotency_key.trim());
+                let result = broker.place(account, &intent, body.idempotency_key.trim());
                 let events = broker.events();
                 (Some(result), events, broker.clone(), None)
             }
@@ -318,28 +390,28 @@ pub async fn place(
     let Some(result) = result else {
         let breach = breach.expect("a missing result is a breach");
         if breach.pause {
-            crate::lab::pause(&state.pool, &account, &breach).await?;
+            crate::lab::pause(&state.pool, account, &breach).await?;
             // A paused account keeps no working order: `paper::tick` fills a
             // resting order without seeing the row's status.
-            let working = snapshot.orders(&account);
+            let working = snapshot.orders(account);
             let (events, paused) = {
                 let mut broker = cell.lock().await;
                 for order in &working {
-                    let _ = broker.cancel(&account, &order.id);
+                    let _ = broker.cancel(account, &order.id);
                 }
                 (broker.events(), broker.clone())
             };
             store
-                .save(&account, &paused)
+                .save(account, &paused)
                 .await
                 .map_err(ApiError::internal)?;
-            paper::deliver(&state, &account, &paused, &events).await;
+            paper::deliver(state, account, &paused, &events).await;
         }
-        log(
-            &state,
-            auth,
+        log_as(
+            state,
+            actor,
             "trade.place",
-            &account,
+            account,
             json!({
                 "symbol": symbol,
                 "lots": body.lots,
@@ -355,11 +427,11 @@ pub async fn place(
     let ack = match result {
         Ok(ack) => ack,
         Err(error) => {
-            log(
-                &state,
-                auth,
+            log_as(
+                state,
+                actor,
                 "trade.place",
-                &account,
+                account,
                 json!({ "symbol": symbol, "lots": body.lots, "key": body.idempotency_key }),
                 "refused",
             )
@@ -368,10 +440,10 @@ pub async fn place(
         }
     };
     store
-        .save(&account, &snapshot)
+        .save(account, &snapshot)
         .await
         .map_err(ApiError::internal)?;
-    paper::deliver(&state, &account, &snapshot, &events).await;
+    paper::deliver(state, account, &snapshot, &events).await;
 
     if let Some(plan) = plan {
         let fill = events.iter().find_map(|event| match event {
@@ -386,7 +458,7 @@ pub async fn place(
             let trade_id: Option<String> = sqlx::query_scalar(
                 "SELECT id FROM trades WHERE account_id = ? AND external_ref = ?",
             )
-            .bind(&account)
+            .bind(account)
             .bind(&position_id)
             .fetch_optional(&state.pool)
             .await
@@ -406,8 +478,8 @@ pub async fn place(
                     spec,
                 );
                 crate::manager::attach(
-                    &state,
-                    &account,
+                    state,
+                    account,
                     &trade_id,
                     &position_id,
                     body.plan.as_ref().expect("plan present"),
@@ -421,11 +493,11 @@ pub async fn place(
         }
     }
 
-    log(
-        &state,
-        auth,
+    log_as(
+        state,
+        actor,
         "trade.place",
-        &account,
+        account,
         json!({
             "symbol": symbol,
             "lots": body.lots,
@@ -436,7 +508,7 @@ pub async fn place(
         "ok",
     )
     .await;
-    Ok(Json(json!({ "order": ack })))
+    Ok(json!({ "order": ack }))
 }
 
 #[derive(Deserialize)]
@@ -466,6 +538,7 @@ pub async fn modify(
     let policy = policy.as_ref().map(|Extension(policy)| policy);
     authorize(&state, auth, &headers, None).await?;
     let account = header_account(&headers)?;
+    agent_api_gate(&state, auth, &account).await?;
 
     let (store, cell) = cell(&state, &account).await?;
     let (result, events, snapshot) = {
@@ -542,6 +615,7 @@ pub async fn cancel(
     let auth = auth.as_ref().map(|Extension(info)| info);
     authorize(&state, auth, &headers, None).await?;
     let account = header_account(&headers)?;
+    agent_api_gate(&state, auth, &account).await?;
 
     let (store, cell) = cell(&state, &account).await?;
     let (result, events, snapshot) = {
@@ -599,6 +673,7 @@ pub async fn close(
     let policy = policy.as_ref().map(|Extension(policy)| policy);
     authorize(&state, auth, &headers, None).await?;
     let account = header_account(&headers)?;
+    agent_api_gate(&state, auth, &account).await?;
 
     let (store, cell) = cell(&state, &account).await?;
     let (result, events, snapshot, lots) = {

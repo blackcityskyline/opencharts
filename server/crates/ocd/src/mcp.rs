@@ -18,8 +18,9 @@
 //!
 //! Auth is a bearer API token; the scope is checked per tool, not per route.
 //! Every call writes one audit row carrying the token's label. Every payload is
-//! capped at [`CAP_BYTES`] with a `truncated` flag, and there is no trading
-//! tool: a stolen MCP token cannot place, modify or close anything.
+//! capped at [`CAP_BYTES`] with a `truncated` flag. Trading tools exist since
+//! 51.6, but only behind a per-account mode the owner sets, off by default:
+//! a stolen token with mode `none` drafts nothing and places nothing.
 
 use axum::{
     body::Bytes,
@@ -117,7 +118,7 @@ pub async fn handler(State(state): State<AppState>, headers: HeaderMap, body: By
     let result = match method {
         "initialize" => Ok(initialize(&params)),
         "server/discover" => Ok(discover()),
-        "tools/list" => Ok(tools_list(&token)),
+        "tools/list" => tools_list(&state, &token).await,
         "tools/call" => call_tool(&state, &token, &params).await,
         "resources/list" => crate::mcp_resources::list(&state, &token).await,
         "resources/templates/list" => Ok(crate::mcp_resources::templates(&token)),
@@ -179,10 +180,12 @@ fn server_info() -> Value {
 fn instructions() -> &'static str {
     "An FX trading terminal's own data: archived candles, session statistics, \
      the economic calendar, the paper journal, attachments and price alerts. \
-     There are no trading tools. Resources are readable too (trades, accounts, \
-     sessions, the strategy rules), and a subscribed client is told when one \
-     changes. Prompts are ready workflows over the same tools. Every result is \
-     capped and carries `truncated`."
+     Order tools exist only where the owner gave this agent a mode on an \
+     account (`propose` writes a draft, `auto` places); with no mode they \
+     refuse. Resources are readable too (trades, accounts, sessions, the \
+     strategy rules), and a subscribed client is told when one changes. \
+     Prompts are ready workflows over the same tools. Every result is capped \
+     and carries `truncated`."
 }
 
 fn initialize(params: &Value) -> Value {
@@ -276,13 +279,33 @@ fn listed(capability: &Capability) -> Value {
     })
 }
 
-fn tools_list(token: &TokenRow) -> Value {
+async fn tools_list(state: &AppState, token: &TokenRow) -> Result<Value, Value> {
+    // 51.6: `order_confirm`/`order_execute` are offered only where the agent
+    // has a mode that can use them; the call itself checks the account's row.
+    let modes: Vec<String> =
+        sqlx::query_scalar("SELECT DISTINCT mode FROM agent_modes WHERE token_id = ?")
+            .bind(&token.id)
+            .fetch_all(state.reader())
+            .await
+            .map_err(|error| {
+                let error = ApiError::internal(error);
+                let (code, message, _) = error.parts();
+                rpc_error(-32603, format!("{code}: {message}"))
+            })?;
+    let any = modes.iter().any(|mode| mode != "none");
+    let auto = modes.iter().any(|mode| mode == "auto");
     let listed = capabilities::all()
         .iter()
         .filter(|capability| scope_allows(token, capability.scope))
+        .filter(|capability| match capability.name {
+            "order_propose" | "order_cancel_draft" => any,
+            "order_confirm" => auto,
+            "order_execute" => auto,
+            _ => true,
+        })
         .map(listed)
         .collect::<Vec<_>>();
-    json!({ "tools": listed })
+    Ok(json!({ "tools": listed }))
 }
 
 async fn call_tool(state: &AppState, token: &TokenRow, params: &Value) -> Result<Value, Value> {
@@ -321,11 +344,26 @@ async fn call_tool(state: &AppState, token: &TokenRow, params: &Value) -> Result
     };
 
     let ok = result.get("isError") != Some(&json!(true));
+    // 51.6: an order attempt is worth finding by account; a draft tool names
+    // it only by id.
+    let account = match name {
+        "order_propose" | "order_execute" => args
+            .get("accountId")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        "order_confirm" | "order_cancel_draft" => match args.get("id").and_then(Value::as_str) {
+            Some(id) => crate::agent_trade::draft_account(state, id)
+                .await
+                .unwrap_or_default(),
+            None => None,
+        },
+        _ => None,
+    };
     if let Err(error) = audit::record(
         &state.pool,
         &crate::agents::actor(&token.id),
         "mcp.call",
-        None,
+        account.as_deref(),
         json!({ "tool": name, "arguments": args }),
         if ok { "ok" } else { "error" },
     )
@@ -400,6 +438,36 @@ async fn execute(
         "alerts_list" => alerts_list(state, args).await?,
         "alerts_create" => alerts_create(state, args).await?,
         "alerts_delete" => alerts_delete(state, args).await?,
+        "order_propose" => {
+            let (account, body) = order_body(state, token, args, false).await?;
+            let policy = crate::agent_trade::policy(state, token, &account).await?;
+            Reply::Data(
+                crate::agent_trade::propose(
+                    state,
+                    token,
+                    &account,
+                    body,
+                    args.get("note").and_then(Value::as_str).unwrap_or_default(),
+                    &policy,
+                )
+                .await?,
+            )
+        }
+        "order_confirm" => {
+            let id = required(args, "id")?;
+            Reply::Data(crate::agent_trade::confirm(state, token, id).await?)
+        }
+        "order_execute" => {
+            let (account, body) = order_body(state, token, args, true).await?;
+            let policy = crate::agent_trade::policy(state, token, &account).await?;
+            Reply::Data(
+                crate::agent_trade::execute_direct(state, token, &account, body, &policy).await?,
+            )
+        }
+        "order_cancel_draft" => {
+            let id = required(args, "id")?;
+            Reply::Data(crate::agent_trade::cancel(state, token, id).await?)
+        }
         "lab_create" => lab_create(state, token, args).await?,
         "lab_list" => lab_list(state, token).await?,
         "lab_get" => lab_get(state, token, args).await?,
@@ -410,6 +478,67 @@ async fn execute(
         _ => return Err(bad("unknown tool")),
     };
     Ok(reply.into_value(cap))
+}
+
+/// The account and the order body of `order_propose`/`order_execute`. The
+/// account must be one the agent may read (51.5); a missing or hidden account
+/// is `not_found`, not a mode error.
+async fn order_body(
+    state: &AppState,
+    token: &TokenRow,
+    args: &Value,
+    require_key: bool,
+) -> Result<(String, crate::trading_api::PlaceBody), ApiError> {
+    let account = required(args, "accountId")?.to_owned();
+    if !crate::agents::account_visible(state, token, &account).await? {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "no such account",
+        ));
+    }
+    let side = serde_json::from_value(args.get("side").cloned().unwrap_or(Value::Null))
+        .map_err(|_| bad("`side` must be `buy` or `sell`"))?;
+    let kind = match args.get("kind").and_then(Value::as_str) {
+        None | Some("market") => oc_core::broker::OrderType::Market,
+        Some("limit") => oc_core::broker::OrderType::Limit,
+        Some("stop") => oc_core::broker::OrderType::Stop,
+        Some(other) => return Err(bad(format!("unknown order kind {other:?}"))),
+    };
+    let lots = args
+        .get("lots")
+        .and_then(Value::as_f64)
+        .ok_or_else(|| bad("`lots` is required"))?;
+    if !lots.is_finite() || lots <= 0.0 {
+        return Err(bad("`lots` must be positive"));
+    }
+    let symbol = required(args, "symbol")?.trim().to_uppercase();
+    Ok((
+        account,
+        crate::trading_api::PlaceBody {
+            // A draft gets its own key at execution. `order_execute` places at
+            // once, so the caller must pass one: a retried tool call with the
+            // same key cannot double the order.
+            idempotency_key: match args.get("idempotencyKey").and_then(Value::as_str) {
+                Some(key) if !key.trim().is_empty() => key.to_owned(),
+                _ if require_key => {
+                    return Err(bad("`idempotencyKey` is required for `order_execute`"))
+                }
+                _ => format!(
+                    "agent:{}",
+                    crate::api_tokens::random_hex::<8>().unwrap_or_default()
+                ),
+            },
+            symbol,
+            side,
+            kind,
+            lots,
+            price: args.get("price").and_then(Value::as_f64),
+            stop: args.get("stop").and_then(Value::as_f64),
+            take: args.get("take").and_then(Value::as_f64),
+            plan: None,
+        },
+    ))
 }
 
 fn bad(message: impl Into<String>) -> ApiError {
@@ -1006,6 +1135,42 @@ pub(crate) fn stats_saved_schema() -> Value {
     )
 }
 
+pub(crate) fn order_schema() -> Value {
+    object(
+        json!({
+            "accountId": { "type": "string", "description": "The account (paper, lab, demo or live)" },
+            "symbol": { "type": "string", "description": "Terminal id, e.g. EURUSD" },
+            "side": { "type": "string", "enum": ["buy", "sell"] },
+            "kind": { "type": "string", "enum": ["market", "limit", "stop"], "description": "Default market" },
+            "lots": { "type": "number", "description": "Positive; the agent's caps apply on top" },
+            "price": { "type": "number" },
+            "stop": { "type": "number" },
+            "take": { "type": "number" },
+            "idempotencyKey": { "type": "string", "description": "Required: a retry with the same key cannot double the order" }
+        }),
+        json!(["accountId", "symbol", "side", "lots", "idempotencyKey"]),
+    )
+}
+
+pub(crate) fn order_propose_schema() -> Value {
+    let mut schema = order_schema();
+    if let Some(map) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+        map.remove("idempotencyKey");
+        map.insert(
+            "note".to_owned(),
+            json!({ "type": "string", "description": "Why this trade; shown to the owner" }),
+        );
+    }
+    schema
+}
+
+pub(crate) fn order_draft_schema() -> Value {
+    object(
+        json!({ "id": { "type": "string", "description": "The draft id" } }),
+        json!(["id"]),
+    )
+}
+
 pub(crate) fn candles_schema() -> Value {
     object(
         json!({
@@ -1151,6 +1316,17 @@ async fn settle_quota(state: &AppState, token: &TokenRow, id: &str) -> Result<()
     .map_err(ApiError::internal)?;
     if active <= token.max_lab_accounts {
         return Ok(());
+    }
+    // 51.6: a rolled-back lab takes its agent rows and drafts with it.
+    for statement in [
+        "DELETE FROM agent_modes WHERE account_id = ?",
+        "DELETE FROM order_drafts WHERE account_id = ?",
+    ] {
+        sqlx::query(statement)
+            .bind(id)
+            .execute(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
     }
     sqlx::query("DELETE FROM accounts WHERE id = ?")
         .bind(id)
@@ -1386,7 +1562,7 @@ mod tests {
         // 51.1: the list lives in `capabilities.rs`; this only pins what
         // `tools/list` shows on top of it.
         let tools = capabilities::all();
-        assert_eq!(tools.len(), 23);
+        assert_eq!(tools.len(), 27);
         for tool in &tools {
             let schema = (tool.input_schema)();
             assert_eq!(schema["type"], "object", "{}", tool.name);

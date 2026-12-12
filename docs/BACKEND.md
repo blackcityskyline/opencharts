@@ -810,6 +810,80 @@ or script), `allowed_accounts` (empty means every configured account),
 - `kind` and the limits are descriptive data, not capability: they never grant
   a scope.
 
+### Agent trading: modes, caps and drafts (51.6)
+
+Off by default. A token has no `agent_modes` row, or `mode = 'none'`, and then it
+proposes and executes nothing: a `trade` scope and a mode are two separate
+permissions, and neither grants the other. `server/crates/ocd/src/agent_trade.rs`
+is the enforcement point; the broker path is `trading_api::submit`, extracted from
+`POST /api/trading/orders`, so the owner's route and an agent's fall through the
+same `authorize`/`enforce`/kill-switch/audit code.
+
+| mode | what the agent may do |
+|---|---|
+| `none` | nothing (default) |
+| `propose` | `order_propose` writes a draft; only a human executes it |
+| `confirm` | the same draft, pushed to the owner for confirmation in the terminal or Telegram (51.7) |
+| `auto` | `order_execute` places at once; `order_confirm` places its own drafts |
+
+- `order_confirm` needs `auto`. In `confirm` mode the human confirms, so an agent
+  calling `order_confirm` would be approving itself; the tool is not listed for
+  that mode and the call is refused with `agent_mode`. 51.7 is the owner's
+  surface and reads the same `order_drafts` rows.
+- `order_execute` requires `idempotencyKey` (the broker's own table enforces it,
+  so a retried tool call cannot double the order); `order_propose` does not need
+  one, because the draft id is the key at execution.
+- A draft is a row (`migrations/0033_agent_trading.sql`), so it survives a
+  restart. It carries `origin: agent:<token id>` and expires 900 s after it was
+  written: a late `order_confirm` refuses with `draft_expired`, and every
+  propose/confirm first sweeps the rows that died (`state = 'expired'`, so 51.7's
+  list can trust the state). Execution claims the draft with one conditional
+  `UPDATE … WHERE state = 'open' AND expires_at > now`, then places the order, so
+  neither a double confirm nor a draft expiring between two statements can place
+  twice; a broker error leaves `state = 'failed'` with the error in
+  `result_json`.
+  `order_cancel_draft` only touches this token's own open drafts, and a draft
+  that belongs to another token or to an account the token cannot see is
+  `not_found` (never a hint that it exists).
+- Caps live on the same row and apply on top of every mode: `max_lots_per_order`,
+  `max_open_lots` (open positions plus *working* orders), `symbols` (empty means
+  any), `max_loss_per_day` (sum of `trades.net` closed since UTC midnight) and
+  `max_orders_per_hour`. Each refuses with its own code (`max_lots`,
+  `max_open_lots`, `symbol_not_allowed`, `daily_loss`, `hourly_orders`) so the
+  client can say which one. The hourly cap is admission, not a count of finished
+  rows: one conditional `UPDATE` on `orders_hour_count`/`orders_hour_start` takes
+  a slot only if the hour has one left, the same shape as 51.5's quota, so
+  parallel calls cannot both take the last slot. The slot is spent on the
+  attempt; a broker error later in that call does not give it back. The caps
+  check and the placement share one order lock (`agent_trade::ORDERS`), so two
+  parallel calls cannot both fit the last open-lot slot; the lock is global —
+  `ponytail:` per-account locks if a farm of agents ever needs the throughput.
+- Everything else overrides the mode too: the 39.x kill switch (`kill_switch`),
+  `accounts.trading_enabled` (`account_disabled`), and only a *simulated* account
+  — paper, lab, or a demo adapter — may run `auto` (`auto_not_simulated`; the
+  rule comes from `trading_api::simulated`, not from the account label). 51.9's
+  typed account name is the owner's way through, not an agent's. `max_open_lots`
+  on a non-paper account counts 0 open lots: the cap bounds paper/lab exposure.
+- `/api` is not a second, weaker path: `POST /api/trading/orders` with a bearer
+  token loads the token's mode and runs the same `guard` (mode and caps) under
+  the order lock before `submit`, and `PATCH`/`DELETE`/close refuse unless the
+  mode on that account is `auto` (`agent_mode`). The MCP surface is the one with
+  drafts and per-tool visibility.
+- Deleting an account deletes its `agent_modes` rows and drafts, like revoking a
+  token does, so no mode outlives the row it names.
+- Every attempt is audited: a refusal by the MCP layer as `mcp.call` with
+  `result: "error"`, a placement as `trade.place` with `actor: "agent:<id>"`, the
+  account and the symbol/lots/key; a draft tool's call names the account of the
+  draft even though its arguments carry only the id. Revoking the token deletes
+  its `agent_modes` rows and its drafts, so a revoked agent leaves no permission
+  and no draft the owner could still confirm later. `tools/list` hides the four order tools until
+  the token has a mode row on some account, and hides `order_confirm`/
+  `order_execute` unless that mode is `auto`, so a `propose` agent sees only the
+  draft tools.
+- Modes and caps are rows, not Settings fields yet: 51.8 adds the agent editor
+  and this document's table becomes its default. Until then `tests/agent_trading.rs`
+  writes the row the way the UI will.
+
 ### MCP prompts (51.3)
 
 `server/crates/ocd/src/mcp_prompts.rs` holds six prompts, each a function from

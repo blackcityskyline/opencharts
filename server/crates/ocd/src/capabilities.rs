@@ -7,7 +7,8 @@
 //!
 //! `effect` drives the MCP annotations: `read-only` sets `readOnlyHint`, a
 //! write that is not idempotent sets `destructiveHint`. No row moves money:
-//! the MCP step has no trading tool, and 51.6 introduces them deliberately.
+//! the MCP step had no trading tool; 51.6 adds them, gated by the per-account
+//! mode the owner sets (off by default).
 
 use serde_json::{json, Value};
 
@@ -261,6 +262,57 @@ pub fn all() -> Vec<Capability> {
             destructive: true,
             max_output_bytes: mcp::CAP_BYTES,
             input_schema: mcp::alerts_delete_schema,
+            output_schema: object_output,
+        },
+        // 51.6 — agent trading. `order_propose` and `order_cancel_draft` are
+        // listed once the agent has a mode on any account; `order_confirm`
+        // and `order_execute` only where the mode allows them.
+        Capability {
+            name: "order_propose",
+            title: "Propose an order",
+            summary: "Write an order draft for the owner to confirm (51.6). Nothing reaches the broker. Expires in 15 minutes.",
+            scope: "trade",
+            effect: Effect::WritesData,
+            idempotent: false,
+            destructive: false,
+            max_output_bytes: mcp::CAP_BYTES,
+            input_schema: mcp::order_propose_schema,
+            output_schema: object_output,
+        },
+        Capability {
+            name: "order_confirm",
+            title: "Confirm a draft",
+            summary: "Execute one of this agent's own drafts, once. `auto` only: a `confirm` draft is placed by the owner (51.7).",
+            scope: "trade",
+            effect: Effect::MovesMoney,
+            idempotent: false,
+            destructive: false,
+            max_output_bytes: mcp::CAP_BYTES,
+            input_schema: mcp::order_draft_schema,
+            output_schema: object_output,
+        },
+        Capability {
+            name: "order_execute",
+            title: "Execute an order",
+            summary: "Place an order at once, with the caps of `auto` mode. No draft, no human step.",
+            scope: "trade",
+            effect: Effect::MovesMoney,
+            idempotent: false,
+            destructive: false,
+            max_output_bytes: mcp::CAP_BYTES,
+            input_schema: mcp::order_schema,
+            output_schema: object_output,
+        },
+        Capability {
+            name: "order_cancel_draft",
+            title: "Cancel a draft",
+            summary: "Cancel one of this agent's own open drafts. An executed or expired draft cannot be cancelled.",
+            scope: "trade",
+            effect: Effect::WritesData,
+            idempotent: true,
+            destructive: false,
+            max_output_bytes: mcp::CAP_BYTES,
+            input_schema: mcp::order_draft_schema,
             output_schema: object_output,
         },
         Capability {

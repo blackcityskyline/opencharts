@@ -928,6 +928,18 @@ pub async fn remove(
             "the account is finished: its report is kept",
         ));
     }
+    // 51.6: the agent rows and drafts of a deleted account go with it, so no
+    // mode survives for an account id that no longer exists.
+    for statement in [
+        "DELETE FROM agent_modes WHERE account_id = ?",
+        "DELETE FROM order_drafts WHERE account_id = ?",
+    ] {
+        sqlx::query(statement)
+            .bind(&id)
+            .execute(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
+    }
     sqlx::query("DELETE FROM accounts WHERE id = ?")
         .bind(&id)
         .execute(&state.pool)

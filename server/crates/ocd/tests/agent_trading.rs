@@ -1,0 +1,673 @@
+//! 51.6 — agent trading: modes, caps and drafts, over the real MCP transport.
+
+use std::net::SocketAddr;
+
+use axum::{
+    body::{to_bytes, Body},
+    extract::ConnectInfo,
+    http::{header, Method, Request, StatusCode},
+    response::Response,
+};
+use oc_core::journal::SymbolSpec;
+use ocd::{db::open_memory, AppState};
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+const SPEC: SymbolSpec = SymbolSpec {
+    tick_size: 0.0001,
+    tick_value: 10.0,
+    contract_size: 100_000.0,
+};
+
+fn request(method: Method, uri: &str, body: Option<Value>, token: Option<&str>) -> Request<Body> {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if body.is_some() {
+        builder = builder.header(header::CONTENT_TYPE, "application/json");
+    }
+    if let Some(token) = token {
+        builder = builder.header(header::COOKIE, format!("ocd_session={token}"));
+    }
+    let body = body.map_or_else(Body::empty, |value| Body::from(value.to_string()));
+    let mut request = builder.body(body).expect("request");
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
+    request
+}
+
+async fn call(state: &AppState, request: Request<Body>) -> Response {
+    ocd::app(state.clone())
+        .oneshot(request)
+        .await
+        .expect("router")
+}
+
+async fn body(response: Response) -> Value {
+    let bytes = to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .expect("body");
+    serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+}
+
+fn cookie(response: &Response, name: &str) -> Option<String> {
+    response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find_map(|value| {
+            let pair = value.split(';').next()?;
+            let (key, value) = pair.split_once('=')?;
+            (key == name && !value.is_empty()).then(|| value.to_owned())
+        })
+}
+
+async fn state() -> AppState {
+    AppState::new(open_memory().await.expect("db"), "secret")
+        .with_trading_idle(60)
+        .with_symbol_spec("EURUSD", SPEC)
+        .with_symbol_spec("GBPUSD", SPEC)
+}
+
+async fn login(state: &AppState) -> String {
+    let response = call(
+        state,
+        request(
+            Method::POST,
+            "/api/login",
+            Some(json!({"password": "secret"})),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    cookie(&response, "ocd_session").expect("session cookie")
+}
+
+async fn pin_and_unlock(state: &AppState, session: &str) -> String {
+    let set = call(
+        state,
+        request(
+            Method::POST,
+            "/api/trading/pin",
+            Some(json!({"pin": "123456"})),
+            Some(session),
+        ),
+    )
+    .await;
+    assert_eq!(set.status(), StatusCode::OK);
+    let unlocked = call(
+        state,
+        request(
+            Method::POST,
+            "/api/trading/unlock",
+            Some(json!({"pin": "123456"})),
+            Some(session),
+        ),
+    )
+    .await;
+    assert_eq!(unlocked.status(), StatusCode::OK);
+    cookie(&unlocked, "ocd_trading").expect("unlock cookie")
+}
+
+async fn paper(state: &AppState, session: &str) -> String {
+    let response = call(
+        state,
+        request(
+            Method::POST,
+            "/api/accounts",
+            Some(json!({
+                "label": "Agent paper",
+                "platform": "paper",
+                "mode": "demo",
+                "startingBalance": 10_000.0,
+                "currency": "USD",
+                "accounting": "hedging"
+            })),
+            Some(session),
+        ),
+    )
+    .await;
+    let created = body(response).await;
+    created["id"].as_str().expect("account id").to_owned()
+}
+
+/// A `trade` token plus the accounts/modes it gets. Modes are a row; 51.8 is
+/// the owner-facing UI for them, so the test writes the row the way it would.
+async fn agent(
+    state: &AppState,
+    session: &str,
+    unlock: &str,
+    account: &str,
+    mode: &str,
+    caps: Value,
+) -> String {
+    let mut create = request(
+        Method::POST,
+        "/api/api-tokens",
+        Some(json!({
+            "label": "agent",
+            "scopes": ["trade", "read", "journal"],
+            "maxLots": 1.0,
+            "symbols": ["EURUSD"]
+        })),
+        Some(session),
+    );
+    create.headers_mut().append(
+        header::COOKIE,
+        format!("ocd_trading={unlock}").parse().expect("cookie"),
+    );
+    let created = body(call(state, create).await).await;
+    let token = created["token"].as_str().expect("token").to_owned();
+    let id = created["tokenInfo"]["id"].as_str().expect("id").to_owned();
+    let mut caps = caps.as_object().cloned().unwrap_or_default();
+    caps.insert("mode".to_owned(), json!(mode));
+    sqlx::query(
+        "INSERT INTO agent_modes (token_id, account_id, mode, max_lots_per_order, max_open_lots, \
+         symbols, max_loss_per_day, max_orders_per_hour, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0)",
+    )
+    .bind(&id)
+    .bind(account)
+    .bind(caps.get("mode").and_then(Value::as_str).unwrap_or("none"))
+    .bind(caps.get("maxLotsPerOrder").and_then(Value::as_f64))
+    .bind(caps.get("maxOpenLots").and_then(Value::as_f64))
+    .bind(json!(caps.get("symbols").cloned().unwrap_or(json!([]))).to_string())
+    .bind(caps.get("maxLossPerDay").and_then(Value::as_f64))
+    .bind(caps.get("maxOrdersPerHour").and_then(Value::as_i64))
+    .execute(&state.pool)
+    .await
+    .expect("mode row");
+    token
+}
+
+fn quote(state: &AppState, symbol: &str, bid: f64, ask: f64) {
+    state.announce(ocd::ServerEvent::Tick {
+        instrument: symbol.to_owned(),
+        bid,
+        ask,
+        ts: 1_000,
+    });
+}
+
+async fn tool(state: &AppState, token: &str, name: &str, args: Value) -> Value {
+    let mut request = request(
+        Method::POST,
+        "/mcp",
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": args }
+        })),
+        None,
+    );
+    request.headers_mut().insert(
+        header::AUTHORIZATION,
+        format!("Bearer {token}").parse().expect("header"),
+    );
+    let response = call(state, request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    body(response).await
+}
+
+fn failed(value: &Value) -> bool {
+    value["result"]["isError"] == json!(true)
+}
+
+fn reason(value: &Value) -> String {
+    value["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+async fn positions(state: &AppState, session: &str, account: &str) -> Vec<Value> {
+    let mut request = request(
+        Method::GET,
+        &format!("/api/trading/accounts/{account}/positions"),
+        None,
+        Some(session),
+    );
+    request
+        .headers_mut()
+        .insert("x-ocd-account", account.parse().expect("header"));
+    let value = body(call(state, request).await).await;
+    value["positions"].as_array().cloned().unwrap_or_default()
+}
+
+#[tokio::test]
+async fn an_expired_draft_never_executes_and_a_scope_is_not_a_mode() {
+    let state = state().await;
+    let session = login(&state).await;
+    let unlock = pin_and_unlock(&state, &session).await;
+    let account = paper(&state, &session).await;
+    quote(&state, "EURUSD", 1.1000, 1.1002);
+    let auto = agent(&state, &session, &unlock, &account, "auto", json!({})).await;
+
+    let draft = tool(&state, &auto, "order_propose", order(&account, 0.1)).await;
+    let parsed: Value = serde_json::from_str(
+        draft["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text"),
+    )
+    .expect("draft json");
+    let id = parsed["id"].as_str().expect("id").to_owned();
+    assert!(
+        parsed["expiresAt"].as_i64().expect("expiresAt")
+            - parsed["createdAt"].as_i64().expect("createdAt")
+            == 900,
+        "{parsed}"
+    );
+    // Fifteen minutes later, unconfirmed: the row is expired and nothing fills.
+    sqlx::query("UPDATE order_drafts SET expires_at = 0 WHERE id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await
+        .expect("expire");
+    let refused = tool(&state, &auto, "order_confirm", json!({ "id": id })).await;
+    assert!(failed(&refused), "{refused}");
+    assert!(reason(&refused).contains("draft_expired"), "{refused}");
+    assert!(positions(&state, &session, &account).await.is_empty());
+    let state_row: String = sqlx::query_scalar("SELECT state FROM order_drafts WHERE id = ?")
+        .bind(&id)
+        .fetch_one(&state.pool)
+        .await
+        .expect("draft row");
+    assert_eq!(state_row, "expired");
+
+    // A `trade` scope and a mode are two separate permissions: a `read` token
+    // with an `auto` row still cannot call the tool.
+    let read_only = {
+        let mut create = request(
+            Method::POST,
+            "/api/api-tokens",
+            Some(json!({ "label": "reader", "scopes": ["read"] })),
+            Some(&session),
+        );
+        create.headers_mut().append(
+            header::COOKIE,
+            format!("ocd_trading={unlock}").parse().expect("cookie"),
+        );
+        let created = body(call(&state, create).await).await;
+        let id = created["tokenInfo"]["id"]
+            .as_str()
+            .expect("token id")
+            .to_owned();
+        sqlx::query(
+            "INSERT INTO agent_modes (token_id, account_id, mode, symbols, created_at, updated_at) \
+             VALUES (?, ?, 'auto', '[]', 0, 0)",
+        )
+        .bind(&id)
+        .bind(&account)
+        .execute(&state.pool)
+        .await
+        .expect("mode row");
+        created["token"].as_str().expect("token").to_owned()
+    };
+    let refused = tool(&state, &read_only, "order_propose", order(&account, 0.1)).await;
+    // A scope refusal is a JSON-RPC error, before the tool runs.
+    assert_eq!(refused["error"]["code"], json!(-32001), "{refused}");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("trade"),
+        "{refused}"
+    );
+
+    // A successful execution is audited with the agent's id.
+    let placed = tool(&state, &auto, "order_execute", order(&account, 0.1)).await;
+    assert!(!failed(&placed), "{placed}");
+    let id: String = sqlx::query_scalar(
+        "SELECT id FROM api_tokens WHERE label = 'agent' ORDER BY rowid ASC LIMIT 1",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("agent id");
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit WHERE actor = ? AND action = 'trade.place' AND result = 'ok'",
+    )
+    .bind(format!("agent:{id}"))
+    .fetch_one(&state.pool)
+    .await
+    .expect("audit rows");
+    assert!(rows >= 1, "the placement is audited against the agent");
+}
+
+#[tokio::test]
+async fn revoking_an_agent_removes_its_modes_and_drafts() {
+    let state = state().await;
+    let session = login(&state).await;
+    let unlock = pin_and_unlock(&state, &session).await;
+    let account = paper(&state, &session).await;
+    quote(&state, "EURUSD", 1.1000, 1.1002);
+    let auto = agent(&state, &session, &unlock, &account, "auto", json!({})).await;
+    tool(&state, &auto, "order_propose", order(&account, 0.1)).await;
+
+    let id: String = sqlx::query_scalar(
+        "SELECT id FROM api_tokens WHERE label = 'agent' ORDER BY rowid DESC LIMIT 1",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("agent id");
+    let mut revoke = request(
+        Method::DELETE,
+        &format!("/api/api-tokens/{id}"),
+        None,
+        Some(&session),
+    );
+    revoke.headers_mut().append(
+        header::COOKIE,
+        format!("ocd_trading={unlock}").parse().expect("cookie"),
+    );
+    assert_eq!(call(&state, revoke).await.status(), StatusCode::OK);
+
+    let modes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_modes WHERE token_id = ?")
+        .bind(&id)
+        .fetch_one(&state.pool)
+        .await
+        .expect("modes");
+    let drafts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM order_drafts WHERE token_id = ?")
+        .bind(&id)
+        .fetch_one(&state.pool)
+        .await
+        .expect("drafts");
+    assert_eq!((modes, drafts), (0, 0), "a revoked agent leaves nothing");
+}
+
+fn order(account: &str, lots: f64) -> Value {
+    // `order_execute` needs a key of its own: the same key twice is the same
+    // order, which is what stops a retried tool call from doubling it.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    json!({
+        "accountId": account,
+        "symbol": "EURUSD",
+        "side": "buy",
+        "kind": "market",
+        "lots": lots,
+        "stop": 1.0900,
+        "idempotencyKey": format!("test-{n}")
+    })
+}
+
+#[tokio::test]
+async fn the_mode_decides_what_reaches_the_broker() {
+    let state = state().await;
+    let session = login(&state).await;
+    let unlock = pin_and_unlock(&state, &session).await;
+    let account = paper(&state, &session).await;
+    quote(&state, "EURUSD", 1.1000, 1.1002);
+
+    // `none` (the default, no row at all) proposes nothing.
+    let none = agent(&state, &session, &unlock, &account, "none", json!({})).await;
+    let refused = tool(&state, &none, "order_propose", order(&account, 0.1)).await;
+    assert!(failed(&refused), "{refused}");
+    assert!(reason(&refused).contains("agent_mode"), "{refused}");
+
+    // `propose` writes a draft and places nothing; confirm/execute are refused.
+    let propose = agent(&state, &session, &unlock, &account, "propose", json!({})).await;
+    let listed = {
+        let mut request = request(
+            Method::POST,
+            "/mcp",
+            Some(json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/list"
+            })),
+            None,
+        );
+        request.headers_mut().insert(
+            header::AUTHORIZATION,
+            format!("Bearer {propose}").parse().expect("header"),
+        );
+        body(call(&state, request).await).await
+    };
+    let names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(names.contains(&"order_propose"), "{listed}");
+    assert!(!names.contains(&"order_confirm"), "{listed}");
+
+    let draft = tool(&state, &propose, "order_propose", order(&account, 0.1)).await;
+    assert!(!failed(&draft), "{draft}");
+    let draft = &draft["result"]["content"][0]["text"];
+    let text = draft.as_str().expect("text");
+    let parsed: Value = serde_json::from_str(text).expect("draft json");
+    assert_eq!(parsed["state"], "open", "{parsed}");
+    assert!(
+        parsed["origin"]
+            .as_str()
+            .expect("origin")
+            .starts_with("agent:"),
+        "{parsed}"
+    );
+    assert!(positions(&state, &session, &account).await.is_empty());
+    let confirm = tool(
+        &state,
+        &propose,
+        "order_confirm",
+        json!({ "id": parsed["id"] }),
+    )
+    .await;
+    assert!(failed(&confirm), "{confirm}");
+    let execute = tool(&state, &propose, "order_execute", order(&account, 0.1)).await;
+    assert!(failed(&execute), "{execute}");
+    assert!(reason(&execute).contains("agent_mode"), "{execute}");
+
+    // `cancel` keeps it from ever executing.
+    let cancelled = tool(
+        &state,
+        &propose,
+        "order_cancel_draft",
+        json!({ "id": parsed["id"] }),
+    )
+    .await;
+    assert!(!failed(&cancelled), "{cancelled}");
+
+    // A `confirm` draft cannot be self-approved: only the owner places it
+    // (51.7 is the owner-facing surface).
+    let confirm_token = agent(&state, &session, &unlock, &account, "confirm", json!({})).await;
+    let draft = tool(
+        &state,
+        &confirm_token,
+        "order_propose",
+        order(&account, 0.1),
+    )
+    .await;
+    let parsed: Value = serde_json::from_str(
+        draft["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text"),
+    )
+    .expect("draft json");
+    let self_confirm = tool(
+        &state,
+        &confirm_token,
+        "order_confirm",
+        json!({ "id": parsed["id"] }),
+    )
+    .await;
+    assert!(failed(&self_confirm), "{self_confirm}");
+    assert_eq!(positions(&state, &session, &account).await.len(), 0);
+
+    // `auto` executes at once, and confirms a draft once.
+    let auto_token = agent(&state, &session, &unlock, &account, "auto", json!({})).await;
+    let direct = tool(&state, &auto_token, "order_execute", order(&account, 0.1)).await;
+    assert!(!failed(&direct), "{direct}");
+    let draft = tool(&state, &auto_token, "order_propose", order(&account, 0.1)).await;
+    let parsed: Value = serde_json::from_str(
+        draft["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text"),
+    )
+    .expect("draft json");
+    let placed = tool(
+        &state,
+        &auto_token,
+        "order_confirm",
+        json!({ "id": parsed["id"] }),
+    )
+    .await;
+    assert!(!failed(&placed), "{placed}");
+    assert!(reason(&placed).contains("executed"), "{placed}");
+    assert_eq!(positions(&state, &session, &account).await.len(), 2);
+    let again = tool(
+        &state,
+        &auto_token,
+        "order_confirm",
+        json!({ "id": parsed["id"] }),
+    )
+    .await;
+    assert!(failed(&again), "{again}");
+    assert_eq!(
+        positions(&state, &session, &account).await.len(),
+        2,
+        "no second order"
+    );
+}
+
+#[tokio::test]
+async fn every_cap_refuses_with_its_own_reason() {
+    let state = state().await;
+    let session = login(&state).await;
+    let unlock = pin_and_unlock(&state, &session).await;
+    let account = paper(&state, &session).await;
+    quote(&state, "EURUSD", 1.1000, 1.1002);
+
+    let capped = agent(
+        &state,
+        &session,
+        &unlock,
+        &account,
+        "auto",
+        json!({
+            "maxLotsPerOrder": 0.2,
+            "symbols": ["EURUSD"],
+            "maxOpenLots": 0.2,
+            "maxOrdersPerHour": 2,
+            "maxLossPerDay": 50.0
+        }),
+    )
+    .await;
+
+    let too_large = tool(&state, &capped, "order_propose", order(&account, 0.5)).await;
+    assert!(reason(&too_large).contains("max_lots"), "{too_large}");
+
+    let mut other_symbol = order(&account, 0.1);
+    other_symbol["symbol"] = json!("GBPUSD");
+    let wrong = tool(&state, &capped, "order_propose", other_symbol).await;
+    assert!(reason(&wrong).contains("symbol_not_allowed"), "{wrong}");
+
+    // Two open lots of 0.1 fill the 0.2 open cap.
+    let first = tool(&state, &capped, "order_execute", order(&account, 0.1)).await;
+    assert!(!failed(&first), "{first}");
+    let second = tool(&state, &capped, "order_execute", order(&account, 0.1)).await;
+    assert!(!failed(&second), "{second}");
+    let over_open = tool(&state, &capped, "order_propose", order(&account, 0.1)).await;
+    assert!(reason(&over_open).contains("max_open_lots"), "{over_open}");
+
+    // The hourly counter counts drafts that were written, refusals or not.
+    let per_hour = agent(
+        &state,
+        &session,
+        &unlock,
+        &account,
+        "propose",
+        json!({ "maxOrdersPerHour": 1 }),
+    )
+    .await;
+    let one = tool(&state, &per_hour, "order_propose", order(&account, 0.05)).await;
+    assert!(!failed(&one), "{one}");
+    let two = tool(&state, &per_hour, "order_propose", order(&account, 0.05)).await;
+    assert!(reason(&two).contains("hourly_orders"), "{two}");
+
+    // A loss already booked today stops the agent even under its loss cap.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs() as i64;
+    sqlx::query(
+        "INSERT INTO trades (id, account_id, symbol, side, opened_at, closed_at, status, \
+         tick_size, lots_total, entry_avg, exit_avg, gross, net, source, created_at, updated_at) \
+         VALUES ('loss-today', ?, 'EURUSD', 'buy', ?, ?, 'closed', '0.0001', 1.0, 11000, 11000, \
+         -100, -100, 'manual', ?, ?)",
+    )
+    .bind(&account)
+    .bind(now)
+    .bind(now)
+    .bind(now)
+    .bind(now)
+    .execute(&state.pool)
+    .await
+    .expect("losing trade");
+    let loss_capped = agent(
+        &state,
+        &session,
+        &unlock,
+        &account,
+        "propose",
+        json!({ "maxLossPerDay": 50.0 }),
+    )
+    .await;
+    let daily = tool(&state, &loss_capped, "order_propose", order(&account, 0.1)).await;
+    assert!(reason(&daily).contains("daily_loss"), "{daily}");
+
+    // A live account never runs alone.
+    sqlx::query(
+        "INSERT INTO accounts (id, label, platform, mode, trading_enabled, created_at) \
+         VALUES ('live-1', 'Live', 'ctrader', 'live', 1, 0)",
+    )
+    .execute(&state.pool)
+    .await
+    .expect("live account");
+    let live = agent(&state, &session, &unlock, "live-1", "auto", json!({})).await;
+    let mut live_order = order("live-1", 0.1);
+    live_order["stop"] = json!(1.09);
+    let refused = tool(&state, &live, "order_execute", live_order).await;
+    assert!(reason(&refused).contains("auto_not_simulated"), "{refused}");
+}
+
+#[tokio::test]
+async fn the_kill_switch_stops_an_auto_agent() {
+    let state = state().await;
+    let session = login(&state).await;
+    let unlock = pin_and_unlock(&state, &session).await;
+    let account = paper(&state, &session).await;
+    quote(&state, "EURUSD", 1.1000, 1.1002);
+    let auto = agent(&state, &session, &unlock, &account, "auto", json!({})).await;
+
+    let killed = call(
+        &state,
+        request(Method::POST, "/api/trading/kill", None, Some(&session)),
+    )
+    .await;
+    assert_eq!(killed.status(), StatusCode::OK, "kill switch");
+
+    let refused = tool(&state, &auto, "order_execute", order(&account, 0.1)).await;
+    assert!(failed(&refused), "{refused}");
+    assert!(reason(&refused).contains("kill_switch"), "{refused}");
+    assert!(positions(&state, &session, &account).await.is_empty());
+
+    // The attempt is audited against the agent id.
+    let id: String = sqlx::query_scalar(
+        "SELECT id FROM api_tokens WHERE label = 'agent' ORDER BY created_at DESC, rowid DESC \
+         LIMIT 1",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("token id");
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit WHERE actor = ? AND action = 'mcp.call' AND result = 'error'",
+    )
+    .bind(format!("agent:{id}"))
+    .fetch_one(&state.pool)
+    .await
+    .expect("audit rows");
+    assert!(rows >= 1, "the refusal is audited");
+}

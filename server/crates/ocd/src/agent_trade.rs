@@ -1,0 +1,558 @@
+//! Agent trading: modes, caps and drafts (docs/ROADMAP.md → 51.6).
+//!
+//! Off by default: a token/account pair has no row, or `mode = 'none'`. The
+//! mode decides what an agent may do — `propose` only writes a draft,
+//! `confirm` lets a human execute it, `auto` executes at once — and the caps
+//! apply on top of every mode. A `trade` scope is necessary too; neither one
+//! grants the other.
+//!
+//! A draft is a row, so it survives a restart and expires by its own
+//! `expires_at` (15 minutes). Execution marks the draft `executed` *before*
+//! the broker call in one conditional `UPDATE`: two confirmations of the same
+//! draft cannot place two orders. Every attempt is already audited by the MCP
+//! layer as `mcp.call` with the agent id.
+
+use serde_json::{json, Value};
+
+use axum::http::StatusCode;
+
+use oc_core::broker::BrokerAdapter;
+
+use crate::{api_tokens::TokenRow, auth::ApiError, trading_api::PlaceBody, AppState};
+
+/// The modes a row can hold; `none` means "this agent never trades here".
+pub const MODES: [&str; 4] = ["none", "propose", "confirm", "auto"];
+/// A draft nobody confirms in this window expires.
+pub const DRAFT_SECONDS: i64 = 15 * 60;
+
+/// The `agent_modes` row, in the order `policy` reads it.
+type PolicyRow = (
+    String,
+    Option<f64>,
+    Option<f64>,
+    String,
+    Option<f64>,
+    Option<i64>,
+);
+
+/// The `order_drafts` row `confirm` reads.
+type DraftRow = (
+    String,
+    String,
+    String,
+    String,
+    f64,
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+    i64,
+    String,
+    String,
+);
+
+const MODE_COLUMNS: &str = "mode, max_lots_per_order, max_open_lots, symbols, \
+     max_loss_per_day, max_orders_per_hour";
+
+/// Serialises an agent's caps-check with the placement it authorises, so two
+/// parallel calls cannot both fit the last open-lot slot. `ponytail:` one
+/// global lock; per-account locks if a farm of agents ever needs the throughput.
+pub(crate) static ORDERS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[derive(Default)]
+pub(crate) struct Policy {
+    pub mode: String,
+    pub max_lots_per_order: Option<f64>,
+    pub max_open_lots: Option<f64>,
+    pub symbols: Vec<String>,
+    pub max_loss_per_day: Option<f64>,
+    pub max_orders_per_hour: Option<i64>,
+}
+
+impl Policy {
+    pub(crate) fn mode(&self) -> &str {
+        if self.mode.is_empty() {
+            "none"
+        } else {
+            &self.mode
+        }
+    }
+}
+
+/// The row for this token and account, or the default `none` policy.
+pub(crate) async fn policy(
+    state: &AppState,
+    token: &TokenRow,
+    account: &str,
+) -> Result<Policy, ApiError> {
+    let row: Option<PolicyRow> = sqlx::query_as(&format!(
+        "SELECT {MODE_COLUMNS} FROM agent_modes WHERE token_id = ? AND account_id = ?"
+    ))
+    .bind(&token.id)
+    .bind(account)
+    .fetch_optional(state.reader())
+    .await
+    .map_err(ApiError::internal)?;
+    Ok(match row {
+        None => Policy::default(),
+        Some((mode, lots, open, symbols, loss, orders)) => Policy {
+            mode,
+            max_lots_per_order: lots,
+            max_open_lots: open,
+            // A corrupted column must not read as "any symbol" (empty).
+            symbols: serde_json::from_str(&symbols).unwrap_or_else(|_| vec!["\u{0}".to_owned()]),
+            max_loss_per_day: loss,
+            max_orders_per_hour: orders,
+        },
+    })
+}
+
+fn refuse(code: &'static str, message: impl Into<String>) -> ApiError {
+    ApiError::new(StatusCode::FORBIDDEN, code, message)
+}
+
+/// The mode check for one action. `needed` is the lowest mode that allows it.
+pub(crate) fn mode_allows(policy: &Policy, needed: &str) -> bool {
+    match policy.mode() {
+        "auto" => true,
+        "confirm" => needed != "auto",
+        "propose" => needed == "propose",
+        _ => false,
+    }
+}
+
+/// Refuse with the reason the caller can act on: its own mode, a cap, the
+/// kill switch, or a live account that may not run alone.
+pub(crate) async fn guard(
+    state: &AppState,
+    token: &TokenRow,
+    account: &str,
+    policy: &Policy,
+    needed: &str,
+    body: &PlaceBody,
+) -> Result<(), ApiError> {
+    if !mode_allows(policy, needed) {
+        return Err(refuse(
+            "agent_mode",
+            format!(
+                "the agent's mode on this account is {:?}; this call needs {:?}",
+                policy.mode(),
+                needed
+            ),
+        ));
+    }
+    if crate::trading::kill_switch(state).await? {
+        return Err(refuse(
+            "kill_switch",
+            "the kill switch is on; no agent trades",
+        ));
+    }
+    let row: Option<(i64, String, Option<String>)> =
+        sqlx::query_as("SELECT trading_enabled, platform, secret_id FROM accounts WHERE id = ?")
+            .bind(account)
+            .fetch_optional(state.reader())
+            .await
+            .map_err(ApiError::internal)?;
+    let Some((enabled, platform, secret_id)) = row else {
+        return Err(refuse(
+            "account_disabled",
+            "trading is disabled for this account",
+        ));
+    };
+    if enabled != 1 {
+        return Err(refuse(
+            "account_disabled",
+            "trading is disabled for this account",
+        ));
+    }
+    // 51.6: only a simulated account (paper, lab, or a demo adapter) may run
+    // `auto`; the rule comes from the adapter, not from the account label.
+    if needed == "auto"
+        && !crate::trading_api::simulated(state, &platform, account, secret_id.as_deref()).await?
+    {
+        return Err(refuse(
+            "auto_not_simulated",
+            "only a simulated (paper, lab or demo) account may trade in `auto` mode",
+        ));
+    }
+    let symbol = body.symbol.trim().to_uppercase();
+    if !policy.symbols.is_empty() && !policy.symbols.iter().any(|held| held == &symbol) {
+        return Err(refuse(
+            "symbol_not_allowed",
+            format!("the agent's list does not allow {symbol}"),
+        ));
+    }
+    if let Some(cap) = policy.max_lots_per_order {
+        if body.lots > cap {
+            return Err(refuse(
+                "max_lots",
+                format!("the agent's cap is {cap} lots per order"),
+            ));
+        }
+    }
+    if let Some(cap) = policy.max_open_lots {
+        let open = open_lots(state, account).await?;
+        // 0.1 + 0.1 is 0.20000000000000001 in binary; a lot is a real number.
+        if open + body.lots > cap + 1e-9 {
+            return Err(refuse(
+                "max_open_lots",
+                format!("the agent's cap is {cap} lots open (currently {open})"),
+            ));
+        }
+    }
+    if policy.max_orders_per_hour.is_some() {
+        // Admission: one conditional UPDATE takes a slot only if the hour has
+        // one left, so two parallel calls cannot both take the last slot. The
+        // slot is spent on the attempt, like 51.5's quota; a failed broker call
+        // still used the hour.
+        let hour = crate::now_seconds() - crate::now_seconds().rem_euclid(3_600);
+        let taken = sqlx::query(
+            "UPDATE agent_modes SET \
+               orders_hour_count = CASE WHEN orders_hour_start = ? THEN orders_hour_count + 1 ELSE 1 END, \
+               orders_hour_start = ? \
+             WHERE token_id = ? AND account_id = ? AND max_orders_per_hour IS NOT NULL \
+               AND (orders_hour_start IS NOT ? OR orders_hour_count < max_orders_per_hour)",
+        )
+        .bind(hour)
+        .bind(hour)
+        .bind(&token.id)
+        .bind(account)
+        .bind(hour)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+        if taken.rows_affected() == 0 {
+            let cap = policy.max_orders_per_hour.unwrap_or_default();
+            return Err(refuse(
+                "hourly_orders",
+                format!("the agent's cap is {cap} orders per hour"),
+            ));
+        }
+    }
+    if let Some(cap) = policy.max_loss_per_day {
+        let start = crate::now_seconds() - crate::now_seconds().rem_euclid(86_400);
+        let net: f64 = sqlx::query_scalar(
+            "SELECT CAST(COALESCE(SUM(net), 0) AS REAL) FROM trades \
+             WHERE account_id = ? AND closed_at >= ?",
+        )
+        .bind(account)
+        .bind(start)
+        .fetch_one(state.reader())
+        .await
+        .map_err(ApiError::internal)?;
+        if net <= -cap {
+            return Err(refuse(
+                "daily_loss",
+                format!("the agent's daily loss cap is {cap} and today's net is {net}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Lots already committed on this account: open positions plus working orders.
+async fn open_lots(state: &AppState, account: &str) -> Result<f64, ApiError> {
+    let store = crate::broker::BrokerStore::new(state.pool.clone());
+    let cell = match state.paper().broker(&store, account).await {
+        Ok(cell) => cell,
+        // No paper state: the account holds nothing this path can see. The cap
+        // therefore bounds paper/lab exposure only (51.6).
+        Err(error) if error.parts().0 == "not_found" => return Ok(0.0),
+        Err(error) => return Err(error),
+    };
+    let broker = cell.lock().await;
+    let positions: f64 = broker.positions(account).iter().map(|row| row.lots).sum();
+    // `orders()` keeps filled and cancelled rows too; only a working one is
+    // still committed.
+    let orders: f64 = broker
+        .orders(account)
+        .iter()
+        .filter(|order| order.status == oc_core::broker::OrderStatus::Working)
+        .map(|row| row.lots)
+        .sum();
+    Ok(positions + orders)
+}
+
+/// One draft as the tools return it.
+fn draft_json(
+    id: &str,
+    account: &str,
+    token: &TokenRow,
+    body: &PlaceBody,
+    created_at: i64,
+    expires_at: i64,
+    state: &str,
+) -> Value {
+    json!({
+        "id": id,
+        "accountId": account,
+        "origin": crate::agents::actor(&token.id),
+        "symbol": body.symbol,
+        "side": body.side,
+        "kind": body.kind,
+        "lots": body.lots,
+        "price": body.price,
+        "stop": body.stop,
+        "take": body.take,
+        "createdAt": created_at,
+        "expiresAt": expires_at,
+        "state": state,
+    })
+}
+
+/// 51.6: an open draft whose window has passed is dead. Nothing else sweeps, so
+/// every propose/confirm does it in one statement; 51.7's list can trust the
+/// `open` state.
+pub(crate) async fn sweep(state: &AppState) -> Result<(), ApiError> {
+    sqlx::query(
+        "UPDATE order_drafts SET state = 'expired' WHERE state = 'open' AND expires_at <= ?",
+    )
+    .bind(crate::now_seconds())
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    Ok(())
+}
+
+/// The account of one draft, for the audit row of a `confirm`/`cancel` call.
+pub(crate) async fn draft_account(state: &AppState, id: &str) -> Result<Option<String>, ApiError> {
+    sqlx::query_scalar("SELECT account_id FROM order_drafts WHERE id = ?")
+        .bind(id)
+        .fetch_optional(state.reader())
+        .await
+        .map_err(ApiError::internal)
+}
+
+/// `order_propose`: write a draft, place nothing.
+pub(crate) async fn propose(
+    state: &AppState,
+    token: &TokenRow,
+    account: &str,
+    body: PlaceBody,
+    note: &str,
+    policy: &Policy,
+) -> Result<Value, ApiError> {
+    sweep(state).await?;
+    guard(state, token, account, policy, "propose", &body).await?;
+    let id = crate::api_tokens::random_hex::<16>().map_err(ApiError::internal)?;
+    let now = crate::now_seconds();
+    let expires = now + DRAFT_SECONDS;
+    sqlx::query(
+        "INSERT INTO order_drafts (id, token_id, account_id, symbol, side, kind, lots, price, \
+         stop, take, note, created_at, expires_at, state) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open')",
+    )
+    .bind(&id)
+    .bind(&token.id)
+    .bind(account)
+    .bind(&body.symbol)
+    .bind(serde_json::to_string(&body.side).expect("side serialises"))
+    .bind(serde_json::to_string(&body.kind).expect("kind serialises"))
+    .bind(body.lots)
+    .bind(body.price)
+    .bind(body.stop)
+    .bind(body.take)
+    .bind(note.chars().take(1_000).collect::<String>())
+    .bind(now)
+    .bind(expires)
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    Ok(draft_json(&id, account, token, &body, now, expires, "open"))
+}
+
+/// `order_cancel_draft`: only this token's own, only while open.
+pub(crate) async fn cancel(
+    state: &AppState,
+    token: &TokenRow,
+    id: &str,
+) -> Result<Value, ApiError> {
+    let changed = sqlx::query(
+        "UPDATE order_drafts SET state = 'cancelled' WHERE id = ? AND token_id = ? \
+         AND state = 'open'",
+    )
+    .bind(id)
+    .bind(&token.id)
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    if changed.rows_affected() == 0 {
+        return Err(not_found());
+    }
+    Ok(json!({ "id": id, "state": "cancelled" }))
+}
+
+/// `order_confirm`: execute a draft this token proposed, once.
+pub(crate) async fn confirm(
+    state: &AppState,
+    token: &TokenRow,
+    id: &str,
+) -> Result<Value, ApiError> {
+    let row: Option<DraftRow> = sqlx::query_as(
+        "SELECT account_id, symbol, side, kind, lots, price, stop, take, expires_at, state, \
+             token_id FROM order_drafts WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    let Some((account, symbol, side, kind, lots, price, stop, take, expires, _state, owner)) = row
+    else {
+        return Err(not_found());
+    };
+    if owner != token.id {
+        return Err(not_found());
+    }
+    if !crate::agents::account_visible(state, token, &account).await? {
+        return Err(not_found());
+    }
+    sweep(state).await?;
+    if expires <= crate::now_seconds() {
+        return Err(refuse("draft_expired", "the draft expired unconfirmed"));
+    }
+    let body = PlaceBody {
+        idempotency_key: format!("draft:{id}"),
+        symbol,
+        side: serde_json::from_str(&side).map_err(|_| not_found())?,
+        kind: serde_json::from_str(&kind).map_err(|_| not_found())?,
+        lots,
+        price,
+        stop,
+        take,
+        plan: None,
+    };
+    // A human confirmation is 51.7's job: an agent may only place a draft
+    // itself in `auto` mode, so `confirm` cannot be self-approved.
+    let policy = policy(state, token, &account).await?;
+    let _slot = ORDERS.lock().await;
+    sweep(state).await?;
+    guard(state, token, &account, &policy, "auto", &body).await?;
+    execute_draft(state, token, id, &account, body).await
+}
+
+/// `order_execute`: `auto` only, no draft.
+pub(crate) async fn execute_direct(
+    state: &AppState,
+    token: &TokenRow,
+    account: &str,
+    body: PlaceBody,
+    policy: &Policy,
+) -> Result<Value, ApiError> {
+    // The caps check and the placement it authorises share one lock, so two
+    // parallel calls cannot both fit the last open-lot slot.
+    let _slot = ORDERS.lock().await;
+    guard(state, token, account, policy, "auto", &body).await?;
+    let placed = crate::trading_api::submit(
+        state,
+        account,
+        body,
+        &crate::agents::actor(&token.id),
+        Some(&crate::api_tokens::TokenPolicy {
+            max_lots: token.max_lots(),
+            symbols: token.symbols(),
+        }),
+        "agent",
+    )
+    .await?;
+    Ok(json!({ "executed": true, "accountId": account, "order": placed }))
+}
+
+/// Mark the draft executed, then place it. The conditional update is the only
+/// thing between "open" and an order, so a double confirm cannot double place.
+async fn execute_draft(
+    state: &AppState,
+    token: &TokenRow,
+    id: &str,
+    account: &str,
+    body: PlaceBody,
+) -> Result<Value, ApiError> {
+    let claimed = sqlx::query(
+        "UPDATE order_drafts SET state = 'executed' WHERE id = ? AND token_id = ? \
+         AND state = 'open' AND expires_at > ?",
+    )
+    .bind(id)
+    .bind(&token.id)
+    .bind(crate::now_seconds())
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    if claimed.rows_affected() == 0 {
+        // The draft either expired between the two statements or was already
+        // claimed; say which.
+        let row_state: Option<String> =
+            sqlx::query_scalar("SELECT state FROM order_drafts WHERE id = ?")
+                .bind(id)
+                .fetch_optional(state.reader())
+                .await
+                .map_err(ApiError::internal)?;
+        return Err(match row_state.as_deref() {
+            Some("expired") => refuse("draft_expired", "the draft expired unconfirmed"),
+            _ => refuse(
+                "draft_not_open",
+                "the draft was already confirmed, cancelled or expired",
+            ),
+        });
+    }
+    let placed = crate::trading_api::submit(
+        state,
+        account,
+        body,
+        &crate::agents::actor(&token.id),
+        Some(&crate::api_tokens::TokenPolicy {
+            max_lots: token.max_lots(),
+            symbols: token.symbols(),
+        }),
+        "agent",
+    )
+    .await;
+    match &placed {
+        Ok(value) => {
+            let result = value.to_string();
+            sqlx::query("UPDATE order_drafts SET result_json = ? WHERE id = ?")
+                .bind(result)
+                .bind(id)
+                .execute(&state.pool)
+                .await
+                .map_err(ApiError::internal)?;
+        }
+        Err(error) => {
+            let (code, message, _) = error.parts();
+            let result = json!({ "error": { "code": code, "message": message } }).to_string();
+            sqlx::query("UPDATE order_drafts SET state = 'failed', result_json = ? WHERE id = ?")
+                .bind(result)
+                .bind(id)
+                .execute(&state.pool)
+                .await
+                .map_err(ApiError::internal)?;
+        }
+    }
+    let value = placed?;
+    Ok(json!({ "executed": true, "id": id, "accountId": account, "order": value }))
+}
+
+fn not_found() -> ApiError {
+    ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such draft")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn policy(mode: &str) -> Policy {
+        Policy {
+            mode: mode.to_owned(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_mode_ladder_is_none_propose_confirm_auto() {
+        assert!(!mode_allows(&policy("none"), "propose"));
+        assert!(mode_allows(&policy("propose"), "propose"));
+        assert!(!mode_allows(&policy("propose"), "confirm"));
+        assert!(mode_allows(&policy("confirm"), "propose"));
+        assert!(mode_allows(&policy("confirm"), "confirm"));
+        assert!(!mode_allows(&policy("confirm"), "auto"));
+        assert!(mode_allows(&policy("auto"), "auto"));
+        assert!(MODES.contains(&"none"));
+    }
+}

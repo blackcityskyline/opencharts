@@ -166,6 +166,11 @@ impl AuthInfo {
         }
     }
 
+    /// 51.6: the row of a bearer token, so a trading route can load its mode.
+    pub fn token_id(&self) -> Option<&str> {
+        self.id.as_deref()
+    }
+
     pub fn is_session(&self) -> bool {
         self.kind == "session"
     }
