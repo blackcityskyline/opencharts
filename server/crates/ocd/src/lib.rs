@@ -17,6 +17,7 @@ pub mod captures;
 pub mod config;
 pub mod ctrader;
 pub mod db;
+pub mod fixture;
 pub mod journal;
 pub mod journal_api;
 pub mod journal_attachments;

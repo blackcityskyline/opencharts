@@ -276,6 +276,13 @@ impl Feeds {
             (false, true) => vec!["<all disabled>".to_owned()],
             (false, false) => fingerprint,
         };
+        // 54.2: the browser run drives the real router against a fixed market
+        // and no network. The fixture replaces the venue list wholesale, so a
+        // stray row in the data directory cannot start a real socket.
+        let fingerprint = match crate::fixture::enabled() {
+            true => vec!["fixture".to_owned()],
+            false => fingerprint,
+        };
         if fingerprint == self.fingerprint {
             return self.installed(state);
         }
@@ -285,9 +292,21 @@ impl Feeds {
             handle.abort();
         }
 
-        let (wired, oanda) = match all.is_empty() {
-            true => (build_sources(config), oanda_client_from(&config.oanda)),
-            false => self.wired_from(state, &enabled).await,
+        let (wired, oanda) = match (crate::fixture::enabled(), all.is_empty()) {
+            (true, _) => {
+                let source: Arc<dyn MarketSource> = Arc::new(crate::fixture::FixtureSource::new());
+                let stream: Arc<dyn PriceSource> = Arc::new(crate::fixture::FixtureSource::new());
+                (
+                    vec![Wired {
+                        market: source,
+                        stream,
+                        row: None,
+                    }],
+                    None,
+                )
+            }
+            (false, true) => (build_sources(config), oanda_client_from(&config.oanda)),
+            (false, false) => self.wired_from(state, &enabled).await,
         };
 
         let markets: Vec<Arc<dyn MarketSource>> =

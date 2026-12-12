@@ -2254,7 +2254,7 @@ commit shows it red.
   `scripts/check-regressions.mjs` fails CI if an entry has no test path or the path does not
   exist. Entries without a test get one in this step (red first). —
   `test: regression ledger with pinning tests`
-- [ ] **54.2** Browser end-to-end of the real terminal against a real `ocd` in CI (the
+- [x] **54.2** Browser end-to-end of the real terminal against a real `ocd` in CI (the
   repository already has Playwright and `e2e/`; extend it, do not run Chromium on the box).
   CI starts `ocd` with fixture feeds (no network), logs in, and checks: the Chart Settings
   tabs Data, Sources and Journal exist, a source can be added and its secret field is empty
