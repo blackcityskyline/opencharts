@@ -250,6 +250,12 @@ scope alone places nothing, and `tools/list` hides the four order tools until a
 mode row exists. The owner confirms drafts in the terminal's Drafts tab or, for
 `confirm` mode, with Telegram buttons.
 
+Money commands through `ui_command` pass the same gate, with two limits: the
+closing commands (`trade.close`, `trade.closeHalf`, `trade.closeAll`,
+`trade.breakeven`, `trade.cancelOrder`) do not check the agent's symbol
+allowlist, and `trade.market`/`trade.limit` only arm the risk panel — the order
+is placed by the human's click, not by the tool.
+
 Every result is capped at 32 000 bytes (the largest array is trimmed) with a
 `truncated` flag; `candles_get` stops at 5 000 rows and `attachment_get` returns
 text instead of an image above 1 MiB. Every call writes one `mcp.call` audit row
