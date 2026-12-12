@@ -277,6 +277,23 @@ async fn guard_caps(
     Ok(())
 }
 
+/// 51.8: the modes a token holds, for the Settings list. One row per account.
+pub(crate) async fn modes_of(
+    pool: &sqlx::SqlitePool,
+    token: &str,
+) -> Result<Vec<Value>, sqlx::Error> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT account_id, mode FROM agent_modes WHERE token_id = ? ORDER BY account_id",
+    )
+    .bind(token)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(account, mode)| json!({ "accountId": account, "mode": mode }))
+        .collect())
+}
+
 /// 51.7: the owner confirms a draft a `confirm`-mode agent wrote. The mode and
 /// the simulated-account rule do not apply (a human is the gate, and a live
 /// account is exactly what this mode is for); the caps still do.

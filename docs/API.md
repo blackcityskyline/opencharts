@@ -239,11 +239,18 @@ scope depends on the tool:
 |---|---|
 | `read` | `stats_query`, `candles_get`, `symbols_search`, `sessions_list`, `archive_status`, `calendar_events`, `alerts_list` |
 | `journal` | `journal_search`, `journal_get`, `journal_stats`, `attachment_get`, `alerts_create`, `alerts_delete` |
+| `trade` | `order_propose`, `order_confirm`, `order_execute`, `order_cancel_draft`, `lab_create`, `lab_list`, `lab_get`, `lab_stats`, `lab_equity`, `lab_finish`, `lab_clone` |
 
-There are **no trading tools**. Every result is capped at 32 000 bytes (the
-largest array is trimmed) with a `truncated` flag; `candles_get` stops at 5 000
-rows and `attachment_get` returns text instead of an image above 1 MiB. Every
-call writes one `mcp.call` audit row whose actor is `token:<label>`.
+The trading tools are off until the owner gives the token a mode on that account
+(`agent_modes`, written by the token creator in Settings → Agents); a `trade`
+scope alone places nothing, and `tools/list` hides the four order tools until a
+mode row exists. The owner confirms drafts in the terminal's Drafts tab or, for
+`confirm` mode, with Telegram buttons.
+
+Every result is capped at 32 000 bytes (the largest array is trimmed) with a
+`truncated` flag; `candles_get` stops at 5 000 rows and `attachment_get` returns
+text instead of an image above 1 MiB. Every call writes one `mcp.call` audit row
+whose actor is `token:<label>` (order calls use `agent:<id>`).
 
 ```bash
 curl -s -H "Authorization: Bearer $TOKEN" $OCD/mcp -H 'content-type: application/json'   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}'

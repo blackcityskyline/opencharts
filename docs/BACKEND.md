@@ -940,6 +940,39 @@ is sent as text ("confirm in the terminal") with no buttons, and the callback
 refuses anyway. The button's answer is a fixed string; the detail goes to the
 log. A lost prompt is not retried; the draft is still in the list.
 
+### The connection page and the conformance run (51.8)
+
+Settings → Agents (`TokensTab` in `src/ocd/TradingGuard.tsx`) is the connection
+page: the MCP URL, a copy button, and snippets for Claude Desktop, Claude Code
+and a generic HTTP client, with `<token>` left as a placeholder — the value is
+shown once, right after creation, and never stored in the page.
+
+The token creator now writes the 51.6 trading mode and caps as well. `POST
+/api/api-tokens` takes `mode` (`none`/`propose`/`confirm`/`auto`) plus
+`maxOpenLots`, `maxLossPerDay` and `maxOrdersPerHour`, and inserts one
+`agent_modes` row per `allowedAccounts` entry — a mode is per account, so the
+owner must name the accounts when the mode is not `none`. `auto` is refused for
+any account that is not simulated, with the same `trading_api::simulated` rule
+51.6 uses for orders. `GET /api/api-tokens` returns each token's `modes`, so the
+list shows `account: mode` next to its caps. Token-level `maxLots` and `symbols`
+stay on the token; the per-order, per-day and per-hour caps live on the mode row.
+
+`server/crates/ocd/tests/mcp_conformance.rs` is the conformance run: it seeds a
+database, binds a real `TcpListener`, serves `ocd::app(state)` and drives the
+MCP endpoint over HTTP with a scripted client. It checks `initialize`,
+compares every row of `tools/list` with `capabilities::all()` — name, title,
+description, input schema and the annotations derived from `effect` — and checks
+each row's output-schema builder separately (`tools/list` carries none, 51.1).
+It calls every registered tool with well-formed arguments and fails on an empty
+reply, reads every listed resource, gets every prompt, and asserts an unknown
+tool is a JSON-RPC error. The same test owns `docs/mcp-conformance.md`: one row
+per tool with the reply size and a **`ceil(bytes / 4)` estimate** of its token
+cost. Rust has no `tiktoken`, so 48.4's exact counts are not reproduced by the
+gate; the estimate is labelled as such in the report. The test compares the
+generated report with the file and fails on any change, so a size regression is
+a red gate rather than a silent rewrite; regenerate with
+`UPDATE_MCP_CONFORMANCE=1 cargo test -p ocd --test mcp_conformance`.
+
 ### MCP prompts (51.3)
 
 `server/crates/ocd/src/mcp_prompts.rs` holds six prompts, each a function from

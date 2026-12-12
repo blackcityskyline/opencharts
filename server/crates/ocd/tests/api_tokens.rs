@@ -510,3 +510,257 @@ async fn tokens_are_minted_only_unlocked_hashed_at_rest_and_scoped_per_route() {
         .join("\n");
     assert!(!audit.contains(&token), "audit leaked a token");
 }
+
+/// 51.8: the creator writes the 51.6 mode and caps, one row per named account.
+#[tokio::test]
+async fn the_token_table_is_not_readable_by_a_read_token() {
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    let session = login(&state).await;
+    assert_eq!(
+        call(
+            &state,
+            session_request(
+                Method::POST,
+                "/api/trading/pin",
+                Some(json!({"pin": "123456"})),
+                &session
+            )
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let trading = unlock(&state, &session).await;
+    let (status, minted) = mint(
+        &state,
+        &session,
+        &trading,
+        json!({"label": "reader", "scopes": ["read"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{minted}");
+    let token = minted["token"].as_str().expect("token");
+
+    // The list names every agent, its accounts and now its modes: it is the
+    // owner's table, not something a `read` token may enumerate.
+    let response = call(
+        &state,
+        request(
+            Method::GET,
+            "/api/api-tokens",
+            None,
+            None,
+            None,
+            Some(token),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let payload = body(response).await;
+    assert_eq!(payload["error"]["code"], "session_required", "{payload}");
+}
+
+#[tokio::test]
+async fn a_token_carries_its_mode_and_caps_for_the_named_accounts() {
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    let session = login(&state).await;
+    assert_eq!(
+        call(
+            &state,
+            session_request(
+                Method::POST,
+                "/api/trading/pin",
+                Some(json!({"pin": "123456"})),
+                &session
+            )
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let trading = unlock(&state, &session).await;
+
+    let paper = {
+        let created = body(
+            call(
+                &state,
+                session_request(
+                    Method::POST,
+                    "/api/accounts",
+                    Some(json!({
+                        "label": "Paper",
+                        "platform": "paper",
+                        "mode": "demo",
+                        "startingBalance": 10_000.0,
+                        "currency": "USD",
+                        "accounting": "hedging"
+                    })),
+                    &session,
+                ),
+            )
+            .await,
+        )
+        .await;
+        created["id"].as_str().expect("paper id").to_owned()
+    };
+    let real = enable_account(&state, &session).await;
+
+    let payload = json!({
+        "label": "agent",
+        "scopes": ["read", "trade"],
+        "maxLots": 0.5,
+        "symbols": ["EURUSD"],
+        "allowedAccounts": [paper],
+        "mode": "auto",
+        "maxOpenLots": 1.0,
+        "maxLossPerDay": 50.0,
+        "maxOrdersPerHour": 5
+    });
+    let (status, minted) = mint(&state, &session, &trading, payload).await;
+    assert_eq!(status, StatusCode::OK, "{minted}");
+    assert_eq!(
+        minted["tokenInfo"]["modes"],
+        json!([{ "accountId": paper, "mode": "auto" }]),
+        "{minted}"
+    );
+    let row: (String, Option<f64>, Option<f64>, Option<i64>) = sqlx::query_as(
+        "SELECT mode, max_open_lots, max_loss_per_day, max_orders_per_hour \
+         FROM agent_modes WHERE account_id = ?",
+    )
+    .bind(&paper)
+    .fetch_one(&state.pool)
+    .await
+    .expect("mode row");
+    assert_eq!(row, ("auto".to_owned(), Some(1.0), Some(50.0), Some(5)));
+
+    // The list shows the mode, so Settings can render it.
+    let listed = body(
+        call(
+            &state,
+            session_request(Method::GET, "/api/api-tokens", None, &session),
+        )
+        .await,
+    )
+    .await;
+    let tokens = listed.as_array().expect("tokens");
+    assert_eq!(tokens.len(), 1);
+    assert_eq!(
+        tokens[0]["modes"],
+        json!([{ "accountId": paper, "mode": "auto" }])
+    );
+
+    // `auto` on an account that is not simulated is refused.
+    let (status, refused) = mint(
+        &state,
+        &session,
+        &trading,
+        json!({
+            "label": "live",
+            "scopes": ["read", "trade"],
+            "maxLots": 0.5,
+            "symbols": ["EURUSD"],
+            "allowedAccounts": [real],
+            "mode": "auto"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(refused["error"]["message"]
+        .as_str()
+        .expect("message")
+        .contains("not a simulated account"));
+
+    // A repeated account would hit the `agent_modes` primary key; the creator
+    // dedupes instead of failing after the token row exists.
+    let (status, deduped) = mint(
+        &state,
+        &session,
+        &trading,
+        json!({
+            "label": "twice",
+            "scopes": ["read", "trade"],
+            "maxLots": 0.5,
+            "symbols": ["EURUSD"],
+            "allowedAccounts": [paper, paper],
+            "mode": "propose"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{deduped}");
+    assert_eq!(
+        deduped["tokenInfo"]["modes"]
+            .as_array()
+            .expect("modes")
+            .len(),
+        1
+    );
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_modes WHERE token_id = ?")
+        .bind(deduped["tokenInfo"]["id"].as_str().expect("id"))
+        .fetch_one(&state.pool)
+        .await
+        .expect("count");
+    assert_eq!(rows, 1);
+
+    // `none` writes no grant, and a token with a mode but no `trade` scope is
+    // refused: the creator does not store what it would not offer.
+    let (status, off) = mint(
+        &state,
+        &session,
+        &trading,
+        json!({
+            "label": "off",
+            "scopes": ["read", "trade"],
+            "maxLots": 0.5,
+            "symbols": ["EURUSD"],
+            "allowedAccounts": [paper],
+            "mode": "none"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{off}");
+    assert_eq!(off["tokenInfo"]["modes"], json!([]));
+    let grants: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_modes WHERE token_id = ?")
+        .bind(off["tokenInfo"]["id"].as_str().expect("id"))
+        .fetch_one(&state.pool)
+        .await
+        .expect("grants");
+    assert_eq!(grants, 0);
+    let (status, refused) = mint(
+        &state,
+        &session,
+        &trading,
+        json!({
+            "label": "read-mode",
+            "scopes": ["read"],
+            "allowedAccounts": [paper],
+            "mode": "propose"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(refused["error"]["message"]
+        .as_str()
+        .expect("message")
+        .contains("trade"));
+
+    // A mode is per account: without accounts there is nowhere to write it.
+    let (status, refused) = mint(
+        &state,
+        &session,
+        &trading,
+        json!({
+            "label": "draft",
+            "scopes": ["read", "trade"],
+            "maxLots": 0.5,
+            "symbols": ["EURUSD"],
+            "mode": "propose"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(refused["error"]["message"]
+        .as_str()
+        .expect("message")
+        .contains("allowedAccounts"));
+}

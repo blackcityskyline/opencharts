@@ -996,7 +996,8 @@ async fn alerts_create(state: &AppState, args: &Value) -> Result<Reply, ApiError
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_nanos())
         .unwrap_or(0);
-    let id = format!("mcp-{nanos:x}");
+    // Fixed width: the conformance report compares reply sizes between runs.
+    let id = format!("mcp-{nanos:016x}");
     rows.push(json!({
         "id": id,
         "type": args.get("kind").and_then(Value::as_str).unwrap_or("horizontal"),

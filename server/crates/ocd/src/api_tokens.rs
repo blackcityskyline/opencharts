@@ -174,6 +174,9 @@ pub struct TokenView {
     pub daily_quota: i64,
     pub calls_today: i64,
     pub recent_calls: Vec<Value>,
+    /// 51.8 — the per-account trading modes this agent holds. Empty for a
+    /// token that never trades.
+    pub modes: Vec<Value>,
 }
 
 impl From<TokenRow> for TokenView {
@@ -198,6 +201,7 @@ impl From<TokenRow> for TokenView {
             daily_quota: row.daily_quota,
             calls_today: if today { row.calls_today } else { 0 },
             recent_calls: Vec::new(),
+            modes: Vec::new(),
         }
     }
 }
@@ -229,6 +233,15 @@ pub struct CreateBody {
     pub rate_limit_per_minute: Option<i64>,
     #[serde(default)]
     pub daily_quota: Option<i64>,
+    /// 51.8 — written to `agent_modes` for every `allowedAccounts` entry.
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub max_open_lots: Option<f64>,
+    #[serde(default)]
+    pub max_loss_per_day: Option<f64>,
+    #[serde(default)]
+    pub max_orders_per_hour: Option<i64>,
 }
 
 async fn session_only(auth: Option<&AuthInfo>) -> Result<(), ApiError> {
@@ -243,7 +256,11 @@ async fn session_only(auth: Option<&AuthInfo>) -> Result<(), ApiError> {
 }
 
 /// `GET /api/api-tokens`: metadata only, never the value or its hash.
-pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<TokenView>>, ApiError> {
+pub async fn list(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+) -> Result<Json<Vec<TokenView>>, ApiError> {
+    session_only(auth.as_ref().map(|Extension(info)| info)).await?;
     let rows: Vec<Row> = sqlx::query_as(&format!(
         "SELECT {COLUMNS} FROM api_tokens ORDER BY created_at, id"
     ))
@@ -255,6 +272,9 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<TokenView>>,
     // keeps the audit table's shape out of the token query (51.5).
     for view in &mut views {
         view.recent_calls = crate::agents::recent_calls(&state.pool, &view.id, 5)
+            .await
+            .map_err(ApiError::internal)?;
+        view.modes = crate::agent_trade::modes_of(&state.pool, &view.id)
             .await
             .map_err(ApiError::internal)?;
     }
@@ -290,6 +310,11 @@ pub async fn create(
     {
         return Err(bad(format!("unknown scope {unknown:?}")));
     }
+    // `agent_modes` has a (token, account) primary key: a repeated id would
+    // make the second insert fail after the token already existed.
+    let mut accounts = body.allowed_accounts.clone();
+    accounts.sort();
+    accounts.dedup();
     let kind = body.kind.as_deref().unwrap_or("assistant");
     if !crate::agents::KINDS.contains(&kind) {
         return Err(bad(format!(
@@ -304,7 +329,7 @@ pub async fn create(
             "`rateLimitPerMinute` and `dailyQuota` cannot be negative",
         ));
     }
-    for id in &body.allowed_accounts {
+    for id in &accounts {
         // 51.5: only a configured account can be handed to another agent; a
         // lab account belongs to its own token and is never listable here.
         let owner: Option<Option<String>> =
@@ -331,12 +356,61 @@ pub async fn create(
             return Err(bad("a `trade` token requires an allowed-symbols list"));
         }
     }
+    // 51.8: the creator also writes the 51.6 trading mode and caps. A mode is
+    // per account, so the owner must name the accounts it applies to.
+    let mode = body.mode.as_deref().unwrap_or("none");
+    if !crate::agent_trade::MODES.contains(&mode) {
+        return Err(bad(format!(
+            "unknown mode {mode:?}; expected one of {}",
+            crate::agent_trade::MODES.join(", ")
+        )));
+    }
+    for (name, value) in [
+        ("maxOpenLots", body.max_open_lots),
+        ("maxLossPerDay", body.max_loss_per_day),
+    ] {
+        if value.is_some_and(|value| value < 0.0) {
+            return Err(bad(format!("`{name}` cannot be negative")));
+        }
+    }
+    if body.max_orders_per_hour.is_some_and(|value| value < 0) {
+        return Err(bad("`maxOrdersPerHour` cannot be negative"));
+    }
+    if mode != "none" && !scopes.iter().any(|scope| scope == "trade") {
+        return Err(bad("a trading mode needs the `trade` scope"));
+    }
+    if mode != "none" && accounts.is_empty() {
+        return Err(bad(
+            "a trading mode needs `allowedAccounts`: it applies per account",
+        ));
+    }
+    if mode == "auto" {
+        for id in &accounts {
+            let row: Option<(String, Option<String>)> =
+                sqlx::query_as("SELECT platform, secret_id FROM accounts WHERE id = ?")
+                    .bind(id)
+                    .fetch_optional(&state.pool)
+                    .await
+                    .map_err(ApiError::internal)?;
+            let Some((platform, secret)) = row else {
+                return Err(bad(format!("unknown account {id:?}")));
+            };
+            if !crate::trading_api::simulated(&state, &platform, id, secret.as_deref()).await? {
+                return Err(bad(format!(
+                    "{id:?} is not a simulated account; `auto` is for paper and lab only"
+                )));
+            }
+        }
+    }
 
     let secret = random_hex::<32>().map_err(ApiError::internal)?;
     let plaintext = format!("ocd_{secret}");
     let hash = hash_of(&plaintext);
     let id = random_hex::<8>().map_err(ApiError::internal)?;
     let prefix = format!("ocd_{}", &secret[..8]);
+    // The token and its grants land together or not at all: a failed insert
+    // must not leave a token whose plaintext the owner never saw.
+    let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
     sqlx::query(
         "INSERT INTO api_tokens (id, label, prefix, hash, scopes, max_lots, symbols, created_at, \
          kind, allowed_accounts, rate_limit_per_minute, daily_quota) \
@@ -351,12 +425,36 @@ pub async fn create(
     .bind(serde_json::to_string(&body.symbols).expect("symbols serialise"))
     .bind(now_seconds())
     .bind(kind)
-    .bind(serde_json::to_string(&body.allowed_accounts).expect("accounts serialise"))
+    .bind(serde_json::to_string(&accounts).expect("accounts serialise"))
     .bind(rate_limit_per_minute)
     .bind(daily_quota)
-    .execute(&state.pool)
+    .execute(&mut *tx)
     .await
     .map_err(ApiError::internal)?;
+
+    if mode != "none" {
+        for account in &accounts {
+            sqlx::query(
+                "INSERT INTO agent_modes (token_id, account_id, mode, max_lots_per_order, \
+                 max_open_lots, symbols, max_loss_per_day, max_orders_per_hour, created_at, \
+                 updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(&id)
+            .bind(account)
+            .bind(mode)
+            .bind(body.max_lots)
+            .bind(body.max_open_lots)
+            .bind(serde_json::to_string(&body.symbols).expect("symbols serialise"))
+            .bind(body.max_loss_per_day)
+            .bind(body.max_orders_per_hour)
+            .bind(now_seconds())
+            .bind(now_seconds())
+            .execute(&mut *tx)
+            .await
+            .map_err(ApiError::internal)?;
+        }
+    }
+    tx.commit().await.map_err(ApiError::internal)?;
 
     if let Err(error) = audit::record(
         &state.pool,
@@ -367,9 +465,13 @@ pub async fn create(
             "label": body.label,
             "scopes": scopes,
             "kind": kind,
-            "allowedAccounts": body.allowed_accounts,
+            "allowedAccounts": accounts,
             "rateLimitPerMinute": rate_limit_per_minute,
             "dailyQuota": daily_quota,
+            "mode": mode,
+            "maxOpenLots": (mode != "none").then_some(body.max_open_lots).flatten(),
+            "maxLossPerDay": (mode != "none").then_some(body.max_loss_per_day).flatten(),
+            "maxOrdersPerHour": (mode != "none").then_some(body.max_orders_per_hour).flatten(),
         }),
         "ok",
     )
@@ -384,9 +486,16 @@ pub async fn create(
             .fetch_one(&state.pool)
             .await
             .map_err(ApiError::internal)?;
+    let mut view = TokenView::from(row_of(stored));
+    if mode != "none" {
+        view.modes = accounts
+            .iter()
+            .map(|account| json!({ "accountId": account, "mode": mode }))
+            .collect();
+    }
     Ok(Json(json!({
         "token": plaintext,
-        "tokenInfo": TokenView::from(row_of(stored)),
+        "tokenInfo": view,
     })))
 }
 

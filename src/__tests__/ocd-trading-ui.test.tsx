@@ -123,6 +123,30 @@ function installServer() {
       server.tokens = server.tokens.filter((token) => token.id !== revokedToken[1]);
       return json({ ok: true });
     }
+    if (url.endsWith("/api/api-tokens") && method === "POST") {
+      const accounts = (body.allowedAccounts as string[] | undefined) ?? [];
+      const mode = body.mode as string | undefined;
+      const token = {
+        id: `ag-${server.tokens.length + 2}`,
+        label: body.label,
+        prefix: "ocd_new1",
+        scopes: body.scopes,
+        maxLots: body.maxLots ?? null,
+        symbols: body.symbols ?? [],
+        kind: body.kind ?? "assistant",
+        allowedAccounts: accounts,
+        rateLimitPerMinute: body.rateLimitPerMinute ?? 0,
+        dailyQuota: body.dailyQuota ?? 0,
+        callsToday: 0,
+        recentCalls: [],
+        modes:
+          mode && mode !== "none"
+            ? accounts.map((account) => ({ accountId: account, mode }))
+            : [],
+      };
+      server.tokens.push(token);
+      return json({ token: "ocd_shown_once_1234", tokenInfo: token });
+    }
     if (url.endsWith("/api/api-tokens")) return json(server.tokens);
     return json({ error: { message: "not found" } }, 404);
   });
@@ -243,6 +267,53 @@ describe("the agents tab (51.5)", () => {
     expect(server.tokens).toHaveLength(1);
     await user.click(screen.getByRole("button", { name: "Confirm revoke" }));
     await waitFor(() => expect(server.tokens).toHaveLength(0));
+  });
+});
+
+describe("the connection page (51.8)", () => {
+  it("shows the MCP URL and creates a token with a mode and caps", async () => {
+    const server = installServer();
+    server.unlocked = true;
+    const user = userEvent.setup();
+    render(<TradingGuard baseUrl="http://ocd.test" />);
+
+    await screen.findByRole("button", { name: "Trading unlocked" });
+    await user.click(screen.getByRole("button", { name: "Trading settings" }));
+    await user.click(screen.getByRole("button", { name: "Agents" }));
+
+    expect(screen.getByText("http://ocd.test/mcp")).toBeTruthy();
+    await user.click(screen.getByText("Client snippets"));
+    expect(screen.getByText(/claude mcp add --transport http opencharts/)).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Create token" }));
+    await user.type(screen.getByLabelText("Label"), "Claude");
+    await user.click(screen.getByRole("checkbox", { name: "trade" }));
+    await user.type(screen.getByLabelText("Allowed accounts"), "paper-1");
+    await user.selectOptions(screen.getByLabelText("Mode"), "auto");
+    await user.type(screen.getByLabelText("Max open lots"), "1");
+    await user.type(screen.getByLabelText("Max loss / day"), "50");
+    await user.type(screen.getByLabelText("Orders / hour"), "5");
+    await user.click(screen.getByRole("button", { name: "Create token", hidden: false }));
+
+    await screen.findByText(/Copy this token now/);
+    expect(screen.getByText("ocd_shown_once_1234")).toBeTruthy();
+    const sent = server.bodies
+      .map((raw) => {
+        try {
+          return JSON.parse(raw) as Record<string, unknown>;
+        } catch {
+          return {};
+        }
+      })
+      .find((entry) => entry.label === "Claude");
+    expect(sent).toMatchObject({
+      mode: "auto",
+      allowedAccounts: ["paper-1"],
+      maxOpenLots: 1,
+      maxLossPerDay: 50,
+      maxOrdersPerHour: 5,
+    });
+    expect(await screen.findByText("paper-1: auto")).toBeTruthy();
   });
 });
 

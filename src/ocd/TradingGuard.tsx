@@ -1023,6 +1023,30 @@ function NewAccountForm({
   );
 }
 
+async function copy(text: string) {
+  // `navigator.clipboard` is undefined on the plain-HTTP LAN origin the box
+  // serves, so fall back to a selection + execCommand.
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.append(area);
+      area.select();
+      const copied = document.execCommand("copy");
+      area.remove();
+      if (!copied) throw new Error("execCommand refused");
+    }
+    toast.success("Copied", "Paste it where it belongs");
+  } catch {
+    toast.error("Copy failed", "Select the text and copy it");
+  }
+}
+
 function TokensTab({ baseUrl, unlocked }: { baseUrl: string; unlocked: boolean }) {
   const [tokens, setTokens] = useState<OcdToken[] | null>(null);
   const [minted, setMinted] = useState<string | null>(null);
@@ -1064,8 +1088,79 @@ function TokensTab({ baseUrl, unlocked }: { baseUrl: string; unlocked: boolean }
     }
   }
 
+  const mcpUrl = `${(baseUrl || window.location.origin).replace(/\/$/, "")}/mcp`;
+  const snippets: { label: string; text: string }[] = [
+    {
+      // Desktop's config file only takes `command`/`args`/`env`, so a remote
+      // server goes through mcp-remote; its connector UI needs a public host.
+      label: "Claude Desktop (mcp-remote)",
+      text: JSON.stringify(
+        {
+          mcpServers: {
+            opencharts: {
+              command: "npx",
+              args: [
+                "-y",
+                "mcp-remote",
+                mcpUrl,
+                "--header",
+                "Authorization: Bearer <token>",
+              ],
+            },
+          },
+        },
+        null,
+        2,
+      ),
+    },
+    {
+      label: "Claude Code",
+      text: `claude mcp add --transport http opencharts ${mcpUrl} --header "Authorization: Bearer <token>"`,
+    },
+    {
+      label: "Any client",
+      text: `curl -s ${mcpUrl} -H "Authorization: Bearer <token>" -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'`,
+    },
+  ];
+
   return (
     <div className="space-y-2 pt-2 text-xs">
+      <div className="space-y-1 rounded-md border border-border/60 p-2">
+        <div className="flex items-center justify-between gap-2">
+          <p className="font-medium">MCP connection</p>
+          <Button size="sm" variant="outline" onClick={() => void copy(mcpUrl)}>
+            Copy URL
+          </Button>
+        </div>
+        <code className="block break-all font-mono text-[11px] select-all">{mcpUrl}</code>
+        <details>
+          <summary className="cursor-pointer text-muted-foreground">Client snippets</summary>
+          <div className="mt-1 space-y-1">
+            {snippets.map((snippet) => (
+              <div key={snippet.label} className="space-y-0.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-muted-foreground">{snippet.label}</span>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => void copy(snippet.text)}
+                  >
+                    Copy
+                  </Button>
+                </div>
+                <pre className="overflow-x-auto rounded-md border border-border/60 bg-muted/40 p-2 font-mono text-[11px]">
+                  {snippet.text}
+                </pre>
+              </div>
+            ))}
+          </div>
+        </details>
+        <p className="text-muted-foreground">
+          The token replaces <code>&lt;token&gt;</code> and is shown once, when you create it.
+          A remote connector in Claude Desktop needs a public host; this URL works from
+          this machine or the LAN.
+        </p>
+      </div>
       {minted && (
         <div className="space-y-1 rounded-md border border-primary/40 bg-primary/5 p-2">
           <p className="font-medium">Copy this token now — it is not shown again.</p>
@@ -1108,6 +1203,11 @@ function TokensTab({ baseUrl, unlocked }: { baseUrl: string; unlocked: boolean }
               {token.scopes.includes("trade") && (
                 <span className="text-muted-foreground">
                   max {token.maxLots ?? 0} lots · {token.symbols.join(", ")}
+                </span>
+              )}
+              {token.modes?.length > 0 && (
+                <span className="text-muted-foreground">
+                  {token.modes.map((mode) => `${mode.accountId}: ${mode.mode}`).join(", ")}
                 </span>
               )}
               {last && (
@@ -1175,6 +1275,10 @@ function NewTokenForm({
   const [accounts, setAccounts] = useState("");
   const [rateLimit, setRateLimit] = useState("0");
   const [dailyQuota, setDailyQuota] = useState("0");
+  const [mode, setMode] = useState("none");
+  const [maxOpenLots, setMaxOpenLots] = useState("");
+  const [maxLossPerDay, setMaxLossPerDay] = useState("");
+  const [maxOrdersPerHour, setMaxOrdersPerHour] = useState("");
   const [busy, setBusy] = useState(false);
 
   function toggle(scope: string) {
@@ -1201,6 +1305,10 @@ function NewTokenForm({
           .filter(Boolean),
         rateLimitPerMinute: Number(rateLimit) || 0,
         dailyQuota: Number(dailyQuota) || 0,
+        mode: scopes.includes("trade") ? mode : undefined,
+        maxOpenLots: maxOpenLots === "" ? undefined : Number(maxOpenLots),
+        maxLossPerDay: maxLossPerDay === "" ? undefined : Number(maxLossPerDay),
+        maxOrdersPerHour: maxOrdersPerHour === "" ? undefined : Number(maxOrdersPerHour),
       });
       await onMinted(result.token);
     } catch (error) {
@@ -1319,6 +1427,73 @@ function NewTokenForm({
               className="w-full rounded-md border border-border bg-background px-2 py-1"
             />
           </div>
+        </div>
+      )}
+      {scopes.includes("trade") && (
+        <div className="space-y-1">
+          <div className="flex gap-2">
+            <div className="w-28">
+              <label className="block font-medium" htmlFor="token-mode">
+                Mode
+              </label>
+              <select
+                id="token-mode"
+                value={mode}
+                onChange={(event) => setMode(event.target.value)}
+                className="w-full rounded-md border border-border bg-background px-2 py-1"
+              >
+                <option value="none">none (off)</option>
+                <option value="propose">propose</option>
+                <option value="confirm">confirm</option>
+                <option value="auto">auto (simulated only)</option>
+              </select>
+            </div>
+            <div className="w-28">
+              <label className="block font-medium" htmlFor="token-open-lots">
+                Max open lots
+              </label>
+              <input
+                id="token-open-lots"
+                type="number"
+                step="0.01"
+                min="0"
+                value={maxOpenLots}
+                onChange={(event) => setMaxOpenLots(event.target.value)}
+                className="w-full rounded-md border border-border bg-background px-2 py-1"
+              />
+            </div>
+            <div className="w-28">
+              <label className="block font-medium" htmlFor="token-loss">
+                Max loss / day
+              </label>
+              <input
+                id="token-loss"
+                type="number"
+                step="0.01"
+                min="0"
+                value={maxLossPerDay}
+                onChange={(event) => setMaxLossPerDay(event.target.value)}
+                className="w-full rounded-md border border-border bg-background px-2 py-1"
+              />
+            </div>
+            <div className="w-28">
+              <label className="block font-medium" htmlFor="token-orders">
+                Orders / hour
+              </label>
+              <input
+                id="token-orders"
+                type="number"
+                min="0"
+                value={maxOrdersPerHour}
+                onChange={(event) => setMaxOrdersPerHour(event.target.value)}
+                className="w-full rounded-md border border-border bg-background px-2 py-1"
+              />
+            </div>
+          </div>
+          <p className="text-muted-foreground">
+            Blank caps mean none. A mode applies to every allowed account, so name them
+            explicitly.
+          </p>
         </div>
       )}
       <div className="flex justify-end gap-2">

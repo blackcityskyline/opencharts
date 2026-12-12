@@ -2066,7 +2066,7 @@ registry (44.1), so a capability is declared once.
   on live accounts; the same confirmation can come through the Telegram bot as buttons for
   `confirm` mode. Tests on real components: confirm and reject paths, expired draft, PIN
   required on live. — `feat(ui): agent drafts and confirmations`
-- [ ] **51.8** Connection page and conformance. Settings → Agents shows the MCP URL, a token
+- [x] **51.8** Connection page and conformance. Settings → Agents shows the MCP URL, a token
   creator with scopes, accounts, mode and caps, and ready snippets for Claude Desktop, Claude
   Code and a generic client (placeholders instead of the token after creation). A conformance
   test starts the real server and drives every tool, resource and prompt through the real

@@ -73,6 +73,8 @@ export interface OcdToken {
   dailyQuota: number;
   callsToday: number;
   recentCalls: AgentCall[];
+  /** 51.8 — one row per account the agent may trade on with a mode. */
+  modes: { accountId: string; mode: string }[];
 }
 
 /** A refused request; `code` is the server's, for the paths that branch on it. */
@@ -201,6 +203,11 @@ export const oauthApi = {
 };
 
 export interface NewToken {
+  /** 51.8 — written to every `allowedAccounts` entry. */
+  mode?: string;
+  maxOpenLots?: number;
+  maxLossPerDay?: number;
+  maxOrdersPerHour?: number;
   label: string;
   scopes: string[];
   maxLots?: number;
