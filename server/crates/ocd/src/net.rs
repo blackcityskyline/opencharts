@@ -18,7 +18,7 @@ use std::{fmt, time::Duration};
 use serde::Deserialize;
 use sqlx::SqlitePool;
 use tokio::net::TcpStream;
-use tokio_tungstenite::{client_async, client_async_tls, connect_async};
+use tokio_tungstenite::{client_async, client_async_tls_with_config, Connector};
 
 use crate::{
     proxies::{Failure, Kind, Profile},
@@ -165,29 +165,51 @@ impl Route {
     /// A WebSocket, tunnelled and then wrapped in TLS for `wss`, with the
     /// certificate checked against the real host rather than the proxy.
     pub async fn websocket(&self, url: &str) -> Result<Socket, String> {
-        if !self.is_proxied() || self.broken.is_some() {
-            return match self.broken {
-                Some(ref reason) => Err(reason.clone()),
-                None => connect_async(url)
-                    .await
-                    .map(|(socket, _)| socket)
-                    .map_err(|error| error.to_string()),
-            };
-        }
+        self.websocket_with(url, None).await
+    }
+
+    /// The same dial with `connector` replacing the default trust roots. The
+    /// tests serve a certificate no public CA signed; a venue that pins its own
+    /// CA would ship one here. TLS still starts **on the tunnelled socket**, and
+    /// the name is still the URL's host, never the proxy's (66.3).
+    pub async fn websocket_with(
+        &self,
+        url: &str,
+        connector: Option<Connector>,
+    ) -> Result<Socket, String> {
         let parsed = reqwest::Url::parse(url).map_err(|error| error.to_string())?;
+        // Never echo the URL: its userinfo or query may carry a credential.
         let host = parsed
             .host_str()
-            .ok_or_else(|| format!("{url} has no host"))?
+            .ok_or_else(|| format!("the {} URL has no host", parsed.scheme()))?
             .to_owned();
         let port = parsed
             .port_or_known_default()
-            .ok_or_else(|| format!("{url} has no port"))?;
+            .ok_or_else(|| format!("the {} URL has no port", parsed.scheme()))?;
+        // `open` owns the route: direct, a NO_PROXY bypass, the tunnel or a
+        // broken route. A direct dial with a custom connector keeps it too.
         let stream = self
             .open(&host, port)
             .await
             .map_err(|failure| failure.message)?;
-        if parsed.scheme() == "wss" {
-            let (socket, _) = client_async_tls(url, stream)
+        // Only the handshake is bounded. The socket lives until either side
+        // closes it and the heartbeat watchdog covers silence after it.
+        tokio::time::timeout(
+            REQUEST_TIMEOUT,
+            Self::upgrade(url, stream, parsed.scheme(), connector),
+        )
+        .await
+        .map_err(|_| "the TLS/WebSocket handshake did not finish in time".to_owned())?
+    }
+
+    async fn upgrade(
+        url: &str,
+        stream: TcpStream,
+        scheme: &str,
+        connector: Option<Connector>,
+    ) -> Result<Socket, String> {
+        if scheme == "wss" {
+            let (socket, _) = client_async_tls_with_config(url, stream, None, connector)
                 .await
                 .map_err(|error| error.to_string())?;
             return Ok(socket);
@@ -395,6 +417,22 @@ mod tests {
             },
             no_proxy,
         )
+    }
+
+    /// `Route::open` formats `host:port` by hand, so an IPv6 literal must keep
+    /// the brackets `Url` gives it, or the address has too many colons.
+    #[test]
+    fn an_ipv6_host_stays_addressable() {
+        let url = reqwest::Url::parse("ws://[::1]:9000/x").expect("url");
+        assert_eq!(url.host_str(), Some("[::1]"));
+        assert_eq!(
+            format!(
+                "{}:{}",
+                url.host_str().expect("host"),
+                url.port().expect("port")
+            ),
+            "[::1]:9000"
+        );
     }
 
     /// `NO_PROXY` is the suffix rule curl uses, not a substring: a lookalike

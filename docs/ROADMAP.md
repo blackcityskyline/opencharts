@@ -3080,7 +3080,7 @@ exit address can be an account-risk of its own. Priority: early, after 53.x (bac
   client directly. Tests: a source with a proxy reaches a local test host only through the local test proxy, a source set
   to `direct` ignores the default, the CI check catches a direct client in a fixture file. —
   `refactor(ocd): one outbound connection factory with proxy routing`
-- [ ] **66.3** Raw connections: the cTrader feed (JSON over TLS on a plain TCP port) and any later raw socket go through the
+- [x] **66.3** Raw connections: the cTrader feed (JSON over TLS on a plain TCP port) and any later raw socket go through the
   same factory using SOCKS5 or HTTP CONNECT, with TLS started **after** the tunnel is up and the server name checked
   against the real host, not the proxy. Tests against a local SOCKS5 and a local CONNECT proxy with a fake TLS server:
   the handshake succeeds through each, a certificate for the wrong name is refused. — `feat(ocd): tunnelled raw connections`

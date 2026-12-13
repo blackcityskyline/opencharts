@@ -1229,6 +1229,27 @@ is built: changing a source's `proxyId` restarts that feed (the poll fingerprint
 includes it), while editing a profile or the global default takes effect on that
 feed's next restart.
 
+### Tunnelled raw connections (66.3)
+
+The cTrader feed is JSON over a WebSocket, but the dial underneath is the raw
+one: `net::Route::open(host, port)` returns the tunnelled TCP socket (direct,
+HTTP CONNECT or SOCKS5) and `Route::websocket_with(url, connector)` starts TLS
+**on that socket** for `wss`, so the certificate is checked against the host in
+the URL, never the proxy's address. `websocket()` is the same call with the
+default roots; `websocket_with` takes a `Connector` for a caller that ships its
+own trust store (the tests, or a venue that pins a CA); a direct route keeps
+that connector too. The handshake — TLS and the WebSocket upgrade — is bounded
+to 20 s, the socket that follows is not. A later raw protocol wraps the `open`
+socket the same way.
+
+`tests/tunnel_tls.rs` serves a self-signed certificate for `localhost` over
+TLS and reaches it through a local CONNECT proxy and a local SOCKS5 proxy; the
+URL names a port nothing listens on and the proxies dial the real server
+instead, so a direct dial cannot pass the test. The same URL with no tunnel
+fails, and a URL host the certificate does not carry is refused after the
+tunnel is up (the server records no upgrade). The certificate and key are test
+fixtures under `tests/fixtures/tls/`, not secrets.
+
 ## Browser e2e against the fixture feed
 
 `server/crates/ocd/src/fixture.rs` is a `MarketSource` + `PriceSource` with two
