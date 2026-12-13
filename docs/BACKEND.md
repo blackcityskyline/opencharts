@@ -491,6 +491,13 @@ hash is re-checked, each attachment in the store is re-hashed when the store is
 present, and every database is opened for `integrity_check` and counts. Run it
 after a pull and before a restore.
 
+The whole path — box snapshot, pull through a local fake `ssh`, verify, restore
+into an empty directory, then `db::open` plus `SecretStore::from_file` on the
+restored tree and the stored secret decrypted — is
+`crates/ocd/tests/backup_roundtrip.rs`. It runs in the server job under its own
+`Backup restore drill` step (54.6), so a broken restore is a named red check
+rather than a line in the `cargo test` log.
+
 ### Liveness and outages (53.5)
 
 Two tasks in `src/liveness.rs`, both started by `main`; neither touches a

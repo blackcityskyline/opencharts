@@ -2277,7 +2277,7 @@ commit shows it red.
   dependency) and the frontend's coverage output are published as CI artefacts and a table
   in `docs/diagnostics/` lists per module the uncovered public functions. The planner picks
   the next round's targets from it. — `ci: coverage report as artefact`
-- [ ] **54.6** Restore drill in CI: the round trip of 53.3 runs on every merge to `main`. —
+- [x] **54.6** Restore drill in CI: the round trip of 53.3 runs on every merge to `main`. —
   `ci: backup restore drill`
 
 ## 55. Licence attribution (found in review)

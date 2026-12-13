@@ -114,6 +114,12 @@ jobs:
       - name: Test
         run: cargo test
 
+      # 54.6: the restore drill of 53.3 on every merge to main. `cargo test`
+      # above already runs it; naming it makes a broken backup path a visible
+      # red check instead of one line in a long log.
+      - name: Backup restore drill
+        run: cargo test --test backup_roundtrip
+
   # 54.5: coverage is published, not gated. The planner picks the next round's
   # targets from docs/diagnostics/2026-12-13-coverage.md; the table there is
   # regenerated with `node scripts/coverage-table.mjs` from these two artefacts.
