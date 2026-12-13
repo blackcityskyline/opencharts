@@ -199,6 +199,27 @@ and exit markers on the chart of the same symbol (nearby bars only — a run may
 cover a range the chart has not loaded), and **Step** pans to one trade at a
 time.
 
+Robustness (56.10). `POST /api/backtest/split` cuts a step list into tuning
+and holdout halves by a share (default 0.2); the holdout leaves the server only
+when this call asks for it. `POST /api/backtest/holdout` queues the test steps
+as their own job with `holdout: true`. A sweep (`POST /api/backtest/sweeps`) is
+one queued job per parameter set, capped at 256, and the whole sweep must fit the
+box's memory cap or it is refused before any job is queued; a refused submit
+cancels the jobs already queued, so a sweep is all or nothing. Every job carries
+`trials`, the number of parameter sets, and the record's report prints it. The
+counter and the `holdout` marker are stripped before the result hash, so a sweep
+trial and the same run submitted once hash alike. A tuning job whose config
+already carries a `holdout` is refused, so parameter selection never sees the
+test period; hiding it from a hand-built config is the caller's discipline.
+`GET /api/backtest/windows?bars=&train=&test=` is walk-forward (train on a
+window, test on the next, roll by the test length) as step indices; the list is
+capped at 10 000 windows and the refusals are 400s, never an allocation.
+`POST /api/backtest/runs/{id}/monte-carlo` reorders the recorded run's trades
+with its seed (mixed, so neighbouring seeds differ) and returns the drawdown
+range and the final-net figure (the order cannot change final equity); the same
+seed always reproduces the same range, rounds are capped at 10 000, and a run
+without closed trades is a 400.
+
 The repository is part of the backup snapshot: `backup create` packs `lab/`
 (history included) into one `lab.tar` in the snapshot, the laptop's pull fetches
 it like any other snapshot file, and a restore unpacks it under the data

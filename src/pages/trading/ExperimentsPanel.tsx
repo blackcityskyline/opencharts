@@ -203,6 +203,11 @@ function RunReport({ report }: { report: ExperimentReport }) {
           >
             Step {step + 1}/{report.trades.length || 0}
           </button>
+          {report.trials ? (
+            <span className="text-[11px] text-muted-foreground">
+              {report.trials} parameter sets tried
+            </span>
+          ) : null}
           <span className="font-mono text-[11px] text-muted-foreground">
             {short(report.resultHash)}
           </span>

@@ -26,8 +26,8 @@ use utoipa::ToSchema;
 use crate::{
     accounts, alerts, api_tokens, archive, audit, auth, backtest, backup, calendar, capabilities,
     costs, experiments, journal_api, journal_attachments, journal_export, journal_import, kv,
-    lab_api, market, mcp, notifier, oauth, proxies, sources, stats, trading, trading_api,
-    ui_bridge, webpush, ws, AppState,
+    lab_api, market, mcp, notifier, oauth, proxies, robustness, sources, stats, trading,
+    trading_api, ui_bridge, webpush, ws, AppState,
 };
 
 pub struct ApiRoute {
@@ -394,6 +394,51 @@ pub fn protected_routes() -> Vec<ApiRoute> {
             summary: "Cancel a queued or running backtest",
             query: &[],
             body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/backtest/split",
+            mount: || post(robustness::split_route),
+            summary: "Split steps into tuning and holdout halves",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/backtest/sweeps",
+            mount: || post(robustness::sweep),
+            summary: "Queue one tuning job per parameter set, with a trial counter",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/backtest/holdout",
+            mount: || post(robustness::holdout),
+            summary: "Run the test period, only when the caller asks for it",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/backtest/windows",
+            mount: || get(robustness::windows),
+            summary: "Walk-forward train/test windows as step indices",
+            query: &["bars", "train", "test"],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/backtest/runs/{id}/monte-carlo",
+            mount: || post(robustness::monte_carlo_route),
+            summary: "Reordered-trade drawdown range for a recorded run",
+            query: &[],
+            body: true,
             public: false,
         },
         ApiRoute {

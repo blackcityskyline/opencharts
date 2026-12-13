@@ -48,6 +48,13 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 /// The identity of a run: the same source, config and report always hash the
 /// same, which is what a re-run is compared against.
 pub fn result_hash(source: &str, config: &Value, report: &Value) -> String {
+    // `trials` and `holdout` say how the config was chosen, not what it runs:
+    // a sweep trial and the same run submitted once must hash alike.
+    let mut config = config.clone();
+    if let Some(object) = config.as_object_mut() {
+        object.remove("trials");
+        object.remove("holdout");
+    }
     sha256_hex(
         &serde_json::to_vec(&json!({
             "source": source,
@@ -184,6 +191,9 @@ impl Store {
                 "source": request.source,
             },
             "parameters": config["inputs"].clone(),
+            // The sweep size, printed in every report (56.10). A one-off run has
+            // no counter; a direct post cannot store a non-number.
+            "trials": config["trials"].as_u64(),
             "symbol": config["symbol"],
             "stepSeconds": config["stepSeconds"],
             "costs": config["costs"],
@@ -447,6 +457,7 @@ pub fn report(run: &Value) -> Value {
         "strategy": run["strategy"],
         "symbol": run["symbol"],
         "resultHash": run["resultHash"],
+        "trials": run["trials"],
         "stats": stats,
         "groups": { "session": group(by_session), "hour": group(by_hour), "weekday": group(by_weekday) },
         "trades": list,
@@ -799,6 +810,27 @@ mod tests {
         assert!((engine.avg_r - r).abs() < 1e-9);
         // A slice without a stop has no R rather than a fabricated zero.
         assert!(report["trades"][1]["r"].is_null());
+    }
+
+    #[test]
+    fn a_sweep_records_its_trial_counter_in_the_run_and_the_report() {
+        let dir = scratch();
+        let store = Store::new(&dir);
+        let mut request = job();
+        request.config["trials"] = json!(3);
+        let answer = json!({
+            "ok": true, "fills": [], "orders": [], "trades": [],
+            "account": { "balance": 1 },
+        });
+        let id = store.record(&request, &answer).unwrap();
+        let run = store.get(&id).unwrap();
+        assert_eq!(run["trials"], json!(3), "the record keeps the sweep size");
+        assert_eq!(
+            report(&run)["trials"],
+            json!(3),
+            "every report prints how many parameter sets were tried"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

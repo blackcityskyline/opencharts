@@ -85,6 +85,8 @@ export interface ExperimentReport {
   strategy?: ExperimentRun["strategy"];
   symbol?: string;
   resultHash?: string;
+  /** The parameter sets a sweep tried (56.10); absent for a one-off run. */
+  trials?: number | null;
   stats: ExperimentStats;
   groups: {
     session: ExperimentGroup[];

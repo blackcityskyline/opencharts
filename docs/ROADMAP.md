@@ -2387,7 +2387,7 @@ honestly; every run is a reproducible record. Indicators and strategies are writ
   MAE/MFE, by session, hour and weekday, trade list; a button shows the run's trades on the chart
   and steps through them with the engine. Uses the stats engine (48.2), no second implementation.
   Tests: report numbers equal the stats engine on the same trades. — `feat(ui): backtest report`
-- [ ] **56.10** Robustness tools: split a period into tuning and holdout parts (the holdout is
+- [x] **56.10** Robustness tools: split a period into tuning and holdout parts (the holdout is
   hidden from parameter tuning until asked), walk-forward (tune on a window, test on the next, roll),
   Monte Carlo by reordering trades with a drawdown range, a parameter sweep with a **trial
   counter** printed in every report ("N parameter sets tried"). Tests: the holdout data is not
