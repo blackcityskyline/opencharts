@@ -50,6 +50,12 @@ export function bindingOf(event: Pick<KeyboardEvent, "key" | "ctrlKey" | "altKey
   return parts.join("+");
 }
 
+/** The effective binding of a registered command, for a hint on its button. */
+export function keyForId(id: string): string | undefined {
+  const command = registry.get(id);
+  return command ? keyFor(command) : undefined;
+}
+
 export function keyFor(command: Command): string | undefined {
   const override = overrides[command.id];
   if (override === "") return undefined;
@@ -135,6 +141,9 @@ function inEditable(target: EventTarget | null): boolean {
 /** The one dispatcher. Returns true when a command consumed the key. */
 export function dispatchKey(event: KeyboardEvent): boolean {
   if (inEditable(event.target)) return false;
+  // Chords and commands are one press each: a held key must not repeat a
+  // trade, and no command here benefits from auto-repeat (61.4).
+  if (event.repeat) return false;
   const binding = bindingOf(event);
   for (const command of registry.values()) {
     if (keyFor(command) !== binding) continue;

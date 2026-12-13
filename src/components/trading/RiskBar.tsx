@@ -9,9 +9,10 @@
  */
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { registerCommand, unregisterCommand } from "../../lib/commands.ts";
+import { keyForId, registerCommand, subscribeCommands, unregisterCommand } from "../../lib/commands.ts";
 import type { InstrumentSpec, RiskBase, RiskKind, SizingRisk } from "../../lib/sizing.ts";
 import {
+  clampRisk,
   defaultStep,
   onTradingPrefsChange,
   readTradePlans,
@@ -54,11 +55,6 @@ const MODE_LABEL: Record<RiskKind, string> = {
 
 function riskOf(prefs: TradingPrefs): SizingRisk {
   return { kind: prefs.riskMode, value: prefs.riskValue, base: prefs.riskBase };
-}
-
-function clamp(value: number, mode: RiskKind): number {
-  const floor = mode === "fixedLots" ? 0.01 : 0;
-  return Math.max(floor, Math.round(value * 1e6) / 1e6);
 }
 
 export function RiskBar({
@@ -110,6 +106,10 @@ export function RiskBar({
     dispatchTrade({ type: "setRisk", risk: riskOf(prefs) });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prefs.riskMode, prefs.riskValue, prefs.riskBase]);
+
+  // The hint on a button is the command's current binding, remaps included.
+  const marketKey = useSyncExternalStore(subscribeCommands, () => keyForId("trade.market") ?? "");
+  const limitKey = useSyncExternalStore(subscribeCommands, () => keyForId("trade.limit") ?? "");
 
   // The command callbacks live outside React's render pass and read the
   // current session, so one registration serves every render.
@@ -189,7 +189,7 @@ export function RiskBar({
   };
 
   const stepBy = (direction: 1 | -1) => {
-    const value = clamp(prefs.riskValue + direction * prefs.step, prefs.riskMode);
+    const value = clampRisk(prefs.riskValue + direction * prefs.step, prefs.riskMode);
     setRisk({ value });
   };
 
@@ -235,7 +235,7 @@ export function RiskBar({
         value={prefs.riskValue}
         onChange={(event) => {
           const value = Number(event.target.value);
-          if (Number.isFinite(value)) setRisk({ value: clamp(value, prefs.riskMode) });
+          if (Number.isFinite(value)) setRisk({ value: clampRisk(value, prefs.riskMode) });
         }}
         className="w-14 bg-transparent text-right tabular-nums"
       />
@@ -284,14 +284,22 @@ export function RiskBar({
         className="rounded border border-border px-2 py-0.5 hover:border-primary"
         onClick={() => dispatch({ type: "arm", kind: "market" })}
       >
-        Market
+        Market{marketKey && (
+          <span aria-hidden className="ml-1 text-muted-foreground">
+            {marketKey.toUpperCase()}
+          </span>
+        )}
       </button>
       <button
         type="button"
         className="rounded border border-border px-2 py-0.5 hover:border-primary"
         onClick={() => dispatch({ type: "arm", kind: "limit" })}
       >
-        Limit
+        Limit{limitKey && (
+          <span aria-hidden className="ml-1 text-muted-foreground">
+            {limitKey.toUpperCase()}
+          </span>
+        )}
       </button>
       <button
         type="button"

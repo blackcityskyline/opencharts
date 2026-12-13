@@ -65,6 +65,12 @@ export function readTradingPrefs(): TradingPrefs {
   return prefs;
 }
 
+/** The one clamp for a risk value: never below the mode's floor. */
+export function clampRisk(value: number, mode: RiskKind): number {
+  const floor = mode === "fixedLots" ? 0.01 : 0;
+  return Math.max(floor, Math.round(value * 1e6) / 1e6);
+}
+
 export function writeTradingPrefs(patch: Partial<TradingPrefs>): TradingPrefs {
   const next = { ...readTradingPrefs(), ...patch };
   safeStorage.setJSON(PREFS_KEY, next);

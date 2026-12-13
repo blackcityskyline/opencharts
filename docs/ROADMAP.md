@@ -2760,7 +2760,7 @@ one list; no new key handler outside the registry. `ChartPanel.tsx` changes stay
   eight screens of 33.1 with the numbers stored in `docs/diagnostics/ui-floor.json`: **no screen may get worse**, the
   numbers must go down step by step. Tests: the counter itself on a fixture page; a regression fails the e2e job of
   54.x. — `feat(ui): text and target size floor with a regression counter`
-- [ ] **61.4** Trade hotkeys (M1). Registered commands with default keys, all remappable, all shown as hints on the
+- [x] **61.4** Trade hotkeys (M1). Registered commands with default keys, all remappable, all shown as hints on the
   buttons they belong to: `trade.market` (W) and `trade.limit` (Q) already exist; add `trade.close_all` (current
   symbol), `trade.close_half`, `trade.stop_to_break_even`, `trade.cancel_orders` (current symbol), `trade.flatten`
   (every position of the selected accounts), `trade.reverse`, `trade.risk_up` and `trade.risk_down`. Rules: on
