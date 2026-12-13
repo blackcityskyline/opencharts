@@ -467,3 +467,254 @@ async fn unknown_mode_is_a_400_and_unknown_account_is_a_404() {
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
     }
 }
+
+/// 66.5 — a live account's route is a rule matter: it needs the PIN, the row
+/// remembers it, and the audit line names the profile, never its password.
+#[tokio::test]
+async fn a_live_accounts_route_change_needs_the_pin_and_is_audited() {
+    let state = state().await;
+    let token = login(&state).await;
+    let pin = call(
+        &state,
+        request(
+            Method::POST,
+            "/api/trading/pin",
+            Some(json!({"pin": "123456"})),
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(pin.status(), StatusCode::OK);
+
+    let proxy = body(
+        call(
+            &state,
+            request(
+                Method::POST,
+                "/api/proxies",
+                Some(json!({
+                    "name": "box",
+                    "kind": "socks5h",
+                    "host": "127.0.0.1",
+                    "port": 1080,
+                    "username": "black",
+                    "password": "px-secret",
+                })),
+                Some(&token),
+            ),
+        )
+        .await,
+    )
+    .await;
+    let proxy_id = proxy["id"].as_str().expect("proxy id").to_owned();
+
+    // `ctrader` with a credential is not simulated: the route gate applies.
+    let account = create(
+        &state,
+        &token,
+        json!({
+            "label": "Live",
+            "platform": "ctrader",
+            "mode": "live",
+            "credential": "pair",
+        }),
+    )
+    .await;
+    let id = account["id"].as_str().expect("id").to_owned();
+    assert_eq!(account["fallbackDirect"], false);
+    assert!(account["proxyId"].is_null());
+
+    let no_pin = call(
+        &state,
+        request(
+            Method::PATCH,
+            &format!("/api/accounts/{id}"),
+            Some(json!({"proxyId": proxy_id, "fallbackDirect": false})),
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(no_pin.status(), StatusCode::FORBIDDEN);
+    let refused = body(no_pin).await;
+    assert_eq!(refused["error"]["code"], "pin_required", "{refused}");
+    let stored: Option<String> = sqlx::query_scalar("SELECT proxy_id FROM accounts WHERE id = ?")
+        .bind(&id)
+        .fetch_one(&state.pool)
+        .await
+        .expect("row");
+    assert!(stored.is_none(), "a refused change must not be written");
+
+    let wrong = call(
+        &state,
+        request(
+            Method::PATCH,
+            &format!("/api/accounts/{id}"),
+            Some(json!({"proxyId": proxy_id, "pin": "000000"})),
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+
+    // A label-only patch is not a route change and still needs no PIN.
+    let renamed = call(
+        &state,
+        request(
+            Method::PATCH,
+            &format!("/api/accounts/{id}"),
+            Some(json!({"label": "Live renamed"})),
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(renamed.status(), StatusCode::OK);
+
+    let changed = body(
+        call(
+            &state,
+            request(
+                Method::PATCH,
+                &format!("/api/accounts/{id}"),
+                Some(json!({
+                    "proxyId": proxy_id,
+                    "fallbackDirect": true,
+                    "pin": "123456",
+                })),
+                Some(&token),
+            ),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(changed["proxyId"], proxy_id.as_str(), "{changed}");
+    assert_eq!(changed["fallbackDirect"], json!(true));
+    assert_eq!(changed["proxyUsed"], proxy_id.as_str());
+    assert_eq!(changed["proxyName"], "box (socks5h)");
+
+    // The audit line says which profile and that the fallback is on, and it
+    // carries neither the password nor the PIN.
+    let details: Vec<(String,)> =
+        sqlx::query_as("SELECT detail_json FROM audit WHERE action = 'account.update'")
+            .fetch_all(&state.pool)
+            .await
+            .expect("audit rows");
+    let text: String = details.into_iter().map(|(detail,)| detail).collect();
+    assert!(text.contains(&proxy_id), "{text}");
+    assert!(text.contains("\"fallbackDirect\":true"), "{text}");
+    assert!(!text.contains("px-secret"), "{text}");
+    assert!(!text.contains("123456"), "{text}");
+
+    // The session arm: no cookie at all never reaches the row.
+    let anonymous = call(
+        &state,
+        request(
+            Method::PATCH,
+            &format!("/api/accounts/{id}"),
+            Some(json!({"proxyId": "", "pin": "123456"})),
+            None,
+        ),
+    )
+    .await;
+    assert!(!anonymous.status().is_success());
+
+    // The paper arm: a simulated account may change its route from the
+    // unlocked session alone, without a PIN.
+    let paper = create(
+        &state,
+        &token,
+        json!({
+            "label": "Paper",
+            "platform": "paper",
+            "mode": "demo",
+            "startingBalance": 10000.0,
+        }),
+    )
+    .await;
+    let paper_id = paper["id"].as_str().expect("paper id").to_owned();
+    let paper_route = call(
+        &state,
+        request(
+            Method::PATCH,
+            &format!("/api/accounts/{paper_id}"),
+            Some(json!({"proxyId": proxy_id, "fallbackDirect": true})),
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(paper_route.status(), StatusCode::OK);
+}
+
+/// 66.5 — the route gate is about the pair, not the label: replacing a
+/// credential under a route is the same change in two steps.
+#[tokio::test]
+async fn a_credential_swap_under_a_route_needs_the_pin() {
+    let state = state().await;
+    let token = login(&state).await;
+    let _ = call(
+        &state,
+        request(
+            Method::POST,
+            "/api/trading/pin",
+            Some(json!({"pin": "123456"})),
+            Some(&token),
+        ),
+    )
+    .await;
+    let proxy = body(
+        call(
+            &state,
+            request(
+                Method::POST,
+                "/api/proxies",
+                Some(json!({
+                    "name": "box",
+                    "kind": "http",
+                    "host": "127.0.0.1",
+                    "port": 3128,
+                })),
+                Some(&token),
+            ),
+        )
+        .await,
+    )
+    .await;
+    let proxy_id = proxy["id"].as_str().expect("proxy id").to_owned();
+    let account = create(
+        &state,
+        &token,
+        json!({
+            "label": "Live",
+            "platform": "ctrader",
+            "mode": "live",
+            "credential": "pair",
+        }),
+    )
+    .await;
+    let id = account["id"].as_str().expect("id").to_owned();
+    let route = call(
+        &state,
+        request(
+            Method::PATCH,
+            &format!("/api/accounts/{id}"),
+            Some(json!({"proxyId": proxy_id, "pin": "123456"})),
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(route.status(), StatusCode::OK);
+
+    // A new pair, no PIN, no route field: still a route change.
+    let swap = call(
+        &state,
+        request(
+            Method::PATCH,
+            &format!("/api/accounts/{id}"),
+            Some(json!({"credential": "pair-2"})),
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(swap.status(), StatusCode::FORBIDDEN);
+    let refused = body(swap).await;
+    assert_eq!(refused["error"]["code"], "pin_required", "{refused}");
+}

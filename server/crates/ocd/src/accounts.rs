@@ -6,11 +6,11 @@
 //! adapter with the decrypted credential and reports only success or the
 //! adapter's own message.
 
-use std::sync::Arc;
+use std::{net::SocketAddr, sync::Arc};
 
 use axum::{
-    extract::{Path, State},
-    http::StatusCode,
+    extract::{ConnectInfo, Path, State},
+    http::{HeaderMap, StatusCode},
     Extension, Json,
 };
 use serde::{Deserialize, Serialize};
@@ -86,6 +86,11 @@ pub struct StoredAccount {
     pub finished_at: Option<i64>,
     /// The lab's current period (52.2); a reset opens the next.
     pub period: i64,
+    /// The route this account leaves through (66.2/66.5): `None` the global
+    /// default, `"direct"` no proxy, else a profile id.
+    pub proxy_id: Option<String>,
+    /// May the account go direct when its proxy fails (66.4)? Off by default.
+    pub fallback_direct: bool,
 }
 
 /// The row as `sqlx` reads it: named columns, because the lab model takes the
@@ -113,6 +118,8 @@ struct AccountRow {
     status_reason: String,
     finished_at: Option<i64>,
     period: i64,
+    proxy_id: Option<String>,
+    fallback_direct: i64,
 }
 
 fn stored(row: AccountRow) -> StoredAccount {
@@ -143,12 +150,15 @@ fn stored(row: AccountRow) -> StoredAccount {
         status_reason: row.status_reason,
         finished_at: row.finished_at,
         period: row.period,
+        proxy_id: row.proxy_id,
+        fallback_direct: row.fallback_direct != 0,
     }
 }
 
 const COLUMNS: &str = "id, label, platform, mode, group_name, tags, policy_note, secret_id, \
                        trading_enabled, created_at, description, goal, hypothesis, leverage, \
-                       cost_model, limits, kind, status, status_reason, finished_at, period";
+                       cost_model, limits, kind, status, status_reason, finished_at, period, \
+                       proxy_id, fallback_direct";
 
 /// The wire shape: no `secret_id`, only whether one exists.
 #[derive(Serialize)]
@@ -188,6 +198,12 @@ pub struct AccountView {
     pub expires_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_ok: Option<i64>,
+    /// The route (66.5): the stored choice, the label a human reads and the
+    /// profile it resolves to.
+    pub proxy_id: Option<String>,
+    pub fallback_direct: bool,
+    pub proxy_name: String,
+    pub proxy_used: Option<String>,
 }
 
 impl From<StoredAccount> for AccountView {
@@ -214,6 +230,10 @@ impl From<StoredAccount> for AccountView {
             status_reason: account.status_reason,
             finished_at: account.finished_at,
             period: account.period,
+            proxy_id: account.proxy_id,
+            fallback_direct: account.fallback_direct,
+            proxy_name: String::new(),
+            proxy_used: None,
             connected: None,
             environment: None,
             login: None,
@@ -321,6 +341,17 @@ pub struct PatchBody {
     pub kind: Option<String>,
     #[serde(default)]
     pub status: Option<String>,
+    /// The route (66.5): omitted keeps the stored one, `""` puts the global
+    /// default back, `"direct"` or a profile id picks one. A live account's
+    /// change needs `pin`.
+    #[serde(default)]
+    pub proxy_id: Option<String>,
+    /// May the account go direct when its proxy fails (66.4)? A live account's
+    /// change needs `pin` too.
+    #[serde(default)]
+    pub fallback_direct: Option<bool>,
+    #[serde(default)]
+    pub pin: Option<String>,
     /// 52.6: the MCP token that owns an agent-made lab account. Not an HTTP
     /// field: the owner is set by the tool that creates the account, so the
     /// row is never briefly ownerless and never unmetered.
@@ -428,9 +459,11 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<AccountView>
     .fetch_all(&state.pool)
     .await
     .map_err(ApiError::internal)?;
+    // One read of the defaults and every profile name for the whole page.
+    let labels = crate::net::labels(&state).await;
     let mut views = Vec::with_capacity(rows.len());
     for row in rows {
-        views.push(view(&state, stored(row)).await);
+        views.push(view_with(&state, stored(row), &labels).await);
     }
     Ok(Json(views))
 }
@@ -518,7 +551,18 @@ pub(crate) async fn credential_fields(
 /// A row plus what only its secret knows (50.1). The secret is read on the
 /// server and never leaves it: the view carries `hasSecret` and metadata.
 pub(crate) async fn view(state: &AppState, account: StoredAccount) -> AccountView {
+    let labels = crate::net::labels(state).await;
+    view_with(state, account, &labels).await
+}
+
+/// The same with the proxy names already read (a list pass reads them once).
+pub(crate) async fn view_with(
+    state: &AppState,
+    account: StoredAccount,
+    labels: &crate::net::Labels,
+) -> AccountView {
     let mut view = AccountView::from(account.clone());
+    (view.proxy_name, view.proxy_used) = crate::net::describe(labels, view.proxy_id.as_deref());
     if account.platform != "ctrader" {
         return view;
     }
@@ -791,6 +835,8 @@ pub async fn create(
 pub async fn patch(
     State(state): State<AppState>,
     auth: Option<Extension<AuthInfo>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Path(id): Path<String>,
     Json(body): Json<PatchBody>,
 ) -> Result<Json<AccountView>, ApiError> {
@@ -819,6 +865,53 @@ pub async fn patch(
     validate(&label, &platform, &mode)?;
     live_guard(&mode, trading_enabled, body.confirm_live)?;
 
+    // 66.5: the route is the one field of an account that decides where money
+    // leaves from. A bearer token may trade, it may not move a live account to
+    // another exit address: that is the owner at the keyboard, with the PIN.
+    // A credential swap under an existing route is the two-step form of the
+    // same thing: set the route while the account looks simulated, then point
+    // it at a live pair. Gate it as a route change too.
+    let route_change = body.proxy_id.is_some()
+        || body.fallback_direct.is_some()
+        || (body.credential.is_some() && (current.proxy_id.is_some() || current.fallback_direct));
+    if route_change {
+        crate::proxies::session_only(auth.as_ref().map(|Extension(info)| info))?;
+        // A patch that swaps the credential in the same request could turn a
+        // demo pair into a live one, so `simulated` cannot be believed: gate it.
+        let simulated = body.credential.is_none()
+            && crate::trading_api::simulated(&state, &platform, &id, current.secret_id.as_deref())
+                .await?;
+        if !simulated {
+            let Some(pin) = body.pin.clone() else {
+                return Err(ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "pin_required",
+                    "a live account's route needs the PIN",
+                ));
+            };
+            let ip = crate::auth::request_ip(addr.ip(), &headers, &state.trusted_proxies);
+            if let Err(error) = crate::trading::check_pin(&state, ip, pin).await {
+                // A guess against a route change leaves a trace even though
+                // the row was not touched (66.5).
+                log(
+                    &state,
+                    auth.as_ref().map(|Extension(info)| info),
+                    "account.route_denied",
+                    &id,
+                    json!({ "proxyId": body.proxy_id }),
+                    "denied",
+                )
+                .await;
+                return Err(error);
+            }
+        }
+    }
+    let proxy_id = match body.proxy_id.as_deref() {
+        Some(value) => crate::sources::check_proxy(&state, Some(value)).await?,
+        None => current.proxy_id.clone(),
+    };
+    let fallback_direct = body.fallback_direct.unwrap_or(current.fallback_direct);
+
     let mut secret_id = current.secret_id.clone();
     let mut replaced = None;
     if let Some(credential) = body.credential.as_ref() {
@@ -843,8 +936,8 @@ pub async fn patch(
     sqlx::query(
         "UPDATE accounts SET label = ?, platform = ?, mode = ?, group_name = ?, tags = ?, \
          policy_note = ?, secret_id = ?, trading_enabled = ?, description = ?, goal = ?, \
-         hypothesis = ?, leverage = ?, cost_model = ?, limits = ?, kind = ?, status = ? \
-         WHERE id = ?",
+         hypothesis = ?, leverage = ?, cost_model = ?, limits = ?, kind = ?, status = ?, \
+         proxy_id = ?, fallback_direct = ? WHERE id = ?",
     )
     .bind(label.trim())
     .bind(platform.trim())
@@ -862,6 +955,8 @@ pub async fn patch(
     .bind(serde_json::to_string(&limits).expect("limits serialise"))
     .bind(&kind)
     .bind(&status)
+    .bind(&proxy_id)
+    .bind(i64::from(fallback_direct))
     .bind(&id)
     .execute(&state.pool)
     .await
@@ -903,6 +998,10 @@ pub async fn patch(
             "mode": mode,
             "tradingEnabled": trading_enabled,
             "credentialReplaced": body.credential.is_some(),
+            // The route the account left through after this change; never a
+            // password or the PIN (66.5).
+            "proxyId": proxy_id,
+            "fallbackDirect": fallback_direct,
         }),
         "ok",
     )

@@ -3091,7 +3091,7 @@ exit address can be an account-risk of its own. Priority: early, after 53.x (bac
   of 53.5 (the heartbeat itself stays a box-liveness ping), and the Sources tab shows which proxy each source uses and its
   last test. Tests with a proxy that dies in the middle of a stream: the state changes, no direct request is made, a source
   with the fallback on switches and says so in the log. — `feat(ocd): proxy failure policy and status`
-- [ ] **66.5** Safety, audit and documentation: setting or changing a proxy on a **trading** account needs the PIN and writes
+- [x] **66.5** Safety, audit and documentation: setting or changing a proxy on a **trading** account needs the PIN and writes
   an audit row; the UI warns, in plain words, that some firms treat a changed connection address as a rule matter and that
   using a proxy to get around a provider's regional restriction may break that provider's own terms, which the terminal
   neither checks nor decides. `docs/PROXY.md`: profile fields, routing rules, a worked example with a proxy on a small server

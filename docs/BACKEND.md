@@ -1289,6 +1289,35 @@ target sees exactly one connection (no direct escape), the row says
 `proxy_error` with the class, and a row with the fallback reaches the target
 directly while the failure stays recorded.
 
+### Route changes on an account (66.5)
+
+`accounts.proxy_id` and `accounts.fallback_direct` are set through `PATCH
+/api/accounts/{id}` (`proxyId`, `fallbackDirect`, and `pin`), never at
+creation: an account row starts on the global default and every later change
+goes through the same gate. `proxyId` follows the source rules — omitted
+keeps, `""` the global default, `"direct"` no proxy, else a checked profile
+id. The change is session-only (a bearer token may trade, it may not move an
+account to another exit address). When the account is not simulated — a live
+broker — the request needs `pin`, checked by the same `trading::check_pin` as
+the unlock, with the same failure window; a patch that replaces the credential
+*under an existing route* is gated the same way, because set-while-demo then
+swap-the-pair is the same change in two steps. A refused PIN writes an
+`account.route_denied` audit row and leaves the account untouched. The audit
+row (`account.update`) carries the resulting `proxyId` and `fallbackDirect`;
+never the password, the credential or the PIN. A label-only patch stays
+ungated. `AccountView` reports `proxyId`, `fallbackDirect`, `proxyName` and
+`proxyUsed`, so the Accounts tab shows the route and edits it.
+
+The UI shows the warning in plain words beside the editor: a changed
+connection address can be a rule matter for some firms, and using a proxy to
+get around a regional restriction may break the provider's own terms, which
+the terminal neither checks nor decides. `docs/PROXY.md` is the owner-facing
+page: profile fields, routing and failure rules, a worked example, the
+paragraph on local proxy clients (mihomo, xray: the terminal does not install,
+configure or start one), and what is logged. `tests/proxies.rs` parses the
+page's JSON example and creates it on the real endpoint, so the doc cannot
+drift from the schema.
+
 ## Browser e2e against the fixture feed
 
 `server/crates/ocd/src/fixture.rs` is a `MarketSource` + `PriceSource` with two

@@ -22,6 +22,10 @@ interface FakeAccount {
   login?: string;
   expiresAt?: number;
   lastOk?: number;
+  proxyId?: string | null;
+  fallbackDirect?: boolean;
+  proxyName?: string;
+  proxyUsed?: string | null;
 }
 
 function json(body: unknown, status = 200) {
@@ -38,6 +42,7 @@ function installServer() {
     unlocked: false,
     killSwitch: false,
     accounts: [] as FakeAccount[],
+    proxies: [] as { id: string; name: string; kind: string }[],
     tokens: [] as Record<string, unknown>[],
     bodies: [] as string[],
     // What `POST /api/accounts/:id/test` answers (docs/ROADMAP.md → 50.2).
@@ -74,6 +79,7 @@ function installServer() {
       server.unlocked = false;
       return json({ ok: true });
     }
+    if (url.endsWith("/api/proxies") && method === "GET") return json(server.proxies);
     if (url.endsWith("/api/accounts") && method === "POST") {
       const credential = body.credential as Record<string, string> | string | undefined;
       const account: FakeAccount = {
@@ -107,6 +113,24 @@ function installServer() {
       if (!account) return json({ error: { message: "no such account" } }, 404);
       if (typeof body.label === "string") account.label = body.label;
       if (typeof body.login === "string") account.login = body.login;
+      // 66.5: a live route change needs the PIN; the server owns that rule.
+      if (typeof body.proxyId === "string") {
+        if (account.mode === "live" && !body.pin) {
+          return json(
+            { error: { code: "pin_required", message: "a live account's route needs the PIN" } },
+            403,
+          );
+        }
+        account.proxyId = body.proxyId;
+        account.fallbackDirect = body.fallbackDirect === true;
+        const chosen = server.proxies.find((proxy) => proxy.id === body.proxyId);
+        account.proxyName = chosen
+          ? `${chosen.name} (${chosen.kind})`
+          : body.proxyId === "direct"
+            ? "Direct"
+            : "Global default";
+        account.proxyUsed = chosen ? chosen.id : null;
+      }
       if (body.credential) {
         account.hasSecret = true;
         account.connected = true;
@@ -227,6 +251,40 @@ describe("the trading guard", () => {
     expect(saved?.platform).toBe("tradelocker");
     // The only body that ever carried the password is the create request.
     expect(server.bodies.filter((body) => body.includes("hunter2-secret"))).toHaveLength(1);
+  });
+
+  it("warns about a route change and asks for the PIN on a live account", async () => {
+    const server = installServer();
+    server.proxies.push({ id: "p1", name: "box", kind: "socks5h" });
+    server.accounts.push({
+      id: "a-live",
+      label: "Live",
+      platform: "ctrader",
+      mode: "live",
+      hasSecret: true,
+      tradingEnabled: false,
+      proxyName: "Global default — box (socks5h)",
+      proxyUsed: "p1",
+      fallbackDirect: false,
+    });
+    const user = userEvent.setup();
+    render(<TradingGuard baseUrl="http://ocd.test" />);
+
+    await screen.findByRole("button", { name: "Trading locked" });
+    await user.click(screen.getByRole("button", { name: "Trading settings" }));
+    await screen.findByText(/Global default — box \(socks5h\)/);
+    // The plain-words warning sits with the editor, not in a doc only.
+    expect(screen.getByText(/does not check or decide that/)).toBeTruthy();
+
+    await user.selectOptions(screen.getByLabelText("Route for Live"), "direct");
+    await user.click(screen.getByRole("button", { name: "Save route" }));
+    await screen.findByText("a live account's route needs the PIN");
+    // The refused change was not written.
+    expect(server.accounts[0]?.proxyName).toContain("Global default");
+
+    await user.type(screen.getByLabelText("PIN for Live"), "123456");
+    await user.click(screen.getByRole("button", { name: "Save route" }));
+    await screen.findByText(/route: Direct/);
   });
 
   it("renders nothing outside an ocd build", () => {

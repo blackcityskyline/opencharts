@@ -714,6 +714,30 @@ async fn a_socks5_tunnel_asks_for_the_login_and_reports_a_bad_one() {
     assert_eq!(local["ok"], json!(true), "{local}");
 }
 
+/// 66.5 — the example in `docs/PROXY.md` is the schema: it is parsed and
+/// created on the same endpoint the owner uses, so a doc drift fails the suite.
+#[tokio::test]
+async fn the_docs_example_matches_the_schema() {
+    let text = include_str!("../../../../docs/PROXY.md");
+    // One example, so the test cannot silently validate the wrong fence.
+    assert_eq!(text.matches("```json").count(), 1);
+    let block = text
+        .split("```json")
+        .nth(1)
+        .and_then(|rest| rest.split("```").next())
+        .expect("docs/PROXY.md has a json example");
+    let payload: Value = serde_json::from_str(block.trim()).expect("the example parses as JSON");
+    let state = state().await;
+    let session = login(&state).await;
+    let (status, created) = create(&state, &session, payload).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert_eq!(created["name"], "box");
+    assert_eq!(created["kind"], "socks5h");
+    // The example's password went to the secret store, not the response.
+    assert_eq!(created["hasPassword"], json!(true));
+    assert!(!created.to_string().contains("change-me"));
+}
+
 /// Read exactly `N` bytes; the fake proxies use it for the SOCKS fields.
 trait ReadArray {
     async fn read_array<const N: usize>(&mut self) -> std::io::Result<[u8; N]>;

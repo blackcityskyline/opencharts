@@ -451,7 +451,7 @@ pub async fn route(state: &AppState, row: Option<&str>) -> Route {
         None => (Some(defaults.default.clone()), false),
     };
     let chosen = chosen.unwrap_or_else(|| defaults.default.clone());
-    let route = if chosen.is_empty() || chosen == DIRECT {
+    let route = if is_direct(&chosen) {
         Route::direct()
     } else {
         match load(state, &owner, &chosen).await {
@@ -474,6 +474,14 @@ pub async fn route(state: &AppState, row: Option<&str>) -> Route {
         health.clear(id);
     }
     route
+}
+
+/// A stored choice that means "no proxy": the empty string or `direct`, in any
+/// case. The writer normalises both, but a hand-edited row must not become a
+/// lookup for a profile named `Direct`.
+fn is_direct(choice: &str) -> bool {
+    let choice = choice.trim();
+    choice.is_empty() || choice.eq_ignore_ascii_case(DIRECT)
 }
 
 /// The proxy names a settings page needs, read once for a whole list.
@@ -514,7 +522,7 @@ pub fn describe(labels: &Labels, proxy_id: Option<&str>) -> (String, Option<Stri
         Some(choice) => (choice.trim().to_owned(), false),
         None => (labels.default.clone(), true),
     };
-    if chosen.is_empty() || chosen == DIRECT {
+    if is_direct(&chosen) {
         return (
             if global {
                 "Direct (global default)".to_owned()

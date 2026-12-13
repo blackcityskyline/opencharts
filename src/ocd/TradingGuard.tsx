@@ -4,6 +4,7 @@ import { Lock, LockOpen, OctagonX, Settings } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/services/toast.ts";
 import { HARNESS_TLS_NOTE, harnessSnippets } from "./harness-snippets";
+import { listProxies, type ProxyProfile } from "./proxies.ts";
 import {
   accountsApi,
   agentsApi,
@@ -520,8 +521,101 @@ function expiresText(expiresAt: number): string {
   return `${minutes} min`;
 }
 
+/**
+ * 66.5: an account's route. A live account's change asks for the PIN; the
+ * server decides, this only sends what the owner typed.
+ */
+function RouteEditor({
+  baseUrl,
+  account,
+  proxies,
+  onSaved,
+}: {
+  baseUrl: string;
+  account: OcdAccount;
+  proxies: ProxyProfile[];
+  onSaved: () => Promise<void> | void;
+}) {
+  const [choice, setChoice] = useState(account.proxyId ?? "");
+  const [fallback, setFallback] = useState(account.fallbackDirect ?? false);
+  const [pin, setPin] = useState("");
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  async function save() {
+    setError("");
+    setSaving(true);
+    try {
+      await accountsApi.setRoute(baseUrl, account.id, {
+        proxyId: choice,
+        fallbackDirect: fallback,
+        ...(pin ? { pin } : {}),
+      });
+      setPin("");
+      await onSaved();
+    } catch (failure) {
+      setError(messageOf(failure));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="mt-1 space-y-1 rounded border border-border/40 px-1.5 py-1">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="text-[11px] text-muted-foreground">route</span>
+        <select
+          aria-label={`Route for ${account.label}`}
+          className="h-6 rounded border border-border bg-background px-1 text-[11px]"
+          value={choice}
+          onChange={(event) => setChoice(event.target.value)}
+        >
+          <option value="">Global default</option>
+          <option value="direct">Direct</option>
+          {proxies.map((proxy) => (
+            <option key={proxy.id} value={proxy.id}>
+              {proxy.name} ({proxy.kind})
+            </option>
+          ))}
+          {account.proxyUsed && !proxies.some((proxy) => proxy.id === account.proxyUsed) && (
+            <option value={account.proxyId ?? ""}>Missing — {account.proxyUsed}</option>
+          )}
+        </select>
+        <label className="flex items-center gap-1 text-[11px] text-muted-foreground">
+          <input
+            type="checkbox"
+            aria-label={`Fallback direct for ${account.label}`}
+            checked={fallback}
+            onChange={(event) => setFallback(event.target.checked)}
+          />
+          fallback direct
+        </label>
+        <input
+          aria-label={`PIN for ${account.label}`}
+          type="password"
+          autoComplete="off"
+          className="h-6 w-24 rounded border border-border bg-background px-1 text-[11px]"
+          placeholder="PIN (live)"
+          value={pin}
+          onChange={(event) => setPin(event.target.value)}
+        />
+        <Button size="sm" variant="outline" disabled={saving} onClick={() => void save()}>
+          {saving ? "Saving…" : "Save route"}
+        </Button>
+      </div>
+      <p className="text-[11px] text-muted-foreground">
+        A changed connection address can be a rule matter for some firms, and using a proxy to
+        get around a regional restriction may break that provider&apos;s own terms. The terminal
+        does not check or decide that. A live account needs the trading PIN.
+      </p>
+      {error && <p className="text-[11px] text-red-500">{error}</p>}
+    </div>
+  );
+}
+
 function AccountsTab({ baseUrl }: { baseUrl: string }) {
   const [accounts, setAccounts] = useState<OcdAccount[] | null>(null);
+  const [proxies, setProxies] = useState<ProxyProfile[]>([]);
   const [showForm, setShowForm] = useState(false);
   // A cTrader card's Reconnect opens the same form for a new pair (50.2).
   const [editing, setEditing] = useState<OcdAccount | null>(null);
@@ -538,6 +632,15 @@ function AccountsTab({ baseUrl }: { baseUrl: string }) {
 
   useEffect(() => {
     let cancelled = false;
+    // The route editor lists the owner's profiles; without any it still offers
+    // global and direct (66.5).
+    void listProxies(baseUrl)
+      .then((next) => {
+        if (!cancelled) setProxies(next);
+      })
+      .catch(() => {
+        if (!cancelled) setProxies([]);
+      });
     void accountsApi
       .list(baseUrl)
       .then((next) => {
@@ -631,6 +734,21 @@ function AccountsTab({ baseUrl }: { baseUrl: string }) {
                   {account.expiresAt && <span>· expires {shortDate(account.expiresAt)}</span>}
                   {account.lastOk && <span>· last ok {shortDate(account.lastOk)}</span>}
                 </div>
+              )}
+              {account.proxyName && (
+                <div className="mt-0.5 text-[11px] text-muted-foreground">
+                  route: {account.proxyName}
+                  {account.fallbackDirect ? " · fallback direct" : ""}
+                </div>
+              )}
+              {account.status !== "finished" && (
+                <RouteEditor
+                  key={`${account.id}:${account.proxyId ?? ""}:${account.fallbackDirect}`}
+                  baseUrl={baseUrl}
+                  account={account}
+                  proxies={proxies}
+                  onSaved={load}
+                />
               )}
               <div className="mt-1 flex flex-wrap gap-1">
                 <Button size="sm" variant="outline" onClick={() => void test(account)}>

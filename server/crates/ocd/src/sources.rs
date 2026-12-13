@@ -623,7 +623,10 @@ fn bad(message: impl Into<String>) -> ApiError {
 
 /// A row's route (66.2): `direct`, nothing, or a profile that exists. A typo
 /// is refused here, so a feed never starts on a route that cannot work.
-async fn check_proxy(state: &AppState, value: Option<&str>) -> Result<Option<String>, ApiError> {
+pub(crate) async fn check_proxy(
+    state: &AppState,
+    value: Option<&str>,
+) -> Result<Option<String>, ApiError> {
     let Some(choice) = value.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(None);
     };

@@ -23,6 +23,8 @@ export interface OcdAccount {
   policyNote: string;
   hasSecret: boolean;
   tradingEnabled: boolean;
+  /** Lab status (52.1): `finished` accounts are read-only. */
+  status?: string;
   createdAt: number;
   /** cTrader accounts only (docs/ROADMAP.md → 50.1): metadata, never a key. */
   connected?: boolean;
@@ -30,6 +32,11 @@ export interface OcdAccount {
   login?: string;
   expiresAt?: number;
   lastOk?: number;
+  /** The route (66.5): the stored choice and the label a human reads. */
+  proxyId?: string | null;
+  fallbackDirect?: boolean;
+  proxyName?: string;
+  proxyUsed?: string | null;
 }
 
 /** One trader account `POST /api/accounts/:id/test` returned. */
@@ -188,6 +195,14 @@ export interface NewAccount {
   confirmLive?: boolean;
 }
 
+/** 66.5: an account's route; a live account's change also needs the PIN. */
+export interface AccountRoute {
+  /** `""` = the global default, `"direct"` = no proxy, else a profile id. */
+  proxyId: string;
+  fallbackDirect: boolean;
+  pin?: string;
+}
+
 export const accountsApi = {
   list: (baseUrl: string) => call<OcdAccount[]>(baseUrl, "/accounts"),
   create: (baseUrl: string, body: NewAccount) =>
@@ -199,6 +214,11 @@ export const accountsApi = {
     }),
   remove: (baseUrl: string, id: string) =>
     call<{ ok: true }>(baseUrl, `/accounts/${id}`, { method: "DELETE" }),
+  setRoute: (baseUrl: string, id: string, body: AccountRoute) =>
+    call<OcdAccount>(baseUrl, `/accounts/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
   test: (baseUrl: string, id: string) =>
     call<{ ok: boolean; error?: string; accounts?: TraderAccount[] }>(
       baseUrl,

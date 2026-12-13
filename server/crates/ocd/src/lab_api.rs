@@ -50,6 +50,8 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<LabRow>>, Ap
 /// over another tenant's account.
 pub async fn rows_of(state: &AppState, ids: Vec<String>) -> Result<Vec<LabRow>, ApiError> {
     let store = BrokerStore::new(state.pool.clone());
+    // One read of the proxy labels for the whole list, not two per row (66.5).
+    let labels = crate::net::labels(state).await;
     let mut rows = Vec::with_capacity(ids.len());
     for id in ids {
         let account = accounts::require(&state.pool, &id).await?;
@@ -68,7 +70,7 @@ pub async fn rows_of(state: &AppState, ids: Vec<String>) -> Result<Vec<LabRow>, 
             )
         };
         rows.push(LabRow {
-            account: accounts::view(state, account).await,
+            account: accounts::view_with(state, account, &labels).await,
             balance,
             equity,
             open_positions: open,

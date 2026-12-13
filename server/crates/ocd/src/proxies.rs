@@ -256,7 +256,7 @@ fn check_username(value: &str) -> Result<String, ApiError> {
 
 /// A proxy row is the owner's surface: a bearer token may trade (51.6) but it
 /// may not point the box at a proxy and probe ports through it.
-fn session_only(auth: Option<&AuthInfo>) -> Result<(), ApiError> {
+pub(crate) fn session_only(auth: Option<&AuthInfo>) -> Result<(), ApiError> {
     if auth.is_some_and(AuthInfo::is_session) {
         return Ok(());
     }
