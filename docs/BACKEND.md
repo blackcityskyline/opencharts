@@ -220,6 +220,26 @@ range and the final-net figure (the order cannot change final equity); the same
 seed always reproduces the same range, rounds are capped at 10 000, and a run
 without closed trades is a 400.
 
+The backtest surface is on MCP too (56.11): `backtest_run` queues a job
+(`journal` scope, a write), `backtest_status` reads its progress and state
+without the report, `backtest_report` is the same report route (its `id` is the
+run id, the `run` field of a finished status), `experiments_list` is the run
+list and `experiments_compare` returns two records with their reports but
+without the data snapshot or the trade lists, which have their own routes. The
+per-token quota, rate limit and audit of 51.5 apply unchanged; a `backtest_run`
+audit row keeps the source size, the step count and the symbol instead of
+copying the snapshot into the log. A tool call keeps axum's 2 MB body limit on
+purpose: an agent queues a sample through `backtest_run`, a year of steps goes
+to `POST /api/backtest/jobs`, which carries the 64 MB limit. The queue holds
+32 jobs; the next submit is a 429 (`queue_full`) rather than a growing pile of
+configs in RAM. `ocd-cli backtest run
+<job.json> [--lab <dir>] [--out <engine-report.json>]` submits to the box's own
+`backtest::Service` (same indicator prefill, same memory cap) and records
+through `experiments::Store`, so a heavy sweep produces the same result hash and
+repository; `--lab`/`OCD_LAB_DIR` is opt-in, and a run whose report is not `ok`
+prints its answer and exits non-zero. The job file is the HTTP route's
+`{source, config}` document, and its `config.steps` are the exported snapshot.
+
 The repository is part of the backup snapshot: `backup create` packs `lab/`
 (history included) into one `lab.tar` in the snapshot, the laptop's pull fetches
 it like any other snapshot file, and a restore unpacks it under the data

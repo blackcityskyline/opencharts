@@ -2393,12 +2393,12 @@ honestly; every run is a reproducible record. Indicators and strategies are writ
   counter** printed in every report ("N parameter sets tried"). Tests: the holdout data is not
   reachable by a sweep job; the counter equals the sweep size; Monte Carlo is reproducible
   with its seed. — `feat(ocd): holdout, walk-forward, monte carlo, trial counter`
-- [ ] **56.11** MCP and CLI: `backtest_run`, `backtest_status`, `backtest_report`,
+- [x] **56.11** MCP and CLI: `backtest_run`, `backtest_status`, `backtest_report`,
   `experiments_list`, `experiments_compare` (agent quotas and audit as in 51.5); `ocd-cli
   backtest run` can run a job on the laptop from an exported data snapshot (the same engine
   and records), for heavy sweeps. Tests: quota refusal; the CLI result equals the box result on
   a fixture. — `feat(ocd): backtest through mcp and cli`
-- [ ] **56.12** Spike, report only: built-in indicators in Rust only. `oc-core` compiled to
+- [x] **56.12** Spike, report only: built-in indicators in Rust only. `oc-core` compiled to
   WebAssembly for the browser so the TS twin of each built-in disappears (one implementation,
   native on the server, WASM in the browser). Measure: WASM size added to the bundle against the
   budget (945/285 KB of 1250/380), time per indicator over 100 000 bars in the browser and native,

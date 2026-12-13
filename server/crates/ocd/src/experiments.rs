@@ -143,6 +143,9 @@ impl Store {
         }
         let _write = LAB_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
         self.ensure()?;
+        // A crash between the writes and the commit leaves a run the list
+        // shows and history never recorded. The next record commits it.
+        self.recover()?;
         let path = format!("{STRATEGIES}/{name}.js");
         let full = self.root.join(&path);
         if fs::read_to_string(&full).ok().as_deref() != Some(source) {
@@ -163,10 +166,13 @@ impl Store {
     pub fn record(&self, request: &JobRequest, report: &Value) -> Result<String, String> {
         let _write = LAB_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
         self.ensure()?;
+        // A crash between the writes and the commit leaves a run the list
+        // shows and history never recorded. The next record commits it.
+        self.recover()?;
         let source_hash = sha256_hex(request.source.as_bytes());
-        let id = self.next_id();
-        let dir = self.root.join(RUNS).join(&id);
-        fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+        // Claim the directory atomically: two processes in the same second must
+        // not write into one run folder.
+        let (id, dir) = self.reserve()?;
 
         let steps = request.config["steps"].as_array().map(Vec::len);
         let config = &request.config;
@@ -310,18 +316,41 @@ impl Store {
         Ok(())
     }
 
-    fn next_id(&self) -> String {
-        let base = format!("run{}", crate::now_seconds());
-        if !self.root.join(RUNS).join(&base).exists() {
-            return base;
+    /// Commits run folders an interrupted `record` left behind.
+    fn recover(&self) -> Result<(), String> {
+        self.git(&["add", "--", RUNS])?;
+        if self.git(&["diff", "--cached", "--quiet"]).is_ok() {
+            return Ok(());
         }
-        for round in 2..10_000 {
-            let id = format!("{base}-{round}");
-            if !self.root.join(RUNS).join(&id).exists() {
-                return id;
+        self.git(&[
+            "commit",
+            "-q",
+            "-m",
+            "runs: recover an unfinished record",
+            "--",
+            RUNS,
+        ])?;
+        Ok(())
+    }
+
+    /// Creates the run's directory, retrying while the name is taken.
+    fn reserve(&self) -> Result<(String, std::path::PathBuf), String> {
+        let runs = self.root.join(RUNS);
+        let base = format!("run{}", crate::now_seconds());
+        for round in 1..10_000 {
+            let id = if round == 1 {
+                base.clone()
+            } else {
+                format!("{base}-{round}")
+            };
+            let dir = runs.join(&id);
+            match fs::create_dir(&dir) {
+                Ok(()) => return Ok((id, dir)),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error.to_string()),
             }
         }
-        format!("{base}-x{}", std::process::id())
+        Err("no free run id".to_owned())
     }
 }
 
@@ -356,9 +385,10 @@ fn r_multiple(trade: &Value, contract: f64, commission: f64) -> Option<f64> {
 /// The engine's own input list, oldest first. Open trades do not appear: a
 /// run's report is over closed slices, exactly like the journal's.
 pub fn trade_results(run: &Value) -> Vec<oc_core::journal_stats::TradeResult> {
-    let contract = run["config"]["spec"]["contractSize"]
-        .as_f64()
-        .unwrap_or(100_000.0);
+    // No declared contract, no money: `report` says so instead of guessing.
+    let Some(contract) = run["config"]["spec"]["contractSize"].as_f64() else {
+        return Vec::new();
+    };
     let commission = run["config"]["costs"]["commissionPerLot"]
         .as_f64()
         .unwrap_or(0.0);
@@ -387,6 +417,21 @@ pub fn trade_results(run: &Value) -> Vec<oc_core::journal_stats::TradeResult> {
 /// grouped by session, hour and weekday (UTC, because a run has no account
 /// timezone), and the trade list with MAE/MFE where the port kept them.
 pub fn report(run: &Value) -> Value {
+    // Money needs the contract the record declared. A record that never named
+    // one gets no confident gross/net/R invented for it.
+    let Some(contract) = run["config"]["spec"]["contractSize"].as_f64() else {
+        return json!({
+            "run": run["id"],
+            "strategy": run["strategy"],
+            "symbol": run["symbol"],
+            "resultHash": run["resultHash"],
+            "trials": run["trials"],
+            "error": "the record does not declare spec.contractSize",
+            "stats": Value::Null,
+            "groups": { "session": [], "hour": [], "weekday": [] },
+            "trades": [],
+        });
+    };
     let trades = trade_results(run);
     let stats = oc_core::journal_stats::summarize(&trades);
     let mut by_session: std::collections::BTreeMap<String, Vec<_>> = Default::default();
@@ -421,9 +466,6 @@ pub fn report(run: &Value) -> Value {
             })
             .collect::<Vec<_>>()
     };
-    let contract = run["config"]["spec"]["contractSize"]
-        .as_f64()
-        .unwrap_or(100_000.0);
     let commission = run["config"]["costs"]["commissionPerLot"]
         .as_f64()
         .unwrap_or(0.0);

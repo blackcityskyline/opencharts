@@ -364,7 +364,7 @@ async fn call_tool(state: &AppState, token: &TokenRow, params: &Value) -> Result
         &crate::agents::actor(&token.id),
         "mcp.call",
         account.as_deref(),
-        json!({ "tool": name, "arguments": args }),
+        audit_detail(name, &args),
         if ok { "ok" } else { "error" },
     )
     .await
@@ -372,6 +372,20 @@ async fn call_tool(state: &AppState, token: &TokenRow, params: &Value) -> Result
         tracing::warn!("audit write failed for mcp.call: {error}");
     }
     Ok(result)
+}
+
+/// What an audit row keeps. A backtest carries the whole data snapshot in its
+/// arguments; the row keeps its size instead of copying it into the log.
+fn audit_detail(name: &str, args: &Value) -> Value {
+    if name == "backtest_run" {
+        return json!({
+            "tool": name,
+            "sourceBytes": args["source"].as_str().map(str::len).unwrap_or(0),
+            "steps": args["config"]["steps"].as_array().map(Vec::len).unwrap_or(0),
+            "symbol": args["config"]["symbol"],
+        });
+    }
+    json!({ "tool": name, "arguments": args })
 }
 
 /// One tool result, as content blocks.
@@ -468,6 +482,43 @@ async fn execute(
             let id = required(args, "id")?;
             Reply::Data(crate::agent_trade::cancel(state, token, id).await?)
         }
+        "backtest_run" => {
+            let request: crate::backtest::JobRequest = serde_json::from_value(args.clone())
+                .map_err(|error| bad(format!("bad run: {error}")))?;
+            Reply::Data(
+                crate::backtest::submit(axum::extract::State(state.clone()), axum::Json(request))
+                    .await?
+                    .0,
+            )
+        }
+        "backtest_status" => {
+            let mut job = crate::backtest::get(
+                axum::extract::State(state.clone()),
+                axum::extract::Path(required(args, "id")?.to_owned()),
+            )
+            .await?
+            .0;
+            // Progress and state only: the report has its own tool, and a year
+            // of trades in this reply would be truncated to nothing.
+            if let Some(object) = job.as_object_mut() {
+                object.remove("report");
+            }
+            Reply::Data(job)
+        }
+        "backtest_report" => Reply::Data(
+            crate::experiments::report_route(
+                axum::extract::State(state.clone()),
+                axum::extract::Path(required(args, "id")?.to_owned()),
+            )
+            .await?
+            .0,
+        ),
+        "experiments_list" => Reply::Data(
+            crate::experiments::list(axum::extract::State(state.clone()))
+                .await
+                .0,
+        ),
+        "experiments_compare" => Reply::Data(experiments_compare(state, args).await?),
         "ui_state" => Reply::Data(crate::ui_bridge::state(state).await?),
         "ui_command" => Reply::Data(crate::ui_bridge::command(state, token, args).await?),
         "ui_screenshot" => {
@@ -558,6 +609,42 @@ async fn order_body(
             plan: None,
         },
     ))
+}
+
+/// `experiments_compare`: two records with their reports, by id.
+async fn experiments_compare(state: &AppState, args: &Value) -> Result<Value, ApiError> {
+    let Some(ids) = args["ids"].as_array().filter(|ids| ids.len() == 2) else {
+        return Err(bad("`ids` must hold exactly two run ids"));
+    };
+    let mut runs = Vec::with_capacity(2);
+    for id in ids {
+        let Some(id) = id.as_str() else {
+            return Err(bad("`ids` holds run ids as strings"));
+        };
+        let run = state.lab().get(id).ok_or_else(|| {
+            ApiError::new(StatusCode::NOT_FOUND, "no_run", "unknown experiment record")
+        })?;
+        // The record's `config.steps` is the whole snapshot and the report's
+        // trade list is the whole run: neither fits a tool reply, and neither is
+        // what a comparison reads. Both have their own routes.
+        let mut value = run.clone();
+        if let Some(config) = value.get_mut("config").and_then(Value::as_object_mut) {
+            config.remove("steps");
+        }
+        if let Some(strategy) = value.get_mut("strategy").and_then(Value::as_object_mut) {
+            strategy.remove("source");
+        }
+        if let Some(object) = value.as_object_mut() {
+            object.remove("trades");
+        }
+        let mut report = crate::experiments::report(&run);
+        if let Some(object) = report.as_object_mut() {
+            object.remove("trades");
+        }
+        value["report"] = report;
+        runs.push(value);
+    }
+    Ok(json!({ "runs": runs }))
 }
 
 fn bad(message: impl Into<String>) -> ApiError {
@@ -1093,6 +1180,31 @@ pub(crate) fn ui_command_schema() -> Value {
     )
 }
 
+pub(crate) fn backtest_run_schema() -> Value {
+    object(
+        json!({
+            "source": { "type": "string", "description": "The strategy's JavaScript source" },
+            "config": { "type": "object", "description": "The run config: symbol, steps, spec, costs, seed, inputs (as the HTTP route takes it)" }
+        }),
+        json!(["source", "config"]),
+    )
+}
+
+pub(crate) fn experiments_compare_schema() -> Value {
+    object(
+        json!({
+            "ids": {
+                "type": "array",
+                "items": { "type": "string" },
+                "minItems": 2,
+                "maxItems": 2,
+                "description": "Two experiment record ids"
+            }
+        }),
+        json!(["ids"]),
+    )
+}
+
 pub(crate) fn empty_schema() -> Value {
     object(json!({}), json!([]))
 }
@@ -1598,7 +1710,7 @@ mod tests {
         // 51.1: the list lives in `capabilities.rs`; this only pins what
         // `tools/list` shows on top of it.
         let tools = capabilities::all();
-        assert_eq!(tools.len(), 30);
+        assert_eq!(tools.len(), 35, "30 + the five backtest tools of 56.11");
         for tool in &tools {
             let schema = (tool.input_schema)();
             assert_eq!(schema["type"], "object", "{}", tool.name);

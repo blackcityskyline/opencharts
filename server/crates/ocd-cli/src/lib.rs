@@ -11,6 +11,7 @@
 //! snapshot. `master.key` is fetched once and stored encrypted with a
 //! passphrase that never leaves the laptop.
 
+pub mod backtest;
 pub mod backup;
 pub mod client;
 pub mod key;

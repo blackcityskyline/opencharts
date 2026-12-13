@@ -261,6 +261,8 @@ async fn fixture() -> (AppState, PathBuf) {
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("shots")).expect("data dir");
     std::env::set_var("OCD_DATA_DIR", &root);
+    // The experiment records live in their own git repository (56.8/56.11).
+    std::env::set_var("OCD_LAB_DIR", root.join("lab"));
 
     let pool = db::open_memory().await.expect("db");
     let state = AppState::new(pool.clone(), "secret");
@@ -423,6 +425,9 @@ struct Ids {
     draft: String,
     alert: String,
     lab: String,
+    job: String,
+    run_a: String,
+    run_b: String,
 }
 
 /// The same mapping `mcp::listed` builds, so a drift in either is a failure.
@@ -507,6 +512,22 @@ fn args_for(name: &str, ids: &Ids) -> Value {
             "lots": 0.1,
             "idempotencyKey": "conformance-market"
         }),
+        "backtest_run" => json!({
+            "source": "strategy({ id: 'conformance', name: 'conformance' });",
+            "config": {
+                "symbol": "EURUSD",
+                "steps": [
+                    { "time": FROM, "open": 1.1, "high": 1.101, "low": 1.099, "close": 1.1, "volume": 1 },
+                    { "time": FROM + 60, "open": 1.1, "high": 1.101, "low": 1.099, "close": 1.1, "volume": 1 }
+                ],
+                "spec": { "tickSize": 0.0001, "contractSize": 100000.0 },
+                "seed": 1
+            }
+        }),
+        "backtest_status" => json!({ "id": ids.job.clone() }),
+        "backtest_report" => json!({ "id": ids.run_a.clone() }),
+        "experiments_list" => json!({}),
+        "experiments_compare" => json!({ "ids": [ids.run_a.clone(), ids.run_b.clone()] }),
         "lab_create" => json!({ "label": "Conformance run", "startingBalance": 10_000.0 }),
         "lab_get" | "lab_stats" | "lab_equity" | "lab_clone" => json!({ "id": ids.lab }),
         "lab_finish" => json!({ "id": ids.lab, "note": "conformance run over" }),
@@ -664,8 +685,27 @@ async fn every_capability_resource_and_prompt_answers_over_the_real_transport() 
     }
 
     // Every tool, once, with arguments the fixture can answer.
+    // Two records for the run report and the comparison; the queue job needs no
+    // run, only a submitted id.
+    let store = ocd::experiments::Store::from_env();
+    let recorded = ocd::backtest::JobRequest {
+        source: "strategy({ id: 'conformance', name: 'conformance' });".to_owned(),
+        config: json!({
+            "symbol": "EURUSD",
+            "seed": 1,
+            "spec": { "tickSize": 0.0001, "contractSize": 100_000.0 },
+        }),
+    };
+    let answer = json!({
+        "ok": true, "fills": [], "orders": [], "trades": [],
+        "account": { "balance": 10_000.0 },
+    });
+    let run_a = store.record(&recorded, &answer).expect("record one");
+    let run_b = store.record(&recorded, &answer).expect("record two");
     let mut ids = Ids {
         account,
+        run_a,
+        run_b,
         ..Ids::default()
     };
     let mut sizes: HashMap<&'static str, usize> = HashMap::new();
@@ -688,6 +728,7 @@ async fn every_capability_resource_and_prompt_answers_over_the_real_transport() 
             "order_propose" => ids.draft = id_of(&response, "order_propose"),
             "alerts_create" => ids.alert = id_of(&response, "alerts_create"),
             "lab_create" => ids.lab = id_of(&response, "lab_create"),
+            "backtest_run" => ids.job = id_of(&response, "backtest_run"),
             _ => {}
         }
     }
@@ -847,5 +888,6 @@ async fn every_capability_resource_and_prompt_answers_over_the_real_transport() 
     }
 
     std::env::remove_var("OCD_DATA_DIR");
+    std::env::remove_var("OCD_LAB_DIR");
     let _ = std::fs::remove_dir_all(root);
 }

@@ -11,6 +11,7 @@ use std::{
 };
 
 use ocd_cli::{
+    backtest,
     backup::{self, Options, Ssh},
     block_on,
     restore::{self, Counts, Options as RestoreOptions},
@@ -33,6 +34,11 @@ fn run() -> Result<(), String> {
         Some("run") => command(&args[1..]),
         Some("batch") => batch(&args[1..]),
         Some("mcp") => mcp(&args[1..]),
+        Some("backtest") => match args.get(1).map(String::as_str) {
+            Some("run") => backtest_run(&args[2..]),
+            Some("--help" | "-h") | None => Err(usage()),
+            Some(other) => Err(format!("unknown backtest command `{other}`\n{}", usage())),
+        },
         Some("backup") => match args.get(1).map(String::as_str) {
             Some("pull") => pull(&args[2..]),
             Some("restore") => restore(&args[2..]),
@@ -51,6 +57,8 @@ fn usage() -> String {
         "  ocd-cli run --cmd <name> [--params <json>] [--url <url>] [--token <token>]",
         "  ocd-cli batch <file.json> [--url <url>] [--token <token>]",
         "  ocd-cli mcp [--url <url>] [--token <token>]  (stdio MCP proxy)",
+        "  ocd-cli backtest run <job.json> [--lab <dir>] [--out <engine-report.json>]",
+        "    (OCD_BACKTEST_MEMORY_MB raises the 192 MB cap the run shares with the box)",
         "  ocd-cli backup pull [--from <ssh target>] [--remote <dir>] [--local <dir>]",
         "                      [--cmd <remote command>] [--master-key <remote path>]",
         "  ocd-cli backup restore <snapshot> --to <dir> [--local <dir>] [--key <sealed>]",
@@ -78,6 +86,8 @@ struct Flags {
     to: Option<String>,
     key: Option<String>,
     confirm: Option<String>,
+    lab: Option<String>,
+    out: Option<String>,
     params: Option<String>,
     url: Option<String>,
     token: Option<String>,
@@ -114,6 +124,8 @@ fn flags(args: &[String]) -> Result<Flags, String> {
             "--to" => flags.to = Some(value),
             "--key" => flags.key = Some(value),
             "--confirm" => flags.confirm = Some(value),
+            "--lab" => flags.lab = Some(value),
+            "--out" => flags.out = Some(value),
             "--params" => flags.params = Some(value),
             "--url" => flags.url = Some(value),
             "--token" => flags.token = Some(value),
@@ -314,6 +326,28 @@ fn command(args: &[String]) -> Result<(), String> {
         serde_json::to_string_pretty(&result).map_err(|error| error.to_string())?
     );
     Ok(())
+}
+
+/// `backtest run`: the box's engine on this laptop (56.11), same bundle and
+/// same records. The job file is the HTTP route's `{ source, config }`.
+fn backtest_run(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        println!("{}", usage());
+        return Ok(());
+    }
+    let flags = flags(args)?;
+    let job = flags
+        .rest
+        .first()
+        .ok_or_else(|| format!("backtest run needs a job file\n{}", usage()))?;
+    // No default: recording is opt-in, or every run would create a git
+    // repository in whatever directory the CLI was called from.
+    let lab = flags.lab.clone().or_else(|| variable("OCD_LAB_DIR"));
+    backtest::run(&backtest::Options {
+        job,
+        lab: lab.as_deref(),
+        out: flags.out.as_deref(),
+    })
 }
 
 /// `batch`: a JSON array of `{ "cmd", "params" }`, one line of output each,

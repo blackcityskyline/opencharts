@@ -40,6 +40,9 @@ const HOST_BUNDLE: &str = include_str!("../../../assets/strategy-host.js");
 /// data at a time, and one running job, is the budget a pass may use.
 pub const DEFAULT_MEMORY_CAP: usize = 192 * 1024 * 1024;
 
+/// Jobs the queue holds; each keeps its own config in RAM.
+pub const MAX_QUEUE: usize = 32;
+
 /// One strategy step as measured, not as it looks in JSON: the parsed object,
 /// the host's series copies and QuickJS's overhead came to ~1 740 B/step on a
 /// year of M1 (640 MB for 370 000). A refusal that is a little early is cheaper
@@ -74,6 +77,8 @@ pub enum Refused {
     TooBig { bytes: usize, cap: usize },
     /// A config without steps would run nothing; that is a bad request.
     NoSteps,
+    /// The queue is full; a caller retrying must not push the box over RAM.
+    QueueFull,
 }
 
 impl Refused {
@@ -89,6 +94,11 @@ impl Refused {
             Refused::NoSteps => {
                 ApiError::new(StatusCode::BAD_REQUEST, "no_steps", self.to_string())
             }
+            Refused::QueueFull => ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "queue_full",
+                self.to_string(),
+            ),
         }
     }
 }
@@ -100,6 +110,7 @@ impl std::fmt::Display for Refused {
                 write!(f, "job needs {bytes} bytes, the memory cap is {cap}")
             }
             Refused::NoSteps => write!(f, "the config has no steps"),
+            Refused::QueueFull => write!(f, "the queue holds {MAX_QUEUE} jobs already"),
         }
     }
 }
@@ -292,6 +303,9 @@ impl Service {
                 .unwrap_or(0);
         if steps == 0 {
             return Err(Refused::NoSteps);
+        }
+        if self.lock().jobs.len() >= MAX_QUEUE {
+            return Err(Refused::QueueFull);
         }
         if bytes > self.cap {
             return Err(Refused::TooBig {

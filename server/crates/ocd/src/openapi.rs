@@ -1142,7 +1142,8 @@ pub fn router(routes: impl IntoIterator<Item = ApiRoute>) -> Router<AppState> {
     let mut router = Router::new();
     for (path, handler) in by_path {
         // A backtest posts a year of steps as one document (~35 MB); axum's
-        // 2 MB default would refuse it before the queue ever sees it.
+        // 2 MB default would refuse it before the queue ever sees it. `/mcp`
+        // keeps that default on purpose: a tool call is a sample, not a year.
         let handler = if path.starts_with("/backtest") {
             handler.layer(DefaultBodyLimit::max(crate::backtest::BODY_LIMIT))
         } else {
