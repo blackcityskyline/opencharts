@@ -387,6 +387,62 @@
           "volume": 3
         }
       ]
+    },
+    {
+      "name": "a weekly chart of one session is one bar",
+      "note": "four M1 steps inside one 604800s epoch bucket = one forming bar at floor(t/604800)*604800",
+      "stepSeconds": 60,
+      "chartSeconds": 604800,
+      "limit": 500,
+      "steps": [
+        {
+          "time": 1700000100,
+          "open": 1.1,
+          "high": 1.1006,
+          "low": 1.0995,
+          "close": 1.1002,
+          "volume": 1
+        },
+        {
+          "time": 1700000160,
+          "open": 1.1001,
+          "high": 1.1007,
+          "low": 1.0996,
+          "close": 1.1003,
+          "volume": 2
+        },
+        {
+          "time": 1700000220,
+          "open": 1.1002,
+          "high": 1.1008,
+          "low": 1.0997,
+          "close": 1.1004,
+          "volume": 3
+        },
+        {
+          "time": 1700000280,
+          "open": 1.1003,
+          "high": 1.1009,
+          "low": 1.0998,
+          "close": 1.1005,
+          "volume": 4
+        }
+      ],
+      "outcomes": [
+        "extended",
+        "extended",
+        "extended",
+        "extended"
+      ],
+      "forming": {
+        "time": 1699488000,
+        "open": 1.1,
+        "high": 1.1009,
+        "low": 1.0995,
+        "close": 1.1005,
+        "volume": 10
+      },
+      "closed": []
     }
   ],
   "fills": [
@@ -674,14 +730,6 @@
       "stepSeconds": 300,
       "chartSeconds": 60,
       "expect": "cannot be built"
-    },
-    {
-      "name": "a week is not whole seconds",
-      "note": "604800s chart = refusal, calendar bucketing is not this engine",
-      "kind": "new",
-      "stepSeconds": 60,
-      "chartSeconds": 604800,
-      "expect": "longer than a day"
     },
     {
       "name": "a step at the same second",

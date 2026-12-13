@@ -2333,7 +2333,7 @@ honestly; every run is a reproducible record. Indicators and strategies are writ
   those k minutes exactly; a higher timeframe value never changes before its bar closes (no
   look-ahead, checked on a 10 000-bar fixture); the three rules give the expected fills on
   hand-made bars. — `feat(oc-core): stepping engine with forming bars`
-- [ ] **56.4** Replay UI on the engine (check 34.x first and reuse): replay settings has
+- [x] **56.4** Replay UI on the engine (check 34.x first and reuse): replay settings has
   **Step: M1 | M5 | M15 | … | tick when available**; a Forward button advances one step and
   the chart's forming bar updates; auto-play has speed multipliers (0.5x … 100x) and pause;
   scrubbing seeks. Orders placed during replay go to a lab account of 52. Tests on real

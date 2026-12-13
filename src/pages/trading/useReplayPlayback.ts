@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { useTradingStore } from "../../services/store.tsx";
 import { useReplaySession } from "../../services/queries.ts";
 import { api } from "../../services/api.ts";
-import { replayAdvanceMs } from "./replay-start.ts";
+import { replaySteps } from "./replay-start.ts";
 
 /**
  * Maximum candles advanced per rAF frame when catching up (e.g. after seek).
@@ -100,6 +100,7 @@ export function useReplayPlayback(accountId: string) {
   const nextTickIdxRef = useRef(0);
   const localCursorMsRef = useRef<number | null>(null);
   const lastFrameTimeRef = useRef<number | null>(null);
+  const carryMsRef = useRef(0);
   const lastStoreSyncRef = useRef(0);
   const lastServerSyncRef = useRef(0);
   const rafIdRef = useRef<number | null>(null);
@@ -150,10 +151,15 @@ export function useReplayPlayback(accountId: string) {
     }
   }, [isReplaying]);
 
-  // Sync tick buffer ref when session data loads
+  // Sync tick buffer ref when session data loads, and publish its bounds so
+  // the transport's scrubber knows the seekable range.
   useEffect(() => {
     if (sessionData?.tickBuffer) {
-      tickBufferRef.current = sessionData.tickBuffer;
+      const buffer = sessionData.tickBuffer;
+      tickBufferRef.current = buffer;
+      useTradingStore
+        .getState()
+        .setReplayBuffer(buffer[0]?.t ?? null, buffer.at(-1)?.t ?? null);
     }
   }, [sessionData]);
 
@@ -186,6 +192,7 @@ export function useReplayPlayback(accountId: string) {
 
     isActiveRef.current = true;
     lastFrameTimeRef.current = null;
+    carryMsRef.current = 0;
 
     // One playback step; returns false when the loop must stop scheduling.
     const step = (now: number): boolean => {
@@ -198,11 +205,12 @@ export function useReplayPlayback(accountId: string) {
       // Cap real delta to 100ms to handle tab-switch gaps gracefully
       const realDeltaMs = Math.min(now - lastFrameTimeRef.current, 100);
       lastFrameTimeRef.current = now;
-      const replayDeltaMs = replayAdvanceMs(
-        realDeltaMs,
-        barIntervalRef.current,
-        speedRef.current,
-      );
+      // Whole steps only: the cursor lands on step boundaries, so a pace
+      // change never leaves it mid-step or skips a step's reveal.
+      carryMsRef.current += realDeltaMs;
+      const steps = replaySteps(carryMsRef.current, speedRef.current);
+      if (steps === 0) return true;
+      carryMsRef.current -= steps * speedRef.current * 1000;
 
       const buf = tickBufferRef.current;
       if (buf.length === 0) return true; // session data still loading
@@ -210,7 +218,7 @@ export function useReplayPlayback(accountId: string) {
       const endMs = buf[buf.length - 1]!.t;
       // Initialise cursor to buffer start on the first frame of a session
       const prevCursorMs = localCursorMsRef.current ?? buf[0]!.t;
-      const newCursorMs = Math.min(prevCursorMs + replayDeltaMs, endMs);
+      const newCursorMs = Math.min(prevCursorMs + steps * barIntervalRef.current, endMs);
       localCursorMsRef.current = newCursorMs;
 
       advanceTickIndex(buf, nextTickIdxRef, newCursorMs);

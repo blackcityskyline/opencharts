@@ -10,8 +10,9 @@
  * the steps seen so far; a bar reaches the closed list only when a step from a
  * later bucket arrives, which is what makes "no look-ahead" structural. Steps
  * sit on the step interval's own grid; a tick feed is aggregated to one-second
- * steps by the caller. Buckets are whole seconds from the epoch, so week and
- * month frames (not a whole number of seconds) are refused.
+ * steps by the caller. Buckets are whole seconds from the epoch: a day starts
+ * at UTC midnight, a week on Thursday 00:00 UTC and a month after a fixed 30
+ * days, because none of those is a calendar length.
  */
 
 export interface Bar {
@@ -76,10 +77,6 @@ export class Stepper {
     }
     if (chartSeconds < stepSeconds || chartSeconds % stepSeconds !== 0) {
       throw new Error(`a ${chartSeconds}s chart cannot be built from ${stepSeconds}s steps`);
-    }
-    if (chartSeconds > 86_400) {
-      // A week or a month is not a whole number of seconds from the epoch.
-      throw new Error("a chart longer than a day needs calendar bucketing, not whole seconds");
     }
     if (!Number.isInteger(limit) || limit < 1) throw new Error("`limit` must be a positive integer");
     this.stepSeconds = stepSeconds;

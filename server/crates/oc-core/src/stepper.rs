@@ -51,8 +51,10 @@ impl Stepper {
     /// one-second steps by the caller: two ticks in one second are the same
     /// step, and this engine will not guess an order between them. `limit`
     /// caps the closed bars kept (newest win). Buckets are whole seconds from
-    /// the epoch, so daily frames start at UTC midnight and week/month frames
-    /// are refused (they are not a whole number of seconds).
+    /// the epoch, so daily frames start at UTC midnight; a week is 604800s from
+    /// the epoch (Thursday) and a month is a fixed 30 days, because neither is
+    /// a calendar length. A replay of one session still yields one bar at any
+    /// such width; a long history needs the calendar's own bucketing.
     pub fn new(step_seconds: i64, chart_seconds: i64, limit: usize) -> Result<Self, String> {
         if step_seconds <= 0 || chart_seconds <= 0 {
             return Err("intervals must be positive".to_owned());
@@ -61,14 +63,6 @@ impl Stepper {
             return Err(format!(
                 "a {chart_seconds}s chart cannot be built from {step_seconds}s steps"
             ));
-        }
-        if chart_seconds > 86_400 {
-            // A week or a month is not a whole number of seconds from the
-            // epoch; those frames need the calendar's own bucketing, and a
-            // confident wrong bar is worse than a refusal.
-            return Err(
-                "a chart longer than a day needs calendar bucketing, not whole seconds".to_owned(),
-            );
         }
         Ok(Self {
             step: step_seconds,

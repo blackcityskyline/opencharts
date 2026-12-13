@@ -42,13 +42,26 @@ export function toggleReplayArming(): boolean {
 }
 
 /**
- * Move exactly one replay bar, forward or back; works while paused and while
- * playing. The cursor never goes below the start of the session.
+ * Seek the replay cursor. The store moves first so the chart answers the
+ * scrubber on the same frame; the server PATCH is the persistence, not the
+ * source of truth for the UI.
+ */
+export function seekReplay(accountId: string, cursorMs: number): void {
+  const { replaySessionDate, replayBufferStart } = useTradingStore.getState();
+  if (!replaySessionDate || !Number.isFinite(cursorMs)) return;
+  const floor = replayBufferStart ?? 0;
+  const next = Math.max(floor, cursorMs);
+  useTradingStore.setState({ replayCursorTimestamp: next });
+  api.replaySeek(accountId, replaySessionDate, new Date(next).toISOString()).catch(failed);
+}
+
+/**
+ * Move exactly one step, forward or back; works while paused and while
+ * playing. The cursor never goes below the first step of the session, and
+ * changing the step size leaves the cursor where it is.
  */
 export function stepReplay(accountId: string, direction: 1 | -1 = 1): void {
-  const { replaySessionDate, replayCursorTimestamp, replayBarIntervalMs } =
-    useTradingStore.getState();
-  if (!replaySessionDate) return;
-  const next = Math.max(0, (replayCursorTimestamp ?? Date.now()) + direction * replayBarIntervalMs);
-  api.replaySeek(accountId, replaySessionDate, new Date(next).toISOString()).catch(failed);
+  const { replayCursorTimestamp, replayBarIntervalMs } = useTradingStore.getState();
+  const from = replayCursorTimestamp ?? useTradingStore.getState().replayBufferStart ?? Date.now();
+  seekReplay(accountId, from + direction * replayBarIntervalMs);
 }

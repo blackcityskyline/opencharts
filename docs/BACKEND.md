@@ -81,11 +81,12 @@ The **stepping engine** (56.3) is `oc_core::stepper`, mirrored by
 builds a chart timeframe from the steps pushed so far (M1 steps into an M5
 bar; a tick feed is aggregated to one-second steps by the caller), closes a bar
 only when a step from a later bucket arrives (`closed().last()` is the bar that
-just closed), and refuses a chart that is not a multiple of the step, a step
-off the step grid, or a chart longer than a day (week/month frames are not a
-whole number of seconds from the epoch; daily bars start at UTC midnight).
-Steps are epoch seconds: a millisecond timestamp is refused rather than
-silently bucketing one bar per step.
+just closed), and refuses a chart that is not a multiple of the step and a step
+off its own grid. Buckets are whole seconds from the epoch: daily bars start at
+UTC midnight, a week starts Thursday 00:00 UTC and a month is a fixed 30 days,
+because a calendar week or month is not a whole number of seconds. Steps are
+epoch seconds: a millisecond timestamp is refused rather than silently
+bucketing one bar per step.
 
 When one step touches both a stop and a target, `resolve_step` settles it with
 `worst_case` (the caller passes it as the default), `best_case`, or `finer`
@@ -94,6 +95,16 @@ or with data that never touches a level the step claims, falls back to
 `worst_case` with `partial: true`; finer bars outside the step's window or out
 of order are a refusal. Replay UI, backtests and strategies all move through
 this one engine.
+
+Session replay is built on it (56.4): `src/pages/trading/replay-chart.ts` pushes
+the session's 1-minute bars up to the cursor into a `Stepper` and returns
+`closed() + forming()`, so the forming candle on the chart is the engine's and
+a closed candle never changes. The transport's **Step** ladder is the source
+step (M1) and coarser whole-minute intervals; tick is listed as unavailable
+because a session is one-minute history. One Forward click advances one step,
+the scrubber seeks to a step, and auto-play pays out whole steps only at a
+pace of 0.5x–100x (0.5x = two real seconds per step, 100x = ten milliseconds),
+carrying the remainder so a pace change never jumps the cursor over a bar.
 
 `oc-core/tests/properties.rs` adds the statements a table cannot: a size never
 risks more than the budget, the manager never closes more than the position
@@ -685,7 +696,7 @@ to the adapter's `StorageDriver` when one is installed:
 - `oc_favorite_timeframes`, `oc_custom_intervals` — toolbar intervals
 - `oc_chart_templates` — saved chart templates
 - `oc_indicator_source_revisions` — editor undo history per plugin type
-- `oc_replay_interval` — replay bar size
+- `oc_replay_interval` — replay step size
 - `trader_prefs:<user>` (legacy `trader_prefs`) — chart preferences
 - `watchlist_favorites` — starred instruments
 

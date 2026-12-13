@@ -25,14 +25,17 @@ export function barCenterX(barLeft: number | null, barSpacing: number): number |
   return barLeft + barSpacing / 2;
 }
 
-/** Replay time that one real-time frame should advance. */
-export function replayAdvanceMs(
-  realDeltaMs: number,
-  barIntervalMs: number,
-  secondsPerBar: number,
-): number {
-  if (!(secondsPerBar > 0) || !(barIntervalMs > 0)) return 0;
-  return realDeltaMs * (barIntervalMs / (secondsPerBar * 1000));
+/**
+ * Whole replay steps `elapsedMs` of real time buys at this pace.
+ *
+ * Playback moves one step at a time, so the cursor always sits on a step
+ * boundary: asking for 1 999 ms at one second per step buys one step, not two,
+ * and the leftover is carried. A pace change therefore never skips or jumps a
+ * step.
+ */
+export function replaySteps(elapsedMs: number, secondsPerBar: number): number {
+  if (!(elapsedMs > 0) || !(secondsPerBar > 0)) return 0;
+  return Math.floor(elapsedMs / (secondsPerBar * 1000));
 }
 
 /** Uniform pick over the loaded bars, for "random bar". */
