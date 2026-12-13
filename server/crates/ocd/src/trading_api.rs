@@ -386,6 +386,11 @@ pub(crate) async fn submit(
                 spread_pips: cost.spread_pips,
                 commission_per_lot: cost.commission_per_lot,
                 swap: cost.swap,
+                // ponytail: a cost profile carries the switch, not a per-side
+                // overnight rate. Zero until `costs` grows the two numbers;
+                // the old bool charged nothing either.
+                swap_long: 0.0,
+                swap_short: 0.0,
                 slippage_pips: cost.slippage_pips,
             });
             json!({
