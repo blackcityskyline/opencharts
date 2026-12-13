@@ -21,6 +21,7 @@ import {
   type LabRow,
 } from "../../ocd/lab.ts";
 import { onOcdTrade } from "../../ocd/sync.ts";
+import { ExperimentsPanel } from "./ExperimentsPanel.tsx";
 
 function money(value: number | null): string {
   if (value == null) return "—";
@@ -582,6 +583,7 @@ export function LabPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }) {
             </table>
           </>
         )}
+        <ExperimentsPanel baseUrl={baseUrl} />
       </div>
     </div>
   );

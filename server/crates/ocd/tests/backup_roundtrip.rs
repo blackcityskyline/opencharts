@@ -95,6 +95,11 @@ fn a_snapshot_goes_box_to_laptop_to_a_starting_server() {
     let id = run(seed(&db));
     fs::write(data.join("master.key"), KEY).expect("master key");
     fs::write(data.join("attachments/2026/12/shot.png"), b"png bytes").expect("attachment");
+    // The experiment repository of 56.8 travels in one tar, history included.
+    fs::create_dir_all(data.join("lab/.git")).expect("lab git");
+    fs::create_dir_all(data.join("lab/strategies")).expect("lab strategies");
+    fs::write(data.join("lab/.git/HEAD"), b"ref: refs/heads/main\n").expect("git head");
+    fs::write(data.join("lab/strategies/scalp.js"), b"strategy({});").expect("strategy file");
 
     let backups = root.join("laptop");
     fs::create_dir_all(&backups).expect("laptop");
@@ -113,7 +118,10 @@ fn a_snapshot_goes_box_to_laptop_to_a_starting_server() {
         passphrase: Some(PASSPHRASE.to_owned()),
     })
     .expect("pull");
-    assert_eq!(pull.fetched, 2, "the database and the attachment");
+    assert_eq!(
+        pull.fetched, 3,
+        "the database, the attachment and the lab tar"
+    );
     assert!(pull.key_written);
 
     let snapshot = backups.join(&pull.snapshot);
@@ -161,6 +169,16 @@ fn a_snapshot_goes_box_to_laptop_to_a_starting_server() {
     assert_eq!(
         fs::read(restored.join("attachments/2026/12/shot.png")).expect("attachment"),
         b"png bytes"
+    );
+    assert_eq!(
+        fs::read(restored.join("lab/strategies/scalp.js")).expect("restored strategy"),
+        b"strategy({});",
+        "the experiment repository survives the round trip"
+    );
+    assert_eq!(
+        fs::read(restored.join("lab/.git/HEAD")).expect("restored git head"),
+        b"ref: refs/heads/main\n",
+        "the history travels, not only the working tree"
     );
     let mode = fs::metadata(restored.join("master.key"))
         .expect("metadata")

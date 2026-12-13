@@ -23,7 +23,8 @@
   `lots_total`, `entry_avg`, `exit_avg?`, `initial_stop?`, `initial_take?`, `risk_amount?`
   (деньги под риском по начальному стопу), `gross`, `commission`, `swap`, `net`,
   `r_multiple?`, `mae?`, `mfe?` (цена, тики и R), `session?`, `weekday`, `setup`, `rating?`,
-  `starred`, `source`, `plan_id?`, `created_at`, `updated_at`.
+  `starred`, `source` (broker, manual, import, backtest), `run_id?` (сделка из
+  записанного прогона 56.8), `plan_id?`, `created_at`, `updated_at`.
 - `trade_fills`: `trade_id`, `ts`, `kind` (entry, add, partial, exit), `price`, `lots`,
   `gross`, `commission`, `swap`. Из этого собирается сделка (чистая функция).
 - `tags` и `trade_tags`; `notes` (`trade_id`, `ts`, `body_md`).

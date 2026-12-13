@@ -33,6 +33,7 @@ import type {
   StrategySide,
   StrategyStep,
   StrategySymbolSpec,
+  StrategyTrade,
 } from "./types.ts";
 
 const DEFAULT_STEP_BUDGET_MS = 50;
@@ -158,6 +159,7 @@ interface PaperSnapshot {
   dayStartEquity: number;
   positions: PaperPosition[];
   orders: WorkingOrder[];
+  closed?: StrategyTrade[];
   oco: Array<[string, string]>;
   nextPosition: number;
   lastPrice: number;
@@ -174,6 +176,7 @@ export class PaperPort implements StrategyExecutionPort {
   private balance: number;
   private dayStartEquity: number;
   private positions: PaperPosition[] = [];
+  private closed: StrategyTrade[] = [];
   private orders: WorkingOrder[] = [];
   private oco: Array<[string, string]> = [];
   private nextPosition = 1;
@@ -264,6 +267,10 @@ export class PaperPort implements StrategyExecutionPort {
     };
   }
 
+  closedTrades(): readonly StrategyTrade[] {
+    return this.closed;
+  }
+
   /** Total lots of open positions and working orders, for the host's limits. */
   committedLots(): number {
     const open = this.positions.reduce((sum, position) => sum + position.lots, 0);
@@ -288,6 +295,7 @@ export class PaperPort implements StrategyExecutionPort {
       dayStartEquity: this.dayStartEquity,
       positions: this.positions.map((position) => ({ ...position })),
       orders: this.orders.map((order) => ({ ...order })),
+      closed: this.closed.map((trade) => ({ ...trade })),
       oco: this.oco.map((pair) => [...pair] as [string, string]),
       nextPosition: this.nextPosition,
       lastPrice: this.lastPrice,
@@ -304,6 +312,7 @@ export class PaperPort implements StrategyExecutionPort {
       ? snapshot.positions.map((position) => ({ ...position }))
       : [];
     this.orders = Array.isArray(snapshot.orders) ? snapshot.orders.map((order) => ({ ...order })) : [];
+    this.closed = Array.isArray(snapshot.closed) ? snapshot.closed.map((trade) => ({ ...trade })) : [];
     this.oco = Array.isArray(snapshot.oco) ? snapshot.oco.map((pair) => [...pair] as [string, string]) : [];
     this.nextPosition = Number(snapshot.nextPosition) || 1;
     this.lastPrice = Number(snapshot.lastPrice) || 0;
@@ -321,6 +330,15 @@ export class PaperPort implements StrategyExecutionPort {
     const exit = this.fillPrice(price, position.side === "long" ? "short" : "long", false);
     this.balance += (exit - position.entry) * direction * closed * this.spec.contractSize;
     this.balance -= this.costs.commissionPerLot * closed;
+    this.closed.push({
+      symbol: position.symbol,
+      side: position.side,
+      lots: closed,
+      entry: position.entry,
+      exit,
+      openedAt: position.openedAt,
+      closedAt: time,
+    });
     position.lots = quantize(position.lots - closed, this.spec.lotStep);
     if (position.lots <= 1e-9) {
       this.positions = this.positions.filter((item) => item !== position);
@@ -606,6 +624,7 @@ export function runStrategy(source: string, config: StrategyRunConfig): Strategy
     events: [],
     orders: [],
     fills: [],
+    trades: [],
     account: config.account,
     logs: [],
     plots: {},
@@ -1304,6 +1323,7 @@ export function runStrategy(source: string, config: StrategyRunConfig): Strategy
     events,
     orders: [...orders.values()],
     fills,
+    trades: [...(port.closedTrades?.() ?? [])],
     account,
     logs,
     plots,

@@ -154,6 +154,10 @@ The box's runner (ROADMAP 56.7) is that host: it evaluates this same module in
 QuickJS from the committed bundle `server/assets/strategy-host.js`, queued and
 cancellable. Parity with the chart is the bundle, not a second implementation.
 
+The report's `trades` are the closed position slices of the port: entry, exit,
+lots and both times, in the order they closed. The box records them with the run
+(56.8) and can copy them into the journal with `source=backtest` and the run id.
+
 A run may also be handed whole indicator columns (`config.indicators`, keyed by
 name, indexed like `steps`); `c.indicator("SMA")` reads the value at the cursor
 and throws `indicator_not_accelerated` for a name the host did not compute. The

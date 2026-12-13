@@ -76,6 +76,23 @@ pub enum Refused {
     NoSteps,
 }
 
+impl Refused {
+    /// The HTTP answer for a refused submit: a body the box cannot hold is
+    /// 413, a config that would run nothing is 400.
+    pub fn api_error(&self) -> ApiError {
+        match self {
+            Refused::TooBig { .. } => ApiError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "job_too_large",
+                self.to_string(),
+            ),
+            Refused::NoSteps => {
+                ApiError::new(StatusCode::BAD_REQUEST, "no_steps", self.to_string())
+            }
+        }
+    }
+}
+
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -109,9 +126,6 @@ impl State {
 pub struct JobRequest {
     pub source: String,
     pub config: Value,
-    /// Strategy file hash for the experiment record (56.8); optional here.
-    #[serde(default)]
-    pub source_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -126,6 +140,12 @@ pub struct Snapshot {
     pub error: Option<String>,
     /// The strategy report, once the job finished.
     pub report: Option<Value>,
+    /// The experiment record's id (56.8), when one was written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    /// Why the record was not written, when the recorder failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record_error: Option<String>,
 }
 
 /// The shared flag and counter a running evaluation reads.
@@ -161,6 +181,8 @@ struct Job {
     finished_at: Option<i64>,
     error: Option<String>,
     report: Option<Value>,
+    run: Option<String>,
+    record_error: Option<String>,
     signals: Arc<Signals>,
 }
 
@@ -189,6 +211,8 @@ impl Job {
             finished_at: self.finished_at,
             error: self.error.clone(),
             report: self.report.clone(),
+            run: self.run.clone(),
+            record_error: self.record_error.clone(),
         }
     }
 }
@@ -199,11 +223,15 @@ struct Inner {
     running: Option<String>,
 }
 
+/// Called once per finished, non-cancelled run: the experiment record (56.8).
+pub type Recorder = Arc<dyn Fn(&JobRequest, &Value) -> Result<String, String> + Send + Sync>;
+
 /// The queue: one running job, the rest in submit order.
 pub struct Service {
     inner: Mutex<Inner>,
     cap: usize,
     cache: IndicatorCache,
+    recorder: Option<Recorder>,
 }
 
 /// `OCD_BACKTEST_MEMORY_MB` or the 192 MB default. Read at call time, like
@@ -229,7 +257,15 @@ impl Service {
             inner: Mutex::new(Inner::default()),
             cap,
             cache: IndicatorCache::default(),
+            recorder: None,
         }
+    }
+
+    /// Installs the writer of 56.8; a test that only checks the engine runs
+    /// without one.
+    pub fn with_recorder(mut self, recorder: Recorder) -> Self {
+        self.recorder = Some(recorder);
+        self
     }
 
     pub fn cap(&self) -> usize {
@@ -270,6 +306,8 @@ impl Service {
             finished_at: None,
             error: None,
             report: None,
+            run: None,
+            record_error: None,
             signals: Arc::new(Signals::default()),
         });
         Ok(id)
@@ -330,13 +368,23 @@ impl Service {
         Some(taken)
     }
 
-    fn finish(&self, id: &str, result: Result<(Value, bool), String>) {
-        let mut inner = self.inner.lock().expect("backtest queue lock");
+    fn finish(
+        &self,
+        id: &str,
+        result: Result<(Value, bool), String>,
+        recorded: Option<Result<String, String>>,
+    ) {
+        let mut inner = self.lock();
         inner.running = None;
         let Some(job) = inner.jobs.iter_mut().find(|job| job.id == id) else {
             return;
         };
         job.finished_at = Some(crate::now_seconds());
+        match recorded {
+            Some(Ok(run)) => job.run = Some(run),
+            Some(Err(error)) => job.record_error = Some(error),
+            None => {}
+        }
         match result {
             Ok((report, cancelled)) => {
                 job.state = if cancelled {
@@ -385,6 +433,10 @@ impl Service {
             // and handed to the host as a column. An id with no fixture case
             // falls through to the strategy's own `c.ta`, which is why this is
             // an error only when the strategy reads it.
+            // The record keeps the descriptor the client posted, not the
+            // computed columns `prefill_indicators` swaps in: a re-run must
+            // take the same path, and a year of columns is not a record.
+            let requested = request.config.get("indicators").cloned();
             let cache_ptr = &self.cache;
             let cap = self.cap;
             // The prefill is inside the guard too: a panic in a malformed
@@ -401,7 +453,34 @@ impl Service {
                     .unwrap_or_else(|| "strategy host panicked".to_string());
                 Err(format!("panic: {message}"))
             });
-            self.finish(&id, result);
+            let recorded = match &result {
+                // A cancelled pass is a partial result, not an experiment worth
+                // reproducing; only a completed run is recorded.
+                Ok((report, false)) => {
+                    if let Some(requested) = requested {
+                        request.config["indicators"] = requested;
+                    }
+                    // The recorder shells out to git; a panic in it must not
+                    // wedge the single worker slot, so it is guarded too.
+                    self.recorder.as_ref().map(|recorder| {
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            recorder(&request, report)
+                        }))
+                        .unwrap_or_else(|panic| {
+                            Err(format!(
+                                "the recorder panicked: {}",
+                                panic
+                                    .downcast_ref::<&str>()
+                                    .copied()
+                                    .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+                                    .unwrap_or("unknown")
+                            ))
+                        })
+                    })
+                }
+                _ => None,
+            };
+            self.finish(&id, result, recorded);
         }
     }
 
@@ -549,8 +628,8 @@ pub fn evaluate(
     // `OCD_BACKTEST_MEMORY_MB` raises both and there is one policy, not two.
     runtime.set_memory_limit(cap);
     // A loop that never calls the context back cannot be stopped by the host's
-    // fuel counter; QuickJS's interrupt handler can, and it is also what makes
-    // a cancel land in a busy step.
+    // fuel counter or by the progress tick; QuickJS's interrupt handler can,
+    // and it is also what makes a cancel land in a busy step.
     let watchdog = signals.clone();
     let deadline = crate::now_seconds() + JOB_DEADLINE_SECS as i64;
     runtime.set_interrupt_handler(Some(Box::new(move || {
@@ -621,16 +700,7 @@ pub async fn submit(
     let id = state
         .backtest()
         .submit(request)
-        .map_err(|refused| match refused {
-            Refused::TooBig { .. } => ApiError::new(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "job_too_large",
-                refused.to_string(),
-            ),
-            Refused::NoSteps => {
-                ApiError::new(StatusCode::BAD_REQUEST, "no_steps", refused.to_string())
-            }
-        })?;
+        .map_err(|refused| refused.api_error())?;
     Ok(Json(json!({ "id": id })))
 }
 
@@ -774,7 +844,6 @@ mod tests {
                 },
                 "seed": 1
             }),
-            source_hash: None,
         }
     }
 
@@ -808,7 +877,7 @@ mod tests {
         let (id, _, _, _) = service.take().expect("first job");
         assert!(service.take().is_none(), "one running job, the rest queued");
         assert_eq!(service.get(&id).unwrap().state, State::Running);
-        service.finish(&id, Ok((json!({ "ok": true }), false)));
+        service.finish(&id, Ok((json!({ "ok": true }), false)), None);
         let (second, _, _, _) = service.take().expect("second job");
         assert_ne!(second, id);
     }
@@ -1062,6 +1131,95 @@ mod tests {
             report["logs"].as_array().unwrap().len(),
             RUN_LOG_LINES as usize,
             "the box caps the log, not the posted config"
+        );
+    }
+
+    /// The 56.8 promise: a run's record re-runs to the same result hash.
+    #[test]
+    fn a_recorded_run_reruns_to_the_same_result_hash() {
+        let scratch = std::env::temp_dir().join(format!("ocd-rerun-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        let store = crate::experiments::Store::new(&scratch);
+        let recorder_store = store.clone();
+        let service = Service::new(DEFAULT_MEMORY_CAP).with_recorder(Arc::new(
+            move |request: &JobRequest, report: &Value| recorder_store.record(request, report),
+        ));
+
+        let id = service.submit(request(40, OPEN_ONCE)).unwrap();
+        service.run_pending();
+        assert_eq!(service.get(&id).unwrap().state, State::Done);
+        let runs = store.list();
+        assert_eq!(runs.len(), 1, "a finished job writes one record");
+        let first = runs[0]["resultHash"].as_str().unwrap().to_owned();
+        let run_id = runs[0]["id"].as_str().unwrap().to_owned();
+        assert_eq!(
+            service.get(&id).unwrap().run.as_deref(),
+            Some(run_id.as_str()),
+            "the job names the record it wrote"
+        );
+
+        // The recorded request goes back through the queue unchanged.
+        let again = store.rerun(&run_id).expect("rerun");
+        let second = service.submit(again).unwrap();
+        service.run_pending();
+        assert_eq!(service.get(&second).unwrap().state, State::Done);
+        let runs = store.list();
+        assert_eq!(runs.len(), 2, "the rerun wrote a second record");
+        for run in &runs {
+            assert_eq!(run["resultHash"].as_str().unwrap(), first, "same numbers");
+        }
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[tokio::test]
+    async fn a_run_imports_into_the_journal_once_with_its_source_and_run_id() {
+        let pool = crate::db::open_memory().await.expect("db");
+        let run = json!({
+            "config": {
+                "spec": { "tickSize": 0.00001, "contractSize": 100000.0 },
+                "costs": { "commissionPerLot": 2.0 },
+            },
+            "trades": [{
+                "symbol": "EURUSD", "side": "long", "lots": 0.5,
+                "entry": 1.1, "exit": 1.106, "openedAt": 100, "closedAt": 200,
+                "mfe": 0.008, "mae": 0.002,
+            }, {
+                "symbol": "EURUSD", "side": "long", "lots": 0.0,
+                "entry": 1.1, "exit": 1.106, "openedAt": 100, "closedAt": 200,
+            }],
+        });
+        let written = crate::experiments::import(&pool, "run9", "acc", &run)
+            .await
+            .expect("import");
+        assert_eq!(written, 1);
+        assert_eq!(
+            crate::experiments::import(&pool, "run9", "acc", &run)
+                .await
+                .expect("second import"),
+            0,
+            "re-importing is a no-op"
+        );
+        let (source, run_id, net, entry, commission, mfe): (String, String, f64, i64, f64, i64) =
+            sqlx::query_as("SELECT source, run_id, net, entry_avg, commission, mfe FROM trades")
+                .fetch_one(&pool)
+                .await
+                .expect("row");
+        assert_eq!(source, "backtest");
+        assert_eq!(run_id, "run9");
+        assert_eq!(entry, 110_000);
+        assert!((net - (0.006 * 0.5 * 100_000.0 - 2.0 * 0.5)).abs() < 1e-9);
+        assert!(
+            (commission + 1.0).abs() < 1e-9,
+            "the journal stores costs as negative numbers"
+        );
+        assert_eq!(mfe, 800, "MAE/MFE are the schema's integer ticks");
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM trades")
+                .fetch_one(&pool)
+                .await
+                .expect("count"),
+            1,
+            "a zero-lot slice is not a trade"
         );
     }
 

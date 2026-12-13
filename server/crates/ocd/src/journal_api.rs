@@ -39,7 +39,7 @@ fn conflict(message: &'static str) -> ApiError {
 const TRADE_COLUMNS: &str = "id, account_id, symbol, side, opened_at, closed_at, status, \
      tick_size, lots_total, entry_avg, exit_avg, initial_stop, initial_take, risk_amount, \
      gross, commission, swap, net, r_multiple, mae, mfe, pending_context, session, weekday, \
-     setup, rating, starred, source, close_time_unknown, created_at, updated_at";
+     setup, rating, starred, source, run_id, close_time_unknown, created_at, updated_at";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -75,6 +75,8 @@ pub struct TradeView {
     pub rating: Option<i64>,
     pub starred: bool,
     pub source: String,
+    /// The recorded run a `source=backtest` trade came from (56.8).
+    pub run_id: Option<String>,
     pub close_time_unknown: bool,
     pub created_at: i64,
     pub updated_at: i64,
@@ -193,6 +195,7 @@ fn trade_view(row: &sqlx::sqlite::SqliteRow, tick: f64) -> TradeView {
         rating: row.get("rating"),
         starred: row.get::<i64, _>("starred") != 0,
         source: row.get("source"),
+        run_id: row.get("run_id"),
         close_time_unknown: row.get::<i64, _>("close_time_unknown") != 0,
         created_at: row.get("created_at"),
         updated_at: row.get("updated_at"),
@@ -251,6 +254,8 @@ pub struct TradeQuery {
     /// `win`, `loss` or `be`.
     pub result: Option<String>,
     pub source: Option<String>,
+    /// One recorded run's trades (56.8), `?run=run1700000000`.
+    pub run: Option<String>,
     pub setup: Option<String>,
     pub starred: Option<bool>,
     pub limit: Option<i64>,
@@ -312,6 +317,10 @@ pub(crate) fn where_of(query: &TradeQuery) -> Result<(String, Vec<String>), ApiE
     if let Some(symbol) = &query.symbol {
         clauses.push("symbol = ?".to_owned());
         binds.push(symbol.clone());
+    }
+    if let Some(run) = &query.run {
+        clauses.push("run_id = ?".to_owned());
+        binds.push(run.clone());
     }
     if let Some(tag) = &query.tag {
         clauses.push(

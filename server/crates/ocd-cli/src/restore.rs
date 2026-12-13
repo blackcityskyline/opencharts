@@ -161,6 +161,40 @@ pub fn restore(options: &Options) -> Result<Report, RestoreError> {
         files += 1;
     }
 
+    // The experiment repository is one tar (56.8). Unpack it to a staging
+    // directory and move it into place, so a failed extraction never leaves a
+    // half repository that git would trust.
+    if let Some(entry) = manifest.lab.first() {
+        let archive = options.snapshot.join(&entry.name);
+        let staging = options.to.join("lab.partial");
+        let _ = fs::remove_dir_all(&staging);
+        fs::create_dir_all(&staging)?;
+        let status = std::process::Command::new("tar")
+            .arg("-xf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&staging)
+            .status()
+            .map_err(|failure| RestoreError::Format(format!("tar is not runnable: {failure}")))?;
+        if !status.success() {
+            return Err(RestoreError::Format(
+                "tar failed on the experiment repository".to_owned(),
+            ));
+        }
+        let packed = staging.join("lab");
+        if !packed.is_dir() {
+            return Err(RestoreError::Format(
+                "the lab archive has no `lab/`".to_owned(),
+            ));
+        }
+        let target = options.to.join("lab");
+        if target.exists() {
+            fs::remove_dir_all(&target)?;
+        }
+        fs::rename(&packed, &target)?;
+        let _ = fs::remove_dir_all(&staging);
+    }
+
     let mut attachments = 0;
     for attachment in &manifest.attachments {
         let sealed = options.store.join(&attachment.sha256);
@@ -184,7 +218,7 @@ pub fn restore(options: &Options) -> Result<Report, RestoreError> {
 /// Read the snapshot and the store without writing anything.
 pub fn verify(snapshot: &Path, store: Option<&Path>) -> Result<VerifyReport, RestoreError> {
     let manifest = manifest_at(snapshot)?;
-    for file in &manifest.files {
+    for file in manifest.files.iter().chain(manifest.lab.iter()) {
         let path = snapshot.join(&file.name);
         let found = backup::hash_of(
             &fs::read(&path)
@@ -244,7 +278,12 @@ fn manifest_at(snapshot: &Path) -> Result<Manifest, RestoreError> {
             "the manifest lists no database".to_owned(),
         ));
     }
-    for file in manifest.files.iter().chain(manifest.attachments.iter()) {
+    for file in manifest
+        .files
+        .iter()
+        .chain(manifest.attachments.iter())
+        .chain(manifest.lab.iter())
+    {
         if !backup::valid_entry(&file.name, &file.sha256) {
             return Err(RestoreError::Format(format!(
                 "`{}` is not a file a restore writes",

@@ -19,6 +19,7 @@ pub mod config;
 pub mod costs;
 pub mod ctrader;
 pub mod db;
+pub mod experiments;
 pub mod fixture;
 pub mod journal;
 pub mod journal_api;
@@ -171,6 +172,8 @@ pub struct AppState {
     archive: Arc<archive::ArchiveService>,
     /// The backtest queue and its one running job (56.7).
     backtest: Arc<backtest::Service>,
+    /// The experiment records, one git repository under `/data/lab` (56.8).
+    lab: experiments::Store,
     /// `OCD_SESSIONS`, before the kv override is applied at read time.
     sessions: oc_core::sessions::Sessions,
     /// `None` until `main` opens `OCD_MASTER_KEY_FILE` (39.1).
@@ -306,7 +309,23 @@ impl AppState {
             archive: Arc::new(archive::ArchiveService::new(
                 archive::BackfillConfig::default(),
             )),
-            backtest: Arc::new(backtest::Service::new(backtest::memory_cap_from_env())),
+            backtest: {
+                // A test binary never writes the real `/data/lab`: a release
+                // build (the box) records by default, a debug build opts in
+                // with `OCD_LAB_DIR`, which is also what the tests set.
+                let service = backtest::Service::new(backtest::memory_cap_from_env());
+                let recording = std::env::var("OCD_LAB_DIR").is_ok() || !cfg!(debug_assertions);
+                let service = if recording {
+                    let lab = experiments::Store::from_env();
+                    let recorder: backtest::Recorder =
+                        Arc::new(move |request, report| lab.record(request, report));
+                    service.with_recorder(recorder)
+                } else {
+                    service
+                };
+                Arc::new(service)
+            },
+            lab: experiments::Store::from_env(),
             sessions: oc_core::sessions::Sessions::defaults(),
             secrets: None,
             adapters: None,
@@ -326,6 +345,11 @@ impl AppState {
     /// The backtest queue (56.7).
     pub fn backtest(&self) -> Arc<backtest::Service> {
         self.backtest.clone()
+    }
+
+    /// The experiment record repository (56.8).
+    pub fn lab(&self) -> experiments::Store {
+        self.lab.clone()
     }
 
     pub fn paper(&self) -> paper::PaperDesk {

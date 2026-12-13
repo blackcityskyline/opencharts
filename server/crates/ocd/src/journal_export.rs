@@ -411,6 +411,7 @@ pub async fn export(
         side: None,
         result: None,
         source: None,
+        run: None,
         setup: None,
         starred: None,
         limit: None,

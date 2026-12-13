@@ -210,6 +210,11 @@ describe("strategy api (56.5)", () => {
     expect(report.account.positions.length).toBe(1);
     expect(report.account.positions[0]!.lots).toBeCloseTo(0.5, 10);
     expect(report.account.balance).toBeCloseTo(10_275, 6);
+    // The closed slice is on the report for the journal (56.8).
+    expect(report.trades.length).toBe(1);
+    expect(report.trades[0]).toMatchObject({ symbol: "EURUSD", side: "long", lots: 0.5 });
+    expect(report.trades[0]!.entry).toBeCloseTo(report.fills[0]!.price, 10);
+    expect(report.trades[0]!.exit).toBeCloseTo(report.fills[1]!.price, 10);
   });
 
   it("refuses a close fraction outside (0, 1]", () => {

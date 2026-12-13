@@ -164,7 +164,35 @@ its own HTML 413, not by the API envelope. `/backtest` gets its own token scope
 (`read` to look, `journal` to start or cancel) so the trading gate does not
 apply: a backtest touches no account.
 
-`oc-core/tests/properties.rs` adds the statements a table cannot:`oc-core/tests/properties.rs` adds the statements a table cannot: a size never
+### Experiment records (56.8)
+
+A finished run is written to `runs/<id>/run.json`, `runs/<id>/trades.json` and a
+small `runs/<id>/summary.json` (the list's view) under `OCD_LAB_DIR`
+(`/data/lab`), and the whole directory is a git repository: each write is a
+commit, so a strategy edit is history and a run's exact source,
+config and result hash can be read back forever. Strategies are files in
+`strategies/<name>.js`; saving identical bytes does not commit. The record keeps
+the submitted config verbatim, including its `steps` — that is what makes a
+re-run reproduce the same numbers — which also means the repository grows by the
+data of every run (`ponytail:` embed; archive references when runs get big).
+
+`GET /api/backtest/runs` lists records newest first without their config,
+`GET /api/backtest/runs/{id}` adds the config and the trade list,
+`POST /api/backtest/runs/{id}/rerun` queues the recorded source and config
+again, and `POST /api/backtest/runs/{id}/journal` copies its closed trades into
+the journal with `source='backtest'` and `run_id` set; a second import is a
+no-op through the `(account, external_ref)` index. `GET
+/api/journal/trades?run=<id>` lists exactly those rows. `PUT`/`GET
+/api/backtest/strategies/{name}` read and commit a strategy file. A cancelled
+pass is not recorded: a partial result is not an experiment.
+
+The repository is part of the backup snapshot: `backup create` packs `lab/`
+(history included) into one `lab.tar` in the snapshot, the laptop's pull fetches
+it like any other snapshot file, and a restore unpacks it under the data
+directory. The tar needs the `tar` binary on the box and the laptop. `POST /backtest/jobs` and the runs routes share their token
+scope — `read` to look, `journal` to write — and never the trading gate.
+
+`oc-core/tests/properties.rs` adds the statements a table cannot: a size never
 risks more than the budget, the manager never closes more than the position
 holds, a stop only moves toward profit, and session windows advance across a
 DST change. `proptest` is a dev-dependency of `oc-core` alone. The stop property

@@ -76,7 +76,12 @@ pub struct Manifest {
     pub with_archive: bool,
     pub files: Vec<FileEntry>,
     /// `attachments/yyyy/mm/<id>.<ext>` and its hash; not copied here.
+    #[serde(default)]
     pub attachments: Vec<FileEntry>,
+    /// `lab.tar`: the experiment repository, history included (56.8). Empty
+    /// when the box never ran a backtest.
+    #[serde(default)]
+    pub lab: Vec<FileEntry>,
     /// The databases only; attachments count toward the pull, not the box.
     pub bytes: u64,
 }
@@ -174,7 +179,10 @@ async fn write(
             .await?;
     pool.close().await;
 
-    let bytes = fs::metadata(&copy)?.len();
+    // One file for the whole repository: a pull copies one file per ssh
+    // command, and a git repo is many loose objects.
+    let lab = pack_lab(data_dir, dir)?;
+    let bytes = fs::metadata(&copy)?.len() + lab.iter().map(|entry| entry.bytes).sum::<u64>();
     let files = vec![FileEntry {
         name: name.to_owned(),
         bytes,
@@ -204,12 +212,39 @@ async fn write(
         bytes,
         files,
         attachments,
+        lab,
     };
     fs::write(
         dir.join("manifest.json"),
         serde_json::to_vec_pretty(&manifest).expect("the manifest serialises"),
     )?;
     Ok(manifest)
+}
+
+/// Packs `lab/` into the snapshot as one tar, or nothing when there is no
+/// repository yet.
+fn pack_lab(data_dir: &Path, dir: &Path) -> Result<Vec<FileEntry>, BackupError> {
+    let lab = data_dir.join("lab");
+    if !lab.is_dir() {
+        return Ok(Vec::new());
+    }
+    let archive = dir.join("lab.tar");
+    let status = std::process::Command::new("tar")
+        .arg("-cf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(data_dir)
+        .arg("lab")
+        .status()
+        .map_err(|failure| error(format!("tar is not runnable: {failure}")))?;
+    if !status.success() {
+        return Err(error("tar failed on the experiment repository"));
+    }
+    Ok(vec![FileEntry {
+        bytes: fs::metadata(&archive)?.len(),
+        sha256: hash(&archive)?,
+        name: "lab.tar".to_owned(),
+    }])
 }
 
 /// One connection to an existing file: `create_if_missing` stays off, so a

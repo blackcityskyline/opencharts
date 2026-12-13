@@ -92,7 +92,11 @@ pub struct Manifest {
     pub ocd_version: String,
     pub with_archive: bool,
     pub files: Vec<FileEntry>,
+    #[serde(default)]
     pub attachments: Vec<FileEntry>,
+    /// `lab.tar`: the experiment repository of 56.8, history included.
+    #[serde(default)]
+    pub lab: Vec<FileEntry>,
     pub bytes: u64,
 }
 
@@ -209,7 +213,12 @@ pub fn pull(options: &Options) -> Result<Outcome, PullError> {
             manifest.created_at
         )));
     }
-    for file in manifest.files.iter().chain(manifest.attachments.iter()) {
+    for file in manifest
+        .files
+        .iter()
+        .chain(manifest.attachments.iter())
+        .chain(manifest.lab.iter())
+    {
         if !valid_entry(&file.name, &file.sha256) {
             return Err(PullError::Protocol(format!(
                 "`{}` is not a file this tool writes",
@@ -232,6 +241,20 @@ pub fn pull(options: &Options) -> Result<Outcome, PullError> {
         // by finding it missing (or by checking the hash).
         let bytes = options.ssh.cat(&format!("{remote}/{}", file.name))?;
         write_verified(&local, &bytes, &file.sha256, &file.name)?;
+        fetched += 1;
+    }
+
+    // The experiment repository is one archive in the snapshot, so it moves
+    // like a database file: one `cat` per snapshot (56.8).
+    let lab_dir = options.local.join(&manifest.created_at);
+    for entry in &manifest.lab {
+        let local = lab_dir.join(&entry.name);
+        if already(&local, &entry.sha256)? {
+            skipped += 1;
+            continue;
+        }
+        let bytes = options.ssh.cat(&format!("{remote}/{}", entry.name))?;
+        write_verified(&local, &bytes, &entry.sha256, &entry.name)?;
         fetched += 1;
     }
 

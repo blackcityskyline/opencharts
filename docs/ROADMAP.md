@@ -2373,7 +2373,7 @@ honestly; every run is a reproducible record. Indicators and strategies are writ
   and peak memory, as numbers. Tests: accelerator output equals the JS output on the shared
   fixtures to a stated tolerance; a job over the memory cap is refused before it starts;
   cancel stops within one chunk. — `feat(ocd): backtest runner with queue and accelerators`
-- [ ] **56.8** Experiment records. Each run writes `lab/runs/<id>/run.json` (strategy file hash
+- [x] **56.8** Experiment records. Each run writes `lab/runs/<id>/run.json` (strategy file hash
   and source, parameters, symbols, period, step size, cost model and spread mode, seed, `ocd`
   version, data range references, result summary) and the trade list. Strategies are files
   `lab/strategies/<name>.js` in a git repository under `/data/lab` that the server commits to

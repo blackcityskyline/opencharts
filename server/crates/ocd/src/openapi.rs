@@ -25,9 +25,9 @@ use utoipa::ToSchema;
 
 use crate::{
     accounts, alerts, api_tokens, archive, audit, auth, backtest, backup, calendar, capabilities,
-    costs, journal_api, journal_attachments, journal_export, journal_import, kv, lab_api, market,
-    mcp, notifier, oauth, proxies, sources, stats, trading, trading_api, ui_bridge, webpush, ws,
-    AppState,
+    costs, experiments, journal_api, journal_attachments, journal_export, journal_import, kv,
+    lab_api, market, mcp, notifier, oauth, proxies, sources, stats, trading, trading_api,
+    ui_bridge, webpush, ws, AppState,
 };
 
 pub struct ApiRoute {
@@ -394,6 +394,60 @@ pub fn protected_routes() -> Vec<ApiRoute> {
             summary: "Cancel a queued or running backtest",
             query: &[],
             body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/backtest/runs",
+            mount: || get(experiments::list),
+            summary: "Recorded experiments, newest first",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/backtest/runs/{id}",
+            mount: || get(experiments::get),
+            summary: "One experiment record with its trade list",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/backtest/runs/{id}/rerun",
+            mount: || post(experiments::rerun),
+            summary: "Queue the recorded run again",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/backtest/runs/{id}/journal",
+            mount: || post(experiments::journal),
+            summary: "Copy a run's trades into the journal as source=backtest",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/backtest/strategies/{name}",
+            mount: || get(experiments::strategy),
+            summary: "A strategy file from the lab repository",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::PUT,
+            path: "/backtest/strategies/{name}",
+            mount: || put(experiments::save_strategy),
+            summary: "Save a strategy file and commit the edit",
+            query: &[],
+            body: true,
             public: false,
         },
         ApiRoute {

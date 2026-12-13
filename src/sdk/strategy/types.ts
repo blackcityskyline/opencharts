@@ -233,6 +233,8 @@ export interface PortStep {
 export interface StrategyExecutionPort {
   /** Intents queued at the previous step; called with the next step's data. */
   submit(intents: readonly Intent[], step: StrategyStep): PortStep;
+  /** Closed trades so far, when the port keeps them. */
+  closedTrades?(): readonly StrategyTrade[];
   /** Optional: the port's own state, for the run snapshot of test 8. */
   exportState?(): unknown;
   importState?(state: unknown): void;
@@ -306,6 +308,17 @@ export interface StrategyMarker {
   text?: string;
 }
 
+/** One position slice closed during a run, for the journal (56.8). */
+export interface StrategyTrade {
+  symbol: string;
+  side: "long" | "short";
+  lots: number;
+  entry: number;
+  exit: number;
+  openedAt: number;
+  closedAt: number;
+}
+
 export interface StrategyReport {
   ok: boolean;
   events: OrderEvent[];
@@ -313,6 +326,8 @@ export interface StrategyReport {
   orders: StrategyOrder[];
   /** Every fill the port reported, for a report or a chart. */
   fills: Array<{ time: number; orderId: string; positionId?: string; price: number; lots: number }>;
+  /** The trades the port closed, for the journal and the report (56.8). */
+  trades: StrategyTrade[];
   account: StrategyAccount;
   logs: string[];
   plots: Record<string, StrategyPoint[]>;
