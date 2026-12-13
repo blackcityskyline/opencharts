@@ -227,14 +227,14 @@ export function ChartToolbar({
               symbolInfo?.tickSize ? String(symbolInfo.tickSize).split(".")[1]?.length || 2 : 5,
             )}
           </span>
-          <span className="text-muted-foreground text-[10px] font-medium">/</span>
+          <span className="text-muted-foreground text-xs font-medium">/</span>
           <span className="inline-flex items-center gap-1 px-1 md:px-1.5 py-0.5 rounded bg-sell/15 text-sell font-mono font-bold text-[12px] md:text-[13px] tabular-nums tracking-tight">
             {formatNumber(
               tick.ask,
               symbolInfo?.tickSize ? String(symbolInfo.tickSize).split(".")[1]?.length || 2 : 5,
             )}
           </span>
-          <span className="text-muted-foreground text-[10px] font-medium ml-0.5 hidden md:inline">
+          <span className="text-muted-foreground text-xs font-medium ml-0.5 hidden md:inline">
             Sprd: {spread}
           </span>
         </div>
@@ -655,7 +655,7 @@ export function ToolButton({
       onClick={onClick}
       title={tooltip}
       className={cn(
-        "px-1.5 py-1 rounded",
+        "min-h-6 px-1.5 py-1 rounded",
         active ? "bg-primary/20 text-primary" : "hover:bg-secondary text-muted-foreground",
       )}
     >
@@ -704,7 +704,7 @@ function PluginsDropdown({
         onClick={() => setOpen((v) => !v)}
         title="Chart Plugins"
         className={cn(
-          "flex items-center gap-1 px-1.5 py-1 rounded",
+          "flex min-h-6 items-center gap-1 px-1.5 py-1 rounded",
           isActive ? "bg-primary/20 text-primary" : "hover:bg-secondary text-muted-foreground",
         )}
       >
@@ -846,7 +846,7 @@ function DrawingToolsDropdown({
         onClick={() => setOpen((v) => !v)}
         title="Drawing Tools"
         className={cn(
-          "px-1.5 py-1 rounded",
+          "min-h-6 px-1.5 py-1 rounded",
           isActive ? "bg-primary/20 text-primary" : "hover:bg-secondary text-muted-foreground",
         )}
       >

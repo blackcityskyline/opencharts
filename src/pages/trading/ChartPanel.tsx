@@ -1057,7 +1057,7 @@ function BidAskRow({ tick, pipDigits }: { tick: TickData; pipDigits: number }) {
   const live = Number.isFinite(tick.bid) && Number.isFinite(tick.ask) && tick.bid > 0 && tick.ask > 0;
   const spread = live ? ((tick.ask - tick.bid) * 10 ** pipDigits).toFixed(1) : "—";
   return (
-    <div className="flex items-center gap-2 text-[10px] font-mono">
+    <div className="flex items-center gap-2 text-xs font-mono">
       <span className="text-muted-foreground/50">Bid</span>
       <span className="text-[hsl(var(--buy))] opacity-80">
         {live ? tick.bid.toFixed(pipDigits) : "—"}
@@ -1098,7 +1098,7 @@ export function ChartLegendHeader({
 }) {
   return (
     <div className="absolute top-2 left-3 z-10 pointer-events-none select-none" data-chart-legend-header>
-      <div className="flex items-center gap-2 text-[11px] font-mono leading-none mb-1">
+      <div className="flex items-center gap-2 text-xs font-mono leading-none mb-1">
         <span className="text-foreground font-bold text-[13px] tracking-tight">
           {selectedSymbol}
         </span>
@@ -1119,7 +1119,7 @@ export function ChartLegendHeader({
             title="News overlay settings"
             aria-label="News settings"
             className={cn(
-              "pointer-events-auto flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors",
+              "pointer-events-auto flex min-h-6 items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium transition-colors",
               news.enabled
                 ? "bg-red-500/15 text-red-400 hover:bg-red-500/25"
                 : "text-muted-foreground hover:bg-secondary hover:text-foreground",

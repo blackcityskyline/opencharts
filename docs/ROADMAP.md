@@ -2754,7 +2754,7 @@ one list; no new key handler outside the registry. `ChartPanel.tsx` changes stay
   below the desktop breakpoint the watchlist opens as a drawer (the audit found it missing at 390 px). Tests on the
   real shell: zen hides and restores, a persisted state survives reload, the drawer opens at 390 px and lists the
   watchlist. — `feat(ui): hideable panels, zen mode, watchlist drawer on narrow screens`
-- [ ] **61.3** Size floor. Text is at least 12 px everywhere except tick labels on the axis; mouse targets at least
+- [x] **61.3** Size floor. Text is at least 12 px everywhere except tick labels on the axis; mouse targets at least
   24 px high (touch 40 px) for anything the user clicks more than once a day: timeframe, symbol, tools, order buttons,
   panel tabs; list rows may stay compact when the whole row is the target. Counted by a Playwright test over the
   eight screens of 33.1 with the numbers stored in `docs/diagnostics/ui-floor.json`: **no screen may get worse**, the

@@ -1,0 +1,68 @@
+{
+  "note": "docs/ROADMAP.md \u2192 61.3. Last measured numbers of the size-floor counter per screen of the 33.1 audit and per viewport. A screen may only go down: the e2e spec fails on any increase, and `UPDATE_UI_FLOOR=1 npx playwright test e2e/ui-floor.spec.ts` rewrites this file after a deliberate improvement. `smallTargets` counts visible clickable elements shorter than `mouseMinTargetPx` (24) on the desktop viewport and `touchMinTargetPx` (40) at 390 px; `smallText` counts elements with their own text below `minTextPx` (12). Elements are counted only when they intersect the viewport, so the scrolling rows of screens 03 and 06 are bounded by the overlay, not by the list length (the 33.1 audit counted them in lists, 3436 and 6859). The 390 pass records four screens: the tool row (indicators, drawings, templates) is `min-[900px]`, so a phone cannot place an indicator and screens 02, 04, 05 and 07 have no narrow counterpart until the row moves into a mobile menu.",
+  "minTextPx": 12,
+  "mouseMinTargetPx": 24,
+  "touchMinTargetPx": 40,
+  "screens": {
+    "1440/01-empty": {
+      "targets": 28,
+      "smallTargets": 1,
+      "smallText": 3
+    },
+    "1440/02-chart-indicators": {
+      "targets": 62,
+      "smallTargets": 13,
+      "smallText": 26
+    },
+    "1440/04-indicator-settings": {
+      "targets": 72,
+      "smallTargets": 23,
+      "smallText": 30
+    },
+    "1440/05-add-alert": {
+      "targets": 70,
+      "smallTargets": 18,
+      "smallText": 34
+    },
+    "1440/03-symbol-search": {
+      "targets": 83,
+      "smallTargets": 20,
+      "smallText": 33
+    },
+    "1440/06-watchlist": {
+      "targets": 61,
+      "smallTargets": 18,
+      "smallText": 25
+    },
+    "1440/07-script": {
+      "targets": 87,
+      "smallTargets": 29,
+      "smallText": 45
+    },
+    "1440/08-chart-settings": {
+      "targets": 106,
+      "smallTargets": 38,
+      "smallText": 53
+    },
+    "390/01-empty": {
+      "targets": 28,
+      "smallTargets": 27,
+      "smallText": 14
+    },
+    "390/03-symbol-search": {
+      "targets": 46,
+      "smallTargets": 45,
+      "smallText": 21
+    },
+    "390/06-watchlist": {
+      "targets": 29,
+      "smallTargets": 28,
+      "smallText": 14
+    },
+    "390/08-chart-settings": {
+      "targets": 68,
+      "smallTargets": 65,
+      "smallText": 45
+    }
+  }
+}
