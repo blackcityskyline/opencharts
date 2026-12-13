@@ -79,6 +79,8 @@ pub struct StoredAccount {
     pub hypothesis: String,
     pub leverage: f64,
     pub cost_model: crate::lab::CostModel,
+    /// The cost profile this account trades on (56.2); empty reads `cost_model`.
+    pub cost_profile: String,
     pub limits: crate::lab::Limits,
     pub kind: String,
     pub status: String,
@@ -112,6 +114,7 @@ struct AccountRow {
     hypothesis: String,
     leverage: f64,
     cost_model: String,
+    cost_profile: String,
     limits: String,
     kind: String,
     status: String,
@@ -144,6 +147,7 @@ fn stored(row: AccountRow) -> StoredAccount {
             tracing::error!(%error, "the cost model of an account could not be read");
             Default::default()
         }),
+        cost_profile: row.cost_profile,
         limits: serde_json::from_str(&row.limits).unwrap_or_default(),
         kind: row.kind,
         status: row.status,
@@ -157,8 +161,8 @@ fn stored(row: AccountRow) -> StoredAccount {
 
 const COLUMNS: &str = "id, label, platform, mode, group_name, tags, policy_note, secret_id, \
                        trading_enabled, created_at, description, goal, hypothesis, leverage, \
-                       cost_model, limits, kind, status, status_reason, finished_at, period, \
-                       proxy_id, fallback_direct";
+                       cost_model, cost_profile, limits, kind, status, status_reason, finished_at, \
+                       period, proxy_id, fallback_direct";
 
 /// The wire shape: no `secret_id`, only whether one exists.
 #[derive(Serialize)]
@@ -180,6 +184,7 @@ pub struct AccountView {
     pub hypothesis: String,
     pub leverage: f64,
     pub cost_model: crate::lab::CostModel,
+    pub cost_profile: String,
     pub limits: crate::lab::Limits,
     pub kind: String,
     pub status: String,
@@ -224,6 +229,7 @@ impl From<StoredAccount> for AccountView {
             hypothesis: account.hypothesis,
             leverage: account.leverage,
             cost_model: account.cost_model,
+            cost_profile: account.cost_profile,
             limits: account.limits,
             kind: account.kind,
             status: account.status,
@@ -284,6 +290,9 @@ pub struct CreateBody {
     pub leverage: f64,
     #[serde(default)]
     pub cost_model: Option<crate::lab::CostModel>,
+    /// The cost profile of 56.2; empty means the account's own `costModel`.
+    #[serde(default)]
+    pub cost_profile: Option<String>,
     #[serde(default)]
     pub limits: Option<crate::lab::Limits>,
     #[serde(default)]
@@ -335,6 +344,10 @@ pub struct PatchBody {
     pub leverage: Option<f64>,
     #[serde(default)]
     pub cost_model: Option<crate::lab::CostModel>,
+    /// The cost profile of 56.2; omitted keeps, `""` goes back to the
+    /// account's own `costModel`.
+    #[serde(default)]
+    pub cost_profile: Option<String>,
     #[serde(default)]
     pub limits: Option<crate::lab::Limits>,
     #[serde(default)]
@@ -755,6 +768,8 @@ pub async fn create(
 
     let id = new_id();
     let cost_model = body.cost_model.clone().unwrap_or_default();
+    let cost_profile =
+        crate::costs::check_profile(&state, body.cost_profile.as_deref().unwrap_or("")).await?;
     let limits = body.limits.clone().unwrap_or_default();
     let kind = body.kind.clone().unwrap_or_else(|| "human".to_owned());
     let status = body.status.clone().unwrap_or_else(|| "active".to_owned());
@@ -781,8 +796,8 @@ pub async fn create(
     sqlx::query(
         "INSERT INTO accounts (id, label, platform, mode, group_name, tags, policy_note, \
          secret_id, trading_enabled, created_at, description, goal, hypothesis, leverage, \
-         cost_model, limits, kind, status, lab_owner) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         cost_model, cost_profile, limits, kind, status, lab_owner) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(body.label.trim())
@@ -799,6 +814,7 @@ pub async fn create(
     .bind(&body.hypothesis)
     .bind(body.leverage)
     .bind(serde_json::to_string(&cost_model).expect("cost model serialises"))
+    .bind(&cost_profile)
     .bind(serde_json::to_string(&limits).expect("limits serialise"))
     .bind(&kind)
     .bind(&status)
@@ -822,7 +838,12 @@ pub async fn create(
         auth.as_ref().map(|Extension(info)| info),
         "account.create",
         &id,
-        json!({ "label": body.label, "platform": body.platform, "mode": body.mode }),
+        json!({
+            "label": body.label,
+            "platform": body.platform,
+            "mode": body.mode,
+            "costProfile": cost_profile,
+        }),
         "ok",
     )
     .await;
@@ -847,6 +868,12 @@ pub async fn patch(
             "account_finished",
             "the account is finished and read-only",
         ));
+    }
+    // 56.2: the cost numbers an account reports are the owner's decision. A
+    // bearer token is an agent whose result those numbers move, so setting
+    // them (either field) needs the same password session as a route.
+    if body.cost_profile.is_some() || body.cost_model.is_some() {
+        crate::costs::session_only(auth.as_ref().map(|Extension(info)| info))?;
     }
     // The broker an account runs is fixed at creation: changing it here would
     // swap the adapter under existing positions, and would let a label decide
@@ -927,7 +954,17 @@ pub async fn patch(
     let goal = body.goal.unwrap_or(current.goal);
     let hypothesis = body.hypothesis.unwrap_or(current.hypothesis);
     let leverage = body.leverage.unwrap_or(current.leverage);
+    let cost_model_changed = body.cost_model.is_some();
     let cost_model = body.cost_model.unwrap_or(current.cost_model);
+    let cost_profile = match body.cost_profile {
+        Some(value) => crate::costs::check_profile(&state, &value).await?,
+        None => current.cost_profile.clone(),
+    };
+    if platform != "paper" && !cost_profile.is_empty() {
+        return Err(bad(
+            "`costProfile` applies to a paper account: a live account's costs are its broker's",
+        ));
+    }
     let limits = body.limits.unwrap_or(current.limits);
     let kind = body.kind.unwrap_or(current.kind);
     let status = body.status.unwrap_or(current.status);
@@ -936,8 +973,8 @@ pub async fn patch(
     sqlx::query(
         "UPDATE accounts SET label = ?, platform = ?, mode = ?, group_name = ?, tags = ?, \
          policy_note = ?, secret_id = ?, trading_enabled = ?, description = ?, goal = ?, \
-         hypothesis = ?, leverage = ?, cost_model = ?, limits = ?, kind = ?, status = ?, \
-         proxy_id = ?, fallback_direct = ? WHERE id = ?",
+         hypothesis = ?, leverage = ?, cost_model = ?, cost_profile = ?, limits = ?, \
+         kind = ?, status = ?, proxy_id = ?, fallback_direct = ? WHERE id = ?",
     )
     .bind(label.trim())
     .bind(platform.trim())
@@ -952,6 +989,7 @@ pub async fn patch(
     .bind(&hypothesis)
     .bind(leverage)
     .bind(serde_json::to_string(&cost_model).expect("cost model serialises"))
+    .bind(&cost_profile)
     .bind(serde_json::to_string(&limits).expect("limits serialise"))
     .bind(&kind)
     .bind(&status)
@@ -1002,6 +1040,8 @@ pub async fn patch(
             // password or the PIN (66.5).
             "proxyId": proxy_id,
             "fallbackDirect": fallback_direct,
+            "costProfile": cost_profile,
+            "costModelChanged": cost_model_changed,
         }),
         "ok",
     )

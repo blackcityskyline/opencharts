@@ -255,6 +255,94 @@ loaded (`PaperDesk::broker`) and when `PATCH /api/accounts/:id` changes it; the
 broker's JSON copy is only a snapshot. `costs` carries `#[serde(default)]`, so
 a broker stored before 52.3 loads with free fills.
 
+### Cost profiles (56.2)
+
+The feed brokers are data sources; the owner trades on a prop account, so their
+spreads are not the trading cost. A **cost profile** is a named set of numbers
+per symbol (or per class of symbols) and per **condition**: the typical spread
+in pips, `commissionPerLot`, `swap` and `slippagePips`. Classes are derived
+from the symbol id (`fx_major`, `fx_cross`, `metal`, `index`, `crypto`, `other`);
+a rule targets a terminal symbol (`EURUSD`, `ctrader:EURUSD`) or `class:<name>`.
+
+Conditions and the windows that define them, from kv `oc_costs` (defaults in
+the module):
+
+- `red_news` — a `high` calendar event for a currency in the symbol, from 5
+  minutes before to 15 minutes after (`redNewsBefore`/`redNewsAfter`);
+- `news` — any other impact, same window (`newsBefore`/`newsAfter`);
+- `rollover` — the nightly window, `20:55`–`21:05` UTC by default;
+- `session_open` — the first 15 minutes of a configured session (default
+  sessions, `oc_sessions`);
+- `normal` — everything else.
+
+Precedence is `red_news` > `news` > `rollover` > `session_open` > `normal`:
+a high-impact release outranks an ordinary item whose window also holds. An
+unreadable `oc_costs` logs and uses the defaults rather than stopping a report.
+
+Three sources, in this order:
+
+1. **recorded** — the spread the venue itself showed, from `spread_m1`
+   (one row per symbol per minute: `min`, `avg`, `max` in pips). The sampler
+   reads each streamed quote every 5 seconds and flushes the minute, so the
+   columns are samples, not a time-weighted mean. A quote that stopped arriving
+   (older than two sample intervals) is skipped: a dead feed never becomes the
+   cost of record. `ctrader` sources are the
+   owner's own account feed and record as themselves; every other venue is a
+   pure feed broker and is marked `proxy: 1` — a labelled stand-in, never a
+   silent substitute. A recorded minute older than 5 minutes is not used: it is
+   not what an order is about to pay.
+2. **profile** — the account's profile (`costProfile`), a symbol rule before a
+   class rule.
+3. **default** — the built-in per-class numbers (`Default (built-in)`,
+   `GET /api/costs/profiles` first row). They are `normal` plus a multiplier
+   for the widening conditions, labelled as not measured.
+
+A condition with no rule anywhere falls back to the symbol's `normal` rule and
+the answer says `fellBackTo: "normal"`. `GET /api/costs/spread?symbol=&profile=&at=`
+returns that decision: `condition`, `spreadPips`, `spreadSource`, `proxy`,
+`recordedAt`, `class`, `fellBackTo`, commission, swap and slippage.
+
+Statistics per condition never average mixed conditions, and never mix venues:
+`GET /api/costs/stats?symbol=&from=&to=` returns, for each condition with rows,
+the sample count, **median**, **90th percentile** (nearest rank), min and max of
+the per-minute `avg`. The owner's own recorded spreads and a pure feed broker's
+proxy rows never share a bucket: when a condition has only proxy rows the bucket
+reports them and `proxySamples == samples`, and when owner rows exist they set
+the bucket with the proxy rows excluded rather than averaged in. `GET /api/costs/coverage?symbol=&profile=&from=&to=`
+(31 days at most) returns `recorded`, `proxy`, `profile`, `profileFallback`
+(minutes where the profile had no row for the condition and used `normal`) and
+`default` minutes, plus the fractions of the whole period — a report of 56.9
+quotes that line per symbol.
+
+The profile endpoints are session-only and audited (`cost.profile_create`,
+`cost.profile_update`, `cost.profile_delete`); a profile an account still
+trades on cannot be deleted (`409`), because that would silently turn its costs
+into defaults. A rule with an unknown condition, a negative number, a duplicate
+target-and-condition or a target that is neither a symbol nor a known class is a
+`400`; a whole write commits or none of it does. A rule's spread of `0` means
+"keep the feed's own quote" — the paper broker then charges no explicit spread.
+
+An account picks a profile with `costProfile` on `POST /api/accounts` (paper
+accounts only: a live account's costs are its broker's) and
+`PATCH /api/accounts/{id}`; `""` means the account's own `costModel` of 52.3.
+Setting `costProfile` or `costModel` by `PATCH` is session-only, like a route
+change: an agent's bearer token may not lower the costs its own results are
+measured with, and both appear in the `account.update` audit detail.
+
+On each market order the profile's numbers are resolved for that symbol and
+time and set on the broker, so the fill pays them; a profile that cannot be
+resolved refuses the order rather than falling back to a free default, and the
+order result carries the `cost` it used (`spreadSource`, `proxy`,
+`fellBackTo`). The broker holds one cost set, so a later order on another
+symbol also changes what a resting order or an open position pays; the shared
+execution model of 56.6 gives each order and position its own snapshot, which
+is where this moves.
+
+`spread_m1` grows by 1 440 rows per symbol per day. Measured on this box's
+SQLite: **99 B/row** for 200 000 rows, so one symbol-year is about 52 MB and ten
+watched symbols about 0.5 GB/year. It is not pruned by this step; an archive
+budget (56.7) decides when it should be.
+
 ### The paper lab (52.1)
 
 A `platform: "paper"` account is a lab account. The starting balance, currency

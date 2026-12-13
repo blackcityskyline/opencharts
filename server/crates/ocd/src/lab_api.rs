@@ -304,6 +304,7 @@ pub async fn clone(
         hypothesis: source.hypothesis,
         leverage: source.leverage,
         cost_model: Some(source.cost_model),
+        cost_profile: Some(source.cost_profile),
         limits: Some(source.limits),
         kind: Some(source.kind),
         status: Some("active".to_owned()),

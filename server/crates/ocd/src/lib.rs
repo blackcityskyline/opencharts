@@ -15,6 +15,7 @@ pub mod candles;
 pub mod capabilities;
 pub mod captures;
 pub mod config;
+pub mod costs;
 pub mod ctrader;
 pub mod db;
 pub mod fixture;
@@ -232,6 +233,17 @@ impl TickBus {
         sender.send_replace(Some(tick));
         self.version
             .send_modify(|version| *version = version.wrapping_add(1));
+    }
+
+    /// Every symbol with a quote, for the spread sampler (56.2). The map only
+    /// holds symbols something asked for, so this is the watched set.
+    pub fn symbols(&self) -> Vec<String> {
+        self.latest
+            .lock()
+            .expect("tick bus lock")
+            .keys()
+            .cloned()
+            .collect()
     }
 
     pub fn latest(&self, symbol: &str) -> Option<Tick> {

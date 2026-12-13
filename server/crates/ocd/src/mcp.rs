@@ -1424,6 +1424,10 @@ async fn lab_create(state: &AppState, token: &TokenRow, args: &Value) -> Result<
             .map(serde_json::from_value)
             .transpose()
             .map_err(|error| bad(error.to_string()))?,
+        cost_profile: args
+            .get("costProfile")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
         limits: args
             .get("limits")
             .cloned()

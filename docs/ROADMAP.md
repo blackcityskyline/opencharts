@@ -2307,7 +2307,7 @@ honestly; every run is a reproducible record. Indicators and strategies are writ
   with `price=BA`, cTrader trendbars (bid) and tick data per quote type, Binance and Bybit book
   tickers (not historical). Record: what each returns, how far back, rate limits, size per symbol
   per year. No code in the product. — `docs(spikes): bid and ask history sources`
-- [ ] **56.2** Cost profiles instead of one spread model. The feed brokers (OANDA, Pepperstone) are
+- [x] **56.2** Cost profiles instead of one spread model. The feed brokers (OANDA, Pepperstone) are
   data sources only, the owner trades on prop accounts, so their spreads are not the trading
   costs. A **cost profile** is a named setting: per symbol (or class of symbols) the typical spread
   by **condition**, commission per lot, swap, slippage. Conditions: `normal`, `red_news` (the

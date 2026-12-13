@@ -358,7 +358,7 @@ pub(crate) async fn submit(
         take: body.take,
     };
     let (store, cell) = cell(state, account).await?;
-    let (result, events, snapshot, breach) = {
+    let (result, events, snapshot, breach, cost_used) = {
         let mut broker = cell.lock().await;
         // 52.1: the lab model's limits are checked once, here, in front of the
         // broker, so every order path (and the web UI) sees the same refusal.
@@ -369,6 +369,34 @@ pub(crate) async fn submit(
         let lab = crate::lab::account(&state.pool, account).await?;
         crate::lab::status(&lab).map_err(|breach| breach.api())?;
         broker.set_symbol_spec(&symbol, spec);
+        // 56.2: an account on a cost profile pays that profile's numbers for
+        // this order. A profile that cannot be resolved refuses the order: a
+        // silent fall back to a free default is a wrong number in a fill.
+        // ponytail: the broker holds one cost set, so a later order on another
+        // symbol also changes what a resting order or open position pays; the
+        // shared execution model of 56.6 gives every order and position its
+        // own snapshot.
+        let cost_used = if lab.cost_profile.is_empty() {
+            serde_json::Value::Null
+        } else {
+            let now = crate::now_seconds();
+            let cost = crate::costs::resolve(state, &lab.cost_profile, &symbol, now).await?;
+            broker.set_costs(oc_core::broker::CostModel {
+                spread: "fixed".to_owned(),
+                spread_pips: cost.spread_pips,
+                commission_per_lot: cost.commission_per_lot,
+                swap: cost.swap,
+                slippage_pips: cost.slippage_pips,
+            });
+            json!({
+                "profile": lab.cost_profile,
+                "condition": cost.condition,
+                "spreadPips": cost.spread_pips,
+                "spreadSource": cost.spread_source,
+                "proxy": cost.proxy,
+                "fellBackTo": cost.fell_back_to,
+            })
+        };
         // The newest quote is what a market order fills at; the tick bus may
         // have moved on since this broker last saw it.
         if let Some(tick) = state.ticks().latest(&symbol) {
@@ -379,9 +407,9 @@ pub(crate) async fn submit(
             Ok(()) => {
                 let result = broker.place(account, &intent, body.idempotency_key.trim());
                 let events = broker.events();
-                (Some(result), events, broker.clone(), None)
+                (Some(result), events, broker.clone(), None, cost_used)
             }
-            Err(breach) => (None, Vec::new(), broker.clone(), Some(breach)),
+            Err(breach) => (None, Vec::new(), broker.clone(), Some(breach), cost_used),
         }
     };
 
@@ -504,11 +532,12 @@ pub(crate) async fn submit(
             "key": body.idempotency_key,
             "order": ack.order_id,
             "client": client,
+            "cost": cost_used,
         }),
         "ok",
     )
     .await;
-    Ok(json!({ "order": ack }))
+    Ok(json!({ "order": ack, "cost": cost_used }))
 }
 
 #[derive(Deserialize)]
