@@ -110,6 +110,9 @@ function installServer(): FakeServer {
       ]);
     }
     if (url.endsWith("/api/sources/kinds")) return json(server.kinds);
+    // The Proxies section below the sources asks for its list; this suite does
+    // not exercise it.
+    if (url.endsWith("/api/proxies") && method === "GET") return json([]);
     if (url.endsWith("/api/sources") && method === "GET") return json(server.sources);
     if (url.endsWith("/api/sources") && method === "POST") {
       const created: FakeSource = {

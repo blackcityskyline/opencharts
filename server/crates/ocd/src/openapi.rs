@@ -26,7 +26,8 @@ use utoipa::ToSchema;
 use crate::{
     accounts, alerts, api_tokens, archive, audit, auth, backup, calendar, capabilities,
     journal_api, journal_attachments, journal_export, journal_import, kv, lab_api, market, mcp,
-    notifier, oauth, sources, stats, trading, trading_api, ui_bridge, webpush, ws, AppState,
+    notifier, oauth, proxies, sources, stats, trading, trading_api, ui_bridge, webpush, ws,
+    AppState,
 };
 
 pub struct ApiRoute {
@@ -150,6 +151,51 @@ pub fn protected_routes() -> Vec<ApiRoute> {
             summary: "Test a data source",
             query: &[],
             body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/proxies",
+            mount: || get(proxies::list),
+            summary: "List outbound proxy profiles",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/proxies",
+            mount: || post(proxies::create),
+            summary: "Add a proxy profile",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::PATCH,
+            path: "/proxies/{id}",
+            mount: || patch(proxies::patch),
+            summary: "Change a proxy profile or its password",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::DELETE,
+            path: "/proxies/{id}",
+            mount: || delete(proxies::remove),
+            summary: "Delete a proxy profile",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/proxies/{id}/test",
+            mount: || post(proxies::test),
+            summary: "Test a proxy against a target host",
+            query: &[],
+            body: true,
             public: false,
         },
         ApiRoute {

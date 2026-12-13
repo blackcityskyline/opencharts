@@ -13,6 +13,7 @@
 import { useEffect, useState } from "react";
 import { Loader2, Pencil, Plus, Trash2, Zap } from "lucide-react";
 
+import { ProxiesPanel } from "./ProxiesPanel.tsx";
 import {
   createSource,
   deleteSource,
@@ -512,6 +513,8 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
           </div>
         </div>
       )}
+
+      <ProxiesPanel baseUrl={baseUrl} />
     </div>
   );
 }

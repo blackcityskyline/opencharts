@@ -3063,7 +3063,7 @@ connection**; a proxy is chosen per source and per account, with a global defaul
 nothing falls back to a direct connection unless the owner said so, because for a trading connection a silent change of
 exit address can be an account-risk of its own. Priority: early, after 53.x (backups) and before the data providers of 63.
 
-- [ ] **66.1** Proxy profiles in the registry: `proxies(id, owner, name, kind, host, port, username, password_ref,
+- [x] **66.1** Proxy profiles in the registry: `proxies(id, owner, name, kind, host, port, username, password_ref,
   created_at)` with `kind` = `http` (CONNECT), `socks5`, `socks5h` (the name is resolved by the proxy, so no DNS leak);
   the password goes to the secrets store like any other secret and never appears in an API answer, a log, a URL in an error
   message or a diagnostics file. `/api/proxies` (list without secrets, create, update, delete, **test**), a Sources-tab

@@ -332,6 +332,23 @@ async fn a_forged_origin_cannot_write() {
         "same-origin writes pass"
     );
 
+    // PATCH is state-changing too: a forged origin never reaches the handler.
+    let forged_patch = with_headers(
+        request(
+            Method::PATCH,
+            "/api/proxies/does-not-exist",
+            Some(json!({ "name": "x" })),
+            Some(&token),
+        ),
+        &[
+            ("host", "192.168.1.10:3001"),
+            ("origin", "https://evil.example"),
+        ],
+    );
+    let response = call(&state, forged_patch).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(json_body(response).await["error"]["code"], "cross_origin");
+
     let no_origin = request(
         Method::PUT,
         "/api/kv/oc_test",

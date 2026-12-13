@@ -351,7 +351,7 @@ pub async fn me(Extension(auth): Extension<AuthInfo>) -> Json<serde_json::Value>
 pub async fn require_same_origin(request: Request, next: Next) -> Response {
     let state_changing = matches!(
         *request.method(),
-        Method::PUT | Method::POST | Method::DELETE
+        Method::PUT | Method::POST | Method::PATCH | Method::DELETE
     );
     if state_changing && cross_origin(request.headers()) {
         return ApiError::new(

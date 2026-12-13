@@ -38,6 +38,7 @@ pub mod oauth;
 pub mod openapi;
 pub mod paper;
 pub mod pricing;
+pub mod proxies;
 pub mod secrets;
 pub mod sessions;
 pub mod source;

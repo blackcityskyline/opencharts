@@ -89,7 +89,8 @@ async function failure(response: Response): Promise<Error> {
   }
 }
 
-async function call<T>(url: string, init?: RequestInit): Promise<T> {
+/** Shared with the other settings clients (proxies, 66.1). */
+export async function call<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, { credentials: "include", ...init });
   if (!response.ok) throw await failure(response);
   return (await response.json()) as T;
