@@ -19,10 +19,62 @@
 //! `server/fixtures/stepper/cases.json` is read by this module's tests and by
 //! `src/lib/stepper.ts`: one set of arithmetic, two languages.
 
+use chrono::{Datelike, Duration, NaiveDate, TimeZone, Timelike, Utc};
+use chrono_tz::Tz;
+
 use crate::stats::Bar;
 
 /// How many closed bars a stepper keeps unless told otherwise.
 pub const DEFAULT_LIMIT: usize = 500;
+
+/// Where the trading day opens (ROADMAP 56.4a). A forex or CFD day opens at
+/// 17:00 America/New_York, a futures day at 18:00, crypto at UTC midnight; the
+/// anchor also moves the H4/H12, daily, weekly and monthly buckets onto that
+/// open, so a replayed bar equals the broker's own bar across a DST change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Anchor {
+    /// Forex and CFD: 17:00 America/New_York, DST aware.
+    CalendarDay,
+    /// Futures: 18:00 America/New_York.
+    FuturesDay,
+    /// Crypto: UTC midnight.
+    UtcDay,
+}
+
+impl Anchor {
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "calendar_day" => Anchor::CalendarDay,
+            "futures_day" => Anchor::FuturesDay,
+            "utc_day" => Anchor::UtcDay,
+            _ => return None,
+        })
+    }
+
+    /// The anchor a symbol's category implies; a source may override it. The
+    /// TS twin `anchorForSymbol` must agree, or a browser replay and the
+    /// server runner would bucket the same symbol differently.
+    pub fn for_symbol(category: &str, source: Option<&str>) -> Self {
+        let category = category.to_uppercase();
+        if category.contains("CRYPTO") || matches!(source, Some("binance") | Some("bybit")) {
+            return Anchor::UtcDay;
+        }
+        if category.contains("FUTURE") {
+            return Anchor::FuturesDay;
+        }
+        Anchor::CalendarDay
+    }
+
+    /// The exchange timezone and open hour. `None` for crypto, where the
+    /// bucket is UTC midnight and no zone database is consulted.
+    fn market(self) -> Option<(Tz, u32)> {
+        match self {
+            Anchor::CalendarDay => Some((Tz::America__New_York, 17)),
+            Anchor::FuturesDay => Some((Tz::America__New_York, 18)),
+            Anchor::UtcDay => None,
+        }
+    }
+}
 
 /// What one step did to the chart's forming bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +91,7 @@ pub struct Stepper {
     step: i64,
     chart: i64,
     limit: usize,
+    anchor: Anchor,
     forming: Option<Bar>,
     closed: Vec<Bar>,
     last: i64,
@@ -50,12 +103,20 @@ impl Stepper {
     /// a step must sit on that interval's grid. A tick feed is aggregated to
     /// one-second steps by the caller: two ticks in one second are the same
     /// step, and this engine will not guess an order between them. `limit`
-    /// caps the closed bars kept (newest win). Buckets are whole seconds from
-    /// the epoch, so daily frames start at UTC midnight; a week is 604800s from
-    /// the epoch (Thursday) and a month is a fixed 30 days, because neither is
-    /// a calendar length. A replay of one session still yields one bar at any
-    /// such width; a long history needs the calendar's own bucketing.
+    /// caps the closed bars kept (newest win). Buckets follow the UTC epoch:
+    /// use [`Stepper::with_anchor`] for an instrument whose own calendar moves
+    /// the daily, weekly and monthly open.
     pub fn new(step_seconds: i64, chart_seconds: i64, limit: usize) -> Result<Self, String> {
+        Self::with_anchor(step_seconds, chart_seconds, limit, Anchor::UtcDay)
+    }
+
+    /// The same engine with the instrument's own calendar (ROADMAP 56.4a).
+    pub fn with_anchor(
+        step_seconds: i64,
+        chart_seconds: i64,
+        limit: usize,
+        anchor: Anchor,
+    ) -> Result<Self, String> {
         if step_seconds <= 0 || chart_seconds <= 0 {
             return Err("intervals must be positive".to_owned());
         }
@@ -68,10 +129,15 @@ impl Stepper {
             step: step_seconds,
             chart: chart_seconds,
             limit: limit.max(1),
+            anchor,
             forming: None,
             closed: Vec::new(),
             last: i64::MIN,
         })
+    }
+
+    pub fn anchor(&self) -> Anchor {
+        self.anchor
     }
 
     pub fn step_seconds(&self) -> i64 {
@@ -114,7 +180,7 @@ impl Stepper {
             ));
         }
         self.last = bar.time;
-        let bucket = align(bar.time, self.chart);
+        let bucket = bucket_start(bar.time, self.chart, self.anchor);
         if self.forming.as_ref().is_some_and(|f| f.time == bucket) {
             extend(self.forming.as_mut().expect("forming bar"), &bar);
             return Ok(Outcome::Extended);
@@ -142,9 +208,122 @@ impl Stepper {
     }
 }
 
-/// The bucket a step belongs to, by the epoch (the chart's own alignment).
+/// The bucket a step belongs to: the instrument's own calendar when it has
+/// one, otherwise a whole second on the UTC epoch.
+pub fn bucket_start(time: i64, chart: i64, anchor: Anchor) -> i64 {
+    if chart <= 3600 {
+        // Every chart that divides an hour sits on the same grid as the live
+        // chart's epoch aggregation; the app's 45m ladder is epoch-aligned on
+        // both the live and the replay side, on purpose.
+        return align(time, chart);
+    }
+    match anchor.market() {
+        Some((tz, hour)) => market_bucket(time, chart, tz, hour),
+        None => utc_bucket(time, chart),
+    }
+}
+
 fn align(time: i64, seconds: i64) -> i64 {
     time.div_euclid(seconds) * seconds
+}
+
+fn utc_bucket(time: i64, chart: i64) -> i64 {
+    if chart <= 43_200 {
+        return align(time, chart);
+    }
+    if chart == 86_400 {
+        return align(time, chart);
+    }
+    if chart == 604_800 {
+        // 1970-01-01 was a Thursday; Sunday is four days earlier modulo a week.
+        let days = time.div_euclid(86_400);
+        let weekday = (days + 4).rem_euclid(7);
+        return (days - weekday) * 86_400;
+    }
+    if chart >= 2_592_000 && chart % 2_592_000 == 0 {
+        let months = chart / 2_592_000;
+        let date = Utc
+            .timestamp_opt(time, 0)
+            .single()
+            .expect("a finite epoch second")
+            .date_naive();
+        let index = i64::from(date.year()) * 12 + i64::from(date.month0());
+        let first = index.div_euclid(months) * months;
+        let year = i32::try_from(first.div_euclid(12)).unwrap_or(1970);
+        let month = u32::try_from(first.rem_euclid(12)).unwrap_or(0) + 1;
+        return NaiveDate::from_ymd_opt(year, month, 1)
+            .and_then(|date| date.and_hms_opt(0, 0, 0))
+            .map(|naive| naive.and_utc().timestamp())
+            .unwrap_or(time);
+    }
+    align(time, chart)
+}
+
+fn market_bucket(time: i64, chart: i64, tz: Tz, hour: u32) -> i64 {
+    let local = Utc
+        .timestamp_opt(time, 0)
+        .single()
+        .expect("a finite epoch second")
+        .with_timezone(&tz);
+    // The most recent open at or before the step. A Sunday 18:00 step is the
+    // Sunday open, and Monday 01:00 still belongs to it.
+    let mut date = local.date_naive();
+    if local.hour() < hour {
+        date = date.pred_opt().unwrap_or(date);
+    }
+    if chart <= 43_200 {
+        // H4 and H12 are offsets from this day's open, not from UTC midnight.
+        let open = day_open(date, hour, tz);
+        return open + (time - open).div_euclid(chart) * chart;
+    }
+    if chart == 86_400 {
+        return day_open(date, hour, tz);
+    }
+    if chart == 604_800 {
+        // A week starts at the Sunday open, as cTrader's W1 bar does.
+        let sunday = date - Duration::days(i64::from(date.weekday().num_days_from_sunday()));
+        return day_open(sunday, hour, tz);
+    }
+    if chart >= 2_592_000 && chart % 2_592_000 == 0 {
+        // The venue's monthly bar starts on the trading day labelled the 1st,
+        // which opens on the last calendar day of the previous month.
+        let months = chart / 2_592_000;
+        let label = date + Duration::days(1);
+        let index = i64::from(label.year()) * 12 + i64::from(label.month0());
+        let first = index.div_euclid(months) * months;
+        let year = i32::try_from(first.div_euclid(12)).unwrap_or(1970);
+        let month = u32::try_from(first.rem_euclid(12)).unwrap_or(0) + 1;
+        let first_day = NaiveDate::from_ymd_opt(year, month, 1).unwrap_or(label);
+        // The monthly bar opens on the trading day labelled the 1st. When
+        // that is a Saturday or Sunday, its session opens on the Sunday, not
+        // on Friday's close (the venue has no Saturday session).
+        let mut open = first_day.pred_opt().unwrap_or(first_day);
+        while matches!(open.weekday(), chrono::Weekday::Fri | chrono::Weekday::Sat) {
+            open = open.succ_opt().unwrap_or(open);
+        }
+        return day_open(open, hour, tz);
+    }
+    align(time, chart)
+}
+
+/// The UTC instant at which the exchange opens on that local date.
+fn day_open(date: NaiveDate, hour: u32, tz: Tz) -> i64 {
+    let naive = date
+        .and_hms_opt(hour, 0, 0)
+        .unwrap_or_else(|| date.and_hms_opt(0, 0, 0).expect("midnight exists"));
+    match tz.from_local_datetime(&naive) {
+        chrono::LocalResult::Single(dt) => dt.timestamp(),
+        // A repeated wall time (fall back): the first occurrence, like the
+        // sessions of 38.1.
+        chrono::LocalResult::Ambiguous(earlier, _) => earlier.timestamp(),
+        chrono::LocalResult::None => {
+            let later = naive + Duration::hours(1);
+            tz.from_local_datetime(&later)
+                .earliest()
+                .map(|dt| dt.timestamp())
+                .unwrap_or_else(|| later.and_utc().timestamp())
+        }
+    }
 }
 
 fn extend(forming: &mut Bar, step: &Bar) {
@@ -465,6 +644,81 @@ mod tests {
         errors: Vec<ErrorCase>,
     }
 
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct BucketCase {
+        anchor: String,
+        chart_seconds: i64,
+        time: i64,
+        expect: i64,
+        note: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct CtraderCalendar {
+        symbol: String,
+        source: String,
+        from: i64,
+        to: i64,
+        h1: Vec<FixtureBar>,
+        h4: Vec<FixtureBar>,
+        d1: Vec<FixtureBar>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct M1Calendar {
+        symbol: String,
+        steps: Vec<FixtureBar>,
+        h4: Vec<FixtureBar>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct FuturesCalendar {
+        anchor: String,
+        steps: Vec<FixtureBar>,
+        h4: Vec<FixtureBar>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct CalendarFixture {
+        note: String,
+        buckets: Vec<BucketCase>,
+        ctrader: CtraderCalendar,
+        m1: M1Calendar,
+        futures: FuturesCalendar,
+    }
+
+    fn calendar_fixture() -> CalendarFixture {
+        let raw = include_str!("../../../fixtures/stepper/calendar.json");
+        serde_json::from_str(raw).expect("calendar fixtures parse")
+    }
+
+    fn all_bars(stepper: &Stepper) -> Vec<Bar> {
+        let mut bars = stepper.closed().to_vec();
+        bars.extend(stepper.forming().copied());
+        bars
+    }
+
+    fn assert_same_bar(got: &Bar, want: &Bar, what: &str) {
+        assert_eq!(got.time, want.time, "{what}: bucket start");
+        for (name, a, b) in [
+            ("open", got.open, want.open),
+            ("high", got.high, want.high),
+            ("low", got.low, want.low),
+            ("close", got.close, want.close),
+        ] {
+            assert!(
+                (a - b).abs() <= 1e-5,
+                "{what} at {}: {name} {a} != {b}",
+                got.time
+            );
+        }
+    }
+
     fn fixture() -> Fixture {
         let raw = include_str!("../../../fixtures/stepper/cases.json");
         serde_json::from_str(raw).expect("stepper fixtures parse")
@@ -731,6 +985,128 @@ mod tests {
             forming.expect("forming").time,
             last.time.div_euclid(300) * 300
         );
+    }
+
+    #[test]
+    fn calendar_bucket_cases_match_the_hand_computed_boundaries() {
+        let fixture = calendar_fixture();
+        assert!(fixture.note.contains("56.4a"), "{}", fixture.note);
+        for case in fixture.buckets {
+            assert!(case.note.len() > 20, "{}", case.note);
+            let anchor = Anchor::parse(&case.anchor)
+                .unwrap_or_else(|| panic!("unknown anchor {:?}", case.anchor));
+            assert_eq!(
+                bucket_start(case.time, case.chart_seconds, anchor),
+                case.expect,
+                "{}: {}s chart at {} ({})",
+                case.anchor,
+                case.chart_seconds,
+                case.time,
+                case.note
+            );
+        }
+    }
+
+    /// ROADMAP 56.4a: one DST week replayed from the venue's real H1 bars
+    /// builds exactly the venue's own H4 and D1 bars. The demo API keeps only
+    /// ~30 days of M1, so the DST week is H1 (the same bucket arithmetic; the
+    /// M1 case below is the same check on real M1).
+    #[test]
+    fn a_real_venue_week_across_dst_builds_its_own_h4_and_d1_bars() {
+        let fixture = calendar_fixture();
+        let ctrader = fixture.ctrader;
+        assert_eq!(ctrader.symbol, "ctrader:EURUSD");
+        assert!(
+            ctrader.to - ctrader.from >= 12 * 86_400,
+            "{}",
+            ctrader.source
+        );
+        assert!(ctrader.h1.len() > 200);
+
+        for (chart_seconds, want) in [(14_400_i64, &ctrader.h4), (86_400, &ctrader.d1)] {
+            let mut stepper =
+                Stepper::with_anchor(3_600, chart_seconds, 10_000, Anchor::CalendarDay)
+                    .expect("stepper");
+            for step in &ctrader.h1 {
+                stepper
+                    .push(step.bar())
+                    .unwrap_or_else(|error| panic!("{error}"));
+            }
+            let got = all_bars(&stepper);
+            assert_eq!(got.len(), want.len(), "{chart_seconds}s bar count");
+            for (got, want) in got.iter().zip(want) {
+                assert_same_bar(got, &want.bar(), &format!("{chart_seconds}s"));
+            }
+        }
+
+        // No bar exists for Friday's close through the Sunday open: the gap
+        // closes Thursday's bar and opens Sunday's, it never fills Saturday.
+        let mut stepper =
+            Stepper::with_anchor(3_600, 14_400, 10_000, Anchor::CalendarDay).expect("stepper");
+        for step in &ctrader.h1 {
+            stepper.push(step.bar()).expect("step");
+        }
+        let new_york: Tz = "America/New_York".parse().expect("zone");
+        for bar in all_bars(&stepper) {
+            let local = Utc
+                .timestamp_opt(bar.time, 0)
+                .single()
+                .expect("time")
+                .with_timezone(&new_york);
+            assert_ne!(local.weekday(), chrono::Weekday::Sat, "a Saturday bar");
+            if local.weekday() == chrono::Weekday::Sun {
+                assert!(local.hour() >= 17, "a Sunday bar before the open");
+            }
+        }
+    }
+
+    /// ROADMAP 56.4a: a futures day opens at 18:00 New York and its H4 bars
+    /// are offsets from that open, not from the epoch or the forex open.
+    #[test]
+    fn a_futures_day_fixture_uses_its_own_open() {
+        let fixture = calendar_fixture();
+        let futures = fixture.futures;
+        let anchor = Anchor::parse(&futures.anchor).expect("anchor");
+        assert_eq!(anchor, Anchor::FuturesDay);
+        let mut stepper = Stepper::with_anchor(3_600, 14_400, 1_000, anchor).expect("stepper");
+        for step in &futures.steps {
+            stepper.push(step.bar()).expect("step");
+        }
+        let got = all_bars(&stepper);
+        assert_eq!(got.len(), futures.h4.len());
+        for (got, want) in got.iter().zip(&futures.h4) {
+            assert_same_bar(got, &want.bar(), "futures H4");
+        }
+        assert_eq!(got[0].time % 3_600, 0);
+    }
+
+    #[test]
+    fn the_symbol_category_picks_the_same_anchor_as_the_typescript_twin() {
+        assert_eq!(Anchor::for_symbol("FOREX", None), Anchor::CalendarDay);
+        assert_eq!(Anchor::for_symbol("INDICES", None), Anchor::CalendarDay);
+        assert_eq!(Anchor::for_symbol("FUTURES", None), Anchor::FuturesDay);
+        assert_eq!(Anchor::for_symbol("CRYPTO", None), Anchor::UtcDay);
+        assert_eq!(Anchor::for_symbol("FOREX", Some("binance")), Anchor::UtcDay);
+    }
+
+    #[test]
+    fn a_real_minute_fixture_builds_the_same_h4_bars() {
+        let fixture = calendar_fixture();
+        let m1 = fixture.m1;
+        assert_eq!(m1.symbol, "ctrader:EURUSD");
+        assert!(m1.steps.len() > 1_000);
+        let mut stepper =
+            Stepper::with_anchor(60, 14_400, 10_000, Anchor::CalendarDay).expect("stepper");
+        for step in &m1.steps {
+            stepper
+                .push(step.bar())
+                .unwrap_or_else(|error| panic!("{error}"));
+        }
+        let got = all_bars(&stepper);
+        assert_eq!(got.len(), m1.h4.len(), "H4 bar count");
+        for (got, want) in got.iter().zip(&m1.h4) {
+            assert_same_bar(got, &want.bar(), "M1 to H4");
+        }
     }
 
     #[test]

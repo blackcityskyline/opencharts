@@ -1,4 +1,4 @@
-import { Stepper, type Bar } from "../../lib/stepper.ts";
+import { Stepper, type Anchor, type Bar } from "../../lib/stepper.ts";
 import type { Candle } from "../../services/schemas.ts";
 import { timeframeMeta, type Timeframe } from "./constants.ts";
 
@@ -41,9 +41,10 @@ export function replayCandles(
   buffer: readonly ReplayBar[],
   cursorMs: number | null,
   timeframe: Timeframe,
+  anchor: Anchor = "utc_day",
 ): Candle[] {
   const chart = Math.max(REPLAY_STEP_SECONDS, timeframeMeta(timeframe).seconds);
-  const stepper = new Stepper(REPLAY_STEP_SECONDS, chart, buffer.length + 1);
+  const stepper = new Stepper(REPLAY_STEP_SECONDS, chart, buffer.length + 1, anchor);
   const cutoff = cursorMs ?? buffer[0]?.t ?? 0;
   for (const bar of buffer) {
     if (bar.t > cutoff) break;

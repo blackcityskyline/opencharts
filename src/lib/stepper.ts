@@ -10,9 +10,10 @@
  * the steps seen so far; a bar reaches the closed list only when a step from a
  * later bucket arrives, which is what makes "no look-ahead" structural. Steps
  * sit on the step interval's own grid; a tick feed is aggregated to one-second
- * steps by the caller. Buckets are whole seconds from the epoch: a day starts
- * at UTC midnight, a week on Thursday 00:00 UTC and a month after a fixed 30
- * days, because none of those is a calendar length.
+ * steps by the caller. Intraday buckets on a whole hour sit on the epoch grid;
+ * H4/H12, daily, weekly and monthly buckets follow the instrument's own open
+ * (17:00 or 18:00 New York for forex, CFD and futures, UTC midnight for crypto),
+ * so a replayed bar equals the broker's own bar across a DST change (56.4a).
  */
 
 export interface Bar {
@@ -27,7 +28,179 @@ export interface Bar {
 
 export type Outcome = "extended" | "closed";
 
+/** Where the instrument's trading day opens (ROADMAP 56.4a). */
+export type Anchor = "calendar_day" | "futures_day" | "utc_day";
+
 export const DEFAULT_LIMIT = 500;
+
+const NEW_YORK = "America/New_York";
+const NEW_YORK_OPEN_HOUR: Record<Exclude<Anchor, "utc_day">, number> = {
+  calendar_day: 17,
+  futures_day: 18,
+};
+
+/** `{year, month, day, hour, minute, second}` in one IANA zone. */
+interface Fields {
+  y: number;
+  m: number;
+  d: number;
+  hour: number;
+  minute: number;
+  second: number;
+}
+
+const formatters = new Map<string, Intl.DateTimeFormat>();
+
+function fields(time: number, timeZone: string): Fields {
+  let formatter = formatters.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+    });
+    formatters.set(timeZone, formatter);
+  }
+  const parts = formatter.formatToParts(new Date(time * 1000));
+  const value = (kind: string) => Number(parts.find((part) => part.type === kind)?.value ?? 0);
+  return {
+    y: value("year"),
+    m: value("month"),
+    d: value("day"),
+    hour: value("hour"),
+    minute: value("minute"),
+    second: value("second"),
+  };
+}
+
+/** The zone's offset from UTC at that instant, in seconds. */
+function offset(time: number, timeZone: string): number {
+  const f = fields(time, timeZone);
+  return Date.UTC(f.y, f.m - 1, f.d, f.hour, f.minute, f.second) / 1000 - time;
+}
+
+/** A civil local time in a zone, as epoch seconds; DST changes are at 02:00. */
+function zoned(y: number, m: number, d: number, hour: number, timeZone: string): number {
+  const guess = Date.UTC(y, m - 1, d, hour, 0, 0) / 1000;
+  const first = offset(guess, timeZone);
+  const second = offset(guess - first, timeZone);
+  return guess - second;
+}
+
+interface CivilDate {
+  y: number;
+  m: number;
+  d: number;
+}
+
+function civil(f: Fields): CivilDate {
+  return { y: f.y, m: f.m, d: f.d };
+}
+
+function addDays(date: CivilDate, days: number): CivilDate {
+  const shifted = new Date(Date.UTC(date.y, date.m - 1, date.d + days));
+  return { y: shifted.getUTCFullYear(), m: shifted.getUTCMonth() + 1, d: shifted.getUTCDate() };
+}
+
+function weekday(date: CivilDate): number {
+  return new Date(Date.UTC(date.y, date.m - 1, date.d)).getUTCDay();
+}
+
+function dayOpen(date: CivilDate, hour: number, timeZone: string): number {
+  return zoned(date.y, date.m, date.d, hour, timeZone);
+}
+
+function align(time: number, seconds: number): number {
+  return Math.floor(time / seconds) * seconds;
+}
+
+function utcBucket(time: number, chart: number): number {  if (chart <= 43_200) return align(time, chart);
+  if (chart === 86_400) return align(time, chart);
+  if (chart === 604_800) {
+    const days = Math.floor(time / 86_400);
+    const sunday = (((days + 4) % 7) + 7) % 7;
+    return (days - sunday) * 86_400;
+  }
+  if (chart >= 2_592_000 && chart % 2_592_000 === 0) {
+    const months = chart / 2_592_000;
+    const date = new Date(time * 1000);
+    const index = date.getUTCFullYear() * 12 + date.getUTCMonth();
+    const first = Math.floor(index / months) * months;
+    const year = Math.floor(first / 12);
+    const month = ((first % 12) + 12) % 12;
+    return Date.UTC(year, month, 1) / 1000;
+  }
+  return align(time, chart);
+}
+
+function marketBucket(time: number, chart: number, hour: number): number {
+  const f = fields(time, NEW_YORK);
+  let date = civil(f);
+  if (f.hour < hour) date = addDays(date, -1);
+  if (chart <= 43_200) {
+    const open = dayOpen(date, hour, NEW_YORK);
+    return open + Math.floor((time - open) / chart) * chart;
+  }
+  if (chart === 86_400) return dayOpen(date, hour, NEW_YORK);
+  if (chart === 604_800) {
+    // A week starts at the Sunday open, as the venue's W1 bar does.
+    return dayOpen(addDays(date, -weekday(date)), hour, NEW_YORK);
+  }
+  if (chart >= 2_592_000 && chart % 2_592_000 === 0) {
+    // The monthly bar starts on the trading day labelled the 1st, which opens
+    // on the last calendar day of the previous month.
+    const months = chart / 2_592_000;
+    const label = addDays(date, 1);
+    const index = label.y * 12 + (label.m - 1);
+    const first = Math.floor(index / months) * months;
+    const year = Math.floor(first / 12);
+    const month = ((first % 12) + 12) % 12;
+    const firstDay = { y: year, m: month + 1, d: 1 };
+    // The monthly bar opens on the trading day labelled the 1st. When that is
+    // a Saturday or Sunday, its session opens on the Sunday, not on Friday's
+    // close (the venue has no Saturday session).
+    let open = addDays(firstDay, -1);
+    while (weekday(open) === 5 || weekday(open) === 6) open = addDays(open, 1);
+    return dayOpen(open, hour, NEW_YORK);
+  }
+  return align(time, chart);
+}
+
+/**
+ * The bucket a step belongs to. Intraday buckets on a whole hour are the same
+ * grid as the epoch; H4/H12, daily, weekly and monthly buckets follow the
+ * instrument's own open.
+ */
+export function bucketStart(time: number, chartSeconds: number, anchor: Anchor): number {
+  if (anchor !== "utc_day" && anchor !== "calendar_day" && anchor !== "futures_day") {
+    throw new Error(`unknown anchor ${String(anchor)}`);
+  }
+  // A chart that divides an hour sits on the same grid as the live chart's
+  // epoch aggregation; the app's 45m ladder is epoch-aligned on both sides.
+  if (chartSeconds <= 3_600) return align(time, chartSeconds);
+  if (anchor === "utc_day") return utcBucket(time, chartSeconds);
+  return marketBucket(time, chartSeconds, NEW_YORK_OPEN_HOUR[anchor]);
+}
+
+/** The anchor a symbol's category implies; a source may override it per run. */
+export function anchorForSymbol(symbol?: {
+  category?: string;
+  market?: string;
+  source?: string;
+}): Anchor {
+  if (!symbol) return "utc_day";
+  const category = (symbol.category ?? "").toUpperCase();
+  if (category.includes("CRYPTO") || symbol?.source === "binance" || symbol?.source === "bybit") {
+    return "utc_day";
+  }
+  if (category.includes("FUTURE")) return "futures_day";
+  return "calendar_day";
+}
 
 function checkBar(bar: Bar): void {
   // A millisecond timestamp would bucket every step on its own.
@@ -54,21 +227,26 @@ function checkBar(bar: Bar): void {
   }
 }
 
-function align(time: number, seconds: number): number {
-  return Math.floor(time / seconds) * seconds;
-}
-
 /** One replay cursor: a chart timeframe built from the steps pushed so far. */
 export class Stepper {
   readonly stepSeconds: number;
   readonly chartSeconds: number;
+  readonly anchor: Anchor;
   private readonly limit: number;
   private formingBar: Bar | null = null;
   private closedBars: Bar[] = [];
   private last = Number.NEGATIVE_INFINITY;
+  private bucketFrom = Number.NaN;
+  private bucketTo = Number.NaN;
+  private bucketValue = Number.NaN;
 
   /** The chart must be the step or a multiple of it. */
-  constructor(stepSeconds: number, chartSeconds: number, limit = DEFAULT_LIMIT) {
+  constructor(
+    stepSeconds: number,
+    chartSeconds: number,
+    limit = DEFAULT_LIMIT,
+    anchor: Anchor = "utc_day",
+  ) {
     if (!Number.isInteger(stepSeconds) || !Number.isInteger(chartSeconds)) {
       throw new Error("intervals must be whole seconds");
     }
@@ -82,6 +260,7 @@ export class Stepper {
     this.stepSeconds = stepSeconds;
     this.chartSeconds = chartSeconds;
     this.limit = limit;
+    this.anchor = anchor;
   }
 
   /** The chart's forming bar: not closed, and the only bar that still moves. */
@@ -111,7 +290,18 @@ export class Stepper {
       throw new Error(`step at ${bar.time} does not follow the cursor at ${this.last}`);
     }
     this.last = bar.time;
-    const bucket = align(bar.time, this.chartSeconds);
+    // Steps are monotonic, so a bucket is computed once and then reused until
+    // the step leaves its range; `Intl` is far too slow for every bar.
+    let bucket: number;
+    if (bar.time >= this.bucketFrom && bar.time < this.bucketTo) {
+      bucket = this.bucketValue;
+    } else {
+      bucket = bucketStart(bar.time, this.chartSeconds, this.anchor);
+      const next = bucketStart(bucket + this.chartSeconds, this.chartSeconds, this.anchor);
+      this.bucketFrom = bucket;
+      this.bucketTo = next > bucket ? next : Number.NaN;
+      this.bucketValue = bucket;
+    }
     if (this.formingBar && this.formingBar.time === bucket) {
       const forming = this.formingBar;
       forming.high = Math.max(forming.high, bar.high);

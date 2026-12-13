@@ -4,6 +4,7 @@ import { useReplaySession } from "../../services/queries.ts";
 import type { Candle } from "../../services/schemas.ts";
 import { useTradingStore } from "../../services/store.tsx";
 import { toast } from "../../services/toast.ts";
+import { anchorForSymbol } from "../../lib/stepper.ts";
 import type { Timeframe } from "./constants.ts";
 import { replayCandles } from "./replay-chart.ts";
 
@@ -40,6 +41,7 @@ export function useReplayChartData(
   const replayCursorTimestamp = useTradingStore((s) => s.replayCursorTimestamp);
   const setSelectedSymbol = useTradingStore((s) => s.setSelectedSymbol);
   const selectedSymbol = useTradingStore((s) => s.selectedSymbol);
+  const symbols = useTradingStore((s) => s.symbols);
 
   const { data } = useReplaySession(
     isReplaying ? accountId : null,
@@ -68,8 +70,14 @@ export function useReplayChartData(
   // same timestamp and a closed bar never changes.
   const candles = useMemo<Candle[] | null>(() => {
     if (!isReplaying || !data || data.tickBuffer.length === 0) return null;
-    return replayCandles(data.tickBuffer, replayCursorTimestamp, timeframe);
-  }, [isReplaying, data, replayCursorTimestamp, timeframe]);
+    const symbol = symbols.find((s) => s.name === selectedSymbol || s.id === selectedSymbol);
+    return replayCandles(
+      data.tickBuffer,
+      replayCursorTimestamp,
+      timeframe,
+      anchorForSymbol(symbol),
+    );
+  }, [isReplaying, data, replayCursorTimestamp, timeframe, symbols, selectedSymbol]);
 
   return {
     replayCandles: candles,

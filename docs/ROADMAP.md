@@ -2349,7 +2349,8 @@ honestly; every run is a reproducible record. Indicators and strategies are writ
   exchange's own timezone. The anchor comes from the symbol's spec and may be overridden per run. Tests: replaying the
   M1 fixture of one week of EURUSD across a DST change gives H4 and D1 bars equal to the `ctrader:EURUSD` H4 and D1
   bars of the real-response fixtures (open, high, low, close within one tick); a futures-day and a utc-day fixture each
-  produce their own buckets; a weekend does not create an empty bar. — `fix(oc-core): calendar-anchored buckets for the stepper`
+  produce their own buckets; a weekend does not create an empty bar. The DST week replays from H1 because the demo venue
+  keeps only ~30 days of M1; a separate real-M1 block pins the minute path. — `fix(oc-core): calendar-anchored buckets for the stepper`
 - [ ] **56.5** (**design: `docs/design/STRATEGY_API.md`, binding; read it first**) Strategy API on the SDK, one API for backtest, lab and live: `onStep(ctx)` /
   `onBarClose(ctx)`, orders (market, limit, stop, stop-limit, OCO), stop, take, partials,
   break-even, trailing, time exit, sizing by risk percent via the sizing function of 35.x, access

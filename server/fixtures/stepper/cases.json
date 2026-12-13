@@ -390,7 +390,7 @@
     },
     {
       "name": "a weekly chart of one session is one bar",
-      "note": "four M1 steps inside one 604800s epoch bucket = one forming bar at floor(t/604800)*604800",
+      "note": "four M1 steps inside one 604800s UTC week = one forming bar at the Sunday 00:00 UTC open",
       "stepSeconds": 60,
       "chartSeconds": 604800,
       "limit": 500,
@@ -435,7 +435,7 @@
         "extended"
       ],
       "forming": {
-        "time": 1699488000,
+        "time": 1699747200,
         "open": 1.1,
         "high": 1.1009,
         "low": 1.0995,
