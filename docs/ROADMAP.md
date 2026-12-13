@@ -2358,7 +2358,7 @@ honestly; every run is a reproducible record. Indicators and strategies are writ
   cursor. Tests: the same strategy source yields the same trades in the stepping engine on
   fixtures twice (determinism); reading after the cursor throws; an order outside the
   account's limits is rejected with the lab rule's name. — `feat(sdk): strategy api`
-- [ ] **56.6** One execution model for replay, backtest and lab (this is 52.3, extended; do
+- [x] **56.6** One execution model for replay, backtest and lab (this is 52.3, extended; do
   not write a second one): spread from 56.2, commission per lot, swap, slippage, gaps, margin
   and leverage, lot step and rounding, rejection by symbol spec, profit conversion to the
   account currency through the cross rate at the trade's time. Tests with fixtures: each cost

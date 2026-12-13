@@ -1,0 +1,71 @@
+{
+  "note": "Hand-computed execution costs of ROADMAP 56.6, read by server/crates/oc-core/src/broker.rs. A buy pays the ask; the spread is charged half per side; commission and swap are subtracted from the balance.",
+  "costCases": [
+    {
+      "name": "a fixed 2-pip spread puts 1 pip on each side of the mid",
+      "symbol": "EURUSD",
+      "bid": 1.1,
+      "ask": 1.1002,
+      "lots": 1.0,
+      "costs": { "spread": "fixed", "spreadPips": 2.0, "commissionPerLot": 0.0, "slippagePips": 0.0, "swapLong": 0.0, "swapShort": 0.0 },
+      "fill": 1.1002,
+      "balanceAfterOpen": 10000.0
+    },
+    {
+      "name": "7 per lot commission on one lot",
+      "symbol": "EURUSD",
+      "bid": 1.1,
+      "ask": 1.1002,
+      "lots": 1.0,
+      "costs": { "spread": "archive", "spreadPips": 0.0, "commissionPerLot": 7.0, "slippagePips": 0.0, "swapLong": 0.0, "swapShort": 0.0 },
+      "fill": 1.1002,
+      "balanceAfterOpen": 9993.0
+    },
+    {
+      "name": "1 pip of slippage against a buy",
+      "symbol": "EURUSD",
+      "bid": 1.1,
+      "ask": 1.1002,
+      "lots": 1.0,
+      "costs": { "spread": "archive", "spreadPips": 0.0, "commissionPerLot": 0.0, "slippagePips": 1.0, "swapLong": 0.0, "swapShort": 0.0 },
+      "fill": 1.1003,
+      "balanceAfterOpen": 10000.0
+    },
+    {
+      "name": "2 per lot per night for two nights on a long",
+      "symbol": "EURUSD",
+      "bid": 1.1,
+      "ask": 1.1002,
+      "lots": 1.0,
+      "costs": { "spread": "archive", "spreadPips": 0.0, "commissionPerLot": 0.0, "slippagePips": 0.0, "swapLong": 2.0, "swapShort": -1.0 },
+      "fill": 1.1002,
+      "balanceAfterOpen": 10000.0,
+      "closeAfterSeconds": 172800,
+      "balanceAfterClose": 9996.0
+    }
+  ],
+  "gap": {
+    "symbol": "EURUSD",
+    "bid": 1.1,
+    "ask": 1.1002,
+    "lots": 1.0,
+    "stop": 1.095,
+    "gapBid": 1.09,
+    "gapAsk": 1.0902,
+    "expectPrice": 1.09,
+    "expectGross": -1020.0
+  },
+  "conversion": {
+    "symbol": "EURGBP",
+    "tickSize": 0.0001,
+    "tickValue": 1.0,
+    "contractSize": 100000.0,
+    "rate": 1.25,
+    "lots": 1.0,
+    "entryBid": 0.85,
+    "entryAsk": 0.85,
+    "exitBid": 0.86,
+    "exitAsk": 0.86,
+    "expectGross": 125.0
+  }
+}
