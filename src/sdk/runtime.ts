@@ -313,7 +313,7 @@ export function validateScript(declaration: unknown): string[] {
  * refuses to run anything when a probe shows the header is missing (30.12).
  * Keeping the names here only turns the common mistake into a plain error.
  */
-const SANDBOXED_GLOBALS = [
+export const SANDBOXED_GLOBALS = [
   "window",
   "document",
   "parent",
@@ -338,7 +338,7 @@ const SANDBOXED_GLOBALS = [
 ] as const;
 
 /** Any property access, call or construction names the blocked global. */
-function blocked(name: string): unknown {
+export function blocked(name: string): unknown {
   const message = `${name} is not available in the sandbox`;
   const fail = (): never => {
     throw new Error(message);
@@ -369,7 +369,7 @@ export function loadScript(source: string): ScriptDeclaration {
   return loaded;
 }
 
-function resolveInputs(
+export function resolveInputs(
   declarations: Record<string, InputDeclaration> = {},
   provided: Record<string, ScriptInputValue> = {},
 ): Record<string, ScriptInputValue> {

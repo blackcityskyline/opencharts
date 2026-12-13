@@ -2351,7 +2351,7 @@ honestly; every run is a reproducible record. Indicators and strategies are writ
   bars of the real-response fixtures (open, high, low, close within one tick); a futures-day and a utc-day fixture each
   produce their own buckets; a weekend does not create an empty bar. The DST week replays from H1 because the demo venue
   keeps only ~30 days of M1; a separate real-M1 block pins the minute path. — `fix(oc-core): calendar-anchored buckets for the stepper`
-- [ ] **56.5** (**design: `docs/design/STRATEGY_API.md`, binding; read it first**) Strategy API on the SDK, one API for backtest, lab and live: `onStep(ctx)` /
+- [x] **56.5** (**design: `docs/design/STRATEGY_API.md`, binding; read it first**) Strategy API on the SDK, one API for backtest, lab and live: `onStep(ctx)` /
   `onBarClose(ctx)`, orders (market, limit, stop, stop-limit, OCO), stop, take, partials,
   break-even, trailing, time exit, sizing by risk percent via the sizing function of 35.x, access
   to indicators and to calendar events. The host refuses a strategy that reads data after the
