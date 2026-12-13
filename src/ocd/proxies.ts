@@ -26,6 +26,10 @@ export interface ProxyProfile {
   /** A password is stored; its value is never sent. */
   hasPassword: boolean;
   createdAt: number;
+  /** When the owner last tested it; `0` means never (66.4). */
+  lastTestAt: number;
+  /** Empty when that test passed; otherwise the class it failed with (66.4). */
+  lastTestError: string;
 }
 
 export interface ProxyBody {

@@ -477,7 +477,9 @@ pub(crate) const STREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Real OANDA `/pricing/stream`.
 pub struct OandaPricing {
-    http: reqwest::Client,
+    /// The client is rebuilt per dial: an HTTP/reqwest stream cannot re-route a
+    /// client that was built before its proxy failed (66.4).
+    route: crate::net::Route,
     base: String,
     token: String,
     account: String,
@@ -487,9 +489,8 @@ pub struct OandaPricing {
 
 impl OandaPricing {
     pub fn new(token: impl Into<String>, account: impl Into<String>, env: oanda::OandaEnv) -> Self {
-        let route = crate::net::Route::direct();
         Self {
-            http: route.http(crate::net::ClientKind::Stream),
+            route: crate::net::Route::direct(),
             base: env.stream_base_url().to_owned(),
             token: token.into(),
             account: account.into(),
@@ -499,7 +500,7 @@ impl OandaPricing {
 
     /// The stream leaves the way its REST client does: the row's proxy (66.2).
     pub fn with_route(mut self, route: crate::net::Route) -> Self {
-        self.http = route.http(crate::net::ClientKind::Stream);
+        self.route = route;
         self
     }
 
@@ -543,7 +544,8 @@ impl PriceSource for OandaPricing {
     }
 
     fn connect(&self, instruments: Vec<String>) -> BoxFuture<Result<LineFeed, String>> {
-        let http = self.http.clone();
+        let route = self.route.clone();
+        let http = route.http(crate::net::ClientKind::Stream);
         let token = self.token.clone();
         let account = self.account.clone();
         let base = self.base.clone();
@@ -559,9 +561,25 @@ impl PriceSource for OandaPricing {
                 tokio::time::timeout(connect_timeout, http.get(url).bearer_auth(token).send())
                     .await
                     .map_err(|_| {
+                        // A proxy the stream never got through is a proxy
+                        // failure, not a venue one (66.4).
+                        if route.is_proxied() {
+                            route.record("timeout");
+                        }
                         format!("OANDA pricing stream: no headers within {connect_timeout:?}")
                     })?
-                    .map_err(|error| error.to_string())?;
+                    .map_err(|error| {
+                        // Only a hop failure says anything about the proxy; a
+                        // decode or status error is the venue's business.
+                        if route.is_proxied() {
+                            if error.is_timeout() {
+                                route.record("timeout");
+                            } else if error.is_connect() {
+                                route.record("connect");
+                            }
+                        }
+                        error.to_string()
+                    })?;
             if !response.status().is_success() {
                 return Err(format!("OANDA pricing stream: {}", response.status()));
             }
@@ -761,6 +779,13 @@ impl Pricing {
                 continue;
             }
 
+            // The proxy may have failed on an earlier attempt; a successful
+            // dial clears the map and must clear the row's `proxy_error` too
+            // (66.4). Read before `connect`: the dial itself clears the entry.
+            let was_failing = self
+                .row
+                .as_deref()
+                .and_then(|row| self.state.proxy_health().class(row));
             match self.source.connect(instruments.clone()).await {
                 Ok(mut feed) => {
                     // The ops signal that a venue really streamed, not just
@@ -774,6 +799,32 @@ impl Pricing {
                         "pricing stream connected"
                     );
                     self.state.set_state(source_id, LinkState::Connected);
+                    if let Some(row) = self.row.as_deref() {
+                        match self.state.proxy_health().class(row) {
+                            // The fallback carried this connection: the feed is
+                            // up, the proxy is still broken, and the row keeps
+                            // saying so (66.4).
+                            Some(class) => {
+                                crate::sources::report_proxy_failure(
+                                    &self.state.pool,
+                                    &crate::sources::owner(),
+                                    row,
+                                    &class,
+                                )
+                                .await;
+                            }
+                            None if was_failing.is_some() => {
+                                crate::sources::report_status(
+                                    &self.state.pool,
+                                    &crate::sources::owner(),
+                                    row,
+                                    "ok",
+                                )
+                                .await;
+                            }
+                            None => {}
+                        }
+                    }
                     let opened = Instant::now();
                     let end = self
                         .consume(&mut feed, &mut changes, &mut instruments)
@@ -812,17 +863,8 @@ impl Pricing {
                     }
                 }
                 Err(error) => {
-                    tracing::warn!(
-                        source = self.source.name(),
-                        venue = source_id.venue(),
-                        market = source_id.market(),
-                        reason = DropReason::Connect.as_str(),
-                        since_connect_secs = 0,
-                        %error,
-                        "pricing stream dropped"
-                    );
-                    // A dead refresh token needs the owner, not another
-                    // attempt: say so on the row and leave the task.
+                    // A credential the venue refused is a fact about the
+                    // venue: it must beat any proxy class left on the row.
                     if let Some(status) = self.source.fatal(&error) {
                         if let Some(row) = self.row.as_deref() {
                             crate::sources::report_status(
@@ -835,6 +877,29 @@ impl Pricing {
                         }
                         self.state.set_state(source_id, LinkState::Down);
                         return;
+                    }
+                    let proxy = self
+                        .row
+                        .as_deref()
+                        .and_then(|row| self.state.proxy_health().class(row));
+                    tracing::warn!(
+                        source = self.source.name(),
+                        venue = source_id.venue(),
+                        market = source_id.market(),
+                        reason = DropReason::Connect.as_str(),
+                        since_connect_secs = 0,
+                        proxy = proxy.as_deref().unwrap_or("-"),
+                        %error,
+                        "pricing stream dropped"
+                    );
+                    if let (Some(row), Some(class)) = (self.row.as_deref(), proxy.as_deref()) {
+                        crate::sources::report_proxy_failure(
+                            &self.state.pool,
+                            &crate::sources::owner(),
+                            row,
+                            class,
+                        )
+                        .await;
                     }
                 }
             }

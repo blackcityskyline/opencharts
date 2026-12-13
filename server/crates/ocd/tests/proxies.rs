@@ -635,6 +635,19 @@ async fn a_refused_connection_reads_differently_from_a_wrong_password() {
         refused_message.contains("cannot reach the proxy"),
         "{refused_message}"
     );
+
+    // The Sources page reads the last test off the profile (66.4): the failed
+    // one is remembered with its class, a passing one clears it.
+    let listed =
+        body(call(&state, request(Method::GET, "/api/proxies", None, &session)).await).await;
+    let remembered = listed
+        .as_array()
+        .expect("list")
+        .iter()
+        .find(|row| row["id"] == created["id"])
+        .expect("the tested profile");
+    assert!(remembered["lastTestAt"].as_i64().expect("at") > 0);
+    assert_eq!(remembered["lastTestError"], json!("connect"));
 }
 
 #[tokio::test]

@@ -3084,10 +3084,11 @@ exit address can be an account-risk of its own. Priority: early, after 53.x (bac
   same factory using SOCKS5 or HTTP CONNECT, with TLS started **after** the tunnel is up and the server name checked
   against the real host, not the proxy. Tests against a local SOCKS5 and a local CONNECT proxy with a fake TLS server:
   the handshake succeeds through each, a certificate for the wrong name is refused. — `feat(ocd): tunnelled raw connections`
-- [ ] **66.4** Failure policy and visibility. A source or account whose proxy fails shows the state `proxy_error` with the
-  class of the error and **never** switches to a direct connection by itself; a per-row option `fallback: direct`
-  exists, is off by default, and cannot be turned on for a trading account without the PIN. Reconnect with backoff, the
-  state goes into the notifications and the heartbeat of 53.5, the Sources tab shows which proxy each source uses and its
+- [x] **66.4** Failure policy and visibility. A source whose proxy fails shows the state `proxy_error` with the class of
+  the error and **never** switches to a direct connection by itself; a per-row option `fallback: direct` exists, is off by
+  default, and cannot be turned on for a trading account without the PIN (the account row's status and that gate land with
+  66.5, where a trading account's route is set). Reconnect with backoff, the state goes into the source-outage notification
+  of 53.5 (the heartbeat itself stays a box-liveness ping), and the Sources tab shows which proxy each source uses and its
   last test. Tests with a proxy that dies in the middle of a stream: the state changes, no direct request is made, a source
   with the fallback on switches and says so in the log. — `feat(ocd): proxy failure policy and status`
 - [ ] **66.5** Safety, audit and documentation: setting or changing a proxy on a **trading** account needs the PIN and writes

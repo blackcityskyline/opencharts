@@ -32,7 +32,14 @@ interface Form {
 
 const EMPTY: Form = { name: "", kind: "socks5h", host: "", port: "1080", username: "", password: "" };
 
-export function ProxiesPanel({ baseUrl = "" }: { baseUrl?: string }) {
+export function ProxiesPanel({
+  baseUrl = "",
+  onChanged,
+}: {
+  baseUrl?: string;
+  /** The Sources rows above show a profile's last test; they reload on it. */
+  onChanged?: () => void;
+}) {
   const [rows, setRows] = useState<ProxyProfile[]>([]);
   const [editing, setEditing] = useState<ProxyProfile | "new" | null>(null);
   const [form, setForm] = useState<Form>(EMPTY);
@@ -91,6 +98,7 @@ export function ProxiesPanel({ baseUrl = "" }: { baseUrl?: string }) {
       setEditing(null);
       setForm(EMPTY);
       await load();
+      onChanged?.();
       setNote("saved");
     } catch (problem) {
       setError((problem as Error).message);
@@ -102,6 +110,7 @@ export function ProxiesPanel({ baseUrl = "" }: { baseUrl?: string }) {
     try {
       await deleteProxy(row.id, baseUrl || undefined);
       await load();
+      onChanged?.();
     } catch (problem) {
       setError((problem as Error).message);
     } finally {
@@ -124,6 +133,9 @@ export function ProxiesPanel({ baseUrl = "" }: { baseUrl?: string }) {
       const text = `${line} · ${report.ms} ms${report.errorClass ? ` · ${report.errorClass}` : ""}`;
       if (report.ok) setNote(text);
       else setError(text);
+      // 66.4: the row's "last test" is the server's record, not this panel's.
+      await load();
+      onChanged?.();
     } catch (problem) {
       setError((problem as Error).message);
     } finally {

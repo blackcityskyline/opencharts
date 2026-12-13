@@ -37,11 +37,29 @@ interface FakeSource {
   hasSecret: boolean;
   updatedAt: number;
   symbols: string[];
+  statusDetail?: string;
+  fallbackDirect?: boolean;
+  proxyName?: string;
+  proxyUsed?: string | null;
+}
+
+interface FakeProxy {
+  id: string;
+  name: string;
+  kind: string;
+  host: string;
+  port: number;
+  username: string;
+  hasPassword: boolean;
+  createdAt: number;
+  lastTestAt: number;
+  lastTestError: string;
 }
 
 interface FakeServer {
   kinds: FakeKind[];
   sources: FakeSource[];
+  proxies: FakeProxy[];
   bodies: Array<Record<string, unknown>>;
   calls: string[];
   testResult: { ok: boolean; detail?: string; error?: string };
@@ -90,6 +108,7 @@ function installServer(): FakeServer {
         symbols: [],
       },
     ],
+    proxies: [],
     bodies: [],
     calls: [],
     testResult: { ok: false, error: "OANDA 401 Unauthorized: no" },
@@ -112,7 +131,7 @@ function installServer(): FakeServer {
     if (url.endsWith("/api/sources/kinds")) return json(server.kinds);
     // The Proxies section below the sources asks for its list; this suite does
     // not exercise it.
-    if (url.endsWith("/api/proxies") && method === "GET") return json([]);
+    if (url.endsWith("/api/proxies") && method === "GET") return json(server.proxies);
     if (url.endsWith("/api/sources") && method === "GET") return json(server.sources);
     if (url.endsWith("/api/sources") && method === "POST") {
       const created: FakeSource = {
@@ -137,11 +156,21 @@ function installServer(): FakeServer {
       if (typeof body.enabled === "boolean") row.enabled = body.enabled;
       if (body.fields) row.hasSecret = Object.keys(body.fields as object).length > 0;
       if (Array.isArray(body.symbols)) row.symbols = body.symbols as string[];
+      if (typeof body.fallbackDirect === "boolean") row.fallbackDirect = body.fallbackDirect;
       return json(row);
     }
     if (patched && method === "DELETE") {
       server.sources = server.sources.filter((source) => source.id !== patched[1]);
       return json({ ok: true });
+    }
+    const tested = url.match(/\/api\/proxies\/([^/]+)\/test$/);
+    if (tested && method === "POST") {
+      const row = server.proxies.find((proxy) => proxy.id === tested[1]);
+      if (row) {
+        row.lastTestAt = 3;
+        row.lastTestError = server.testResult.ok ? "" : "connect";
+      }
+      return json(server.testResult);
     }
     if (url.endsWith("/test") && method === "POST") return json(server.testResult);
     return json({ error: { message: "not found" } }, 404);
@@ -174,6 +203,39 @@ describe("Settings → Sources", () => {
     // No form was opened for a venue with nothing to enter.
     expect(screen.queryByLabelText("Label")).toBeNull();
     await screen.findByText("Binance", { selector: "span" });
+  });
+
+  it("shows the route, the proxy error and the last test, and toggles the fallback", async () => {
+    const server = installServer();
+    const row = server.sources[0];
+    if (!row) throw new Error("the fixture has no source");
+    row.status = "proxy_error";
+    row.statusDetail = "connect";
+    row.proxyName = "Global default — box (socks5h)";
+    row.proxyUsed = "pxy-1";
+    row.fallbackDirect = false;
+    server.proxies.push({
+      id: "pxy-1",
+      name: "box",
+      kind: "socks5h",
+      host: "127.0.0.1",
+      port: 1080,
+      username: "",
+      hasPassword: false,
+      createdAt: 1,
+      lastTestAt: 2,
+      lastTestError: "auth",
+    });
+    render(<DataSourcesTab />);
+
+    await screen.findByText("proxy error (connect)");
+    expect(screen.getByText(/Global default — box \(socks5h\)/)).toBeTruthy();
+    expect(screen.getByText(/last test: auth/)).toBeTruthy();
+
+    await userEvent.click(screen.getByRole("button", { name: /Toggle proxy fallback for OANDA/ }));
+    await waitFor(() =>
+      expect(server.bodies.some((body) => body.fallbackDirect === true)).toBe(true),
+    );
   });
 
   it("a kind the server declares appears without a UI change", async () => {

@@ -13,7 +13,12 @@
 //! trading feed a silent change of exit address is a risk of its own, so a
 //! broken route fails instead.
 
-use std::{fmt, time::Duration};
+use std::{
+    collections::HashMap,
+    fmt,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use serde::Deserialize;
 use sqlx::SqlitePool;
@@ -44,6 +49,36 @@ pub enum ClientKind {
     Stream,
 }
 
+/// Per-row memory of the last proxy failure (66.4): the class of the error,
+/// keyed by source or account id. In memory only — a restart is a fresh start,
+/// and a failing proxy is retried on the next dial anyway.
+#[derive(Default)]
+pub struct ProxyHealth {
+    failures: Mutex<HashMap<String, String>>,
+}
+
+impl ProxyHealth {
+    /// The class of the failure recorded for `row`, if any.
+    pub fn class(&self, row: &str) -> Option<String> {
+        self.failures
+            .lock()
+            .expect("proxy health lock")
+            .get(row)
+            .cloned()
+    }
+
+    pub fn note(&self, row: &str, class: &str) {
+        self.failures
+            .lock()
+            .expect("proxy health lock")
+            .insert(row.to_owned(), class.to_owned());
+    }
+
+    pub fn clear(&self, row: &str) {
+        self.failures.lock().expect("proxy health lock").remove(row);
+    }
+}
+
 /// Where a call goes. Built by [`route`]; `Debug` never shows the password.
 #[derive(Clone)]
 pub struct Route {
@@ -52,6 +87,11 @@ pub struct Route {
     /// connecting directly.
     broken: Option<String>,
     no_proxy: String,
+    /// 66.4: where a tunnel failure is recorded, the row it belongs to, and
+    /// whether that row allows a direct fallback.
+    health: Option<Arc<ProxyHealth>>,
+    row: Option<String>,
+    fallback: bool,
 }
 
 impl fmt::Debug for Route {
@@ -76,6 +116,9 @@ impl Route {
             proxy: None,
             broken: None,
             no_proxy: String::new(),
+            health: None,
+            row: None,
+            fallback: false,
         }
     }
 
@@ -84,6 +127,9 @@ impl Route {
             proxy: Some(profile),
             broken: None,
             no_proxy: no_proxy.into(),
+            health: None,
+            row: None,
+            fallback: false,
         }
     }
 
@@ -93,11 +139,40 @@ impl Route {
             proxy: None,
             broken: Some(reason.into()),
             no_proxy: String::new(),
+            health: None,
+            row: None,
+            fallback: false,
         }
+    }
+
+    /// Bind the route to a registry row: a failed tunnel is recorded there and,
+    /// when the row allows it, the call falls back to a direct connection with
+    /// a log line saying so (66.4).
+    pub fn watching(
+        mut self,
+        health: Arc<ProxyHealth>,
+        row: impl Into<String>,
+        fallback: bool,
+    ) -> Self {
+        self.health = Some(health);
+        self.row = Some(row.into());
+        self.fallback = fallback;
+        self
     }
 
     pub fn is_proxied(&self) -> bool {
         self.proxy.is_some()
+    }
+
+    /// Does this row allow a direct dial when its proxy fails (66.4)?
+    pub fn allows_fallback(&self) -> bool {
+        self.fallback
+    }
+
+    /// Record a failure the caller classified itself (a reqwest stream dial,
+    /// where the error never passes through `open`). No-op without a row.
+    pub fn record(&self, class: &str) {
+        self.note(class);
     }
 
     /// The reqwest client every REST or streaming HTTP call uses.
@@ -124,6 +199,11 @@ impl Route {
             // the proxy hop with a message naming the reason.
             return unreachable(builder, reason);
         }
+        // 66.4: the fallback is a per-row decision and the socket path already
+        // recorded the class; a client built after that goes direct.
+        if self.fallback && self.failure().is_some() {
+            return builder.build().expect("http client");
+        }
         if let Some(profile) = &self.proxy {
             let url = profile.url();
             let mut proxy = match reqwest::Proxy::all(&url) {
@@ -149,6 +229,7 @@ impl Route {
     /// is selected. This is what a WebSocket or a raw TLS feed dials.
     pub async fn open(&self, host: &str, port: u16) -> Result<TcpStream, Failure> {
         if let Some(reason) = &self.broken {
+            self.note("proxy");
             return Err(Failure {
                 class: "proxy",
                 message: reason.clone(),
@@ -156,10 +237,58 @@ impl Route {
         }
         match &self.proxy {
             Some(profile) if !self.bypasses(host) => {
-                crate::proxies::open(profile, host, port).await
+                match crate::proxies::open(profile, host, port).await {
+                    Ok(stream) => {
+                        self.pool();
+                        Ok(stream)
+                    }
+                    Err(failure) => {
+                        self.note(failure.class);
+                        if self.fallback {
+                            tracing::warn!(
+                                row = self.row.as_deref().unwrap_or("-"),
+                                class = failure.class,
+                                %host,
+                                port,
+                                "the proxy failed; falling back to a direct connection (this row allows it)"
+                            );
+                            direct(host, port).await
+                        } else {
+                            Err(failure)
+                        }
+                    }
+                }
             }
-            _ => direct(host, port).await,
+            _ => {
+                // A row that is set to direct (or this host is in `NO_PROXY`)
+                // has no proxy hop to fail: whatever was recorded earlier is
+                // over, or the row would keep saying `proxy_error` forever.
+                self.pool();
+                direct(host, port).await
+            }
         }
+    }
+
+    fn note(&self, class: &str) {
+        let (Some(health), Some(row)) = (&self.health, &self.row) else {
+            return;
+        };
+        health.note(row, class);
+    }
+
+    fn pool(&self) {
+        let (Some(health), Some(row)) = (&self.health, &self.row) else {
+            return;
+        };
+        health.clear(row);
+    }
+
+    /// The class of the last failure recorded for this route's row, if any.
+    fn failure(&self) -> Option<String> {
+        let (Some(health), Some(row)) = (&self.health, &self.row) else {
+            return None;
+        };
+        health.class(row)
     }
 
     /// A WebSocket, tunnelled and then wrapped in TLS for `wss`, with the
@@ -308,10 +437,10 @@ pub async fn route(state: &AppState, row: Option<&str>) -> Route {
             return Route::broken("the global proxy setting (kv oc_proxy) is unreadable");
         }
     };
-    let chosen = match row {
+    let (chosen, fallback) = match row {
         Some(id) => match attached(&state.pool, &owner, id).await {
-            Ok(Some(Some(choice))) => choice,
-            Ok(_) => defaults.default.clone(),
+            Ok(Some((choice, fallback))) => (choice, fallback),
+            Ok(None) => (Some(defaults.default.clone()), false),
             Err(error) => {
                 // An unreadable column is not "no choice": guessing could move
                 // the feed to another exit address.
@@ -319,28 +448,105 @@ pub async fn route(state: &AppState, row: Option<&str>) -> Route {
                 return Route::broken("the row's proxy column (proxy_id) is unreadable");
             }
         },
-        None => defaults.default.clone(),
+        None => (Some(defaults.default.clone()), false),
     };
-    if chosen.is_empty() || chosen == DIRECT {
-        return Route::direct();
+    let chosen = chosen.unwrap_or_else(|| defaults.default.clone());
+    let route = if chosen.is_empty() || chosen == DIRECT {
+        Route::direct()
+    } else {
+        match load(state, &owner, &chosen).await {
+            Some(profile) => Route::proxied(profile, defaults.no_proxy.clone()),
+            None => Route::broken(format!(
+                "the proxy {chosen:?} this row points at no longer exists"
+            )),
+        }
+    };
+    // Every row-bound route reports into the 66.4 status map; a global route
+    // (heartbeat, calendar) has no row to show.
+    let health = state.proxy_health();
+    let route = match row {
+        Some(id) => route.watching(health.clone(), id, fallback),
+        None => route,
+    };
+    // The owner moved this row to a direct route: nothing is failing at a
+    // proxy hop any more, so a recorded class must not outlive the choice.
+    if let (Some(id), false) = (row, route.is_proxied() || route.broken.is_some()) {
+        health.clear(id);
     }
-    match load(state, &owner, &chosen).await {
-        Some(profile) => Route::proxied(profile, defaults.no_proxy),
-        None => Route::broken(format!(
-            "the proxy {chosen:?} this row points at no longer exists"
-        )),
+    route
+}
+
+/// The proxy names a settings page needs, read once for a whole list.
+pub struct Labels {
+    default: String,
+    names: HashMap<String, String>,
+    unreadable: bool,
+}
+
+/// Read the global default and every profile name in two queries.
+pub async fn labels(state: &AppState) -> Labels {
+    let (default, unreadable) = match defaults(state).await {
+        Ok(defaults) => (defaults.default, false),
+        Err(_) => (String::new(), true),
+    };
+    let names = crate::proxies::rows(&state.pool, &crate::sources::owner())
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| (row.id, format!("{} ({})", row.name, row.kind)))
+        .collect();
+    Labels {
+        default,
+        names,
+        unreadable,
     }
 }
 
-/// The `proxy_id` of a source or an account: `Some(None)` for a row that
-/// exists and takes the default, `Some(Some(choice))` for an explicit one.
+/// How a row leaves, for the Sources page (66.4): a label a human reads and
+/// the id of the profile it actually uses (`None` for a direct route).
+pub fn describe(labels: &Labels, proxy_id: Option<&str>) -> (String, Option<String>) {
+    if labels.unreadable {
+        return ("Unreadable proxy setting".to_owned(), None);
+    }
+    let (chosen, global) = match proxy_id {
+        // Both the route and this label read a stored `""` as "direct".
+        Some("") => (String::new(), false),
+        Some(choice) => (choice.trim().to_owned(), false),
+        None => (labels.default.clone(), true),
+    };
+    if chosen.is_empty() || chosen == DIRECT {
+        return (
+            if global {
+                "Direct (global default)".to_owned()
+            } else {
+                "Direct".to_owned()
+            },
+            None,
+        );
+    }
+    match labels.names.get(&chosen) {
+        Some(name) => (
+            if global {
+                format!("Global default — {name}")
+            } else {
+                name.clone()
+            },
+            Some(chosen),
+        ),
+        None => (format!("Missing proxy — {chosen}"), Some(chosen)),
+    }
+}
+
+/// The route settings of a source or an account: the proxy choice (`None`
+/// takes the default) and whether that row allows a direct fallback. `None`
+/// overall means the id names no row.
 async fn attached(
     pool: &SqlitePool,
     owner: &str,
     id: &str,
-) -> Result<Option<Option<String>>, sqlx::Error> {
+) -> Result<Option<(Option<String>, bool)>, sqlx::Error> {
     let read = |query: &'static str, owner: Option<&str>| {
-        let mut typed = sqlx::query_scalar::<_, Option<String>>(query).bind(id);
+        let mut typed = sqlx::query_as::<_, (Option<String>, i64)>(query).bind(id.to_owned());
         if let Some(owner) = owner {
             typed = typed.bind(owner.to_owned());
         }
@@ -350,13 +556,16 @@ async fn attached(
     // one owner (39.2), so the id is the whole key.
     for (query, owner) in [
         (
-            "SELECT proxy_id FROM sources WHERE id = ? AND owner = ?",
+            "SELECT proxy_id, fallback_direct FROM sources WHERE id = ? AND owner = ?",
             Some(owner),
         ),
-        ("SELECT proxy_id FROM accounts WHERE id = ?", None),
+        (
+            "SELECT proxy_id, fallback_direct FROM accounts WHERE id = ?",
+            None,
+        ),
     ] {
         if let Some(row) = read(query, owner).fetch_optional(pool).await? {
-            return Ok(Some(row));
+            return Ok(Some((row.0, row.1 != 0)));
         }
     }
     Ok(None)
@@ -432,6 +641,29 @@ mod tests {
                 url.port().expect("port")
             ),
             "[::1]:9000"
+        );
+    }
+
+    /// A stored `""` is a direct route everywhere: the feed must not exit one
+    /// way and the Sources page claim another.
+    #[test]
+    fn an_empty_proxy_id_is_direct_in_the_label_too() {
+        let labels = Labels {
+            default: "pxy-1".to_owned(),
+            names: HashMap::from([("pxy-1".to_owned(), "box (socks5h)".to_owned())]),
+            unreadable: false,
+        };
+        assert_eq!(describe(&labels, Some("")), ("Direct".to_owned(), None));
+        assert_eq!(
+            describe(&labels, None),
+            (
+                "Global default — box (socks5h)".to_owned(),
+                Some("pxy-1".to_owned())
+            )
+        );
+        assert_eq!(
+            describe(&labels, Some("gone")),
+            ("Missing proxy — gone".to_owned(), Some("gone".to_owned()))
         );
     }
 

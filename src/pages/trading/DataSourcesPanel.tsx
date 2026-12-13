@@ -34,10 +34,18 @@ const STATUS_STYLE: Record<string, string> = {
   ok: "text-emerald-500",
   "auth failed": "text-red-500",
   unreachable: "text-amber-500",
+  proxy_error: "text-amber-500",
   new: "text-muted-foreground",
   imported: "text-muted-foreground",
   failed: "text-red-500",
 };
+
+/** The last owner-run test of the route a source uses (66.4). */
+function routeTest(source: Source, proxies: ProxyProfile[]): string {
+  const profile = proxies.find((candidate) => candidate.id === source.proxyUsed);
+  if (!profile || profile.lastTestAt === 0) return "";
+  return profile.lastTestError ? ` · last test: ${profile.lastTestError}` : " · last test ok";
+}
 
 /** `EURUSD` out of `ctrader:EURUSD`, for the chip's text. */
 function shortName(id: string): string {
@@ -395,6 +403,23 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
     }
   };
 
+  // The per-row fallback (66.4): off unless the owner turns it on.
+  const toggleFallback = async (source: Source) => {
+    setBusy(source.id);
+    try {
+      await patchSource(
+        source.id,
+        { fallbackDirect: !source.fallbackDirect },
+        baseUrl || undefined,
+      );
+      await load();
+    } catch (problem) {
+      setError((problem as Error).message);
+    } finally {
+      setBusy("");
+    }
+  };
+
   const toggle = async (source: Source) => {
     setBusy(source.id);
     try {
@@ -474,7 +499,17 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
                   )}
                 </div>
                 <div className={STATUS_STYLE[source.status] ?? "text-muted-foreground"}>
-                  <span className="text-[10px]">{source.status.replace("_", " ")}</span>
+                  <span className="text-[10px]">
+                    {source.status.replace("_", " ")}
+                    {source.status === "proxy_error" && source.statusDetail
+                      ? ` (${source.statusDetail})`
+                      : ""}
+                  </span>
+                </div>
+                <div className="text-[10px] text-muted-foreground">
+                  {source.proxyName || "Global default"}
+                  {routeTest(source, proxies)}
+                  {source.fallbackDirect ? " · fallback direct" : ""}
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-1">
@@ -500,6 +535,14 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
                     <Pencil className="h-3 w-3" />
                   </button>
                 ) : null}
+                <button
+                  onClick={() => void toggleFallback(source)}
+                  title="Go direct when the proxy fails"
+                  aria-label={`Toggle proxy fallback for ${source.label}`}
+                  className="rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+                >
+                  {source.fallbackDirect ? "Fallback on" : "Fallback off"}
+                </button>
                 <button
                   onClick={() => void toggle(source)}
                   className="rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-secondary hover:text-foreground"
@@ -563,7 +606,7 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
         </div>
       )}
 
-      <ProxiesPanel baseUrl={baseUrl} />
+      <ProxiesPanel baseUrl={baseUrl} onChanged={() => void load()} />
     </div>
   );
 }

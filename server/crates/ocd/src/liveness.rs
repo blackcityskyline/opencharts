@@ -153,11 +153,8 @@ pub async fn run_outages(state: AppState, every: Duration) {
                 live.remove(&row.id);
                 if down.insert(namespace.clone()) {
                     let minutes = (now - last).max(0) / 60;
-                    notify(
-                        &state,
-                        namespace.clone(),
-                        format!("{namespace} no tick for {minutes} min"),
-                    );
+                    let message = outage_message(&namespace, minutes, row);
+                    notify(&state, namespace.clone(), message);
                 }
             } else {
                 let streak = live.entry(row.id.clone()).or_default();
@@ -179,6 +176,18 @@ pub async fn run_outages(state: AppState, every: Duration) {
                 .any(|row| &crate::sources::namespace(&rows, row) == namespace)
         });
         live.retain(|id, _| live_names.contains(id.as_str()));
+    }
+}
+
+/// "eurusd no tick for 3 min (proxy connect failed)": a row whose proxy is
+/// down says so, so the owner does not hunt a venue fault (66.4).
+fn outage_message(namespace: &str, minutes: i64, row: &crate::sources::SourceRow) -> String {
+    if row.status != "proxy_error" {
+        return format!("{namespace} no tick for {minutes} min");
+    }
+    match row.status_detail.as_str() {
+        "" => format!("{namespace} no tick for {minutes} min (proxy failed)"),
+        class => format!("{namespace} no tick for {minutes} min (proxy {class} failed)"),
     }
 }
 
@@ -207,6 +216,34 @@ fn notify(state: &AppState, symbol: String, message: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_outage_names_a_failed_proxy() {
+        let mut row = crate::sources::SourceRow {
+            id: "row".to_owned(),
+            kind: "oanda".to_owned(),
+            label: "OANDA".to_owned(),
+            environment: "practice".to_owned(),
+            enabled: true,
+            secret_id: None,
+            status: "unreachable".to_owned(),
+            updated_at: 0,
+            symbols: Vec::new(),
+            proxy_id: None,
+            status_detail: String::new(),
+            fallback_direct: false,
+        };
+        assert_eq!(
+            outage_message("eurusd", 3, &row),
+            "eurusd no tick for 3 min"
+        );
+        row.status = "proxy_error".to_owned();
+        row.status_detail = "connect".to_owned();
+        assert_eq!(
+            outage_message("eurusd", 3, &row),
+            "eurusd no tick for 3 min (proxy connect failed)"
+        );
+    }
 
     #[test]
     fn the_timeout_defaults_to_two_minutes_and_ignores_zero() {

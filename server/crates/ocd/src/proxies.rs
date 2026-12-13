@@ -84,6 +84,10 @@ pub struct ProxyRow {
     pub username: String,
     pub password_ref: Option<String>,
     pub created_at: i64,
+    /// When the owner last ran `/test`, `0` if never (66.4).
+    pub last_test_at: i64,
+    /// The class of that test's failure; empty means it passed.
+    pub last_test_error: String,
 }
 
 type Row = (
@@ -95,6 +99,8 @@ type Row = (
     String,
     Option<String>,
     i64,
+    i64,
+    String,
 );
 
 impl From<Row> for ProxyRow {
@@ -110,13 +116,16 @@ impl From<Row> for ProxyRow {
             username: row.5,
             password_ref: row.6,
             created_at: row.7,
+            last_test_at: row.8,
+            last_test_error: row.9,
         }
     }
 }
 
-const COLUMNS: &str = "id, name, kind, host, port, username, password_ref, created_at";
+const COLUMNS: &str = "id, name, kind, host, port, username, password_ref, created_at, \
+     last_test_at, last_test_error";
 
-async fn rows(pool: &SqlitePool, owner: &str) -> Result<Vec<ProxyRow>, sqlx::Error> {
+pub(crate) async fn rows(pool: &SqlitePool, owner: &str) -> Result<Vec<ProxyRow>, sqlx::Error> {
     sqlx::query_as::<_, Row>(&format!(
         "SELECT {COLUMNS} FROM proxies WHERE owner = ? ORDER BY created_at, name"
     ))
@@ -153,6 +162,10 @@ pub struct ProxyView {
     pub username: String,
     pub has_password: bool,
     pub created_at: i64,
+    /// `0` until the owner tests this profile (66.4).
+    pub last_test_at: i64,
+    /// Empty when that test passed; otherwise the class it failed with.
+    pub last_test_error: String,
 }
 
 impl From<ProxyRow> for ProxyView {
@@ -166,6 +179,8 @@ impl From<ProxyRow> for ProxyView {
             username: row.username,
             has_password: row.password_ref.is_some(),
             created_at: row.created_at,
+            last_test_at: row.last_test_at,
+            last_test_error: row.last_test_error,
         }
     }
 }
@@ -453,9 +468,11 @@ pub async fn patch(
         }
     }
 
+    // A changed address has never been tested: the Sources page must not
+    // claim the old test covered this configuration (66.4).
     let updated = sqlx::query(
         "UPDATE proxies SET name = ?, kind = ?, host = ?, port = ?, username = ?, \
-         password_ref = ? WHERE owner = ? AND id = ?",
+         password_ref = ?, last_test_at = 0, last_test_error = '' WHERE owner = ? AND id = ?",
     )
     .bind(&name)
     .bind(kind.as_str())
@@ -1120,6 +1137,17 @@ pub async fn test(
         password,
     };
     let report = probe(&profile, &target, port).await;
+    // The Sources page shows this against every source on the route (66.4).
+    sqlx::query(
+        "UPDATE proxies SET last_test_at = ?, last_test_error = ? WHERE owner = ? AND id = ?",
+    )
+    .bind(crate::now_seconds())
+    .bind(report.error_class.unwrap_or(""))
+    .bind(&owner)
+    .bind(&id)
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
     log(
         &state,
         auth.as_ref().map(|Extension(info)| info),

@@ -1250,6 +1250,45 @@ fails, and a URL host the certificate does not carry is refused after the
 tunnel is up (the server records no upgrade). The certificate and key are test
 fixtures under `tests/fixtures/tls/`, not secrets.
 
+### Failure policy and status (66.4)
+
+A dial the proxy refuses never becomes a direct connection: `Route::open`
+returns the failure, and the supervisor records it. `ProxyHealth` (in memory)
+keeps the class of the last failure per source or account row; the pricing
+loop and the instrument refresh write it to `sources.status = 'proxy_error'`
+and `sources.status_detail` (the class: `connect`, `auth`, `timeout`, `dns`,
+`proxy`, `http`), so the row does not look like a venue fault. A successful
+dial clears both the health entry and, on the next connect, the row's
+`proxy_error`: a stale error would hide the recovery. Reconnect keeps the
+normal capped backoff from `pricing::Backoff`, and the source-outage
+notification of 53.5 appends `(proxy <class> failed)` to its message. The
+heartbeat GET itself stays a box-liveness ping; a single feed's proxy is not a
+dead box, so it does not mark the dead-man's-switch failed.
+
+`fallback_direct` on `sources` (and on `accounts`, for 66.5) is off by
+default. When a row sets it, a failed tunnel is logged and the dial is retried
+directly; the failure stays in `ProxyHealth` and on the row, so the owner sees
+a broken proxy while the feed runs. The HTTP client follows the same rule: a
+client built for a row with a recorded failure and the flag set goes direct.
+A missing profile is not a failing proxy: it fails closed with or without the
+flag, because a deleted route is a configuration error, not a dead hop. The
+OANDA price stream is a reqwest stream and rebuilds its client on every dial,
+so it re-probes the proxy on each reconnect and takes the fallback from the
+second attempt; a REST-only row keeps the client it was wired with, so its
+direct fallback lasts until its services restart (the row still says
+`proxy_error`). A stored `proxy_id` of `""` is a direct route in the label and
+in the feed alike.
+The Sources page shows the route each row resolves to (`direct`, a profile, or
+`global default — name`), the error class, and the last owner-run test of the
+profile (`proxies.last_test_at` / `last_test_error`, written by
+`POST /api/proxies/{id}/test`).
+
+`tests/proxy_failure.rs` pins it: a proxy that carries the first tunnel and
+then dies leaves the client at EOF, the reconnect fails on the proxy while the
+target sees exactly one connection (no direct escape), the row says
+`proxy_error` with the class, and a row with the fallback reaches the target
+directly while the failure stays recorded.
+
 ## Browser e2e against the fixture feed
 
 `server/crates/ocd/src/fixture.rs` is a `MarketSource` + `PriceSource` with two

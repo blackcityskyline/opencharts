@@ -206,10 +206,15 @@ pub struct SourceRow {
     /// `None` takes the global default, `"direct"` no proxy, else a proxy id
     /// (66.2).
     pub proxy_id: Option<String>,
+    /// The class of the last proxy failure (`connect`, `auth`, …), empty when
+    /// the status is not `proxy_error` (66.4).
+    pub status_detail: String,
+    /// This row may go direct when its proxy fails. Off unless set (66.4).
+    pub fallback_direct: bool,
 }
 
-const COLUMNS: &str =
-    "id, kind, label, environment, enabled, secret_id, status, updated_at, symbols, proxy_id";
+const COLUMNS: &str = "id, kind, label, environment, enabled, secret_id, status, updated_at, \
+     symbols, proxy_id, status_detail, fallback_direct";
 
 /// The single current user (50.7).
 ///
@@ -236,11 +241,25 @@ type Row = (
     i64,
     String,
     Option<String>,
+    String,
+    i64,
 );
 
 fn row(values: Row) -> SourceRow {
-    let (id, kind, label, environment, enabled, secret_id, status, updated_at, symbols, proxy_id) =
-        values;
+    let (
+        id,
+        kind,
+        label,
+        environment,
+        enabled,
+        secret_id,
+        status,
+        updated_at,
+        symbols,
+        proxy_id,
+        status_detail,
+        fallback_direct,
+    ) = values;
     SourceRow {
         id,
         kind,
@@ -252,6 +271,8 @@ fn row(values: Row) -> SourceRow {
         updated_at,
         symbols: serde_json::from_str(&symbols).unwrap_or_default(),
         proxy_id,
+        status_detail,
+        fallback_direct: fallback_direct != 0,
     }
 }
 
@@ -304,8 +325,8 @@ pub async fn set_status(
     status: &str,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "UPDATE sources SET status = ?, updated_at = ? \
-         WHERE owner = ? AND id = ? AND status <> ?",
+        "UPDATE sources SET status = ?, status_detail = '', updated_at = ? \
+         WHERE owner = ? AND id = ? AND (status <> ? OR status_detail <> '')",
     )
     .bind(status)
     .bind(now_seconds())
@@ -315,6 +336,25 @@ pub async fn set_status(
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// A dial that never reached the venue: `proxy_error` plus the class, so the
+/// row says why it is down and never looks like a venue fault (66.4).
+pub async fn report_proxy_failure(pool: &SqlitePool, owner: &str, id: &str, class: &str) {
+    if let Err(error) = sqlx::query(
+        "UPDATE sources SET status = 'proxy_error', status_detail = ?, updated_at = ? \
+         WHERE owner = ? AND id = ? AND (status <> 'proxy_error' OR status_detail <> ?)",
+    )
+    .bind(class)
+    .bind(now_seconds())
+    .bind(owner)
+    .bind(id)
+    .bind(class)
+    .execute(pool)
+    .await
+    {
+        tracing::warn!(%error, "the proxy status could not be written");
+    }
 }
 
 /// [`set_status`] for a task that has no caller to return an error to.
@@ -433,6 +473,15 @@ pub struct SourceView {
     /// Server seconds of the newest tick on this row's namespace (53.5);
     /// `None` means none since the process started.
     pub last_tick: Option<i64>,
+    /// The class of the last proxy failure when `status` is `proxy_error`
+    /// (66.4); empty otherwise.
+    pub status_detail: String,
+    /// This row may go direct when its proxy fails (66.4). Off by default.
+    pub fallback_direct: bool,
+    /// How the row leaves, in words for the Sources page (66.4).
+    pub proxy_name: String,
+    /// The profile it actually uses; `None` for a direct route.
+    pub proxy_used: Option<String>,
 }
 
 impl From<SourceRow> for SourceView {
@@ -449,8 +498,27 @@ impl From<SourceRow> for SourceView {
             symbols: row.symbols,
             proxy_id: row.proxy_id,
             last_tick: None,
+            status_detail: row.status_detail,
+            fallback_direct: row.fallback_direct,
+            proxy_name: String::new(),
+            proxy_used: None,
         }
     }
+}
+
+/// One row as the Sources page reads it: the stored fields plus what only the
+/// running process knows (last tick, the route it resolves to).
+pub async fn view(state: &AppState, row: SourceRow) -> SourceView {
+    let labels = crate::net::labels(state).await;
+    view_with(state, row, &labels)
+}
+
+/// The same with the proxy names already read (a list pass reads them once).
+pub fn view_with(state: &AppState, row: SourceRow, labels: &crate::net::Labels) -> SourceView {
+    let mut view = SourceView::from(row);
+    view.last_tick = state.last_tick(&view.id);
+    (view.proxy_name, view.proxy_used) = crate::net::describe(labels, view.proxy_id.as_deref());
+    view
 }
 
 #[derive(Serialize)]
@@ -518,6 +586,9 @@ pub struct CreateBody {
     /// proxy id (66.2).
     #[serde(default)]
     pub proxy_id: Option<String>,
+    /// May this row go direct when its proxy fails (66.4)? Off by default.
+    #[serde(default)]
+    pub fallback_direct: bool,
 }
 
 #[derive(Deserialize)]
@@ -540,6 +611,10 @@ pub struct PatchBody {
     /// `"direct"` or a proxy id selects one (66.2).
     #[serde(default)]
     pub proxy_id: Option<String>,
+    /// Omitted keeps the setting; a trading account's switch needs the PIN
+    /// (66.4/66.5), which the accounts endpoint owns.
+    #[serde(default)]
+    pub fallback_direct: Option<bool>,
 }
 
 fn bad(message: impl Into<String>) -> ApiError {
@@ -806,15 +881,13 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<SourceView>>
     let rows = rows(&state.pool, &owner())
         .await
         .map_err(ApiError::internal)?;
-    Ok(Json(
-        rows.iter()
-            .map(|row| {
-                let mut view = SourceView::from(row.clone());
-                view.last_tick = state.last_tick(&row.id);
-                view
-            })
-            .collect(),
-    ))
+    // One read of the defaults and the profile names for the whole page.
+    let labels = crate::net::labels(&state).await;
+    let views: Vec<SourceView> = rows
+        .into_iter()
+        .map(|row| view_with(&state, row, &labels))
+        .collect();
+    Ok(Json(views))
 }
 
 /// `GET /api/sources/kinds`: the declarations the generic form renders.
@@ -856,7 +929,8 @@ pub async fn create(
     let now = now_seconds();
     sqlx::query(
         "INSERT INTO sources (id, owner, kind, label, environment, enabled, secret_id, status, \
-         symbols, proxy_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?)",
+         symbols, proxy_id, fallback_direct, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(owner())
@@ -867,6 +941,7 @@ pub async fn create(
     .bind(&secret_id)
     .bind(serde_json::to_string(&symbols).unwrap_or_else(|_| "[]".to_owned()))
     .bind(&proxy_id)
+    .bind(i64::from(body.fallback_direct))
     .bind(now)
     .bind(now)
     .execute(&state.pool)
@@ -892,7 +967,7 @@ pub async fn create(
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::internal("the source row vanished"))?;
-    Ok(Json(SourceView::from(created)))
+    Ok(Json(view(&state, created).await))
 }
 
 pub async fn patch(
@@ -927,6 +1002,7 @@ pub async fn patch(
         Some("") => None,
         Some(choice) => check_proxy(&state, Some(choice)).await?,
     };
+    let fallback_direct = body.fallback_direct.unwrap_or(current.fallback_direct);
 
     let mut secret_id = current.secret_id.clone();
     let mut replaced = None;
@@ -948,7 +1024,8 @@ pub async fn patch(
 
     sqlx::query(
         "UPDATE sources SET label = ?, environment = ?, enabled = ?, secret_id = ?, \
-         symbols = ?, proxy_id = ?, updated_at = ? WHERE owner = ? AND id = ?",
+         symbols = ?, proxy_id = ?, fallback_direct = ?, updated_at = ? \
+         WHERE owner = ? AND id = ?",
     )
     .bind(label)
     .bind(&environment)
@@ -956,6 +1033,7 @@ pub async fn patch(
     .bind(&secret_id)
     .bind(serde_json::to_string(&symbols).unwrap_or_else(|_| "[]".to_owned()))
     .bind(&proxy_id)
+    .bind(i64::from(fallback_direct))
     .bind(now_seconds())
     .bind(&owner)
     .bind(&id)
@@ -986,6 +1064,7 @@ pub async fn patch(
             "environment": environment,
             "enabled": body.enabled.unwrap_or(current.enabled),
             "fieldsReplaced": body.fields.is_some(),
+            "fallbackDirect": fallback_direct,
         }),
         "ok",
     )
@@ -994,7 +1073,7 @@ pub async fn patch(
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::internal("the source row vanished"))?;
-    Ok(Json(SourceView::from(updated)))
+    Ok(Json(view(&state, updated).await))
 }
 
 pub async fn remove(
@@ -1154,14 +1233,17 @@ pub async fn test(
         .map_err(bad)?
         .unwrap_or_default();
     let result = probe(&state, &current, &fields).await;
-    sqlx::query("UPDATE sources SET status = ?, updated_at = ? WHERE owner = ? AND id = ?")
-        .bind(result.status)
-        .bind(now_seconds())
-        .bind(&owner)
-        .bind(&id)
-        .execute(&state.pool)
-        .await
-        .map_err(ApiError::internal)?;
+    sqlx::query(
+        "UPDATE sources SET status = ?, status_detail = '', updated_at = ? \
+         WHERE owner = ? AND id = ?",
+    )
+    .bind(result.status)
+    .bind(now_seconds())
+    .bind(&owner)
+    .bind(&id)
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
     log(
         &state,
         auth.as_ref().map(|Extension(info)| info),

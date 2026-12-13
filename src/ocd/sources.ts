@@ -33,8 +33,10 @@ export interface Source {
   label: string;
   environment: string;
   enabled: boolean;
-  /** `new`, `ok`, `auth failed`, `unreachable`. */
+  /** `new`, `ok`, `auth failed`, `unreachable`, `proxy_error`. */
   status: string;
+  /** The class of the last proxy failure when `status` is `proxy_error` (66.4). */
+  statusDetail: string;
   hasSecret: boolean;
   updatedAt: number;
   /** Terminal ids (`ctrader:EURUSD`); empty means the kind's defaults (50.9). */
@@ -43,6 +45,12 @@ export interface Source {
   lastTick?: number | null;
   /** The proxy this row leaves through (66.2): null is the global default. */
   proxyId?: string | null;
+  /** This row may go direct when its proxy fails (66.4). */
+  fallbackDirect: boolean;
+  /** How the row leaves, in words (66.4): "Direct", "Global default — x". */
+  proxyName: string;
+  /** The profile the row actually uses; null for a direct route (66.4). */
+  proxyUsed: string | null;
 }
 
 /** "tick 4 s ago", "no tick yet": the Sources page's last-tick line (53.5). */
@@ -81,6 +89,8 @@ export interface SourceBody {
   /** `null`/omitted is the global default, `""` resets to it, `direct` or a
    * proxy id selects one (66.2). */
   proxyId?: string | null;
+  /** This row may go direct when its proxy fails (66.4). */
+  fallbackDirect?: boolean;
 }
 
 /** The server's own message, never a credential: it is what the screen shows. */

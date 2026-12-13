@@ -289,7 +289,7 @@ impl Feeds {
                     row.environment,
                     row.secret_id.as_deref().unwrap_or("-"),
                     row.proxy_id.as_deref().unwrap_or("-"),
-                    row.id
+                    row.fallback_direct
                 )
             })
             .collect();
@@ -357,8 +357,12 @@ impl Feeds {
                 .row
                 .clone()
                 .map(|row| (state.pool.clone(), crate::sources::owner(), row));
-            self.handles
-                .push(tokio::spawn(refresh_and_report(market, interest, status)));
+            self.handles.push(tokio::spawn(refresh_and_report(
+                market,
+                interest,
+                status,
+                state.proxy_health(),
+            )));
             let supervisor = Pricing::new(
                 wired.stream.clone(),
                 state.clone(),
@@ -436,6 +440,7 @@ async fn refresh_and_report(
     source: Arc<dyn MarketSource>,
     interest: crate::pricing::Interest,
     status: Option<(sqlx::SqlitePool, String, String)>,
+    health: Arc<crate::net::ProxyHealth>,
 ) {
     let mut backoff = Backoff::new(Duration::from_secs(1), Duration::from_secs(60));
     loop {
@@ -444,7 +449,15 @@ async fn refresh_and_report(
                 interest.set_source_instruments(source.id(), &instruments);
                 backoff.reset();
                 if let Some((pool, owner, row)) = status.as_ref() {
-                    crate::sources::report_status(pool, owner, row, "ok").await;
+                    // A row running on its direct fallback still has a broken
+                    // proxy: the success is not proof the route recovered
+                    // (66.4).
+                    match health.class(row) {
+                        Some(class) => {
+                            crate::sources::report_proxy_failure(pool, owner, row, &class).await
+                        }
+                        None => crate::sources::report_status(pool, owner, row, "ok").await,
+                    }
                 }
                 tokio::time::sleep(Duration::from_secs(600)).await;
             }
@@ -452,17 +465,26 @@ async fn refresh_and_report(
                 let refused = is_auth_failure(&error);
                 let fatal = crate::sources::fatal_status(&error);
                 if let Some((pool, owner, row)) = status.as_ref() {
-                    crate::sources::report_status(
-                        pool,
-                        owner,
-                        row,
-                        fatal.unwrap_or(if refused {
-                            "auth failed"
-                        } else {
-                            "unreachable"
-                        }),
-                    )
-                    .await;
+                    if fatal.is_some() || refused {
+                        crate::sources::report_status(
+                            pool,
+                            owner,
+                            row,
+                            fatal.unwrap_or("auth failed"),
+                        )
+                        .await;
+                    } else {
+                        // A dial the proxy refused is not a venue fault: the
+                        // row says `proxy_error` and the class (66.4).
+                        match health.class(row) {
+                            Some(class) => {
+                                crate::sources::report_proxy_failure(pool, owner, row, &class).await
+                            }
+                            None => {
+                                crate::sources::report_status(pool, owner, row, "unreachable").await
+                            }
+                        }
+                    }
                 }
                 tracing::warn!(
                     source = source.id().venue(),
