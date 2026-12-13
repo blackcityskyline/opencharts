@@ -24,6 +24,14 @@ import {
 } from "lightweight-charts";
 import { Clock, ListTree, Newspaper, Settings2 } from "lucide-react";
 import {
+  REPORT_FOCUS_EVENT,
+  REPORT_TRADES_EVENT,
+  type ReportFocusDetail,
+  type ReportTrade,
+  type ReportTradesDetail,
+  sameSymbol,
+} from "../../ocd/report-overlay.ts";
+import {
   type Dispatch,
   type MouseEvent as ReactMouseEvent,
   type SetStateAction,
@@ -1301,6 +1309,13 @@ export function ChartPanel({
   const volumeByTimeRef = useRef<Map<number, number>>(new Map());
   const watermarkRef = useRef<ITextWatermarkPluginApi<Time> | null>(null);
   const replayMarkersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
+  // The run report of 56.9: the Lab panel publishes its trades here, and the
+  // chart draws them only while its symbol is the run's.
+  const [reportTrades, setReportTrades] = useState<{
+    symbol: string;
+    trades: ReportTrade[];
+  }>({ symbol: "", trades: [] });
+  const [reportFocus, setReportFocus] = useState(-1);
   const replayArming = useTradingStore((s) => s.replayArming);
   const replayFollowChart = useTradingStore((s) => s.replayFollowChart);
   const replayRandomRequest = useTradingStore((s) => s.replayRandomRequest);
@@ -1667,6 +1682,35 @@ export function ChartPanel({
     volumeSeriesRef,
   );
 
+  // ── Run report events (56.9) ───────────────────────────────
+  useEffect(() => {
+    const onTrades = (event: Event) => {
+      const detail = (event as CustomEvent<ReportTradesDetail>).detail;
+      setReportTrades({ symbol: detail?.symbol ?? "", trades: detail?.trades ?? [] });
+      setReportFocus(-1);
+    };
+    const onFocus = (event: Event) => {
+      setReportFocus((event as CustomEvent<ReportFocusDetail>).detail?.index ?? -1);
+    };
+    window.addEventListener(REPORT_TRADES_EVENT, onTrades);
+    window.addEventListener(REPORT_FOCUS_EVENT, onFocus);
+    return () => {
+      window.removeEventListener(REPORT_TRADES_EVENT, onTrades);
+      window.removeEventListener(REPORT_FOCUS_EVENT, onFocus);
+    };
+  }, []);
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    const trade = reportTrades.trades[reportFocus];
+    if (!chart || !trade || !sameSymbol(reportTrades.symbol, selectedSymbol)) return;
+    const pad = Math.max(trade.closedAt - trade.openedAt, 3_600) * 2;
+    chart.timeScale().setVisibleRange({
+      from: (trade.openedAt - pad) as Time,
+      to: (trade.closedAt + pad) as Time,
+    });
+  }, [reportFocus, reportTrades, selectedSymbol]);
+
   // ── Replay trade event markers ─────────────────────────────
   useEffect(() => {
     const series = candleSeriesRef.current;
@@ -1678,13 +1722,41 @@ export function ChartPanel({
       const marker = buildReplayMarker(ev, timeframe);
       if (marker) markers.push(marker);
     }
+    // A run may cover bars this chart does not hold; markers outside the
+    // loaded data would be ignored (or rejected), so only the overlapping ones
+    // are drawn.
+    if (sameSymbol(reportTrades.symbol, selectedSymbol)) {
+      const first = chartData[0]?.time as number | undefined;
+      const last = chartData[chartData.length - 1]?.time as number | undefined;
+      for (const trade of reportTrades.trades) {
+        if (first == null || last == null) break;
+        if (trade.openedAt < first || trade.openedAt > last) continue;
+        const long = trade.side === "long";
+        markers.push({
+          time: trade.openedAt as Time,
+          position: long ? "belowBar" : "aboveBar",
+          color: long ? "#2196F3" : "#FF9800",
+          shape: long ? "arrowUp" : "arrowDown",
+          text: `${long ? "B" : "S"} ${trade.lots}`,
+        });
+        if (trade.closedAt >= first && trade.closedAt <= last) {
+          markers.push({
+            time: trade.closedAt as Time,
+            position: long ? "aboveBar" : "belowBar",
+            color: trade.net >= 0 ? "#26a69a" : "#ef5350",
+            shape: "circle",
+            text: trade.net.toFixed(2),
+          });
+        }
+      }
+    }
     // lightweight-charts requires markers sorted by time ascending
     markers.sort((a, b) => (a.time as number) - (b.time as number));
     replayMarkersRef.current.setMarkers(markers);
     return () => {
       replayMarkersRef.current?.setMarkers([]);
     };
-  }, [replayTradeEvents, timeframe]);
+  }, [replayTradeEvents, timeframe, reportTrades, selectedSymbol, chartData]);
 
   // ── Candle close countdown timer ───────────────────────────
   // Every timeframe counts down; a day or more is printed as `2d 05h`.

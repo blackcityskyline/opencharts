@@ -317,6 +317,12 @@ export interface StrategyTrade {
   exit: number;
   openedAt: number;
   closedAt: number;
+  /** Best excursion in the trade's favour, in price units. */
+  mfe?: number;
+  /** Worst excursion against the trade, in price units. */
+  mae?: number;
+  /** The initial stop distance from the entry, in price units (for R). */
+  risk?: number;
 }
 
 export interface StrategyReport {

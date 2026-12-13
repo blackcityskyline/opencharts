@@ -150,6 +150,10 @@ interface PaperPosition {
   tag?: string;
   trailTicks?: number;
   best?: number;
+  mfe?: number;
+  mae?: number;
+  /** The initial stop distance from the entry, in price units (for R, 56.9). */
+  risk?: number;
   exitAt?: number;
 }
 
@@ -338,6 +342,9 @@ export class PaperPort implements StrategyExecutionPort {
       exit,
       openedAt: position.openedAt,
       closedAt: time,
+      mfe: position.mfe ?? 0,
+      mae: position.mae ?? 0,
+      risk: position.risk,
     });
     position.lots = quantize(position.lots - closed, this.spec.lotStep);
     if (position.lots <= 1e-9) {
@@ -372,6 +379,11 @@ export class PaperPort implements StrategyExecutionPort {
       tag: order.tag,
       trailTicks: undefined,
       best: filled,
+      mfe: 0,
+      mae: 0,
+      // The first stop the strategy attaches is the risk the trade took; a
+      // later trail or break-even move must not shrink it, or R inflates.
+      risk: order.stop !== undefined ? Math.abs(filled - order.stop) : undefined,
     };
     this.positions.push(position);
     this.balance -= this.costs.commissionPerLot * order.lots;
@@ -391,6 +403,21 @@ export class PaperPort implements StrategyExecutionPort {
   submit(intents: readonly Intent[], step: StrategyStep): PortStep {
     this.step += 1;
     this.lastPrice = step.close;
+    // MAE/MFE from the bar's extremes, for the report of 56.9. Excursions are
+    // distances from the entry, never negative.
+    for (const position of this.positions) {
+      const long = position.side === "long";
+      const favorable = long ? step.high : step.low;
+      const adverse = long ? step.low : step.high;
+      position.mfe = Math.max(
+        position.mfe ?? 0,
+        (favorable - position.entry) * (long ? 1 : -1),
+      );
+      position.mae = Math.max(
+        position.mae ?? 0,
+        (position.entry - adverse) * (long ? 1 : -1),
+      );
+    }
     const events: OrderEvent[] = [];
 
     for (const intent of intents) {
@@ -436,7 +463,12 @@ export class PaperPort implements StrategyExecutionPort {
         case "modify": {
           const position = this.positions.find((item) => item.id === intent.positionId);
           if (position) {
-            if (intent.stop !== undefined) position.stop = intent.stop;
+            if (intent.stop !== undefined) {
+              if (position.risk === undefined) {
+                position.risk = Math.abs(position.entry - intent.stop);
+              }
+              position.stop = intent.stop;
+            }
             if (intent.take !== undefined) position.take = intent.take;
           }
           const order = this.orders.find((item) => item.id === intent.positionId);

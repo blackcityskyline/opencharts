@@ -315,6 +315,158 @@ impl Store {
     }
 }
 
+/// One trade as the report and the journal value it: the run's own spec and
+/// commission, never a second model. Returns `(gross, net)`.
+fn costed(trade: &Value, contract: f64, commission: f64) -> (f64, f64) {
+    let long = trade["side"].as_str() == Some("long");
+    let lots = trade["lots"].as_f64().unwrap_or(0.0);
+    let entry = trade["entry"].as_f64().unwrap_or(0.0);
+    let exit = trade["exit"].as_f64().unwrap_or(0.0);
+    let gross = (exit - entry) * if long { 1.0 } else { -1.0 } * lots * contract;
+    // A closed slice paid two deals: the entry that opened it and the exit that
+    // closed it. The port charges `commissionPerLot` on each, so the net here
+    // must too, or a run's report is rosier than its own balance.
+    let fees = commission * lots * 2.0;
+    (gross, gross - fees)
+}
+
+/// The trade's R when the strategy attached a stop at entry: net money over the
+/// money that stop put at risk. No stop, no honest denominator, so `None`.
+fn r_multiple(trade: &Value, contract: f64, commission: f64) -> Option<f64> {
+    let risk = trade["risk"].as_f64().filter(|risk| *risk > 0.0)?;
+    let lots = trade["lots"].as_f64().filter(|lots| *lots > 0.0)?;
+    let at_risk = risk * lots * contract;
+    if at_risk <= 0.0 || !at_risk.is_finite() {
+        return None;
+    }
+    let (_, net) = costed(trade, contract, commission);
+    Some(net / at_risk)
+}
+
+/// The engine's own input list, oldest first. Open trades do not appear: a
+/// run's report is over closed slices, exactly like the journal's.
+pub fn trade_results(run: &Value) -> Vec<oc_core::journal_stats::TradeResult> {
+    let contract = run["config"]["spec"]["contractSize"]
+        .as_f64()
+        .unwrap_or(100_000.0);
+    let commission = run["config"]["costs"]["commissionPerLot"]
+        .as_f64()
+        .unwrap_or(0.0);
+    run["trades"]
+        .as_array()
+        .map(|trades| {
+            trades
+                .iter()
+                .filter_map(|trade| {
+                    let (gross, net) = costed(trade, contract, commission);
+                    Some(oc_core::journal_stats::TradeResult {
+                        opened_at: trade["openedAt"].as_i64()?,
+                        closed_at: trade["closedAt"].as_i64(),
+                        close_time_unknown: trade["closedAt"].is_null(),
+                        gross,
+                        net,
+                        r_multiple: r_multiple(trade, contract, commission),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The 56.9 report: the stats engine over the run's trades, the same numbers
+/// grouped by session, hour and weekday (UTC, because a run has no account
+/// timezone), and the trade list with MAE/MFE where the port kept them.
+pub fn report(run: &Value) -> Value {
+    let trades = trade_results(run);
+    let stats = oc_core::journal_stats::summarize(&trades);
+    let mut by_session: std::collections::BTreeMap<String, Vec<_>> = Default::default();
+    let mut by_hour: std::collections::BTreeMap<String, Vec<_>> = Default::default();
+    let mut by_weekday: std::collections::BTreeMap<String, Vec<_>> = Default::default();
+    // The session table of 38.x, first match in its own order. A run has no
+    // account timezone, so every group here is UTC.
+    let sessions = oc_core::sessions::Sessions::defaults();
+    for trade in &trades {
+        let ts = trade.opened_at;
+        let session = sessions
+            .list()
+            .iter()
+            .find(|session| session.contains(ts))
+            .map(|session| session.id.clone())
+            .unwrap_or_else(|| "none".to_owned());
+        by_session.entry(session).or_default().push(trade.clone());
+        let hour = oc_core::sessions::hour_of_day_in("UTC", ts)
+            .map(|hour| hour.to_string())
+            .unwrap_or_else(|| "none".to_owned());
+        by_hour.entry(hour).or_default().push(trade.clone());
+        let weekday = oc_core::sessions::weekday_in("UTC", ts)
+            .map(|day| day.to_string())
+            .unwrap_or_else(|| "none".to_owned());
+        by_weekday.entry(weekday).or_default().push(trade.clone());
+    }
+    let group = |groups: std::collections::BTreeMap<String, Vec<_>>| {
+        groups
+            .into_iter()
+            .map(|(key, trades)| {
+                json!({ "key": key, "stats": oc_core::journal_stats::summarize(&trades) })
+            })
+            .collect::<Vec<_>>()
+    };
+    let contract = run["config"]["spec"]["contractSize"]
+        .as_f64()
+        .unwrap_or(100_000.0);
+    let commission = run["config"]["costs"]["commissionPerLot"]
+        .as_f64()
+        .unwrap_or(0.0);
+    let list: Vec<Value> = run["trades"]
+        .as_array()
+        .map(|trades| {
+            trades
+                .iter()
+                .map(|trade| {
+                    let (gross, net) = costed(trade, contract, commission);
+                    json!({
+                        "symbol": trade["symbol"],
+                        "side": trade["side"],
+                        "lots": trade["lots"],
+                        "entry": trade["entry"],
+                        "exit": trade["exit"],
+                        "openedAt": trade["openedAt"],
+                        "closedAt": trade["closedAt"],
+                        "gross": gross,
+                        "net": net,
+                        "mfe": trade["mfe"],
+                        "mae": trade["mae"],
+                        "r": r_multiple(trade, contract, commission),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({
+        "run": run["id"],
+        "strategy": run["strategy"],
+        "symbol": run["symbol"],
+        "resultHash": run["resultHash"],
+        "stats": stats,
+        "groups": { "session": group(by_session), "hour": group(by_hour), "weekday": group(by_weekday) },
+        "trades": list,
+    })
+}
+
+/// `GET /api/backtest/runs/{id}/report`: the report of 56.9 over one record.
+pub async fn report_route(
+    axum::extract::State(state): axum::extract::State<crate::AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<axum::Json<Value>, crate::auth::ApiError> {
+    state
+        .lab()
+        .get(&id)
+        .map(|run| axum::Json(report(&run)))
+        .ok_or_else(|| {
+            crate::auth::ApiError::new(axum::http::StatusCode::NOT_FOUND, "no_run", "unknown run")
+        })
+}
+
 /// `GET /api/backtest/runs`: every recorded experiment, newest first.
 pub async fn list(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
@@ -456,10 +608,11 @@ pub async fn import(
         if symbol.is_empty() {
             continue;
         }
-        let gross = (exit - entry) * if long { 1.0 } else { -1.0 } * lots * contract;
         // The journal stores costs as negative numbers and `net = gross +
-        // commission + swap`, like a broker import; do not invent a sign.
-        let commission = -(commission_per_lot * lots);
+        // commission + swap`, like a broker import; do not invent a sign. A
+        // closed slice paid the entry deal and the exit deal.
+        let (gross, net) = costed(trade, contract, commission_per_lot);
+        let commission = net - gross;
         let closed_at = trade["closedAt"].as_i64();
         let close_time_unknown = i64::from(closed_at.is_none());
         let ticks_of = |price: &Value| {
@@ -489,7 +642,7 @@ pub async fn import(
         .bind((exit / tick).round() as i64)
         .bind(gross)
         .bind(commission)
-        .bind(gross + commission)
+        .bind(net)
         .bind(ticks_of(&trade["mae"]))
         .bind(ticks_of(&trade["mfe"]))
         .bind(run_id)
@@ -601,6 +754,51 @@ mod tests {
             json!("compile: boom")
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_report_is_the_stats_engine_over_the_same_trades() {
+        let run = json!({
+            "id": "run1",
+            "config": {
+                "spec": { "tickSize": 0.00001, "contractSize": 100000.0 },
+                "costs": { "commissionPerLot": 2.0 },
+            },
+            "trades": [
+                { "symbol": "EURUSD", "side": "long", "lots": 0.5, "entry": 1.1, "exit": 1.106,
+                  "openedAt": 1_700_000_000, "closedAt": 1_700_000_600, "mfe": 0.008, "mae": 0.002,
+                  "risk": 0.005 },
+                { "symbol": "EURUSD", "side": "short", "lots": 1.0, "entry": 1.11, "exit": 1.12,
+                  "openedAt": 1_700_046_800, "closedAt": 1_700_050_000 },
+                { "symbol": "EURUSD", "side": "long", "lots": 0.25, "entry": 1.1, "exit": 1.103,
+                  "openedAt": 1_700_060_800, "closedAt": 1_700_064_000 },
+            ],
+        });
+        let engine = oc_core::journal_stats::summarize(&trade_results(&run));
+        let report = report(&run);
+        assert_eq!(report["stats"], serde_json::to_value(&engine).unwrap());
+        assert_eq!(engine.count, 3);
+        assert_eq!(engine.wins, 2);
+        assert!(
+            engine.profit_factor.unwrap() < 1.0,
+            "one loss outweighs two wins"
+        );
+        assert_eq!(report["trades"].as_array().unwrap().len(), 3);
+        assert!(
+            report["groups"]["session"].as_array().unwrap().len() >= 2,
+            "the three opens are in three session windows"
+        );
+        // The money is the journal's own arithmetic, not a second model; a
+        // closed slice pays the entry deal and the exit deal.
+        let first = &report["trades"][0];
+        assert!((first["gross"].as_f64().unwrap() - 300.0).abs() < 1e-9);
+        assert!((first["net"].as_f64().unwrap() - 298.0).abs() < 1e-9);
+        // R is that net over the money the initial stop put at risk.
+        let r = 298.0 / (0.005 * 0.5 * 100_000.0);
+        assert!((first["r"].as_f64().unwrap() - r).abs() < 1e-9);
+        assert!((engine.avg_r - r).abs() < 1e-9);
+        // A slice without a stop has no R rather than a fabricated zero.
+        assert!(report["trades"][1]["r"].is_null());
     }
 
     #[test]

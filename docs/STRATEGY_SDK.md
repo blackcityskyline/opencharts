@@ -155,8 +155,12 @@ QuickJS from the committed bundle `server/assets/strategy-host.js`, queued and
 cancellable. Parity with the chart is the bundle, not a second implementation.
 
 The report's `trades` are the closed position slices of the port: entry, exit,
-lots and both times, in the order they closed. The box records them with the run
-(56.8) and can copy them into the journal with `source=backtest` and the run id.
+lots, both times, the range the trade covered (`mfe`/`mae`, distances from the
+entry in price units, taken from each bar's high and low) and `risk`, the
+distance from the entry to the first stop the strategy attached. Commission is
+per deal: a slice that opened and closed pays it twice, as the port's balance
+does. The box records the slices with the run (56.8), turns `risk` into R, and
+can copy them into the journal with `source=backtest` and the run id.
 
 A run may also be handed whole indicator columns (`config.indicators`, keyed by
 name, indexed like `steps`); `c.indicator("SMA")` reads the value at the cursor

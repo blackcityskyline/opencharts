@@ -215,6 +215,29 @@ describe("strategy api (56.5)", () => {
     expect(report.trades[0]).toMatchObject({ symbol: "EURUSD", side: "long", lots: 0.5 });
     expect(report.trades[0]!.entry).toBeCloseTo(report.fills[0]!.price, 10);
     expect(report.trades[0]!.exit).toBeCloseTo(report.fills[1]!.price, 10);
+    expect(report.trades[0]!.mfe).toBeGreaterThan(0);
+    expect(report.trades[0]!.mae).toBeGreaterThanOrEqual(0);
+  });
+
+  it("charges commission on both deals and keeps the stop distance for R", () => {
+    const report = runStrategy(
+      strategy(
+        "test.costs",
+        `init(c) { c.state.n = 0; },
+         onOrderEvent(c, e) { if (e.kind === "filled" && e.positionId) c.state.pos = e.positionId; },
+         onStep(c) {
+           c.state.n += 1;
+           if (c.state.n === 1) {
+             c.order({ side: "long", type: "market", size: 1, stop: 1.095 });
+           }
+           if (c.state.n === 4) c.close(c.state.pos);
+         },`,
+      ),
+      config({ costs: { spread: 0, commissionPerLot: 7 } }),
+    );
+    // Gross 550, minus commission on the entry deal and the exit deal.
+    expect(report.account.balance).toBeCloseTo(10_536, 6);
+    expect(report.trades[0]!.risk).toBeCloseTo(1.1005 - 1.095, 10);
   });
 
   it("refuses a close fraction outside (0, 1]", () => {

@@ -46,6 +46,54 @@ async function call<T>(path: string, init: RequestInit, baseUrl: string): Promis
   return (await response.json()) as T;
 }
 
+export interface ExperimentStats {
+  count: number;
+  wins: number;
+  losses: number;
+  winRate: number;
+  avgR: number;
+  expectancy: number;
+  profitFactor: number | null;
+  net: number;
+  maxDrawdown: number;
+  equity: Array<{ ts: number; net: number }>;
+}
+
+export interface ExperimentGroup {
+  key: string;
+  stats: ExperimentStats;
+}
+
+export interface ExperimentTrade {
+  symbol: string;
+  side: "long" | "short";
+  lots: number;
+  entry: number;
+  exit: number;
+  openedAt: number;
+  closedAt: number;
+  gross: number;
+  net: number;
+  mfe?: number | null;
+  mae?: number | null;
+  /** Net over the money the entry stop risked; absent when there was no stop. */
+  r?: number | null;
+}
+
+export interface ExperimentReport {
+  run: string;
+  strategy?: ExperimentRun["strategy"];
+  symbol?: string;
+  resultHash?: string;
+  stats: ExperimentStats;
+  groups: {
+    session: ExperimentGroup[];
+    hour: ExperimentGroup[];
+    weekday: ExperimentGroup[];
+  };
+  trades: ExperimentTrade[];
+}
+
 export const experimentsApi = {
   async list(baseUrl = ocdBaseUrl()): Promise<ExperimentRun[]> {
     const answer = await call<{ runs: ExperimentRun[] }>("runs", {}, baseUrl);
@@ -53,6 +101,8 @@ export const experimentsApi = {
   },
   get: (id: string, baseUrl = ocdBaseUrl()) =>
     call<ExperimentRun>(`runs/${encodeURIComponent(id)}`, {}, baseUrl),
+  report: (id: string, baseUrl = ocdBaseUrl()) =>
+    call<ExperimentReport>(`runs/${encodeURIComponent(id)}/report`, {}, baseUrl),
   rerun: (id: string, baseUrl = ocdBaseUrl()) =>
     call<{ id: string }>(`runs/${encodeURIComponent(id)}/rerun`, { method: "POST" }, baseUrl),
 };

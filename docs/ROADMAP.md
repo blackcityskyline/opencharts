@@ -2383,7 +2383,7 @@ honestly; every run is a reproducible record. Indicators and strategies are writ
   `source=backtest` and the run id. Tests: a re-run with the same record gives an identical
   result hash; a strategy edit creates a commit; the repository survives a restore round trip. —
   `feat(ocd): reproducible experiment records in git`
-- [ ] **56.9** Report. Equity and drawdown curves, R distribution, expectancy, profit factor,
+- [x] **56.9** Report. Equity and drawdown curves, R distribution, expectancy, profit factor,
   MAE/MFE, by session, hour and weekday, trade list; a button shows the run's trades on the chart
   and steps through them with the engine. Uses the stats engine (48.2), no second implementation.
   Tests: report numbers equal the stats engine on the same trades. — `feat(ui): backtest report`

@@ -415,6 +415,15 @@ pub fn protected_routes() -> Vec<ApiRoute> {
             public: false,
         },
         ApiRoute {
+            method: Method::GET,
+            path: "/backtest/runs/{id}/report",
+            mount: || get(experiments::report_route),
+            summary: "Equity, drawdown and grouped statistics of one run",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
             method: Method::POST,
             path: "/backtest/runs/{id}/rerun",
             mount: || post(experiments::rerun),

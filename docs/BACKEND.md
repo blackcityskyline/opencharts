@@ -186,6 +186,19 @@ no-op through the `(account, external_ref)` index. `GET
 /api/backtest/strategies/{name}` read and commit a strategy file. A cancelled
 pass is not recorded: a partial result is not an experiment.
 
+`GET /api/backtest/runs/{id}/report` is the report of 56.9: the stats engine
+(`oc_core::journal_stats::summarize`) over the run's closed trades, so equity,
+drawdown, expectancy, profit factor and win rate are the journal's numbers, not
+a second implementation; the same call returns the trades grouped by session
+(the 38.x table, UTC), hour and weekday, and the trade list with MAE/MFE as the
+port measured them. Net charges both deals of a slice: the entry commission and
+the exit commission, the same round turn the port takes off its balance. R is
+that net over the money the strategy's entry stop put at risk; a slice without a
+stop has no R, and the report says so instead of printing a zero. The panel's **Show on chart** draws the run's entry
+and exit markers on the chart of the same symbol (nearby bars only — a run may
+cover a range the chart has not loaded), and **Step** pans to one trade at a
+time.
+
 The repository is part of the backup snapshot: `backup create` packs `lab/`
 (history included) into one `lab.tar` in the snapshot, the laptop's pull fetches
 it like any other snapshot file, and a restore unpacks it under the data

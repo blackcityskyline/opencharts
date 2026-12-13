@@ -972,9 +972,11 @@ mod tests {
 
     #[test]
     fn a_busy_step_is_interrupted_after_the_cancel_grace() {
-        // No progress is ever reported from inside this loop, so the host's
-        // poll cannot stop it: only the runtime's interrupt handler can.
-        let spinning = "strategy({ id: 'spin', name: 'spin', onStep(c) { for (;;) {} } });";
+        // The strategy's top level never yields, so the host's own cancel poll
+        // is never reached: only the runtime's interrupt handler can stop it.
+        // (A loop inside `onStep` is racy: if the cancel lands first, the host
+        // returns its partial report, which is correct but not this path.)
+        let spinning = "for (;;) {}";
         let job = request(10, spinning);
         let signals = Arc::new(Signals::default());
         let watcher = {
@@ -1259,10 +1261,12 @@ mod tests {
         assert_eq!(source, "backtest");
         assert_eq!(run_id, "run9");
         assert_eq!(entry, 110_000);
-        assert!((net - (0.006 * 0.5 * 100_000.0 - 2.0 * 0.5)).abs() < 1e-9);
+        // Gross 300; the slice paid the entry deal and the exit deal, each
+        // `2.0 × 0.5`, exactly as the port took them off its balance.
+        assert!((net - (0.006 * 0.5 * 100_000.0 - 2.0 * 0.5 * 2.0)).abs() < 1e-9);
         assert!(
-            (commission + 1.0).abs() < 1e-9,
-            "the journal stores costs as negative numbers"
+            (commission + 2.0).abs() < 1e-9,
+            "the journal stores both deals as one negative cost"
         );
         assert_eq!(mfe, 800, "MAE/MFE are the schema's integer ticks");
         assert_eq!(
