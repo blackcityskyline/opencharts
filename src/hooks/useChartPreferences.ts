@@ -75,6 +75,12 @@ export interface ChartPreferences {
   calendarCurrencies: string[];
   /** Impact levels kept, high first. */
   calendarImpacts: string[];
+  // ── Terminal panels (61.2) ──
+  /** Region visibility, toggled by the `ui.panel.*` commands and persisted. */
+  showHeader: boolean;
+  showSidePanel: boolean;
+  showBottomPanel: boolean;
+  showRiskBar: boolean;
 }
 
 type TraderPrefs = Record<string, string>;
@@ -126,6 +132,10 @@ const DEFAULT_CHART_PREFS: ChartPreferences = {
   calendarShowOnChart: false,
   calendarCurrencies: [],
   calendarImpacts: ["high", "medium", "low", "holiday"],
+  showHeader: true,
+  showSidePanel: true,
+  showBottomPanel: true,
+  showRiskBar: true,
 };
 
 /** Boolean preference keys read straight through `toBool` with their default. */
@@ -149,6 +159,10 @@ const BOOL_PREF_KEYS = [
   "calendarEnabled",
   "calendarShowOnChart",
   "chartTemplateAutosave",
+  "showHeader",
+  "showSidePanel",
+  "showBottomPanel",
+  "showRiskBar",
 ] as const;
 
 /** String preference keys stored raw (empty string allowed). */

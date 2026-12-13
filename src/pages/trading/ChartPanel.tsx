@@ -281,6 +281,8 @@ export interface ChartPanelProps {
   selectedSymbol: string;
   timeframe: Timeframe;
   isDark: boolean;
+  /** Zen mode (61.2): hide the legend, the clock and the risk bar. */
+  chromeHidden?: boolean;
   activeIndicators: IndicatorInstance[];
   drawingTool: DrawingTool;
   drawings: DrawingLine[];
@@ -1252,6 +1254,7 @@ export function ChartPanel({
   selectedSymbol,
   timeframe,
   isDark,
+  chromeHidden = false,
   activeIndicators,
   drawingTool,
   drawings,
@@ -1795,7 +1798,7 @@ export function ChartPanel({
     const series = candleSeriesRef.current;
     if (!series) return;
     const stack = new PricePlateStack();
-    stack.setCountdown(countdownTextRef.current, chartPrefs.showCountdown);
+    stack.setCountdown(countdownTextRef.current, chartPrefs.showCountdown && !chromeHidden);
     series.attachPrimitive(stack);
     priceStackRef.current = stack;
     return () => {
@@ -1813,8 +1816,8 @@ export function ChartPanel({
 
   // Keep the countdown box in sync with its text and visibility.
   useEffect(() => {
-    priceStackRef.current?.setCountdown(countdownText, chartPrefs.showCountdown);
-  }, [countdownText, chartPrefs.showCountdown, chartEpoch]);
+    priceStackRef.current?.setCountdown(countdownText, chartPrefs.showCountdown && !chromeHidden);
+  }, [countdownText, chartPrefs.showCountdown, chromeHidden, chartEpoch]);
 
   // ── Create / destroy the chart instance ────────────────────
   useEffect(() => {
@@ -2506,8 +2509,8 @@ export function ChartPanel({
         countdown={countdownText}
         tick={tick}
         pipDigits={pipDigits}
-        showOhlcLegend={chartPrefs.showOhlcLegend}
-        showCountdown={chartPrefs.showCountdown}
+        showOhlcLegend={chartPrefs.showOhlcLegend && !chromeHidden}
+        showCountdown={chartPrefs.showCountdown && !chromeHidden}
         news={{
           enabled: newsConfig.enabled,
           onClick: () => {
@@ -2517,13 +2520,15 @@ export function ChartPanel({
         }}
       />
 
-      <Suspense fallback={null}>
-        <TradeRiskBar
-          symbol={selectedSymbol}
-          lastPrice={tick ? (tick.bid + tick.ask) / 2 : (candles.at(-1)?.close ?? null)}
-          symbolInfo={symbolInfo}
-        />
-      </Suspense>
+      {chartPrefs.showRiskBar && !chromeHidden && (
+        <Suspense fallback={null}>
+          <TradeRiskBar
+            symbol={selectedSymbol}
+            lastPrice={tick ? (tick.bid + tick.ask) / 2 : (candles.at(-1)?.close ?? null)}
+            symbolInfo={symbolInfo}
+          />
+        </Suspense>
+      )}
 
       <Suspense fallback={null}>
         <IndicatorLegends

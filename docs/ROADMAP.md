@@ -2748,7 +2748,7 @@ one list; no new key handler outside the registry. `ChartPanel.tsx` changes stay
   colours are optional per theme. Tests: a script test fails when a hex literal appears in `src/components` or
   `src/pages` outside an allow-list; a theme swap changes the computed colour of the order bar and the legend in
   a Playwright test. — `refactor(ui): colour tokens only, neutral default`
-- [ ] **61.2** Panels hide, the chart stays. Header, side panel, bottom panel, risk bar, legends and clock each have a
+- [x] **61.2** Panels hide, the chart stays. Header, side panel, bottom panel, risk bar, legends and clock each have a
   visibility command (`ui.panel.<name>.toggle`) and a persisted state; one command `ui.zen` (default `Shift+Z`)
   hides everything except the chart and the crosshair readout and restores the previous state on a second press;
   below the desktop breakpoint the watchlist opens as a drawer (the audit found it missing at 390 px). Tests on the

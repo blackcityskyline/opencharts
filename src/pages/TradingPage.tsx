@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { safeStorage } from "../lib/safe-storage.ts";
 import type { PlaceOrderInput } from "../services/schemas.ts";
-import { updateChartPreferences } from "../hooks/useChartPreferences.ts";
+import { getChartPreferencesFromStorage, updateChartPreferences } from "../hooks/useChartPreferences.ts";
 import { useAlertLog } from "../ocd/alerts.ts";
 import { useTradingStore } from "../services/store.tsx";
 import { useTerminal } from "../terminal/use-terminal.ts";
@@ -15,6 +15,8 @@ import { toggleReplayArming } from "./trading/replay-actions.ts";
 import { WatchlistPanel } from "./trading/WatchlistPanel.tsx";
 import { PanelSkeleton } from "../components/ui/panel-skeleton.tsx";
 import { hexToHslTriplet } from "./trading/utils.ts";
+import { registerCommand, unregisterCommand } from "../lib/commands.ts";
+import { ListTree, X } from "lucide-react";
 
 /**
  * The default terminal layout.
@@ -196,6 +198,51 @@ export function TradingPage() {
   const [editingAlert, setEditingAlert] = useState<{ uid: string; id: string } | null>(null);
   const [showRightPanel, setShowRightPanel] = useState(true);
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
+  /** 61.2: the watchlist drawer below the desktop breakpoint. */
+  const [watchlistOpen, setWatchlistOpen] = useState(false);
+  /** 61.2 `ui.zen`: hide every panel without touching the saved layout. */
+  const [zen, setZen] = useState(false);
+
+  // 61.2: one command per panel, registered by the shell so a hidden panel
+  // can bring itself back. `run` re-reads the stored prefs, so the closure
+  // never goes stale and the effect runs once.
+  useEffect(() => {
+    const flip = (key: "showHeader" | "showSidePanel" | "showBottomPanel" | "showRiskBar") =>
+      updateChartPreferences({ [key]: !getChartPreferencesFromStorage()[key] });
+    const commands = [
+      { id: "ui.panel.header.toggle", title: "Toggle header", run: () => flip("showHeader") },
+      { id: "ui.panel.side.toggle", title: "Toggle side panel", run: () => flip("showSidePanel") },
+      {
+        id: "ui.panel.bottom.toggle",
+        title: "Toggle bottom panel",
+        run: () => flip("showBottomPanel"),
+      },
+      { id: "ui.panel.risk.toggle", title: "Toggle risk bar", run: () => flip("showRiskBar") },
+      {
+        id: "ui.panel.legend.toggle",
+        title: "Toggle price legend",
+        run: () =>
+          updateChartPreferences({ showOhlcLegend: !getChartPreferencesFromStorage().showOhlcLegend }),
+      },
+      {
+        id: "ui.panel.clock.toggle",
+        title: "Toggle clock",
+        run: () =>
+          updateChartPreferences({ showCountdown: !getChartPreferencesFromStorage().showCountdown }),
+      },
+      {
+        id: "ui.zen",
+        title: "Zen mode: chart only",
+        defaultKey: "shift+z",
+        run: () => setZen((value) => !value),
+      },
+    ];
+    for (const command of commands) registerCommand(command);
+    return () => {
+      for (const command of commands) unregisterCommand(command.id);
+    };
+  }, []);
+
   const alertLog = useAlertLog();
   /** The replay setup/transport panel in the bottom bar, toggled from the top glyph. */
   const [replaySetupOpen, setReplaySetupOpen] = useState(false);
@@ -300,7 +347,8 @@ export function TradingPage() {
       {/* 51.9: relays the `ui_*` MCP tools to this tab. */}
       <UiBridge />
       {/* ── Mobile Account Bar (small screens only) ────── */}
-      <div className="md:hidden">
+      <div className="md:hidden flex items-stretch">
+        <div className="min-w-0 flex-1">
         <Suspense fallback={<div className="h-10" />}>
           <MobileAccountBar
             balance={account?.balance ?? 0}
@@ -309,13 +357,24 @@ export function TradingPage() {
             pnl={positionPnl}
           />
         </Suspense>
+        </div>
+        {/* 61.2: below the desktop breakpoint the watchlist is a drawer. */}
+        <button
+          type="button"
+          aria-label="Watchlist"
+          onClick={() => setWatchlistOpen(true)}
+          className="flex w-10 shrink-0 items-center justify-center border-l border-border text-muted-foreground hover:text-foreground"
+        >
+          <ListTree className="h-4 w-4" aria-hidden />
+        </button>
       </div>
 
       {/* ── Top Toolbar ──────────────────────────────────── */}
-      <ChartToolbar
-        {...toolbarProps}
-        tools={<ChartToolbarTools {...toolbarProps} />}
-      />
+      {!zen && chartPrefs.showHeader && (
+        <div className="shrink-0" data-testid="terminal-toolbar">
+          <ChartToolbar {...toolbarProps} tools={<ChartToolbarTools {...toolbarProps} />} />
+        </div>
+      )}
 
       <Suspense fallback={null}>
         <MarketClosedBanner symbolInfo={symbolInfo} />
@@ -332,6 +391,7 @@ export function TradingPage() {
               selectedSymbol={selectedSymbol}
               timeframe={timeframe}
               isDark={isDark}
+              chromeHidden={zen}
               activeIndicators={activeIndicators}
               drawingTool={drawingTool}
               drawings={drawings}
@@ -381,15 +441,18 @@ export function TradingPage() {
             )}
 
           {/* ── Resize Handle ── */}
-          <div
-            onMouseDown={handleResizeStart}
-            onTouchStart={handleResizeStart}
-            className="hidden md:flex h-1.5 -my-[3px] z-10 cursor-row-resize items-center justify-center group touch-none"
-          >
-            <div className="w-10 h-[2px] rounded-full bg-transparent group-hover:bg-primary/60 transition-colors" />
-          </div>
+          {!zen && chartPrefs.showBottomPanel && (
+            <div
+              onMouseDown={handleResizeStart}
+              onTouchStart={handleResizeStart}
+              className="hidden md:flex h-1.5 -my-[3px] z-10 cursor-row-resize items-center justify-center group touch-none"
+            >
+              <div className="w-10 h-[2px] rounded-full bg-transparent group-hover:bg-primary/60 transition-colors" />
+            </div>
+          )}
 
           {/* Bottom Panel (Positions / Orders / Journal / Calendar / News) */}
+          {!zen && chartPrefs.showBottomPanel && (
           <BottomPanel
             symbol={selectedSymbol}
             tab={bottomTab}
@@ -409,10 +472,11 @@ export function TradingPage() {
             onUpdateJournal={updateJournal}
             onDeleteJournal={deleteJournal}
           />
+          )}
         </div>
 
         {/* Right Panel */}
-        {showRightPanel && (
+        {showRightPanel && chartPrefs.showSidePanel && !zen && (
           <div className="hidden md:flex w-full md:w-[280px] xl:w-[320px] border-t md:border-t-0 md:border-l border-border/40 flex-col bg-card overflow-hidden shrink-0 md:max-h-none">
             {rightPanel === "order" && (
               <Suspense fallback={<PanelSkeleton />}>
@@ -566,6 +630,40 @@ export function TradingPage() {
           </div>
         )}
       </div>
+
+      {/* ── Watchlist drawer (below the desktop breakpoint) ── */}
+      {watchlistOpen && (
+        <div
+          className="md:hidden fixed inset-0 z-[60] flex flex-col bg-card"
+          data-testid="watchlist-drawer"
+        >
+          <div className="flex items-center justify-between border-b border-border px-3 py-2">
+            <span className="text-sm font-semibold">Watchlist</span>
+            <button
+              type="button"
+              aria-label="Close watchlist"
+              onClick={() => setWatchlistOpen(false)}
+              className="flex h-8 w-8 items-center justify-center rounded text-muted-foreground hover:bg-secondary hover:text-foreground"
+            >
+              <X className="h-4 w-4" aria-hidden />
+            </button>
+          </div>
+          <div className="min-h-0 flex-1">
+            <WatchlistPanel
+              symbols={symbols}
+              ticks={ticks}
+              selectedSymbol={selectedSymbol}
+              onSelect={(next) => {
+                setSelectedSymbol(next);
+                setWatchlistOpen(false);
+              }}
+              oneClick={oneClick}
+              accountId={activeAccountId}
+              isFeedConnected={isFeedConnected}
+            />
+          </div>
+        </div>
+      )}
 
       {/* Editing an alert from the panel reuses the legend's dialog. */}
       {(() => {
