@@ -2303,7 +2303,7 @@ serves manual replay, backtests, the lab (section 52) and live strategies; costs
 honestly; every run is a reproducible record. Indicators and strategies are written in JS
 (section 30); the server may accelerate popular built-ins in Rust, verified against the JS.
 
-- [ ] **56.1** Spike, report only: where do historical **bid and ask** come from? OANDA candles
+- [x] **56.1** Spike, report only: where do historical **bid and ask** come from? OANDA candles
   with `price=BA`, cTrader trendbars (bid) and tick data per quote type, Binance and Bybit book
   tickers (not historical). Record: what each returns, how far back, rate limits, size per symbol
   per year. No code in the product. — `docs(spikes): bid and ask history sources`
