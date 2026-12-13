@@ -487,13 +487,20 @@ pub struct OandaPricing {
 
 impl OandaPricing {
     pub fn new(token: impl Into<String>, account: impl Into<String>, env: oanda::OandaEnv) -> Self {
+        let route = crate::net::Route::direct();
         Self {
-            http: crate::stream_client(),
+            http: route.http(crate::net::ClientKind::Stream),
             base: env.stream_base_url().to_owned(),
             token: token.into(),
             account: account.into(),
             connect_timeout: STREAM_CONNECT_TIMEOUT,
         }
+    }
+
+    /// The stream leaves the way its REST client does: the row's proxy (66.2).
+    pub fn with_route(mut self, route: crate::net::Route) -> Self {
+        self.http = route.http(crate::net::ClientKind::Stream);
+        self
     }
 
     pub fn from_env() -> Result<Self, oanda::OandaError> {
@@ -507,7 +514,7 @@ impl OandaPricing {
 
     /// The same credentials as a REST client, so one source holds both.
     pub fn from_client(client: &oanda::OandaClient) -> Self {
-        Self::new(client.token(), client.account(), client.env())
+        Self::new(client.token(), client.account(), client.env()).with_route(client.route().clone())
     }
 
     /// Tests point this at a local mock and shorten the header wait.

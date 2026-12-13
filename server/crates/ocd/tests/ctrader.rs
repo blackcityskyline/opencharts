@@ -861,7 +861,7 @@ async fn the_client_sends_a_heartbeat_on_the_wire() {
     let fields = credential(ACCESS);
     let credentials = ocd::ctrader::Credentials::from_fields(fields.as_object().expect("object"))
         .expect("parses");
-    let mut session = ocd::ctrader::authorize(&url, &credentials, None)
+    let mut session = ocd::ctrader::authorize(&url, &credentials, None, &ocd::net::Route::direct())
         .await
         .expect("handshake");
     assert_eq!(session.account.trader_login, 4292228);
@@ -932,7 +932,7 @@ async fn session(url: &str) -> ocd::ctrader::Session {
     let fields = credential(ACCESS);
     let credentials = ocd::ctrader::Credentials::from_fields(fields.as_object().expect("object"))
         .expect("parses");
-    ocd::ctrader::authorize(url, &credentials, None)
+    ocd::ctrader::authorize(url, &credentials, None, &ocd::net::Route::direct())
         .await
         .expect("handshake")
 }

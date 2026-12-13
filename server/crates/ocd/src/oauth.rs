@@ -233,12 +233,14 @@ pub async fn callback(
 
     let redirect_uri = redirect_uri(&headers);
     let token_url = state.ctrader_token_url();
+    let route = crate::net::route(&state, None).await;
     let exchanged = exchange(
         &token_url,
         &client_id,
         &client_secret,
         query.code.trim(),
         &redirect_uri,
+        &route,
     )
     .await?;
 
@@ -283,6 +285,7 @@ async fn exchange(
     client_secret: &str,
     code: &str,
     redirect_uri: &str,
+    route: &crate::net::Route,
 ) -> Result<Exchanged, ApiError> {
     let query = [
         ("grant_type", "authorization_code"),
@@ -295,7 +298,8 @@ async fn exchange(
     .map(|(key, value)| format!("{}={}", key, encode(value)))
     .collect::<Vec<_>>()
     .join("&");
-    let response = crate::http_client()
+    let response = route
+        .http(crate::net::ClientKind::Rest)
         .get(format!("{token_url}?{query}"))
         .send()
         .await

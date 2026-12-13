@@ -54,7 +54,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    fn parse(value: &str) -> Option<Self> {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
         match value {
             "http" => Some(Self::Http),
             "socks5" => Some(Self::Socks5),
@@ -126,7 +126,11 @@ async fn rows(pool: &SqlitePool, owner: &str) -> Result<Vec<ProxyRow>, sqlx::Err
     .map(|list| list.into_iter().map(ProxyRow::from).collect())
 }
 
-async fn one(pool: &SqlitePool, owner: &str, id: &str) -> Result<Option<ProxyRow>, sqlx::Error> {
+pub(crate) async fn one(
+    pool: &SqlitePool,
+    owner: &str,
+    id: &str,
+) -> Result<Option<ProxyRow>, sqlx::Error> {
     sqlx::query_as::<_, Row>(&format!(
         "SELECT {COLUMNS} FROM proxies WHERE owner = ? AND id = ?"
     ))
@@ -561,12 +565,64 @@ impl Failure {
 }
 
 /// One profile, with the password already read from the store.
+#[derive(Clone)]
 pub struct Profile {
     pub kind: Kind,
     pub host: String,
     pub port: u16,
     pub username: String,
     pub password: String,
+}
+
+impl std::fmt::Debug for Profile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Profile")
+            .field("kind", &self.kind)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .finish()
+    }
+}
+
+impl Profile {
+    /// The URL a client is configured with. A SOCKS5 login rides in the
+    /// userinfo because that is the only place reqwest reads it from.
+    pub(crate) fn url(&self) -> String {
+        let scheme = match self.kind {
+            Kind::Http => "http",
+            Kind::Socks5 => "socks5",
+            Kind::Socks5h => "socks5h",
+        };
+        let mut url = format!("{scheme}://{}:{}", self.host, self.port);
+        // Every kind carries the login: reqwest reads it from the URL for an
+        // HTTP forward proxy too, and a 407 is a silence the owner would blame
+        // on the profile.
+        if !self.username.is_empty() {
+            url = format!(
+                "{scheme}://{}:{}@{}:{}",
+                encode(&self.username),
+                encode(&self.password),
+                self.host,
+                self.port
+            );
+        }
+        url
+    }
+}
+
+/// Percent-encode userinfo, so a password with `@` or `/` still parses.
+fn encode(value: &str) -> String {
+    value
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (byte as char).to_string()
+            }
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
 }
 
 /// The test's answer: success, milliseconds, and the error class when it
@@ -584,18 +640,107 @@ pub struct Report {
     pub error_class: Option<&'static str>,
 }
 
+/// 66.2: the first run reads `ALL_PROXY`/`NO_PROXY` into the global default,
+/// once, the way every other environment seed becomes a row.
+pub async fn seed_from_env(state: &AppState) {
+    if crate::kv::get_value(&state.pool, crate::net::SETTINGS_KEY)
+        .await
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        return;
+    }
+    let env = |key: &str| std::env::var(key).ok().filter(|value| !value.is_empty());
+    let no_proxy = env("NO_PROXY")
+        .or_else(|| env("no_proxy"))
+        .unwrap_or_default();
+    let mut default = crate::net::DIRECT.to_owned();
+    if let Some(url) = env("ALL_PROXY").or_else(|| env("all_proxy")) {
+        match seed_profile(state, &url).await {
+            Some(id) => default = id,
+            None => tracing::warn!("ALL_PROXY is not a proxy URL; the default stays direct"),
+        }
+    }
+    let value = serde_json::json!({ "default": default, "noProxy": no_proxy }).to_string();
+    if let Err(error) =
+        sqlx::query("INSERT INTO kv (key, value, rev, updated_at, deleted) VALUES (?, ?, 1, ?, 0)")
+            .bind(crate::net::SETTINGS_KEY)
+            .bind(&value)
+            .bind(now_seconds())
+            .execute(&state.pool)
+            .await
+    {
+        tracing::warn!(%error, "the proxy default could not be written");
+    }
+}
+
+/// The `ALL_PROXY` seed as a visible profile, so the owner can edit or delete
+/// it like any other. A name already present is reused, never duplicated.
+async fn seed_profile(state: &AppState, url: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    let kind = Kind::parse(parsed.scheme())?;
+    let host = parsed.host_str()?.to_owned();
+    let port = parsed.port().unwrap_or(match kind {
+        Kind::Http => 8080,
+        Kind::Socks5 | Kind::Socks5h => 1080,
+    });
+    let username = parsed.username().to_owned();
+    // A password with no username is never sent, and 66.1 refuses one at the
+    // API; the seed must not create what the API would reject.
+    let password = match username.is_empty() {
+        true => String::new(),
+        false => parsed.password().unwrap_or_default().to_owned(),
+    };
+    let name = "ALL_PROXY".to_owned();
+    let owner = crate::sources::owner();
+    let existing: Option<String> =
+        sqlx::query_scalar("SELECT id FROM proxies WHERE owner = ? AND name = ?")
+            .bind(&owner)
+            .bind(&name)
+            .fetch_optional(&state.pool)
+            .await
+            .ok()
+            .flatten();
+    if let Some(id) = existing {
+        return Some(id);
+    }
+    let password_ref = match password.is_empty() {
+        true => None,
+        false => Some(state.secrets()?.put(&password).await.ok()?),
+    };
+    let id = new_id();
+    sqlx::query(
+        "INSERT INTO proxies (id, owner, name, kind, host, port, username, password_ref, \
+         created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(&owner)
+    .bind(&name)
+    .bind(kind.as_str())
+    .bind(&host)
+    .bind(i64::from(port))
+    .bind(&username)
+    .bind(&password_ref)
+    .bind(now_seconds())
+    .execute(&state.pool)
+    .await
+    .ok()?;
+    Some(id)
+}
+
 /// Connect through the profile to `target:port` and report what happened. The
 /// target is reached by the proxy; nothing is fetched from it, so a proxy with
 /// a valid tunnel answers even when the host has no HTTP service.
 pub async fn probe(profile: &Profile, target: &str, port: u16) -> Report {
     let started = std::time::Instant::now();
-    let outcome = tunnel(profile, target, port).await;
+    let outcome = open(profile, target, port).await;
     let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     match outcome {
-        Ok(detail) => Report {
+        Ok(_) => Report {
             ok: true,
             ms,
-            detail: Some(detail),
+            detail: Some(format!("tunnel to {target}:{port} is up")),
             error: None,
             error_class: None,
         },
@@ -609,7 +754,9 @@ pub async fn probe(profile: &Profile, target: &str, port: u16) -> Report {
     }
 }
 
-async fn tunnel(profile: &Profile, target: &str, port: u16) -> Result<String, Failure> {
+/// The open tunnel. The caller owns the socket from here: a test stops here,
+/// a feed starts TLS on top of it (66.2, 66.3).
+pub(crate) async fn open(profile: &Profile, target: &str, port: u16) -> Result<TcpStream, Failure> {
     let address = format!("{}:{}", profile.host, profile.port);
     let stream = match timeout(CONNECT_TIMEOUT, TcpStream::connect(&address)).await {
         Ok(Ok(stream)) => stream,
@@ -653,12 +800,12 @@ async fn handshake(
     profile: &Profile,
     target: &str,
     port: u16,
-) -> Result<String, Failure> {
+) -> Result<TcpStream, Failure> {
     match profile.kind {
         Kind::Http => http_connect(&mut stream, profile, target, port).await?,
         Kind::Socks5 | Kind::Socks5h => socks_connect(&mut stream, profile, target, port).await?,
     }
-    Ok(format!("tunnel to {target}:{port} is up"))
+    Ok(stream)
 }
 
 async fn http_connect(

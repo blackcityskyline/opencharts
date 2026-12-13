@@ -69,6 +69,12 @@ jobs:
       - name: Check venue fixture age
         run: npm run check:fixtures
 
+      # 66.2: every outbound HTTP/WebSocket client is built in
+      # server/crates/ocd/src/net.rs, so a proxy is a setting. A client built
+      # elsewhere bypasses the owner's route.
+      - name: Check outbound factory
+        run: npm run check:outbound
+
       # The npm package is a separate build from the demo; build it too so a
       # packaging regression fails here, not in an integrator's install. The
       # CSS step also fails if any selector escapes the .opencharts scope.

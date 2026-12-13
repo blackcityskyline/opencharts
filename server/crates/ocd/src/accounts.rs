@@ -1126,7 +1126,8 @@ async fn ctrader_test(
         })
     });
 
-    let result = match ctrader::authorize(&url, &credentials, Some(save)).await {
+    let route = crate::net::route(&state, Some(&account.id)).await;
+    let result = match ctrader::authorize(&url, &credentials, Some(save), &route).await {
         Ok(session) => {
             // What the handshake learned: the pick, the pair, the expiry and
             // the time it last worked.

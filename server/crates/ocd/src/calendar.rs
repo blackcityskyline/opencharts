@@ -316,12 +316,9 @@ pub async fn list(
 type FetchFuture = Pin<Box<dyn Future<Output = Result<(u16, String), String>> + Send>>;
 pub type Fetcher = Arc<dyn Fn(String) -> FetchFuture + Send + Sync>;
 
-fn default_fetcher() -> Fetcher {
-    let client = reqwest::Client::builder()
-        .user_agent(AGENT)
-        .timeout(Duration::from_secs(20))
-        .build()
-        .expect("calendar http client");
+fn default_fetcher(route: &crate::net::Route) -> Fetcher {
+    // The calendar belongs to no source: the global default routes it (66.2).
+    let client = route.http_as(crate::net::ClientKind::Rest, Some(AGENT));
     Arc::new(move |url| {
         let client = client.clone();
         Box::pin(async move {
@@ -347,8 +344,8 @@ pub struct CalendarService {
 }
 
 impl CalendarService {
-    pub fn new() -> Self {
-        Self::with_fetcher(default_fetcher())
+    pub fn new(route: &crate::net::Route) -> Self {
+        Self::with_fetcher(default_fetcher(route))
     }
 
     pub fn with_fetcher(fetch: Fetcher) -> Self {
@@ -410,13 +407,13 @@ impl CalendarService {
 
 impl Default for CalendarService {
     fn default() -> Self {
-        Self::new()
+        Self::new(&crate::net::Route::direct())
     }
 }
 
 /// `OCD_CALENDAR=on|off`; on by default.
 pub async fn supervise(state: AppState, every: Duration) {
-    let service = CalendarService::new();
+    let service = CalendarService::new(&crate::net::route(&state, None).await);
     loop {
         match service.refresh_week(&state.pool).await {
             Ok(count) => tracing::debug!("calendar feed wrote {count} rows"),
@@ -626,7 +623,7 @@ impl CalendarService {
 /// Polls actual values every 30 s; four reads per event, at most one page per
 /// minute. The weekly feed keeps its own 30-minute supervisor.
 pub async fn supervise_actuals(state: AppState, every: Duration) {
-    let service = CalendarService::new();
+    let service = CalendarService::new(&crate::net::route(&state, None).await);
     loop {
         match service.poll_actuals(&state.pool).await {
             Ok(0) => {}

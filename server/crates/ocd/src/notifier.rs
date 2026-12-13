@@ -204,7 +204,7 @@ impl Telegram {
         let token = lookup("TELEGRAM_BOT_TOKEN").filter(|value| !value.is_empty())?;
         let chat_id = lookup("TELEGRAM_CHAT_ID").filter(|value| !value.is_empty())?;
         Some(Self {
-            http: crate::http_client(),
+            http: crate::net::Route::direct().http(crate::net::ClientKind::Rest),
             endpoint: "https://api.telegram.org".to_owned(),
             token,
             chat_id,
@@ -218,6 +218,12 @@ impl Telegram {
     /// Point the client at a mock server in tests.
     pub fn with_endpoint(mut self, endpoint: impl Into<String>) -> Self {
         self.endpoint = endpoint.into();
+        self
+    }
+
+    /// Where this channel leaves from (66.2).
+    pub fn with_route(mut self, route: crate::net::Route) -> Self {
+        self.http = route.http(crate::net::ClientKind::Rest);
         self
     }
 
@@ -481,14 +487,15 @@ async fn retry_after(response: reqwest::Response) -> Duration {
     Duration::from_secs(seconds).min(MAX_WAIT)
 }
 
-/// Every configured channel; empty when nothing is set up.
-pub fn from_env(pool: SqlitePool) -> Vec<Arc<dyn Notifier>> {
+/// Every configured channel; empty when nothing is set up. `route` is the
+/// global default, since a channel belongs to no single source (66.2).
+pub fn from_env(pool: SqlitePool, route: &crate::net::Route) -> Vec<Arc<dyn Notifier>> {
     let mut channels: Vec<Arc<dyn Notifier>> = Vec::new();
     if let Some(telegram) = Telegram::from_env() {
-        channels.push(Arc::new(telegram));
+        channels.push(Arc::new(telegram.with_route(route.clone())));
     }
     if let Some(push) = WebPush::from_env(pool) {
-        channels.push(Arc::new(push));
+        channels.push(Arc::new(push.with_route(route.clone())));
     }
     channels
 }

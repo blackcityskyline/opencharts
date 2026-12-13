@@ -3072,7 +3072,7 @@ exit address can be an account-risk of its own. Priority: early, after 53.x (bac
   is my address" service unless the owner types that address himself. Tests: a secret never leaves the store, an unknown
   kind is a 400 naming the field, the test reports a refused connection and a wrong password with different messages. —
   `feat(ocd): proxy profiles and test`
-- [ ] **66.2** One connection factory. Every outbound HTTP, WebSocket and push call in `ocd` (OANDA, Binance, Bybit,
+- [x] **66.2** One connection factory. Every outbound HTTP, WebSocket and push call in `ocd` (OANDA, Binance, Bybit,
   Hyperliquid, Lighter, Exness, the calendar fetch, Telegram, Web Push, outgoing webhooks of 62.4, update checks) gets its
   client from one factory that takes the **source or account id** and returns a client routed by that row's `proxy_id`
   (`null` = the global default, `direct` = no proxy). The standard environment variables `ALL_PROXY` and `NO_PROXY` are only

@@ -85,13 +85,17 @@ pub fn spawn(state: AppState) {
 /// One HTTPS GET per `every`, whenever `oc_watch.heartbeatUrl` is set. A failed
 /// beat is never retried early and never touches the server.
 pub async fn run_heartbeat(state: AppState, every: Duration) {
-    let http = crate::http_client();
     loop {
         tokio::time::sleep(every).await;
         let url = settings(&state).await.heartbeat_url.trim().to_owned();
         if url.is_empty() {
             continue;
         }
+        // Resolved per beat: a changed default reaches the dead-man's-switch
+        // without a restart (66.2).
+        let http = crate::net::route(&state, None)
+            .await
+            .http(crate::net::ClientKind::Rest);
         let Ok(parsed) = reqwest::Url::parse(&url) else {
             tracing::warn!("the heartbeat URL is not a URL");
             continue;

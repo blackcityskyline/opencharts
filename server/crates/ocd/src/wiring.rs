@@ -41,13 +41,16 @@ impl Wired {
 
 /// The REST client for the configured OANDA credentials, if any. Kept apart
 /// from [`build_sources`] because the candles task needs the client itself.
-pub fn oanda_client(config: &Config) -> Option<OandaClient> {
+/// `route` is the global default: an environment-only setup has no source row
+/// to name one (66.2).
+pub fn oanda_client(config: &Config, route: &crate::net::Route) -> Option<OandaClient> {
     config.oanda.as_ref().map(|credentials| {
         OandaClient::new(
             credentials.token(),
             credentials.account(),
             credentials.env(),
         )
+        .with_route(route.clone())
     })
 }
 
@@ -63,9 +66,9 @@ fn wire<T: MarketSource + PriceSource>(source: Arc<T>) -> Wired {
 /// OANDA first (only with a token), then the four crypto markets. A venue that
 /// answers nothing leaves the others alone; the supervisor and the list fetch
 /// both report it.
-pub fn build_sources(config: &Config) -> Vec<Wired> {
+pub fn build_sources(config: &Config, route: &crate::net::Route) -> Vec<Wired> {
     let mut wired = Vec::new();
-    if let Some(client) = oanda_client(config) {
+    if let Some(client) = oanda_client(config, route) {
         let source = Arc::new(crate::source::OandaSource::new(client));
         wired.push(Wired {
             market: source.clone(),
@@ -73,26 +76,30 @@ pub fn build_sources(config: &Config) -> Vec<Wired> {
             row: None,
         });
     }
-    wired.push(wire(Arc::new(crate::binance::BinanceSource::spot())));
-    wired.push(wire(Arc::new(crate::binance::BinanceSource::perp())));
-    wired.push(wire(Arc::new(crate::bybit::BybitSource::spot())));
-    wired.push(wire(Arc::new(crate::bybit::BybitSource::linear())));
+    wired.push(wire(Arc::new(
+        crate::binance::BinanceSource::spot().with_route(route.clone()),
+    )));
+    wired.push(wire(Arc::new(
+        crate::binance::BinanceSource::perp().with_route(route.clone()),
+    )));
+    wired.push(wire(Arc::new(
+        crate::bybit::BybitSource::spot().with_route(route.clone()),
+    )));
+    wired.push(wire(Arc::new(
+        crate::bybit::BybitSource::linear().with_route(route.clone()),
+    )));
     wired
 }
 
-/// The sources one registry row runs, built from its decrypted fields. A venue
-/// with two markets (spot and perpetual) is two sources: they stream and page
-/// independently.
-pub fn sources_for(kind: &str, fields: Option<&Map<String, Value>>) -> Vec<Wired> {
-    sources_for_at(kind, fields, None)
-}
-
-/// The same, with every REST client pointed at `base` instead of the venue —
-/// the seam the fake-server tests use.
+/// The sources one registry row runs, built from its decrypted fields, with
+/// every REST client pointed at `base` instead of the venue — the seam the
+/// fake-server tests use. A venue with two markets (spot and perpetual) is two
+/// sources: they stream and page independently.
 pub fn sources_for_at(
     kind: &str,
     fields: Option<&Map<String, Value>>,
     base: Option<&str>,
+    route: &crate::net::Route,
 ) -> Vec<Wired> {
     match kind {
         "oanda" => oanda_client_from_fields(fields)
@@ -100,15 +107,24 @@ pub fn sources_for_at(
                 Some(base) => client.with_base(base),
                 None => client,
             })
+            .map(|client| client.with_route(route.clone()))
             .map(|client| vec![wire(Arc::new(crate::source::OandaSource::new(client)))])
             .unwrap_or_default(),
         "binance" => vec![
-            wire(Arc::new(crate::binance::BinanceSource::spot())),
-            wire(Arc::new(crate::binance::BinanceSource::perp())),
+            wire(Arc::new(
+                crate::binance::BinanceSource::spot().with_route(route.clone()),
+            )),
+            wire(Arc::new(
+                crate::binance::BinanceSource::perp().with_route(route.clone()),
+            )),
         ],
         "bybit" => vec![
-            wire(Arc::new(crate::bybit::BybitSource::spot())),
-            wire(Arc::new(crate::bybit::BybitSource::linear())),
+            wire(Arc::new(
+                crate::bybit::BybitSource::spot().with_route(route.clone()),
+            )),
+            wire(Arc::new(
+                crate::bybit::BybitSource::linear().with_route(route.clone()),
+            )),
         ],
         // A kind with no feed yet is a row the settings screen can hold; it
         // starts nothing. cTrader needs the registry row and its state (the
@@ -124,6 +140,7 @@ fn ctrader_wired(
     state: &AppState,
     row: &SourceRow,
     fields: Option<&Map<String, Value>>,
+    route: &crate::net::Route,
 ) -> Vec<Wired> {
     let Some(fields) = fields else {
         return Vec::new();
@@ -139,7 +156,11 @@ fn ctrader_wired(
     };
     let url = state.ctrader_url(credentials.environment);
     let save = crate::sources::token_saver(state.clone(), crate::sources::owner(), row.id.clone());
-    let source = Arc::new(crate::ctrader::CtraderSource::new(credentials, url).with_save(save));
+    let source = Arc::new(
+        crate::ctrader::CtraderSource::new(credentials, url)
+            .with_save(save)
+            .with_route(route.clone()),
+    );
     vec![Wired {
         market: source.clone(),
         stream: source,
@@ -262,11 +283,12 @@ impl Feeds {
             .filter(|row| row.enabled)
             .map(|row| {
                 format!(
-                    "{}:{}:{}:{}:{}",
+                    "{}:{}:{}:{}:{}:{}",
                     row.id,
                     row.kind,
                     row.environment,
                     row.secret_id.as_deref().unwrap_or("-"),
+                    row.proxy_id.as_deref().unwrap_or("-"),
                     row.id
                 )
             })
@@ -305,7 +327,15 @@ impl Feeds {
                     None,
                 )
             }
-            (false, true) => (build_sources(config), oanda_client_from(&config.oanda)),
+            (false, true) => {
+                // No registry rows: the environment's venues take the global
+                // default, which is the only route they have (66.2).
+                let global = crate::net::route(state, None).await;
+                (
+                    build_sources(config, &global),
+                    oanda_client_from(&config.oanda).map(|client| client.with_route(global)),
+                )
+            }
             (false, false) => self.wired_from(state, &enabled).await,
         };
 
@@ -372,13 +402,20 @@ impl Feeds {
                     continue;
                 }
             };
+            let route = crate::net::route(state, Some(&row.id)).await;
             if row.kind == "oanda" {
-                oanda = oanda_client_from_fields(fields.as_ref());
+                oanda = oanda_client_from_fields(fields.as_ref())
+                    .map(|client| client.with_route(route.clone()));
             }
             if row.kind == "ctrader" {
-                wired.extend(ctrader_wired(state, row, fields.as_ref()));
+                wired.extend(ctrader_wired(state, row, fields.as_ref(), &route));
             }
-            for source in sources_for_at(&row.kind, fields.as_ref(), self.oanda_base.as_deref()) {
+            for source in sources_for_at(
+                &row.kind,
+                fields.as_ref(),
+                self.oanda_base.as_deref(),
+                &route,
+            ) {
                 wired.push(Wired {
                     row: Some(row.id.clone()),
                     ..source
@@ -480,7 +517,7 @@ mod tests {
     }
 
     fn ids(config: &Config) -> Vec<&'static str> {
-        build_sources(config)
+        build_sources(config, &crate::net::Route::direct())
             .iter()
             .map(|wired| wired.id().venue())
             .collect()
@@ -490,7 +527,7 @@ mod tests {
     fn oanda_is_the_first_stream_when_it_is_configured() {
         let credentials =
             crate::oanda::Credentials::new("token", "account", crate::oanda::OandaEnv::Practice);
-        let wired = build_sources(&config(Some(credentials)));
+        let wired = build_sources(&config(Some(credentials)), &crate::net::Route::direct());
         assert_eq!(wired.len(), 5);
         assert_eq!(wired[0].id(), SourceId::Oanda);
         assert_eq!(
@@ -505,7 +542,7 @@ mod tests {
 
     #[test]
     fn without_a_token_the_crypto_venues_are_still_there() {
-        let wired = build_sources(&config(None));
+        let wired = build_sources(&config(None), &crate::net::Route::direct());
         assert_eq!(wired.len(), 4);
         assert!(wired.iter().all(|wired| wired.id() != SourceId::Oanda));
     }

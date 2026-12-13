@@ -85,11 +85,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     let state = AppState::new(pool.clone(), config.password.clone())
         .with_reader(pools.read)
-        .with_notifiers(ocd::notifier::from_env(pool))
         .with_archive(ocd::archive::BackfillConfig::from_env(&config))
         .with_sessions(config.sessions.clone())
         .with_secrets(secrets)
         .with_trading_idle(config.trading_idle_secs);
+
+    // 66.2: `ALL_PROXY`/`NO_PROXY` become the global default once; after that
+    // the settings screen owns it.
+    ocd::net::seed(&state).await;
+    let global = ocd::net::route(&state, None).await;
+    let state = state.with_notifiers(ocd::notifier::from_env(pool, &global));
 
     state.interest().set_base(
         config
@@ -187,7 +192,7 @@ async fn calendar_backfill(
 
     let before = std::fs::metadata(&config.db).map(|file| file.len()).ok();
     let started = Instant::now();
-    let service = ocd::calendar::CalendarService::new();
+    let service = ocd::calendar::CalendarService::new(&ocd::net::Route::direct());
     // The site's terms forbid scraping; this fills the owner's own database.
     println!("reading one month page every 10 s; stop it freely, it resumes");
     let report = ocd::calendar::backfill(pool, &service, from, to, Duration::from_secs(10))

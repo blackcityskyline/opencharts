@@ -568,9 +568,11 @@ pub(crate) fn required_scope(method: &Method, path: &str) -> &'static str {
         "read"
     } else if *method == Method::GET || *method == Method::HEAD {
         "read"
-    } else if path == "/kv/oc_watch" {
+    } else if path == "/kv/oc_watch" || path == "/kv/oc_proxy" {
         // 53.5: the heartbeat URL and the silence window are an admin setting,
-        // not something a journal token minted for a phone may repoint.
+        // not something a journal token minted for a phone may repoint. 66.2:
+        // neither is the connection route of every unrouted feed: that moves
+        // the box's exit address, exactly what `/api/proxies` refuses a token.
         "admin"
     } else if path.starts_with("/kv") {
         "journal"
@@ -705,6 +707,7 @@ mod tests {
         );
         assert_eq!(required_scope(&Method::PUT, "/kv/x"), "journal");
         assert_eq!(required_scope(&Method::PUT, "/kv/oc_watch"), "admin");
+        assert_eq!(required_scope(&Method::PUT, "/kv/oc_proxy"), "admin");
         assert_eq!(required_scope(&Method::DELETE, "/kv/x"), "journal");
         assert_eq!(required_scope(&Method::POST, "/accounts"), "trade");
     }

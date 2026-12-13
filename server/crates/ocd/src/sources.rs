@@ -203,10 +203,13 @@ pub struct SourceRow {
     pub updated_at: i64,
     /// Terminal ids (`ctrader:EURUSD`); empty means the kind's defaults (50.9).
     pub symbols: Vec<String>,
+    /// `None` takes the global default, `"direct"` no proxy, else a proxy id
+    /// (66.2).
+    pub proxy_id: Option<String>,
 }
 
 const COLUMNS: &str =
-    "id, kind, label, environment, enabled, secret_id, status, updated_at, symbols";
+    "id, kind, label, environment, enabled, secret_id, status, updated_at, symbols, proxy_id";
 
 /// The single current user (50.7).
 ///
@@ -232,10 +235,12 @@ type Row = (
     String,
     i64,
     String,
+    Option<String>,
 );
 
 fn row(values: Row) -> SourceRow {
-    let (id, kind, label, environment, enabled, secret_id, status, updated_at, symbols) = values;
+    let (id, kind, label, environment, enabled, secret_id, status, updated_at, symbols, proxy_id) =
+        values;
     SourceRow {
         id,
         kind,
@@ -246,6 +251,7 @@ fn row(values: Row) -> SourceRow {
         status,
         updated_at,
         symbols: serde_json::from_str(&symbols).unwrap_or_default(),
+        proxy_id,
     }
 }
 
@@ -422,6 +428,8 @@ pub struct SourceView {
     pub updated_at: i64,
     /// Empty means the kind's defaults (50.9); otherwise the row's own set.
     pub symbols: Vec<String>,
+    /// The proxy this row leaves through (66.2): `null` is the global default.
+    pub proxy_id: Option<String>,
     /// Server seconds of the newest tick on this row's namespace (53.5);
     /// `None` means none since the process started.
     pub last_tick: Option<i64>,
@@ -439,6 +447,7 @@ impl From<SourceRow> for SourceView {
             has_secret: row.secret_id.is_some(),
             updated_at: row.updated_at,
             symbols: row.symbols,
+            proxy_id: row.proxy_id,
             last_tick: None,
         }
     }
@@ -505,6 +514,10 @@ pub struct CreateBody {
     /// Terminal ids; empty means the kind's defaults (50.9).
     #[serde(default)]
     pub symbols: Option<Vec<String>>,
+    /// `null`/omitted takes the global default, `"direct"` no proxy, else a
+    /// proxy id (66.2).
+    #[serde(default)]
+    pub proxy_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -523,10 +536,32 @@ pub struct PatchBody {
     /// kind's defaults back.
     #[serde(default)]
     pub symbols: Option<Vec<String>>,
+    /// Omitted leaves the route alone; `""` puts the global default back;
+    /// `"direct"` or a proxy id selects one (66.2).
+    #[serde(default)]
+    pub proxy_id: Option<String>,
 }
 
 fn bad(message: impl Into<String>) -> ApiError {
     ApiError::new(StatusCode::BAD_REQUEST, "bad_request", message)
+}
+
+/// A row's route (66.2): `direct`, nothing, or a profile that exists. A typo
+/// is refused here, so a feed never starts on a route that cannot work.
+async fn check_proxy(state: &AppState, value: Option<&str>) -> Result<Option<String>, ApiError> {
+    let Some(choice) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    if choice.eq_ignore_ascii_case(crate::net::DIRECT) {
+        return Ok(Some(crate::net::DIRECT.to_owned()));
+    }
+    let found = crate::proxies::one(&state.pool, &owner(), choice)
+        .await
+        .map_err(ApiError::internal)?;
+    match found {
+        Some(_) => Ok(Some(choice.to_owned())),
+        None => Err(bad(format!("`proxyId` names no proxy: {choice:?}"))),
+    }
 }
 
 fn new_id() -> String {
@@ -801,6 +836,7 @@ pub async fn create(
     let environment = check_environment(kind, &body.environment)?;
     let fields = check_fields(kind, body.fields.as_ref())?;
     let symbols = check_symbols(&state, kind, body.symbols.as_deref())?;
+    let proxy_id = check_proxy(&state, body.proxy_id.as_deref()).await?;
     let secret_id = match fields.is_empty() {
         true => None,
         false => {
@@ -820,7 +856,7 @@ pub async fn create(
     let now = now_seconds();
     sqlx::query(
         "INSERT INTO sources (id, owner, kind, label, environment, enabled, secret_id, status, \
-         symbols, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?)",
+         symbols, proxy_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(owner())
@@ -830,6 +866,7 @@ pub async fn create(
     .bind(i64::from(body.enabled.unwrap_or(true)))
     .bind(&secret_id)
     .bind(serde_json::to_string(&symbols).unwrap_or_else(|_| "[]".to_owned()))
+    .bind(&proxy_id)
     .bind(now)
     .bind(now)
     .execute(&state.pool)
@@ -885,6 +922,11 @@ pub async fn patch(
         .as_deref()
         .unwrap_or(current.symbols.as_slice());
     let symbols = check_symbols(&state, kind, Some(requested))?;
+    let proxy_id = match body.proxy_id.as_deref() {
+        None => current.proxy_id.clone(),
+        Some("") => None,
+        Some(choice) => check_proxy(&state, Some(choice)).await?,
+    };
 
     let mut secret_id = current.secret_id.clone();
     let mut replaced = None;
@@ -906,13 +948,14 @@ pub async fn patch(
 
     sqlx::query(
         "UPDATE sources SET label = ?, environment = ?, enabled = ?, secret_id = ?, \
-         symbols = ?, updated_at = ? WHERE owner = ? AND id = ?",
+         symbols = ?, proxy_id = ?, updated_at = ? WHERE owner = ? AND id = ?",
     )
     .bind(label)
     .bind(&environment)
     .bind(i64::from(body.enabled.unwrap_or(current.enabled)))
     .bind(&secret_id)
     .bind(serde_json::to_string(&symbols).unwrap_or_else(|_| "[]".to_owned()))
+    .bind(&proxy_id)
     .bind(now_seconds())
     .bind(&owner)
     .bind(&id)
@@ -1054,7 +1097,8 @@ pub async fn probe(state: &AppState, row: &SourceRow, fields: &Map<String, Value
                 credentials.token(),
                 credentials.account(),
                 credentials.env(),
-            );
+            )
+            .with_route(crate::net::route(state, Some(&row.id)).await);
             let source = crate::source::OandaSource::new(client);
             match crate::source::MarketSource::instruments(&source).await {
                 Ok(list) => Probe::passed(format!("{} instruments", list.len())),
@@ -1080,7 +1124,8 @@ async fn ctrader_probe(state: &AppState, row: &SourceRow, fields: &Map<String, V
     };
     let url = state.ctrader_url(credentials.environment);
     let save = token_saver(state.clone(), owner(), row.id.clone());
-    match crate::ctrader::authorize(&url, &credentials, Some(save)).await {
+    let route = crate::net::route(state, Some(&row.id)).await;
+    match crate::ctrader::authorize(&url, &credentials, Some(save), &route).await {
         Ok(session) => Probe::passed(format!(
             "{} accounts, using {}",
             session.accounts.len(),

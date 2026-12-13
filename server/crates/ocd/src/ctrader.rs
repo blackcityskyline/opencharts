@@ -23,7 +23,7 @@ use std::{
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio_tungstenite::tungstenite::Message;
 
 use crate::{
     oanda::{Candle, CandleRequest, Instrument, Symbol},
@@ -361,10 +361,8 @@ pub struct Connection {
 }
 
 impl Connection {
-    pub async fn open(url: &str) -> Result<Self, Error> {
-        let (socket, _) = connect_async(url)
-            .await
-            .map_err(|error| Error::Socket(error.to_string()))?;
+    pub async fn open(url: &str, route: &crate::net::Route) -> Result<Self, Error> {
+        let socket = route.websocket(url).await.map_err(Error::Socket)?;
         Ok(Self {
             socket,
             sequence: 0,
@@ -778,6 +776,8 @@ pub struct CtraderSource {
     /// The control channel of the running feed, for an in-place symbol change
     /// (50.9). `None` before the first connect, or while disconnected.
     live: Arc<Mutex<Option<tokio::sync::mpsc::Sender<Vec<String>>>>>,
+    /// Where the feed leaves from (66.2).
+    route: crate::net::Route,
 }
 
 impl CtraderSource {
@@ -788,11 +788,18 @@ impl CtraderSource {
             url: url.into(),
             save: None,
             live: Arc::default(),
+            route: crate::net::Route::direct(),
         }
     }
 
     pub fn with_save(mut self, save: SaveTokens) -> Self {
         self.save = Some(save);
+        self
+    }
+
+    /// The proxy row behind this venue (66.2).
+    pub fn with_route(mut self, route: crate::net::Route) -> Self {
+        self.route = route;
         self
     }
 }
@@ -803,13 +810,14 @@ impl MarketSource for CtraderSource {
     }
 
     fn instruments(&self) -> BoxFuture<Result<Vec<Instrument>, String>> {
-        let (url, credentials, save) = (
+        let (url, credentials, save, route) = (
             self.url.clone(),
             self.credentials.clone(),
             self.save.clone(),
+            self.route.clone(),
         );
         Box::pin(async move {
-            let mut session = authorize(&url, &credentials, save)
+            let mut session = authorize(&url, &credentials, save, &route)
                 .await
                 .map_err(|error| error.to_string())?;
             let list = session
@@ -844,13 +852,14 @@ impl MarketSource for CtraderSource {
     }
 
     fn candles(&self, request: CandleRequest) -> BoxFuture<Result<Vec<Candle>, String>> {
-        let (url, credentials, save) = (
+        let (url, credentials, save, route) = (
             self.url.clone(),
             self.credentials.clone(),
             self.save.clone(),
+            self.route.clone(),
         );
         Box::pin(async move {
-            let mut session = authorize(&url, &credentials, save)
+            let mut session = authorize(&url, &credentials, save, &route)
                 .await
                 .map_err(|error| error.to_string())?;
             session
@@ -885,13 +894,14 @@ impl MarketSource for CtraderSource {
     }
 
     fn stream(&self, symbols: Vec<String>) -> BoxFuture<Result<LineFeed, String>> {
-        let (url, credentials, save, live) = (
+        let (url, credentials, save, live, route) = (
             self.url.clone(),
             self.credentials.clone(),
             self.save.clone(),
             self.live.clone(),
+            self.route.clone(),
         );
-        Box::pin(async move { spots(&url, &credentials, save, &symbols, live).await })
+        Box::pin(async move { spots(&url, &credentials, save, &symbols, live, &route).await })
     }
 }
 
@@ -947,8 +957,9 @@ async fn spots(
     save: Option<SaveTokens>,
     wanted: &[String],
     live: Arc<Mutex<Option<tokio::sync::mpsc::Sender<Vec<String>>>>>,
+    route: &crate::net::Route,
 ) -> Result<LineFeed, String> {
-    let mut session = authorize(url, credentials, save)
+    let mut session = authorize(url, credentials, save, route)
         .await
         .map_err(|error| error.to_string())?;
     session
@@ -1318,8 +1329,9 @@ pub async fn authorize(
     url: &str,
     credentials: &Credentials,
     save: Option<SaveTokens>,
+    route: &crate::net::Route,
 ) -> Result<Session, Error> {
-    let mut connection = Connection::open(url).await?;
+    let mut connection = Connection::open(url, route).await?;
     connection
         .request(
             payload::APP_AUTH,

@@ -41,6 +41,8 @@ export interface Source {
   symbols: string[];
   /** Server seconds of the newest tick on this source (53.5); null = none. */
   lastTick?: number | null;
+  /** The proxy this row leaves through (66.2): null is the global default. */
+  proxyId?: string | null;
 }
 
 /** "tick 4 s ago", "no tick yet": the Sources page's last-tick line (53.5). */
@@ -76,6 +78,9 @@ export interface SourceBody {
   fields?: Record<string, string>;
   /** Replaces the whole list; `[]` means the kind's defaults (50.9). */
   symbols?: string[];
+  /** `null`/omitted is the global default, `""` resets to it, `direct` or a
+   * proxy id selects one (66.2). */
+  proxyId?: string | null;
 }
 
 /** The server's own message, never a credential: it is what the screen shows. */

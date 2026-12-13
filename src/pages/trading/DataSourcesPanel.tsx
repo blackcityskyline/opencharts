@@ -14,6 +14,7 @@ import { useEffect, useState } from "react";
 import { Loader2, Pencil, Plus, Trash2, Zap } from "lucide-react";
 
 import { ProxiesPanel } from "./ProxiesPanel.tsx";
+import { listProxies, type ProxyProfile } from "../../ocd/proxies.ts";
 import {
   createSource,
   deleteSource,
@@ -135,6 +136,9 @@ function KindForm({
   setFields,
   symbols,
   setSymbols,
+  proxyId,
+  setProxyId,
+  proxies,
   universe,
   submitLabel,
   onSubmit,
@@ -149,6 +153,9 @@ function KindForm({
   setFields: (value: Record<string, string>) => void;
   symbols: string[];
   setSymbols: (value: string[]) => void;
+  proxyId: string;
+  setProxyId: (value: string) => void;
+  proxies: ProxyProfile[];
   universe: MarketSymbol[];
   submitLabel: string;
   onSubmit: () => void;
@@ -200,6 +207,30 @@ function KindForm({
           {field.help && <span className="block text-[10px] text-muted-foreground/70">{field.help}</span>}
         </label>
       ))}
+      <label className="block space-y-0.5">
+        <span className="text-[11px] text-muted-foreground">Connection route</span>
+        <select
+          aria-label="Connection route"
+          value={proxyId}
+          onChange={(event) => setProxyId(event.target.value)}
+          className="w-full rounded border border-border bg-background px-2 py-1 text-xs"
+        >
+          <option value="">Global default</option>
+          <option value="direct">Direct, no proxy</option>
+          {/* A deleted profile keeps its id on the row; showing it beats a
+              blank select that would silently reset the route on save (66.2). */}
+          {proxyId !== "" &&
+            proxyId !== "direct" &&
+            !proxies.some((proxy) => proxy.id === proxyId) && (
+              <option value={proxyId}>Missing proxy — pick another</option>
+            )}
+          {proxies.map((proxy) => (
+            <option key={proxy.id} value={proxy.id}>
+              {proxy.name} ({proxy.kind})
+            </option>
+          ))}
+        </select>
+      </label>
       <SymbolPicker
         kind={kind}
         symbols={symbols}
@@ -235,6 +266,8 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
   const [environment, setEnvironment] = useState("");
   const [fields, setFields] = useState<Record<string, string>>({});
   const [symbols, setSymbols] = useState<string[]>([]);
+  const [proxyId, setProxyId] = useState("");
+  const [proxies, setProxies] = useState<ProxyProfile[]>([]);
   const [universe, setUniverse] = useState<MarketSymbol[]>([]);
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
@@ -246,10 +279,14 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
     Promise.all([
       listSources(baseUrl || undefined),
       listSourceKinds(baseUrl || undefined),
+      // The route list is a convenience: a source may keep the global default
+      // when this call fails, so it never blocks the screen (66.2).
+      listProxies(baseUrl || undefined).catch(() => [] as ProxyProfile[]),
     ]).then(
-      ([rows, declared]) => {
+      ([rows, declared, routes]) => {
         setSources(rows);
         setKinds(declared);
+        setProxies(routes);
       },
       (problem: unknown) => {
         setError(problem instanceof Error ? problem.message : "the sources are unavailable");
@@ -301,11 +338,19 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
     setEnvironment("");
     setFields({});
     setSymbols([]);
+    setProxyId("");
   };
 
   const submit = async () => {
     if (!adding) return;
-    const body = { kind: adding.id, label, environment, fields: { ...fields }, symbols };
+    const body = {
+      kind: adding.id,
+      label,
+      environment,
+      fields: { ...fields },
+      symbols,
+      proxyId: proxyId || undefined,
+    };
     try {
       await createSource(body, baseUrl || undefined);
       // Nothing typed survives a save: a secret is written once and shown never.
@@ -322,7 +367,7 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
     try {
       await patchSource(
         replacing.id,
-        { fields: { ...fields }, symbols },
+        { fields: { ...fields }, symbols, proxyId },
         baseUrl || undefined,
       );
       closeForm();
@@ -344,6 +389,7 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
     setEnvironment(source.environment);
     setFields(emptyFields(kind));
     setSymbols(source.symbols ?? []);
+    setProxyId(source.proxyId ?? "");
     if (universe.length === 0) {
       listSymbols(baseUrl || undefined).then(setUniverse, () => undefined);
     }
@@ -485,6 +531,9 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
           setFields={setFields}
           symbols={symbols}
           setSymbols={setSymbols}
+          proxyId={proxyId}
+          setProxyId={setProxyId}
+          proxies={proxies}
           universe={universe}
           submitLabel={replacing ? "Replace key" : "Save"}
           onSubmit={() => void (replacing ? replace() : submit())}

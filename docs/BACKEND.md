@@ -1195,6 +1195,40 @@ delivered messages, so a whipsaw does not flood the chat.
 Message: `EURUSD ↗ crossed trendline 1.08452 · 14:32 MSK` plus a link to
 `OCD_PUBLIC_URL/?symbol=EURUSD`.
 
+## Outbound proxies (66.1, 66.2)
+
+`proxies(id, owner, name, kind, host, port, username, password_ref, created_at)`
+holds the profiles; `kind` is `http` (CONNECT), `socks5` (this box resolves the
+name) or `socks5h` (the proxy does, so no DNS leak). The password goes to the
+secret store and never appears in a response, an audit row, a log line or an
+`ALL_PROXY` URL echo: `ProxyView` carries `hasPassword` only. A password with no
+username is refused at write time, because the handshake would never send it.
+`POST /api/proxies/{id}/test` runs the terminal's own handshake to a host the
+owner names — never a third-party "what is my address" service — and reports
+`{ok, ms, detail|error, errorClass}` with `connect`, `auth`, `timeout`, `dns`,
+`proxy` or `http`. Mutations and the test are session-only: a bearer token may
+trade, it may not point the box at a proxy and probe ports.
+
+`server/crates/ocd/src/net.rs` is the only place an outbound client is built
+(CI runs `npm run check:outbound` to keep it that way). `net::route(&state,
+Some(row))` reads `sources.proxy_id` or `accounts.proxy_id`: `NULL` takes the
+global default, `direct` means no proxy, anything else is a profile. The global
+default lives in kv `oc_proxy` (`{"default": "<id>|direct", "noProxy": "..."}`)
+and is seeded once from `ALL_PROXY`/`NO_PROXY`, like the other environment
+seeds; the seeded profile appears under the name `ALL_PROXY` and is editable.
+A named profile that no longer exists, an unreadable `proxy_id` column or a
+corrupt settings row makes the route *fail*, never fall back to a direct
+connection: a silent change of exit address is an account risk of its own. A
+direct route also turns reqwest's environment proxy sniffing off, so `direct`
+means direct even when `ALL_PROXY` is set in the shell. `Route::websocket` dials the tunnel first and starts TLS on top of it, so
+the certificate is checked against the real host rather than the proxy. The
+calendar, the notifier, Web Push, the OAuth exchange and the heartbeat have no
+row and take the global default; a source's REST client, price stream, WebSocket
+and cTrader session take that row's route. A client captures its route when it
+is built: changing a source's `proxyId` restarts that feed (the poll fingerprint
+includes it), while editing a profile or the global default takes effect on that
+feed's next restart.
+
 ## Browser e2e against the fixture feed
 
 `server/crates/ocd/src/fixture.rs` is a `MarketSource` + `PriceSource` with two

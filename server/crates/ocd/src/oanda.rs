@@ -500,17 +500,31 @@ pub struct OandaClient {
     token: String,
     account: String,
     env: OandaEnv,
+    /// Where this client leaves from (66.2); `Route::direct()` by default.
+    route: crate::net::Route,
 }
 
 impl OandaClient {
     pub fn new(token: impl Into<String>, account: impl Into<String>, env: OandaEnv) -> Self {
         Self {
-            http: crate::http_client(),
+            http: crate::net::Route::direct().http(crate::net::ClientKind::Rest),
             base: env.base_url().to_owned(),
             token: token.into(),
             account: account.into(),
             env,
+            route: crate::net::Route::direct(),
         }
+    }
+
+    /// The route the registry row chose (66.2).
+    pub fn with_route(mut self, route: crate::net::Route) -> Self {
+        self.http = route.http(crate::net::ClientKind::Rest);
+        self.route = route;
+        self
+    }
+
+    pub(crate) fn route(&self) -> &crate::net::Route {
+        &self.route
     }
 
     /// Tests point this at a local mock instead of the practice host.
