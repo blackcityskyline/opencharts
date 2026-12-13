@@ -709,6 +709,7 @@ export function runStrategy(source: string, config: StrategyRunConfig): Strategy
 
   let account: StrategyAccount = config.account;
   let failed: StrategyReport["error"];
+  let cancelled = false;
   let createdThisStep = 0;
   let ordersThisRun = 0;
   let queuedLots = 0;
@@ -1016,6 +1017,13 @@ export function runStrategy(source: string, config: StrategyRunConfig): Strategy
       guard();
       return readOnlySeries(name);
     },
+    indicator(name) {
+      guard();
+      const column = config.indicators?.[name];
+      if (!column) throw new Error(`indicator_not_accelerated: ${name}`);
+      const index = calls - 1;
+      return index >= 0 && index < column.length ? column[index]! : Number.NaN;
+    },
     log(text: string) {
       if (logs.length >= maxLogLines) return;
       logs.push(String(text).slice(0, 200));
@@ -1197,7 +1205,18 @@ export function runStrategy(source: string, config: StrategyRunConfig): Strategy
   try {
     if (declaration.init) declaration.init(context);
 
+    const total = config.steps.length;
+    const every = Math.max(1, Math.floor(config.progress?.every ?? 500));
+    let done = 0;
     for (const step of config.steps) {
+      if (done % every === 0) {
+        config.progress?.onStep?.(done, total);
+        if (config.progress?.cancelled?.()) {
+          cancelled = true;
+          break;
+        }
+      }
+      done += 1;
       cursor = step.time;
       stepStarted = clockMs();
       createdThisStep = 0;
@@ -1246,8 +1265,9 @@ export function runStrategy(source: string, config: StrategyRunConfig): Strategy
       validateState();
       checkMemory();
     }
+    config.progress?.onStep?.(done, total);
 
-    if (declaration.onEnd) {
+    if (declaration.onEnd && !cancelled) {
       stepStarted = clockMs();
       declaration.onEnd(context);
     }
@@ -1262,7 +1282,9 @@ export function runStrategy(source: string, config: StrategyRunConfig): Strategy
     }
   }
 
-  // An intent queued on the last step (or in `onEnd`) has no t+1 to act on.
+  // An intent queued on the last step (or in `onEnd`) has no t+1 to act on, and
+  // a cancel drops what the owner asked to trade after it.
+  const reason = cancelled ? "cancelled" : "end_of_run";
   for (const intent of pending) {
     if (intent.kind !== "order") continue;
     const order = orders.get(intent.clientId);
@@ -1271,13 +1293,14 @@ export function runStrategy(source: string, config: StrategyRunConfig): Strategy
       kind: "cancelled",
       orderId: intent.clientId,
       time: cursor ?? 0,
-      reason: "end_of_run",
+      reason,
     });
   }
   pending = [];
 
   return {
-    ok: !failed,
+    // A cancelled run is not a complete one, even when nothing threw.
+    ok: !failed && !cancelled,
     events,
     orders: [...orders.values()],
     fills,
@@ -1292,6 +1315,7 @@ export function runStrategy(source: string, config: StrategyRunConfig): Strategy
       nextOrderId,
     },
     cursor,
+    cancelled,
     error: failed,
     refusals,
   };

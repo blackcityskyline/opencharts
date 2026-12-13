@@ -6,6 +6,7 @@ pub mod api_tokens;
 pub mod archive;
 pub mod audit;
 pub mod auth;
+pub mod backtest;
 pub mod backup;
 pub mod binance;
 pub mod broker;
@@ -168,6 +169,8 @@ pub struct AppState {
     tick_times: Arc<Mutex<HashMap<String, i64>>>,
     /// The archive set, its job queue and the per-source budgets (38.5).
     archive: Arc<archive::ArchiveService>,
+    /// The backtest queue and its one running job (56.7).
+    backtest: Arc<backtest::Service>,
     /// `OCD_SESSIONS`, before the kv override is applied at read time.
     sessions: oc_core::sessions::Sessions,
     /// `None` until `main` opens `OCD_MASTER_KEY_FILE` (39.1).
@@ -303,6 +306,7 @@ impl AppState {
             archive: Arc::new(archive::ArchiveService::new(
                 archive::BackfillConfig::default(),
             )),
+            backtest: Arc::new(backtest::Service::new(backtest::memory_cap_from_env())),
             sessions: oc_core::sessions::Sessions::defaults(),
             secrets: None,
             adapters: None,
@@ -317,6 +321,11 @@ impl AppState {
             #[cfg(test)]
             test_read_delay_ms: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
+    }
+
+    /// The backtest queue (56.7).
+    pub fn backtest(&self) -> Arc<backtest::Service> {
+        self.backtest.clone()
     }
 
     pub fn paper(&self) -> paper::PaperDesk {

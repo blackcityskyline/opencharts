@@ -3,6 +3,7 @@
 
 pub mod alerts;
 pub mod broker;
+pub mod indicators;
 pub mod journal;
 pub mod journal_settings;
 pub mod journal_stats;

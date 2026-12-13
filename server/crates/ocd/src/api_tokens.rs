@@ -554,6 +554,15 @@ pub async fn revoke(
 pub(crate) fn required_scope(method: &Method, path: &str) -> &'static str {
     if path.starts_with("/trading") {
         "trade"
+    } else if path.starts_with("/backtest") {
+        // A backtest touches no account: it is a compute job, so a read token
+        // may start it and the trading gate (kill switch, chosen account) does
+        // not apply. It is still a write, hence `journal` for the POST/DELETE.
+        if *method == Method::GET || *method == Method::HEAD {
+            "read"
+        } else {
+            "journal"
+        }
     } else if path.starts_with("/journal") {
         // Reading needs `read` or `journal`; writing needs `journal`.
         if *method == Method::GET || *method == Method::HEAD {

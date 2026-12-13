@@ -269,6 +269,27 @@ export interface StrategyRunConfig {
   /** The execution seam of 56.6; the built-in paper port when omitted. */
   port?: StrategyExecutionPort;
   costs?: StrategyCosts;
+  /** Progress and cancel for a host that runs a long pass (56.7). */
+  progress?: StrategyRunProgress;
+  /**
+   * Whole columns the host computed for this run, indexed like `steps`: the
+   * box's accelerators (56.7) land here. `c.indicator(name)` reads them; a
+   * name missing from the map is a strategy error, never a silent NaN.
+   */
+  indicators?: Record<string, readonly number[]>;
+}
+
+/**
+ * A host's window into a long run: how many steps are done, and whether to
+ * stop. The browser and the server runner both use it; a plain report ignores
+ * it. Polling every `every` steps (default 500) keeps the callback cost out of
+ * the measured run and still makes a cancel land inside one chunk.
+ */
+export interface StrategyRunProgress {
+  /** Steps between two calls; 0 and below mean the default. */
+  every?: number;
+  onStep?: (done: number, total: number) => void;
+  cancelled?: () => boolean;
 }
 
 export interface StrategyPoint {
@@ -301,6 +322,8 @@ export interface StrategyReport {
   execution?: unknown;
   /** Epoch seconds of the last step that ran. */
   cursor: number | null;
+  /** True when `progress.cancelled` ended the run before the last step. */
+  cancelled?: boolean;
   error?: { kind: "budget" | "access_after_cursor" | "runtime" | "compile"; message: string };
   refusals: Partial<Record<OrderRefusalRule, number>>;
 }
@@ -318,6 +341,8 @@ export interface StrategyContext {
   readonly session?: SessionInfo;
   readonly ta: Ta;
   series(name: "open" | "high" | "low" | "close" | "volume" | "hl2" | "hlc3" | "ohlc4"): Series;
+  /** A host-computed column at this step; unknown names throw. */
+  indicator(name: string): number;
   state: Record<string, unknown>;
   random(): number;
   log(text: string): void;

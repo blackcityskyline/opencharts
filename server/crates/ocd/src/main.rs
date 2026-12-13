@@ -123,6 +123,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     ocd::notifier::spawn(state.clone());
     ocd::liveness::spawn(state.clone());
     ocd::archive::spawn(state.clone());
+    ocd::backtest::spawn(state.clone());
     ocd::paper::spawn(state.clone());
     ocd::costs::spawn(state.clone());
     if config.calendar {

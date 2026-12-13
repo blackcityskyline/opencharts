@@ -660,6 +660,24 @@ describe("strategy api (56.5)", () => {
     expect(second.state.n).toBe(full.state.n);
   });
 
+  it("reads a host-computed indicator column at the cursor and refuses an unknown name", () => {
+    const source = strategy(
+      "test.indicator",
+      `onStep(c) {
+         c.state.n = (c.state.n || 0) + 1;
+         if (c.state.n === 1) c.log(String(c.indicator("SMA")));
+         if (c.state.n === 3) c.log(String(c.indicator("SMA")));
+         if (c.state.n === 4) c.indicator("NOPE");
+       },`,
+    );
+    const columns = [Number.NaN, Number.NaN, 1.5, 1.6];
+    const report = runStrategy(source, config({ indicators: { SMA: columns } }));
+    expect(report.logs[0]).toBe("NaN");
+    expect(report.logs[1]).toBe("1.5");
+    expect(report.ok).toBe(false);
+    expect(report.error?.message).toContain("indicator_not_accelerated");
+  });
+
   it("refuses a state over the 64 KB cap", () => {
     const report = runStrategy(
       strategy("test.big-state", `onStep(c) { c.state.big = "x".repeat(70_000); },`),

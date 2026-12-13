@@ -15,7 +15,7 @@
 use std::collections::BTreeMap;
 
 use axum::{
-    extract::Json,
+    extract::{DefaultBodyLimit, Json},
     http::Method,
     routing::{delete, get, patch, post, put, MethodRouter},
     Router,
@@ -24,9 +24,9 @@ use serde_json::{json, Map, Value};
 use utoipa::ToSchema;
 
 use crate::{
-    accounts, alerts, api_tokens, archive, audit, auth, backup, calendar, capabilities, costs,
-    journal_api, journal_attachments, journal_export, journal_import, kv, lab_api, market, mcp,
-    notifier, oauth, proxies, sources, stats, trading, trading_api, ui_bridge, webpush, ws,
+    accounts, alerts, api_tokens, archive, audit, auth, backtest, backup, calendar, capabilities,
+    costs, journal_api, journal_attachments, journal_export, journal_import, kv, lab_api, market,
+    mcp, notifier, oauth, proxies, sources, stats, trading, trading_api, ui_bridge, webpush, ws,
     AppState,
 };
 
@@ -356,6 +356,42 @@ pub fn protected_routes() -> Vec<ApiRoute> {
             path: "/lab/accounts/{id}",
             mount: || get(lab_api::get),
             summary: "One paper account: book, curve and drawdown",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/backtest/jobs",
+            mount: || post(backtest::submit),
+            summary: "Queue a backtest run (refused if it does not fit memory)",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/backtest/jobs",
+            mount: || get(backtest::list),
+            summary: "Every backtest job, oldest first",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/backtest/jobs/{id}",
+            mount: || get(backtest::get),
+            summary: "One backtest job: state, progress and report",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::DELETE,
+            path: "/backtest/jobs/{id}",
+            mount: || delete(backtest::cancel),
+            summary: "Cancel a queued or running backtest",
             query: &[],
             body: false,
             public: false,
@@ -997,6 +1033,13 @@ pub fn router(routes: impl IntoIterator<Item = ApiRoute>) -> Router<AppState> {
     }
     let mut router = Router::new();
     for (path, handler) in by_path {
+        // A backtest posts a year of steps as one document (~35 MB); axum's
+        // 2 MB default would refuse it before the queue ever sees it.
+        let handler = if path.starts_with("/backtest") {
+            handler.layer(DefaultBodyLimit::max(crate::backtest::BODY_LIMIT))
+        } else {
+            handler
+        };
         router = router.route(path, handler);
     }
     router

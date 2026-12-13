@@ -2364,7 +2364,7 @@ honestly; every run is a reproducible record. Indicators and strategies are writ
   account currency through the cross rate at the trade's time. Tests with fixtures: each cost
   changes the result by exactly the hand-computed amount; a weekend gap fills at the gap price;
   EURGBP on a USD account converts with the correct cross. — `feat(oc-core): shared execution model`
-- [ ] **56.7** Runner on the box: a job queue (one running job, the rest queued, a memory cap
+- [x] **56.7** Runner on the box: a job queue (one running job, the rest queued, a memory cap
   checked against the 1.6 GB box), chunked evaluation with progress and cancel, an indicator cache
   keyed by (indicator source hash, params, symbol, range), and Rust accelerators for the popular
   built-ins (SMA, EMA, RSI, ATR, MACD, Bollinger, Stochastic, VWAP) that the engine uses

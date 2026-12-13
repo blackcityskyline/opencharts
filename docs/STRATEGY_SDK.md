@@ -47,6 +47,7 @@ the run; the same source, inputs, data, costs and seed produce the same trades.
 | `c.bars(tf, n)` | closed bars, newest last; `tf` must be the step or declared |
 | `c.forming(tf)` | the bar being built from the steps so far |
 | `c.ta` | the indicator SDK's `ta` functions, incremental per call site |
+| `c.indicator(name)` | a host-computed column at the cursor (noon in the browser, accelerators on the box) |
 | `c.series(name)` | `open`, `high`, `low`, `close`, `volume`, `hl2`, `hlc3`, `ohlc4`, cursor-bounded |
 | `c.account` | read-only equity, balance, margin, positions, orders, day result |
 | `c.calendar` | `upcoming(minutes)`, `recent(minutes)`; `actual` is `null` until the event's time |
@@ -141,7 +142,20 @@ const report = runStrategy(source, {
 `report.error` are the run record. `report.state` and `report.execution` (the
 port snapshot, pending intents and the order counter) can be passed back as
 `state` and `execution` with the remaining steps to continue a run, including a
-run that holds a position or a working order.
+run that holds a position or a working order. `init` runs on every entry,
+including a resumed one: put anything that must survive a resume in `c.state`.
 
-The design's test 10 (browser/server parity) is deferred: there is no server
-runner until 56.7, so the parity that exists today is determinism on one host.
+A host that owns a long pass passes `progress`: `every` (default 500),
+`onStep(done, total)` and `cancelled()`. The loop polls them between steps, so
+a cancel ends the run with `report.cancelled = true`, cancels intents that have
+no t+1 left and keeps the partial report.
+
+The box's runner (ROADMAP 56.7) is that host: it evaluates this same module in
+QuickJS from the committed bundle `server/assets/strategy-host.js`, queued and
+cancellable. Parity with the chart is the bundle, not a second implementation.
+
+A run may also be handed whole indicator columns (`config.indicators`, keyed by
+name, indexed like `steps`); `c.indicator("SMA")` reads the value at the cursor
+and throws `indicator_not_accelerated` for a name the host did not compute. The
+box fills those from the Rust accelerators. Columns are data, not a second API:
+anything not accelerated is computed with `c.ta`.

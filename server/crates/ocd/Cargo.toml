@@ -38,6 +38,9 @@ tokio = { version = "1", features = [
     "io-util",
     "time",
 ] }
+# The strategy host (56.7) runs the browser's own bundle in QuickJS; 30.11
+# decided the engine (go, with a memory limit and an interrupt handler).
+rquickjs = "0.12.2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 web-push = { version = "0.11", default-features = false }
