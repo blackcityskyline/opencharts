@@ -90,6 +90,7 @@ earlier commit.)
 They are references for **ideas and definitions**. Never copy code, text, table layouts, constants-as-such or data
 from that product or its client bundles into the repository, never log in to its site or use its account areas, cookies, tokens or `/api/*` from a script or an agent
 (the owner's account was flagged once for exactly that), never bypass a captcha or open its paid sections by automation,
-and never put captures or tokens from it in the repository. Reading its **public** pages, by hand or in a browser,
+and never put captures, tokens, **numbers, tables or other data taken from its paid areas** in the repository (public or
+not); what may enter a design is a method, restated in our own words, never their figures. Reading its **public** pages, by hand or in a browser,
 slowly (one page at a time, at least 10 seconds apart) and without logging in, is allowed; stop on a 403 or 429. Every definition
 we use is rewritten in our own words in the roadmap and tested on our own fixtures.

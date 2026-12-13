@@ -2604,6 +2604,22 @@ last and must not be guessed in code:
   its random pieces are cut, and whether weekly reports are normalised to a base rate. Until then 60.6 and 60.10 fix
   our own rules and write them down.
 
+Method facts learned from the owner's own session on the vendor's paid pages (December 2026), **restated as rules only, no
+figures, which stay outside the repository**. They shape 60.5, 60.6 and 60.11; none of them is copied code or data:
+
+- A series of earlier sweeps of the same side in one day changes the odds of the opposite side sharply (the more
+  earlier sweeps, the smaller the chance of the opposite side that day). We test this as a **cohort dimension** "number of
+  earlier sweeps of this side today" on our own data and report it only if it passes the sample and holdout rules of 60.6.
+- Their own scoring of a "state" uses: one event per key, the latest event side by origin, **earlier years only** for the
+  estimates, a **later year held out** to score with the Brier score against the broader group's base rate, and
+  a ladder of coarser groups when a fine cell is too small (fall back to the next coarser one). We adopt the same
+  discipline in 60.11: every score is against a base rate and on a year the estimate never saw.
+- Some studies are defined only for some instruments (for example a breakout of the Asian range is not computed for the
+  US index but only for gold and two currencies). Our studies state their **applicable instruments** explicitly and refuse
+  the rest instead of printing a number.
+- A heavy cohort report may be "not ready" while the dataset behind it is built. Ours returns a clear `building` state
+  with the dataset version and never a partial number.
+
 - [ ] **60.1** Spike, report only: **M1 history 2020 to now for the owner's assets** (US100, US500, DAX, gold,
   EURUSD, GBPUSD and the crypto he uses). What cTrader trendbars give per symbol (depth, rate limit),
   what public tick or minute archives exist, their licence terms, size per symbol-year, the price side
