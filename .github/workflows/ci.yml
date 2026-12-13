@@ -113,3 +113,62 @@ jobs:
 
       - name: Test
         run: cargo test
+
+  # 54.5: coverage is published, not gated. The planner picks the next round's
+  # targets from docs/diagnostics/2026-12-13-coverage.md; the table there is
+  # regenerated with `node scripts/coverage-table.mjs` from these two artefacts.
+  coverage:
+    name: Coverage artefacts
+    runs-on: ubuntu-latest
+    # Otherwise the job dies with the instrumented build unfinished.
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      # `llvm-cov` builds into target/llvm-cov-target and the instrumented tree
+      # is far past the cache limit, so only the registry is cached.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('server/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-registry-
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Frontend coverage
+        run: npm run coverage
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+
+      - name: Rust coverage
+        working-directory: server
+        run: cargo llvm-cov --workspace --lcov --output-path target/lcov.info
+
+      - name: Table for the planner
+        run: node scripts/coverage-table.mjs
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-frontend
+          path: coverage/
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-rust
+          path: server/target/lcov.info
+          retention-days: 14

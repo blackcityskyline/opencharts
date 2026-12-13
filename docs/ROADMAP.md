@@ -2273,7 +2273,7 @@ commit shows it red.
   position, the manager never moves a stop against the position, session boundaries are
   monotone across DST. TS twins stay pinned by the same JSON fixtures. —
   `test(oc-core): property tests for sizing, manager, stats, sessions`
-- [ ] **54.5** Coverage report, no gate to start: `cargo llvm-cov` (a CI tool, not a
+- [x] **54.5** Coverage report, no gate to start: `cargo llvm-cov` (a CI tool, not a
   dependency) and the frontend's coverage output are published as CI artefacts and a table
   in `docs/diagnostics/` lists per module the uncovered public functions. The planner picks
   the next round's targets from it. — `ci: coverage report as artefact`
