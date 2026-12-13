@@ -2323,7 +2323,7 @@ honestly; every run is a reproducible record. Indicators and strategies are writ
   is classified `red_news` and does not move the `normal` median; recorded wins over profile
   over default; an empty condition falls back to the symbol's `normal` with a flag; the report
   fractions add up to the whole period. — `feat(ocd): cost profiles with news-aware spreads`
-- [ ] **56.3** The stepping engine in `oc-core` (twin in TS, pinned by shared fixtures): a
+- [x] **56.3** The stepping engine in `oc-core` (twin in TS, pinned by shared fixtures): a
   `Stepper` over the finest available data (M1, or ticks when a source has them) that builds the
   forming bar of any chart timeframe from the steps seen so far and the closed bars of higher
   timeframes only on their close. Intra-step order rule when a step's range touches both stop

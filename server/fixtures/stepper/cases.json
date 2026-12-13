@@ -1,0 +1,835 @@
+{
+  "aggregate": [
+    {
+      "name": "five M1 steps make one M5 bar",
+      "note": "open 1.1000, high max(1.1004,1.1007,1.1009,1.1007,1.1001)=1.1009, low min(1.0998,1.1001,1.1004,1.0996,1.0995)=1.0995, close 1.1000, volume 10+11+12+13+14=60",
+      "stepSeconds": 60,
+      "chartSeconds": 300,
+      "limit": 10,
+      "steps": [
+        {
+          "time": 1700000100,
+          "open": 1.1,
+          "high": 1.1004,
+          "low": 1.0998,
+          "close": 1.1002,
+          "volume": 10
+        },
+        {
+          "time": 1700000160,
+          "open": 1.1002,
+          "high": 1.1007,
+          "low": 1.1001,
+          "close": 1.1005,
+          "volume": 11
+        },
+        {
+          "time": 1700000220,
+          "open": 1.1005,
+          "high": 1.1009,
+          "low": 1.1004,
+          "close": 1.1006,
+          "volume": 12
+        },
+        {
+          "time": 1700000280,
+          "open": 1.1006,
+          "high": 1.1007,
+          "low": 1.0996,
+          "close": 1.0999,
+          "volume": 13
+        },
+        {
+          "time": 1700000340,
+          "open": 1.0999,
+          "high": 1.1001,
+          "low": 1.0995,
+          "close": 1.1,
+          "volume": 14
+        }
+      ],
+      "forming": {
+        "time": 1700000100,
+        "open": 1.1,
+        "high": 1.1009,
+        "low": 1.0995,
+        "close": 1.1,
+        "volume": 60
+      },
+      "closed": [],
+      "outcomes": [
+        "extended",
+        "extended",
+        "extended",
+        "extended",
+        "extended"
+      ]
+    },
+    {
+      "name": "seven steps: one closed M5 bar and a two-minute forming bar",
+      "note": "the first five minutes close as one bar; open 1.1000, high max(1.1003)=1.1003, low min(1.0997)=1.0997, close 1.0998, volume 15+16=31",
+      "stepSeconds": 60,
+      "chartSeconds": 300,
+      "limit": 10,
+      "steps": [
+        {
+          "time": 1700000100,
+          "open": 1.1,
+          "high": 1.1004,
+          "low": 1.0998,
+          "close": 1.1002,
+          "volume": 10
+        },
+        {
+          "time": 1700000160,
+          "open": 1.1002,
+          "high": 1.1007,
+          "low": 1.1001,
+          "close": 1.1005,
+          "volume": 11
+        },
+        {
+          "time": 1700000220,
+          "open": 1.1005,
+          "high": 1.1009,
+          "low": 1.1004,
+          "close": 1.1006,
+          "volume": 12
+        },
+        {
+          "time": 1700000280,
+          "open": 1.1006,
+          "high": 1.1007,
+          "low": 1.0996,
+          "close": 1.0999,
+          "volume": 13
+        },
+        {
+          "time": 1700000340,
+          "open": 1.0999,
+          "high": 1.1001,
+          "low": 1.0995,
+          "close": 1.1,
+          "volume": 14
+        },
+        {
+          "time": 1700000400,
+          "open": 1.1,
+          "high": 1.1003,
+          "low": 1.0999,
+          "close": 1.1001,
+          "volume": 15
+        },
+        {
+          "time": 1700000460,
+          "open": 1.1001,
+          "high": 1.1002,
+          "low": 1.0997,
+          "close": 1.0998,
+          "volume": 16
+        }
+      ],
+      "forming": {
+        "time": 1700000400,
+        "open": 1.1,
+        "high": 1.1003,
+        "low": 1.0997,
+        "close": 1.0998,
+        "volume": 31
+      },
+      "closed": [
+        {
+          "time": 1700000100,
+          "open": 1.1,
+          "high": 1.1009,
+          "low": 1.0995,
+          "close": 1.1,
+          "volume": 60
+        }
+      ],
+      "outcomes": [
+        "extended",
+        "extended",
+        "extended",
+        "extended",
+        "extended",
+        "closed",
+        "extended"
+      ]
+    },
+    {
+      "name": "a gap closes the bar and invents no minutes",
+      "note": "ten minutes later the old bar closes; the new one holds one step = open 1.1004, high 1.1010, low 1.1002, close 1.1008, volume 6",
+      "stepSeconds": 60,
+      "chartSeconds": 300,
+      "limit": 10,
+      "steps": [
+        {
+          "time": 1700000100,
+          "open": 1.1,
+          "high": 1.1005,
+          "low": 1.0999,
+          "close": 1.1004,
+          "volume": 5
+        },
+        {
+          "time": 1700000700,
+          "open": 1.1004,
+          "high": 1.101,
+          "low": 1.1002,
+          "close": 1.1008,
+          "volume": 6
+        }
+      ],
+      "forming": {
+        "time": 1700000700,
+        "open": 1.1004,
+        "high": 1.101,
+        "low": 1.1002,
+        "close": 1.1008,
+        "volume": 6
+      },
+      "closed": [
+        {
+          "time": 1700000100,
+          "open": 1.1,
+          "high": 1.1005,
+          "low": 1.0999,
+          "close": 1.1004,
+          "volume": 5
+        }
+      ],
+      "outcomes": [
+        "extended",
+        "closed"
+      ]
+    },
+    {
+      "name": "three M1 steps build a partial M15 bar",
+      "note": "open 1.1000, high max(1.1004,1.1006,1.1008)=1.1008, low min(1.0997,1.0998,1.0995)=1.0995, close 1.1001, volume 3+4+5=12",
+      "stepSeconds": 60,
+      "chartSeconds": 900,
+      "limit": 10,
+      "steps": [
+        {
+          "time": 1700000100,
+          "open": 1.1,
+          "high": 1.1004,
+          "low": 1.0997,
+          "close": 1.1003,
+          "volume": 3
+        },
+        {
+          "time": 1700000160,
+          "open": 1.1003,
+          "high": 1.1006,
+          "low": 1.0998,
+          "close": 1.0999,
+          "volume": 4
+        },
+        {
+          "time": 1700000220,
+          "open": 1.0999,
+          "high": 1.1008,
+          "low": 1.0995,
+          "close": 1.1001,
+          "volume": 5
+        }
+      ],
+      "forming": {
+        "time": 1700000100,
+        "open": 1.1,
+        "high": 1.1008,
+        "low": 1.0995,
+        "close": 1.1001,
+        "volume": 12
+      },
+      "closed": [],
+      "outcomes": [
+        "extended",
+        "extended",
+        "extended"
+      ]
+    },
+    {
+      "name": "a step equal to the chart closes on every push",
+      "note": "three M5 steps give two closed bars and one forming; volumes = 7, 8, 9, one per bar",
+      "stepSeconds": 300,
+      "chartSeconds": 300,
+      "limit": 10,
+      "steps": [
+        {
+          "time": 1700000100,
+          "open": 1.1,
+          "high": 1.1005,
+          "low": 1.0998,
+          "close": 1.1002,
+          "volume": 7
+        },
+        {
+          "time": 1700000400,
+          "open": 1.1002,
+          "high": 1.1009,
+          "low": 1.1001,
+          "close": 1.1006,
+          "volume": 8
+        },
+        {
+          "time": 1700000700,
+          "open": 1.1006,
+          "high": 1.1007,
+          "low": 1.0999,
+          "close": 1.1,
+          "volume": 9
+        }
+      ],
+      "forming": {
+        "time": 1700000700,
+        "open": 1.1006,
+        "high": 1.1007,
+        "low": 1.0999,
+        "close": 1.1,
+        "volume": 9
+      },
+      "closed": [
+        {
+          "time": 1700000100,
+          "open": 1.1,
+          "high": 1.1005,
+          "low": 1.0998,
+          "close": 1.1002,
+          "volume": 7
+        },
+        {
+          "time": 1700000400,
+          "open": 1.1002,
+          "high": 1.1009,
+          "low": 1.1001,
+          "close": 1.1006,
+          "volume": 8
+        }
+      ],
+      "outcomes": [
+        "extended",
+        "closed",
+        "closed"
+      ]
+    },
+    {
+      "name": "the closed list keeps only the newest bars",
+      "note": "limit = 2 with four M5 steps keeps the bars at +400 and +700, the oldest at +100 is dropped",
+      "stepSeconds": 300,
+      "chartSeconds": 300,
+      "limit": 2,
+      "steps": [
+        {
+          "time": 1700000100,
+          "open": 1.1,
+          "high": 1.1005,
+          "low": 1.0998,
+          "close": 1.1002,
+          "volume": 1
+        },
+        {
+          "time": 1700000400,
+          "open": 1.1002,
+          "high": 1.1009,
+          "low": 1.1001,
+          "close": 1.1006,
+          "volume": 2
+        },
+        {
+          "time": 1700000700,
+          "open": 1.1006,
+          "high": 1.1007,
+          "low": 1.0999,
+          "close": 1.1,
+          "volume": 3
+        },
+        {
+          "time": 1700001000,
+          "open": 1.1,
+          "high": 1.1004,
+          "low": 1.0997,
+          "close": 1.1001,
+          "volume": 4
+        }
+      ],
+      "outcomes": [
+        "extended",
+        "closed",
+        "closed",
+        "closed"
+      ],
+      "forming": {
+        "time": 1700001000,
+        "open": 1.1,
+        "high": 1.1004,
+        "low": 1.0997,
+        "close": 1.1001,
+        "volume": 4
+      },
+      "closed": [
+        {
+          "time": 1700000400,
+          "open": 1.1002,
+          "high": 1.1009,
+          "low": 1.1001,
+          "close": 1.1006,
+          "volume": 2
+        },
+        {
+          "time": 1700000700,
+          "open": 1.1006,
+          "high": 1.1007,
+          "low": 1.0999,
+          "close": 1.1,
+          "volume": 3
+        }
+      ]
+    }
+  ],
+  "fills": [
+    {
+      "name": "both levels touched, worst case fills the stop",
+      "note": "one step range 1.0990..1.1012 touches stop 1.0995 and target 1.1008, and worst_case reads the stop = 1.0995",
+      "step": {
+        "time": 1700000100,
+        "open": 1.1,
+        "high": 1.1012,
+        "low": 1.099,
+        "close": 1.1005,
+        "volume": 1
+      },
+      "side": "long",
+      "stop": 1.0995,
+      "target": 1.1008,
+      "rule": "worst_case",
+      "finer": [],
+      "expect": {
+        "touch": "stop",
+        "rule": "worst_case",
+        "finerUsed": false,
+        "partial": false
+      },
+      "stepSeconds": 60
+    },
+    {
+      "name": "both levels touched, best case fills the target",
+      "note": "same range 1.0990..1.1012 touches both, and best_case reads the target = 1.1008",
+      "step": {
+        "time": 1700000100,
+        "open": 1.1,
+        "high": 1.1012,
+        "low": 1.099,
+        "close": 1.1005,
+        "volume": 1
+      },
+      "side": "long",
+      "stop": 1.0995,
+      "target": 1.1008,
+      "rule": "best_case",
+      "finer": [],
+      "expect": {
+        "touch": "target",
+        "rule": "best_case",
+        "finerUsed": false,
+        "partial": false
+      },
+      "stepSeconds": 60
+    },
+    {
+      "name": "finer data shows the target came first",
+      "note": "the step touches both, but its first finer bar runs 1.0997..1.1009, so target is hit before stop = 1.1008 not 1.0995",
+      "step": {
+        "time": 1700000100,
+        "open": 1.1,
+        "high": 1.1012,
+        "low": 1.099,
+        "close": 1.1005,
+        "volume": 1
+      },
+      "side": "long",
+      "stop": 1.0995,
+      "target": 1.1008,
+      "rule": "finer",
+      "finer": [
+        {
+          "time": 1700000100,
+          "open": 1.1,
+          "high": 1.1009,
+          "low": 1.0997,
+          "close": 1.1004,
+          "volume": 1
+        },
+        {
+          "time": 1700000101,
+          "open": 1.1004,
+          "high": 1.1006,
+          "low": 1.0994,
+          "close": 1.0996,
+          "volume": 1
+        }
+      ],
+      "expect": {
+        "touch": "target",
+        "rule": "finer",
+        "finerUsed": true,
+        "partial": false
+      },
+      "stepSeconds": 60
+    },
+    {
+      "name": "finer data shows the stop came first",
+      "note": "the step touches both, but its first finer bar runs 1.0994..1.1003, so the fill = 1.0995 (stop), not 1.1008",
+      "step": {
+        "time": 1700000100,
+        "open": 1.1,
+        "high": 1.1012,
+        "low": 1.099,
+        "close": 1.1005,
+        "volume": 1
+      },
+      "side": "long",
+      "stop": 1.0995,
+      "target": 1.1008,
+      "rule": "finer",
+      "finer": [
+        {
+          "time": 1700000100,
+          "open": 1.1,
+          "high": 1.1003,
+          "low": 1.0994,
+          "close": 1.0996,
+          "volume": 1
+        }
+      ],
+      "expect": {
+        "touch": "stop",
+        "rule": "finer",
+        "finerUsed": true,
+        "partial": false
+      },
+      "stepSeconds": 60
+    },
+    {
+      "name": "one finer bar touches both, so the default rule applies inside it",
+      "note": "the finer bar itself runs 1.0993..1.1010, so stop 1.0995 and target 1.1008 are one bar apart = worst_case, stop",
+      "step": {
+        "time": 1700000100,
+        "open": 1.1,
+        "high": 1.1012,
+        "low": 1.099,
+        "close": 1.1005,
+        "volume": 1
+      },
+      "side": "long",
+      "stop": 1.0995,
+      "target": 1.1008,
+      "rule": "finer",
+      "finer": [
+        {
+          "time": 1700000100,
+          "open": 1.1,
+          "high": 1.101,
+          "low": 1.0993,
+          "close": 1.1002,
+          "volume": 1
+        }
+      ],
+      "expect": {
+        "touch": "stop",
+        "rule": "worst_case",
+        "finerUsed": true,
+        "partial": false
+      },
+      "stepSeconds": 60
+    },
+    {
+      "name": "finer asked for with nothing to read degrades to worst case",
+      "note": "the step touches both and no finer data was fetched, so the rule falls back to worst_case = stop",
+      "step": {
+        "time": 1700000100,
+        "open": 1.1,
+        "high": 1.1012,
+        "low": 1.099,
+        "close": 1.1005,
+        "volume": 1
+      },
+      "side": "long",
+      "stop": 1.0995,
+      "target": 1.1008,
+      "rule": "finer",
+      "finer": [],
+      "expect": {
+        "touch": "stop",
+        "rule": "worst_case",
+        "finerUsed": false,
+        "partial": true
+      },
+      "stepSeconds": 60
+    },
+    {
+      "name": "only the stop is touched, whatever the rule",
+      "note": "the step range 1.0992..1.1002 touches stop 1.0995 but never target 1.1010, so fill = 1.0995",
+      "step": {
+        "time": 1700000100,
+        "open": 1.1,
+        "high": 1.1002,
+        "low": 1.0992,
+        "close": 1.0998,
+        "volume": 1
+      },
+      "side": "long",
+      "stop": 1.0995,
+      "target": 1.101,
+      "rule": "best_case",
+      "finer": [],
+      "expect": {
+        "touch": "stop",
+        "rule": "best_case",
+        "finerUsed": false,
+        "partial": false
+      },
+      "stepSeconds": 60
+    },
+    {
+      "name": "a short position touches both and worst case fills the stop",
+      "note": "short range 1.0985..1.1015 touches stop 1.1010 and target 1.0990, and worst_case reads the stop = 1.1010",
+      "step": {
+        "time": 1700000100,
+        "open": 1.1,
+        "high": 1.1015,
+        "low": 1.0985,
+        "close": 1.1002,
+        "volume": 1
+      },
+      "side": "short",
+      "stop": 1.101,
+      "target": 1.099,
+      "rule": "worst_case",
+      "finer": [],
+      "expect": {
+        "touch": "stop",
+        "rule": "worst_case",
+        "finerUsed": false,
+        "partial": false
+      },
+      "stepSeconds": 60
+    },
+    {
+      "name": "a short position with best case fills the target",
+      "note": "short range 1.0985..1.1015 touches both, and best_case reads the target = 1.0990",
+      "step": {
+        "time": 1700000100,
+        "open": 1.1,
+        "high": 1.1015,
+        "low": 1.0985,
+        "close": 1.1002,
+        "volume": 1
+      },
+      "side": "short",
+      "stop": 1.101,
+      "target": 1.099,
+      "rule": "best_case",
+      "finer": [],
+      "expect": {
+        "touch": "target",
+        "rule": "best_case",
+        "finerUsed": false,
+        "partial": false
+      },
+      "stepSeconds": 60
+    },
+    {
+      "name": "a step inside both levels fills nothing",
+      "note": "the step range 1.0997..1.1004 touches neither level, so fill = none",
+      "step": {
+        "time": 1700000100,
+        "open": 1.1,
+        "high": 1.1004,
+        "low": 1.0997,
+        "close": 1.1001,
+        "volume": 1
+      },
+      "side": "long",
+      "stop": 1.099,
+      "target": 1.101,
+      "rule": "worst_case",
+      "finer": [],
+      "expect": {
+        "touch": null,
+        "rule": "worst_case",
+        "finerUsed": false,
+        "partial": false
+      },
+      "stepSeconds": 60
+    }
+  ],
+  "errors": [
+    {
+      "name": "a chart finer than the step",
+      "note": "300s steps cannot build a 60s chart = refusal",
+      "kind": "new",
+      "stepSeconds": 300,
+      "chartSeconds": 60,
+      "expect": "cannot be built"
+    },
+    {
+      "name": "a week is not whole seconds",
+      "note": "604800s chart = refusal, calendar bucketing is not this engine",
+      "kind": "new",
+      "stepSeconds": 60,
+      "chartSeconds": 604800,
+      "expect": "longer than a day"
+    },
+    {
+      "name": "a step at the same second",
+      "note": "the second step does not follow the cursor = refusal",
+      "kind": "aggregate",
+      "stepSeconds": 60,
+      "chartSeconds": 300,
+      "steps": [
+        {
+          "time": 1700000100,
+          "open": 1.1,
+          "high": 1.1005,
+          "low": 1.0998,
+          "close": 1.1002,
+          "volume": 1
+        },
+        {
+          "time": 1700000100,
+          "open": 1.1002,
+          "high": 1.1003,
+          "low": 1.1001,
+          "close": 1.1002,
+          "volume": 1
+        }
+      ],
+      "expect": "does not follow"
+    },
+    {
+      "name": "a step off the minute grid",
+      "note": "a step at +30s with 60s steps = refusal, it would straddle a bucket",
+      "kind": "aggregate",
+      "stepSeconds": 60,
+      "chartSeconds": 300,
+      "steps": [
+        {
+          "time": 1700000130,
+          "open": 1.1,
+          "high": 1.1005,
+          "low": 1.0998,
+          "close": 1.1002,
+          "volume": 1
+        }
+      ],
+      "expect": "not on the 60s grid"
+    },
+    {
+      "name": "a bar whose high is below its low",
+      "note": "high 1.0990 < low 1.0995 = refusal",
+      "kind": "aggregate",
+      "stepSeconds": 60,
+      "chartSeconds": 300,
+      "steps": [
+        {
+          "time": 1700000100,
+          "open": 1.1,
+          "high": 1.099,
+          "low": 1.0995,
+          "close": 1.1002,
+          "volume": 1
+        }
+      ],
+      "expect": "below `low`"
+    },
+    {
+      "name": "a long whose stop is above its target",
+      "note": "stop 1.1010 > target 1.1000 = refusal",
+      "kind": "fill",
+      "stepSeconds": 60,
+      "side": "long",
+      "stop": 1.101,
+      "target": 1.1,
+      "rule": "worst_case",
+      "finer": [],
+      "step": {
+        "time": 1700000100,
+        "open": 1.1,
+        "high": 1.1005,
+        "low": 1.0998,
+        "close": 1.1002,
+        "volume": 1
+      },
+      "expect": "wrong sides"
+    },
+    {
+      "name": "finer bars outside the step",
+      "note": "a finer bar at +100s is outside the 60s step = refusal",
+      "kind": "fill",
+      "stepSeconds": 60,
+      "side": "long",
+      "stop": 1.0995,
+      "target": 1.1008,
+      "rule": "finer",
+      "step": {
+        "time": 1700000100,
+        "open": 1.1,
+        "high": 1.1012,
+        "low": 1.099,
+        "close": 1.1005,
+        "volume": 1
+      },
+      "finer": [
+        {
+          "time": 1700000200,
+          "open": 1.1,
+          "high": 1.1009,
+          "low": 1.0997,
+          "close": 1.1004,
+          "volume": 1
+        }
+      ],
+      "expect": "outside the step's window"
+    },
+    {
+      "name": "finer bars out of order",
+      "note": "a finer bar at +1s then +0s is not time order = refusal",
+      "kind": "fill",
+      "stepSeconds": 60,
+      "side": "long",
+      "stop": 1.0995,
+      "target": 1.1008,
+      "rule": "finer",
+      "step": {
+        "time": 1700000100,
+        "open": 1.1,
+        "high": 1.1012,
+        "low": 1.099,
+        "close": 1.1005,
+        "volume": 1
+      },
+      "finer": [
+        {
+          "time": 1700000101,
+          "open": 1.1,
+          "high": 1.1009,
+          "low": 1.0997,
+          "close": 1.1004,
+          "volume": 1
+        },
+        {
+          "time": 1700000100,
+          "open": 1.1004,
+          "high": 1.1006,
+          "low": 1.0994,
+          "close": 1.1,
+          "volume": 1
+        }
+      ],
+      "expect": "not in time order"
+    }
+  ]
+}

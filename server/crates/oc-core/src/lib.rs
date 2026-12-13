@@ -10,4 +10,5 @@ pub mod manage;
 pub mod sessions;
 pub mod sizing;
 pub mod stats;
+pub mod stepper;
 pub mod tradeplan;

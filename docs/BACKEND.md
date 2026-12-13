@@ -76,6 +76,25 @@ expired token). `server/fixtures/venues.json` holds each file's capture date
 and `npm run check:fixtures` lists them, warning in CI — never failing — once a
 fixture is older than 90 days. Re-record the reply and bump the date.
 
+The **stepping engine** (56.3) is `oc_core::stepper`, mirrored by
+`src/lib/stepper.ts` and pinned by `server/fixtures/stepper/cases.json`. It
+builds a chart timeframe from the steps pushed so far (M1 steps into an M5
+bar; a tick feed is aggregated to one-second steps by the caller), closes a bar
+only when a step from a later bucket arrives (`closed().last()` is the bar that
+just closed), and refuses a chart that is not a multiple of the step, a step
+off the step grid, or a chart longer than a day (week/month frames are not a
+whole number of seconds from the epoch; daily bars start at UTC midnight).
+Steps are epoch seconds: a millisecond timestamp is refused rather than
+silently bucketing one bar per step.
+
+When one step touches both a stop and a target, `resolve_step` settles it with
+`worst_case` (the caller passes it as the default), `best_case`, or `finer`
+(that step's next finer data, fetched on demand). `finer` with nothing to read,
+or with data that never touches a level the step claims, falls back to
+`worst_case` with `partial: true`; finer bars outside the step's window or out
+of order are a refusal. Replay UI, backtests and strategies all move through
+this one engine.
+
 `oc-core/tests/properties.rs` adds the statements a table cannot: a size never
 risks more than the budget, the manager never closes more than the position
 holds, a stop only moves toward profit, and session windows advance across a
