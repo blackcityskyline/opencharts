@@ -226,6 +226,12 @@ struct Inner {
 /// Called once per finished, non-cancelled run: the experiment record (56.8).
 pub type Recorder = Arc<dyn Fn(&JobRequest, &Value) -> Result<String, String> + Send + Sync>;
 
+/// How long a cancelled run may keep its worker before the runtime is killed.
+/// The host polls the flag every [`PROGRESS_EVERY`] steps, so a healthy loop
+/// returns a partial report in milliseconds; this grace is only for a step that
+/// never yields and cannot return one.
+const CANCEL_GRACE_SECS: i64 = 2;
+
 /// The queue: one running job, the rest in submit order.
 pub struct Service {
     inner: Mutex<Inner>,
@@ -628,12 +634,28 @@ pub fn evaluate(
     // `OCD_BACKTEST_MEMORY_MB` raises both and there is one policy, not two.
     runtime.set_memory_limit(cap);
     // A loop that never calls the context back cannot be stopped by the host's
-    // fuel counter or by the progress tick; QuickJS's interrupt handler can,
-    // and it is also what makes a cancel land in a busy step.
+    // fuel counter or by the progress tick; QuickJS's interrupt handler can.
+    // A cancel first gets a grace period: the host's own poll returns the
+    // partial report, and only a step that never yields is killed.
     let watchdog = signals.clone();
     let deadline = crate::now_seconds() + JOB_DEADLINE_SECS as i64;
+    let cancel_at = Arc::new(std::sync::atomic::AtomicI64::new(0));
+    let watch_at = cancel_at.clone();
     runtime.set_interrupt_handler(Some(Box::new(move || {
-        watchdog.cancel.load(Ordering::Relaxed) || crate::now_seconds() > deadline
+        let now = crate::now_seconds();
+        if now > deadline {
+            return true;
+        }
+        if !watchdog.cancel.load(Ordering::Relaxed) {
+            return false;
+        }
+        let first = watch_at.compare_exchange(0, now, Ordering::Relaxed, Ordering::Relaxed);
+        let since = if first.is_ok() {
+            now
+        } else {
+            watch_at.load(Ordering::Relaxed)
+        };
+        now - since >= CANCEL_GRACE_SECS
     })));
     let context = Context::full(&runtime).map_err(|error| error.to_string())?;
     // The box owns a run's ceilings: a posted config cannot raise them.
@@ -946,6 +968,36 @@ mod tests {
             "cancel must stop before the last step, not after"
         );
         assert_eq!(report["fills"][0]["lots"], json!(0.1), "the report is kept");
+    }
+
+    #[test]
+    fn a_busy_step_is_interrupted_after_the_cancel_grace() {
+        // No progress is ever reported from inside this loop, so the host's
+        // poll cannot stop it: only the runtime's interrupt handler can.
+        let spinning = "strategy({ id: 'spin', name: 'spin', onStep(c) { for (;;) {} } });";
+        let job = request(10, spinning);
+        let signals = Arc::new(Signals::default());
+        let watcher = {
+            let signals = signals.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                signals.cancel();
+            })
+        };
+        let started = std::time::Instant::now();
+        let outcome = evaluate(
+            &job,
+            10,
+            signals.clone(),
+            &IndicatorCache::default(),
+            DEFAULT_MEMORY_CAP,
+        );
+        watcher.join().unwrap();
+        assert!(outcome.is_err(), "a killed runtime has no partial report");
+        assert!(
+            started.elapsed() >= std::time::Duration::from_secs(1),
+            "the grace lets a healthy loop return its own partial report first"
+        );
     }
 
     /// The numbers 56.7 asks for. Ignored by default because it is a
