@@ -44,3 +44,4 @@ Updated 2026-12-11. Read this first; everything else is linked from here.
 Chart tools without bugs; data providers set up in the UI; a full backtest mode with AI; working MCP and API;
 trade logging and archiving of demo and paper accounts; notifications; fast trade management with hotkeys;
 backups and the first test round. Real trading, prop-firm rule monitoring and the owner's own strategy detectors come after.
+| design | `docs/design/STRATEGY_API.md`: binding design of the strategy API (56.5) | written 2026-12-13 |

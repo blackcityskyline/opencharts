@@ -2338,7 +2338,17 @@ honestly; every run is a reproducible record. Indicators and strategies are writ
   components: with the M5 chart and M1 step, five Forward clicks close the bar; changing the step
   size keeps the cursor time; speed changes do not skip steps. —
   `feat(ui): replay step size`
-- [ ] **56.5** Strategy API on the SDK, one API for backtest, lab and live: `onStep(ctx)` /
+- [ ] **56.4a** Bucket anchors follow the instrument's own calendar, not the UTC epoch (found in review of 56.3: daily bars
+  start at UTC midnight and H4, weekly and monthly buckets are fixed-width from the epoch, so a replayed H4 or D1 bar of
+  a forex pair, an index CFD or a future does not equal the bar the live chart and the broker show, and the scenario
+  engine of section 60 needs the 18:00 New York trading day). A stepper takes an **anchor**: `calendar_day` (forex and CFD
+  daily open 17:00 America/New_York, DST aware), `futures_day` (18:00 America/New_York), `utc_day` (crypto); H4 and
+  H12 buckets are offsets from that open, a week starts at the Sunday open and a month on the first calendar day of the
+  exchange's own timezone. The anchor comes from the symbol's spec and may be overridden per run. Tests: replaying the
+  M1 fixture of one week of EURUSD across a DST change gives H4 and D1 bars equal to the `ctrader:EURUSD` H4 and D1
+  bars of the real-response fixtures (open, high, low, close within one tick); a futures-day and a utc-day fixture each
+  produce their own buckets; a weekend does not create an empty bar. — `fix(oc-core): calendar-anchored buckets for the stepper`
+- [ ] **56.5** (**design: `docs/design/STRATEGY_API.md`, binding; read it first**) Strategy API on the SDK, one API for backtest, lab and live: `onStep(ctx)` /
   `onBarClose(ctx)`, orders (market, limit, stop, stop-limit, OCO), stop, take, partials,
   break-even, trailing, time exit, sizing by risk percent via the sizing function of 35.x, access
   to indicators and to calendar events. The host refuses a strategy that reads data after the
