@@ -934,7 +934,10 @@ mod tests {
 
     #[test]
     fn a_cancel_lands_inside_the_run_and_keeps_the_report() {
-        let job = request(4_000, OPEN_ONCE);
+        // Long enough that the watcher thread is scheduled under a loaded test
+        // run: with 4 000 steps the whole run could finish before it woke, and
+        // the failure then looks like a cancel bug.
+        let job = request(20_000, OPEN_ONCE);
         let signals = Arc::new(Signals::default());
         // Cancel as soon as the host reports progress: a running job must stop
         // inside the chunk, not after the last step.
@@ -949,7 +952,7 @@ mod tests {
         };
         let (report, cancelled) = evaluate(
             &job,
-            4_000,
+            20_000,
             signals.clone(),
             &IndicatorCache::default(),
             DEFAULT_MEMORY_CAP,
@@ -964,8 +967,12 @@ mod tests {
             "a partial run is not a complete one"
         );
         assert!(
-            (signals.done() as usize) < 4_000,
+            (signals.done() as usize) < 20_000,
             "cancel must stop before the last step, not after"
+        );
+        assert!(
+            signals.done() > 0,
+            "the cancel landed inside the run, not before it"
         );
         assert_eq!(report["fills"][0]["lots"], json!(0.1), "the report is kept");
     }
