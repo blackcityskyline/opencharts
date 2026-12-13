@@ -152,16 +152,29 @@ export function TradingPage() {
   // The chart owns the surface color. A background picked in Chart Settings
   // (or restored from a template) must repaint the panels too, otherwise the
   // terminal shows two plates. Mirror it onto the theme properties panels use.
-  const chartBackground =
-    chartPrefs.colorBackground ||
-    chartThemeFor(chartPrefs.themeId, isDark).colors.background;
+  const chartTheme = chartThemeFor(chartPrefs.themeId, isDark);
+  const chartBackground = chartPrefs.colorBackground || chartTheme.colors.background;
+  // 61.1: the order bar, risk bar and price legend read this pair. A theme
+  // that does not declare one falls back to the neutral default of global.css.
+  const tradeLong = chartTheme.trade?.long;
+  const tradeShort = chartTheme.trade?.short;
   useEffect(() => {
     const root = document.querySelector<HTMLElement>(".opencharts");
+    if (!root) return;
     const hsl = hexToHslTriplet(chartBackground);
-    if (!root || !hsl) return;
-    root.style.setProperty("--background", hsl);
-    root.style.setProperty("--card", hsl);
-  }, [chartBackground]);
+    if (hsl) {
+      root.style.setProperty("--background", hsl);
+      root.style.setProperty("--card", hsl);
+    }
+    for (const [name, colour] of [
+      ["--buy", tradeLong],
+      ["--sell", tradeShort],
+    ] as const) {
+      const triplet = colour ? hexToHslTriplet(colour) : null;
+      if (triplet) root.style.setProperty(name, triplet);
+      else root.style.removeProperty(name);
+    }
+  }, [chartBackground, tradeLong, tradeShort]);
 
   // ── Layout state ──
   const [showIndicatorMenu, setShowIndicatorMenu] = useState(false);

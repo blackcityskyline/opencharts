@@ -1,3 +1,4 @@
+import { TOKENS } from "../../styles/tokens.ts";
 import {
   useState,
   useEffect,
@@ -50,7 +51,7 @@ export function useNewsOverlay(
       }
     return {
       enabled: true,
-      lineColor: "#ef4444",
+      lineColor: TOKENS.newsHigh,
       showPast: true,
       showFuture: true,
       showHigh: true,
@@ -109,7 +110,7 @@ export function useNewsOverlay(
     newsMarkersRef.current = [];
 
     const timeScale = chart.timeScale();
-    const lineColor = newsConfig.lineColor || "#ef4444";
+    const lineColor = newsConfig.lineColor || TOKENS.newsHigh;
 
     const hexToRgba = (hex: string, alpha: number) => {
       const r = parseInt(hex.slice(1, 3), 16);
@@ -120,8 +121,8 @@ export function useNewsOverlay(
 
     const impactColor = (impact: string) => {
       if (impact === "high") return lineColor;
-      if (impact === "medium") return "#f59e0b";
-      return "#6b7280";
+      if (impact === "medium") return TOKENS.warning;
+      return TOKENS.newsLow;
     };
 
     const renderMarkers = () => {

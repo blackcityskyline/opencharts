@@ -1,3 +1,4 @@
+import { TOKENS } from "../../styles/tokens.ts";
 import type { IPriceLine, ISeriesApi } from "lightweight-charts";
 import { LineStyle } from "lightweight-charts";
 import { useEffect, useMemo, useRef, type RefObject } from "react";
@@ -120,9 +121,9 @@ function buildLevel(
 }
 
 const LEVEL_COLORS = {
-  dailyLoss: "#f59e0b",
-  maxDrawdown: "#f6465d",
-  profitTarget: "#0ecb81",
+  dailyLoss: TOKENS.warning,
+  maxDrawdown: TOKENS.down,
+  profitTarget: TOKENS.up,
 } as const;
 
 function buildLevels(

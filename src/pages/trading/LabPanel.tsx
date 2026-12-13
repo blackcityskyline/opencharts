@@ -9,6 +9,7 @@
  * on screen. Read-only: nothing here places an order.
  */
 
+import { TOKENS } from "../../styles/tokens.ts";
 import { useEffect, useMemo, useState } from "react";
 import { cn } from "../../lib/utils.ts";
 import { ocdBaseUrl } from "../../ocd/alerts.ts";
@@ -460,7 +461,7 @@ export function LabPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }) {
               <polyline
                 data-series={detail.account.id}
                 fill="none"
-                stroke="#22c55e"
+                stroke={TOKENS.labLine}
                 strokeWidth={0.8}
                 vectorEffect="non-scaling-stroke"
                 points={own?.lines[0]?.points}

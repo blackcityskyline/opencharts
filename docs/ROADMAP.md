@@ -2742,7 +2742,7 @@ Principles: the chart is the product, everything else hides; one neutral grey de
 buttons; every action is a registered command (44.1) so hotkeys, palette, MCP (51.x) and the later vim mode share
 one list; no new key handler outside the registry. `ChartPanel.tsx` changes stay limited to mounting points.
 
-- [ ] **61.1** Tokens and the neutral default. Every colour, radius, spacing step and font size comes from one token
+- [x] **61.1** Tokens and the neutral default. Every colour, radius, spacing step and font size comes from one token
   file (`src/styles/tokens.ts` or the existing theme object of 7.x); no hex colour literal outside it and the theme
   files. The default theme is grey; order buttons and risk bar use neutral tokens plus an accent, the long and short
   colours are optional per theme. Tests: a script test fails when a hex literal appears in `src/components` or

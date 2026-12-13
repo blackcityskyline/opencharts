@@ -1,3 +1,4 @@
+import { TOKENS } from "../../styles/tokens.ts";
 import type { IChartApi } from "lightweight-charts";
 import { getChartPreferencesFromStorage } from "../../hooks/useChartPreferences.ts";
 import { resolveZone, snapshotFooter } from "./chart-timezone.ts";
@@ -82,10 +83,10 @@ function stampFooter(source: HTMLCanvasElement, footer: string): HTMLCanvasEleme
   out.height = source.height + FOOTER_HEIGHT;
   const ctx = out.getContext("2d");
   if (!ctx) return source;
-  ctx.fillStyle = "#131722";
+  ctx.fillStyle = TOKENS.snapshotBackground;
   ctx.fillRect(0, 0, out.width, out.height);
   ctx.drawImage(source, 0, 0);
-  ctx.fillStyle = "#b2b5be";
+  ctx.fillStyle = TOKENS.snapshotText;
   ctx.font = "12px monospace";
   ctx.textBaseline = "middle";
   ctx.fillText(footer, 8, source.height + FOOTER_HEIGHT / 2);

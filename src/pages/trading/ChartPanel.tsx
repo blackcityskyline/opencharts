@@ -1,4 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
+import { TOKENS } from "../../styles/tokens.ts";
 import { attachTradeLayer, type TradeLayer } from "../../components/trading/trade-chart-layer.ts";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
 import {
@@ -644,7 +645,7 @@ function applyBidAskLines(
     axisLabelVisible: false,
     title: "Bid",
     axisLabelColor: ctx.colors.bidLabelBg,
-    axisLabelTextColor: "#ffffff",
+    axisLabelTextColor: TOKENS.ink,
   });
   upsertPriceLine(ctx.askLine, series, prefs.showAskLine, {
     price: tick.ask,
@@ -654,18 +655,18 @@ function applyBidAskLines(
     axisLabelVisible: false,
     title: "Ask",
     axisLabelColor: ctx.colors.askLabelBg,
-    axisLabelTextColor: "#ffffff",
+    axisLabelTextColor: TOKENS.ink,
   });
   // Mid line only when both bid+ask are hidden — otherwise it overlaps them.
   upsertPriceLine(ctx.midLine, series, !prefs.showBidLine && !prefs.showAskLine, {
     price: (tick.bid + tick.ask) / 2,
-    color: "#7aa2ff99",
+    color: TOKENS.overlayLine,
     lineWidth: 1,
     lineStyle: LineStyle.Dashed,
     axisLabelVisible: false,
     title: "",
     axisLabelColor: MID_LABEL_BG,
-    axisLabelTextColor: "#ffffff",
+    axisLabelTextColor: TOKENS.ink,
   });
 }
 
@@ -956,7 +957,7 @@ function entryMarker(ev: ReplayTradeEvent, time: Time): SeriesMarker<Time> {
   return {
     time,
     position: isBuy ? "belowBar" : "aboveBar",
-    color: isBuy ? "#2196F3" : "#FF9800",
+    color: isBuy ? TOKENS.chartLong : TOKENS.chartShort,
     shape: isBuy ? "arrowUp" : "arrowDown",
     text: isBuy ? "B" : "S",
   };
@@ -968,7 +969,7 @@ function exitMarker(ev: ReplayTradeEvent, time: Time): SeriesMarker<Time> {
   return {
     time,
     position: profit ? "aboveBar" : "belowBar",
-    color: profit ? "#0ecb81" : "#f6465d",
+    color: profit ? TOKENS.up : TOKENS.down,
     shape: "circle",
     text,
   };
@@ -983,7 +984,7 @@ function buildReplayMarker(ev: ReplayTradeEvent, timeframe: Timeframe): SeriesMa
   return {
     time,
     position: "aboveBar",
-    color: "#FF1744",
+    color: TOKENS.alertLine,
     shape: "square",
     text: ev.ruleCode ?? "Rule",
   };
@@ -1011,7 +1012,7 @@ function OhlcvCell({
       <span className="text-muted-foreground/70">{label}</span>
       <span
         className={cn(
-          up ? "text-[#0ecb81]" : "text-[#f6465d]",
+          up ? "text-[hsl(var(--buy))]" : "text-[hsl(var(--sell))]",
           bold ? "font-semibold" : "font-medium",
         )}
       >
@@ -1030,7 +1031,11 @@ function OhlcvLegendRow({ legend, pipDigits }: { legend: OhlcvLegend; pipDigits:
       <OhlcvCell label="L" value={legend.l} digits={pipDigits} up={up} />
       <OhlcvCell label="C" value={legend.c} digits={pipDigits} up={up} bold />
       <span
-        className={cn("font-semibold", legend.change >= 0 ? "text-[#0ecb81]" : "text-[#f6465d]")}
+        data-testid="ohlc-change"
+        className={cn(
+          "font-semibold",
+          legend.change >= 0 ? "text-[hsl(var(--buy))]" : "text-[hsl(var(--sell))]",
+        )}
       >
         {legend.change >= 0 ? "+" : ""}
         {legend.change.toFixed(2)}%
@@ -1052,9 +1057,13 @@ function BidAskRow({ tick, pipDigits }: { tick: TickData; pipDigits: number }) {
   return (
     <div className="flex items-center gap-2 text-[10px] font-mono">
       <span className="text-muted-foreground/50">Bid</span>
-      <span className="text-[#0ecb81]/80">{live ? tick.bid.toFixed(pipDigits) : "—"}</span>
+      <span className="text-[hsl(var(--buy))] opacity-80">
+        {live ? tick.bid.toFixed(pipDigits) : "—"}
+      </span>
       <span className="text-muted-foreground/50">Ask</span>
-      <span className="text-[#f6465d]/80">{live ? tick.ask.toFixed(pipDigits) : "—"}</span>
+      <span className="text-[hsl(var(--sell))] opacity-80">
+        {live ? tick.ask.toFixed(pipDigits) : "—"}
+      </span>
       <span className="text-muted-foreground/50">Spread</span>
       <span className="text-foreground/50">{spread}</span>
     </div>
@@ -1233,7 +1242,7 @@ function ObjectTreeOverlay({
 // ═══════════════════════════════════════════════════════════
 
 // Mid-price plate, used when bid and ask lines are both hidden.
-const MID_LABEL_BG = "#3b5ab5";
+const MID_LABEL_BG = TOKENS.midLabelBackground;
 
 /** Another surface (the alerts panel) asks for the chart settings dialog. */
 export const OPEN_CHART_SETTINGS = "oc:open-chart-settings";
@@ -1655,7 +1664,7 @@ export function ChartPanel({
         id: uid(),
         type: "horizontal",
         price: rounded,
-        color: "#f0b90b",
+        color: TOKENS.accent,
         alertEnabled: true,
         createdTf: timeframe,
       });
@@ -1735,7 +1744,7 @@ export function ChartPanel({
         markers.push({
           time: trade.openedAt as Time,
           position: long ? "belowBar" : "aboveBar",
-          color: long ? "#2196F3" : "#FF9800",
+          color: long ? TOKENS.chartLong : TOKENS.chartShort,
           shape: long ? "arrowUp" : "arrowDown",
           text: `${long ? "B" : "S"} ${trade.lots}`,
         });
@@ -1743,7 +1752,7 @@ export function ChartPanel({
           markers.push({
             time: trade.closedAt as Time,
             position: long ? "aboveBar" : "belowBar",
-            color: trade.net >= 0 ? "#26a69a" : "#ef5350",
+            color: trade.net >= 0 ? TOKENS.profit : TOKENS.loss,
             shape: "circle",
             text: trade.net.toFixed(2),
           });
@@ -1861,14 +1870,14 @@ export function ChartPanel({
           color: colors.crosshair,
           width: 1,
           style: LineStyle.Dashed,
-          labelBackgroundColor: "#363a45",
+          labelBackgroundColor: TOKENS.priceLabelBackground,
           labelVisible: true,
         },
         horzLine: {
           color: colors.crosshair,
           width: 1,
           style: LineStyle.Dashed,
-          labelBackgroundColor: "#363a45",
+          labelBackgroundColor: TOKENS.priceLabelBackground,
           labelVisible: true,
         },
       },
@@ -2555,13 +2564,13 @@ export function ChartPanel({
             className={cn(
               "px-2 py-1 rounded text-[11px] font-mono font-bold shadow-lg border",
               dragPrice.field === "TP"
-                ? "bg-[#0ecb81]/20 text-[#0ecb81] border-[#0ecb81]/40"
-                : "bg-[#f6465d]/20 text-[#f6465d] border-[#f6465d]/40",
+                ? "bg-success/20 text-success border-success/40"
+                : "bg-destructive/20 text-destructive border-destructive/40",
             )}
           >
             {dragPrice.field} → {dragPrice.price.toFixed(pipDigits)}
             <span
-              className={dragPrice.pnlUsd >= 0 ? "ml-1.5 text-[#0ecb81]" : "ml-1.5 text-[#f6465d]"}
+              className={dragPrice.pnlUsd >= 0 ? "ml-1.5 text-success" : "ml-1.5 text-destructive"}
             >
               {dragPrice.pnlUsd >= 0 ? "+" : ""}${dragPrice.pnlUsd.toFixed(2)}
             </span>

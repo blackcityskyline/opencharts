@@ -355,7 +355,7 @@ export function SourceDialog({
           <div className="flex min-h-0 flex-1 flex-col gap-1">
             <div
               data-source-editor
-              className="flex min-h-0 flex-1 overflow-hidden rounded border border-border bg-[#0b0e14]"
+              className="flex min-h-0 flex-1 overflow-hidden rounded border border-border bg-background"
             >
               <div className="w-10 shrink-0 select-none overflow-hidden border-r border-border/40 py-2 pr-2 text-right font-mono text-[11px] leading-5 text-muted-foreground/50">
                 <div ref={gutterInner}>
