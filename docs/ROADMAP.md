@@ -2355,6 +2355,19 @@ honestly; every run is a reproducible record. Indicators and strategies are writ
   cursor. Tests: the same strategy source yields the same trades in the stepping engine on
   fixtures twice (determinism); reading after the cursor throws; an order outside the
   account's limits is rejected with the lab rule's name. — `feat(sdk): strategy api`
+- [ ] **56.5b** TypeScript authoring for indicator and strategy scripts (the runtime stays JavaScript: the browser and
+  QuickJS run nothing else). A script may be `.ts`; **types are stripped, not checked, at run time**, by one pure function
+  that is the same in the browser and on the server; a `.js` script keeps working unchanged. The same source gives the same
+  JavaScript (golden files), the run record stores the hash of the source and of the stripped output, and an error shows the
+  line of the **original** source. `sdk.d.ts` is generated from the SDK's own declaration so the documentation, the context
+  types and the editor hints come from one place, versioned with the SDK. The MCP tool `script_check` returns type diagnostics
+  for a source (a separate check, never part of a run) so an AI agent gets "no such field" before a run on history.
+  The type-stripping dependency is **named only after a short comparison** of candidates by size and speed (for the browser
+  for example sucrase or esbuild-wasm, for the server for example oxc or swc), recorded in `docs/spikes/ts-strip.md` before
+  it is added. Tests: golden stripping fixtures (enums, generics, type-only imports, `satisfies`, decorators refused with a
+  clear message); a script with a type error still runs and `script_check` reports it; error lines map to the source; the
+  browser and server outputs are byte-equal on the fixtures; `sdk.d.ts` compiles against every example of the docs. —
+  `feat(sdk): typescript authoring with type stripping`
 - [ ] **56.6** One execution model for replay, backtest and lab (this is 52.3, extended; do
   not write a second one): spread from 56.2, commission per lot, swap, slippage, gaps, margin
   and leverage, lot step and rounding, rejection by symbol spec, profit conversion to the
