@@ -3177,3 +3177,20 @@ this step cleans the **current tree** and stops it from coming back.
   `192.0.2.x` and `example.com`). Tests: the check fails on a fixture containing each pattern and passes on the cleaned tree.
   Report the number of files changed and **do not paste the removed values into the report**. — `chore: remove infrastructure identifiers and add a guard`
 
+## 51 and 56 (follow-ups from the 61.x report, 2026-12-14)
+
+- [ ] **51.12** Every route is admitted. The agent's report says pre-existing `/api` routes bypass `agents::admit` (quotas, mode,
+  scope, audit), so an agent token could use the old REST surface without the limits MCP has. Build a table of every route the
+  router serves and classify each as `public` (health, login), `owner_session` (only the logged-in owner's cookie works, no token),
+  or `admitted` (goes through `agents::admit` with its scope, quota and audit row). A test walks the real router, fails on any route
+  missing from the table and on any route that accepts a bearer token without `admitted`. Tests: a token whose quota is exhausted
+  gets the quota error on an old REST route as well as on MCP; a token without `trade` is refused on every money route; an agent
+  token on an `owner_session` route is refused; the audit has one row per admitted call. — `fix(ocd): admit every route through the agent gate`
+- [ ] **56.13** Leftovers of 56.5, 56.11 and 56.12 named in the report. (1) The browser/server parity test of
+  `docs/design/STRATEGY_API.md` test 10: the same strategy source gives the same trades in the browser host and in the server runner
+  on one fixture. (2) `report()` for a record without a contract size must either compute gross, net and R from the symbol spec or
+  refuse with a named reason, never return silently empty fields. (3) the global `--lab` flag is refused outside a backtest run with a
+  clear message. (4) the real-M1-across-DST fixture stays open and is recorded in `docs/spikes/history-sources.md` as needing a
+  deeper source than cTrader (65.1); the H1 plus real M1 block that replaces it is named as a substitute wherever the claim is made.
+  Tests for 1-3 as stated. — `fix: close the 56.x leftovers`
+
