@@ -40,6 +40,7 @@ Updated 2026-12-11. Read this first; everything else is linked from here.
 | 57 | real cTrader orders, reconciliation, copy, exposure | after milestone M1 |
 | design | `docs/design/STRATEGY_API.md`: binding design of the strategy API (56.5) | written 2026-12-13 |
 | 67 | crate boundaries: guard, inventory, batches of moves into `oc-core` | written, after 56.12, before section 57+ |
+| 68 | repository hygiene: remove infrastructure identifiers from the tree, CI guard | written, do right after 67.1 |
 
 ## Milestone M1 ("Lab")
 

@@ -3161,3 +3161,19 @@ schemas stay identical. Run after 56.12 and before more new features; do not sta
   snapshot test compares before and after). Update `docs/ARCHITECTURE.md` with the real tree. — `refactor: finish crate boundary moves`
 
 Each move commit must show, in the report, lines moved and the test count before and after (equal or higher).
+
+## 68. Repository hygiene (planner, 2026-12-14)
+
+The repository is public and several documents name the home box, its user, its login method and a demo account's login
+and id. They are not secrets but they describe the owner's infrastructure. History is not rewritten (rule of PIPELINE), so
+this step cleans the **current tree** and stops it from coming back.
+
+- [ ] **68.1** Scrub and guard. Replace in every tracked file (`AGENTS.md`, `docs/`, `scripts/`, fixtures, tests): private network
+  addresses, the box's user name and login method, the demo account's login and `ctid`, and any similar identifier, by
+  placeholders (`<box>`, `<account-login>`, `$OCD_HOST`); scripts read `OCD_HOST` and the like from the environment or
+  from `deploy/.env` (not committed; a `.env.example` shows the names only). Then add a CI check that fails on RFC 1918
+  addresses, link-local and ZeroTier-range addresses, the strings "password auth" and `ctid` followed by digits, and on the
+  account login pattern, with a short allow-list file for the legitimate cases (documentation examples that use
+  `192.0.2.x` and `example.com`). Tests: the check fails on a fixture containing each pattern and passes on the cleaned tree.
+  Report the number of files changed and **do not paste the removed values into the report**. — `chore: remove infrastructure identifiers and add a guard`
+
