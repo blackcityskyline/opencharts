@@ -3153,7 +3153,7 @@ schemas stay identical. Run after 56.12 and before more new features; do not sta
   outside a single `Clock` trait). A test reads `cargo metadata` and a source scan and fails on anything else; CI runs it.
   A second CI job builds `oc-core` for `wasm32-unknown-unknown`. Tests: the guard fails on a fixture crate with a forbidden
   dependency and on a clock call, passes on the current `oc-core`. — `ci: oc-core dependency and wasm guard`
-- [ ] **67.2** Inventory, report only: for every module of `ocd` list lines, what it touches (database, network, clock,
+- [x] **67.2** Inventory, report only: for every module of `ocd` list lines, what it touches (database, network, clock,
   files, none), the pure part's size, and the order of moves (smallest pure modules with the most tests first). Output
   `docs/spikes/crate-boundaries.md` with a table and the planned batches (each at most 1 500 lines). — `docs(spikes): crate boundary inventory`
 - [ ] **67.3** Batch A: move the pure logic of the money and risk modules (cost models, limits and caps of 51.6, lab rules and
