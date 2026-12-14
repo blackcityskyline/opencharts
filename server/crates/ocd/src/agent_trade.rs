@@ -20,10 +20,9 @@ use oc_core::broker::BrokerAdapter;
 
 use crate::{api_tokens::TokenRow, auth::ApiError, trading_api::PlaceBody, AppState};
 
-/// The modes a row can hold; `none` means "this agent never trades here".
-pub const MODES: [&str; 4] = ["none", "propose", "confirm", "auto"];
-/// A draft nobody confirms in this window expires.
-pub const DRAFT_SECONDS: i64 = 15 * 60;
+// The mode ladder and the caps are `oc_core::agent` (67.3); these names are
+// re-exported so the routes, `api_tokens` and the tests keep their path.
+pub use oc_core::agent::{Policy, DRAFT_SECONDS, MODES};
 
 /// The `agent_modes` row, in the order `policy` reads it.
 type PolicyRow = (
@@ -59,28 +58,6 @@ const MODE_COLUMNS: &str = "mode, max_lots_per_order, max_open_lots, symbols, \
 /// global lock; per-account locks if a farm of agents ever needs the throughput.
 pub(crate) static ORDERS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-#[derive(Default)]
-pub(crate) struct Policy {
-    pub mode: String,
-    pub max_lots_per_order: Option<f64>,
-    pub max_open_lots: Option<f64>,
-    pub symbols: Vec<String>,
-    pub max_loss_per_day: Option<f64>,
-    pub max_orders_per_hour: Option<i64>,
-    /// 51.9 — the owner let this agent run money commands through the tab.
-    pub ui_money: bool,
-}
-
-impl Policy {
-    pub(crate) fn mode(&self) -> &str {
-        if self.mode.is_empty() {
-            "none"
-        } else {
-            &self.mode
-        }
-    }
-}
-
 /// The row for this token and account, or the default `none` policy.
 pub(crate) async fn policy(
     state: &AppState,
@@ -114,16 +91,6 @@ fn refuse(code: &'static str, message: impl Into<String>) -> ApiError {
     ApiError::new(StatusCode::FORBIDDEN, code, message)
 }
 
-/// The mode check for one action. `needed` is the lowest mode that allows it.
-pub(crate) fn mode_allows(policy: &Policy, needed: &str) -> bool {
-    match policy.mode() {
-        "auto" => true,
-        "confirm" => needed != "auto",
-        "propose" => needed == "propose",
-        _ => false,
-    }
-}
-
 /// Refuse with the reason the caller can act on: its own mode, a cap, the
 /// kill switch, or a live account that may not run alone.
 pub(crate) async fn guard(
@@ -134,7 +101,7 @@ pub(crate) async fn guard(
     needed: &str,
     body: &PlaceBody,
 ) -> Result<(), ApiError> {
-    if !mode_allows(policy, needed) {
+    if !policy.allows(needed) {
         return Err(refuse(
             "agent_mode",
             format!(
@@ -205,22 +172,11 @@ async fn guard_caps(
     // 51.9: a browser command may have no symbol of its own; the order path
     // always sends one, so an empty symbol only skips the list here.
     let symbol = symbol.to_uppercase();
-    if !symbol.is_empty()
-        && !policy.symbols.is_empty()
-        && !policy.symbols.iter().any(|held| held == &symbol)
-    {
-        return Err(refuse(
-            "symbol_not_allowed",
-            format!("the agent's list does not allow {symbol}"),
-        ));
+    if let Some(reason) = policy.symbol_breach(&symbol) {
+        return Err(refuse("symbol_not_allowed", reason));
     }
-    if let Some(cap) = policy.max_lots_per_order {
-        if lots > cap {
-            return Err(refuse(
-                "max_lots",
-                format!("the agent's cap is {cap} lots per order"),
-            ));
-        }
+    if let Some(reason) = policy.lots_breach(lots) {
+        return Err(refuse("max_lots", reason));
     }
     if let Some(cap) = policy.max_open_lots {
         // 51.7: a live account's working orders live in the adapter, not in the
@@ -238,12 +194,8 @@ async fn guard_caps(
             ));
         }
         let open = open_lots(state, account).await?;
-        // 0.1 + 0.1 is 0.20000000000000001 in binary; a lot is a real number.
-        if open + lots > cap + 1e-9 {
-            return Err(refuse(
-                "max_open_lots",
-                format!("the agent's cap is {cap} lots open (currently {open})"),
-            ));
+        if let Some(reason) = policy.open_lots_breach(open, lots) {
+            return Err(refuse("max_open_lots", reason));
         }
     }
     if policy.max_orders_per_hour.is_some() {
@@ -1038,13 +990,13 @@ mod tests {
 
     #[test]
     fn the_mode_ladder_is_none_propose_confirm_auto() {
-        assert!(!mode_allows(&policy("none"), "propose"));
-        assert!(mode_allows(&policy("propose"), "propose"));
-        assert!(!mode_allows(&policy("propose"), "confirm"));
-        assert!(mode_allows(&policy("confirm"), "propose"));
-        assert!(mode_allows(&policy("confirm"), "confirm"));
-        assert!(!mode_allows(&policy("confirm"), "auto"));
-        assert!(mode_allows(&policy("auto"), "auto"));
+        assert!(!self::policy("none").allows("propose"));
+        assert!(self::policy("propose").allows("propose"));
+        assert!(!self::policy("propose").allows("confirm"));
+        assert!(self::policy("confirm").allows("propose"));
+        assert!(self::policy("confirm").allows("confirm"));
+        assert!(!self::policy("confirm").allows("auto"));
+        assert!(self::policy("auto").allows("auto"));
         assert!(MODES.contains(&"none"));
     }
 }
