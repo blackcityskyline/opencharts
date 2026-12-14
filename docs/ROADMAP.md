@@ -3200,4 +3200,20 @@ this step cleans the **current tree** and stops it from coming back.
   next step's price) and assert that the poison test **fails** on it: the test of the test. Add the same poison test for
   the Stepper forming bar and the calendar `actual` value.
   Tests for 1-3 and 5 as stated. — `fix: close the 56.x leftovers`
+- [ ] **56.14** Execution model leftovers found in review of 56.6 (`oc-core/src/broker.rs`, `server/fixtures/execution/cases.json`).
+  (1) The fixed-spread fixture case uses a quote whose own spread already equals the fixed 2 pips, so it cannot tell "mid plus or
+  minus half the spread" from "the quote's ask": the exact bug class of 52.7. Change the case to a quote with a different spread
+  (bid 1.1000, ask 1.1004, fixed 2 pips: the buy fills at 1.1003) and add the sell side. (2) Swap is charged per elapsed fraction of
+  24 hours, but the doc comment says a same-day trade pays nothing, and real brokers charge per rollover crossed (17:00 New York,
+  triple on the weekday that carries the weekend). Charge per rollover crossed, using the calendar anchors of 56.4a; add fixtures:
+  held 1 hour inside one day pays 0, held across one rollover pays 1 night, held over the Wednesday rollover pays 3 nights, a
+  short with a negative `swapShort` credits, a partial close pays its share. (3) Commission is only tested on open: add a fixture
+  where commission is per lot per side and the balance after close shows both deals. (4) The swap fixture has no symbol spec, so
+  its gross is 0 and hides the price result; give it a spec and put the expected gross and net in the fixture. (5) The margin check
+  runs only when the symbol has an `ExecutionSpec`; with leverage set and no spec it passes silently: refuse the order with a named
+  reason or log a visible warning (decide and say which in the report). A buy checks margin at the ask and a sell at the bid, not
+  at the mid. Add boundary fixtures: exactly enough free margin passes, one lot-step more is refused, and an open position lowers
+  the free margin for the next order. (6) The conversion fixture uses `tickValue 1.0` for EURGBP, while a real EURGBP pip is 10 GBP
+  per lot: use the real value so the fixture cannot hide a unit slip. Tests as stated; the existing assertions are not weakened.
+  — `fix: execution model rollover swap, margin side and fixtures`
 
