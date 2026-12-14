@@ -3205,7 +3205,7 @@ this step cleans the **current tree** and stops it from coming back.
   next step's price) and assert that the poison test **fails** on it: the test of the test. Add the same poison test for
   the Stepper forming bar and the calendar `actual` value.
   Tests for 1-3 and 5 as stated. — `fix: close the 56.x leftovers`
-- [ ] **56.14** Execution model leftovers found in review of 56.6 (`oc-core/src/broker.rs`, `server/fixtures/execution/cases.json`).
+- [x] **56.14** Execution model leftovers found in review of 56.6 (`oc-core/src/broker.rs`, `server/fixtures/execution/cases.json`).
   (1) The fixed-spread fixture case uses a quote whose own spread already equals the fixed 2 pips, so it cannot tell "mid plus or
   minus half the spread" from "the quote's ask": the exact bug class of 52.7. Change the case to a quote with a different spread
   (bid 1.1000, ask 1.1004, fixed 2 pips: the buy fills at 1.1003) and add the sell side. (2) Swap is charged per elapsed fraction of

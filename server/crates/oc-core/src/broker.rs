@@ -14,9 +14,11 @@
 
 use std::collections::HashMap;
 
+use chrono::{Datelike, TimeZone, Utc, Weekday};
 use serde::{Deserialize, Serialize};
 
 use crate::journal::{FillKind, SymbolSpec};
+use crate::stepper::Anchor;
 
 pub type AccountId = String;
 pub type PositionId = String;
@@ -96,12 +98,17 @@ impl CostModel {
         for (name, value) in [
             ("spreadPips", self.spread_pips),
             ("commissionPerLot", self.commission_per_lot),
-            ("swapLong", self.swap_long),
-            ("swapShort", self.swap_short),
             ("slippagePips", self.slippage_pips),
         ] {
             if !value.is_finite() || value < 0.0 {
                 return Err(format!("`costModel.{name}` must be zero or positive"));
+            }
+        }
+        // A swap rate is a rate, not a cost: a negative one credits the account,
+        // and a broker's `swapShort` often does.
+        for (name, value) in [("swapLong", self.swap_long), ("swapShort", self.swap_short)] {
+            if !value.is_finite() {
+                return Err(format!("`costModel.{name}` must be finite"));
             }
         }
         Ok(())
@@ -117,15 +124,15 @@ impl CostModel {
         self.spread_pips * pip / 2.0
     }
 
-    /// Overnight financing for `lots` of `side` held from `opened_at` to `now`.
-    /// A partial close pays its share; a same-day trade pays nothing.
+    /// Overnight financing for `lots` of `side` held from `opened_at` to `now`:
+    /// once per rollover crossed, three on the Wednesday rollover, and never
+    /// for a trade held inside one day. A partial close pays its share.
     fn swap(&self, side: Side, opened_at: i64, now: i64, lots: f64) -> f64 {
         let rate = match side {
             Side::Buy => self.swap_long,
             Side::Sell => self.swap_short,
         };
-        let nights = (now - opened_at).max(0) as f64 / 86_400.0;
-        rate * lots * nights
+        rate * lots * rollover_nights(opened_at, now)
     }
 
     /// A price moved against the order: a buy pays more, a sell receives less.
@@ -136,6 +143,47 @@ impl CostModel {
             Side::Sell => price - slip,
         }
     }
+}
+
+/// Nights of financing between two instants: one per 17:00 New York rollover
+/// crossed, three for the Wednesday one because the weekend settles with it,
+/// and none on Saturday or Sunday, when the market is shut. A position held
+/// inside one day crosses none, whatever its hours.
+fn rollover_nights(opened_at: i64, now: i64) -> f64 {
+    if now <= opened_at {
+        return 0.0;
+    }
+    let (Some(opened), Some(closed)) = (
+        Utc.timestamp_opt(opened_at, 0).single(),
+        Utc.timestamp_opt(now, 0).single(),
+    ) else {
+        return 0.0;
+    };
+    let mut date = opened
+        .with_timezone(&chrono_tz::Tz::America__New_York)
+        .date_naive();
+    let last = closed
+        .with_timezone(&chrono_tz::Tz::America__New_York)
+        .date_naive();
+    let mut nights = 0.0;
+    while date <= last {
+        if !matches!(date.weekday(), Weekday::Sat | Weekday::Sun) {
+            if let Some(at) = Anchor::CalendarDay.open_at(date) {
+                if at > opened_at && at <= now {
+                    nights += if date.weekday() == Weekday::Wed {
+                        3.0
+                    } else {
+                        1.0
+                    };
+                }
+            }
+        }
+        match date.succ_opt() {
+            Some(next) => date = next,
+            None => break,
+        }
+    }
+    nights
 }
 
 /// The execution fields a fill and an order check need (56.6). `tick_value` is
@@ -1160,16 +1208,40 @@ impl BrokerAdapter for PaperBroker {
                     ));
                 }
             }
-            if let Some(quote) = self.quote(&intent.symbol) {
-                let price = intent.price.unwrap_or((quote.0 + quote.1) / 2.0);
-                let required = self.margin_for(&intent.symbol, intent.lots, price);
-                let free = self.equity() - self.margin_used_now();
-                if required > free + 1e-9 {
-                    return Err(self.reject(
-                        idempotency_key,
-                        format!("margin: {required} needed, {free} free"),
-                    ));
-                }
+        }
+        // Margin is checked whenever leverage is set, even for a symbol with no
+        // `ExecutionSpec`: the check used to be skipped there, so an unvalued
+        // symbol could borrow without limit. Refusing by name beats a silent
+        // pass. A buy is valued at the ask it pays and a sell at the bid; a
+        // market order with no quote yet cannot be valued either, so it waits
+        // nowhere and is refused.
+        if self.leverage > 0.0 {
+            if !self.exec_specs.contains_key(&intent.symbol) {
+                return Err(self.reject(
+                    idempotency_key,
+                    format!("margin: no execution spec for {}", intent.symbol),
+                ));
+            }
+            let price = intent.price.or_else(|| {
+                self.costed_quote(&intent.symbol)
+                    .map(|(bid, ask)| match intent.side {
+                        Side::Buy => ask,
+                        Side::Sell => bid,
+                    })
+            });
+            let Some(price) = price else {
+                return Err(self.reject(
+                    idempotency_key,
+                    format!("margin: no quote for {} yet", intent.symbol),
+                ));
+            };
+            let required = self.margin_for(&intent.symbol, intent.lots, price);
+            let free = self.equity() - self.margin_used_now();
+            if required > free + 1e-9 {
+                return Err(self.reject(
+                    idempotency_key,
+                    format!("margin: {required} needed, {free} free"),
+                ));
             }
         }
 
@@ -1387,6 +1459,28 @@ mod tests {
 
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
+    struct FixtureSpec {
+        tick_size: f64,
+        tick_value: f64,
+        contract_size: f64,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct CloseExpect {
+        at: i64,
+        lots: f64,
+        bid: f64,
+        ask: f64,
+        /// The gross and the net of the closing deal, before and after the
+        /// commission and the swap of that same deal.
+        gross: f64,
+        net: f64,
+        balance: f64,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
     struct CostCase {
         name: String,
         symbol: String,
@@ -1394,10 +1488,58 @@ mod tests {
         ask: f64,
         lots: f64,
         costs: CostModel,
+        /// The side the case opens; a buy unless it says otherwise.
+        side: Option<Side>,
+        /// The journal spec, when the case has a price result to value.
+        spec: Option<FixtureSpec>,
         fill: f64,
+        /// The other side of the same quote, when the case pins both.
+        sell_fill: Option<f64>,
         balance_after_open: f64,
-        close_after_seconds: Option<i64>,
-        balance_after_close: Option<f64>,
+        open_at: Option<i64>,
+        /// Every close assertion in one block: a case that pins a close cannot
+        /// lose one field and still pass.
+        close: Option<CloseExpect>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct MarginCase {
+        symbol: String,
+        balance: f64,
+        leverage: f64,
+        bid: f64,
+        ask: f64,
+        spec: MarginSpec,
+        buy: MarginOrder,
+        sell: MarginOrder,
+        open: MarginOpen,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct MarginSpec {
+        tick_size: f64,
+        tick_value: f64,
+        contract_size: f64,
+        lot_step: f64,
+        min_lot: f64,
+        max_lot: f64,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct MarginOrder {
+        lots: f64,
+        one_step_more: f64,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct MarginOpen {
+        first_lots: f64,
+        next_lots: f64,
+        fits_lots: f64,
     }
 
     #[derive(Deserialize)]
@@ -1435,6 +1577,7 @@ mod tests {
     struct ExecutionFixture {
         note: String,
         cost_cases: Vec<CostCase>,
+        margin: MarginCase,
         gap: GapCase,
         conversion: ConversionCase,
     }
@@ -1468,18 +1611,55 @@ mod tests {
             .expect("order")
     }
 
-    /// ROADMAP 56.6: spread, commission, slippage and swap each move the
-    /// balance by exactly the hand-computed amount in the fixture.
+    /// Place a market order of `side` and return the ack.
+    fn sell(broker: &mut PaperBroker, symbol: &str, lots: f64, key: &str) -> PlaceAck {
+        broker
+            .place(
+                "demo",
+                &OrderIntent {
+                    symbol: symbol.into(),
+                    side: Side::Sell,
+                    kind: OrderType::Market,
+                    lots,
+                    price: None,
+                    stop: None,
+                    take: None,
+                },
+                key,
+            )
+            .expect("order")
+    }
+
+    fn symbol_spec(spec: &FixtureSpec) -> SymbolSpec {
+        SymbolSpec {
+            tick_size: spec.tick_size,
+            tick_value: spec.tick_value,
+            contract_size: spec.contract_size,
+        }
+    }
+
+    /// ROADMAP 56.6 and its 56.14 leftovers: spread, commission, slippage and
+    /// swap each move the balance by exactly the hand-computed amount of the
+    /// fixture, on the quote of the fixture rather than on a lucky one.
     #[test]
     fn each_cost_changes_the_result_by_the_hand_computed_amount() {
         let fixture = execution_fixture();
-        assert!(fixture.note.contains("56.6"), "{}", fixture.note);
+        assert!(fixture.note.contains("56.14"), "{}", fixture.note);
         for case in fixture.cost_cases {
             assert!(case.name.len() > 20, "{}", case.name);
             let mut broker = PaperBroker::hedging("demo", "Demo", 10_000.0);
+            if let Some(spec) = &case.spec {
+                broker.set_symbol_spec(&case.symbol, symbol_spec(spec));
+            }
             broker.set_costs(case.costs.clone());
+            if let Some(at) = case.open_at {
+                broker.set_time(at);
+            }
             broker.on_tick(&case.symbol, case.bid, case.ask);
-            let ack = buy(&mut broker, &case.symbol, case.lots, None, &case.name);
+            let ack = match case.side {
+                Some(Side::Sell) => sell(&mut broker, &case.symbol, case.lots, &case.name),
+                _ => buy(&mut broker, &case.symbol, case.lots, None, &case.name),
+            };
             assert!(
                 (ack.filled_price.expect("filled") - case.fill).abs() < 1e-9,
                 "{}: fill {:?} != {}",
@@ -1487,6 +1667,8 @@ mod tests {
                 ack.filled_price,
                 case.fill
             );
+            // A fixed spread costs one half a side whatever the quote says, so
+            // the same fixture pins both fills around its own mid.
             let opened = broker.balance("demo").expect("balance").balance;
             assert!(
                 (opened - case.balance_after_open).abs() < 1e-6,
@@ -1494,29 +1676,241 @@ mod tests {
                 case.name,
                 case.balance_after_open
             );
-            if let (Some(seconds), Some(want)) =
-                (case.close_after_seconds, case.balance_after_close)
-            {
-                broker.set_time(seconds);
-                broker.on_tick(&case.symbol, case.bid, case.ask);
-                let id = broker.positions("demo")[0].id.clone();
-                broker
-                    .close(
-                        "demo",
-                        &PartClose {
-                            position_id: id,
-                            lots: case.lots,
-                        },
-                    )
-                    .expect("close");
-                let closed = broker.balance("demo").expect("balance").balance;
+            if let Some(want) = case.sell_fill {
+                let ack = sell(&mut broker, &case.symbol, case.lots, "the other side");
                 assert!(
-                    (closed - want).abs() < 1e-6,
-                    "{}: balance after close {closed} != {want}",
-                    case.name
+                    (ack.filled_price.expect("filled") - want).abs() < 1e-9,
+                    "{}: sell fill {:?} != {want}",
+                    case.name,
+                    ack.filled_price
                 );
             }
+            let Some(close) = case.close else {
+                continue;
+            };
+            broker.set_time(close.at);
+            broker.on_tick(&case.symbol, close.bid, close.ask);
+            let id = broker.positions("demo")[0].id.clone();
+            broker
+                .close(
+                    "demo",
+                    &PartClose {
+                        position_id: id,
+                        lots: close.lots,
+                    },
+                )
+                .expect("close");
+            let deal = broker.deals("demo", 0).pop().expect("exit deal");
+            assert!(
+                (deal.gross.expect("gross") - close.gross).abs() < 1e-6,
+                "{}: gross {:?} != {}",
+                case.name,
+                deal.gross,
+                close.gross
+            );
+            assert!(
+                (deal.swap - (close.gross - close.net - deal.commission)).abs() < 1e-6,
+                "{}: swap {} != {}",
+                case.name,
+                deal.swap,
+                close.gross - close.net - deal.commission
+            );
+            let closed = broker.balance("demo").expect("balance").balance;
+            assert!(
+                (closed - close.balance).abs() < 1e-6,
+                "{}: balance after close {closed} != {}",
+                case.name,
+                close.balance
+            );
         }
+    }
+
+    fn margin_broker(case: &MarginCase) -> PaperBroker {
+        let mut broker = PaperBroker::hedging("demo", "Demo", case.balance);
+        broker.set_leverage(case.leverage);
+        broker.set_execution_spec(
+            &case.symbol,
+            ExecutionSpec {
+                tick_size: case.spec.tick_size,
+                tick_value: case.spec.tick_value,
+                contract_size: case.spec.contract_size,
+                lot_step: case.spec.lot_step,
+                min_lot: case.spec.min_lot,
+                max_lot: case.spec.max_lot,
+            },
+        );
+        broker.on_tick(&case.symbol, case.bid, case.ask);
+        broker
+    }
+
+    /// 56.14 (5): a buy is valued at the ask, a sell at the bid, and the
+    /// boundary is the point of the fixture — exactly enough passes, one lot
+    /// step more refuses.
+    #[test]
+    fn margin_is_checked_at_the_ask_for_a_buy_and_the_bid_for_a_sell() {
+        let case = execution_fixture().margin;
+
+        let mut broker = margin_broker(&case);
+        assert_eq!(
+            buy(&mut broker, &case.symbol, case.buy.lots, None, "buy").status,
+            OrderStatus::Filled
+        );
+
+        let mut broker = margin_broker(&case);
+        let error = broker
+            .place(
+                "demo",
+                &OrderIntent {
+                    symbol: case.symbol.clone(),
+                    side: Side::Buy,
+                    kind: OrderType::Market,
+                    lots: case.buy.one_step_more,
+                    price: None,
+                    stop: None,
+                    take: None,
+                },
+                "buy-over",
+            )
+            .expect_err("over the buy margin");
+        assert!(
+            matches!(error, BrokerError::Rejected(ref reason) if reason.contains("margin")),
+            "{error:?}"
+        );
+
+        // The sell at the bid needs exactly the balance: the boundary passes.
+        let mut broker = margin_broker(&case);
+        assert_eq!(
+            sell(&mut broker, &case.symbol, case.sell.lots, "sell").status,
+            OrderStatus::Filled
+        );
+
+        let mut broker = margin_broker(&case);
+        let error = broker
+            .place(
+                "demo",
+                &OrderIntent {
+                    symbol: case.symbol.clone(),
+                    side: Side::Sell,
+                    kind: OrderType::Market,
+                    lots: case.sell.one_step_more,
+                    price: None,
+                    stop: None,
+                    take: None,
+                },
+                "sell-over",
+            )
+            .expect_err("over the sell margin");
+        assert!(
+            matches!(error, BrokerError::Rejected(ref reason) if reason.contains("margin")),
+            "{error:?}"
+        );
+    }
+
+    /// 56.14 (5): what one open position occupies is not free for the next
+    /// order, and the lot that still fits passes.
+    #[test]
+    fn an_open_position_lowers_the_free_margin_for_the_next_order() {
+        let case = execution_fixture().margin;
+        let mut broker = margin_broker(&case);
+        buy(
+            &mut broker,
+            &case.symbol,
+            case.open.first_lots,
+            None,
+            "first",
+        );
+        let error = broker
+            .place(
+                "demo",
+                &OrderIntent {
+                    symbol: case.symbol.clone(),
+                    side: Side::Buy,
+                    kind: OrderType::Market,
+                    lots: case.open.next_lots,
+                    price: None,
+                    stop: None,
+                    take: None,
+                },
+                "second",
+            )
+            .expect_err("the first position used the margin");
+        assert!(
+            matches!(error, BrokerError::Rejected(ref reason) if reason.contains("margin")),
+            "{error:?}"
+        );
+        assert_eq!(
+            buy(&mut broker, &case.symbol, case.open.fits_lots, None, "fits").status,
+            OrderStatus::Filled
+        );
+    }
+
+    /// 56.14 (5): leverage without an `ExecutionSpec` is a named refusal, not
+    /// a silent pass. The margin needs the contract size to mean anything.
+    #[test]
+    fn margin_without_an_execution_spec_is_refused_by_name() {
+        let case = execution_fixture().margin;
+        let mut broker = PaperBroker::hedging("demo", "Demo", case.balance);
+        broker.set_leverage(case.leverage);
+        broker.on_tick(&case.symbol, case.bid, case.ask);
+        let error = broker
+            .place("demo", &market(Side::Buy, 0.01), "no-spec")
+            .expect_err("no spec to value the margin with");
+        assert!(
+            matches!(error, BrokerError::Rejected(ref reason) if reason.contains("execution spec")),
+            "{error:?}"
+        );
+    }
+
+    /// 56.14 (5): with leverage set, a market order that has no quote to value
+    /// is refused rather than parked and filled later without a margin check.
+    #[test]
+    fn margin_without_a_quote_is_refused_by_name() {
+        let mut broker = PaperBroker::hedging("demo", "Demo", 1_000.0);
+        broker.set_leverage(10.0);
+        broker.set_execution_spec(
+            "EURUSD",
+            ExecutionSpec {
+                contract_size: 100_000.0,
+                ..ExecutionSpec::default()
+            },
+        );
+        let error = broker
+            .place("demo", &market(Side::Buy, 0.01), "no-quote")
+            .expect_err("no quote to value the margin with");
+        assert!(
+            matches!(error, BrokerError::Rejected(ref reason) if reason.contains("no quote")),
+            "{error:?}"
+        );
+    }
+
+    /// 56.14 (3): a cost model whose swap is a credit is accepted — the rate is
+    /// not a cost and a broker's `swapShort` is often negative.
+    #[test]
+    fn a_negative_swap_rate_is_a_credit_and_not_a_bad_model() {
+        assert!(CostModel {
+            swap_short: -1.5,
+            ..CostModel::default()
+        }
+        .check()
+        .is_ok());
+        assert!(CostModel {
+            swap_long: -1.5,
+            ..CostModel::default()
+        }
+        .check()
+        .is_ok());
+        assert!(CostModel {
+            spread_pips: -1.0,
+            ..CostModel::default()
+        }
+        .check()
+        .is_err());
+        assert!(CostModel {
+            swap_long: f64::NAN,
+            ..CostModel::default()
+        }
+        .check()
+        .is_err());
     }
 
     /// A weekend gap fills a stop at the gap price, not at the stop level.

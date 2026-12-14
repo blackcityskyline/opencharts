@@ -74,6 +74,14 @@ impl Anchor {
             Anchor::UtcDay => None,
         }
     }
+
+    /// The instant the day labelled `date` opens, in UTC seconds. The swap of
+    /// 56.14 charges per crossed rollover, and uses this so financing and the
+    /// candles share one calendar.
+    pub fn open_at(self, date: NaiveDate) -> Option<i64> {
+        let (tz, hour) = self.market()?;
+        Some(day_open(date, hour, tz))
+    }
 }
 
 /// What one step did to the chart's forming bar.
