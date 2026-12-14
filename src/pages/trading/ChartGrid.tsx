@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type PointerEvent as ReactPointerEvent,
 } from "react";
 import type { IChartApi, IRange, ISeriesApi, Time } from "lightweight-charts";
 import { registerCommand, unregisterCommand } from "../../lib/commands.ts";
@@ -14,17 +15,22 @@ import { broadcastCrosshair, broadcastRange, type SyncChart } from "./chart-sync
 import { ChartPanel, type ChartPanelProps } from "./ChartPanel.tsx";
 import {
   fr,
+  gutters,
   LAYOUTS_KEY,
   makeLayout,
   parseLayouts,
   serializeLayouts,
+  resizeAxis,
   setCell as patchCell,
   syncTargets,
+  TILINGS,
   type ChartLayout,
+  type Gutter,
   type LayoutCell,
   type LayoutSync,
   type StoredLayouts,
   type SyncKey,
+  type Tiling,
 } from "./chart-layouts.ts";
 import { TIMEFRAMES, type Timeframe } from "./constants.ts";
 import { getPipDigits } from "./utils.ts";
@@ -183,6 +189,135 @@ function CellView({
       />
     </div>
   );
+}
+
+/** A chart narrower or shorter than this cannot show a legend, so a drag stops
+ *  here (61.8); the fraction floor in `resizeAxis` is only a backstop. */
+const MIN_CELL_PX = 80;
+
+/** A gutter between two cell edges: drag with the pointer, nudge with the
+ *  arrow keys, never below the minimum (61.8). */
+function Splitter({
+  axis,
+  index,
+  offset,
+  from,
+  to,
+  label,
+  onResize,
+}: {
+  axis: "x" | "y";
+  index: number;
+  offset: number;
+  /** The segment along the other axis, in fractions of the container. */
+  from: number;
+  to: number;
+  label: string;
+  onResize: (index: number, delta: number, min: number) => void;
+}) {
+  const drag = useRef<{ last: number; size: number } | null>(null);
+  const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    const parent = event.currentTarget.parentElement;
+    if (!parent) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const box = parent.getBoundingClientRect();
+    drag.current = {
+      last: axis === "x" ? event.clientX : event.clientY,
+      size: axis === "x" ? box.width : box.height,
+    };
+  };
+  const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const current = drag.current;
+    if (!current || current.size <= 0) return;
+    const now = axis === "x" ? event.clientX : event.clientY;
+    if (now === current.last) return;
+    onResize(index, (now - current.last) / current.size, MIN_CELL_PX / current.size);
+    current.last = now;
+  };
+  const stop = (event: ReactPointerEvent<HTMLDivElement>) => {
+    drag.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  };
+  const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const back = axis === "x" ? "ArrowLeft" : "ArrowUp";
+    const forward = axis === "x" ? "ArrowRight" : "ArrowDown";
+    if (event.key !== back && event.key !== forward) return;
+    event.preventDefault();
+    onResize(index, event.key === back ? -0.02 : 0.02, MIN_CELL_PX / 800);
+  };
+  return (
+    <div
+      role="separator"
+      aria-orientation={axis === "x" ? "vertical" : "horizontal"}
+      aria-label={label}
+      aria-valuenow={Math.round(offset * 100)}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      tabIndex={0}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={stop}
+      onPointerCancel={stop}
+      onKeyDown={onKeyDown}
+      className={
+        axis === "x"
+          ? "absolute z-20 w-1 -translate-x-1/2 cursor-col-resize touch-none hover:bg-primary/40 focus:bg-primary/60"
+          : "absolute z-20 h-1 -translate-y-1/2 cursor-row-resize touch-none hover:bg-primary/40 focus:bg-primary/60"
+      }
+      // The gutter only spans the cells that share that edge, so dragging it
+      // never resizes a cell from the inside.
+      style={
+        axis === "x"
+          ? { left: `${offset * 100}%`, top: `${from * 100}%`, height: `${(to - from) * 100}%` }
+          : { top: `${offset * 100}%`, left: `${from * 100}%`, width: `${(to - from) * 100}%` }
+      }
+    />
+  );
+}
+
+interface SplitterSpec {
+  key: string;
+  axis: "x" | "y";
+  /** The unit boundary it sits on, in the fractions of that axis. */
+  index: number;
+  offset: number;
+  /** Its extent along the other axis, as fractions. */
+  from: number;
+  to: number;
+  label: string;
+}
+
+const spanOf = (values: number[], from: number, to: number): number =>
+  values.slice(from, to).reduce((sum, value) => sum + value, 0);
+
+/** One splitter per draggable segment of every real cell edge (61.8). */
+function splitters(layout: ChartLayout): SplitterSpec[] {
+  const out: SplitterSpec[] = [];
+  for (const axis of ["x", "y"] as const) {
+    const along = axis === "x" ? layout.cols : layout.rows;
+    const across = axis === "x" ? layout.rows : layout.cols;
+    for (let index = 0; index < along.length - 1; index += 1) {
+      const offset = spanOf(along, 0, index + 1);
+      const segments: Gutter[] = gutters(layout.cells, axis, index);
+      for (const segment of segments) {
+        out.push({
+          key: `${axis}${index}:${segment.from}`,
+          axis,
+          index,
+          offset,
+          from: spanOf(across, 0, segment.from),
+          to: spanOf(across, 0, segment.to),
+          // Name the charts, not the unit columns: in `master` one divider
+          // moves chart 1.
+          label: `Resize ${segment.before} and ${segment.after}`,
+        });
+      }
+    }
+  }
+  return out;
 }
 
 /**
@@ -346,7 +481,30 @@ export function ChartGrid(props: ChartPanelProps) {
     // into every cell's saved symbol.
     const setCount = (count: number) => {
       const { stored: current, props: base } = applyRef.current;
-      replaceLayout(makeLayout(current.name, count, base.selectedSymbol, base.timeframe, current));
+      replaceLayout(
+        makeLayout(
+          current.name,
+          count,
+          base.selectedSymbol,
+          base.timeframe,
+          current.tiling ?? "grid",
+          current,
+        ),
+      );
+    };
+    // A preset keeps the cell count and every cell's own view (61.8).
+    const setTiling = (tiling: Tiling) => {
+      const { stored: current, props: base } = applyRef.current;
+      replaceLayout(
+        makeLayout(
+          current.name,
+          current.cells.length,
+          base.selectedSymbol,
+          base.timeframe,
+          tiling,
+          current,
+        ),
+      );
     };
     const nextLayout = () => {
       const { layout: current } = applyRef.current;
@@ -376,6 +534,11 @@ export function ChartGrid(props: ChartPanelProps) {
         title: `Chart layout: ${count} ${count === 1 ? "chart" : "charts"}`,
         run: () => setCount(count),
       })),
+      ...TILINGS.map((tiling) => ({
+        id: `chart.tiling.${tiling}`,
+        title: `Chart tiling: ${tiling}`,
+        run: () => setTiling(tiling),
+      })),
       { id: "chart.layout.next", title: "Next saved chart layout", run: nextLayout },
       { id: "chart.layout.save", title: "Save chart layout as…", run: saveLayout },
       ...(["symbol", "interval", "crosshair", "range", "replay"] as SyncKey[]).map((key) => ({
@@ -393,7 +556,21 @@ export function ChartGrid(props: ChartPanelProps) {
     };
   }, [replaceLayout, layout.sync]);
 
-  const columns = useMemo(() => layout.cols.length, [layout.cols]);
+  // A gutter drag changes the pair of unit fractions it sits between.
+  // ponytail: one store write per pointermove, so a 16-cell drag repaints every
+  // panel. Coalesce into requestAnimationFrame if that ever feels sticky.
+  const resize = useCallback((axis: "x" | "y", index: number, delta: number, min: number) => {
+    setStore((prev) => {
+      const current = prev.layouts.find((entry) => entry.name === prev.active);
+      if (!current) return prev;
+      const key = axis === "x" ? "cols" : "rows";
+      const next: ChartLayout = { ...current, [key]: resizeAxis(current[key], index, delta, min) };
+      return {
+        active: next.name,
+        layouts: prev.layouts.map((entry) => (entry.name === next.name ? next : entry)),
+      };
+    });
+  }, []);
 
   return (
     <div
@@ -416,7 +593,7 @@ export function ChartGrid(props: ChartPanelProps) {
             cell={cell}
             index={index}
             primary={index === 0}
-            multi={layout.cells.length > 1 && columns > 1}
+            multi={layout.cells.length > 1}
             sync={layout.sync}
             replaying={Boolean(props.isReplaying)}
             base={props}
@@ -425,6 +602,18 @@ export function ChartGrid(props: ChartPanelProps) {
             onUserInput={onUserInput}
           />
         </div>
+      ))}
+      {splitters(layout).map((splitter) => (
+        <Splitter
+          key={splitter.key}
+          axis={splitter.axis}
+          index={splitter.index}
+          offset={splitter.offset}
+          from={splitter.from}
+          to={splitter.to}
+          label={splitter.label}
+          onResize={(i, d, min) => resize(splitter.axis, i, d, min)}
+        />
       ))}
     </div>
   );

@@ -2798,7 +2798,7 @@ one list; no new key handler outside the registry. `ChartPanel.tsx` changes stay
   cursor (already recorded in 34.x as mounting one chart, so this step adds the host, not a second chart engine).
   Tests: switching a layout keeps each chart's symbol; the crosshair sync moves in the others; a saved layout restores
   after reload. — `feat(ui): chart layouts and sync`
-- [ ] **61.8** Tiling of panels and charts (dwindle, master, scrolling) as presets on top of 61.7, switched by command,
+- [x] **61.8** Tiling of panels and charts (dwindle, master, scrolling) as presets on top of 61.7, switched by command,
   every cell resizable with keyboard and mouse. Tests: each preset places N cells without overlap and with no
   gap larger than the gutter; resize keeps the minimum cell size. — `feat(ui): tiling presets`
 - [ ] **61.9** Themes as data. Each theme is one JSON file of tokens (chart, panels, accents, optional long/short

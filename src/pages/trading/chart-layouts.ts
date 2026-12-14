@@ -36,10 +36,18 @@ export interface ChartLayout {
   rows: number[];
   cells: LayoutCell[];
   sync: LayoutSync;
+  /** The preset the cells came from; a count change keeps it (61.8). */
+  tiling?: Tiling;
 }
+
+export type Tiling = "grid" | "dwindle" | "master" | "scroll";
+
+export const TILINGS: Tiling[] = ["grid", "dwindle", "master", "scroll"];
 
 /** One cell is the default; 16 is the roadmap's ceiling. */
 export const MAX_CELLS = 16;
+/** A unit column/row can be dragged down to this share of its even size. */
+export const MIN_FRACTION = 0.15;
 
 export const DEFAULT_SYNC: LayoutSync = {
   symbol: false,
@@ -92,6 +100,69 @@ export function gridCells(count: number): Spot[] {
   return cells;
 }
 
+/**
+ * Split a rectangle into exactly `count` rectangles that tile it with no gap
+ * and no overlap (61.8): cut the longer side and share the count in halves, so
+ * the parts stay balanced.
+ */
+function split(rect: Spot, count: number): Spot[] {
+  if (count <= 1) return [rect];
+  const alongCols = rect.colSpan >= rect.rowSpan;
+  const first = Math.ceil(count / 2);
+  if (alongCols && rect.colSpan >= 2) {
+    const width = Math.max(1, Math.round((rect.colSpan * first) / count));
+    const left = { ...rect, colSpan: Math.min(rect.colSpan - 1, width) };
+    const right = {
+      ...rect,
+      col: rect.col + left.colSpan,
+      colSpan: rect.colSpan - left.colSpan,
+    };
+    return [...split(left, first), ...split(right, count - first)];
+  }
+  if (rect.rowSpan >= 2) {
+    const height = Math.max(1, Math.round((rect.rowSpan * first) / count));
+    const top = { ...rect, rowSpan: Math.min(rect.rowSpan - 1, height) };
+    const bottom = {
+      ...rect,
+      row: rect.row + top.rowSpan,
+      rowSpan: rect.rowSpan - top.rowSpan,
+    };
+    return [...split(top, first), ...split(bottom, count - first)];
+  }
+  // A 1x1 rectangle cannot be split further; callers never ask for more.
+  return [rect];
+}
+
+/**
+ * The cells of a tiling (61.8). `grid` is the square-ish even grid, `dwindle`
+ * halves the remaining space at every cut, `master` gives the first cell half
+ * the room and stacks the rest beside it, `scroll` is one tall column.
+ *
+ * All three non-grid presets start from an 8x8 unit square so a split lands on
+ * a whole unit; a layout's spans are absolute, so the fractions stay the
+ * layout's own data.
+ */
+export function tilingCells(count: number, tiling: Tiling): Spot[] {
+  const n = cellCount(count);
+  if (tiling === "grid" || n === 1) return gridCells(n);
+  if (tiling === "scroll") {
+    return Array.from({ length: n }, (_, index) => ({
+      col: 0,
+      row: index,
+      colSpan: 1,
+      rowSpan: 1,
+    }));
+  }
+  const base: Spot = { col: 0, row: 0, colSpan: 8, rowSpan: 8 };
+  if (tiling === "master") {
+    return [
+      { col: 0, row: 0, colSpan: 4, rowSpan: 8 },
+      ...split({ ...base, col: 4, colSpan: 4 }, n - 1),
+    ];
+  }
+  return split(base, n);
+}
+
 /** Column/row fractions from integer spans: every unit column is equal. */
 function even(parts: number): number[] {
   return Array.from({ length: parts }, () => 1 / parts);
@@ -111,9 +182,10 @@ export function makeLayout(
   count: number,
   symbol: string,
   timeframe: Timeframe,
+  tiling: Tiling = "grid",
   previous?: ChartLayout,
 ): ChartLayout {
-  const spots = gridCells(count);
+  const spots = tilingCells(count, tiling);
   const kept = previous?.cells ?? [];
   return {
     name,
@@ -132,6 +204,7 @@ export function makeLayout(
       };
     }),
     sync: previous?.sync ?? { ...DEFAULT_SYNC },
+    tiling,
   };
 }
 
@@ -154,6 +227,74 @@ export function setCell(
 export function syncTargets(layout: ChartLayout, key: SyncKey, index: number): number[] {
   if (!layout.sync[key]) return [index];
   return layout.cells.map((_, i) => i).filter((i) => i !== index);
+}
+
+/** One draggable piece of a gutter, in unit coordinates of the other axis. */
+export interface Gutter {
+  from: number;
+  to: number;
+  /** The cells either side of it, for the label and for the aria name. */
+  before: string;
+  after: string;
+}
+
+/**
+ * The places a boundary can actually be dragged: the intersection of the two
+ * cells that meet there. A cell that spans the boundary has no edge on it, but
+ * its neighbour one row down can, so a boundary is a list of segments rather
+ * than a yes/no (a 9-cell dwindle has a horizontal gutter beside its tall
+ * cells, not across them).
+ */
+export function gutters(cells: LayoutCell[], axis: "x" | "y", boundary: number): Gutter[] {
+  const start = axis === "x" ? "col" : "row";
+  const span = axis === "x" ? "colSpan" : "rowSpan";
+  const across = axis === "x" ? "row" : "col";
+  const acrossSpan = axis === "x" ? "rowSpan" : "colSpan";
+  const end = (cell: LayoutCell) => cell[across] + cell[acrossSpan];
+  const left = cells.filter((cell) => cell[start] + cell[span] === boundary + 1);
+  const right = cells.filter((cell) => cell[start] === boundary + 1);
+  const out: Gutter[] = [];
+  for (const a of left) {
+    for (const b of right) {
+      const from = Math.max(a[across], b[across]);
+      const to = Math.min(end(a), end(b));
+      if (to <= from) continue;
+      const previous = out[out.length - 1];
+      if (previous && previous.before === a.id && previous.after === b.id && previous.to === from) {
+        previous.to = to;
+        continue;
+      }
+      out.push({ from, to, before: a.id, after: b.id });
+    }
+  }
+  return out.sort((a, b) => a.from - b.from);
+}
+
+/**
+ * Drag a column/row gutter: the pair keeps its combined size and neither side
+ * may shrink below the minimum, so a cell can never be dragged to nothing.
+ */
+export function resizeAxis(
+  fractions: number[],
+  divider: number,
+  delta: number,
+  min = MIN_FRACTION / fractions.length,
+): number[] {
+  const next = [...fractions];
+  const second = divider + 1;
+  if (divider < 0 || second >= next.length) return next;
+  const total = next[divider]! + next[second]!;
+  // A pixel floor is meaningless on a narrow window, where one unit is thinner
+  // than it: a quarter of the pair keeps the gutter draggable there, and the
+  // pair's own size keeps the tiling exact.
+  const floor = Math.min(min, total / 4);
+  // A pair already at the floor cannot be squeezed through this divider again;
+  // `total` keeps the pair's size, so widening it would break the tiling.
+  if (total <= floor * 2) return next;
+  const left = Math.min(total - floor, Math.max(floor, next[divider]! + delta));
+  next[divider] = left;
+  next[second] = total - left;
+  return next;
 }
 
 /** Column/row fractions as CSS `fr` values. */
@@ -190,6 +331,8 @@ function validLayout(value: unknown): value is ChartLayout {
   if (!Array.isArray(layout.cells) || layout.cells.length === 0 || layout.cells.length > MAX_CELLS) {
     return false;
   }
+  // An unknown preset is a newer build's, not a reason to lose the layout's
+  // cells: `parseLayouts` falls back to grid below.
   const ids = new Set<string>();
   return layout.cells.every((cell) => {
     if (!cell || typeof cell !== "object") return false;
@@ -219,6 +362,9 @@ export function parseLayouts(raw: string | null): StoredLayouts | null {
   const { active, layouts } = parsed as { active?: unknown; layouts?: unknown };
   if (!Array.isArray(layouts)) return null;
   const valid = layouts.filter(validLayout).map((layout) => ({
+    // Old layouts predate the presets; the spans themselves are still valid.
+    tiling:
+      layout.tiling && TILINGS.includes(layout.tiling) ? layout.tiling : ("grid" as Tiling),
     ...layout,
     // Filling beats rejecting: a key added in a later build must not throw
     // every saved layout away.

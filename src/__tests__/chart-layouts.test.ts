@@ -5,6 +5,11 @@ import {
   gridCells,
   MAX_CELLS,
   makeLayout,
+  gutters,
+  MIN_FRACTION,
+  resizeAxis,
+  TILINGS,
+  tilingCells,
   parseLayouts,
   serializeLayouts,
   syncTargets,
@@ -25,7 +30,7 @@ describe("chart layout data", () => {
         timeframe: "15m",
       })),
     };
-    const four = makeLayout("four", 4, "EURUSD", "1m", seen);
+    const four = makeLayout("four", 4, "EURUSD", "1m", "grid", seen);
     expect(four.cells.map((cell) => cell.symbol)).toEqual([
       "XAUUSD",
       "BTCUSD",
@@ -35,6 +40,103 @@ describe("chart layout data", () => {
     expect(four.cells[0]!.id).toBe(two.cells[0]!.id);
     // A cell that did not exist before starts on the current interval too.
     expect(four.cells.map((cell) => cell.timeframe)).toEqual(["15m", "15m", "1m", "1m"]);
+  });
+
+  it("tiles every preset with no gap and no overlap", () => {
+    const tiles = (count: number, tiling: (typeof TILINGS)[number]) => {
+      const cells = tilingCells(count, tiling);
+      const cols = Math.max(...cells.map((cell) => cell.col + cell.colSpan));
+      const rows = Math.max(...cells.map((cell) => cell.row + cell.rowSpan));
+      const covered = new Set<string>();
+      let area = 0;
+      for (const cell of cells) {
+        area += cell.colSpan * cell.rowSpan;
+        for (let x = cell.col; x < cell.col + cell.colSpan; x += 1) {
+          for (let y = cell.row; y < cell.row + cell.rowSpan; y += 1) {
+            expect(covered.has(`${x}:${y}`)).toBe(false);
+            covered.add(`${x}:${y}`);
+          }
+        }
+      }
+      return { count: cells.length, cols, rows, area, covered: covered.size };
+    };
+    for (const tiling of TILINGS) {
+      for (let count = 1; count <= MAX_CELLS; count += 1) {
+        const result = tiles(count, tiling);
+        expect(result.count).toBe(count);
+        expect(result.area).toBe(result.cols * result.rows);
+        expect(result.covered).toBe(result.cols * result.rows);
+      }
+    }
+  });
+
+  it("gives the master preset a big first cell and keeps its preset on a resize", () => {
+    const master = makeLayout("desk", 4, "EURUSD", "1m", "master");
+    expect(master.tiling).toBe("master");
+    expect(master.cells[0]).toMatchObject({ col: 0, row: 0, colSpan: 4, rowSpan: 8 });
+    expect(master.cells.length).toBe(4);
+    // A count change keeps the preset the user picked.
+    const more = makeLayout("desk", 6, "EURUSD", "1m", master.tiling, master);
+    expect(more.tiling).toBe("master");
+    expect(more.cells[0]!.colSpan).toBe(4);
+  });
+
+  it("loads a layout saved before the presets existed", () => {
+    const old = makeLayout("desk", 3, "EURUSD", "1m");
+    const { tiling: _preset, ...withoutPreset } = old;
+    const parsed = parseLayouts(JSON.stringify({ active: "desk", layouts: [withoutPreset] }));
+    expect(parsed?.layouts[0]!.tiling).toBe("grid");
+    expect(parsed?.layouts[0]!.cells.length).toBe(3);
+  });
+
+  it("resizes a gutter without collapsing a cell", () => {
+    const cols = [1 / 3, 1 / 3, 1 / 3];
+    const dragged = resizeAxis(cols, 0, 0.1);
+    expect(dragged[0]).toBeCloseTo(1 / 3 + 0.1);
+    expect(dragged[0]! + dragged[1]!).toBeCloseTo(2 / 3);
+    // Dragged far past the edge: the pair stops at the minimum, the third
+    // column is untouched and the total still fills the grid.
+    const squashed = resizeAxis(cols, 0, -5);
+    expect(squashed[0]).toBeCloseTo(MIN_FRACTION / 3);
+    expect(squashed[2]).toBeCloseTo(1 / 3);
+    expect(squashed.reduce((sum, value) => sum + value, 0)).toBeCloseTo(1);
+    // A gutter that does not exist is a no-op.
+    expect(resizeAxis(cols, 5, 0.1)).toEqual(cols);
+    // Dragged the other way, the neighbour inherits the floor, not zero.
+    const pushed = resizeAxis(cols, 0, 5);
+    expect(pushed[1]).toBeCloseTo(MIN_FRACTION / 3);
+    expect(pushed[0]! + pushed[1]!).toBeCloseTo(2 / 3);
+    // Two drags in a row cannot walk a unit below it either.
+    const twice = resizeAxis(pushed, 0, -5);
+    expect(twice[1]).toBeGreaterThanOrEqual(MIN_FRACTION / 3 - 1e-9);
+    expect(twice.reduce((sum, value) => sum + value, 0)).toBeCloseTo(1);
+  });
+
+  it("only exposes gutters that are real cell edges", () => {
+    const grid = makeLayout("grid", 2, "EURUSD", "1m").cells;
+    expect(gutters(grid, "x", 0)).toEqual([
+      { from: 0, to: 1, before: "cell-1", after: "cell-2" },
+    ]);
+    // In a two-cell master the left cell spans past the inner unit seams but
+    // the divider at the middle is a real edge.
+    const master = makeLayout("m", 2, "EURUSD", "1m", "master").cells;
+    expect(gutters(master, "x", 0)).toEqual([]);
+    expect(gutters(master, "x", 3)).toEqual([
+      { from: 0, to: 8, before: "cell-1", after: "cell-2" },
+    ]);
+  });
+
+  it("gives a nine-cell dwindle a horizontal gutter beside its tall cells", () => {
+    // One cell spanning a boundary must not hide that boundary where its
+    // neighbours do meet there.
+    const cells = makeLayout("m", 9, "EURUSD", "1m", "dwindle").cells;
+    const found = [1, 3, 5, 7].flatMap((index) => gutters(cells, "y", index));
+    expect(found.length).toBeGreaterThan(0);
+    // Nothing is offered inside a single cell.
+    for (const gutter of found) {
+      expect(gutter.to).toBeGreaterThan(gutter.from);
+      expect(gutter.before).not.toBe(gutter.after);
+    }
   });
 
   it("shapes the grid the way the counts imply", () => {
