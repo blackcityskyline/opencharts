@@ -2904,7 +2904,7 @@ building a second copy.** Order: after 61.5, before 61.6.
 - [ ] **61.17** Compare symbol: a second instrument over the chart normalised in percent from the first visible bar
   (not on Renko). Tests: both series start at 0% on the first visible bar, scrolling re-bases. —
   `feat(chart): compare symbol overlay`
-- [ ] **61.18** Chart grid leftovers found in review of 61.6-61.8 (owner confirmed all). (1) **Drawings are per symbol and shared by
+- [x] **61.18** Chart grid leftovers found in review of 61.6-61.8 (owner confirmed all). (1) **Drawings are per symbol and shared by
   every cell that shows that symbol**: a trendline drawn on the H1 cell appears on the M15 and M1 cells of the same symbol and
   can be edited, moved and deleted from any of them, with one history entry and one store (no second copy); a cell on another
   symbol shows that symbol's own drawings. `drawingsEditable` stays false only where no symbol is bound. Drawings keep their

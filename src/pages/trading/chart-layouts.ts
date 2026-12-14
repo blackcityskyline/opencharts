@@ -388,3 +388,83 @@ export function parseLayouts(raw: string | null): StoredLayouts | null {
 export function serializeLayouts(store: StoredLayouts): string {
   return JSON.stringify(store);
 }
+
+/**
+ * Rename a saved layout (61.18). Renaming onto a name that already exists
+ * replaces that layout, the same rule `Save layout as…` uses, so the store
+ * never holds two layouts with one name. An empty or unchanged name, or a
+ * name that is not saved, leaves the store untouched.
+ */
+export function renameLayout(store: StoredLayouts, from: string, to: string): StoredLayouts {
+  const name = to.trim();
+  if (!name || name === from) return store;
+  if (!store.layouts.some((layout) => layout.name === from)) return store;
+  return {
+    active: store.active === from ? name : store.active,
+    layouts: store.layouts
+      .filter((layout) => layout.name !== name)
+      .map((layout) => (layout.name === from ? { ...layout, name } : layout)),
+  };
+}
+
+/**
+ * Delete a saved layout (61.18). Deleting the active layout falls back to the
+ * last single-chart layout, then to the first remaining one, so the terminal
+ * always has somewhere to land. The last saved layout cannot be deleted into
+ * an empty store: there would be nothing to render.
+ */
+export function deleteLayout(store: StoredLayouts, name: string): StoredLayouts {
+  if (!store.layouts.some((layout) => layout.name === name)) return store;
+  const layouts = store.layouts.filter((layout) => layout.name !== name);
+  if (layouts.length === 0) return store;
+  if (store.active !== name) return { active: store.active, layouts };
+  const single = [...layouts].reverse().find((layout) => layout.cells.length === 1);
+  return { active: (single ?? layouts[0]!).name, layouts };
+}
+
+/** Coalesces splitter drag deltas into at most one write per animation frame. */
+export interface DeltaBatcher {
+  add(delta: number): void;
+  /** Apply the pending delta now (pointer-up): the tail of a drag is not lost. */
+  flush(): void;
+  /** Drop the pending delta without applying it (unmount, drag cancelled). */
+  cancel(): void;
+}
+
+/**
+ * One store write per frame during a splitter drag (61.18): pointer moves
+ * arrive far faster than frames, and writing on every move repainted every
+ * panel. Deltas accumulate and are handed over once, summed, on the next
+ * frame; `flush` hands over immediately so the last piece of a drag still
+ * lands before the layout is persisted on pointer-up.
+ */
+export function createDeltaBatcher(
+  onDelta: (delta: number) => void,
+  schedule: (cb: () => void) => number = (cb) => requestAnimationFrame(cb),
+  unschedule: (id: number) => void = (id) => cancelAnimationFrame(id),
+): DeltaBatcher {
+  let sum = 0;
+  let frameId: number | null = null;
+  const emit = () => {
+    frameId = null;
+    const delta = sum;
+    sum = 0;
+    if (delta !== 0) onDelta(delta);
+  };
+  return {
+    add(delta: number) {
+      sum += delta;
+      if (frameId === null) frameId = schedule(emit);
+    },
+    flush() {
+      if (frameId === null) return;
+      unschedule(frameId);
+      emit();
+    },
+    cancel() {
+      if (frameId !== null) unschedule(frameId);
+      frameId = null;
+      sum = 0;
+    },
+  };
+}

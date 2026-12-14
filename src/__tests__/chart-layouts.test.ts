@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
   cellCount,
+  createDeltaBatcher,
   DEFAULT_SYNC,
+  deleteLayout,
   gridCells,
   MAX_CELLS,
   makeLayout,
   gutters,
   MIN_FRACTION,
+  renameLayout,
   resizeAxis,
   TILINGS,
   tilingCells,
@@ -224,6 +227,49 @@ describe("chart layout data", () => {
     }
   });
 
+  it("renames a layout and keeps it active under the new name", () => {
+    const store = {
+      active: "desk",
+      layouts: [makeLayout("desk", 2, "EURUSD", "1m"), makeLayout("wide", 4, "EURUSD", "1m")],
+    };
+    const renamed = renameLayout(store, "desk", "trading desk");
+    expect(renamed.active).toBe("trading desk");
+    expect(renamed.layouts.map((l) => l.name)).toEqual(["trading desk", "wide"]);
+    // The cells travel with the rename.
+    expect(renamed.layouts[0]!.cells).toEqual(store.layouts[0]!.cells);
+    // Renaming onto an occupied name replaces that layout, never duplicates it.
+    const replaced = renameLayout(store, "desk", "wide");
+    expect(replaced.layouts).toHaveLength(1);
+    expect(replaced.layouts[0]!.name).toBe("wide");
+    expect(replaced.layouts[0]!.cells).toEqual(store.layouts[0]!.cells);
+    expect(replaced.active).toBe("wide");
+    // Empty and same-name renames are no-ops.
+    expect(renameLayout(store, "desk", "desk")).toBe(store);
+    expect(renameLayout(store, "desk", "  ")).toBe(store);
+    expect(renameLayout(store, "missing", "x")).toBe(store);
+  });
+
+  it("deleting the active layout falls back to the last single-chart layout", () => {
+    const single = (name: string) => makeLayout(name, 1, "EURUSD", "1m");
+    const store = {
+      active: "desk",
+      layouts: [single("only"), makeLayout("desk", 4, "EURUSD", "1m"), single("solo")],
+    };
+    // "solo" is the last single-chart layout, so it becomes active.
+    const after = deleteLayout(store, "desk");
+    expect(after.layouts.map((l) => l.name)).toEqual(["only", "solo"]);
+    expect(after.active).toBe("solo");
+    // Without any single-chart layout the first remaining one wins.
+    const noSingle = { active: "a", layouts: [makeLayout("a", 2, "EURUSD", "1m"), makeLayout("b", 2, "EURUSD", "1m")] };
+    expect(deleteLayout(noSingle, "a").active).toBe("b");
+    // Deleting a non-active layout keeps the active one.
+    expect(deleteLayout(store, "only").active).toBe("desk");
+    // The last saved layout cannot be deleted into an empty store.
+    const last = { active: "only", layouts: [single("only")] };
+    expect(deleteLayout(last, "only")).toBe(last);
+    expect(deleteLayout(store, "missing")).toBe(store);
+  });
+
   it("syncs only the switches the layout enables", () => {
     const layout = makeLayout("desk", 3, "EURUSD", "1m");
     expect(layout.sync).toEqual(DEFAULT_SYNC);
@@ -237,7 +283,7 @@ describe("chart layout data", () => {
 });
 
 describe("crosshair and range sync", () => {
-  function fake(width = 400) {
+  function fake(width = 400, symbol?: string, closeAt?: (index: number) => number | null) {
     const calls = {
       crosshair: [] as Array<{ price: number; time: unknown }>,
       cleared: 0,
@@ -251,14 +297,24 @@ describe("crosshair and range sync", () => {
       timeScale: () => ({
         width: () => width,
         setVisibleRange: (range: unknown) => calls.range.push(range),
+        timeToIndex: () => (closeAt ? 7 : null),
       }),
     };
-    return { entry: { chart, series: {} } as unknown as SyncChart, calls };
+    const series = {
+      dataByIndex: (index: number) => {
+        const close = closeAt?.(index);
+        return close == null ? null : { close };
+      },
+    };
+    return {
+      entry: { chart, series, symbol } as unknown as SyncChart,
+      calls,
+    };
   }
 
   it("moves the crosshair in every other chart, never the source", () => {
-    const a = fake();
-    const b = fake();
+    const a = fake(400, "EURUSD");
+    const b = fake(400, "EURUSD");
     const charts = new Map([
       ["a", a.entry],
       ["b", b.entry],
@@ -268,6 +324,29 @@ describe("crosshair and range sync", () => {
     expect(b.calls.crosshair).toEqual([{ price: 1.2345, time: 1_700_000_000 }]);
     broadcastCrosshair(charts, "a", null, null);
     expect(b.calls.cleared).toBe(1);
+  });
+
+  it("sends time only across symbols: the source price never reaches another symbol's chart", () => {
+    // The target's own bar at that time closes at 0.85; the source's 1.2345
+    // is meaningless on it and must not be what gets set.
+    const source = fake(400, "EURUSD");
+    const same = fake(400, "EURUSD");
+    const other = fake(400, "GBPUSD", () => 0.85);
+    const noBar = fake(400, "USDJPY", () => null);
+    const charts = new Map([
+      ["a", source.entry],
+      ["b", same.entry],
+      ["c", other.entry],
+      ["d", noBar.entry],
+    ]);
+    broadcastCrosshair(charts, "a", 1_700_000_000 as never, 1.2345);
+    // Same symbol: the source price, as before.
+    expect(same.calls.crosshair).toEqual([{ price: 1.2345, time: 1_700_000_000 }]);
+    // Different symbol: anchored on the target's own bar, not the source.
+    expect(other.calls.crosshair).toEqual([{ price: 0.85, time: 1_700_000_000 }]);
+    // No bar at that time on the target: left alone rather than misplaced.
+    expect(noBar.calls.crosshair).toEqual([]);
+    expect(noBar.calls.cleared).toBe(0);
   });
 
   it("moves the other charts to the source's time range", () => {
@@ -289,5 +368,67 @@ describe("crosshair and range sync", () => {
     broadcastRange(charts, "a", null);
     expect(hidden.calls.range).toEqual([]);
     expect(a.calls.range).toEqual([]);
+  });
+});
+
+describe("splitter drag batching (61.18)", () => {
+  function fakeFrames() {
+    const live = new Map<number, () => void>();
+    let nextId = 0;
+    return {
+      schedule: (cb: () => void) => {
+        const id = ++nextId;
+        live.set(id, cb);
+        return id;
+      },
+      unschedule: (id: number) => {
+        live.delete(id);
+      },
+      runFrames: () => {
+        const callbacks = [...live.values()];
+        live.clear();
+        for (const cb of callbacks) cb();
+      },
+      pending: () => live.size,
+    };
+  }
+
+  it("coalesces a whole pointer-move burst into one write per frame", () => {
+    const frames = fakeFrames();
+    const writes: number[] = [];
+    const batcher = createDeltaBatcher((d) => writes.push(d), frames.schedule, frames.unschedule);
+    batcher.add(0.1);
+    batcher.add(0.05);
+    batcher.add(-0.02);
+    // Nothing is written until the frame runs, however many moves arrived.
+    expect(writes).toEqual([]);
+    expect(frames.pending()).toBe(1);
+    frames.runFrames();
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toBeCloseTo(0.13);
+    // The next burst is a fresh frame with its own sum.
+    batcher.add(0.2);
+    frames.runFrames();
+    expect(writes).toHaveLength(2);
+    expect(writes[1]).toBeCloseTo(0.2);
+  });
+
+  it("flush applies the pending delta at once and cancel drops it", () => {
+    const frames = fakeFrames();
+    const writes: number[] = [];
+    const batcher = createDeltaBatcher((d) => writes.push(d), frames.schedule, frames.unschedule);
+    batcher.add(0.3);
+    batcher.flush();
+    expect(writes).toEqual([0.3]);
+    expect(frames.pending()).toBe(0);
+    frames.runFrames();
+    expect(writes).toEqual([0.3]);
+    batcher.add(0.4);
+    batcher.cancel();
+    frames.runFrames();
+    expect(writes).toEqual([0.3]);
+    // Flushing an empty batcher writes nothing.
+    batcher.flush();
+    expect(writes).toEqual([0.3]);
   });
 });

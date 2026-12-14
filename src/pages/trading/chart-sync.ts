@@ -15,23 +15,51 @@ export interface SyncChart {
     timeScale: () => {
       width: () => number;
       setVisibleRange: (range: IRange<Time>) => void;
+      /** With `findNearest`, the closest bar (another interval rarely holds
+       *  the source's exact time). */
+      timeToIndex: (time: Time, findNearest?: boolean) => number | null;
     };
   };
   series: ISeriesApi<"Candlestick">;
+  /** The cell's symbol (61.18): a price from another symbol is meaningless
+   *  here, so the fan-out compares symbols before sending one. */
+  symbol?: string;
 }
 
-/** Move every other chart's crosshair to the source's time and price. */
+/**
+ * Move every other chart's crosshair to the source's position.
+ *
+ * On the same symbol the source's price travels with the time. On a different
+ * symbol only the time travels (61.18): the target is anchored on its own bar
+ * at that time, so the source's price never lands on a chart it does not
+ * belong to. A target with no bar at that time is left alone.
+ */
 export function broadcastCrosshair(
   charts: Map<string, SyncChart>,
   sourceId: string,
   time: Time | null,
   price: number | null,
 ): void {
+  const sourceSymbol = charts.get(sourceId)?.symbol;
   for (const [id, other] of charts) {
     if (id === sourceId) continue;
     if (!other.chart.timeScale().width()) continue;
-    if (time == null || price == null) other.chart.clearCrosshairPosition();
-    else other.chart.setCrosshairPosition(price, time, other.series);
+    if (time == null) {
+      other.chart.clearCrosshairPosition();
+      continue;
+    }
+    // Only a known-equal symbol may receive the source price; an unknown one
+    // takes the time-only path rather than leaking it.
+    if (sourceSymbol !== undefined && other.symbol === sourceSymbol) {
+      if (price == null) other.chart.clearCrosshairPosition();
+      else other.chart.setCrosshairPosition(price, time, other.series);
+      continue;
+    }
+    const index = other.chart.timeScale().timeToIndex(time, true);
+    const bar = index == null ? null : other.series.dataByIndex(index);
+    // A whitespace bar carries no price to anchor on.
+    const close = bar && "close" in bar ? bar.close : undefined;
+    if (typeof close === "number") other.chart.setCrosshairPosition(close, time, other.series);
   }
 }
 

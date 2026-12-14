@@ -7,6 +7,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import type { IChartApi, IRange, ISeriesApi, Time } from "lightweight-charts";
+import { useChartDrawings } from "../../hooks/useChartDrawings.ts";
 import { registerCommand, unregisterCommand } from "../../lib/commands.ts";
 import { safeStorage } from "../../lib/safe-storage.ts";
 import { useCandles } from "../../services/queries.ts";
@@ -14,17 +15,21 @@ import { useTradingStore } from "../../services/store.tsx";
 import { broadcastCrosshair, broadcastRange, type SyncChart } from "./chart-sync.ts";
 import { ChartPanel, type ChartPanelProps } from "./ChartPanel.tsx";
 import {
+  createDeltaBatcher,
+  deleteLayout,
   fr,
   gutters,
   LAYOUTS_KEY,
   makeLayout,
   parseLayouts,
+  renameLayout,
   serializeLayouts,
   resizeAxis,
   setCell as patchCell,
   syncTargets,
   TILINGS,
   type ChartLayout,
+  type DeltaBatcher,
   type Gutter,
   type LayoutCell,
   type LayoutSync,
@@ -32,7 +37,7 @@ import {
   type SyncKey,
   type Tiling,
 } from "./chart-layouts.ts";
-import { TIMEFRAMES, type Timeframe } from "./constants.ts";
+import { TIMEFRAMES, type DrawingLine, type DrawingTool, type Timeframe } from "./constants.ts";
 import { getPipDigits } from "./utils.ts";
 
 /**
@@ -55,6 +60,63 @@ function loadLayouts(base: ChartPanelProps): StoredLayouts {
   };
 }
 
+/**
+ * The drawings half of `ChartPanelProps`, for one symbol (61.18). Every cell
+ * showing that symbol gets the same instance — the same list, the same undo
+ * stack — so a line drawn, moved or deleted in one cell is one act in all of
+ * them. The drawing *tool* is the terminal's, not the symbol's, so it comes
+ * from the base props in both cases.
+ */
+export interface CellDrawingsApi {
+  drawings: DrawingLine[];
+  drawingTool: DrawingTool;
+  onAddDrawing: (d: DrawingLine) => void;
+  onUpdateDrawing?: (d: DrawingLine) => void;
+  onUpdateDrawings?: (ds: DrawingLine[]) => void;
+  onRemoveDrawing?: (id: string) => void;
+  onRemoveDrawings?: (ids: string[]) => void;
+  onDrawingToolSelect?: (t: DrawingTool) => void;
+  onUndoDrawing?: () => void;
+  onRedoDrawing?: () => void;
+  onClearDrawings?: () => void;
+}
+
+/** The primary symbol's instance, which the terminal already owns. */
+function baseDrawingsApi(props: ChartPanelProps): CellDrawingsApi {
+  return {
+    drawings: props.drawings,
+    drawingTool: props.drawingTool,
+    onAddDrawing: props.onAddDrawing,
+    onUpdateDrawing: props.onUpdateDrawing,
+    onUpdateDrawings: props.onUpdateDrawings,
+    onRemoveDrawing: props.onRemoveDrawing,
+    onRemoveDrawings: props.onRemoveDrawings,
+    onDrawingToolSelect: props.onDrawingToolSelect,
+    onUndoDrawing: props.onUndoDrawing,
+    onRedoDrawing: props.onRedoDrawing,
+    onClearDrawings: props.onClearDrawings,
+  };
+}
+
+type CellViewProps = {
+  cell: LayoutCell;
+  index: number;
+  primary: boolean;
+  multi: boolean;
+  sync: LayoutSync;
+  replaying: boolean;
+  base: ChartPanelProps;
+  drawingsApi: CellDrawingsApi;
+  onSelect: (index: number, patch: Partial<Pick<LayoutCell, "symbol" | "timeframe">>) => void;
+  onChartReady: (
+    cellId: string,
+    chart: IChartApi,
+    series: ISeriesApi<"Candlestick">,
+    symbol: string,
+  ) => void;
+  onUserInput: (cellId: string) => void;
+};
+
 function CellView({
   cell,
   index,
@@ -63,21 +125,11 @@ function CellView({
   sync,
   replaying,
   base,
+  drawingsApi,
   onSelect,
   onChartReady,
   onUserInput,
-}: {
-  cell: LayoutCell;
-  index: number;
-  primary: boolean;
-  multi: boolean;
-  sync: LayoutSync;
-  replaying: boolean;
-  base: ChartPanelProps;
-  onSelect: (index: number, patch: Partial<Pick<LayoutCell, "symbol" | "timeframe">>) => void;
-  onChartReady: (cellId: string, chart: IChartApi, series: ISeriesApi<"Candlestick">) => void;
-  onUserInput: (cellId: string) => void;
-}) {
+}: CellViewProps) {
   const symbols = useTradingStore((state) => state.symbols);
   const tick = useTradingStore((state) => state.ticks[cell.symbol]);
   // The socket streams a bar for every symbol/timeframe the bridge receives,
@@ -96,12 +148,22 @@ function CellView({
   const pipDigits = primary ? base.pipDigits : getPipDigits(symbolInfo, cell.symbol);
   const ready = useCallback(
     (chart: IChartApi, series: ISeriesApi<"Candlestick">) =>
-      onChartReady(cell.id, chart, series),
-    [cell.id, onChartReady],
+      // The symbol comes from this render's cell, so a chart recreated for a
+      // new symbol registers under it — a ref read at call time would lag a
+      // commit behind (the parent's effects run after the child's).
+      onChartReady(cell.id, chart, series, cell.symbol),
+    [cell.id, cell.symbol, onChartReady],
   );
   return (
-    // `h-full` matters: the chart is `h-full` of its parent, and a wrapper
-    // without a height collapses it to a couple of pixels.
+    <div
+      className="relative min-h-0 min-w-0"
+      style={{
+        gridColumn: `${cell.col + 1} / span ${cell.colSpan}`,
+        gridRow: `${cell.row + 1} / span ${cell.rowSpan}`,
+      }}
+    >
+    {/* `h-full` matters: the chart is `h-full` of its parent, and a wrapper
+        without a height collapses it to a couple of pixels. */}
     <div
       className="relative h-full min-h-0 min-w-0 overflow-hidden"
       // A pan/zoom by the pointer is the only thing that may move the other
@@ -158,17 +220,17 @@ function CellView({
         tick={primary ? base.tick : tick}
         onChartReady={ready}
         registerSnapshot={primary}
-        // Drawings belong to the terminal's symbol. A secondary cell shows
-        // none and its edits are dropped rather than saved under the wrong
-        // symbol; per-cell drawings are a later step.
-        drawings={primary ? base.drawings : []}
-        drawingTool={primary ? base.drawingTool : "none"}
-        onAddDrawing={primary ? base.onAddDrawing : () => {}}
-        onUpdateDrawing={primary ? base.onUpdateDrawing : undefined}
-        onUpdateDrawings={primary ? base.onUpdateDrawings : undefined}
-        onRemoveDrawing={primary ? base.onRemoveDrawing : undefined}
-        onRemoveDrawings={primary ? base.onRemoveDrawings : undefined}
-        onDrawingToolSelect={primary ? base.onDrawingToolSelect : undefined}
+        // Drawings are per symbol (61.18): every cell showing this symbol
+        // shares one instance, so a line drawn, moved or deleted in any of
+        // them is one act everywhere. The tool itself is the terminal's.
+        drawings={drawingsApi.drawings}
+        drawingTool={drawingsApi.drawingTool}
+        onAddDrawing={drawingsApi.onAddDrawing}
+        onUpdateDrawing={drawingsApi.onUpdateDrawing}
+        onUpdateDrawings={drawingsApi.onUpdateDrawings}
+        onRemoveDrawing={drawingsApi.onRemoveDrawing}
+        onRemoveDrawings={drawingsApi.onRemoveDrawings}
+        onDrawingToolSelect={drawingsApi.onDrawingToolSelect}
         positions={primary ? base.positions : []}
         orders={primary ? base.orders : []}
         replayTradeEvents={primary ? base.replayTradeEvents : undefined}
@@ -177,17 +239,85 @@ function CellView({
         liveCandle={
           primary ? base.liveCandle : sync.replay && replaying ? undefined : liveBar
         }
-        drawingsEditable={primary}
+        // Every cell has a symbol bound, so drawings are editable everywhere
+        // (61.18); the flag stays for a host that mounts a chart with none.
+        drawingsEditable
         // A quick order is built from the *terminal's* selected symbol, so a
         // secondary cell offering it would place the primary's symbol at this
-        // cell's price. Drawings, alerts and replay are the primary's too.
+        // cell's price. Alerts and replay are the primary's too.
         onQuickOrder={primary ? base.onQuickOrder : undefined}
-        onUndoDrawing={primary ? base.onUndoDrawing : undefined}
-        onRedoDrawing={primary ? base.onRedoDrawing : undefined}
-        onClearDrawings={primary ? base.onClearDrawings : undefined}
+        onUndoDrawing={drawingsApi.onUndoDrawing}
+        onRedoDrawing={drawingsApi.onRedoDrawing}
+        onClearDrawings={drawingsApi.onClearDrawings}
         onClearIndicators={primary ? base.onClearIndicators : undefined}
       />
     </div>
+    </div>
+  );
+}
+
+/**
+ * Every cell showing one non-primary symbol, sharing a single drawings
+ * instance (61.18): created once per symbol, so edits and one undo entry are
+ * the same in every cell that shows it, and another symbol's cell never sees
+ * them. The primary symbol uses the terminal's own instance instead (above).
+ */
+function SymbolDrawingsGroup({
+  symbol,
+  cells,
+  multi,
+  sync,
+  replaying,
+  base,
+  onSelect,
+  onChartReady,
+  onUserInput,
+}: {
+  symbol: string;
+  cells: Array<{ cell: LayoutCell; index: number }>;
+  multi: boolean;
+  sync: LayoutSync;
+  replaying: boolean;
+  base: ChartPanelProps;
+  onSelect: CellViewProps["onSelect"];
+  onChartReady: CellViewProps["onChartReady"];
+  onUserInput: CellViewProps["onUserInput"];
+}) {
+  // The timeframe only seeds the hook; a drawing's own `createdTf` is set by
+  // the cell it was drawn in, and saving ignores the timeframe entirely.
+  const drawings = useChartDrawings(symbol, cells[0]!.cell.timeframe);
+  const drawingsApi: CellDrawingsApi = {
+    drawings: drawings.drawings,
+    drawingTool: base.drawingTool,
+    onAddDrawing: drawings.addDrawing,
+    onUpdateDrawing: drawings.updateDrawing,
+    onUpdateDrawings: drawings.updateDrawings,
+    onRemoveDrawing: drawings.removeDrawing,
+    onRemoveDrawings: drawings.removeDrawings,
+    onDrawingToolSelect: base.onDrawingToolSelect,
+    onUndoDrawing: drawings.undo,
+    onRedoDrawing: drawings.redo,
+    onClearDrawings: drawings.clearDrawings,
+  };
+  return (
+    <>
+      {cells.map(({ cell, index }) => (
+        <CellView
+          key={cell.id}
+          cell={cell}
+          index={index}
+          primary={false}
+          multi={multi}
+          sync={sync}
+          replaying={replaying}
+          base={base}
+          drawingsApi={drawingsApi}
+          onSelect={onSelect}
+          onChartReady={onChartReady}
+          onUserInput={onUserInput}
+        />
+      ))}
+    </>
   );
 }
 
@@ -205,6 +335,8 @@ function Splitter({
   to,
   label,
   onResize,
+  onDragStart,
+  onDragEnd,
 }: {
   axis: "x" | "y";
   index: number;
@@ -214,8 +346,32 @@ function Splitter({
   to: number;
   label: string;
   onResize: (index: number, delta: number, min: number) => void;
+  /** The host pauses persisting the layout while a drag is running (61.18). */
+  onDragStart?: () => void;
+  onDragEnd?: () => void;
 }) {
   const drag = useRef<{ last: number; size: number } | null>(null);
+  const resizeRef = useRef(onResize);
+  const minRef = useRef(0);
+  // Latest resize handler, read by the batcher at frame time: the host passes
+  // a fresh closure each render, and the batcher outlives all of them.
+  useEffect(() => {
+    resizeRef.current = onResize;
+  });
+  // One store write per frame (61.18): moves accumulate here and land once,
+  // summed, on the next animation frame instead of repainting the grid on
+  // every pointermove. Created on mount, after the first render's handlers
+  // exist; a drag can only start from a mounted, painted splitter.
+  const batcherRef = useRef<DeltaBatcher | null>(null);
+  useEffect(() => {
+    batcherRef.current = createDeltaBatcher((delta) => {
+      resizeRef.current(index, delta, minRef.current);
+    });
+    return () => {
+      batcherRef.current?.cancel();
+      batcherRef.current = null;
+    };
+  }, [index]);
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     const parent = event.currentTarget.parentElement;
@@ -226,16 +382,29 @@ function Splitter({
       last: axis === "x" ? event.clientX : event.clientY,
       size: axis === "x" ? box.width : box.height,
     };
+    minRef.current = MIN_CELL_PX / drag.current.size;
+    onDragStart?.();
   };
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const current = drag.current;
     if (!current || current.size <= 0) return;
     const now = axis === "x" ? event.clientX : event.clientY;
     if (now === current.last) return;
-    onResize(index, (now - current.last) / current.size, MIN_CELL_PX / current.size);
+    batcherRef.current?.add((now - current.last) / current.size);
     current.last = now;
   };
   const stop = (event: ReactPointerEvent<HTMLDivElement>) => {
+    // The tail of the drag lands before the host persists on pointer-up.
+    batcherRef.current?.flush();
+    onDragEnd?.();
+    drag.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  };
+  const cancel = (event: ReactPointerEvent<HTMLDivElement>) => {
+    batcherRef.current?.cancel();
+    onDragEnd?.();
     drag.current = null;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
@@ -260,7 +429,7 @@ function Splitter({
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={stop}
-      onPointerCancel={stop}
+      onPointerCancel={cancel}
       onKeyDown={onKeyDown}
       className={
         axis === "x"
@@ -358,10 +527,31 @@ export function ChartGrid(props: ChartPanelProps) {
     layoutRef.current = layout;
   }, [layout]);
 
-  // A layout is data: every change is persisted, so a reload restores it.
+  // A layout is data: every change is persisted, so a reload restores it —
+  // except mid-drag (61.18): the splitter writes once per frame while the
+  // pointer is down, and the layout is persisted when the drag ends.
+  const draggingRef = useRef(false);
   useEffect(() => {
-    safeStorage.setItem(LAYOUTS_KEY, serializeLayouts(store));
+    if (!draggingRef.current) {
+      safeStorage.setItem(LAYOUTS_KEY, serializeLayouts(store));
+    }
   }, [store]);
+  const onDragStart = useCallback(() => {
+    draggingRef.current = true;
+  }, []);
+  const storeRef = useRef(store);
+  useEffect(() => {
+    storeRef.current = store;
+  }, [store]);
+  // Persist what the drag applied. The last frame may have landed before
+  // pointer-up (no store change follows, so the effect above stays silent),
+  // or the flush on pointer-up may carry a tail delta — the effect, now that
+  // the flag is down, writes that one. Either way the saved layout is the
+  // dragged one.
+  const onDragEnd = useCallback(() => {
+    draggingRef.current = false;
+    safeStorage.setItem(LAYOUTS_KEY, serializeLayouts(storeRef.current));
+  }, []);
 
   const replaceLayout = useCallback((next: ChartLayout) => {
     setStore((prev) => ({
@@ -411,9 +601,11 @@ export function ChartGrid(props: ChartPanelProps) {
     interacted.current.add(id);
   }, []);
   const onChartReady = useCallback(
-    (id: string, chart: IChartApi, series: ISeriesApi<"Candlestick">) => {
+    (id: string, chart: IChartApi, series: ISeriesApi<"Candlestick">, symbol: string) => {
       if (charts.current.get(id)?.chart === chart) return;
-      charts.current.set(id, { chart, series });
+      // The symbol rides along so the crosshair fan-out can tell a cell on
+      // another symbol from one on this one (61.18).
+      charts.current.set(id, { chart, series, symbol });
       // A fresh instance fits its own data on load, which fires a range change:
       // it must not drag the other cells there, so it starts un-flagged and
       // instead catches up to the grid's last user range.
@@ -524,6 +716,22 @@ export function ChartGrid(props: ChartPanelProps) {
       if (clobbers && !globalThis.confirm?.(`Replace layout "${name}"?`)) return;
       replaceLayout({ ...current, name });
     };
+    const renameActiveLayout = () => {
+      const { stored: current, names } = applyRef.current;
+      const from = globalThis.prompt?.("Layout to rename", current.name)?.trim();
+      if (!from || !names.includes(from)) return;
+      const name = globalThis.prompt?.("New layout name", from)?.trim();
+      if (!name || name === from) return;
+      if (names.includes(name) && !globalThis.confirm?.(`Replace layout "${name}"?`)) return;
+      setStore((prev) => renameLayout(prev, from, name));
+    };
+    const deleteActiveLayout = () => {
+      const { stored: current, names } = applyRef.current;
+      const target = globalThis.prompt?.("Layout to delete", current.name)?.trim();
+      if (!target || !names.includes(target)) return;
+      if (!globalThis.confirm?.(`Delete layout "${target}"?`)) return;
+      setStore((prev) => deleteLayout(prev, target));
+    };
     const toggleSync = (key: SyncKey) => {
       const { stored: current } = applyRef.current;
       replaceLayout({ ...current, sync: { ...current.sync, [key]: !current.sync[key] } });
@@ -541,6 +749,14 @@ export function ChartGrid(props: ChartPanelProps) {
       })),
       { id: "chart.layout.next", title: "Next saved chart layout", run: nextLayout },
       { id: "chart.layout.save", title: "Save chart layout as…", run: saveLayout },
+      { id: "chart.layout.rename", title: "Rename chart layout…", run: renameActiveLayout },
+      {
+        id: "chart.layout.delete",
+        title: "Delete chart layout…",
+        // The last saved layout has nowhere to fall back to.
+        enabled: () => applyRef.current.names.length > 1,
+        run: deleteActiveLayout,
+      },
       ...(["symbol", "interval", "crosshair", "range", "replay"] as SyncKey[]).map((key) => ({
         id: `chart.sync.${key}`,
         title: `Chart sync: ${key} ${layout.sync[key] ? "off" : "on"}`,
@@ -556,9 +772,8 @@ export function ChartGrid(props: ChartPanelProps) {
     };
   }, [replaceLayout, layout.sync]);
 
-  // A gutter drag changes the pair of unit fractions it sits between.
-  // ponytail: one store write per pointermove, so a 16-cell drag repaints every
-  // panel. Coalesce into requestAnimationFrame if that ever feels sticky.
+  // A gutter drag changes the pair of unit fractions it sits between. The
+  // splitter coalesces moves into one frame (61.18); this writes on that frame.
   const resize = useCallback((axis: "x" | "y", index: number, delta: number, min: number) => {
     setStore((prev) => {
       const current = prev.layouts.find((entry) => entry.name === prev.active);
@@ -572,6 +787,16 @@ export function ChartGrid(props: ChartPanelProps) {
     });
   }, []);
 
+  // Cells grouped by symbol (61.18): one drawings instance per symbol, the
+  // terminal's own for the primary one.
+  const bySymbol = new Map<string, Array<{ cell: LayoutCell; index: number }>>();
+  layout.cells.forEach((cell, index) => {
+    const group = bySymbol.get(cell.symbol) ?? [];
+    group.push({ cell, index });
+    bySymbol.set(cell.symbol, group);
+  });
+  const primaryApi = baseDrawingsApi(props);
+
   return (
     <div
       className="relative grid h-full min-h-0 w-full gap-px bg-border/50"
@@ -580,19 +805,29 @@ export function ChartGrid(props: ChartPanelProps) {
         gridTemplateRows: fr(layout.rows),
       }}
     >
-      {layout.cells.map((cell, index) => (
-        <div
-          key={cell.id}
-          className="relative min-h-0 min-w-0"
-          style={{
-            gridColumn: `${cell.col + 1} / span ${cell.colSpan}`,
-            gridRow: `${cell.row + 1} / span ${cell.rowSpan}`,
-          }}
-        >
-          <CellView
-            cell={cell}
-            index={index}
-            primary={index === 0}
+      {[...bySymbol.entries()].map(([symbol, cells]) =>
+        symbol === selectedSymbol ? (
+          cells.map(({ cell, index }) => (
+            <CellView
+              key={cell.id}
+              cell={cell}
+              index={index}
+              primary={index === 0}
+              multi={layout.cells.length > 1}
+              sync={layout.sync}
+              replaying={Boolean(props.isReplaying)}
+              base={props}
+              drawingsApi={primaryApi}
+              onSelect={onSelect}
+              onChartReady={onChartReady}
+              onUserInput={onUserInput}
+            />
+          ))
+        ) : (
+          <SymbolDrawingsGroup
+            key={symbol}
+            symbol={symbol}
+            cells={cells}
             multi={layout.cells.length > 1}
             sync={layout.sync}
             replaying={Boolean(props.isReplaying)}
@@ -601,8 +836,8 @@ export function ChartGrid(props: ChartPanelProps) {
             onChartReady={onChartReady}
             onUserInput={onUserInput}
           />
-        </div>
-      ))}
+        ),
+      )}
       {splitters(layout).map((splitter) => (
         <Splitter
           key={splitter.key}
@@ -613,6 +848,8 @@ export function ChartGrid(props: ChartPanelProps) {
           to={splitter.to}
           label={splitter.label}
           onResize={(i, d, min) => resize(splitter.axis, i, d, min)}
+          onDragStart={onDragStart}
+          onDragEnd={onDragEnd}
         />
       ))}
     </div>
