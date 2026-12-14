@@ -1514,12 +1514,12 @@ mod tests {
             "access_token": "THE-TOKEN",
             "refresh_token": "THE-REFRESH",
             "environment": "demo",
-            "login": "4292228"
+            "login": "1001"
         });
         let credentials =
             Credentials::from_fields(fields.as_object().expect("object")).expect("parses");
         assert_eq!(credentials.client_secret, "THE-SECRET");
-        assert_eq!(credentials.login.as_deref(), Some("4292228"));
+        assert_eq!(credentials.login.as_deref(), Some("1001"));
         let debug = format!("{credentials:?}");
         assert!(!debug.contains("THE-SECRET"), "{debug}");
         assert!(!debug.contains("THE-TOKEN"), "{debug}");

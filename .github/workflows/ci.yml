@@ -69,6 +69,11 @@ jobs:
       - name: Check venue fixture age
         run: npm run check:fixtures
 
+      # 68.1: no private network address, demo login, ctid or the password-login phrase
+      # in a tracked file; history is not rewritten, this stops the next copy.
+      - name: Check infrastructure identifiers
+        run: npm run check:identifiers
+
       # 66.2: every outbound HTTP/WebSocket client is built in
       # server/crates/ocd/src/net.rs, so a proxy is a setting. A client built
       # elsewhere bypasses the owner's route.

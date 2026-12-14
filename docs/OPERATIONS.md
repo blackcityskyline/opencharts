@@ -194,7 +194,7 @@ to copying the page link there; over HTTPS it writes the PNG.
 Run after every deploy, from any machine that can reach the host:
 
 ```bash
-SMOKE_INSECURE=1 scripts/smoke.sh https://192.168.1.10:3443 "$OCD_PASSWORD"
+SMOKE_INSECURE=1 scripts/smoke.sh https://$OCD_HOST:3443 "$OCD_PASSWORD"
 ```
 
 `SMOKE_INSECURE=1` accepts the self-signed certificate; omit it behind a real
@@ -318,10 +318,10 @@ operator's own `ssh` (53.2–53.3).
 ```bash
 # once, to get a key pair for ssh to the box
 ssh-keygen -t ed25519 -f ~/.ssh/ocd-box -N ''
-ssh-copy-id -i ~/.ssh/ocd-box.pub black@192.168.1.10
+ssh-copy-id -i ~/.ssh/ocd-box.pub <box-user>@$OCD_HOST
 
 # the snapshot the box just took, copied to the laptop, verified, restored
-ocd-cli backup pull --from black@192.168.1.10 \
+ocd-cli backup pull --from <box-user>@$OCD_HOST \
   --remote /data --local ~/.local/share/ocd-backups
 ocd-cli backup verify 2026-12-11T08-00-00Z
 ocd-cli backup restore 2026-12-11T08-00-00Z --to /tmp/ocd-restore
@@ -350,7 +350,7 @@ Description=Pull the OCD backup from the box
 
 [Service]
 Type=oneshot
-Environment=OCD_CLI_BOX=black@192.168.1.10
+Environment=OCD_CLI_BOX=<box-user>@<box>
 Environment=OCD_CLI_REMOTE_DIR=/data
 # Prefer the keychain or a 0600 EnvironmentFile over a literal here.
 EnvironmentFile=%h/.config/ocd-backup.env

@@ -38,7 +38,7 @@ leaves the client.
 ## Shape
 
 ```
-browser (any device)                       box (192.168.1.10)
+browser (any device)                       box ($OCD_HOST)
 ┌──────────────────────────┐   HTTPS    ┌──────────────────────────────────┐
 │ terminal (static bundle) │──/api/────▶│ nginx ──▶ ocd (axum, :8787)       │
 │  ocd adapter:            │──/ws ─────▶│            ├─ kv store (SQLite)   │
@@ -309,7 +309,7 @@ All under `/api`, JSON, cookie session after login. Errors are
   SameSite=Lax, 30 days). Constant-time compare; 5 failures per minute per
   IP → 429.
 - `POST /api/logout`. `GET /api/me` → 200 or 401. The body says how the request
-  authenticated: `{"ok":true,"auth":"network","ip":"192.168.1.42"}` inside
+  authenticated: `{"ok":true,"auth":"network","ip":"192.0.2.42"}` inside
   `OCD_OPEN_NETS`, `{"ok":true,"auth":"session"}` with a cookie.
 
 **Open networks (29.3, owner's decision).** Typing a password on a phone is not
@@ -687,7 +687,7 @@ through the user's own `~/.ssh/config` and keys. There is no credential in the
 tool and no agent on the box.
 
 ```bash
-ocd-cli backup pull --from black@192.168.1.10 \
+ocd-cli backup pull --from <box-user>@$OCD_HOST \
   --remote /data --local ~/.local/share/ocd-backups
 ```
 

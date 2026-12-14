@@ -1,8 +1,8 @@
 # cTrader fixtures
 
 Four response payloads captured from the owner's **demo** account on
-`wss://demo.ctraderapi.com:5036` (Pepperstone - Europe, `traderLogin` 4292228,
-`ctidTraderAccountId` 49856672) while writing 31.2. One file per response:
+`wss://demo.ctraderapi.com:5036` (Pepperstone - Europe, `traderLogin` <account-login>,
+`ctidTraderAccountId` <ctid>) while writing 31.2. One file per response:
 
 | file | message |
 |---|---|

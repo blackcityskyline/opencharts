@@ -145,7 +145,7 @@ async fn a_trusted_proxy_locks_only_the_forwarded_client() {
 
 #[tokio::test]
 async fn an_untrusted_peer_cannot_spoof_the_header() {
-    let state = state().await.with_trusted_proxies("10.0.0.0/8");
+    let state = state().await.with_trusted_proxies("198.51.100.0/24");
     for attempt in 0..6 {
         assert_eq!(
             login_from(&state, "wrong", Some(&format!("203.0.113.{attempt}")))
@@ -198,11 +198,11 @@ async fn json_body(response: Response) -> Value {
 
 #[tokio::test]
 async fn an_open_network_client_needs_no_cookie() {
-    let state = state().await.with_open_nets("192.168.1.0/24");
+    let state = state().await.with_open_nets("198.51.100.0/24");
 
     let inside = call(
         &state,
-        request_as("192.168.1.10", Method::GET, "/api/kv", None, None, None),
+        request_as("198.51.100.10", Method::GET, "/api/kv", None, None, None),
     )
     .await;
     assert_eq!(inside.status(), StatusCode::OK);
@@ -210,7 +210,7 @@ async fn an_open_network_client_needs_no_cookie() {
     // Outside the networks the login gate is unchanged (23.1).
     let outside = call(
         &state,
-        request_as("198.51.100.7", Method::GET, "/api/me", None, None, None),
+        request_as("203.0.113.7", Method::GET, "/api/me", None, None, None),
     )
     .await;
     assert_eq!(outside.status(), StatusCode::UNAUTHORIZED);
@@ -218,23 +218,23 @@ async fn an_open_network_client_needs_no_cookie() {
 
 #[tokio::test]
 async fn me_says_who_authenticated_and_from_where() {
-    let state = state().await.with_open_nets("192.168.1.0/24");
+    let state = state().await.with_open_nets("198.51.100.0/24");
 
     let response = call(
         &state,
-        request_as("192.168.1.10", Method::GET, "/api/me", None, None, None),
+        request_as("198.51.100.10", Method::GET, "/api/me", None, None, None),
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     let body = json_body(response).await;
     assert_eq!(body["auth"], "network");
-    assert_eq!(body["ip"], "192.168.1.10");
+    assert_eq!(body["ip"], "198.51.100.10");
 
     let token = session_token(&login(&state, "secret").await);
     let response = call(
         &state,
         request_as(
-            "198.51.100.7",
+            "203.0.113.7",
             Method::GET,
             "/api/me",
             None,
@@ -249,7 +249,7 @@ async fn me_says_who_authenticated_and_from_where() {
 
 #[tokio::test]
 async fn only_a_trusted_proxy_can_claim_an_open_network_address() {
-    let state = state().await.with_open_nets("192.168.1.0/24");
+    let state = state().await.with_open_nets("198.51.100.0/24");
 
     // nginx on the box: the peer is loopback, the header carries the client.
     let behind_proxy = call(
@@ -260,23 +260,23 @@ async fn only_a_trusted_proxy_can_claim_an_open_network_address() {
             "/api/me",
             None,
             None,
-            Some("192.168.1.42"),
+            Some("198.51.100.42"),
         ),
     )
     .await;
     assert_eq!(behind_proxy.status(), StatusCode::OK);
-    assert_eq!(json_body(behind_proxy).await["ip"], "192.168.1.42");
+    assert_eq!(json_body(behind_proxy).await["ip"], "198.51.100.42");
 
     // An internet peer cannot spoof its way in with the same header.
     let spoofed = call(
         &state,
         request_as(
-            "198.51.100.7",
+            "203.0.113.7",
             Method::GET,
             "/api/kv",
             None,
             None,
-            Some("192.168.1.42"),
+            Some("198.51.100.42"),
         ),
     )
     .await;
@@ -306,7 +306,7 @@ async fn a_forged_origin_cannot_write() {
             Some(&token),
         ),
         &[
-            ("host", "192.168.1.10:3001"),
+            ("host", "198.51.100.10:3001"),
             ("origin", "https://evil.example"),
         ],
     );
@@ -322,8 +322,8 @@ async fn a_forged_origin_cannot_write() {
             Some(&token),
         ),
         &[
-            ("host", "192.168.1.10:3001"),
-            ("origin", "http://192.168.1.10:3001"),
+            ("host", "198.51.100.10:3001"),
+            ("origin", "http://198.51.100.10:3001"),
         ],
     );
     assert_eq!(
@@ -341,7 +341,7 @@ async fn a_forged_origin_cannot_write() {
             Some(&token),
         ),
         &[
-            ("host", "192.168.1.10:3001"),
+            ("host", "198.51.100.10:3001"),
             ("origin", "https://evil.example"),
         ],
     );

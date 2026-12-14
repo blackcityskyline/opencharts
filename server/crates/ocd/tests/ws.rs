@@ -428,7 +428,7 @@ async fn a_socket_from_an_open_network_needs_no_session() {
 
 #[tokio::test]
 async fn a_socket_outside_the_open_networks_still_needs_a_session() {
-    let addr = start_open_nets("10.0.0.0/8").await;
+    let addr = start_open_nets("198.51.100.0/24").await;
     let (status, _) = Client::connect(addr, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED.as_u16());
 }

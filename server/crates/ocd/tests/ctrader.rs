@@ -246,13 +246,13 @@ async fn converse(mut socket: WebSocket, fake: Fake) {
                                 {
                                     "ctidTraderAccountId": 4242,
                                     "isLive": false,
-                                    "traderLogin": 4292228,
+                                    "traderLogin": 1001,
                                     "brokerTitleShort": "Pepperstone"
                                 },
                                 {
                                     "ctidTraderAccountId": 4343,
                                     "isLive": true,
-                                    "traderLogin": 4292229,
+                                    "traderLogin": 1002,
                                     "brokerTitleShort": "Pepperstone"
                                 }
                             ]
@@ -478,7 +478,7 @@ async fn a_ctrader_account_tests_and_lists_the_fake_accounts() {
     assert_eq!(result["ok"], json!(true), "{body}");
     let accounts = result["accounts"].as_array().expect("accounts");
     assert_eq!(accounts.len(), 2, "{body}");
-    assert_eq!(accounts[0]["traderLogin"], json!(4292228));
+    assert_eq!(accounts[0]["traderLogin"], json!(1001));
     assert_eq!(accounts[0]["isLive"], json!(false));
     assert_eq!(accounts[0]["brokerTitleShort"], json!("Pepperstone"));
     assert_eq!(accounts[1]["isLive"], json!(true));
@@ -503,7 +503,7 @@ async fn a_ctrader_account_tests_and_lists_the_fake_accounts() {
     let account: Value = serde_json::from_str(&body).expect("account");
     assert_eq!(account["connected"], json!(true), "{body}");
     assert_eq!(account["environment"], json!("demo"));
-    assert_eq!(account["login"], json!("4292228"));
+    assert_eq!(account["login"], json!("1001"));
     assert!(account["expiresAt"].is_null(), "{body}");
     assert!(account["lastOk"].as_i64().is_some(), "{body}");
     assert!(!body.contains(ACCESS), "{body}");
@@ -514,7 +514,7 @@ async fn a_ctrader_account_tests_and_lists_the_fake_accounts() {
         request(
             Method::PATCH,
             &format!("/api/accounts/{id}"),
-            Some(json!({ "login": "4292229" })),
+            Some(json!({ "login": "1002" })),
             Some(&token),
         ),
     )
@@ -522,7 +522,7 @@ async fn a_ctrader_account_tests_and_lists_the_fake_accounts() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = text(response).await;
     let account: Value = serde_json::from_str(&body).expect("account");
-    assert_eq!(account["login"], json!("4292229"), "{body}");
+    assert_eq!(account["login"], json!("1002"), "{body}");
     assert!(!body.contains(ACCESS), "{body}");
 }
 
@@ -864,7 +864,7 @@ async fn the_client_sends_a_heartbeat_on_the_wire() {
     let mut session = ocd::ctrader::authorize(&url, &credentials, None, &ocd::net::Route::direct())
         .await
         .expect("handshake");
-    assert_eq!(session.account.trader_login, 4292228);
+    assert_eq!(session.account.trader_login, 1001);
     session.heartbeat().await.expect("heartbeat");
     session.heartbeat().await.expect("heartbeat");
     // The fake answers on its own task: give it a moment to record the frames.

@@ -61,7 +61,7 @@ mandatory and is what the 31.2 fake-server test pins:
 3. `2149` `ProtoOAGetAccountListByAccessTokenReq` — `accessToken` → `2150`.
    The response lists `ctidTraderAccount[]` with `ctidTraderAccountId`,
    `isLive`, `traderLogin`, `brokerTitleShort`; pick the entry whose
-   `traderLogin` equals `OCD_CTRADER_ACCOUNT_LOGIN` (`4292228`).
+   `traderLogin` equals `OCD_CTRADER_ACCOUNT_LOGIN` (`<account-login>`).
 4. `2102` `ProtoOAAccountAuthReq` — `ctidTraderAccountId`, `accessToken` → `2103`.
 5. From here: `2114` symbols, `2116` symbol details, `2137` trendbars, `2127`
    spot subscription.

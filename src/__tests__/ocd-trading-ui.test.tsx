@@ -49,8 +49,8 @@ function installServer() {
     testResult: {
       ok: true,
       accounts: [
-        { ctidTraderAccountId: 4242, isLive: false, traderLogin: 4292228, brokerTitleShort: "Pepperstone" },
-        { ctidTraderAccountId: 4343, isLive: true, traderLogin: 4292229, brokerTitleShort: "Pepperstone" },
+        { ctidTraderAccountId: 4242, isLive: false, traderLogin: 1001, brokerTitleShort: "Pepperstone" },
+        { ctidTraderAccountId: 4343, isLive: true, traderLogin: 1002, brokerTitleShort: "Pepperstone" },
       ],
     } as { ok: boolean; error?: string; accounts?: unknown[] },
   };
@@ -413,8 +413,8 @@ describe("the cTrader account form (50.2)", () => {
     await user.click(screen.getByRole("button", { name: "Test" }));
 
     // The fake's accounts are listed to pick from, demo first and live too.
-    await screen.findByText(/4292228 · Pepperstone · demo/);
-    expect(screen.getByText(/4292229 · Pepperstone · live/)).toBeTruthy();
+    await screen.findByText(/1001 · Pepperstone · demo/);
+    expect(screen.getByText(/1002 · Pepperstone · live/)).toBeTruthy();
 
     await user.click(screen.getByRole("button", { name: "Save account" }));
     await screen.findByText("Pepperstone demo");
@@ -422,7 +422,7 @@ describe("the cTrader account form (50.2)", () => {
     expect(document.body.textContent).not.toContain(secret);
 
     expect(server.accounts).toHaveLength(1);
-    expect(server.accounts[0]?.login).toBe("4292228");
+    expect(server.accounts[0]?.login).toBe("1001");
     expect(server.accounts[0]?.connected).toBe(true);
     // The secret crossed the wire once, in the draft create; the save is a pick.
     expect(server.bodies.filter((body) => body.includes(secret))).toHaveLength(1);
@@ -464,7 +464,7 @@ describe("the cTrader account form (50.2)", () => {
         tradingEnabled: false,
         connected: true,
         environment: "demo",
-        login: "4292228",
+        login: "1001",
       },
     ];
     render(<TradingGuard baseUrl="http://ocd.test" />);
@@ -496,7 +496,7 @@ describe("the cTrader account form (50.2)", () => {
         tradingEnabled: false,
         connected: true,
         environment: "demo",
-        login: "4292228",
+        login: "1001",
         expiresAt,
         lastOk: 1_765_000_000,
       },
@@ -507,7 +507,7 @@ describe("the cTrader account form (50.2)", () => {
     await user.click(screen.getByRole("button", { name: "Trading settings" }));
     await screen.findByText("Pepperstone");
     expect(screen.getByText("connected")).toBeTruthy();
-    expect(screen.getByText(/login 4292228/)).toBeTruthy();
+    expect(screen.getByText(/login 1001/)).toBeTruthy();
     expect(screen.getByText(/expires 2030-01-01/)).toBeTruthy();
 
     await user.click(screen.getByRole("button", { name: "Reconnect" }));

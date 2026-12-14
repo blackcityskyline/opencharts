@@ -773,7 +773,7 @@ The owner's first use on real devices. The alert path works end to end (Telegram
 received `bybit:BTCUSDT ↗ crossed horizontal 46636.6`). Four defects were seen:
 
 1. Phone: `400 Bad Request — The plain HTTP request was sent to HTTPS port` (nginx,
-   the owner opened `http://192.168.1.10:3443` or typed the address without a scheme).
+   the owner opened `http://$OCD_HOST:3443` or typed the address without a scheme).
 2. The "feed data disconnected" banner flashes for a fraction of a second, repeatedly.
 3. Chart on `bybit:BTCUSDT` (5 min): the bid/ask plates at the bottom of the price
    scale read `0.00 / 0.00` next to a ticking candle countdown, and the header
@@ -1065,7 +1065,7 @@ Read-only quotes and candles for FX/indices/metals from the owner's Pepperstone
 demo account. Symbols `ctrader:EURUSD`. Needs from the owner: the cTrader credentials entered in the UI
 (Settings → Data sources → cTrader, section 50); if no enabled ctrader source exists, stop with
 `> blocked:`. Legacy fallback: `OCD_CTRADER_CLIENT_ID`, `OCD_CTRADER_SECRET`, `OCD_CTRADER_ACCESS_TOKEN`,
-`OCD_CTRADER_REFRESH_TOKEN`, `OCD_CTRADER_ACCOUNT_LOGIN=4292228`. No trading
+`OCD_CTRADER_REFRESH_TOKEN`, `OCD_CTRADER_ACCOUNT_LOGIN=<account-login>`. No trading
 messages are ever sent.
 
 - [x] **31.1** Protocol spike, report only. cTrader Open API: protobuf over TCP/TLS
@@ -1126,7 +1126,7 @@ alerts, inbound webhook alerts, outbound webhooks, OpenAPI document. See
 ## 33. UI audit (diagnosis only, the owner wants a minimal, uncluttered TradingView-like terminal)
 
 - [x] **33.1** No code changes. With Playwright (the box's Chromium or a local one),
-  open `https://192.168.1.10:3443` (ignore the self-signed certificate in the
+  open `https://$OCD_HOST:3443` (ignore the self-signed certificate in the
   harness only) at three sizes: 1440×900, 1024×768, 390×844 (phone). For each, take
   screenshots of: the empty terminal, a chart with two indicators, the symbol search,
   the indicator dialog, the alert dialog, the watchlist, a script indicator (the
@@ -1297,7 +1297,7 @@ spike step that finds the variables missing writes `> blocked:` and the agent mo
   taken before the event. Also two tabs: tab A adds an indicator, tab B adds another
   within 300 ms; after both settle both lists contain both (a 409 is resolved by
   re-reading and re-applying the change, not by dropping it). On the box, with Playwright
-  against `https://192.168.1.10:3443`: add an indicator, reload, five times in a row; it
+  against `https://$OCD_HOST:3443`: add an indicator, reload, five times in a row; it
   is there every time. — `fix(storage): an added indicator is never overwritten`
 
 ## 38. Data foundation: sessions, candle archive, first statistics
@@ -3172,7 +3172,7 @@ The repository is public and several documents name the home box, its user, its 
 and id. They are not secrets but they describe the owner's infrastructure. History is not rewritten (rule of PIPELINE), so
 this step cleans the **current tree** and stops it from coming back.
 
-- [ ] **68.1** Scrub and guard. Replace in every tracked file (`AGENTS.md`, `docs/`, `scripts/`, fixtures, tests): private network
+- [x] **68.1** Scrub and guard. Replace in every tracked file (`AGENTS.md`, `docs/`, `scripts/`, fixtures, tests): private network
   addresses, the box's user name and login method, the demo account's login and `ctid`, and any similar identifier, by
   placeholders (`<box>`, `<account-login>`, `$OCD_HOST`); scripts read `OCD_HOST` and the like from the environment or
   from `deploy/.env` (not committed; a `.env.example` shows the names only). Then add a CI check that fails on RFC 1918

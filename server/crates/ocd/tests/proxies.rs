@@ -375,7 +375,7 @@ async fn the_password_never_leaves_the_store() {
         json!({
             "name": "office",
             "kind": "http",
-            "host": "10.0.0.2",
+            "host": "198.51.100.2",
             "port": 8080,
             "username": "black",
             "password": password,
@@ -473,7 +473,7 @@ async fn a_replaced_password_leaves_one_secret_and_an_empty_one_deletes_it() {
         json!({
             "name": "rotating",
             "kind": "socks5h",
-            "host": "10.0.0.2",
+            "host": "198.51.100.2",
             "port": 1080,
             "username": "black",
             "password": "first",

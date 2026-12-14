@@ -77,6 +77,6 @@ For reference: `initialize` answers `2025-06-18` in 0.11 s, `tools/list` returns
   of EURUSD and nine session-hour groups. It is dominated by reading a year of M1
   through the single connection, not by the aggregation.
 - **The endpoint is fine through nginx.** `initialize`, `tools/list`, thirteen
-  tools and both scopes worked over `https://192.168.1.10:3443/mcp`; a `read`
+  tools and both scopes worked over `https://$OCD_HOST:3443/mcp`; a `read`
   token was refused on `journal_get` with JSON-RPC `-32001`, and every call left
   one `mcp.call` audit row with `token:mcp-spike`.

@@ -241,7 +241,7 @@ async fn pin_unlock_and_the_four_conditions_of_a_trading_route() {
     let (status, payload) = guarded_call(
         guarded(
             state.clone(),
-            AuthInfo::network("10.1.2.3".parse::<IpAddr>().unwrap()),
+            AuthInfo::network("198.51.100.3".parse::<IpAddr>().unwrap()),
         ),
         Some(&token),
         Some(&account),
@@ -371,7 +371,7 @@ async fn five_wrong_pins_lock_the_address() {
 
 #[tokio::test]
 async fn the_pin_can_change_and_a_network_may_kill_but_not_set_it() {
-    let state = state().await.with_open_nets("10.0.0.0/8");
+    let state = state().await.with_open_nets("198.51.100.0/24");
     let session = login(&state).await;
     set_pin(&state, &session, "123456").await;
 
@@ -409,7 +409,7 @@ async fn the_pin_can_change_and_a_network_may_kill_but_not_set_it() {
     // An open-network client (no cookie) may kill, but not set the PIN.
     let mut open = request(Method::POST, "/api/trading/kill", None, None);
     open.extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([10, 1, 2, 3], 40000))));
+        .insert(ConnectInfo(SocketAddr::from(([198, 51, 100, 3], 40000))));
     assert_eq!(call(&state, open).await.status(), StatusCode::OK);
     let mut open = request(
         Method::POST,
@@ -418,7 +418,7 @@ async fn the_pin_can_change_and_a_network_may_kill_but_not_set_it() {
         None,
     );
     open.extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([10, 1, 2, 3], 40000))));
+        .insert(ConnectInfo(SocketAddr::from(([198, 51, 100, 3], 40000))));
     let refused = call(&state, open).await;
     assert_eq!(refused.status(), StatusCode::FORBIDDEN);
     assert_eq!(body(refused).await["error"]["code"], "session_required");

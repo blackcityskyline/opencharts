@@ -29,7 +29,7 @@ the test suite, so it cannot drift from the schema:
   "kind": "socks5h",
   "host": "203.0.113.10",
   "port": 1080,
-  "username": "black",
+  "username": "<proxy-user>",
   "password": "change-me"
 }
 ```

@@ -2,11 +2,11 @@
   "ctidTraderAccount": [
     {
       "brokerTitleShort": "Pepperstone - Europe",
-      "ctidTraderAccountId": 49856672,
+      "ctidTraderAccountId": 4242,
       "isLive": false,
       "lastBalanceUpdateTimestamp": 1796666601971,
       "lastClosingDealTimestamp": 1796666601900,
-      "traderLogin": 4292228
+      "traderLogin": 1001
     }
   ],
   "permissionScope": 1

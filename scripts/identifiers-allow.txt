@@ -1,0 +1,10 @@
+# Cases the identifier guard allows (docs/ROADMAP.md → 68.1).
+#
+# One `name:path` per line, `#` starts the reason. Keep this short and exact:
+# a glob here would let the next identifier back in.
+#
+# The default open networks are the feature: a request from the local network is
+# authenticated without a cookie (29.3), so this file must name those ranges.
+rfc1918:server/crates/ocd/src/auth.rs
+# The step that forbids the phrase quotes it.
+password-auth:docs/ROADMAP.md

@@ -83,9 +83,9 @@ const EXISTING: FakeProfile = {
   id: "p1",
   name: "office",
   kind: "socks5h",
-  host: "10.0.0.2",
+  host: "198.51.100.2",
   port: 1080,
-  username: "black",
+  username: "proxy-user",
   hasPassword: true,
   createdAt: 1,
 };
@@ -99,7 +99,7 @@ describe("Settings → Proxies", () => {
     render(<ProxiesPanel />);
 
     await screen.findByText("office");
-    expect(screen.getByText(/10\.0\.0\.2:1080/)).toBeTruthy();
+    expect(screen.getByText(/198\.51\.100\.2:1080/)).toBeTruthy();
     expect(screen.getByText(/password stored/)).toBeTruthy();
 
     await userEvent.click(screen.getByRole("button", { name: /Add proxy/ }));

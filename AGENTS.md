@@ -160,11 +160,11 @@ mirrors both and serves the files with a static nginx container. The server neve
 it is a 1.6 GB AMD E1 box that also hosts Nextcloud (deliberately stopped) and Aurum.
 
 ```bash
-# on 192.168.1.10 (black, password auth)
+# on the box ($OCD_HOST, the owner's own SSH account)
 ~/opencharts/deploy/deploy.sh
 ```
 
-- Site: <http://192.168.1.10:3001>, container `opencharts-web` (`nginx:1.27-alpine`), port 3001.
+- Site: <http://$OCD_HOST:3001>, container `opencharts-web` (`nginx:1.27-alpine`), port 3001.
 - API: `opencharts-api` (`ghcr.io/blackcityskyline/ocd:latest`, built by
   `server-image.yml`), internal port 8787, proxied by nginx as `/api/` and `/ws` on both
   3001 and 3443. Config in `deploy/.env.api` (git-ignored, template `.env.api.example`),
@@ -174,11 +174,11 @@ it is a 1.6 GB AMD E1 box that also hosts Nextcloud (deliberately stopped) and A
   would fail on any second deploy.
 - Do not stop or restart `aurum-*`, `navidrome`, or Nextcloud. Nextcloud is stopped on
   purpose (`unless-stopped`, so it stays down), and is restarted only on request:
-  `docker compose -f ~/black/docker/nextcloud/docker-compose.yml start`.
+  `docker compose -f ~/docker/nextcloud/docker-compose.yml start`.
 
 Verify a deploy with the browser, not curl: `curl` returns 200 for an empty shell. The
 browser console must show no CSP or CORS errors, and the header must show a live bid/ask.
-`SMOKE_INSECURE=1 scripts/smoke.sh https://192.168.1.10:3443 "$OCD_PASSWORD"` is the
+`SMOKE_INSECURE=1 scripts/smoke.sh https://$OCD_HOST:3443 "$OCD_PASSWORD"` is the
 mechanical half of that check (health, login, symbols, candles, a live tick, the kv
 fan-out, the lockout) — see `docs/OPERATIONS.md` §9.
 

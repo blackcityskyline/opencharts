@@ -2,8 +2,8 @@
 # Post-deploy smoke test for the self-hosted terminal (docs/ROADMAP.md → 25.10).
 # One line per check, non-zero exit if any fails. Run it after every deploy:
 #
-#   scripts/smoke.sh https://192.168.1.10:3443 "$OCD_PASSWORD"
-#   scripts/smoke.sh https://192.168.1.10:3443          # open network, no password
+#   scripts/smoke.sh https://$OCD_HOST:3443 "$OCD_PASSWORD"
+#   scripts/smoke.sh https://$OCD_HOST:3443          # open network, no password
 #
 #   SMOKE_INSECURE=1     accept the self-signed certificate (the LAN default)
 #   SMOKE_SKIP_LOCKOUT=1 skip the five-failure check when re-running inside the
