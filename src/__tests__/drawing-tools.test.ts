@@ -5,6 +5,8 @@ import { snapHorizontal } from "@/lib/chart-plugins/drawing-tools/geometry";
 import type { ResolvedEntry } from "@/lib/chart-plugins/drawing-tools/types";
 import type { DrawingLine } from "@/pages/trading/constants";
 
+type Drawings = DrawingLine[];
+
 /**
  * The rectangle's eight resize handles: four corners (both axes) and four
  * mid-edge points (one axis each), TradingView-style.
@@ -130,7 +132,10 @@ describe("rectangle resize handles", () => {
   });
 });
 
-function makeManager(onAdd: (d: DrawingLine) => void): DrawingToolsManager {
+function makeManager(
+  onAdd: (d: DrawingLine) => void,
+  extra: Partial<import("@/lib/chart-plugins/drawing-tools/types").DrawingCallbacks> = {},
+): DrawingToolsManager {
   const timeScale = {
     width: () => 400,
     height: () => 20,
@@ -173,21 +178,44 @@ function makeManager(onAdd: (d: DrawingLine) => void): DrawingToolsManager {
       onUpdate: () => {},
       onRemove: () => {},
       onToolFinished: () => {},
+      ...extra,
     },
   });
 }
 
 /** Drive the manager's real handlers with a synthetic mouse event. */
 function mouse(manager: DrawingToolsManager) {
-  return (name: string, clientX: number, clientY: number, shiftKey = false) =>
+  return (
+    name: string,
+    clientX: number,
+    clientY: number,
+    shiftKey = false,
+    ctrlKey = false,
+  ) =>
     (manager as unknown as Record<string, (e: MouseEvent) => void>)[name]!({
       button: 0,
       clientX,
       clientY,
       shiftKey,
+      ctrlKey,
+      metaKey: false,
       preventDefault: () => {},
       stopPropagation: () => {},
-    } as MouseEvent);
+    } as unknown as MouseEvent);
+}
+
+function key(manager: DrawingToolsManager, name: string) {
+  (manager as unknown as Record<string, (e: KeyboardEvent) => void>).handleKeyDown!({
+    key: name,
+    code: name,
+    ctrlKey: false,
+    altKey: false,
+    metaKey: false,
+    shiftKey: false,
+    target: null,
+    preventDefault: () => {},
+    stopPropagation: () => {},
+  } as unknown as KeyboardEvent);
 }
 
 // The deployed terminal is served over plain HTTP on a LAN IP, which is not a
@@ -255,5 +283,69 @@ describe("Shift constrains a trendline to horizontal", () => {
 
   it("keeps the cursor x and the anchor's y in the snap maths", () => {
     expect(snapHorizontal({ x: 10, y: 40 }, { x: 90, y: 5 })).toEqual({ x: 90, y: 40 });
+  });
+});
+
+// The charts a trader marks up are the ones with several drawings on them, and
+// a group drag or a Delete of that group used to push one undo entry per
+// drawing. One gesture is one step: the manager batches it.
+describe("a multi-selection is one undo step", () => {
+  const rect = (id: string, time: number, price: number): DrawingLine => ({
+    id,
+    type: "rectangle",
+    time,
+    time2: time + 100,
+    price,
+    price2: price - 10,
+    color: "#2196F3",
+  });
+
+  function setup() {
+    const batchedUpdates: Drawings[] = [];
+    const batchedRemovals: string[][] = [];
+    const singleUpdates: DrawingLine[] = [];
+    const singleRemovals: string[] = [];
+    const menus: string[] = [];
+    const manager = makeManager(
+      () => {},
+      {
+        onUpdate: (d) => singleUpdates.push(d),
+        onRemove: (id) => singleRemovals.push(id),
+        onUpdateMany: (ds) => batchedUpdates.push(ds),
+        onRemoveMany: (ids) => batchedRemovals.push(ids),
+        onContextMenu: (id) => menus.push(id),
+      },
+    );
+    // The fake scale maps time 1:1 to x and (100 - price) * 10 to y.
+    manager.setDrawings([rect("left", 100, 90), rect("right", 300, 80)]);
+    return { manager, batchedUpdates, batchedRemovals, singleUpdates, singleRemovals, menus };
+  }
+
+  it("ctrl+right-click adds to the selection and Delete removes it in one batch", () => {
+    const { manager, batchedRemovals, singleRemovals, menus } = setup();
+    const call = mouse(manager);
+    call("handleContextMenu", 150, 150, false, true);
+    call("handleContextMenu", 350, 250, false, true);
+    // Multi-select must not also open the drawing menu it replaces.
+    expect(menus).toEqual([]);
+    key(manager, "Delete");
+    expect(singleRemovals).toEqual([]);
+    expect(batchedRemovals).toEqual([["left", "right"]]);
+    manager.destroy();
+  });
+
+  it("dragging the selection emits one batched update, not one per drawing", () => {
+    const { manager, batchedUpdates, singleUpdates } = setup();
+    const call = mouse(manager);
+    call("handleContextMenu", 150, 150, false, true);
+    call("handleContextMenu", 350, 250, false, true);
+    call("handleMouseDown", 150, 150);
+    call("handleMouseMove", 170, 160);
+    call("handleMouseUp", 170, 160);
+    expect(singleUpdates).toEqual([]);
+    expect(batchedUpdates.map((group) => group.map((d) => d.id))).toEqual([
+      ["left", "right"],
+    ]);
+    manager.destroy();
   });
 });

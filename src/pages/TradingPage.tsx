@@ -122,7 +122,9 @@ export function TradingPage() {
     drawings,
     addDrawing,
     updateDrawing,
+    updateDrawings,
     removeDrawing,
+    removeDrawings,
     clearDrawings,
     undoDrawing,
     redoDrawing,
@@ -400,7 +402,9 @@ export function TradingPage() {
               drawings={drawings}
               onAddDrawing={addDrawing}
               onUpdateDrawing={updateDrawing}
+              onUpdateDrawings={updateDrawings}
               onRemoveDrawing={removeDrawing}
+              onRemoveDrawings={removeDrawings}
               onDrawingComplete={() => setDrawingTool("none")}
               onDrawingToolSelect={setDrawingTool}
               onUndoDrawing={undoDrawing}

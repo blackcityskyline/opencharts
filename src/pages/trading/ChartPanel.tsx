@@ -288,7 +288,11 @@ export interface ChartPanelProps {
   drawings: DrawingLine[];
   onAddDrawing: (d: DrawingLine) => void;
   onUpdateDrawing?: (d: DrawingLine) => void;
+  /** A whole multi-selection moved: one undo entry for the gesture (61.6). */
+  onUpdateDrawings?: (ds: DrawingLine[]) => void;
   onRemoveDrawing?: (id: string) => void;
+  /** A multi-selection deleted: one undo entry for the gesture. */
+  onRemoveDrawings?: (ids: string[]) => void;
   /** Called when a drawing completes/cancels so the parent can disarm the tool. */
   onDrawingComplete?: () => void;
   /** Alt+T/H/F/R keyboard shortcut pressed — arm the given tool. */
@@ -1260,7 +1264,9 @@ export function ChartPanel({
   drawings,
   onAddDrawing,
   onUpdateDrawing,
+  onUpdateDrawings,
   onRemoveDrawing,
+  onRemoveDrawings,
   onDrawingComplete,
   onDrawingToolSelect,
   onUndoDrawing,
@@ -1484,7 +1490,9 @@ export function ChartPanel({
   const styleDefaultsRef = useRef(initialStyleDefaults);
   const onAddDrawingRef = useRef(onAddDrawing);
   const onUpdateDrawingRef = useRef(onUpdateDrawing);
+  const onUpdateDrawingsRef = useRef(onUpdateDrawings);
   const onRemoveDrawingRef = useRef(onRemoveDrawing);
+  const onRemoveDrawingsRef = useRef(onRemoveDrawings);
   const onDrawingCompleteRef = useRef(onDrawingComplete);
   const onDrawingToolSelectRef = useRef(onDrawingToolSelect);
   const onUndoDrawingRef = useRef(onUndoDrawing);
@@ -1520,7 +1528,9 @@ export function ChartPanel({
   useEffect(() => {
     onAddDrawingRef.current = onAddDrawing;
     onUpdateDrawingRef.current = onUpdateDrawing;
+    onUpdateDrawingsRef.current = onUpdateDrawings;
     onRemoveDrawingRef.current = onRemoveDrawing;
+    onRemoveDrawingsRef.current = onRemoveDrawings;
     onDrawingCompleteRef.current = onDrawingComplete;
     onDrawingToolSelectRef.current = onDrawingToolSelect;
     onUndoDrawingRef.current = onUndoDrawing;
@@ -2018,7 +2028,19 @@ export function ChartPanel({
       callbacks: {
         onAdd: (d) => onAddDrawingRef.current(d),
         onUpdate: (d) => onUpdateDrawingRef.current?.(d),
+        // A host that only wired the single-drawing callbacks still persists a
+        // group move: fall back to one call per drawing instead of dropping it.
+        onUpdateMany: (ds) => {
+          const many = onUpdateDrawingsRef.current;
+          if (many) many(ds);
+          else for (const d of ds) onUpdateDrawingRef.current?.(d);
+        },
         onRemove: (id) => onRemoveDrawingRef.current?.(id),
+        onRemoveMany: (ids) => {
+          const many = onRemoveDrawingsRef.current;
+          if (many) many(ids);
+          else for (const id of ids) onRemoveDrawingRef.current?.(id);
+        },
         onToolFinished: () => onDrawingCompleteRef.current?.(),
         onSelectionChange: (ids) => {
           setSelectedDrawingIds(ids);

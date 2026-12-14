@@ -75,6 +75,9 @@ export interface DrawingCallbacks {
   onAdd: (d: DrawingLine) => void;
   onUpdate: (d: DrawingLine) => void;
   onRemove: (id: string) => void;
+  /** One gesture on a multi-selection: one undo entry, not one per drawing. */
+  onUpdateMany?: (drawings: DrawingLine[]) => void;
+  onRemoveMany?: (ids: string[]) => void;
   /** Fired when a tool finishes (drawing committed or cancelled via Escape). */
   onToolFinished: () => void;
   /** Selection changed (click select, multi-select, deselect, delete). */

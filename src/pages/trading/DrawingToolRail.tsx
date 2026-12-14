@@ -2,7 +2,9 @@ import {
   ArrowDownRight,
   ArrowRight,
   ArrowUpRight,
+  ChevronDown,
   Circle,
+  Columns3,
   Equal,
   EyeOff,
   GripVertical,
@@ -14,6 +16,7 @@ import {
   MoveUpRight,
   MoveVertical,
   PenTool,
+  Rows3,
   Ruler,
   Spline,
   Square,
@@ -23,6 +26,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useDragOffset } from "../../hooks/useDragOffset.ts";
+import { registerCommand, unregisterCommand } from "../../lib/commands.ts";
 import { cn } from "../../lib/utils.ts";
 import type { DrawingTool } from "./constants.ts";
 
@@ -34,16 +38,16 @@ interface ToolMeta {
 
 interface ToolGroup {
   id: string;
-  icon: LucideIcon;
   label: string;
   tools: ToolMeta[];
 }
 
-// TradingView-style left rail: tools grouped behind a flyout per category.
+// TradingView-style rail: each category is one split button — the face repeats
+// the category's last tool, the small arrow opens the rest. The whole rail
+// docks left or top and hides (61.6).
 const GROUPS: ToolGroup[] = [
   {
     id: "lines",
-    icon: TrendingUp,
     label: "Lines",
     tools: [
       { tool: "trendline", icon: TrendingUp, label: "Trend Line" },
@@ -56,7 +60,6 @@ const GROUPS: ToolGroup[] = [
   },
   {
     id: "fib",
-    icon: Layers,
     label: "Fibonacci",
     tools: [
       { tool: "fibonacci", icon: Layers, label: "Fib Retracement" },
@@ -65,7 +68,6 @@ const GROUPS: ToolGroup[] = [
   },
   {
     id: "shapes",
-    icon: Square,
     label: "Shapes",
     tools: [
       { tool: "rectangle", icon: Square, label: "Rectangle" },
@@ -76,7 +78,6 @@ const GROUPS: ToolGroup[] = [
   },
   {
     id: "trade",
-    icon: ArrowUpRight,
     label: "Trade",
     tools: [
       { tool: "long-position", icon: ArrowUpRight, label: "Long Position" },
@@ -84,8 +85,23 @@ const GROUPS: ToolGroup[] = [
       { tool: "measure", icon: Ruler, label: "Measure" },
     ],
   },
-  { id: "text", icon: Type, label: "Text", tools: [{ tool: "text", icon: Type, label: "Text" }] },
+  { id: "text", label: "Text", tools: [{ tool: "text", icon: Type, label: "Text" }] },
 ];
+
+// The optional default key of a drawing tool. The command owns it: the drawing
+// manager deliberately listens for no tool key, so a remap here is the only
+// binding and `setKey(id, null)` really unbinds it (44.1).
+const TOOL_KEYS: Partial<Record<DrawingTool, string>> = {
+  trendline: "alt+t",
+  horizontal: "alt+h",
+  fibonacci: "alt+f",
+  rectangle: "alt+r",
+  measure: "alt+m",
+};
+
+/** Every tool as a command id, e.g. `draw.trendline`. */
+const commandId = (tool: DrawingTool): string => `draw.${tool}`;
+const ALL_TOOLS: ToolMeta[] = GROUPS.flatMap((group) => group.tools);
 
 function RailButton({
   icon: Icon,
@@ -102,6 +118,7 @@ function RailButton({
     <button
       type="button"
       title={title}
+      aria-label={title}
       onClick={onClick}
       className={cn(
         "p-1.5 rounded hover:bg-secondary",
@@ -115,24 +132,48 @@ function RailButton({
 
 function RailGroup({
   group,
+  face,
   activeTool,
+  orientation,
   open,
   onToggle,
   onSelect,
 }: {
   group: ToolGroup;
+  face: ToolMeta;
   activeTool: DrawingTool;
+  orientation: "left" | "top";
   open: boolean;
   onToggle: () => void;
   onSelect: (t: DrawingTool) => void;
 }) {
-  const activeMeta = group.tools.find((t) => t.tool === activeTool);
-  const Icon = activeMeta?.icon ?? group.icon;
+  const Icon = face.icon;
   return (
-    <div className="relative">
-      <RailButton icon={Icon} title={group.label} active={Boolean(activeMeta)} onClick={onToggle} />
+    <div className="relative flex items-center">
+      <RailButton
+        icon={Icon}
+        title={face.label}
+        active={activeTool === face.tool}
+        onClick={() => onSelect(face.tool)}
+      />
+      <button
+        type="button"
+        title={`${group.label} tools`}
+        aria-label={`${group.label} tools`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={onToggle}
+        className="-ml-1 rounded p-0.5 text-muted-foreground/50 hover:text-foreground"
+      >
+        <ChevronDown className={cn("h-2.5 w-2.5", orientation === "left" && "-rotate-90")} />
+      </button>
       {open && (
-        <div className="absolute left-full top-0 ml-1 z-30 min-w-[180px] rounded-md bg-card border border-border shadow-xl py-1">
+        <div
+          className={cn(
+            "absolute z-30 min-w-[180px] rounded-md bg-card border border-border shadow-xl py-1",
+            orientation === "left" ? "left-full top-0 ml-1" : "top-full left-0 mt-1",
+          )}
+        >
           {group.tools.map((t) => (
             <button
               key={t.tool}
@@ -162,22 +203,59 @@ export function DrawingToolRail({
 }) {
   const [openGroup, setOpenGroup] = useState<string | null>(null);
   const [hidden, setHidden] = useState(false);
+  const [orientation, setOrientation] = useState<"left" | "top">("left");
+  // The face of each split button repeats the last tool chosen from it.
+  const [lastTool, setLastTool] = useState<Record<string, DrawingTool>>({});
   const ref = useRef<HTMLDivElement>(null);
   const drag = useDragOffset();
 
   useEffect(() => {
     if (!openGroup) return;
-    const handler = (e: MouseEvent) => {
+    const onPointer = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpenGroup(null);
     };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
+    const onKey = (e: KeyboardEvent) => {
+      // No preventDefault: Escape also leaves the tool, which is the spec.
+      if (e.key === "Escape") setOpenGroup(null);
+    };
+    document.addEventListener("mousedown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
   }, [openGroup]);
 
   const select = (t: DrawingTool) => {
     onDrawingTool(drawingTool === t ? "none" : t);
+    const owner = GROUPS.find((group) => group.tools.some((meta) => meta.tool === t));
+    if (owner) setLastTool((prev) => ({ ...prev, [owner.id]: t }));
     setOpenGroup(null);
   };
+  // Commands need the current props, but re-registering on every render would
+  // churn the global registry; the ref carries the live `select`.
+  const selectRef = useRef(select);
+  useEffect(() => {
+    selectRef.current = select;
+  });
+  useEffect(() => {
+    for (const meta of ALL_TOOLS) {
+      registerCommand({
+        id: commandId(meta.tool),
+        title: `Draw ${meta.label}`,
+        defaultKey: TOOL_KEYS[meta.tool],
+        run: () => selectRef.current(meta.tool),
+      });
+    }
+    return () => {
+      for (const meta of ALL_TOOLS) unregisterCommand(commandId(meta.tool));
+    };
+  }, []);
+
+  const faceOf = (group: ToolGroup): ToolMeta =>
+    group.tools.find((meta) => meta.tool === drawingTool) ??
+    group.tools.find((meta) => meta.tool === lastTool[group.id]) ??
+    group.tools[0]!;
 
   const hide = () => {
     setOpenGroup(null);
@@ -190,6 +268,7 @@ export function DrawingToolRail({
       <button
         type="button"
         title="Show drawing tools"
+        aria-label="Show drawing tools"
         onClick={() => setHidden(false)}
         style={drag.style}
         className="absolute left-1 top-1 z-20 rounded-md border border-border bg-card/90 p-1.5 text-muted-foreground backdrop-blur-sm hover:text-primary"
@@ -199,18 +278,22 @@ export function DrawingToolRail({
     );
   }
 
+  const vertical = orientation === "left";
   return (
     <div
       ref={ref}
       style={drag.style}
-      className="absolute left-1 top-1 z-20 flex flex-col items-center gap-0.5 rounded-md bg-card/90 border border-border p-0.5 backdrop-blur-sm"
+      className={cn(
+        "absolute left-1 top-1 z-20 flex items-center gap-0.5 rounded-md bg-card/90 border border-border p-0.5 backdrop-blur-sm",
+        vertical ? "flex-col" : "flex-row",
+      )}
     >
       <div
         onPointerDown={drag.onPointerDown}
         title="Drag to move"
-        className="flex w-full cursor-move justify-center py-0.5 text-muted-foreground/50 hover:text-muted-foreground"
+        className="flex cursor-move justify-center px-0.5 py-0.5 text-muted-foreground/50 hover:text-muted-foreground"
       >
-        <GripVertical className="h-3.5 w-3.5" />
+        <GripVertical className={cn("h-3.5 w-3.5", !vertical && "rotate-90")} />
       </div>
       <RailButton
         icon={MousePointer2}
@@ -225,13 +308,23 @@ export function DrawingToolRail({
         <RailGroup
           key={g.id}
           group={g}
+          face={faceOf(g)}
           activeTool={drawingTool}
+          orientation={orientation}
           open={openGroup === g.id}
           onToggle={() => setOpenGroup((o) => (o === g.id ? null : g.id))}
           onSelect={select}
         />
       ))}
-      <div className="my-0.5 w-full border-t border-border/50" />
+      <div className={cn("border-border/50", vertical ? "w-full border-t" : "h-4 border-l")} />
+      <RailButton
+        icon={vertical ? Rows3 : Columns3}
+        title={vertical ? "Dock toolbar to the top" : "Dock toolbar to the left"}
+        onClick={() => {
+          setOpenGroup(null);
+          setOrientation(vertical ? "top" : "left");
+        }}
+      />
       <RailButton icon={EyeOff} title="Hide toolbar" onClick={hide} />
     </div>
   );

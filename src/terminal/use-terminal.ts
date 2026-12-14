@@ -82,7 +82,9 @@ export interface TerminalContextValue {
   drawings: DrawingLine[];
   addDrawing: (drawing: DrawingLine) => void;
   updateDrawing: (drawing: DrawingLine) => void;
+  updateDrawings: (drawings: DrawingLine[]) => void;
   removeDrawing: (id: string) => void;
+  removeDrawings: (ids: string[]) => void;
   clearDrawings: () => void;
   undoDrawing: () => void;
   redoDrawing: () => void;

@@ -95,6 +95,14 @@ const chartDrawings = {
     await writeJSON(DRAW_KEY(symbol), list);
     return { saved: true };
   },
+  /** Several drawings in one write; `save` per drawing raced on the list. */
+  saveMany: async (symbol: string, _timeframe: string, drawings: DrawingLine[]) => {
+    const ids = new Set(drawings.map((d) => d.id));
+    const list = (await chartDrawings.list(symbol)).filter((d) => !ids.has(d.id));
+    list.push(...drawings);
+    await writeJSON(DRAW_KEY(symbol), list);
+    return { saved: true };
+  },
   remove: async (drawingId: string) => {
     // Drawing ids are unique across symbols, so the owning list is unknown
     // without checking each one.
@@ -108,6 +116,17 @@ const chartDrawings = {
         );
       }
     }
+    return { deleted: true };
+  },
+  /** One selection delete: one read-modify-write, like `saveMany`. The caller
+   *  knows the owning symbol, so there is no scan of every symbol's list. */
+  removeMany: async (symbol: string, drawingIds: string[]) => {
+    const ids = new Set(drawingIds);
+    const list = await chartDrawings.list(symbol);
+    await writeJSON(
+      DRAW_KEY(symbol),
+      list.filter((d) => !ids.has(d.id)),
+    );
     return { deleted: true };
   },
   clear: async (symbol: string) => {

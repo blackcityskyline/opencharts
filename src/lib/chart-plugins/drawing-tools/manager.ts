@@ -40,14 +40,6 @@ export const REPLAY_ARM_CURSOR = `url("data:image/svg+xml;utf8,${encodeURICompon
 const LONG_PRESS_CANCEL_PX = 10;
 
 // TradingView keyboard shortcuts (Alt+key, matched on physical key code).
-const TOOL_SHORTCUTS: Record<string, DrawingTool> = {
-  KeyT: "trendline",
-  KeyH: "horizontal",
-  KeyF: "fibonacci",
-  KeyR: "rectangle",
-  KeyM: "measure",
-};
-
 interface OhlcBar {
   open: number;
   high: number;
@@ -417,6 +409,12 @@ export class DrawingToolsManager {
     if (!hit) return;
     e.preventDefault();
     e.stopPropagation();
+    // Ctrl/Cmd+right click builds a selection without the menu (61.6); a plain
+    // right click selects the drawing and opens it.
+    if (e.ctrlKey || e.metaKey) {
+      this.toggleSelection(hit.id);
+      return;
+    }
     if (!this.selectedIds.includes(hit.id)) this.select([hit.id]);
     this.cb.onContextMenu?.(hit.id, e.clientX, e.clientY);
   };
@@ -486,7 +484,7 @@ export class DrawingToolsManager {
 
   private handleKeyDown = (e: KeyboardEvent): void => {
     if (isTextInputTarget(e.target)) return;
-    if (this.handleHistoryShortcut(e) || this.handleToolShortcut(e)) return;
+    if (this.handleHistoryShortcut(e)) return;
     if (this.handleClipboardShortcut(e) || this.handleArrowNudge(e)) return;
     if (e.key === "Escape") {
       this.handleEscape();
@@ -528,15 +526,6 @@ export class DrawingToolsManager {
     return false;
   }
 
-  /** Alt+T/H/F/R arms the matching drawing tool. */
-  private handleToolShortcut(e: KeyboardEvent): boolean {
-    if (!e.altKey || e.ctrlKey || e.metaKey) return false;
-    const tool = TOOL_SHORTCUTS[e.code];
-    if (!tool) return false;
-    e.preventDefault();
-    this.cb.onSelectTool?.(tool);
-    return true;
-  }
 
   /** Ctrl/Cmd+C copy, +V paste, +D duplicate the current selection. */
   private handleClipboardShortcut(e: KeyboardEvent): boolean {
@@ -615,7 +604,16 @@ export class DrawingToolsManager {
     const byId = new Map(updates.map((u) => [u.id, u]));
     this.drawings = this.drawings.map((d) => byId.get(d.id) ?? d);
     this.primitive.setDrawings(this.drawings);
-    for (const u of updates) this.cb.onUpdate({ ...u });
+    this.emitUpdates(updates);
+  }
+
+  /** One gesture is one undo entry: batch a multi-selection (61.6). */
+  private emitUpdates(updates: DrawingLine[]): void {
+    if (updates.length > 1 && this.cb.onUpdateMany) {
+      this.cb.onUpdateMany(updates.map((d) => ({ ...d })));
+      return;
+    }
+    for (const d of updates) this.cb.onUpdate({ ...d });
   }
 
   private handleEscape(): void {
@@ -895,10 +893,11 @@ export class DrawingToolsManager {
     this.applyCursor(null);
     if (!drag.moved) return;
     const ids = [drag.hit.id, ...drag.group.map((g) => g.origin.id)];
-    for (const id of ids) {
-      const d = this.drawings.find((x) => x.id === id);
-      if (d) this.cb.onUpdate({ ...d });
-    }
+    const updated = ids
+      .map((id) => this.drawings.find((x) => x.id === id))
+      .filter((d): d is DrawingLine => Boolean(d))
+      .map((d) => ({ ...d }));
+    this.emitUpdates(updated);
   }
 
   // ── Snapping (Shift = 45° angle, magnet = OHLC price) ──────────────
@@ -1002,6 +1001,10 @@ export class DrawingToolsManager {
     this.select([]);
     this.drawings = this.drawings.filter((d) => !ids.includes(d.id));
     this.primitive.setDrawings(this.drawings);
+    if (ids.length > 1 && this.cb.onRemoveMany) {
+      this.cb.onRemoveMany([...ids]);
+      return;
+    }
     for (const id of ids) this.cb.onRemove(id);
   }
 

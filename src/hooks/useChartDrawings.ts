@@ -8,7 +8,10 @@ type HistoryOp =
   | { kind: "add"; drawing: DrawingLine }
   | { kind: "update"; before: DrawingLine; after: DrawingLine }
   | { kind: "remove"; drawing: DrawingLine }
-  | { kind: "clear"; drawings: DrawingLine[] };
+  | { kind: "clear"; drawings: DrawingLine[] }
+  // One gesture on a multi-selection is one entry (61.6).
+  | { kind: "update-many"; before: DrawingLine[]; after: DrawingLine[] }
+  | { kind: "remove-many"; drawings: DrawingLine[] };
 
 const HISTORY_LIMIT = 100;
 
@@ -84,10 +87,33 @@ export function useChartDrawings(symbol: string, timeframe: string) {
   }, [setDrawings, symbol, timeframe]);
 
   // The drawings POST endpoint upserts by drawingId, so edits reuse save().
+  const applyAddMany = useCallback((list: DrawingLine[]) => {
+    drawingsRef.current = sortByZ([...drawingsRef.current, ...list]);
+    setDrawings(drawingsRef.current);
+    api.chartDrawings.saveMany(symbol, timeframe, list).catch(() => {});
+  }, [setDrawings, symbol, timeframe]);
+
+  const applyRemoveMany = useCallback((ids: string[]) => {
+    const gone = new Set(ids);
+    drawingsRef.current = drawingsRef.current.filter((x) => !gone.has(x.id));
+    setDrawings(drawingsRef.current);
+    api.chartDrawings.removeMany(symbol, ids).catch(() => {});
+  }, [setDrawings, symbol]);
+
   const applyUpdate = useCallback((d: DrawingLine) => {
     drawingsRef.current = sortByZ(drawingsRef.current.map((x) => (x.id === d.id ? d : x)));
     setDrawings(drawingsRef.current);
     api.chartDrawings.save(symbol, timeframe, d).catch(() => {});
+  }, [setDrawings, symbol, timeframe]);
+
+  // One write per gesture: `save` per drawing raced on the stored list.
+  const applyUpdateMany = useCallback((list: DrawingLine[]) => {
+    const byId = new Map(list.map((d) => [d.id, d]));
+    drawingsRef.current = sortByZ(
+      drawingsRef.current.map((x) => byId.get(x.id) ?? x),
+    );
+    setDrawings(drawingsRef.current);
+    api.chartDrawings.saveMany(symbol, timeframe, list).catch(() => {});
   }, [setDrawings, symbol, timeframe]);
 
   const applyRemove = useCallback((id: string) => {
@@ -130,6 +156,33 @@ export function useChartDrawings(symbol: string, timeframe: string) {
     [pushHistory, applyRemove],
   );
 
+  const updateDrawings = useCallback(
+    (list: DrawingLine[]) => {
+      const before: DrawingLine[] = [];
+      const after: DrawingLine[] = [];
+      for (const d of list) {
+        const old = drawingsRef.current.find((x) => x.id === d.id);
+        if (!old) continue; // unknown id: not this symbol's drawing
+        before.push(old);
+        after.push(d);
+      }
+      if (before.length > 0) pushHistory({ kind: "update-many", before, after });
+      applyUpdateMany(after);
+    },
+    [pushHistory, applyUpdateMany],
+  );
+
+  const removeDrawings = useCallback(
+    (ids: string[]) => {
+      const found = ids
+        .map((id) => drawingsRef.current.find((x) => x.id === id))
+        .filter((d): d is DrawingLine => Boolean(d));
+      if (found.length > 0) pushHistory({ kind: "remove-many", drawings: found });
+      applyRemoveMany(ids);
+    },
+    [pushHistory, applyRemoveMany],
+  );
+
   const clearDrawings = useCallback(() => {
     if (drawingsRef.current.length > 0) {
       pushHistory({ kind: "clear", drawings: drawingsRef.current });
@@ -146,9 +199,10 @@ export function useChartDrawings(symbol: string, timeframe: string) {
       if (op.kind === "add") applyRemove(op.drawing.id);
       else if (op.kind === "update") applyUpdate(op.before);
       else if (op.kind === "remove") applyAdd(op.drawing);
-      else for (const d of op.drawings) applyAdd(d);
+      else if (op.kind === "update-many") applyUpdateMany(op.before);
+      else if (op.kind === "remove-many" || op.kind === "clear") applyAddMany(op.drawings);
     },
-    [applyAdd, applyUpdate, applyRemove],
+    [applyAdd, applyAddMany, applyUpdate, applyUpdateMany, applyRemove],
   );
 
   const replayOp = useCallback(
@@ -156,9 +210,11 @@ export function useChartDrawings(symbol: string, timeframe: string) {
       if (op.kind === "add") applyAdd(op.drawing);
       else if (op.kind === "update") applyUpdate(op.after);
       else if (op.kind === "remove") applyRemove(op.drawing.id);
-      else for (const d of op.drawings) applyRemove(d.id);
+      else if (op.kind === "update-many") applyUpdateMany(op.after);
+      else if (op.kind === "remove-many" || op.kind === "clear")
+        applyRemoveMany(op.drawings.map((d) => d.id));
     },
-    [applyAdd, applyUpdate, applyRemove],
+    [applyAdd, applyUpdate, applyUpdateMany, applyRemove, applyRemoveMany],
   );
 
   const undo = useCallback(() => {
@@ -175,5 +231,15 @@ export function useChartDrawings(symbol: string, timeframe: string) {
     undoStackRef.current.push(op);
   }, [replayOp]);
 
-  return { drawings, addDrawing, updateDrawing, removeDrawing, clearDrawings, undo, redo };
+  return {
+    drawings,
+    addDrawing,
+    updateDrawing,
+    updateDrawings,
+    removeDrawing,
+    removeDrawings,
+    clearDrawings,
+    undo,
+    redo,
+  };
 }

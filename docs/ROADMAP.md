@@ -2788,7 +2788,7 @@ one list; no new key handler outside the registry. `ChartPanel.tsx` changes stay
   (for example "scalp" and "review") switched by a command. Tests: a rebind persists, a conflict is refused with the
   name of the other command, an imported file with an unknown command is rejected naming it, a profile switch
   changes the active map. — `feat(ui): hotkey editor and profiles`
-- [ ] **61.6** Drawing toolbar as split buttons. Each group (lines, fib, shapes, text) is one button that repeats its
+- [x] **61.6** Drawing toolbar as split buttons. Each group (lines, fib, shapes, text) is one button that repeats its
   last tool plus a small arrow that opens the rest; the toolbar can sit left or top and hide; a tool has a command id
   and an optional key; `Ctrl` plus right click multi-selects drawings, `Delete` removes the selection, `Escape`
   leaves the tool. Tests: choosing from the arrow changes the button face, a multi-selection moves and deletes as one
