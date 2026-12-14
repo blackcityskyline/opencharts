@@ -53,6 +53,9 @@ pub async fn open(path: &Path) -> Result<Pools, sqlx::Error> {
         .connect_with(write_options(path))
         .await?;
     migrate(&write).await?;
+    // The owner from `OCD_OWNER` and the assignment of pre-account rows
+    // (69.1): a static migration cannot know the configured name.
+    crate::users::ensure_owner(&write, &crate::sources::owner()).await?;
     let read = SqlitePoolOptions::new()
         .max_connections(READERS)
         .connect_with(read_options(path))

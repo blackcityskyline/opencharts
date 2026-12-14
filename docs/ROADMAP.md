@@ -3245,7 +3245,7 @@ this step cleans the **current tree** and stops it from coming back.
 Design: `docs/design/ACCOUNTS.md` (binding). Order matters: the schema and the gate first, clients after. Every step greps
 the current `main` for what already exists and does only the missing part.
 
-- [ ] **69.1** `users` table and `user_id` on every owned row (settings, drawings, templates, favorites, alerts, provider
+- [x] **69.1** `users` table and `user_id` on every owned row (settings, drawings, templates, favorites, alerts, provider
   configs, broker accounts, secrets, API tokens, journal rows). One migration assigns all existing data to the owner made from
   `OCD_OWNER`. Tests: design test 2 on a populated database; a new table without `user_id` is caught by a schema test that
   lists every table. — `feat(ocd): users table and user_id on owned rows`

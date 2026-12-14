@@ -53,6 +53,7 @@ pub mod stats_registry;
 pub mod trading;
 pub mod trading_api;
 pub mod ui_bridge;
+pub mod users;
 pub mod webpush;
 pub mod wiring;
 pub mod ws;
