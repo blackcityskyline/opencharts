@@ -3192,5 +3192,12 @@ this step cleans the **current tree** and stops it from coming back.
   refuse with a named reason, never return silently empty fields. (3) the global `--lab` flag is refused outside a backtest run with a
   clear message. (4) the real-M1-across-DST fixture stays open and is recorded in `docs/spikes/history-sources.md` as needing a
   deeper source than cTrader (65.1); the H1 plus real M1 block that replaces it is named as a substitute wherever the claim is made.
-  Tests for 1-3 as stated. — `fix: close the 56.x leftovers`
+  (5) **Strengthen the future-poison test of 56.5** (found in review: the test strategy decides by a step counter, not by
+  prices, and the test compares only fills, so a host that leaked future prices would still pass). Use strategies whose
+  decisions depend on prices (a breakout on the previous close, a moving-average cross, a close-based trailing stop, an
+  ATR sizing, a calendar-aware one) and, for every cutoff k, compare **everything up to k**: intents, orders, fills, logs,
+  plots and the state snapshot, not only fills. Add a **leaky host variant** in the test file (it hands the strategy the
+  next step's price) and assert that the poison test **fails** on it: the test of the test. Add the same poison test for
+  the Stepper forming bar and the calendar `actual` value.
+  Tests for 1-3 and 5 as stated. — `fix: close the 56.x leftovers`
 
