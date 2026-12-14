@@ -2904,6 +2904,17 @@ building a second copy.** Order: after 61.5, before 61.6.
 - [ ] **61.17** Compare symbol: a second instrument over the chart normalised in percent from the first visible bar
   (not on Renko). Tests: both series start at 0% on the first visible bar, scrolling re-bases. —
   `feat(chart): compare symbol overlay`
+- [ ] **61.18** Chart grid leftovers found in review of 61.6-61.8 (owner confirmed all). (1) **Drawings are per symbol and shared by
+  every cell that shows that symbol**: a trendline drawn on the H1 cell appears on the M15 and M1 cells of the same symbol and
+  can be edited, moved and deleted from any of them, with one history entry and one store (no second copy); a cell on another
+  symbol shows that symbol's own drawings. `drawingsEditable` stays false only where no symbol is bound. Drawings keep their
+  `origin` tag. (2) The crosshair fan-out sends **time only** when the cells are on different symbols (a price from another
+  symbol is meaningless) and time plus price on the same symbol. (3) Layouts can be **renamed and deleted** from the command
+  palette and the layout menu; deleting the active layout falls back to the last single-chart layout. (4) Splitter drags are
+  **coalesced to one write per animation frame** and persisted on pointer-up; a 16-cell drag test in the browser reports frame
+  times or NOT MEASURED. Tests: a drawing made in one cell appears in the others of that symbol and not in other symbols,
+  undo restores it everywhere in one step; crosshair on different symbols carries no price; rename and delete; one store write
+  per frame during a drag. `ChartPanel.tsx` only at mounting points. — `feat(ui): grid cells share drawings per symbol`
 
 ## 63. Data providers: crypto without contracts, brokers on the owner's own account (planner, 2026-12-11)
 
