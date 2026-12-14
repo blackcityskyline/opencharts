@@ -1,8 +1,11 @@
 //! Password login and the session cookie (docs/BACKEND.md → Auth).
 //!
-//! One user, one password from `OCD_PASSWORD`. Sessions live in SQLite so a
-//! restart does not log every device out; the cookie is opaque and Secure, so
-//! the site must be used over HTTPS to stay logged in.
+//! Name and password against the `users` table (69.2): the password is an
+//! argon2id hash, the configured `OCD_PASSWORD` becomes the owner's hash at
+//! the first start, and every session carries its `user_id`. Omitting the
+//! name still logs the owner in, for a client written before 69.5. Sessions
+//! live in SQLite so a restart does not log every device out; the cookie is
+//! opaque and Secure, so the site must be used over HTTPS to stay logged in.
 
 use std::{
     collections::HashMap,
@@ -111,6 +114,9 @@ pub(crate) struct FailureWindow {
 
 #[derive(Deserialize, utoipa::ToSchema)]
 pub struct LoginRequest {
+    /// The account name; omitted means the owner (`OCD_OWNER`).
+    #[serde(default)]
+    pub name: Option<String>,
     pub password: String,
 }
 
@@ -125,6 +131,9 @@ pub struct AuthInfo {
     ip: Option<IpAddr>,
     /// 51.5: the agent id of a bearer token, so its audit rows name it.
     id: Option<String>,
+    /// 69.2: the user this request acts as. A session carries its login's
+    /// user; an open-network client resolves to the owner (29.3).
+    user_id: Option<i64>,
 }
 
 impl AuthInfo {
@@ -134,6 +143,7 @@ impl AuthInfo {
             kind: "session",
             ip: None,
             id: None,
+            user_id: None,
         }
     }
 
@@ -143,6 +153,7 @@ impl AuthInfo {
             kind: "network",
             ip: Some(ip),
             id: None,
+            user_id: None,
         }
     }
 
@@ -153,6 +164,7 @@ impl AuthInfo {
             kind: "token",
             ip: None,
             id: None,
+            user_id: None,
         }
     }
 
@@ -163,7 +175,13 @@ impl AuthInfo {
             kind: "token",
             ip: None,
             id: Some(id),
+            user_id: None,
         }
+    }
+
+    /// The user this request acts as (69.2), once admission has resolved it.
+    pub fn user_id(&self) -> Option<i64> {
+        self.user_id
     }
 
     /// 51.6: the row of a bearer token, so a trading route can load its mode.
@@ -273,11 +291,17 @@ pub async fn login(
         ApiError::new(
             StatusCode::BAD_REQUEST,
             "bad_request",
-            r#"expected {"password": "..."}"#,
+            r#"expected {"name": "...", "password": "..."}"#,
         )
     })?;
     let ip = request_ip(addr.ip(), &headers, &state.trusted_proxies);
     let now = now_seconds();
+    let name = body
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map_or_else(crate::sources::owner, str::to_owned);
 
     if is_locked(&state.failures, ip, now, FAILURE_WINDOW_SECONDS) {
         return Err(ApiError::new(
@@ -287,14 +311,17 @@ pub async fn login(
         ));
     }
 
-    if !constant_time_eq(body.password.as_bytes(), state.password.as_bytes()) {
+    let user_id = crate::users::authenticate(&state.pool, &name, &body.password, &state.password)
+        .await
+        .map_err(ApiError::internal)?;
+    let Some(user_id) = user_id else {
         record_failure(&state.failures, ip, now, FAILURE_WINDOW_SECONDS);
         return Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
             "unauthorized",
-            "wrong password",
+            "wrong name or password",
         ));
-    }
+    };
 
     state
         .failures
@@ -308,13 +335,16 @@ pub async fn login(
         .execute(&state.pool)
         .await
         .map_err(ApiError::internal)?;
-    sqlx::query("INSERT INTO sessions (token, created_at, expires_at) VALUES (?, ?, ?)")
-        .bind(&token)
-        .bind(now)
-        .bind(expires)
-        .execute(&state.pool)
-        .await
-        .map_err(ApiError::internal)?;
+    sqlx::query(
+        "INSERT INTO sessions (token, created_at, expires_at, user_id) VALUES (?, ?, ?, ?)",
+    )
+    .bind(&token)
+    .bind(now)
+    .bind(expires)
+    .bind(user_id)
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
 
     let cookie = format!(
         "{COOKIE}={token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age={SESSION_SECONDS}"
@@ -341,6 +371,9 @@ pub async fn me(Extension(auth): Extension<AuthInfo>) -> Json<serde_json::Value>
     let mut body = json!({ "ok": true, "auth": auth.kind });
     if let Some(ip) = auth.ip {
         body["ip"] = json!(ip.to_string());
+    }
+    if let Some(user_id) = auth.user_id {
+        body["user_id"] = json!(user_id);
     }
     Json(body)
 }
@@ -402,10 +435,24 @@ pub async fn require_session(
         .get::<ConnectInfo<SocketAddr>>()
         .map(|ConnectInfo(addr)| request_ip(addr.ip(), request.headers(), &state.trusted_proxies));
     if let Some(ip) = ip.filter(|ip| state.is_open(*ip)) {
+        // An open-network client acts as the owner (29.3): what is reachable
+        // with no cookie was reachable before users existed, and he owns it.
+        let owner_id = match state.owner_id {
+            Some(id) => Some(id),
+            None => crate::users::owner_id_by_name(&state.pool, &crate::sources::owner())
+                .await
+                .map_err(|error| {
+                    tracing::warn!("resolving the owner for an open-network client: {error}");
+                    error
+                })
+                .ok()
+                .flatten(),
+        };
         request.extensions_mut().insert(AuthInfo {
             kind: "network",
             ip: Some(ip),
             id: None,
+            user_id: owner_id,
         });
         return next.run(request).await;
     }
@@ -422,28 +469,47 @@ pub async fn require_session(
     let Some(token) = cookie_token(request.headers()) else {
         return ApiError::unauthorized().into_response();
     };
-    if let Err(error) = session_valid(&state, &token).await {
-        return error.into_response();
-    }
+    let user_id = match session_valid(&state, &token).await {
+        Ok(user_id) => user_id,
+        Err(error) => return error.into_response(),
+    };
+    // A session minted before 69.2 has no `user_id` yet; it belongs to the
+    // owner until its next login binds it (69.1 backfilled the rest).
+    let user_id = match user_id {
+        Some(id) => Some(id),
+        None => match state.owner_id {
+            Some(id) => Some(id),
+            None => crate::users::owner_id_by_name(&state.pool, &crate::sources::owner())
+                .await
+                .unwrap_or(None),
+        },
+    };
     request.extensions_mut().insert(SessionToken(token));
     request.extensions_mut().insert(AuthInfo {
         kind: "session",
         ip: None,
         id: None,
+        user_id,
     });
     next.run(request).await
 }
 
-/// The same check the middleware makes, for upgrades that bypass it (`/ws`).
-pub(crate) async fn session_valid(state: &AppState, token: &str) -> Result<(), ApiError> {
+/// The same check the middleware makes, for upgrades that bypass it (`/ws`):
+/// the session's user, if the row carries one yet.
+pub(crate) async fn session_valid(state: &AppState, token: &str) -> Result<Option<i64>, ApiError> {
     let now = now_seconds();
-    let expires = sqlx::query_scalar::<_, i64>("SELECT expires_at FROM sessions WHERE token = ?")
-        .bind(token)
-        .fetch_optional(&state.pool)
-        .await
-        .map_err(ApiError::internal)?;
-    match expires {
-        Some(expires) if expires > now => Ok(()),
+    let row: Option<(i64, Option<i64>, Option<i64>)> = sqlx::query_as(
+        "SELECT s.expires_at, s.user_id, u.disabled FROM sessions s \
+         LEFT JOIN users u ON u.id = s.user_id WHERE s.token = ?",
+    )
+    .bind(token)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    match row {
+        // A disabled user's standing session ends with the refusal; a legacy
+        // session with no user row yet joins as enabled.
+        Some((expires, user_id, disabled)) if expires > now && disabled != Some(1) => Ok(user_id),
         _ => Err(ApiError::unauthorized()),
     }
 }
@@ -482,7 +548,7 @@ pub(crate) fn record_failure(
 }
 
 /// Compare without an early exit, so response time does not reveal the prefix.
-fn constant_time_eq(given: &[u8], expected: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(given: &[u8], expected: &[u8]) -> bool {
     let mut diff = 0u8;
     for index in 0..given.len().max(expected.len()) {
         diff |= given.get(index).copied().unwrap_or(0) ^ expected.get(index).copied().unwrap_or(0);

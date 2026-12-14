@@ -175,6 +175,70 @@ async fn login_sets_a_session_cookie_and_guards_me() {
     assert_eq!(allowed.status(), StatusCode::OK);
 }
 
+async fn login_named(state: &AppState, name: &str, password: &str) -> Response {
+    call(
+        state,
+        request(
+            Method::POST,
+            "/api/login",
+            Some(json!({ "name": name, "password": password })),
+            None,
+        ),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_login_binds_the_session_to_its_user() {
+    let state = state().await;
+    let owner = ocd::sources::owner();
+    let response = login_named(&state, &owner, "secret").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let token = session_token(&response);
+
+    let (user_id,): (i64,) = sqlx::query_as("SELECT user_id FROM sessions WHERE token = ?")
+        .bind(&token)
+        .fetch_one(&state.pool)
+        .await
+        .expect("session row");
+    let (owner_id,): (i64,) = sqlx::query_as("SELECT id FROM users WHERE name = ?")
+        .bind(&owner)
+        .fetch_one(&state.pool)
+        .await
+        .expect("owner row");
+    assert_eq!(user_id, owner_id);
+
+    let me = call(&state, request(Method::GET, "/api/me", None, Some(&token))).await;
+    assert_eq!(me.status(), StatusCode::OK);
+    assert_eq!(json_body(me).await["user_id"], json!(owner_id));
+}
+
+#[tokio::test]
+async fn a_bound_hash_replaces_the_configured_password() {
+    let state = state().await;
+    // The stored hash, once bound, is the only password that proves the
+    // owner: the configured one stops working even though it still matches
+    // the process config.
+    ocd::users::bind_owner_password(&state.pool, &ocd::sources::owner(), "other-pass")
+        .await
+        .expect("bind");
+    assert_eq!(
+        login(&state, "secret").await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(login(&state, "other-pass").await.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn an_unknown_user_is_refused_like_a_wrong_password() {
+    let state = state().await;
+    let response = login_named(&state, "ghost", "secret").await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(response.headers().get(header::SET_COOKIE).is_none());
+    let body = json_body(response).await;
+    assert_eq!(body["error"]["code"], "unauthorized");
+}
+
 #[tokio::test]
 async fn logout_ends_the_session() {
     let state = state().await;

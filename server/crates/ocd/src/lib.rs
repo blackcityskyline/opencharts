@@ -142,6 +142,9 @@ pub struct AppState {
     /// do not build a read pool get the writer, which is one connection.
     read: SqlitePool,
     pub(crate) password: Arc<str>,
+    /// 69.2: the owner's row id, bound at startup. `None` in a test that never
+    /// bound one; admission then resolves the owner by name (auth.rs).
+    pub(crate) owner_id: Option<i64>,
     pub(crate) failures: Arc<Mutex<HashMap<IpAddr, FailureWindow>>>,
     interest: Interest,
     sources: Arc<Mutex<HashMap<SourceId, Arc<dyn MarketSource>>>>,
@@ -289,6 +292,7 @@ impl AppState {
             pool,
             read,
             password: password.into().into(),
+            owner_id: None,
             failures: Arc::new(Mutex::new(HashMap::new())),
             interest: Interest::default(),
             sources: Arc::new(Mutex::new(HashMap::new())),
@@ -368,6 +372,12 @@ impl AppState {
     /// keeps the writer, where a read is no worse than before 49.1.
     pub fn with_reader(mut self, read: SqlitePool) -> Self {
         self.read = read;
+        self
+    }
+
+    /// 69.2: the owner's user id, once startup has bound his password.
+    pub fn with_owner(mut self, owner_id: i64) -> Self {
+        self.owner_id = Some(owner_id);
         self
     }
 

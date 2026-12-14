@@ -83,7 +83,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             None
         }
     };
+    // 69.2: the configured password becomes the owner's hash, once. A bind
+    // failure is fatal: half-bound credentials must not serve logins.
+    let owner_id =
+        ocd::users::bind_owner_password(&pool, &ocd::sources::owner(), &config.password).await?;
     let state = AppState::new(pool.clone(), config.password.clone())
+        .with_owner(owner_id)
         .with_reader(pools.read)
         .with_archive(ocd::archive::BackfillConfig::from_env(&config))
         .with_sessions(config.sessions.clone())

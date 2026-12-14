@@ -3249,7 +3249,7 @@ the current `main` for what already exists and does only the missing part.
   configs, broker accounts, secrets, API tokens, journal rows). One migration assigns all existing data to the owner made from
   `OCD_OWNER`. Tests: design test 2 on a populated database; a new table without `user_id` is caught by a schema test that
   lists every table. — `feat(ocd): users table and user_id on owned rows`
-- [ ] **69.2** Login with name and password (argon2id, constant-time compare), sessions bound to `user_id`. The existing
+- [x] **69.2** Login with name and password (argon2id, constant-time compare), sessions bound to `user_id`. The existing
   password becomes the owner's password at the migration; the open-nets rule (29.3) keeps resolving to the owner. Rate limit
   on failed logins, named refusals. Tests: wrong password, locked after N failures, open-nets still works, session carries the
   user. — `feat(ocd): password login bound to a user`
