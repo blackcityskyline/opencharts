@@ -367,7 +367,7 @@ pub(crate) async fn submit(
         // status still comes before `on_tick`, so a paused account cannot fill
         // a resting order on the way to being refused.
         let lab = crate::lab::account(&state.pool, account).await?;
-        crate::lab::status(&lab).map_err(|breach| breach.api())?;
+        crate::lab::status(&lab).map_err(|breach| crate::lab::api(&breach))?;
         broker.set_symbol_spec(&symbol, spec);
         // 56.2: an account on a cost profile pays that profile's numbers for
         // this order. A profile that cannot be resolved refuses the order: a
@@ -454,7 +454,7 @@ pub(crate) async fn submit(
             "refused",
         )
         .await;
-        return Err(breach.api());
+        return Err(crate::lab::api(&breach));
     };
 
     let ack = match result {
@@ -596,10 +596,10 @@ pub async fn modify(
         }
         // A modify can raise a working order past `maxLots`; the same check
         // that guards `place` runs on the patched size (52.1).
-        crate::lab::status(&lab).map_err(|breach| breach.api())?;
+        crate::lab::status(&lab).map_err(|breach| crate::lab::api(&breach))?;
         if let (Some(symbol), Some(lots)) = (&symbol, body.lots) {
             crate::lab::check_intent(&lab, symbol, lots, crate::now_seconds())
-                .map_err(|breach| breach.api())?;
+                .map_err(|breach| crate::lab::api(&breach))?;
         }
         let patch = OrderPatch {
             price: body.price,

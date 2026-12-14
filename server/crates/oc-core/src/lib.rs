@@ -7,6 +7,7 @@ pub mod indicators;
 pub mod journal;
 pub mod journal_settings;
 pub mod journal_stats;
+pub mod lab;
 pub mod manage;
 pub mod sessions;
 pub mod sizing;
