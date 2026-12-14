@@ -3229,3 +3229,38 @@ this step cleans the **current tree** and stops it from coming back.
   class: held across a Wednesday, across a Friday, across a weekend, across a DST change of New York, a short that credits. The
   existing forex fixtures stay unchanged. Tests as stated. — `feat: swap rollover profile per symbol class`
 
+## 69. Accounts and synced settings (owner's request, 2026-12-14)
+
+Design: `docs/design/ACCOUNTS.md` (binding). Order matters: the schema and the gate first, clients after. Every step greps
+the current `main` for what already exists and does only the missing part.
+
+- [ ] **69.1** `users` table and `user_id` on every owned row (settings, drawings, templates, favorites, alerts, provider
+  configs, broker accounts, secrets, API tokens, journal rows). One migration assigns all existing data to the owner made from
+  `OCD_OWNER`. Tests: design test 2 on a populated database; a new table without `user_id` is caught by a schema test that
+  lists every table. — `feat(ocd): users table and user_id on owned rows`
+- [ ] **69.2** Login with name and password (argon2id, constant-time compare), sessions bound to `user_id`. The existing
+  password becomes the owner's password at the migration; the open-nets rule (29.3) keeps resolving to the owner. Rate limit
+  on failed logins, named refusals. Tests: wrong password, locked after N failures, open-nets still works, session carries the
+  user. — `feat(ocd): password login bound to a user`
+- [ ] **69.3** One admission layer resolves session, API token and MCP token to `user_id`; every handler scopes its query by
+  it. Extend the route-table test of 51.12 with a second user: design tests 1 and 4 on every route. Fix every route that fails.
+  — `fix(ocd): scope every route by user`
+- [ ] **69.4** Settings store: `/api/settings`, `/api/settings/:ns`, `rev` and `409 stale_rev`, size cap, namespace list. Tests
+  3 and 6. — `feat(ocd): synced settings documents`
+- [ ] **69.5** The web client reads and writes layouts (61.7/61.8), hotkeys (61.5), panels, themes and favorites through the
+  settings API, with `localStorage` as cache and a one-time import of existing local values. Tests: import happens once, an
+  offline start renders from the cache, a stale `rev` merges per key. `ChartPanel.tsx` only at mounting points.
+  — `feat(ui): settings follow the account`
+- [ ] **69.6** Drawings, drawing templates and alert definitions per user and synced the same way (check what is already
+  server-side and do only the rest). Test: a drawing made on one client appears on another after the event. — `feat: drawings
+  and templates follow the account`
+- [ ] **69.7** Data providers and broker accounts per user with the encrypted store keyed per user (design test 5); the UI of
+  63.x writes through it. A broker password or token is never in a settings document. — `feat(ocd): providers and broker
+  accounts belong to a user`
+- [ ] **69.8** Live sync: `settings.changed {ns, rev}` on `/ws`, a device fetches the document on the event and on start.
+  Test: two clients converge; a client that was closed catches up. — `feat: settings sync between devices`
+- [ ] **69.9** Account screen in Settings: name, password change, PIN change, list and revoke sessions and devices, export
+  my data (settings and journal, never secrets). Tests per action, revoke ends the session at once. — `feat(ui): account screen`
+- [ ] **69.10** Multi-user mode behind `OCD_MULTI_USER` (registration or invites, roles, quotas). **Blocked until the owner
+  decides**; do not start. — `> blocked: owner decision`
+
