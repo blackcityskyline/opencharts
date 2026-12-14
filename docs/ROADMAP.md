@@ -3003,7 +3003,7 @@ and let the chart and the backtest read both through one reader with an honest s
 4. **Budget.** The exchange-data vendor charges by usage; every request is priced before it runs and capped.
 Databento is postponed until the owner has a payment card; steps 65.4 and 65.6 are written now and marked blocked.
 
-- [ ] **65.1** Spike, report only (replaces the report of 60.1): **sources, terms, depth, size and price**. For the
+- [x] **65.1** Spike, report only (replaces the report of 60.1): **sources, terms, depth, size and price**. For the
   over-the-counter archive of Dukascopy (instruments the owner needs: EURUSD, GBPUSD, USDJPY, gold, silver, the US index
   CFDs, DAX, and what crypto exists; ticks and minutes, depth per instrument, file format, request limits, what its terms
   say about private use and storage, which side is quoted) and for Databento CME Globex data (instruments NQ, ES, YM,
