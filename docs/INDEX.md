@@ -38,12 +38,11 @@ Updated 2026-12-11. Read this first; everything else is linked from here.
 | 66 | outbound proxy support: profiles, one connection factory, tunnelled cTrader, failure policy | written, early (after 53, before 63) |
 | 62 | automations: rules (trigger, conditions, actions), dry run first, runtime, API and MCP, simulation | written, after M1 |
 | 57 | real cTrader orders, reconciliation, copy, exposure | after milestone M1 |
+| design | `docs/design/STRATEGY_API.md`: binding design of the strategy API (56.5) | written 2026-12-13 |
+| 67 | crate boundaries: guard, inventory, batches of moves into `oc-core` | written, after 56.12, before section 57+ |
 
 ## Milestone M1 ("Lab")
 
 Chart tools without bugs; data providers set up in the UI; a full backtest mode with AI; working MCP and API;
 trade logging and archiving of demo and paper accounts; notifications; fast trade management with hotkeys;
 backups and the first test round. Real trading, prop-firm rule monitoring and the owner's own strategy detectors come after.
-| design | `docs/design/STRATEGY_API.md`: binding design of the strategy API (56.5) | written 2026-12-13 |
-
-| 67 | crate boundaries: guard, inventory, batches of moves into `oc-core` | written, after 56.12, before section 57+ |
