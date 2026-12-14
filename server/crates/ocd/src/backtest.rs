@@ -946,6 +946,38 @@ mod tests {
         assert_eq!(report["fills"][0]["lots"], json!(0.1));
     }
 
+    /// 56.13: `docs/design/STRATEGY_API.md` test 10. The fixture is the one
+    /// `src/__tests__/strategy-host-parity.test.ts` runs through the browser's
+    /// own `runStrategy`; both hosts must agree with it, so a change to either
+    /// side of the seam fails here or there.
+    #[test]
+    fn the_server_host_agrees_with_the_parity_fixture() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../../fixtures/strategy-parity.json"))
+                .expect("fixture");
+        let job = JobRequest {
+            source: fixture["source"].as_str().expect("source").to_owned(),
+            config: fixture["config"].clone(),
+        };
+        let total = fixture["config"]["steps"].as_array().expect("steps").len() as u32;
+        let (report, cancelled) = evaluate(
+            &job,
+            total,
+            Arc::new(Signals::default()),
+            &IndicatorCache::default(),
+            DEFAULT_MEMORY_CAP,
+        )
+        .expect("host run");
+        assert!(!cancelled);
+        assert_eq!(report["ok"], json!(true), "{}", report["error"]);
+        assert_eq!(report["fills"], fixture["expected"]["fills"]);
+        assert_eq!(report["refusals"], fixture["expected"]["refusals"]);
+        assert_eq!(
+            report["account"]["positions"],
+            fixture["expected"]["positions"]
+        );
+    }
+
     #[test]
     fn a_cancel_lands_inside_the_run_and_keeps_the_report() {
         // Long enough that the watcher thread is scheduled under a loaded test

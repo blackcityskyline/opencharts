@@ -30,6 +30,12 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // 56.13: `--lab` belongs to `backtest run` alone. A global flag that every
+    // other command silently ignored read as if it did something.
+    if args.iter().any(|arg| arg == "--lab") && args.first().map(String::as_str) != Some("backtest")
+    {
+        return Err(format!("--lab belongs to `backtest run` only\n{}", usage()));
+    }
     match args.first().map(String::as_str) {
         Some("run") => command(&args[1..]),
         Some("batch") => batch(&args[1..]),

@@ -1,0 +1,138 @@
+{
+  "note": "The same source and steps must give the same fills, refusals and open position in the browser host and in server/assets/strategy-host.js (ROADMAP 56.13). Regenerate only when the SDK changes on purpose: node scripts/bundle-strategy-host.mjs then re-run this file through the host.",
+  "source": "// One fixture for the browser/server parity test of docs/design/STRATEGY_API.md test 10 (56.13).\n// It opens once with a stop and asks for an impossible size, so a run has both a fill and a\n// named refusal to compare; the same source and the same steps must give both hosts the same.\nstrategy({\n  id: \"parity.open-once\",\n  name: \"parity.open-once\",\n  init(c) { c.state.n = 0; },\n  onStep(c) {\n    c.state.n += 1;\n    if (c.state.n === 1) c.order({ side: \"long\", type: \"market\", size: 0.5, stop: 1.095, tag: \"entry\" });\n    if (c.state.n === 4) c.order({ side: \"long\", type: \"market\", size: 5000, tag: \"too-big\" });\n  },\n});",
+  "config": {
+    "symbol": "EURUSD",
+    "stepSeconds": 60,
+    "anchor": "calendar_day",
+    "steps": [
+      {
+        "time": 1700000040,
+        "open": 1.1,
+        "high": 1.101,
+        "low": 1.099,
+        "close": 1.1,
+        "volume": 1
+      },
+      {
+        "time": 1700000100,
+        "open": 1.1005,
+        "high": 1.102,
+        "low": 1.0995,
+        "close": 1.101,
+        "volume": 1
+      },
+      {
+        "time": 1700000160,
+        "open": 1.101,
+        "high": 1.106,
+        "low": 1.099,
+        "close": 1.105,
+        "volume": 1
+      },
+      {
+        "time": 1700000220,
+        "open": 1.105,
+        "high": 1.107,
+        "low": 1.104,
+        "close": 1.106,
+        "volume": 1
+      },
+      {
+        "time": 1700000280,
+        "open": 1.106,
+        "high": 1.1065,
+        "low": 1.103,
+        "close": 1.104,
+        "volume": 1
+      },
+      {
+        "time": 1700000340,
+        "open": 1.104,
+        "high": 1.105,
+        "low": 1.101,
+        "close": 1.102,
+        "volume": 1
+      },
+      {
+        "time": 1700000400,
+        "open": 1.102,
+        "high": 1.103,
+        "low": 1.1,
+        "close": 1.101,
+        "volume": 1
+      },
+      {
+        "time": 1700000460,
+        "open": 1.101,
+        "high": 1.102,
+        "low": 1.099,
+        "close": 1.1,
+        "volume": 1
+      },
+      {
+        "time": 1700000520,
+        "open": 1.1,
+        "high": 1.101,
+        "low": 1.098,
+        "close": 1.099,
+        "volume": 1
+      },
+      {
+        "time": 1700000580,
+        "open": 1.099,
+        "high": 1.1,
+        "low": 1.097,
+        "close": 1.098,
+        "volume": 1
+      }
+    ],
+    "spec": {
+      "tickSize": 0.0001,
+      "tickValue": 10,
+      "lotStep": 0.01,
+      "minLot": 0.01,
+      "maxLot": 100,
+      "contractSize": 100000,
+      "base": "EUR",
+      "quote": "USD",
+      "accountCurrency": "USD"
+    },
+    "account": {
+      "status": "active",
+      "equity": 10000,
+      "balance": 10000,
+      "marginUsed": 0,
+      "positions": [],
+      "orders": [],
+      "dayResult": 0
+    },
+    "seed": 1
+  },
+  "expected": {
+    "fills": [
+      {
+        "time": 1700000100,
+        "orderId": "o1",
+        "positionId": "p1",
+        "price": 1.1005,
+        "lots": 0.5
+      }
+    ],
+    "refusals": {
+      "symbol_spec": 1
+    },
+    "positions": [
+      {
+        "id": "p1",
+        "symbol": "EURUSD",
+        "side": "long",
+        "lots": 0.5,
+        "entry": 1.1005,
+        "stop": 1.095,
+        "openedAt": 1700000100,
+        "tag": "entry"
+      }
+    ]
+  }
+}

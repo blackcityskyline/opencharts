@@ -416,21 +416,15 @@ pub fn trade_results(run: &Value) -> Vec<oc_core::journal_stats::TradeResult> {
 /// The 56.9 report: the stats engine over the run's trades, the same numbers
 /// grouped by session, hour and weekday (UTC, because a run has no account
 /// timezone), and the trade list with MAE/MFE where the port kept them.
-pub fn report(run: &Value) -> Value {
+pub fn report(run: &Value) -> Result<Value, String> {
     // Money needs the contract the record declared. A record that never named
-    // one gets no confident gross/net/R invented for it.
+    // one is refused by name (56.13): a report-shaped answer with an empty
+    // stats object would be read as a losing run, not as a missing contract.
     let Some(contract) = run["config"]["spec"]["contractSize"].as_f64() else {
-        return json!({
-            "run": run["id"],
-            "strategy": run["strategy"],
-            "symbol": run["symbol"],
-            "resultHash": run["resultHash"],
-            "trials": run["trials"],
-            "error": "the record does not declare spec.contractSize",
-            "stats": Value::Null,
-            "groups": { "session": [], "hour": [], "weekday": [] },
-            "trades": [],
-        });
+        return Err(
+            "the record does not declare config.spec.contractSize, so its gross, net and R cannot be computed"
+                .to_owned(),
+        );
     };
     let trades = trade_results(run);
     let stats = oc_core::journal_stats::summarize(&trades);
@@ -494,7 +488,7 @@ pub fn report(run: &Value) -> Value {
                 .collect()
         })
         .unwrap_or_default();
-    json!({
+    Ok(json!({
         "run": run["id"],
         "strategy": run["strategy"],
         "symbol": run["symbol"],
@@ -503,7 +497,7 @@ pub fn report(run: &Value) -> Value {
         "stats": stats,
         "groups": { "session": group(by_session), "hour": group(by_hour), "weekday": group(by_weekday) },
         "trades": list,
-    })
+    }))
 }
 
 /// `GET /api/backtest/runs/{id}/report`: the report of 56.9 over one record.
@@ -511,13 +505,14 @@ pub async fn report_route(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Result<axum::Json<Value>, crate::auth::ApiError> {
-    state
-        .lab()
-        .get(&id)
-        .map(|run| axum::Json(report(&run)))
-        .ok_or_else(|| {
-            crate::auth::ApiError::new(axum::http::StatusCode::NOT_FOUND, "no_run", "unknown run")
-        })
+    let run = state.lab().get(&id).ok_or_else(|| {
+        crate::auth::ApiError::new(axum::http::StatusCode::NOT_FOUND, "no_run", "unknown run")
+    })?;
+    // 56.13: a record without a contract size is refused by name, so a client
+    // shows the reason instead of an empty report.
+    report(&run).map(axum::Json).map_err(|reason| {
+        crate::auth::ApiError::new(axum::http::StatusCode::CONFLICT, "no_contract_size", reason)
+    })
 }
 
 /// `GET /api/backtest/runs`: every recorded experiment, newest first.
@@ -748,6 +743,7 @@ mod tests {
                 "symbol": "EURUSD",
                 "stepSeconds": 60,
                 "steps": [{ "time": 1_700_000_040, "open": 1.1, "high": 1.1, "low": 1.1, "close": 1.1, "volume": 1.0 }],
+                "spec": { "tickSize": 0.0001, "contractSize": 100_000.0 },
             }),
         }
     }
@@ -828,7 +824,7 @@ mod tests {
             ],
         });
         let engine = oc_core::journal_stats::summarize(&trade_results(&run));
-        let report = report(&run);
+        let report = report(&run).expect("the record declares a contract");
         assert_eq!(report["stats"], serde_json::to_value(&engine).unwrap());
         assert_eq!(engine.count, 3);
         assert_eq!(engine.wins, 2);
@@ -868,7 +864,7 @@ mod tests {
         let run = store.get(&id).unwrap();
         assert_eq!(run["trials"], json!(3), "the record keeps the sweep size");
         assert_eq!(
-            report(&run)["trials"],
+            report(&run).expect("report")["trials"],
             json!(3),
             "every report prints how many parameter sets were tried"
         );
@@ -894,6 +890,23 @@ mod tests {
             .expect("the copied repository still commits");
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(&copy);
+    }
+
+    #[test]
+    fn a_record_without_a_contract_size_is_refused_by_name() {
+        // 56.13: an older record may predate `spec.contractSize`. Its money
+        // cannot be invented, and an empty stats object would read as a losing
+        // run, so the report refuses and says which field is missing.
+        let run = json!({
+            "id": "run-old",
+            "config": { "spec": { "tickSize": 0.00001 } },
+            "trades": [
+                { "symbol": "EURUSD", "side": "long", "lots": 0.5, "entry": 1.1, "exit": 1.106,
+                  "openedAt": 1_700_000_000, "closedAt": 1_700_000_600 },
+            ],
+        });
+        let error = report(&run).expect_err("no contract size, no report");
+        assert!(error.contains("spec.contractSize"), "{error}");
     }
 
     fn job_hash(source: &str) -> String {

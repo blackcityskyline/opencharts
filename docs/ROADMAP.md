@@ -2350,7 +2350,8 @@ honestly; every run is a reproducible record. Indicators and strategies are writ
   M1 fixture of one week of EURUSD across a DST change gives H4 and D1 bars equal to the `ctrader:EURUSD` H4 and D1
   bars of the real-response fixtures (open, high, low, close within one tick); a futures-day and a utc-day fixture each
   produce their own buckets; a weekend does not create an empty bar. The DST week replays from H1 because the demo venue
-  keeps only ~30 days of M1; a separate real-M1 block pins the minute path. — `fix(oc-core): calendar-anchored buckets for the stepper`
+  keeps only ~30 days of M1; a separate real-M1 block pins the minute path. The real M1-across-DST fixture stays open and
+  is recorded as a gap in `docs/spikes/history-sources.md` (56.13) as needing a deeper source than cTrader (65.1). — `fix(oc-core): calendar-anchored buckets for the stepper`
 - [x] **56.5** (**design: `docs/design/STRATEGY_API.md`, binding; read it first**) Strategy API on the SDK, one API for backtest, lab and live: `onStep(ctx)` /
   `onBarClose(ctx)`, orders (market, limit, stop, stop-limit, OCO), stop, take, partials,
   break-even, trailing, time exit, sizing by risk percent via the sizing function of 35.x, access
@@ -3190,7 +3191,7 @@ this step cleans the **current tree** and stops it from coming back.
   missing from the table and on any route that accepts a bearer token without `admitted`. Tests: a token whose quota is exhausted
   gets the quota error on an old REST route as well as on MCP; a token without `trade` is refused on every money route; an agent
   token on an `owner_session` route is refused; the audit has one row per admitted call. — `fix(ocd): admit every route through the agent gate`
-- [ ] **56.13** Leftovers of 56.5, 56.11 and 56.12 named in the report. (1) The browser/server parity test of
+- [x] **56.13** Leftovers of 56.5, 56.11 and 56.12 named in the report. (1) The browser/server parity test of
   `docs/design/STRATEGY_API.md` test 10: the same strategy source gives the same trades in the browser host and in the server runner
   on one fixture. (2) `report()` for a record without a contract size must either compute gross, net and R from the symbol spec or
   refuse with a named reason, never return silently empty fields. (3) the global `--lab` flag is refused outside a backtest run with a

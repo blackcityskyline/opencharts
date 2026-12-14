@@ -118,3 +118,21 @@ fn the_laptop_and_the_box_produce_the_same_result_hash() {
 fn path(path: &Path) -> &str {
     path.to_str().expect("utf-8 path")
 }
+
+#[test]
+fn lab_is_refused_outside_a_backtest_run() {
+    // 56.13: `--lab` used to be accepted by every command and ignored by all
+    // but one, which reads as if the local repository had been used.
+    let dir = scratch("lab-flag");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ocd-cli"))
+        .args(["run", "--cmd", "health", "--lab", path(&dir)])
+        .output()
+        .expect("run the CLI");
+    assert!(!output.status.success(), "--lab is not a `run` option");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("`backtest run`"),
+        "the refusal names where --lab belongs: {stderr}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

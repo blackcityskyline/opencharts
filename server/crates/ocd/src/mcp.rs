@@ -637,11 +637,17 @@ async fn experiments_compare(state: &AppState, args: &Value) -> Result<Value, Ap
         if let Some(object) = value.as_object_mut() {
             object.remove("trades");
         }
-        let mut report = crate::experiments::report(&run);
-        if let Some(object) = report.as_object_mut() {
-            object.remove("trades");
-        }
-        value["report"] = report;
+        // A record without a contract size has no computable money (56.13):
+        // the entry carries the named reason instead of an empty report.
+        value["report"] = match crate::experiments::report(&run) {
+            Ok(mut report) => {
+                if let Some(object) = report.as_object_mut() {
+                    object.remove("trades");
+                }
+                report
+            }
+            Err(reason) => json!({ "error": reason }),
+        };
         runs.push(value);
     }
     Ok(json!({ "runs": runs }))
