@@ -22,3 +22,6 @@ scripts/agent-loop/config.env
 server/target/
 server/spikes/quickjs/target/
 server/spikes/quickjs/bundle.js
+
+# closed research material stays outside the repo (see ~/research/private)
+research/private/
