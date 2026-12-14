@@ -511,7 +511,7 @@ async fn an_agent_token_cannot_read_or_approve_its_own_draft() {
         let response = call(&state, request).await;
         assert_eq!(
             response.status(),
-            StatusCode::UNAUTHORIZED,
+            StatusCode::FORBIDDEN,
             "{uri}: {:?}",
             body(response).await
         );

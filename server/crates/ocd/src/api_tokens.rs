@@ -14,7 +14,7 @@
 //! cookie alone cannot mint one.
 
 use axum::{
-    extract::{Path, Request, State},
+    extract::{MatchedPath, Path, Request, State},
     http::{header, HeaderMap, Method, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -42,6 +42,33 @@ fn bad(message: impl Into<String>) -> ApiError {
 
 fn forbidden(code: &'static str, message: &'static str) -> ApiError {
     ApiError::new(StatusCode::FORBIDDEN, code, message)
+}
+
+/// One row for a refusal that already took a quota slot (51.12). The actor is
+/// the agent, so a spent quota is visible in the audit log, not only in the
+/// token's counters.
+async fn refuse_call(
+    state: &AppState,
+    token: &TokenRow,
+    method: &Method,
+    path: &str,
+    scope: &str,
+    error: ApiError,
+) -> Response {
+    let (code, _, _) = error.parts();
+    if let Err(write) = audit::record(
+        &state.pool,
+        &crate::agents::actor(&token.id),
+        "api.call",
+        None,
+        json!({ "method": method.as_str(), "path": path, "scope": scope, "refused": code }),
+        "refused",
+    )
+    .await
+    {
+        tracing::warn!("audit write failed for api.call: {write}");
+    }
+    error.into_response()
 }
 
 fn unauthorized() -> ApiError {
@@ -551,7 +578,7 @@ pub async fn revoke(
 /// The scope a route class needs. Reads are `read`; kv writes are `journal`;
 /// everything else (trading, order routes to come) is `trade`. `path` is the
 /// route inside the `/api` nest, so it starts with `/kv`, not `/api/kv`.
-pub(crate) fn required_scope(method: &Method, path: &str) -> &'static str {
+pub fn required_scope(method: &Method, path: &str) -> &'static str {
     if path.starts_with("/trading") {
         "trade"
     } else if path.starts_with("/backtest") {
@@ -636,6 +663,24 @@ pub async fn require(State(state): State<AppState>, mut request: Request, next: 
         Ok(None) => return unauthorized().into_response(),
         Err(error) => return ApiError::internal(error).into_response(),
     };
+    // 51.12: the table in `openapi` says how the route is gated. A token may
+    // not use a route that is meant for the owner at the keyboard, whatever
+    // scope it carries. Checked after the lookup, so a revoked token is told
+    // `invalid_token` and learns nothing about the route class.
+    let matched = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|path| path.as_str().to_owned());
+    let access = matched
+        .as_deref()
+        .and_then(|path| crate::openapi::access_of(request.method(), path));
+    if access == Some(crate::openapi::Access::OwnerSession) {
+        return forbidden(
+            "session_required",
+            "only a password session may use this route",
+        )
+        .into_response();
+    }
     let scope = required_scope(request.method(), request.uri().path());
     // Reading the journal is allowed with either scope; every other route
     // needs the scope it names.
@@ -659,14 +704,40 @@ pub async fn require(State(state): State<AppState>, mut request: Request, next: 
     request
         .extensions_mut()
         .insert(AuthInfo::api_token_named(token.id.clone()));
+    // 51.12: every admitted call takes one slot of the token's per-minute
+    // limit and daily quota, whichever REST route it is. Before this, only the
+    // MCP surface counted.
+    if let Err(error) = crate::agents::admit(&state, &token).await {
+        return error.into_response();
+    }
+    // The nest strips `/api`; the log, nginx and the client all see it.
+    let method = request.method().clone();
+    let path = request
+        .extensions()
+        .get::<axum::extract::OriginalUri>()
+        .map(|uri| uri.0.path().to_owned())
+        .unwrap_or_else(|| request.uri().path().to_owned());
+    let actor = crate::agents::actor(&token.id);
     if scope == "trade" {
         request.extensions_mut().insert(TokenPolicy {
             max_lots: token.max_lots,
             symbols: token.symbols.clone(),
         });
+        // 51.12: a refusal here already took its quota slot, so it leaves a
+        // row; otherwise a spent quota is the only trace an agent ever sees.
         match trading::kill_switch(&state).await {
             Ok(false) => {}
-            Ok(true) => return forbidden("kill_switch", "the kill switch is on").into_response(),
+            Ok(true) => {
+                return refuse_call(
+                    &state,
+                    &token,
+                    &method,
+                    &path,
+                    scope,
+                    forbidden("kill_switch", "the kill switch is on"),
+                )
+                .await;
+            }
             Err(error) => return error.into_response(),
         }
         let account = request
@@ -675,13 +746,28 @@ pub async fn require(State(state): State<AppState>, mut request: Request, next: 
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
         let Some(account) = account else {
-            return forbidden("account_required", "X-OCD-Account is required").into_response();
+            return refuse_call(
+                &state,
+                &token,
+                &method,
+                &path,
+                scope,
+                forbidden("account_required", "X-OCD-Account is required"),
+            )
+            .await;
         };
         match trading::account_enabled(&state, &account).await {
             Ok(true) => {}
             Ok(false) => {
-                return forbidden("account_disabled", "trading is disabled for this account")
-                    .into_response()
+                return refuse_call(
+                    &state,
+                    &token,
+                    &method,
+                    &path,
+                    scope,
+                    forbidden("account_disabled", "trading is disabled for this account"),
+                )
+                .await;
             }
             Err(error) => return error.into_response(),
         }
@@ -695,7 +781,25 @@ pub async fn require(State(state): State<AppState>, mut request: Request, next: 
     {
         return ApiError::internal(error).into_response();
     }
-    next.run(request).await
+    let response = next.run(request).await;
+    // One row per admitted call, with the status the route returned (51.12).
+    if let Err(error) = audit::record(
+        &state.pool,
+        &actor,
+        "api.call",
+        None,
+        json!({ "method": method.as_str(), "path": path, "scope": scope }),
+        if response.status().is_success() {
+            "ok"
+        } else {
+            "error"
+        },
+    )
+    .await
+    {
+        tracing::warn!("audit write failed for api.call: {error}");
+    }
+    response
 }
 
 #[cfg(test)]

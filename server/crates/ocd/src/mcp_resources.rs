@@ -782,6 +782,24 @@ pub(crate) async fn stream(State(state): State<AppState>, headers: HeaderMap) ->
                 .into_response();
         }
     };
+    // 51.12: the stream is an admitted call too — one slot of the rate limit
+    // and the daily quota, and one audit row — or the class in `openapi` is a
+    // claim the router does not keep.
+    if let Err(error) = crate::agents::admit(&state, &token).await {
+        return error.into_response();
+    }
+    if let Err(error) = crate::audit::record(
+        &state.pool,
+        &crate::agents::actor(&token.id),
+        "api.call",
+        None,
+        json!({ "method": "GET", "path": "/mcp", "scope": "read", "stream": true }),
+        "ok",
+    )
+    .await
+    {
+        tracing::warn!("audit write failed for the mcp stream: {error}");
+    }
     let hub = state.resources.clone();
     let token_id = token.id;
     let receiver = hub.receiver();

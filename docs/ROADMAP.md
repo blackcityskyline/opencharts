@@ -3183,7 +3183,7 @@ this step cleans the **current tree** and stops it from coming back.
 
 ## 51 and 56 (follow-ups from the 61.x report, 2026-12-14)
 
-- [ ] **51.12** Every route is admitted. The agent's report says pre-existing `/api` routes bypass `agents::admit` (quotas, mode,
+- [x] **51.12** Every route is admitted. The agent's report says pre-existing `/api` routes bypass `agents::admit` (quotas, mode,
   scope, audit), so an agent token could use the old REST surface without the limits MCP has. Build a table of every route the
   router serves and classify each as `public` (health, login), `owner_session` (only the logged-in owner's cookie works, no token),
   or `admitted` (goes through `agents::admit` with its scope, quota and audit row). A test walks the real router, fails on any route

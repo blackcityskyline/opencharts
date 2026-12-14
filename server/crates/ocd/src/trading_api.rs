@@ -806,7 +806,13 @@ pub async fn positions(
 fn session_only(auth: Option<&AuthInfo>) -> Result<(), ApiError> {
     match auth {
         Some(info) if info.is_session() => Ok(()),
-        _ => Err(ApiError::unauthorized()),
+        // 51.12: the same refusal the route table gives before the handler:
+        // the draft's human gate is never an agent, whatever its scope.
+        _ => Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "session_required",
+            "only a password session may use this route",
+        )),
     }
 }
 

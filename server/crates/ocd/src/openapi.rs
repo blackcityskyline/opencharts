@@ -12,7 +12,8 @@
 //! already the source of truth and `utoipa-axum` would want a second, parallel
 //! router.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::OnceLock;
 
 use axum::{
     extract::{DefaultBodyLimit, Json},
@@ -30,10 +31,27 @@ use crate::{
     trading_api, ui_bridge, webpush, ws, AppState,
 };
 
+/// How a route is gated (docs/ROADMAP.md → 51.12).
+///
+/// `Public` needs no bearer: health, login, the document, the socket, and MCP,
+/// which authenticates per tool. `OwnerSession` refuses a bearer token outright
+/// — token management, proxies, cost profiles, draft confirmation. `Admitted`
+/// is every other protected route: a bearer token goes through
+/// `agents::admit` (scope, rate limit, daily quota) and each call is audited.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    Public,
+    OwnerSession,
+    Admitted,
+}
+
 pub struct ApiRoute {
     pub method: Method,
     /// Relative to `/api` for protected routes; absolute for public ones.
     pub path: &'static str,
+    /// The gate this route is behind. `public` below says where it is mounted;
+    /// MCP is mounted public and gates itself per tool.
+    pub access: Access,
     pub mount: fn() -> MethodRouter<AppState>,
     pub summary: &'static str,
     pub query: &'static [&'static str],
@@ -48,6 +66,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/logout",
+            access: Access::OwnerSession,
             mount: || post(auth::logout),
             summary: "End the current session",
             query: &[],
@@ -57,6 +76,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/me",
+            access: Access::Admitted,
             mount: || get(auth::me),
             summary: "Who the request authenticated as",
             query: &[],
@@ -66,6 +86,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/kv",
+            access: Access::Admitted,
             mount: || get(kv::list),
             summary: "List key-value entries",
             query: &["prefix"],
@@ -75,6 +96,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/kv/{key}",
+            access: Access::Admitted,
             mount: || get(kv::get),
             summary: "Read one key-value entry",
             query: &[],
@@ -84,6 +106,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::PUT,
             path: "/kv/{key}",
+            access: Access::Admitted,
             mount: || put(kv::put),
             summary: "Write a key-value entry",
             query: &[],
@@ -93,6 +116,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::DELETE,
             path: "/kv/{key}",
+            access: Access::Admitted,
             mount: || delete(kv::delete),
             summary: "Delete a key-value entry",
             query: &[],
@@ -102,6 +126,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/sources",
+            access: Access::Admitted,
             mount: || get(sources::list),
             summary: "List data sources",
             query: &[],
@@ -111,6 +136,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/sources/kinds",
+            access: Access::Admitted,
             mount: || get(sources::kinds),
             summary: "Source kinds and their fields",
             query: &[],
@@ -120,6 +146,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/sources",
+            access: Access::Admitted,
             mount: || post(sources::create),
             summary: "Add a data source",
             query: &[],
@@ -129,6 +156,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::PATCH,
             path: "/sources/{id}",
+            access: Access::Admitted,
             mount: || patch(sources::patch),
             summary: "Change or re-key a data source",
             query: &[],
@@ -138,6 +166,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::DELETE,
             path: "/sources/{id}",
+            access: Access::Admitted,
             mount: || delete(sources::remove),
             summary: "Delete a data source",
             query: &[],
@@ -147,6 +176,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/sources/{id}/test",
+            access: Access::Admitted,
             mount: || post(sources::test),
             summary: "Test a data source",
             query: &[],
@@ -156,6 +186,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/proxies",
+            access: Access::Admitted,
             mount: || get(proxies::list),
             summary: "List outbound proxy profiles",
             query: &[],
@@ -165,6 +196,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/proxies",
+            access: Access::OwnerSession,
             mount: || post(proxies::create),
             summary: "Add a proxy profile",
             query: &[],
@@ -174,6 +206,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::PATCH,
             path: "/proxies/{id}",
+            access: Access::OwnerSession,
             mount: || patch(proxies::patch),
             summary: "Change a proxy profile or its password",
             query: &[],
@@ -183,6 +216,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::DELETE,
             path: "/proxies/{id}",
+            access: Access::OwnerSession,
             mount: || delete(proxies::remove),
             summary: "Delete a proxy profile",
             query: &[],
@@ -192,6 +226,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/proxies/{id}/test",
+            access: Access::OwnerSession,
             mount: || post(proxies::test),
             summary: "Test a proxy against a target host",
             query: &[],
@@ -201,6 +236,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/costs/profiles",
+            access: Access::Admitted,
             mount: || get(costs::list),
             summary: "List cost profiles",
             query: &[],
@@ -210,6 +246,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/costs/profiles",
+            access: Access::OwnerSession,
             mount: || post(costs::create),
             summary: "Add a cost profile",
             query: &[],
@@ -219,6 +256,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::PATCH,
             path: "/costs/profiles/{id}",
+            access: Access::OwnerSession,
             mount: || patch(costs::patch),
             summary: "Change a cost profile's name, notes or rules",
             query: &[],
@@ -228,6 +266,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::DELETE,
             path: "/costs/profiles/{id}",
+            access: Access::OwnerSession,
             mount: || delete(costs::remove),
             summary: "Delete an unused cost profile",
             query: &[],
@@ -237,6 +276,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/costs/spread",
+            access: Access::Admitted,
             mount: || get(costs::spread),
             summary: "What one decision costs now, and where the number came from",
             query: &["symbol", "profile", "at"],
@@ -246,6 +286,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/costs/stats",
+            access: Access::Admitted,
             mount: || get(costs::stats),
             summary: "Median and p90 recorded spreads per condition",
             query: &["symbol", "from", "to"],
@@ -255,6 +296,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/costs/coverage",
+            access: Access::Admitted,
             mount: || get(costs::coverage_handler),
             summary: "Recorded / profile / default share of one symbol's period",
             query: &["symbol", "from", "to", "profile"],
@@ -264,6 +306,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/accounts",
+            access: Access::Admitted,
             mount: || get(accounts::list),
             summary: "List broker accounts",
             query: &[],
@@ -273,6 +316,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/accounts",
+            access: Access::Admitted,
             mount: || post(accounts::create),
             summary: "Create a broker account",
             query: &[],
@@ -282,6 +326,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/accounts/{id}",
+            access: Access::Admitted,
             mount: || get(accounts::get_one),
             summary: "Read one broker account",
             query: &[],
@@ -291,6 +336,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::PATCH,
             path: "/accounts/{id}",
+            access: Access::Admitted,
             mount: || patch(accounts::patch),
             summary: "Update a broker account",
             query: &[],
@@ -300,6 +346,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::DELETE,
             path: "/accounts/{id}",
+            access: Access::Admitted,
             mount: || delete(accounts::remove),
             summary: "Delete a broker account",
             query: &[],
@@ -309,6 +356,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/accounts/{id}/finish",
+            access: Access::Admitted,
             mount: || post(lab_api::finish),
             summary: "Finish a lab account with a closing note (read-only after)",
             query: &[],
@@ -318,6 +366,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/accounts/{id}/clone",
+            access: Access::Admitted,
             mount: || post(lab_api::clone),
             summary: "Clone a lab account's settings into a new one",
             query: &[],
@@ -327,6 +376,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/admin/backup",
+            access: Access::Admitted,
             mount: || post(backup::route),
             summary: "Snapshot the databases and the attachment index (admin scope)",
             query: &["withArchive"],
@@ -336,6 +386,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/admin/backup/status",
+            access: Access::Admitted,
             mount: || get(backup::status_route),
             summary: "The newest completed snapshot and its age (admin scope)",
             query: &[],
@@ -345,6 +396,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/lab/accounts",
+            access: Access::Admitted,
             mount: || get(lab_api::list),
             summary: "Every paper account with its headline numbers",
             query: &[],
@@ -354,6 +406,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/lab/accounts/{id}",
+            access: Access::Admitted,
             mount: || get(lab_api::get),
             summary: "One paper account: book, curve and drawdown",
             query: &[],
@@ -363,6 +416,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/backtest/jobs",
+            access: Access::Admitted,
             mount: || post(backtest::submit),
             summary: "Queue a backtest run (refused if it does not fit memory)",
             query: &[],
@@ -372,6 +426,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/backtest/jobs",
+            access: Access::Admitted,
             mount: || get(backtest::list),
             summary: "Every backtest job, oldest first",
             query: &[],
@@ -381,6 +436,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/backtest/jobs/{id}",
+            access: Access::Admitted,
             mount: || get(backtest::get),
             summary: "One backtest job: state, progress and report",
             query: &[],
@@ -390,6 +446,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::DELETE,
             path: "/backtest/jobs/{id}",
+            access: Access::Admitted,
             mount: || delete(backtest::cancel),
             summary: "Cancel a queued or running backtest",
             query: &[],
@@ -399,6 +456,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/backtest/split",
+            access: Access::Admitted,
             mount: || post(robustness::split_route),
             summary: "Split steps into tuning and holdout halves",
             query: &[],
@@ -408,6 +466,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/backtest/sweeps",
+            access: Access::Admitted,
             mount: || post(robustness::sweep),
             summary: "Queue one tuning job per parameter set, with a trial counter",
             query: &[],
@@ -417,6 +476,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/backtest/holdout",
+            access: Access::Admitted,
             mount: || post(robustness::holdout),
             summary: "Run the test period, only when the caller asks for it",
             query: &[],
@@ -426,6 +486,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/backtest/windows",
+            access: Access::Admitted,
             mount: || get(robustness::windows),
             summary: "Walk-forward train/test windows as step indices",
             query: &["bars", "train", "test"],
@@ -435,6 +496,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/backtest/runs/{id}/monte-carlo",
+            access: Access::Admitted,
             mount: || post(robustness::monte_carlo_route),
             summary: "Reordered-trade drawdown range for a recorded run",
             query: &[],
@@ -444,6 +506,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/backtest/runs",
+            access: Access::Admitted,
             mount: || get(experiments::list),
             summary: "Recorded experiments, newest first",
             query: &[],
@@ -453,6 +516,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/backtest/runs/{id}",
+            access: Access::Admitted,
             mount: || get(experiments::get),
             summary: "One experiment record with its trade list",
             query: &[],
@@ -462,6 +526,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/backtest/runs/{id}/report",
+            access: Access::Admitted,
             mount: || get(experiments::report_route),
             summary: "Equity, drawdown and grouped statistics of one run",
             query: &[],
@@ -471,6 +536,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/backtest/runs/{id}/rerun",
+            access: Access::Admitted,
             mount: || post(experiments::rerun),
             summary: "Queue the recorded run again",
             query: &[],
@@ -480,6 +546,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/backtest/runs/{id}/journal",
+            access: Access::Admitted,
             mount: || post(experiments::journal),
             summary: "Copy a run's trades into the journal as source=backtest",
             query: &[],
@@ -489,6 +556,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/backtest/strategies/{name}",
+            access: Access::Admitted,
             mount: || get(experiments::strategy),
             summary: "A strategy file from the lab repository",
             query: &[],
@@ -498,6 +566,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::PUT,
             path: "/backtest/strategies/{name}",
+            access: Access::Admitted,
             mount: || put(experiments::save_strategy),
             summary: "Save a strategy file and commit the edit",
             query: &[],
@@ -507,6 +576,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/accounts/{id}/balance",
+            access: Access::Admitted,
             mount: || post(accounts::balance),
             summary: "Deposit, withdraw or reset a lab balance",
             query: &[],
@@ -516,6 +586,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/accounts/{id}/test",
+            access: Access::Admitted,
             mount: || post(accounts::test),
             summary: "Test a broker connection",
             query: &[],
@@ -525,6 +596,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/oauth/ctrader/start",
+            access: Access::Admitted,
             mount: || get(oauth::start),
             summary: "Start a cTrader OAuth authorisation",
             query: &["account"],
@@ -534,6 +606,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/oauth/ctrader/callback",
+            access: Access::Admitted,
             mount: || get(oauth::callback),
             summary: "cTrader OAuth redirect",
             query: &["code", "state", "error"],
@@ -543,6 +616,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/calendar",
+            access: Access::Admitted,
             mount: || get(calendar::list),
             summary: "Economic calendar between two dates",
             query: &["from", "to", "currencies", "impact"],
@@ -552,6 +626,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/trading/pin",
+            access: Access::Admitted,
             mount: || post(trading::set_pin),
             summary: "Set or change the trading PIN",
             query: &[],
@@ -561,6 +636,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/trading/unlock",
+            access: Access::Admitted,
             mount: || post(trading::unlock),
             summary: "Unlock trading with the PIN",
             query: &[],
@@ -570,6 +646,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/trading/lock",
+            access: Access::Admitted,
             mount: || post(trading::lock),
             summary: "Lock trading",
             query: &[],
@@ -579,6 +656,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/trading/kill",
+            access: Access::Admitted,
             mount: || post(trading::kill),
             summary: "Flip the kill switch",
             query: &[],
@@ -588,6 +666,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/trading/state",
+            access: Access::Admitted,
             mount: || get(trading::state_of),
             summary: "Trading lock, kill switch and accounts",
             query: &[],
@@ -597,6 +676,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/trading/orders",
+            access: Access::Admitted,
             mount: || post(trading_api::place),
             summary: "Place an order",
             query: &[],
@@ -606,6 +686,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/trading/manager",
+            access: Access::Admitted,
             mount: || get(trading_api::manager),
             summary: "Manager summary",
             query: &[],
@@ -615,6 +696,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::PATCH,
             path: "/trading/orders/{id}",
+            access: Access::Admitted,
             mount: || patch(trading_api::modify),
             summary: "Modify a pending order",
             query: &[],
@@ -624,6 +706,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::DELETE,
             path: "/trading/orders/{id}",
+            access: Access::Admitted,
             mount: || delete(trading_api::cancel),
             summary: "Cancel a pending order",
             query: &[],
@@ -633,6 +716,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/trading/positions/{id}/close",
+            access: Access::Admitted,
             mount: || post(trading_api::close),
             summary: "Close a position",
             query: &[],
@@ -642,6 +726,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/trading/accounts/{id}/positions",
+            access: Access::Admitted,
             mount: || get(trading_api::positions),
             summary: "Open positions of an account",
             query: &[],
@@ -651,6 +736,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/trading/accounts/{id}/orders",
+            access: Access::Admitted,
             mount: || get(trading_api::orders),
             summary: "Pending orders of an account",
             query: &[],
@@ -660,6 +746,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/trading/accounts/{id}/balance",
+            access: Access::Admitted,
             mount: || get(trading_api::balance),
             summary: "Balance of an account",
             query: &[],
@@ -669,6 +756,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/trading/drafts",
+            access: Access::OwnerSession,
             mount: || get(trading_api::drafts),
             summary: "Agent order drafts waiting for the owner",
             query: &[],
@@ -678,6 +766,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/trading/drafts/{id}/confirm",
+            access: Access::OwnerSession,
             mount: || post(trading_api::confirm_draft),
             summary: "Confirm and place an agent's draft",
             query: &[],
@@ -687,6 +776,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/trading/drafts/{id}/reject",
+            access: Access::OwnerSession,
             mount: || post(trading_api::reject_draft),
             summary: "Reject an agent's draft",
             query: &[],
@@ -696,6 +786,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/trading/agents/{id}/ui-money",
+            access: Access::OwnerSession,
             mount: || post(ui_bridge::set_ui_money),
             summary: "Allow or stop one agent's money commands in the terminal UI",
             query: &[],
@@ -705,6 +796,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/symbols",
+            access: Access::Admitted,
             mount: || get(market::symbols),
             summary: "Tradable symbols",
             query: &[],
@@ -714,6 +806,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/candles",
+            access: Access::Admitted,
             mount: || get(market::candles),
             summary: "Live candles",
             query: &["symbol", "timeframe", "limit", "from_ms", "to_ms"],
@@ -723,6 +816,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/archive/candles",
+            access: Access::Admitted,
             mount: || get(archive::candles),
             summary: "Archived candles",
             query: &["symbol", "tf", "from", "to"],
@@ -732,6 +826,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/archive/gaps",
+            access: Access::Admitted,
             mount: || get(archive::gaps),
             summary: "Archive gaps",
             query: &["symbol", "from", "to"],
@@ -741,6 +836,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/archive/status",
+            access: Access::Admitted,
             mount: || get(archive::status),
             summary: "Archive status",
             query: &[],
@@ -750,6 +846,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::PUT,
             path: "/archive/symbols",
+            access: Access::Admitted,
             mount: || put(archive::put_symbols),
             summary: "Set archived symbols",
             query: &[],
@@ -759,6 +856,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/archive/backfill",
+            access: Access::Admitted,
             mount: || post(archive::backfill),
             summary: "Start an archive backfill",
             query: &[],
@@ -768,6 +866,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/stats/range",
+            access: Access::Admitted,
             mount: || get(stats::range),
             summary: "Session statistics over a date range",
             query: &[
@@ -779,6 +878,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/stats/query",
+            access: Access::Admitted,
             mount: || post(stats::query),
             summary: "Statistics query",
             query: &[],
@@ -788,6 +888,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/journal/trades",
+            access: Access::Admitted,
             mount: || get(journal_api::list_trades),
             summary: "List journal trades",
             query: &[
@@ -800,6 +901,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/journal/trades",
+            access: Access::Admitted,
             mount: || post(journal_api::create_trade),
             summary: "Create a journal trade",
             query: &[],
@@ -809,6 +911,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/journal/trades/{id}",
+            access: Access::Admitted,
             mount: || get(journal_api::get_trade),
             summary: "Read a journal trade",
             query: &[],
@@ -818,6 +921,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::PATCH,
             path: "/journal/trades/{id}",
+            access: Access::Admitted,
             mount: || patch(journal_api::patch_trade),
             summary: "Update a journal trade",
             query: &[],
@@ -827,6 +931,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::DELETE,
             path: "/journal/trades/{id}",
+            access: Access::Admitted,
             mount: || delete(journal_api::delete_trade),
             summary: "Delete a journal trade",
             query: &[],
@@ -836,6 +941,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/journal/trades/{id}/notes",
+            access: Access::Admitted,
             mount: || post(journal_api::add_note),
             summary: "Add a note to a trade",
             query: &[],
@@ -845,6 +951,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::DELETE,
             path: "/journal/notes/{id}",
+            access: Access::Admitted,
             mount: || delete(journal_api::delete_note),
             summary: "Delete a note",
             query: &[],
@@ -854,6 +961,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/journal/stats",
+            access: Access::Admitted,
             mount: || get(journal_api::stats),
             summary: "Journal statistics",
             query: &["accounts", "from", "to"],
@@ -863,6 +971,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/journal/trades/{id}/attachments",
+            access: Access::Admitted,
             mount: || post(journal_attachments::upload),
             summary: "Upload a trade attachment",
             query: &["tf", "taken_at", "caption", "kind", "fidelity"],
@@ -872,6 +981,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/journal/attachments/{id}",
+            access: Access::Admitted,
             mount: || get(journal_attachments::download),
             summary: "Download an attachment",
             query: &[],
@@ -881,6 +991,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::PATCH,
             path: "/journal/attachments/{id}",
+            access: Access::Admitted,
             mount: || patch(journal_attachments::patch),
             summary: "Update an attachment",
             query: &[],
@@ -890,6 +1001,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::DELETE,
             path: "/journal/attachments/{id}",
+            access: Access::Admitted,
             mount: || delete(journal_attachments::delete),
             summary: "Delete an attachment",
             query: &[],
@@ -899,6 +1011,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/journal/storage",
+            access: Access::Admitted,
             mount: || get(journal_attachments::storage),
             summary: "Attachment storage usage",
             query: &[],
@@ -908,6 +1021,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/journal/captures/{id}",
+            access: Access::Admitted,
             mount: || post(journal_attachments::upload_capture),
             summary: "Upload a capture for a trade",
             query: &["tf", "taken_at", "caption", "kind", "fidelity"],
@@ -917,6 +1031,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/journal/captures/{id}/fail",
+            access: Access::Admitted,
             mount: || post(journal_attachments::fail_capture),
             summary: "Record a failed capture",
             query: &[],
@@ -926,6 +1041,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/journal/export",
+            access: Access::Admitted,
             mount: || post(journal_export::export),
             summary: "Export the journal",
             query: &[],
@@ -935,6 +1051,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/journal/import",
+            access: Access::Admitted,
             mount: || post(journal_import::import),
             summary: "Import journal rows",
             query: &[],
@@ -944,6 +1061,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/journal/import/preview",
+            access: Access::Admitted,
             mount: || post(journal_import::preview),
             summary: "Preview a journal import",
             query: &[],
@@ -953,6 +1071,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/journal/tags",
+            access: Access::Admitted,
             mount: || get(journal_api::list_tags),
             summary: "List journal tags",
             query: &[],
@@ -962,6 +1081,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/journal/tags",
+            access: Access::Admitted,
             mount: || post(journal_api::create_tag),
             summary: "Create a journal tag",
             query: &[],
@@ -971,6 +1091,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::DELETE,
             path: "/journal/tags/{id}",
+            access: Access::Admitted,
             mount: || delete(journal_api::delete_tag),
             summary: "Delete a journal tag",
             query: &[],
@@ -980,6 +1101,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/audit",
+            access: Access::Admitted,
             mount: || get(audit::list),
             summary: "Audit log",
             query: &["from", "limit"],
@@ -989,6 +1111,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/api-tokens",
+            access: Access::OwnerSession,
             mount: || get(api_tokens::list),
             summary: "List API tokens",
             query: &[],
@@ -998,6 +1121,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/api-tokens",
+            access: Access::OwnerSession,
             mount: || post(api_tokens::create),
             summary: "Create an API token",
             query: &[],
@@ -1007,6 +1131,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::DELETE,
             path: "/api-tokens/{id}",
+            access: Access::OwnerSession,
             mount: || delete(api_tokens::revoke),
             summary: "Revoke an API token",
             query: &[],
@@ -1016,6 +1141,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/quotes",
+            access: Access::Admitted,
             mount: || get(market::quotes),
             summary: "Latest quotes",
             query: &["symbols"],
@@ -1025,6 +1151,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/alerts/events",
+            access: Access::Admitted,
             mount: || get(alerts::events),
             summary: "Recent alert events",
             query: &["limit"],
@@ -1034,6 +1161,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/notify/test",
+            access: Access::Admitted,
             mount: || post(notifier::test),
             summary: "Send a test notification",
             query: &[],
@@ -1043,6 +1171,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/push/subscribe",
+            access: Access::Admitted,
             mount: || post(webpush::subscribe),
             summary: "Register a web-push subscription",
             query: &[],
@@ -1052,6 +1181,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/push/key",
+            access: Access::Admitted,
             mount: || get(webpush::key),
             summary: "VAPID public key",
             query: &[],
@@ -1066,6 +1196,7 @@ pub fn public_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/api/health",
+            access: Access::Public,
             mount: || get(crate::health),
             summary: "Liveness and version",
             query: &[],
@@ -1075,6 +1206,7 @@ pub fn public_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/api/login",
+            access: Access::Public,
             mount: || post(auth::login),
             summary: "Password login",
             query: &[],
@@ -1084,6 +1216,7 @@ pub fn public_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/api/openapi.json",
+            access: Access::Public,
             mount: || get(document_handler),
             summary: "This document",
             query: &[],
@@ -1093,6 +1226,7 @@ pub fn public_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/ws",
+            access: Access::Public,
             mount: || get(ws::handler),
             summary: "Live event socket (session cookie)",
             query: &[],
@@ -1104,6 +1238,7 @@ pub fn public_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/mcp",
+            access: Access::Admitted,
             mount: || post(mcp::handler),
             summary: "MCP server (Streamable HTTP, bearer API token, per-tool scope)",
             query: &[],
@@ -1115,6 +1250,7 @@ pub fn public_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/mcp",
+            access: Access::Admitted,
             mount: || get(crate::mcp_resources::stream),
             summary: "MCP resource notification stream (SSE, bearer API token)",
             query: &[],
@@ -1152,6 +1288,38 @@ pub fn router(routes: impl IntoIterator<Item = ApiRoute>) -> Router<AppState> {
         router = router.route(path, handler);
     }
     router
+}
+
+/// The gate of one mounted route, for middleware and for the table test.
+///
+/// Protected routes are keyed both ways: the nested router sees `/me` while the
+/// outer one sees `/api/me`, and a middleware should not have to know which.
+pub fn access_of(method: &Method, path: &str) -> Option<Access> {
+    let map = access_map();
+    // axum serves HEAD from the GET handler, so the table must answer for HEAD
+    // with the GET route's class; a miss here would be a skipped owner check.
+    let method = if *method == Method::HEAD {
+        Method::GET
+    } else {
+        method.clone()
+    };
+    map.get(&(method.as_str().to_owned(), path.to_owned()))
+        .copied()
+}
+
+fn access_map() -> &'static HashMap<(String, String), Access> {
+    static ACCESS: OnceLock<HashMap<(String, String), Access>> = OnceLock::new();
+    ACCESS.get_or_init(|| {
+        let mut map = HashMap::new();
+        for route in protected_routes().into_iter().chain(public_routes()) {
+            let method = route.method.as_str().to_owned();
+            map.insert((method.clone(), full_path(&route)), route.access);
+            if !route.public {
+                map.insert((method, route.path.to_owned()), route.access);
+            }
+        }
+        map
+    })
 }
 
 fn full_path(route: &ApiRoute) -> String {
