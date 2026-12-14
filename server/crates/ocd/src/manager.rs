@@ -278,6 +278,7 @@ mod tests {
             tick_size: 0.0001,
             tick_value: 10.0,
             contract_size: 100_000.0,
+            swap: None,
         };
         let sizing = sizing_spec(spec);
         assert_eq!(sizing.tick_size, spec.tick_size);

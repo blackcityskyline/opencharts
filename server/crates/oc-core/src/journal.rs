@@ -12,6 +12,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::broker::Side;
+use crate::stepper::Anchor;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -46,12 +47,93 @@ pub struct Fill {
     pub swap: f64,
 }
 
+/// Which weekday carries the weekend's financing (ROADMAP 56.15). Forex and
+/// metals triple the Wednesday rollover — the broker convention that carries
+/// the weekend for a book whose value date rolls on Wednesday; an index or a
+/// futures-like CFD triples Friday; crypto has no triple and charges every
+/// calendar day instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TripleDay {
+    None,
+    Wednesday,
+    Friday,
+}
+
+/// Financing per rollover, as data on the symbol spec: the 56.4a anchor whose
+/// open is charged, the weekday that carries the weekend, and whether Saturday
+/// and Sunday charge at all. A spec without one is charged the forex default,
+/// and the close that does it names `swap_profile_default`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwapProfile {
+    pub rollover_anchor: Anchor,
+    pub triple_day: TripleDay,
+    pub weekend_nights: bool,
+}
+
+impl SwapProfile {
+    pub const FOREX: Self = Self {
+        rollover_anchor: Anchor::CalendarDay,
+        triple_day: TripleDay::Wednesday,
+        weekend_nights: false,
+    };
+    /// Indices and futures-like CFDs: the 17:00 New York calendar open (a
+    /// futures market keeps its own 18:00 anchor, which `for_symbol` reads
+    /// from the category), Friday carrying the weekend.
+    pub const INDEX: Self = Self {
+        rollover_anchor: Anchor::CalendarDay,
+        triple_day: TripleDay::Friday,
+        weekend_nights: false,
+    };
+    /// Crypto: UTC midnight, no triple, every calendar day including the
+    /// weekend.
+    pub const CRYPTO: Self = Self {
+        rollover_anchor: Anchor::UtcDay,
+        triple_day: TripleDay::None,
+        weekend_nights: true,
+    };
+
+    /// The default for a cost class (`oc_core::costs::class_of`). A class this
+    /// does not know — `other` — is charged as forex.
+    pub fn for_class(class: &str) -> Self {
+        match class {
+            "index" => Self::INDEX,
+            "crypto" => Self::CRYPTO,
+            _ => Self::FOREX,
+        }
+    }
+
+    /// The profile of one instrument: the anchor is the symbol's own 56.4a
+    /// anchor (so financing and its candles share a calendar), the class
+    /// decides the triple day and the weekend rule. `None` in `class` means
+    /// the class was not known, and the triple follows the anchor's class.
+    pub fn for_symbol(category: &str, source: Option<&str>, class: Option<&str>) -> Self {
+        let base = match class {
+            Some(class) => Self::for_class(class),
+            None => match Anchor::for_symbol(category, source) {
+                Anchor::UtcDay => Self::CRYPTO,
+                Anchor::FuturesDay => Self::INDEX,
+                Anchor::CalendarDay => Self::FOREX,
+            },
+        };
+        Self {
+            rollover_anchor: Anchor::for_symbol(category, source),
+            ..base
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SymbolSpec {
     pub tick_size: f64,
     /// Money per tick per lot, as `/api/symbols` serves it.
     pub tick_value: f64,
     pub contract_size: f64,
+    /// The swap profile of 56.15; `None` on a spec that predates it or that a
+    /// caller built without a class, which the broker charges as forex.
+    #[serde(default)]
+    pub swap: Option<SwapProfile>,
 }
 
 impl SymbolSpec {
@@ -310,6 +392,7 @@ mod tests {
             tick_size: 0.0001,
             tick_value: 10.0,
             contract_size: 100_000.0,
+            swap: None,
         };
         assert!(build_trade(&[], &spec, None).is_err());
         let exit_only = Fill {

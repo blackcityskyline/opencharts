@@ -14,7 +14,7 @@ use std::{
 
 use oc_core::{
     broker::{BrokerAdapter, BrokerEvent, PaperBroker},
-    journal::SymbolSpec,
+    journal::{SwapProfile, SymbolSpec},
 };
 use tokio::sync::Mutex;
 
@@ -114,7 +114,22 @@ pub fn symbol_spec(state: &AppState, symbol: &str) -> Option<SymbolSpec> {
             tick_size: found.tick_size,
             tick_value: found.tick_value,
             contract_size: found.contract_size,
+            swap: Some(swap_profile_for(
+                &found.category,
+                source_id.venue(),
+                &found.id,
+            )),
         })
+}
+
+/// The swap profile of one instrument: the 56.4a anchor from its category,
+/// the triple day and weekend rule from its cost class (56.15).
+fn swap_profile_for(category: &str, venue: &str, symbol: &str) -> SwapProfile {
+    SwapProfile::for_symbol(
+        category,
+        Some(venue),
+        Some(oc_core::costs::class_of(symbol)),
+    )
 }
 
 fn symbols_of(broker: &PaperBroker, account: &str) -> Vec<String> {
@@ -353,6 +368,26 @@ pub fn spawn(state: AppState) {
 mod tests {
     use super::*;
     use oc_core::broker::{BrokerAdapter, OrderIntent, OrderType, Side};
+    use oc_core::journal::TripleDay;
+    use oc_core::stepper::Anchor;
+
+    /// ROADMAP 56.15: the production spec takes each symbol's own class —
+    /// metals triple on Wednesday like forex, an index on Friday at its 17:00
+    /// calendar anchor, crypto charges every day with no triple.
+    #[test]
+    fn every_instrument_class_gets_its_own_swap_profile() {
+        assert_eq!(
+            swap_profile_for("METALS", "oanda", "XAU_USD"),
+            SwapProfile::FOREX
+        );
+        let index = swap_profile_for("INDICES", "oanda", "NAS100_USD");
+        assert_eq!(index.triple_day, TripleDay::Friday);
+        assert_eq!(index.rollover_anchor, Anchor::CalendarDay);
+        assert_eq!(
+            swap_profile_for("CRYPTO", "binance", "BTCUSDT"),
+            SwapProfile::CRYPTO
+        );
+    }
 
     #[tokio::test]
     async fn a_stop_hit_persists_and_emits_one_trade_event() {
@@ -363,6 +398,7 @@ mod tests {
                     tick_size: 0.0001,
                     tick_value: 10.0,
                     contract_size: 100_000.0,
+                    swap: None,
                 },
             );
         let store = BrokerStore::new(state.pool.clone());

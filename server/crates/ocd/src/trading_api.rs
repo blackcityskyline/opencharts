@@ -710,7 +710,7 @@ pub async fn close(
     agent_api_gate(&state, auth, &account).await?;
 
     let (store, cell) = cell(&state, &account).await?;
-    let (result, events, snapshot, lots) = {
+    let (result, events, snapshot, lots, fallback) = {
         let mut broker = cell.lock().await;
         let position = broker
             .positions(&account)
@@ -725,6 +725,23 @@ pub async fn close(
         };
         let lots = body.lots.unwrap_or(position.lots);
         enforce(policy, &position.symbol, lots)?;
+        // 56.15: a broker state written before the swap profiles existed has
+        // `swap: None`, which would charge an index or crypto position the
+        // forex default. The instrument list knows the class, so refresh the
+        // spec; only when even that is missing is the charge a real fallback,
+        // and then the close names it.
+        let known = paper::symbol_spec(&state, &position.symbol);
+        let fallback = known.is_none() && !broker.has_swap_profile(&position.symbol);
+        if fallback {
+            tracing::warn!(
+                code = oc_core::broker::SWAP_PROFILE_DEFAULT,
+                symbol = %position.symbol,
+                "no swap profile or contract spec; financing charged as forex"
+            );
+        }
+        if let Some(spec) = known {
+            broker.set_symbol_spec(&position.symbol, spec);
+        }
         let result = broker.close(
             &account,
             &PartClose {
@@ -732,7 +749,7 @@ pub async fn close(
                 lots,
             },
         );
-        (result, broker.events(), broker.clone(), lots)
+        (result, broker.events(), broker.clone(), lots, fallback)
     };
     if let Err(error) = result {
         log(
@@ -756,11 +773,16 @@ pub async fn close(
         auth,
         "trade.close",
         &account,
-        json!({ "id": id, "lots": lots }),
+        json!({ "id": id, "lots": lots, "swapFallback": fallback }),
         "ok",
     )
     .await;
-    Ok(Json(json!({ "ok": true, "lots": lots })))
+    let mut body = json!({ "ok": true, "lots": lots });
+    if fallback {
+        // The close's own note, the same shape the lab and agent routes use.
+        body["note"] = json!(oc_core::broker::SWAP_PROFILE_DEFAULT);
+    }
+    Ok(Json(body))
 }
 
 /// `GET /api/trading/manager`: the active managed trades.

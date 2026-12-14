@@ -294,6 +294,7 @@ mod tests {
                 tick_size: 1e-4,
                 tick_value: 1.0,
                 contract_size: 100_000.0,
+                swap: None,
             },
         );
         broker.on_tick("EURUSD", 1.1, 1.1);

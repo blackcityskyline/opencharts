@@ -21,6 +21,7 @@
 
 use chrono::{Datelike, Duration, NaiveDate, TimeZone, Timelike, Utc};
 use chrono_tz::Tz;
+use serde::{Deserialize, Serialize};
 
 use crate::stats::Bar;
 
@@ -31,7 +32,8 @@ pub const DEFAULT_LIMIT: usize = 500;
 /// 17:00 America/New_York, a futures day at 18:00, crypto at UTC midnight; the
 /// anchor also moves the H4/H12, daily, weekly and monthly buckets onto that
 /// open, so a replayed bar equals the broker's own bar across a DST change.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Anchor {
     /// Forex and CFD: 17:00 America/New_York, DST aware.
     CalendarDay,
@@ -75,12 +77,24 @@ impl Anchor {
         }
     }
 
+    /// The clock the anchor's dates are counted in.
+    pub fn timezone(self) -> Tz {
+        match self {
+            Anchor::UtcDay => Tz::UTC,
+            Anchor::CalendarDay | Anchor::FuturesDay => Tz::America__New_York,
+        }
+    }
+
     /// The instant the day labelled `date` opens, in UTC seconds. The swap of
     /// 56.14 charges per crossed rollover, and uses this so financing and the
-    /// candles share one calendar.
+    /// candles share one calendar. Crypto opens at UTC midnight, which is why
+    /// it is not `market()`'s `None`.
     pub fn open_at(self, date: NaiveDate) -> Option<i64> {
-        let (tz, hour) = self.market()?;
-        Some(day_open(date, hour, tz))
+        let midnight = || Some(date.and_hms_opt(0, 0, 0)?.and_utc().timestamp());
+        match self.market() {
+            Some((tz, hour)) => Some(day_open(date, hour, tz)),
+            None => midnight(),
+        }
     }
 }
 

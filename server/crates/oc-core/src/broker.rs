@@ -17,8 +17,7 @@ use std::collections::HashMap;
 use chrono::{Datelike, TimeZone, Utc, Weekday};
 use serde::{Deserialize, Serialize};
 
-use crate::journal::{FillKind, SymbolSpec};
-use crate::stepper::Anchor;
+use crate::journal::{FillKind, SwapProfile, SymbolSpec, TripleDay};
 
 pub type AccountId = String;
 pub type PositionId = String;
@@ -124,15 +123,15 @@ impl CostModel {
         self.spread_pips * pip / 2.0
     }
 
-    /// Overnight financing for `lots` of `side` held from `opened_at` to `now`:
-    /// once per rollover crossed, three on the Wednesday rollover, and never
-    /// for a trade held inside one day. A partial close pays its share.
-    fn swap(&self, side: Side, opened_at: i64, now: i64, lots: f64) -> f64 {
+    /// Overnight financing for `lots` of `side` held from `opened_at` to `now`,
+    /// charged per rollover of the symbol's own profile (56.15) and never for
+    /// a trade held inside one day. A partial close pays its share.
+    fn swap(&self, profile: SwapProfile, side: Side, opened_at: i64, now: i64, lots: f64) -> f64 {
         let rate = match side {
             Side::Buy => self.swap_long,
             Side::Sell => self.swap_short,
         };
-        rate * lots * rollover_nights(opened_at, now)
+        rate * lots * rollover_nights(profile, opened_at, now)
     }
 
     /// A price moved against the order: a buy pays more, a sell receives less.
@@ -145,11 +144,15 @@ impl CostModel {
     }
 }
 
-/// Nights of financing between two instants: one per 17:00 New York rollover
-/// crossed, three for the Wednesday one because the weekend settles with it,
-/// and none on Saturday or Sunday, when the market is shut. A position held
-/// inside one day crosses none, whatever its hours.
-fn rollover_nights(opened_at: i64, now: i64) -> f64 {
+/// The code a close reports when its symbol carried no swap profile and was
+/// charged the forex default (56.15). Named, never silent.
+pub const SWAP_PROFILE_DEFAULT: &str = "swap_profile_default";
+
+/// Nights of financing between two instants: one per rollover the symbol's
+/// anchor crosses, three on the profile's triple day because the weekend
+/// settles with it, and — unless the profile charges them — none on Saturday
+/// or Sunday. A position held inside one day crosses none, whatever its hours.
+fn rollover_nights(profile: SwapProfile, opened_at: i64, now: i64) -> f64 {
     if now <= opened_at {
         return 0.0;
     }
@@ -159,22 +162,21 @@ fn rollover_nights(opened_at: i64, now: i64) -> f64 {
     ) else {
         return 0.0;
     };
-    let mut date = opened
-        .with_timezone(&chrono_tz::Tz::America__New_York)
-        .date_naive();
-    let last = closed
-        .with_timezone(&chrono_tz::Tz::America__New_York)
-        .date_naive();
+    let tz = profile.rollover_anchor.timezone();
+    let mut date = opened.with_timezone(&tz).date_naive();
+    let last = closed.with_timezone(&tz).date_naive();
     let mut nights = 0.0;
     while date <= last {
-        if !matches!(date.weekday(), Weekday::Sat | Weekday::Sun) {
-            if let Some(at) = Anchor::CalendarDay.open_at(date) {
+        let weekend = matches!(date.weekday(), Weekday::Sat | Weekday::Sun);
+        let triple = match profile.triple_day {
+            TripleDay::Wednesday => date.weekday() == Weekday::Wed,
+            TripleDay::Friday => date.weekday() == Weekday::Fri,
+            TripleDay::None => false,
+        };
+        if profile.weekend_nights || !weekend {
+            if let Some(at) = profile.rollover_anchor.open_at(date) {
                 if at > opened_at && at <= now {
-                    nights += if date.weekday() == Weekday::Wed {
-                        3.0
-                    } else {
-                        1.0
-                    };
+                    nights += if triple { 3.0 } else { 1.0 };
                 }
             }
         }
@@ -378,6 +380,10 @@ pub struct Deal {
     pub gross: Option<f64>,
     pub commission: f64,
     pub swap: f64,
+    /// This deal's swap was charged the forex default because its symbol had
+    /// no swap profile (56.15). The code is `SWAP_PROFILE_DEFAULT`.
+    #[serde(default)]
+    pub swap_fallback: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -540,6 +546,23 @@ impl PaperBroker {
             now: 0,
             next_id: 0,
         }
+    }
+
+    /// The swap profile of `symbol`: the one on its spec, else the forex
+    /// default. `has_swap_profile` says which, so the caller can name it.
+    fn swap_profile(&self, symbol: &str) -> SwapProfile {
+        self.specs
+            .get(symbol)
+            .and_then(|spec| spec.swap)
+            .unwrap_or(SwapProfile::FOREX)
+    }
+
+    /// Whether `symbol` carries its own swap profile (56.15). A `false` here
+    /// means the next close charges the forex default and owes a note.
+    pub fn has_swap_profile(&self, symbol: &str) -> bool {
+        self.specs
+            .get(symbol)
+            .is_some_and(|spec| spec.swap.is_some())
     }
 
     /// The cost model the fills of this account pay (52.3).
@@ -779,9 +802,15 @@ impl PaperBroker {
             price,
             position.lots,
         );
-        let swap = self
-            .costs
-            .swap(position.side, position.opened_at, self.now, position.lots);
+        let profile = self.swap_profile(&position.symbol);
+        let swap_fallback = !self.has_swap_profile(&position.symbol);
+        let swap = self.costs.swap(
+            profile,
+            position.side,
+            position.opened_at,
+            self.now,
+            position.lots,
+        );
         self.book(Deal {
             position_id: position.id.clone(),
             symbol: position.symbol,
@@ -793,6 +822,7 @@ impl PaperBroker {
             gross,
             commission: self.costs.commission(position.lots),
             swap,
+            swap_fallback,
         });
         let event = BrokerEvent::Closed {
             position_id: position.id,
@@ -956,6 +986,7 @@ impl PaperBroker {
             gross: None,
             commission: self.costs.commission(lots),
             swap: 0.0,
+            swap_fallback: false,
         });
         id
     }
@@ -1007,6 +1038,7 @@ impl PaperBroker {
                 gross: None,
                 commission: self.costs.commission(order.lots),
                 swap: 0.0,
+                swap_fallback: false,
             });
             return position_id;
         }
@@ -1031,7 +1063,9 @@ impl PaperBroker {
             CloseReason::Partial
         };
         let gross = self.deal_gross(&order.symbol, order.side.opposite(), entry, price, closed);
-        let swap = self.costs.swap(side, opened_at, self.now, closed);
+        let profile = self.swap_profile(&order.symbol);
+        let swap_fallback = !self.has_swap_profile(&order.symbol);
+        let swap = self.costs.swap(profile, side, opened_at, self.now, closed);
         self.book(Deal {
             position_id: position_id.clone(),
             symbol: order.symbol.clone(),
@@ -1047,6 +1081,7 @@ impl PaperBroker {
             gross,
             commission: self.costs.commission(closed),
             swap,
+            swap_fallback,
         });
         self.events.push(BrokerEvent::Closed {
             position_id: position_id.clone(),
@@ -1391,7 +1426,9 @@ impl BrokerAdapter for PaperBroker {
             CloseReason::Partial
         };
         let gross = self.deal_gross(&symbol, side, entry, price, lots);
-        let swap = self.costs.swap(side, opened_at, self.now, lots);
+        let profile = self.swap_profile(&symbol);
+        let swap_fallback = !self.has_swap_profile(&symbol);
+        let swap = self.costs.swap(profile, side, opened_at, self.now, lots);
         self.book(Deal {
             position_id: position_id.clone(),
             symbol,
@@ -1407,6 +1444,7 @@ impl BrokerAdapter for PaperBroker {
             gross,
             commission: self.costs.commission(lots),
             swap,
+            swap_fallback,
         });
         self.events.push(BrokerEvent::Closed {
             position_id,
@@ -1635,7 +1673,173 @@ mod tests {
             tick_size: spec.tick_size,
             tick_value: spec.tick_value,
             contract_size: spec.contract_size,
+            swap: None,
         }
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct SwapFixture {
+        note: String,
+        spec: FixtureSpec,
+        costs: CostModel,
+        balance: f64,
+        lots: f64,
+        cases: Vec<SwapCase>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct SwapCase {
+        name: String,
+        symbol: String,
+        class: String,
+        /// The venue category the 56.4a anchor is read from.
+        category: String,
+        /// The wire name of the 56.4a anchor, so the fixture pins it too.
+        anchor: String,
+        triple_day: TripleDay,
+        weekend_nights: bool,
+        side: Side,
+        open_at: i64,
+        close_at: i64,
+        nights: f64,
+        expect_swap: f64,
+        expect_balance: f64,
+        /// The spec carries no profile: the forex default must be charged and
+        /// the named note recorded.
+        #[serde(default)]
+        fallback: bool,
+    }
+
+    fn swap_fixture() -> SwapFixture {
+        serde_json::from_str(include_str!("../../../fixtures/execution/swap.json"))
+            .expect("the swap fixture")
+    }
+
+    /// ROADMAP 56.15: each symbol class charges its own rollover profile — a
+    /// Wednesday triple for forex, a Friday one for an index, every calendar
+    /// day and no triple for crypto — across a New York DST change too, and a
+    /// spec without a profile falls back to forex and records the note.
+    #[test]
+    fn every_class_charges_its_own_rollover_profile() {
+        let fixture = swap_fixture();
+        assert!(fixture.note.contains("56.15"), "{}", fixture.note);
+        for case in fixture.cases {
+            let profile = SwapProfile::for_symbol(&case.category, None, Some(&case.class));
+            assert_eq!(
+                profile.rollover_anchor,
+                crate::stepper::Anchor::parse(&case.anchor).expect("a known anchor"),
+                "{}: anchor",
+                case.name
+            );
+            assert_eq!(profile.triple_day, case.triple_day, "{}: triple", case.name);
+            assert_eq!(
+                profile.weekend_nights, case.weekend_nights,
+                "{}: weekend",
+                case.name
+            );
+            let mut broker = PaperBroker::hedging("demo", "Demo", fixture.balance);
+            broker.set_costs(fixture.costs.clone());
+            let mut spec = symbol_spec(&fixture.spec);
+            if !case.fallback {
+                spec.swap = Some(profile);
+            }
+            broker.set_symbol_spec(&case.symbol, spec);
+            broker.set_time(case.open_at);
+            broker.on_tick(&case.symbol, 1.1, 1.1002);
+            match case.side {
+                Side::Buy => {
+                    buy(&mut broker, &case.symbol, fixture.lots, None, "open");
+                }
+                Side::Sell => {
+                    sell(&mut broker, &case.symbol, fixture.lots, "open");
+                }
+            }
+            broker.set_time(case.close_at);
+            // A quote that closes at the same price the position opened at, so
+            // the balance moves by the swap alone.
+            match case.side {
+                Side::Buy => broker.on_tick(&case.symbol, 1.1002, 1.1004),
+                Side::Sell => broker.on_tick(&case.symbol, 1.098, 1.1),
+            }
+            let id = broker.positions("demo")[0].id.clone();
+            broker
+                .close(
+                    "demo",
+                    &PartClose {
+                        position_id: id,
+                        lots: fixture.lots,
+                    },
+                )
+                .expect("close");
+            let deal = broker.deals("demo", 0).pop().expect("exit deal");
+            let rate = match case.side {
+                Side::Buy => fixture.costs.swap_long,
+                Side::Sell => fixture.costs.swap_short,
+            };
+            // The fixture's own two hand numbers must agree, then the code
+            // must agree with them; the second is the assertion that bites.
+            assert!(
+                (case.expect_swap - rate * fixture.lots * case.nights).abs() < 1e-9,
+                "{}: the fixture's nights and swap disagree",
+                case.name
+            );
+            assert!(
+                (deal.swap - case.expect_swap).abs() < 1e-6,
+                "{}: swap {} != {}",
+                case.name,
+                deal.swap,
+                case.expect_swap
+            );
+            let balance = broker.balance("demo").expect("balance").balance;
+            assert!(
+                (balance - case.expect_balance).abs() < 1e-6,
+                "{}: balance {balance} != {}",
+                case.name,
+                case.expect_balance
+            );
+            assert_eq!(
+                deal.swap_fallback, case.fallback,
+                "{}: the deal names the fallback",
+                case.name
+            );
+            if case.fallback {
+                assert!(
+                    !broker.has_swap_profile(&case.symbol),
+                    "{}: the close owes the named note",
+                    case.name
+                );
+            } else {
+                assert!(
+                    broker.has_swap_profile(&case.symbol),
+                    "{}: the spec carries its own profile",
+                    case.name
+                );
+            }
+        }
+    }
+
+    /// ROADMAP 56.15: the profile takes its anchor from the symbol category
+    /// (56.4a) and its triple day and weekend rule from the cost class, so an
+    /// index is financed on the same calendar its candles are bucketed on.
+    #[test]
+    fn a_profile_takes_its_anchor_from_the_symbol_category() {
+        use crate::stepper::Anchor;
+        let index = SwapProfile::for_symbol("INDICES", Some("oanda"), Some("index"));
+        assert_eq!(index.rollover_anchor, Anchor::CalendarDay);
+        assert_eq!(index.triple_day, TripleDay::Friday);
+        let futures = SwapProfile::for_symbol("FUTURES", Some("oanda"), None);
+        assert_eq!(futures.rollover_anchor, Anchor::FuturesDay);
+        assert_eq!(futures.triple_day, TripleDay::Friday);
+        assert_eq!(
+            SwapProfile::for_symbol("METALS", Some("oanda"), Some("metal")),
+            SwapProfile::FOREX
+        );
+        assert_eq!(
+            SwapProfile::for_symbol("CRYPTO", Some("binance"), Some("crypto")),
+            SwapProfile::CRYPTO
+        );
     }
 
     /// ROADMAP 56.6 and its 56.14 leftovers: spread, commission, slippage and
@@ -1924,6 +2128,7 @@ mod tests {
                 tick_size: 0.0001,
                 tick_value: 10.0,
                 contract_size: 100_000.0,
+                swap: None,
             },
         );
         broker.on_tick(&gap.symbol, gap.bid, gap.ask);
@@ -1963,6 +2168,7 @@ mod tests {
                 tick_size: case.tick_size,
                 tick_value: case.tick_value,
                 contract_size: case.contract_size,
+                swap: None,
             },
         );
         broker.set_conversion(&case.symbol, case.rate);
@@ -2237,6 +2443,7 @@ mod tests {
                 tick_size: 1e-4,
                 tick_value: 1.0,
                 contract_size: 100_000.0,
+                swap: None,
             },
         );
     }
@@ -2391,6 +2598,7 @@ mod tests {
                 tick_size: 1e-3,
                 tick_value: 0.01,
                 contract_size: 100_000.0,
+                swap: None,
             },
         );
         broker.set_costs(CostModel {

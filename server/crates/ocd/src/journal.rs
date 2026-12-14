@@ -537,6 +537,7 @@ impl ManualTrade {
             tick_size: self.tick_size,
             tick_value: self.tick_value,
             contract_size: self.contract_size,
+            swap: None,
         }
     }
 }
@@ -844,6 +845,7 @@ mod tests {
         tick_size: 0.0001,
         tick_value: 10.0,
         contract_size: 100_000.0,
+        swap: None,
     };
 
     fn intent(side: Side, lots: f64) -> OrderIntent {
@@ -1085,6 +1087,7 @@ mod context_tests {
                 tick_size: TICK,
                 tick_value: TICK_VALUE,
                 contract_size: 100_000.0,
+                swap: None,
             },
         );
         service
@@ -1290,6 +1293,7 @@ mod view_state_tests {
                 tick_size: 0.0001,
                 tick_value: 10.0,
                 contract_size: 100_000.0,
+                swap: None,
             },
         );
         service
