@@ -22,7 +22,9 @@ use crate::{api_tokens::TokenRow, auth::ApiError, trading_api::PlaceBody, AppSta
 
 // The mode ladder and the caps are `oc_core::agent` (67.3); these names are
 // re-exported so the routes, `api_tokens` and the tests keep their path.
-pub use oc_core::agent::{Policy, DRAFT_SECONDS, MODES};
+// `Policy` stays crate-visible, as it was before the move.
+pub(crate) use oc_core::agent::Policy;
+pub use oc_core::agent::{DRAFT_SECONDS, MODES};
 
 /// The `agent_modes` row, in the order `policy` reads it.
 type PolicyRow = (
@@ -739,7 +741,7 @@ async fn risk(
     let Some(spec) = crate::paper::symbol_spec(state, symbol) else {
         return (None, None);
     };
-    let money = lots * (entry - stop).abs() / spec.tick_size * spec.tick_value;
+    let money = spec.risk_amount(lots, entry, stop);
     let store = crate::broker::BrokerStore::new(state.pool.clone());
     let equity = match state.paper().broker(&store, account).await {
         Ok(cell) => cell.lock().await.balance(account).map(|row| row.equity),

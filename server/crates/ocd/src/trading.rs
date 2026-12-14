@@ -53,7 +53,7 @@ async fn log(state: &AppState, auth: Option<&AuthInfo>, action: &str, detail: Va
 }
 
 // The cookie and the PIN rule are `oc_core::trading` (67.3): the browser's
-// copy of the same contract. `COOKIE` stays re-exported for the route tests.
+// copy of the same contract. `COOKIE` is kept at its old public path.
 pub use oc_core::trading::COOKIE;
 
 /// Five wrong PINs inside ten minutes lock the address (39.3).
