@@ -129,8 +129,12 @@ export function useCandles(
   timeframe: string,
   limit?: number,
   replayVersion?: number,
+  enabled = true,
 ) {
   return useQuery<MarketDataCandlesPayload, Error, Candle[]>({
+    // A host that already holds the bars (the chart grid's primary cell) skips
+    // its own fetch: the query keys differ by limit, so it would not dedupe.
+    enabled,
     // Include replayVersion in the query key so each replay session forces a
     // completely fresh query — React Query won't reuse structural sharing or
     // stale cache from a previous replay / normal session.

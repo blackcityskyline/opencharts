@@ -2793,7 +2793,7 @@ one list; no new key handler outside the registry. `ChartPanel.tsx` changes stay
   and an optional key; `Ctrl` plus right click multi-selects drawings, `Delete` removes the selection, `Escape`
   leaves the tool. Tests: choosing from the arrow changes the button face, a multi-selection moves and deletes as one
   undo step. — `feat(ui): drawing toolbar split buttons and multi-select`
-- [ ] **61.7** Layouts of 1 to 16 charts. A layout is data (grid cells with sizes) saved by name; each cell holds a chart
+- [x] **61.7** Layouts of 1 to 16 charts. A layout is data (grid cells with sizes) saved by name; each cell holds a chart
   with its own symbol and interval; sync switches per layout: symbol, interval, crosshair, visible time range, replay
   cursor (already recorded in 34.x as mounting one chart, so this step adds the host, not a second chart engine).
   Tests: switching a layout keeps each chart's symbol; the crosshair sync moves in the others; a saved layout restores

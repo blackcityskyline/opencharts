@@ -1,4 +1,4 @@
-import { ChartPanel } from "../pages/trading/ChartPanel.tsx";
+import { ChartGrid } from "../pages/trading/ChartGrid.tsx";
 import { DOMPanel } from "../pages/trading/DOMPanel.tsx";
 import { OrderPanel } from "../pages/trading/OrderPanel.tsx";
 import { OrdersTable } from "../pages/trading/OrdersTable.tsx";
@@ -15,11 +15,11 @@ import { useTerminal } from "./use-terminal.ts";
  * forking the project.
  */
 
-/** The chart: candles, indicators, drawings, position overlays, replay. */
+/** The chart grid: candles, indicators, drawings, position overlays, replay. */
 export function Chart() {
   const t = useTerminal();
   return (
-    <ChartPanel
+    <ChartGrid
       candles={t.replayCandles ?? t.candles ?? []}
       selectedSymbol={t.selectedSymbol}
       timeframe={t.timeframe}

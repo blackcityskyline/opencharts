@@ -93,7 +93,7 @@ import {
 } from "./constants.ts";
 import { clockText, resolveZone } from "./chart-timezone.ts";
 import { TimezoneClock } from "./TimezoneClock.tsx";
-import { setActiveChart } from "./chart-snapshot.ts";
+import { releaseActiveChart, setActiveChart } from "./chart-snapshot.ts";
 import type { VolumeSeriesPair } from "./useIndicators.ts";
 import { startReplayAtBar } from "./replay-actions.ts";
 import { barCenterX, barTimeToSec, randomBarTime } from "./replay-start.ts";
@@ -361,6 +361,15 @@ export interface ChartPanelProps {
    * staleness watchdog must not treat the old last-bar as a data gap.
    */
   isReplaying?: boolean;
+  /** The chart instance and candle series, for a host that syncs charts and
+   *  needs each one (61.7). Called once per created chart; the host owns the
+   *  subscriptions it installs. */
+  onChartReady?: (chart: IChartApi, series: ISeriesApi<"Candlestick">) => void;
+  /** Only the primary chart feeds the top-bar camera (61.7). */
+  registerSnapshot?: boolean;
+  /** A grid cell that cannot store a drawing omits the menu entries that would
+   *  claim it did (61.7). */
+  drawingsEditable?: boolean;
 }
 
 // ── Chart plugin overlays ─────────────────────────────────────────────────────
@@ -508,6 +517,9 @@ function paintServerVolume(live: LiveCandleData, barTime: Time, ctx: RtCtx): voi
 function applyServerCandle(live: LiveCandleData, ctx: RtCtx): void {
   const ts = toUnixSeconds(live.timestamp);
   if (Number.isNaN(ts) || ts <= 0 || !ctx.lastCandle.current) return;
+  // A bar from before a symbol/timeframe switch (the store keeps it) must not
+  // become the reference for the next tick bucket.
+  if (ts < (ctx.lastCandle.current.time as number)) return;
   if (ts - (ctx.lastCandle.current.time as number) > intervalSecOf(ctx.timeframe) * 1.5) {
     requestGapRefetch(ctx.gapAt, ctx.qc, ctx.symbol, ctx.timeframe);
   }
@@ -762,11 +774,14 @@ function reapplyLive(live: LiveCandleData | undefined, ctx: RtCtx): void {
   if (!live) return;
   const bar = liveBarFrom(live);
   if (!bar) return;
+  const previous = ctx.lastCandle.current?.time;
+  if (previous != null && (bar.time as number) < (previous as number)) return;
   try {
     ctx.series.update(bar);
   } catch {
     /* safe to ignore */
   }
+  // Only a bar the series accepted may seed the next bucket.
   ctx.lastCandle.current = bar;
 }
 
@@ -1297,6 +1312,9 @@ export function ChartPanel({
   onOpenIndicatorSettings,
   onCloseIndicatorSettings,
   isReplaying = false,
+  onChartReady,
+  registerSnapshot = true,
+  drawingsEditable = true,
 }: ChartPanelProps) {
   const queryClient = useQueryClient();
   const lastGapRefetchAtRef = useRef<number>(0);
@@ -1340,31 +1358,32 @@ export function ChartPanel({
   const armingRef = useRef(replayArming);
   const [armingX, setArmingX] = useState<number | null>(null);
   /** The snap only exists while armed; a stale x from the last cut never paints. */
-  const cutX = replayArming ? armingX : null;
+  const cutX = replayArming && registerSnapshot ? armingX : null;
 
   useEffect(() => {
     armingRef.current = replayArming;
     const container = containerRef.current;
     if (container) {
-      container.dataset.replayArmed = replayArming ? "true" : "false";
-      if (replayArming) {
+      const armed = replayArming && registerSnapshot;
+      container.dataset.replayArmed = armed ? "true" : "false";
+      if (armed) {
         container.style.cursor = REPLAY_ARM_CURSOR;
       } else if (container.style.cursor === REPLAY_ARM_CURSOR) {
         container.style.cursor = "";
       }
     }
-  }, [replayArming]);
+  }, [replayArming, registerSnapshot]);
 
   // Escape leaves the cut without starting replay.
   useEffect(() => {
-    if (!replayArming) return;
+    if (!replayArming || !registerSnapshot) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       useTradingStore.getState().setReplayArming(false);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [replayArming]);
+  }, [replayArming, registerSnapshot]);
   const priceLineRef = useRef<IPriceLine[]>([]);
   const drawingManagerRef = useRef<DrawingToolsManager | null>(null);
   const tradeLayerRef = useRef<TradeLayer | null>(null);
@@ -1448,12 +1467,15 @@ export function ChartPanel({
   const [showChartSettings, setShowChartSettings] = useState(false);
   /** Which tab the Settings dialog opens on; the context menu's About sets it. */
   const [settingsTab, setSettingsTab] = useState<"appearance" | "about">("appearance");
-  // The alerts panel's gear opens the settings dialog that lives here.
+  // The alerts panel's gear opens the settings dialog that lives here. The
+  // event carries no target, so only the primary chart answers it — a grid
+  // would otherwise open one stacked dialog per cell.
   useEffect(() => {
+    if (!registerSnapshot) return;
     const open = () => setShowChartSettings(true);
     window.addEventListener(OPEN_CHART_SETTINGS, open);
     return () => window.removeEventListener(OPEN_CHART_SETTINGS, open);
-  }, []);
+  }, [registerSnapshot]);
   // The style toolbar / settings dialog only apply to a single selection.
   const selectedDrawing = useMemo(
     () =>
@@ -1497,6 +1519,7 @@ export function ChartPanel({
   const onDrawingToolSelectRef = useRef(onDrawingToolSelect);
   const onUndoDrawingRef = useRef(onUndoDrawing);
   const onRedoDrawingRef = useRef(onRedoDrawing);
+  const onChartReadyRef = useRef(onChartReady);
   useEffect(() => {
     drawingToolRef.current = drawingTool;
     drawingManagerRef.current?.setTool(drawingTool);
@@ -1535,6 +1558,7 @@ export function ChartPanel({
     onDrawingToolSelectRef.current = onDrawingToolSelect;
     onUndoDrawingRef.current = onUndoDrawing;
     onRedoDrawingRef.current = onRedoDrawing;
+    onChartReadyRef.current = onChartReady;
   });
 
   // Clone the selected drawing, offset 5 bars right so the copy is visible.
@@ -1584,10 +1608,13 @@ export function ChartPanel({
   useEffect(() => {
     if (replayRandomRequest === lastRandomRequestRef.current) return;
     lastRandomRequestRef.current = replayRandomRequest;
+    // The request is a store counter, so every mounted chart sees it; only the
+    // primary answers, or N cells start N replay sessions.
+    if (!registerSnapshot) return;
     const barSec = randomBarTime(allCandles);
     const accountId = useTradingStore.getState().activeAccountId;
     if (barSec != null && accountId) startReplayAtBar(accountId, barSec);
-  }, [replayRandomRequest, allCandles]);
+  }, [replayRandomRequest, allCandles, registerSnapshot]);
 
   const {
     newsConfig,
@@ -1984,7 +2011,7 @@ export function ChartPanel({
       }
       // Snap the start line to the bar under the pointer, so zooming and
       // panning keep it on a bar edge instead of floating between them.
-      if (armingRef.current) {
+      if (armingRef.current && registerSnapshot) {
         const target = param.time;
         setArmingX(
           target == null
@@ -1996,7 +2023,9 @@ export function ChartPanel({
 
     // Market simulator: while armed, a click on a bar starts replay there.
     chart.subscribeClick((param) => {
-      if (!armingRef.current || !param.time) return;
+      // The arming flag is global; only the primary turns it into a cut, at its
+      // own bar. A cell would start a replay of the *terminal's* symbol.
+      if (!armingRef.current || !param.time || !registerSnapshot) return;
       const barSec = barTimeToSec(param.time);
       const activeId = useTradingStore.getState().activeAccountId;
       if (barSec == null || !activeId) return;
@@ -2102,8 +2131,10 @@ export function ChartPanel({
 
     // Signal listener-binding hooks that a live chart instance now exists.
     setChartEpoch((e) => e + 1);
+    // Called through the ref: the create-effect must not depend on identity.
+    onChartReadyRef.current?.(chart, candleSeries);
     // The top-bar camera has no prop path down to this instance.
-    setActiveChart(chart);
+    if (registerSnapshot) setActiveChart(chart);
 
     return () => {
       historyLoadCancelled = true;
@@ -2116,7 +2147,9 @@ export function ChartPanel({
       setSelectedDrawingIds([]);
       setShowDrawingSettings(false);
       chart.remove();
-      setActiveChart(null);
+      // Only the chart that registered may clear the registration: with a grid
+      // a secondary cell unmounting must not leave the camera with nothing.
+      releaseActiveChart(chart);
       chartRef.current = null;
       candleSeriesRef.current = null;
       volumeSeriesRef.current = { up: null, down: null };
@@ -2156,6 +2189,7 @@ export function ChartPanel({
     colors.wickDown,
     chartPrefs.themeId,
     selectedSymbol,
+    registerSnapshot,
   ]); // Re-create on theme / precision / symbol change — NOT timeframe (the
   // chart persists across TF switches so drawings never blink out; the
   // TF-change effect below updates the live state in place, TradingView-style).
@@ -2683,10 +2717,10 @@ export function ChartPanel({
           onClose={() => setChartMenu(null)}
           onResetView={handleResetView}
           onCopyPrice={handleCopyPrice}
-          onAddAlert={handleAddAlert}
+          onAddAlert={drawingsEditable ? handleAddAlert : undefined}
           onQuickOrder={onQuickOrder}
           onOpenObjectTree={() => setShowObjectTree(true)}
-          onRemoveAllDrawings={onClearDrawings}
+          onRemoveAllDrawings={drawingsEditable ? onClearDrawings : undefined}
           onClearIndicators={onClearIndicators}
           onOpenSettings={() => {
             setSettingsTab("appearance");

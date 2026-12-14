@@ -76,6 +76,10 @@ vi.mock("lightweight-charts", async (importOriginal) => {
         setVisibleLogicalRange: vi.fn(),
         getVisibleLogicalRange: () => null,
         subscribeVisibleLogicalRangeChange: vi.fn(),
+        subscribeVisibleTimeRangeChange: vi.fn(),
+        unsubscribeVisibleTimeRangeChange: vi.fn(),
+        getVisibleRange: () => null,
+        setVisibleRange: vi.fn(),
         unsubscribeVisibleLogicalRangeChange: vi.fn(),
         // The cut snaps to the centre of the bar under the pointer: left edge
         // 100 px, 6 px per bar → the line sits at 103 px.

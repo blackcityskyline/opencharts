@@ -16,6 +16,11 @@ export function setActiveChart(chart: IChartApi | null): void {
   activeChart = chart;
 }
 
+/** A chart that goes away unregisters itself, not whoever is active (61.7). */
+export function releaseActiveChart(chart: IChartApi): void {
+  if (activeChart === chart) activeChart = null;
+}
+
 export function getActiveChart(): IChartApi | null {
   return activeChart;
 }

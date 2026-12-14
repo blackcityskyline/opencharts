@@ -6,7 +6,8 @@ import { useAlertLog } from "../ocd/alerts.ts";
 import { useTradingStore } from "../services/store.tsx";
 import { useTerminal } from "../terminal/use-terminal.ts";
 import { BottomPanel } from "./trading/BottomPanel.tsx";
-import { ChartPanel, OPEN_CHART_SETTINGS } from "./trading/ChartPanel.tsx";
+import { OPEN_CHART_SETTINGS } from "./trading/ChartPanel.tsx";
+import { ChartGrid } from "./trading/ChartGrid.tsx";
 import { ChartToolbar, ChartToolbarTools, type ChartToolbarProps } from "./trading/ChartToolbar.tsx";
 import { UiBridge } from "../ocd/UiBridge.tsx";
 import { TradeHotkeys } from "../components/trading/TradeHotkeys.tsx";
@@ -391,7 +392,8 @@ export function TradingPage() {
         <div className="flex flex-col flex-1 min-w-0">
           {/* Chart Area */}
           <div className="flex-1 min-h-[200px] relative">
-            <ChartPanel
+            {/* 61.7: the grid host — one chart by default, 1..16 by command. */}
+            <ChartGrid
               candles={replayCandles ?? candles ?? []}
               selectedSymbol={selectedSymbol}
               timeframe={timeframe}
