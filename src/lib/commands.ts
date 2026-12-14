@@ -23,19 +23,43 @@ export interface Command {
 }
 
 const KEYMAP_PREF = "oc_commands_keymap";
+const PROFILES_PREF = "oc_commands_profiles";
+
+/** Three named maps is enough for "scalp" and "review" beside the default. */
+export const MAX_PROFILES = 3;
+export const DEFAULT_PROFILE = "default";
+
+export interface KeymapProfiles {
+  active: string;
+  maps: Record<string, Record<string, string>>;
+}
 
 const registry = new Map<string, Command>();
 let overrides: Record<string, string> = {};
+let profiles: KeymapProfiles = { active: DEFAULT_PROFILE, maps: {} };
 const listeners = new Set<() => void>();
 
-function loadOverrides(): void {
+function loadKeymap(): void {
+  const stored = safeStorage.getJSON<Partial<KeymapProfiles>>(PROFILES_PREF, {});
+  const maps =
+    stored && typeof stored.maps === "object" && stored.maps != null ? stored.maps : {};
+  const active = typeof stored.active === "string" ? stored.active : DEFAULT_PROFILE;
+  profiles = { active, maps };
+  if (maps[active]) {
+    overrides = { ...maps[active] };
+    return;
+  }
+  // First run, or a profile was deleted: the flat map from before is the default.
   const raw = safeStorage.getJSON<Record<string, string>>(KEYMAP_PREF, {});
-  overrides = raw && typeof raw === "object" ? raw : {};
+  overrides = raw && typeof raw === "object" ? { ...raw } : {};
+  profiles.maps[active] = { ...overrides };
 }
-loadOverrides();
+loadKeymap();
 
 function persist(): void {
+  profiles.maps[profiles.active] = { ...overrides };
   safeStorage.setJSON(KEYMAP_PREF, overrides);
+  safeStorage.setJSON(PROFILES_PREF, profiles);
 }
 
 /** `ctrl+shift+k`, `w`, `f2`; modifiers always in this order. */
@@ -114,8 +138,117 @@ export function setKey(id: string, binding: string | null): boolean {
 export function resetCommands(): void {
   registry.clear();
   overrides = {};
+  profiles = { active: DEFAULT_PROFILE, maps: {} };
   persist();
   notify();
+}
+
+/** Back to the command's own default (unlike `setKey(id, null)`, which unbinds). */
+export function resetCommandKey(id: string): boolean {
+  const command = registry.get(id);
+  if (!command) return false;
+  delete overrides[id];
+  persist();
+  notify();
+  return true;
+}
+
+/** Drop every remap of the active profile but keep the registry. */
+export function resetKeymap(): void {
+  overrides = {};
+  persist();
+  notify();
+}
+
+/** The title of the command that owns a binding, for a refusal message. */
+export function keyOwner(binding: string, exceptId?: string): string | undefined {
+  const command = conflictFor(exceptId ?? "", binding.trim().toLowerCase());
+  return command?.title;
+}
+
+export function listProfiles(): string[] {
+  return Object.keys(profiles.maps);
+}
+
+export function activeProfile(): string {
+  return profiles.active;
+}
+
+/** Switch the live map; the current one is stored under its own name first. */
+export function switchProfile(name: string): boolean {
+  if (!profiles.maps[name] || name === profiles.active) return false;
+  profiles.maps[profiles.active] = { ...overrides };
+  profiles.active = name;
+  overrides = { ...profiles.maps[name] };
+  persist();
+  notify();
+  return true;
+}
+
+/** Store the live map under `name` and make it the active profile. */
+export function saveProfile(name: string): boolean {
+  const trimmed = name.trim();
+  if (!trimmed || trimmed === DEFAULT_PROFILE) return false;
+  if (!profiles.maps[trimmed] && listProfiles().length >= MAX_PROFILES) return false;
+  profiles.maps[profiles.active] = { ...overrides };
+  profiles.active = trimmed;
+  profiles.maps[trimmed] = { ...overrides };
+  persist();
+  notify();
+  return true;
+}
+
+/** The whole keymap, profiles included, as the file the editor imports back. */
+export function exportKeymap(): string {
+  profiles.maps[profiles.active] = { ...overrides };
+  return `${JSON.stringify({ version: 1, active: profiles.active, profiles: profiles.maps }, null, 2)}\n`;
+}
+
+export type ImportResult = { ok: true } | { ok: false; error: string };
+
+/** Replace every profile from a file; an unknown command is named and refused. */
+export function importKeymap(text: string): ImportResult {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { ok: false, error: "not JSON" };
+  }
+  const body = parsed as { active?: unknown; profiles?: unknown };
+  if (!body || typeof body !== "object" || body.profiles == null) {
+    return { ok: false, error: "no profiles in the file" };
+  }
+  if (typeof body.profiles !== "object" || Array.isArray(body.profiles)) {
+    return { ok: false, error: "profiles must be an object" };
+  }
+  const maps = body.profiles as Record<string, unknown>;
+  const names = Object.keys(maps);
+  if (names.length === 0) return { ok: false, error: "no profiles in the file" };
+  if (names.length > MAX_PROFILES) {
+    return { ok: false, error: `at most ${MAX_PROFILES} profiles` };
+  }
+  const next: Record<string, Record<string, string>> = {};
+  for (const name of names) {
+    const map = maps[name];
+    if (!map || typeof map !== "object" || Array.isArray(map)) {
+      return { ok: false, error: `profile "${name}" is not a map` };
+    }
+    const keys: Record<string, string> = {};
+    for (const [id, binding] of Object.entries(map as Record<string, unknown>)) {
+      if (!registry.has(id)) return { ok: false, error: `unknown command "${id}"` };
+      if (typeof binding !== "string") {
+        return { ok: false, error: `command "${id}" has no binding` };
+      }
+      keys[id] = binding;
+    }
+    next[name] = keys;
+  }
+  const active = typeof body.active === "string" && next[body.active] ? body.active : names[0]!;
+  profiles = { active, maps: next };
+  overrides = { ...next[active]! };
+  persist();
+  notify();
+  return { ok: true };
 }
 
 export function subscribeCommands(listener: () => void): () => void {

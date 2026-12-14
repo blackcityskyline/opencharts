@@ -2769,7 +2769,7 @@ one list; no new key handler outside the registry. `ChartPanel.tsx` changes stay
   row. A key in a text field does nothing. Tests on the real components with a fake store: each command calls the
   right route with its idempotency key; a held key does not repeat an order; the confirmation expires; the hint
   follows a remapped key. — `feat(ui): trade management hotkeys`
-- [ ] **61.5** Hotkey editor. A settings screen listing every command with its key, a search box, rebind by pressing
+- [x] **61.5** Hotkey editor. A settings screen listing every command with its key, a search box, rebind by pressing
   keys, conflicts shown and refused, reset one or all, export and import as JSON, up to three named profiles
   (for example "scalp" and "review") switched by a command. Tests: a rebind persists, a conflict is refused with the
   name of the other command, an imported file with an unknown command is rejected naming it, a profile switch
