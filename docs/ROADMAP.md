@@ -3221,4 +3221,11 @@ this step cleans the **current tree** and stops it from coming back.
   the free margin for the next order. (6) The conversion fixture uses `tickValue 1.0` for EURGBP, while a real EURGBP pip is 10 GBP
   per lot: use the real value so the fixture cannot hide a unit slip. Tests as stated; the existing assertions are not weakened.
   — `fix: execution model rollover swap, margin side and fixtures`
+- [ ] **56.15** Rollover profile per symbol class (found in review of 56.14: the triple-swap Wednesday is a forex rule). A swap
+  profile is data on the symbol spec: `rolloverAnchor` (the 56.4a anchors), `tripleDay` (Wed, Fri or none) and `weekendNights`
+  (whether Saturday and Sunday charge, as crypto does). Defaults by class: forex and metals triple on Wednesday, indices and
+  futures-like CFDs on Friday, crypto charges every calendar day including weekends with no triple. A symbol without a profile
+  falls back to the forex default **and the report says so** (a named `swap_profile_default` note), never silently. Fixtures per
+  class: held across a Wednesday, across a Friday, across a weekend, across a DST change of New York, a short that credits. The
+  existing forex fixtures stay unchanged. Tests as stated. — `feat: swap rollover profile per symbol class`
 
