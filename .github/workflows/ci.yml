@@ -126,6 +126,42 @@ jobs:
       - name: Backup restore drill
         run: cargo test --test backup_roundtrip
 
+      # 67.1: oc-core may only have the crates in ALLOWED_DEPS and may not read
+      # the clock outside its Clock trait. `cargo test` runs it; naming it keeps
+      # the guard visible when it is the thing that broke.
+      - name: oc-core dependency guard
+        run: cargo test -p oc-core --test crate_guard
+
+  # 67.1: the pure crate has to keep building for the browser. A dependency
+  # with a runtime, a lock or a socket fails here, not in the spike.
+  oc-core-wasm:
+    name: oc-core — wasm32 build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: server
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            server/target
+          key: ${{ runner.os }}-cargo-wasm-${{ hashFiles('server/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-wasm-
+
+      - name: Add the target
+        run: rustup target add wasm32-unknown-unknown
+
+      - name: Build oc-core
+        run: cargo build -p oc-core --target wasm32-unknown-unknown
+
   # 54.5: coverage is published, not gated. The planner picks the next round's
   # targets from docs/diagnostics/2026-12-13-coverage.md; the table there is
   # regenerated with `node scripts/coverage-table.mjs` from these two artefacts.

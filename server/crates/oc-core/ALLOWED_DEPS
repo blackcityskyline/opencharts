@@ -1,0 +1,10 @@
+# Dependencies `oc-core` may have (docs/ROADMAP.md → 67.1).
+#
+# One crate name per line; `#` starts a comment. `tests/crate_guard.rs` reads
+# this file, `cargo metadata` and the source tree, and fails on anything else.
+# No runtime, database, HTTP or filesystem crate: this is the pure execution
+# model and it must keep building for wasm32-unknown-unknown without a shim.
+serde
+serde_json
+chrono
+chrono-tz

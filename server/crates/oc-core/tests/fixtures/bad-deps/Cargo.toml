@@ -1,0 +1,12 @@
+# Fixture for tests/crate_guard.rs: a crate with a dependency oc-core may never
+# have. It is its own workspace so the server workspace does not build it.
+[workspace]
+
+[package]
+name = "guard-fixture-bad-deps"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+tokio = { version = "1", features = ["rt"] }

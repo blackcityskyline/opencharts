@@ -3147,7 +3147,7 @@ is 6.8k lines in `oc-core` against 62k in `ocd`. This costs the WASM build of 56
 The work is **behaviour-preserving moves**: no feature changes, tests travel with the code, public routes and
 schemas stay identical. Run after 56.12 and before more new features; do not start sections 57+ before 67.5.
 
-- [ ] **67.1** Guard first. `server/crates/oc-core/ALLOWED_DEPS` lists the dependencies `oc-core` may have (serde, thiserror,
+- [x] **67.1** Guard first. `server/crates/oc-core/ALLOWED_DEPS` lists the dependencies `oc-core` may have (serde, thiserror,
   and the like; no `tokio`, `sqlx`, `axum`, `reqwest`, `rusqlite`, no `std::time::SystemTime::now` or `Instant::now`
   outside a single `Clock` trait). A test reads `cargo metadata` and a source scan and fails on anything else; CI runs it.
   A second CI job builds `oc-core` for `wasm32-unknown-unknown`. Tests: the guard fails on a fixture crate with a forbidden

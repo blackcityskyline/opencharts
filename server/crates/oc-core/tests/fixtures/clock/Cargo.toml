@@ -1,0 +1,11 @@
+# Fixture for tests/crate_guard.rs: a crate that reads the wall clock. It is
+# its own workspace so the server workspace does not build it.
+[workspace]
+
+[package]
+name = "guard-fixture-clock"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
