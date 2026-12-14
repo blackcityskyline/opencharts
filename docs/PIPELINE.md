@@ -94,3 +94,18 @@ and never put captures, tokens, **numbers, tables or other data taken from its p
 not); what may enter a design is a method, restated in our own words, never their figures. Reading its **public** pages, by hand or in a browser,
 slowly (one page at a time, at least 10 seconds apart) and without logging in, is allowed; stop on a 403 or 429. Every definition
 we use is rewritten in our own words in the roadmap and tested on our own fixtures.
+
+## Where new code goes (crate boundaries)
+
+Logic without input or output goes to `oc-core`, wiring to the world goes to `ocd` (see `docs/ARCHITECTURE.md`, "Crate
+boundaries"). When a step's title says `feat(ocd)` but part of the work is pure logic, put that part in `oc-core` and
+say so in the report. The dependency test of 67.1 must stay green. A step that touches an `ocd` module containing pure logic
+moves that logic to `oc-core` in the same commit when the move is under 300 lines; larger moves wait for section 67.
+
+## Infrastructure details stay out of the repository
+
+The repository is public. It never contains: private network addresses (10.x, 172.16-31.x, 192.168.x, ZeroTier
+addresses), the box's user name or the way it logs in, broker or prop account numbers, server names that identify a
+person, ids of accounts or applications of a provider. Use placeholders (`<box>`, `<account-login>`, `$OCD_HOST`) in
+documents, examples, fixtures and diagnostics; real values live in `deploy/.env*` (never committed) and in the secrets
+store. A diagnostics report names the box as "the box". The check of 68.1 enforces this.

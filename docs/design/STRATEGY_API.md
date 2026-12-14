@@ -43,6 +43,9 @@ Rules: `strategy(...)` is the only top-level call; the sandbox is the one of `do
 omitted. `c.state` is a plain JSON object kept between steps and written into the run snapshot (size cap 64 KB,
 refused above it), so a lab run can resume after a restart and a replay can be rebuilt.
 
+Examples in `docs/STRATEGY_SDK.md` are written as TypeScript once 56.5b lands (the strategy API itself does not depend on
+it: a strategy source is plain JavaScript until then, and stays valid afterwards).
+
 ## 3. What the context shows (`c`), all bounded by the cursor
 
 - `c.now` (cursor time), `c.step` seconds, `c.symbol`, `c.spec` (tick size, lot step, contract size, currencies).

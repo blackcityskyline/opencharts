@@ -2358,6 +2358,19 @@ honestly; every run is a reproducible record. Indicators and strategies are writ
   cursor. Tests: the same strategy source yields the same trades in the stepping engine on
   fixtures twice (determinism); reading after the cursor throws; an order outside the
   account's limits is rejected with the lab rule's name. — `feat(sdk): strategy api`
+- [ ] **56.5b** TypeScript authoring for indicator and strategy scripts (the runtime stays JavaScript: the browser and
+  QuickJS run nothing else). A script may be `.ts`; **types are stripped, not checked, at run time**, by one pure function
+  that is the same in the browser and on the server; a `.js` script keeps working unchanged. The same source gives the same
+  JavaScript (golden files), the run record stores the hash of the source and of the stripped output, and an error shows the
+  line of the **original** source. `sdk.d.ts` is generated from the SDK's own declaration so the documentation, the context
+  types and the editor hints come from one place, versioned with the SDK. The MCP tool `script_check` returns type diagnostics
+  for a source (a separate check, never part of a run) so an AI agent gets "no such field" before a run on history.
+  The type-stripping dependency is **named only after a short comparison** of candidates by size and speed (for the browser
+  for example sucrase or esbuild-wasm, for the server for example oxc or swc), recorded in `docs/spikes/ts-strip.md` before
+  it is added. Tests: golden stripping fixtures (enums, generics, type-only imports, `satisfies`, decorators refused with a
+  clear message); a script with a type error still runs and `script_check` reports it; error lines map to the source; the
+  browser and server outputs are byte-equal on the fixtures; `sdk.d.ts` compiles against every example of the docs. —
+  `feat(sdk): typescript authoring with type stripping`
 - [x] **56.6** One execution model for replay, backtest and lab (this is 52.3, extended; do
   not write a second one): spread from 56.2, commission per lot, swap, slippage, gaps, margin
   and leverage, lot step and rounding, rejection by symbol spec, profit conversion to the
@@ -3126,3 +3139,62 @@ exit address can be an account-risk of its own. Priority: early, after 53.x (bac
   on the box, point the profile at its `localhost` port, test; the terminal does **not** install, configure or start such
   clients, and no step for that is planned. What is logged (never credentials). Tests: a PIN-less change on a trading account is refused, the audit row has
   no secret, the docs example validates against the schema. — `feat(ocd): proxy audit, warnings and docs`
+
+## 67. Crate boundaries: bring pure logic back into `oc-core` (planner, 2026-12-14)
+
+Why: the rule "pure logic in `oc-core`" was never written down or enforced, steps named `ocd` as the place, and the result
+is 6.8k lines in `oc-core` against 62k in `ocd`. This costs the WASM build of 56.12 and makes logic harder to test and reuse.
+The work is **behaviour-preserving moves**: no feature changes, tests travel with the code, public routes and
+schemas stay identical. Run after 56.12 and before more new features; do not start sections 57+ before 67.5.
+
+- [ ] **67.1** Guard first. `server/crates/oc-core/ALLOWED_DEPS` lists the dependencies `oc-core` may have (serde, thiserror,
+  and the like; no `tokio`, `sqlx`, `axum`, `reqwest`, `rusqlite`, no `std::time::SystemTime::now` or `Instant::now`
+  outside a single `Clock` trait). A test reads `cargo metadata` and a source scan and fails on anything else; CI runs it.
+  A second CI job builds `oc-core` for `wasm32-unknown-unknown`. Tests: the guard fails on a fixture crate with a forbidden
+  dependency and on a clock call, passes on the current `oc-core`. — `ci: oc-core dependency and wasm guard`
+- [ ] **67.2** Inventory, report only: for every module of `ocd` list lines, what it touches (database, network, clock,
+  files, none), the pure part's size, and the order of moves (smallest pure modules with the most tests first). Output
+  `docs/spikes/crate-boundaries.md` with a table and the planned batches (each at most 1 500 lines). — `docs(spikes): crate boundary inventory`
+- [ ] **67.3** Batch A: move the pure logic of the money and risk modules (cost models, limits and caps of 51.6, lab rules and
+  stats of 52.x, exposure) to `oc-core`, leaving thin wrappers in `ocd`. One commit per module. Tests move with the code;
+  the route-level tests in `ocd` stay and must pass unchanged. — `refactor: move money and risk logic to oc-core` (per module)
+- [ ] **67.4** Batch B: calendar and sessions logic, alert evaluation, journal statistics, formats and parsers (cTrader
+  messages, symbol mapping) the same way. — `refactor: move session, alert and parser logic to oc-core` (per module)
+- [ ] **67.5** Batch C and the measure: whatever 67.2 still lists as pure; then report the share of `oc-core` in server code
+  (target at least 25%), that `oc-core` builds for `wasm32`, and that no public API or fixture changed (a route and schema
+  snapshot test compares before and after). Update `docs/ARCHITECTURE.md` with the real tree. — `refactor: finish crate boundary moves`
+
+Each move commit must show, in the report, lines moved and the test count before and after (equal or higher).
+
+## 68. Repository hygiene (planner, 2026-12-14)
+
+The repository is public and several documents name the home box, its user, its login method and a demo account's login
+and id. They are not secrets but they describe the owner's infrastructure. History is not rewritten (rule of PIPELINE), so
+this step cleans the **current tree** and stops it from coming back.
+
+- [ ] **68.1** Scrub and guard. Replace in every tracked file (`AGENTS.md`, `docs/`, `scripts/`, fixtures, tests): private network
+  addresses, the box's user name and login method, the demo account's login and `ctid`, and any similar identifier, by
+  placeholders (`<box>`, `<account-login>`, `$OCD_HOST`); scripts read `OCD_HOST` and the like from the environment or
+  from `deploy/.env` (not committed; a `.env.example` shows the names only). Then add a CI check that fails on RFC 1918
+  addresses, link-local and ZeroTier-range addresses, the strings "password auth" and `ctid` followed by digits, and on the
+  account login pattern, with a short allow-list file for the legitimate cases (documentation examples that use
+  `192.0.2.x` and `example.com`). Tests: the check fails on a fixture containing each pattern and passes on the cleaned tree.
+  Report the number of files changed and **do not paste the removed values into the report**. — `chore: remove infrastructure identifiers and add a guard`
+
+## 51 and 56 (follow-ups from the 61.x report, 2026-12-14)
+
+- [ ] **51.12** Every route is admitted. The agent's report says pre-existing `/api` routes bypass `agents::admit` (quotas, mode,
+  scope, audit), so an agent token could use the old REST surface without the limits MCP has. Build a table of every route the
+  router serves and classify each as `public` (health, login), `owner_session` (only the logged-in owner's cookie works, no token),
+  or `admitted` (goes through `agents::admit` with its scope, quota and audit row). A test walks the real router, fails on any route
+  missing from the table and on any route that accepts a bearer token without `admitted`. Tests: a token whose quota is exhausted
+  gets the quota error on an old REST route as well as on MCP; a token without `trade` is refused on every money route; an agent
+  token on an `owner_session` route is refused; the audit has one row per admitted call. — `fix(ocd): admit every route through the agent gate`
+- [ ] **56.13** Leftovers of 56.5, 56.11 and 56.12 named in the report. (1) The browser/server parity test of
+  `docs/design/STRATEGY_API.md` test 10: the same strategy source gives the same trades in the browser host and in the server runner
+  on one fixture. (2) `report()` for a record without a contract size must either compute gross, net and R from the symbol spec or
+  refuse with a named reason, never return silently empty fields. (3) the global `--lab` flag is refused outside a backtest run with a
+  clear message. (4) the real-M1-across-DST fixture stays open and is recorded in `docs/spikes/history-sources.md` as needing a
+  deeper source than cTrader (65.1); the H1 plus real M1 block that replaces it is named as a substitute wherever the claim is made.
+  Tests for 1-3 as stated. — `fix: close the 56.x leftovers`
+
