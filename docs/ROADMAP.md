@@ -3156,7 +3156,7 @@ schemas stay identical. Run after 56.12 and before more new features; do not sta
 - [x] **67.2** Inventory, report only: for every module of `ocd` list lines, what it touches (database, network, clock,
   files, none), the pure part's size, and the order of moves (smallest pure modules with the most tests first). Output
   `docs/spikes/crate-boundaries.md` with a table and the planned batches (each at most 1 500 lines). — `docs(spikes): crate boundary inventory`
-- [ ] **67.3** Batch A: move the pure logic of the money and risk modules (cost models, limits and caps of 51.6, lab rules and
+- [x] **67.3** Batch A: move the pure logic of the money and risk modules (cost models, limits and caps of 51.6, lab rules and
   stats of 52.x, exposure) to `oc-core`, leaving thin wrappers in `ocd`. One commit per module. Tests move with the code;
   the route-level tests in `ocd` stay and must pass unchanged. — `refactor: move money and risk logic to oc-core` (per module)
 - [ ] **67.4** Batch B: calendar and sessions logic, alert evaluation, journal statistics, formats and parsers (cTrader

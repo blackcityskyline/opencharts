@@ -16,3 +16,4 @@ pub mod sizing;
 pub mod stats;
 pub mod stepper;
 pub mod tradeplan;
+pub mod trading;
