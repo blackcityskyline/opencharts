@@ -14,7 +14,7 @@
 //! cookie alone cannot mint one.
 
 use axum::{
-    extract::{Path, Request, State},
+    extract::{MatchedPath, Path, Request, State},
     http::{header, HeaderMap, Method, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -31,8 +31,8 @@ use crate::{
     now_seconds, trading, AppState,
 };
 
-/// The three scopes; anything else is a 400.
-pub const SCOPES: [&str; 3] = ["read", "journal", "trade"];
+/// The scopes; anything else is a 400. `admin` is the backup route (53.1).
+pub const SCOPES: [&str; 5] = ["read", "journal", "trade", "admin", "ui"];
 /// A token with no explicit scopes can read and write the journal only.
 const DEFAULT_SCOPES: [&str; 2] = ["read", "journal"];
 
@@ -44,6 +44,33 @@ fn forbidden(code: &'static str, message: &'static str) -> ApiError {
     ApiError::new(StatusCode::FORBIDDEN, code, message)
 }
 
+/// One row for a refusal that already took a quota slot (51.12). The actor is
+/// the agent, so a spent quota is visible in the audit log, not only in the
+/// token's counters.
+async fn refuse_call(
+    state: &AppState,
+    token: &TokenRow,
+    method: &Method,
+    path: &str,
+    scope: &str,
+    error: ApiError,
+) -> Response {
+    let (code, _, _) = error.parts();
+    if let Err(write) = audit::record(
+        &state.pool,
+        &crate::agents::actor(&token.id),
+        "api.call",
+        None,
+        json!({ "method": method.as_str(), "path": path, "scope": scope, "refused": code }),
+        "refused",
+    )
+    .await
+    {
+        tracing::warn!("audit write failed for api.call: {write}");
+    }
+    error.into_response()
+}
+
 fn unauthorized() -> ApiError {
     ApiError::new(
         StatusCode::UNAUTHORIZED,
@@ -52,7 +79,7 @@ fn unauthorized() -> ApiError {
     )
 }
 
-fn hash_of(token: &str) -> String {
+pub(crate) fn hash_of(token: &str) -> String {
     let digest = Sha256::digest(token.as_bytes());
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -64,7 +91,7 @@ fn bearer(headers: &HeaderMap) -> Option<String> {
     (!token.is_empty()).then(|| token.to_owned())
 }
 
-fn random_hex<const N: usize>() -> std::io::Result<String> {
+pub(crate) fn random_hex<const N: usize>() -> std::io::Result<String> {
     use std::io::Read;
     let mut bytes = [0_u8; N];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
@@ -79,7 +106,27 @@ pub(crate) struct TokenRow {
     max_lots: Option<f64>,
     symbols: Vec<String>,
     created_at: i64,
-    last_used_at: Option<i64>,
+    pub(crate) last_used_at: Option<i64>,
+    /// 52.6: the cap on this token's active lab accounts.
+    pub(crate) max_lab_accounts: i64,
+    /// 51.5: the agent description and its limits.
+    kind: String,
+    pub(crate) allowed_accounts: Vec<String>,
+    pub(crate) rate_limit_per_minute: i64,
+    pub(crate) daily_quota: i64,
+    calls_day: Option<String>,
+    calls_today: i64,
+}
+
+impl TokenRow {
+    /// 44.2's limits, for a path that has no `TokenPolicy` extension (MCP).
+    pub(crate) fn max_lots(&self) -> Option<f64> {
+        self.max_lots
+    }
+
+    pub(crate) fn symbols(&self) -> Vec<String> {
+        self.symbols.clone()
+    }
 }
 
 type Row = (
@@ -91,9 +138,28 @@ type Row = (
     String,
     i64,
     Option<i64>,
+    i64,
+    String,
+    String,
+    i64,
+    i64,
+    Option<String>,
+    i64,
 );
 
-const COLUMNS: &str = "id, label, prefix, scopes, max_lots, symbols, created_at, last_used_at";
+const COLUMNS: &str = "id, label, prefix, scopes, max_lots, symbols, created_at, last_used_at,      max_lab_accounts, kind, allowed_accounts, rate_limit_per_minute, daily_quota, calls_day,      calls_today";
+
+/// 51.6: the row of a bearer token already admitted by `require`, so a
+/// trading route can read its `agent_modes` row.
+pub(crate) async fn by_id(state: &AppState, id: &str) -> Result<Option<TokenRow>, ApiError> {
+    let row: Option<Row> =
+        sqlx::query_as(&format!("SELECT {COLUMNS} FROM api_tokens WHERE id = ?"))
+            .bind(id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
+    Ok(row.map(row_of))
+}
 
 fn row_of(row: Row) -> TokenRow {
     TokenRow {
@@ -105,6 +171,13 @@ fn row_of(row: Row) -> TokenRow {
         symbols: serde_json::from_str(&row.5).unwrap_or_default(),
         created_at: row.6,
         last_used_at: row.7,
+        max_lab_accounts: row.8,
+        kind: row.9,
+        allowed_accounts: serde_json::from_str(&row.10).unwrap_or_default(),
+        rate_limit_per_minute: row.11,
+        daily_quota: row.12,
+        calls_day: row.13,
+        calls_today: row.14,
     }
 }
 
@@ -119,10 +192,26 @@ pub struct TokenView {
     pub symbols: Vec<String>,
     pub created_at: i64,
     pub last_used_at: Option<i64>,
+    pub max_lab_accounts: i64,
+    /// 51.5 — the agent view: kind, visibility, limits, today's usage and its
+    /// most recent calls. `allowed_accounts` empty means every account.
+    pub kind: String,
+    pub allowed_accounts: Vec<String>,
+    pub rate_limit_per_minute: i64,
+    pub daily_quota: i64,
+    pub calls_today: i64,
+    pub recent_calls: Vec<Value>,
+    /// 51.8 — the per-account trading modes this agent holds. Empty for a
+    /// token that never trades.
+    pub modes: Vec<Value>,
 }
 
 impl From<TokenRow> for TokenView {
     fn from(row: TokenRow) -> Self {
+        let today = row
+            .calls_day
+            .as_deref()
+            .is_some_and(|day| day == crate::agents::utc_day(now_seconds()));
         TokenView {
             id: row.id,
             label: row.label,
@@ -132,6 +221,14 @@ impl From<TokenRow> for TokenView {
             symbols: row.symbols,
             created_at: row.created_at,
             last_used_at: row.last_used_at,
+            max_lab_accounts: row.max_lab_accounts,
+            kind: row.kind,
+            allowed_accounts: row.allowed_accounts,
+            rate_limit_per_minute: row.rate_limit_per_minute,
+            daily_quota: row.daily_quota,
+            calls_today: if today { row.calls_today } else { 0 },
+            recent_calls: Vec::new(),
+            modes: Vec::new(),
         }
     }
 }
@@ -154,9 +251,27 @@ pub struct CreateBody {
     pub max_lots: Option<f64>,
     #[serde(default)]
     pub symbols: Vec<String>,
+    /// 51.5 — the agent description; defaults keep every old client working.
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub allowed_accounts: Vec<String>,
+    #[serde(default)]
+    pub rate_limit_per_minute: Option<i64>,
+    #[serde(default)]
+    pub daily_quota: Option<i64>,
+    /// 51.8 — written to `agent_modes` for every `allowedAccounts` entry.
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub max_open_lots: Option<f64>,
+    #[serde(default)]
+    pub max_loss_per_day: Option<f64>,
+    #[serde(default)]
+    pub max_orders_per_hour: Option<i64>,
 }
 
-async fn session_only(auth: Option<&AuthInfo>) -> Result<(), ApiError> {
+pub(crate) async fn session_only(auth: Option<&AuthInfo>) -> Result<(), ApiError> {
     if auth.is_some_and(AuthInfo::is_session) {
         Ok(())
     } else {
@@ -168,16 +283,29 @@ async fn session_only(auth: Option<&AuthInfo>) -> Result<(), ApiError> {
 }
 
 /// `GET /api/api-tokens`: metadata only, never the value or its hash.
-pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<TokenView>>, ApiError> {
+pub async fn list(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+) -> Result<Json<Vec<TokenView>>, ApiError> {
+    session_only(auth.as_ref().map(|Extension(info)| info)).await?;
     let rows: Vec<Row> = sqlx::query_as(&format!(
         "SELECT {COLUMNS} FROM api_tokens ORDER BY created_at, id"
     ))
     .fetch_all(&state.pool)
     .await
     .map_err(ApiError::internal)?;
-    Ok(Json(
-        rows.into_iter().map(|row| row_of(row).into()).collect(),
-    ))
+    let mut views: Vec<TokenView> = rows.into_iter().map(|row| row_of(row).into()).collect();
+    // A handful of agents with five rows each: one query per agent is fine and
+    // keeps the audit table's shape out of the token query (51.5).
+    for view in &mut views {
+        view.recent_calls = crate::agents::recent_calls(&state.pool, &view.id, 5)
+            .await
+            .map_err(ApiError::internal)?;
+        view.modes = crate::agent_trade::modes_of(&state.pool, &view.id)
+            .await
+            .map_err(ApiError::internal)?;
+    }
+    Ok(Json(views))
 }
 
 /// `POST /api/api-tokens`: the one response that carries the plaintext.
@@ -209,6 +337,44 @@ pub async fn create(
     {
         return Err(bad(format!("unknown scope {unknown:?}")));
     }
+    // `agent_modes` has a (token, account) primary key: a repeated id would
+    // make the second insert fail after the token already existed.
+    let mut accounts = body.allowed_accounts.clone();
+    accounts.sort();
+    accounts.dedup();
+    let kind = body.kind.as_deref().unwrap_or("assistant");
+    if !crate::agents::KINDS.contains(&kind) {
+        return Err(bad(format!(
+            "unknown kind {kind:?}; expected one of {}",
+            crate::agents::KINDS.join(", ")
+        )));
+    }
+    let rate_limit_per_minute = body.rate_limit_per_minute.unwrap_or(0);
+    let daily_quota = body.daily_quota.unwrap_or(0);
+    if rate_limit_per_minute < 0 || daily_quota < 0 {
+        return Err(bad(
+            "`rateLimitPerMinute` and `dailyQuota` cannot be negative",
+        ));
+    }
+    for id in &accounts {
+        // 51.5: only a configured account can be handed to another agent; a
+        // lab account belongs to its own token and is never listable here.
+        let owner: Option<Option<String>> =
+            sqlx::query_scalar("SELECT lab_owner FROM accounts WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&state.pool)
+                .await
+                .map_err(ApiError::internal)?;
+        match owner {
+            None => return Err(bad(format!("unknown account {id:?}"))),
+            Some(Some(_)) => {
+                return Err(bad(format!(
+                    "{id:?} is a lab account; it belongs to the agent that created it"
+                )))
+            }
+            Some(None) => {}
+        }
+    }
     if scopes.iter().any(|scope| scope == "trade") {
         if !body.max_lots.is_some_and(|lots| lots > 0.0) {
             return Err(bad("a `trade` token requires `maxLots` above zero"));
@@ -217,15 +383,65 @@ pub async fn create(
             return Err(bad("a `trade` token requires an allowed-symbols list"));
         }
     }
+    // 51.8: the creator also writes the 51.6 trading mode and caps. A mode is
+    // per account, so the owner must name the accounts it applies to.
+    let mode = body.mode.as_deref().unwrap_or("none");
+    if !crate::agent_trade::MODES.contains(&mode) {
+        return Err(bad(format!(
+            "unknown mode {mode:?}; expected one of {}",
+            crate::agent_trade::MODES.join(", ")
+        )));
+    }
+    for (name, value) in [
+        ("maxOpenLots", body.max_open_lots),
+        ("maxLossPerDay", body.max_loss_per_day),
+    ] {
+        if value.is_some_and(|value| value < 0.0) {
+            return Err(bad(format!("`{name}` cannot be negative")));
+        }
+    }
+    if body.max_orders_per_hour.is_some_and(|value| value < 0) {
+        return Err(bad("`maxOrdersPerHour` cannot be negative"));
+    }
+    if mode != "none" && !scopes.iter().any(|scope| scope == "trade") {
+        return Err(bad("a trading mode needs the `trade` scope"));
+    }
+    if mode != "none" && accounts.is_empty() {
+        return Err(bad(
+            "a trading mode needs `allowedAccounts`: it applies per account",
+        ));
+    }
+    if mode == "auto" {
+        for id in &accounts {
+            let row: Option<(String, Option<String>)> =
+                sqlx::query_as("SELECT platform, secret_id FROM accounts WHERE id = ?")
+                    .bind(id)
+                    .fetch_optional(&state.pool)
+                    .await
+                    .map_err(ApiError::internal)?;
+            let Some((platform, secret)) = row else {
+                return Err(bad(format!("unknown account {id:?}")));
+            };
+            if !crate::trading_api::simulated(&state, &platform, id, secret.as_deref()).await? {
+                return Err(bad(format!(
+                    "{id:?} is not a simulated account; `auto` is for paper and lab only"
+                )));
+            }
+        }
+    }
 
     let secret = random_hex::<32>().map_err(ApiError::internal)?;
     let plaintext = format!("ocd_{secret}");
     let hash = hash_of(&plaintext);
     let id = random_hex::<8>().map_err(ApiError::internal)?;
     let prefix = format!("ocd_{}", &secret[..8]);
+    // The token and its grants land together or not at all: a failed insert
+    // must not leave a token whose plaintext the owner never saw.
+    let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
     sqlx::query(
-        "INSERT INTO api_tokens (id, label, prefix, hash, scopes, max_lots, symbols, created_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO api_tokens (id, label, prefix, hash, scopes, max_lots, symbols, created_at, \
+         kind, allowed_accounts, rate_limit_per_minute, daily_quota) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(body.label.trim())
@@ -235,16 +451,55 @@ pub async fn create(
     .bind(body.max_lots)
     .bind(serde_json::to_string(&body.symbols).expect("symbols serialise"))
     .bind(now_seconds())
-    .execute(&state.pool)
+    .bind(kind)
+    .bind(serde_json::to_string(&accounts).expect("accounts serialise"))
+    .bind(rate_limit_per_minute)
+    .bind(daily_quota)
+    .execute(&mut *tx)
     .await
     .map_err(ApiError::internal)?;
+
+    if mode != "none" {
+        for account in &accounts {
+            sqlx::query(
+                "INSERT INTO agent_modes (token_id, account_id, mode, max_lots_per_order, \
+                 max_open_lots, symbols, max_loss_per_day, max_orders_per_hour, created_at, \
+                 updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(&id)
+            .bind(account)
+            .bind(mode)
+            .bind(body.max_lots)
+            .bind(body.max_open_lots)
+            .bind(serde_json::to_string(&body.symbols).expect("symbols serialise"))
+            .bind(body.max_loss_per_day)
+            .bind(body.max_orders_per_hour)
+            .bind(now_seconds())
+            .bind(now_seconds())
+            .execute(&mut *tx)
+            .await
+            .map_err(ApiError::internal)?;
+        }
+    }
+    tx.commit().await.map_err(ApiError::internal)?;
 
     if let Err(error) = audit::record(
         &state.pool,
         &audit::actor(auth),
         "token.create",
         None,
-        json!({ "label": body.label, "scopes": scopes }),
+        json!({
+            "label": body.label,
+            "scopes": scopes,
+            "kind": kind,
+            "allowedAccounts": accounts,
+            "rateLimitPerMinute": rate_limit_per_minute,
+            "dailyQuota": daily_quota,
+            "mode": mode,
+            "maxOpenLots": (mode != "none").then_some(body.max_open_lots).flatten(),
+            "maxLossPerDay": (mode != "none").then_some(body.max_loss_per_day).flatten(),
+            "maxOrdersPerHour": (mode != "none").then_some(body.max_orders_per_hour).flatten(),
+        }),
         "ok",
     )
     .await
@@ -258,9 +513,16 @@ pub async fn create(
             .fetch_one(&state.pool)
             .await
             .map_err(ApiError::internal)?;
+    let mut view = TokenView::from(row_of(stored));
+    if mode != "none" {
+        view.modes = accounts
+            .iter()
+            .map(|account| json!({ "accountId": account, "mode": mode, "uiMoney": false }))
+            .collect();
+    }
     Ok(Json(json!({
         "token": plaintext,
-        "tokenInfo": TokenView::from(row_of(stored)),
+        "tokenInfo": view,
     })))
 }
 
@@ -285,6 +547,19 @@ pub async fn revoke(
             "no such token",
         ));
     }
+    // 51.6: a revoked agent leaves no half-live trading permission behind. Its
+    // drafts cannot be confirmed later by the owner either — the agent that
+    // proposed them is gone.
+    for statement in [
+        "DELETE FROM agent_modes WHERE token_id = ?",
+        "DELETE FROM order_drafts WHERE token_id = ?",
+    ] {
+        sqlx::query(statement)
+            .bind(&id)
+            .execute(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
+    }
     if let Err(error) = audit::record(
         &state.pool,
         &audit::actor(auth),
@@ -303,9 +578,18 @@ pub async fn revoke(
 /// The scope a route class needs. Reads are `read`; kv writes are `journal`;
 /// everything else (trading, order routes to come) is `trade`. `path` is the
 /// route inside the `/api` nest, so it starts with `/kv`, not `/api/kv`.
-pub(crate) fn required_scope(method: &Method, path: &str) -> &'static str {
+pub fn required_scope(method: &Method, path: &str) -> &'static str {
     if path.starts_with("/trading") {
         "trade"
+    } else if path.starts_with("/backtest") {
+        // A backtest touches no account: it is a compute job, so a read token
+        // may start it and the trading gate (kill switch, chosen account) does
+        // not apply. It is still a write, hence `journal` for the POST/DELETE.
+        if *method == Method::GET || *method == Method::HEAD {
+            "read"
+        } else {
+            "journal"
+        }
     } else if path.starts_with("/journal") {
         // Reading needs `read` or `journal`; writing needs `journal`.
         if *method == Method::GET || *method == Method::HEAD {
@@ -313,11 +597,19 @@ pub(crate) fn required_scope(method: &Method, path: &str) -> &'static str {
         } else {
             "journal"
         }
+    } else if path.starts_with("/admin") {
+        "admin"
     } else if path.starts_with("/stats") {
         // `POST /stats/query` only reads the archive.
         "read"
     } else if *method == Method::GET || *method == Method::HEAD {
         "read"
+    } else if path == "/kv/oc_watch" || path == "/kv/oc_proxy" {
+        // 53.5: the heartbeat URL and the silence window are an admin setting,
+        // not something a journal token minted for a phone may repoint. 66.2:
+        // neither is the connection route of every unrouted feed: that moves
+        // the box's exit address, exactly what `/api/proxies` refuses a token.
+        "admin"
     } else if path.starts_with("/kv") {
         "journal"
     } else {
@@ -371,6 +663,24 @@ pub async fn require(State(state): State<AppState>, mut request: Request, next: 
         Ok(None) => return unauthorized().into_response(),
         Err(error) => return ApiError::internal(error).into_response(),
     };
+    // 51.12: the table in `openapi` says how the route is gated. A token may
+    // not use a route that is meant for the owner at the keyboard, whatever
+    // scope it carries. Checked after the lookup, so a revoked token is told
+    // `invalid_token` and learns nothing about the route class.
+    let matched = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|path| path.as_str().to_owned());
+    let access = matched
+        .as_deref()
+        .and_then(|path| crate::openapi::access_of(request.method(), path));
+    if access == Some(crate::openapi::Access::OwnerSession) {
+        return forbidden(
+            "session_required",
+            "only a password session may use this route",
+        )
+        .into_response();
+    }
     let scope = required_scope(request.method(), request.uri().path());
     // Reading the journal is allowed with either scope; every other route
     // needs the scope it names.
@@ -380,14 +690,54 @@ pub async fn require(State(state): State<AppState>, mut request: Request, next: 
         return forbidden("scope", "the API token does not carry the required scope")
             .into_response();
     }
+    // 51.5: the account allowlist is enforced by the MCP surface, which is the
+    // one place account-scoped data is served. A restricted token is refused
+    // here rather than silently reading every account through `/api`.
+    if !token.allowed_accounts.is_empty() {
+        return forbidden(
+            "restricted_agent",
+            "an account-restricted agent must use the MCP endpoint",
+        )
+        .into_response();
+    }
+    // The audit trail names the agent, not just "token" (51.5).
+    request
+        .extensions_mut()
+        .insert(AuthInfo::api_token_named(token.id.clone()));
+    // 51.12: every admitted call takes one slot of the token's per-minute
+    // limit and daily quota, whichever REST route it is. Before this, only the
+    // MCP surface counted.
+    if let Err(error) = crate::agents::admit(&state, &token).await {
+        return error.into_response();
+    }
+    // The nest strips `/api`; the log, nginx and the client all see it.
+    let method = request.method().clone();
+    let path = request
+        .extensions()
+        .get::<axum::extract::OriginalUri>()
+        .map(|uri| uri.0.path().to_owned())
+        .unwrap_or_else(|| request.uri().path().to_owned());
+    let actor = crate::agents::actor(&token.id);
     if scope == "trade" {
         request.extensions_mut().insert(TokenPolicy {
             max_lots: token.max_lots,
             symbols: token.symbols.clone(),
         });
+        // 51.12: a refusal here already took its quota slot, so it leaves a
+        // row; otherwise a spent quota is the only trace an agent ever sees.
         match trading::kill_switch(&state).await {
             Ok(false) => {}
-            Ok(true) => return forbidden("kill_switch", "the kill switch is on").into_response(),
+            Ok(true) => {
+                return refuse_call(
+                    &state,
+                    &token,
+                    &method,
+                    &path,
+                    scope,
+                    forbidden("kill_switch", "the kill switch is on"),
+                )
+                .await;
+            }
             Err(error) => return error.into_response(),
         }
         let account = request
@@ -396,13 +746,28 @@ pub async fn require(State(state): State<AppState>, mut request: Request, next: 
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
         let Some(account) = account else {
-            return forbidden("account_required", "X-OCD-Account is required").into_response();
+            return refuse_call(
+                &state,
+                &token,
+                &method,
+                &path,
+                scope,
+                forbidden("account_required", "X-OCD-Account is required"),
+            )
+            .await;
         };
         match trading::account_enabled(&state, &account).await {
             Ok(true) => {}
             Ok(false) => {
-                return forbidden("account_disabled", "trading is disabled for this account")
-                    .into_response()
+                return refuse_call(
+                    &state,
+                    &token,
+                    &method,
+                    &path,
+                    scope,
+                    forbidden("account_disabled", "trading is disabled for this account"),
+                )
+                .await;
             }
             Err(error) => return error.into_response(),
         }
@@ -416,7 +781,25 @@ pub async fn require(State(state): State<AppState>, mut request: Request, next: 
     {
         return ApiError::internal(error).into_response();
     }
-    next.run(request).await
+    let response = next.run(request).await;
+    // One row per admitted call, with the status the route returned (51.12).
+    if let Err(error) = audit::record(
+        &state.pool,
+        &actor,
+        "api.call",
+        None,
+        json!({ "method": method.as_str(), "path": path, "scope": scope }),
+        if response.status().is_success() {
+            "ok"
+        } else {
+            "error"
+        },
+    )
+    .await
+    {
+        tracing::warn!("audit write failed for api.call: {error}");
+    }
+    response
 }
 
 #[cfg(test)]
@@ -436,6 +819,8 @@ mod tests {
             "journal"
         );
         assert_eq!(required_scope(&Method::PUT, "/kv/x"), "journal");
+        assert_eq!(required_scope(&Method::PUT, "/kv/oc_watch"), "admin");
+        assert_eq!(required_scope(&Method::PUT, "/kv/oc_proxy"), "admin");
         assert_eq!(required_scope(&Method::DELETE, "/kv/x"), "journal");
         assert_eq!(required_scope(&Method::POST, "/accounts"), "trade");
     }

@@ -1072,6 +1072,8 @@ pub fn venue_limit(source: SourceId) -> f64 {
         SourceId::BinanceSpot | SourceId::BinancePerp => 20.0,
         // 600 requests/minute.
         SourceId::BybitSpot | SourceId::BybitLinear => 10.0,
+        // Historical trendbars: 5 requests/second, the archive takes half.
+        SourceId::Ctrader => 2.5,
     }
 }
 
@@ -2092,6 +2094,7 @@ mod backfill_tests {
                     SourceId::BinancePerp => binance::symbols(instruments, BinanceMarket::Perp),
                     SourceId::BybitSpot => bybit::symbols(instruments, BybitMarket::Spot),
                     SourceId::BybitLinear => bybit::symbols(instruments, BybitMarket::Linear),
+                    SourceId::Ctrader => Vec::new(),
                 }
             }
             fn candles(

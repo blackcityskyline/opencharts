@@ -3,14 +3,20 @@ import { Lock, LockOpen, OctagonX, Settings } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { toast } from "@/services/toast.ts";
+import { HARNESS_TLS_NOTE, harnessSnippets } from "./harness-snippets";
+import { listProxies, type ProxyProfile } from "./proxies.ts";
 import {
   accountsApi,
+  agentsApi,
+  codeOf,
+  draftsApi,
   oauthApi,
   tokensApi,
   tradingApi,
   type CtraderFields,
   type OcdAccount,
   type OcdToken,
+  type OrderDraft,
   type TraderAccount,
   type TradingState,
 } from "./trading";
@@ -130,6 +136,8 @@ function Guard({ baseUrl }: { baseUrl: string }) {
         <SettingsDialog
           baseUrl={baseUrl}
           unlocked={state.unlocked}
+          pinSet={state.pinSet}
+          onChanged={refresh}
           onClose={() => setDialog(null)}
         />
       )}
@@ -141,11 +149,20 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : "Request failed";
 }
 
-function Overlay({ children, onClose }: { children: ReactNode; onClose: () => void }) {
+function Overlay({
+  children,
+  onClose,
+  labelledBy,
+}: {
+  children: ReactNode;
+  onClose: () => void;
+  labelledBy?: string;
+}) {
   return (
     <div
       role="dialog"
       aria-modal="true"
+      aria-labelledby={labelledBy}
       className="fixed inset-0 z-[95] flex items-center justify-center bg-black/50 p-4"
       onClick={onClose}
     >
@@ -229,16 +246,23 @@ function UnlockDialog({
   );
 }
 
+const SETTINGS_TABS = ["accounts", "tokens", "drafts"] as const;
+const SETTINGS_LABELS = { accounts: "Accounts", tokens: "Agents", drafts: "Drafts" } as const;
+
 function SettingsDialog({
   baseUrl,
   unlocked,
+  pinSet,
+  onChanged,
   onClose,
 }: {
   baseUrl: string;
   unlocked: boolean;
+  pinSet: boolean;
+  onChanged: () => Promise<void>;
   onClose: () => void;
 }) {
-  const [tab, setTab] = useState<"accounts" | "tokens">("accounts");
+  const [tab, setTab] = useState<(typeof SETTINGS_TABS)[number]>("accounts");
   return (
     <Overlay onClose={onClose}>
       <div className="flex items-center justify-between">
@@ -248,7 +272,7 @@ function SettingsDialog({
         </Button>
       </div>
       <div className="flex gap-1 border-b border-border pb-1">
-        {(["accounts", "tokens"] as const).map((name) => (
+        {SETTINGS_TABS.map((name) => (
           <button
             key={name}
             type="button"
@@ -259,23 +283,339 @@ function SettingsDialog({
                 : "rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-secondary/60"
             }
           >
-            {name === "accounts" ? "Accounts" : "API tokens"}
+            {SETTINGS_LABELS[name]}
           </button>
         ))}
       </div>
       <div className="max-h-[65vh] overflow-y-auto pr-1">
-        {tab === "accounts" ? (
-          <AccountsTab baseUrl={baseUrl} />
-        ) : (
-          <TokensTab baseUrl={baseUrl} unlocked={unlocked} />
+        {tab === "accounts" && <AccountsTab baseUrl={baseUrl} />}
+        {tab === "tokens" && <TokensTab baseUrl={baseUrl} unlocked={unlocked} />}
+        {tab === "drafts" && (
+          <DraftsTab baseUrl={baseUrl} pinSet={pinSet} onChanged={onChanged} />
         )}
       </div>
     </Overlay>
   );
 }
 
+/** 51.7: drafts an agent proposed, and the sheet the owner confirms them in.
+ * The server owns expiry, caps and the live PIN; this list only shows what
+ * `GET /api/trading/drafts` returns and sends the owner's answer back. */
+function DraftsTab({
+  baseUrl,
+  pinSet,
+  onChanged,
+}: {
+  baseUrl: string;
+  pinSet: boolean;
+  onChanged: () => Promise<void>;
+}) {
+  const [drafts, setDrafts] = useState<OrderDraft[] | null>(null);
+  // The sheet is derived from the polled list: a Telegram confirm makes a stale
+  // snapshot offer Confirm on a draft that is already gone.
+  const [sheetId, setSheetId] = useState<string | null>(null);
+  const [unlocking, setUnlocking] = useState<OrderDraft | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setDrafts((await draftsApi.list(baseUrl)).drafts);
+    } catch (error) {
+      toast.error("Drafts", messageOf(error));
+      setDrafts([]);
+    }
+  }, [baseUrl]);
+
+  useEffect(() => {
+    let cancelled = false;
+    // A draft lives 15 minutes; a slow poll keeps the countdown honest
+    // without streaming.
+    const tick = () => {
+      void draftsApi
+        .list(baseUrl)
+        .then((next) => {
+          if (!cancelled) setDrafts(next.drafts);
+        })
+        .catch(() => {
+          if (!cancelled) setDrafts([]);
+        });
+    };
+    tick();
+    const timer = setInterval(tick, 15_000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [baseUrl]);
+
+  async function resolve(draft: OrderDraft, action: "confirm" | "reject") {
+    setBusy(draft.id);
+    try {
+      if (action === "confirm") {
+        await draftsApi.confirm(baseUrl, draft);
+        toast.success("Draft placed", `${draft.side} ${draft.lots} ${draft.symbol}`);
+      } else {
+        await draftsApi.reject(baseUrl, draft);
+        toast.info("Draft rejected", `${draft.side} ${draft.lots} ${draft.symbol}`);
+      }
+      setSheetId(null);
+      await onChanged();
+    } catch (error) {
+      // A live account needs the PIN; the server's `locked` is the gate.
+      if (action === "confirm" && codeOf(error) === "locked") {
+        setUnlocking(draft);
+      } else {
+        toast.error(action === "confirm" ? "Confirm failed" : "Reject failed", messageOf(error));
+      }
+    } finally {
+      setBusy(null);
+      await load();
+    }
+  }
+
+  const sheet = drafts?.find((draft) => draft.id === sheetId) ?? null;
+
+  return (
+    <div className="space-y-2 p-1">
+      {drafts === null && (
+        <p className="p-2 text-xs text-muted-foreground">Loading drafts…</p>
+      )}
+      {drafts?.length === 0 && (
+        <p className="p-2 text-xs text-muted-foreground">No drafts waiting for you.</p>
+      )}
+      {drafts !== null && drafts.length > 0 && (
+        <p className="text-xs text-muted-foreground">
+          An agent proposed these. Each expires 15 minutes after it was written.
+        </p>
+      )}
+      {drafts?.map((draft) => (
+        <div key={draft.id} className="rounded-md border border-border p-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-mono text-xs font-medium">
+              {draft.symbol} · {draft.side} {draft.lots}
+            </span>
+            <span className="text-xs text-muted-foreground">
+              {draft.accountLabel ?? draft.accountId}
+            </span>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {draft.kind} · entry {priceText(draft.price)} · stop {priceText(draft.stop)} · take{" "}
+            {priceText(draft.take)}
+          </p>
+          <p className="text-xs text-muted-foreground">
+            Risk {moneyText(draft.riskMoney)} ({percentText(draft.riskPercent)}) · expires in{" "}
+            {expiresText(draft.expiresAt)}
+          </p>
+          {draft.note.trim().length > 0 && (
+            <p className="mt-1 whitespace-pre-wrap text-xs">{draft.note}</p>
+          )}
+          <div className="mt-2 flex justify-end gap-1">
+            <Button
+              size="sm"
+              variant="outline"
+              loading={busy === draft.id}
+              onClick={() => void resolve(draft, "reject")}
+            >
+              Reject
+            </Button>
+            <Button size="sm" onClick={() => setSheetId(draft.id)}>
+              Review
+            </Button>
+          </div>
+        </div>
+      ))}
+
+      {sheet && (
+        <Overlay onClose={() => setSheetId(null)} labelledBy="draft-sheet-title">
+          <div className="flex items-center justify-between">
+            <h2 id="draft-sheet-title" className="font-semibold">
+              {sheet.symbol} · {sheet.side} {sheet.lots}
+            </h2>
+            <Button variant="ghost" size="sm" onClick={() => setSheetId(null)}>
+              Close
+            </Button>
+          </div>
+          <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+            <Field label="Account" value={sheet.accountLabel ?? sheet.accountId} />
+            <Field label="Agent" value={sheet.origin} />
+            <Field label="Type" value={sheet.kind} />
+            <Field label="Size" value={`${sheet.lots} lots`} />
+            <Field label="Entry" value={priceText(sheet.price)} mono />
+            <Field label="Stop" value={priceText(sheet.stop)} mono />
+            <Field label="Take" value={priceText(sheet.take)} mono />
+            <Field
+              label="Risk"
+              value={`${moneyText(sheet.riskMoney)} (${percentText(sheet.riskPercent)})`}
+            />
+            <Field label="Expires" value={`in ${expiresText(sheet.expiresAt)}`} />
+          </dl>
+          {sheet.note.trim().length > 0 && (
+            <p className="whitespace-pre-wrap rounded-md bg-secondary/60 p-2 text-xs">
+              {sheet.note}
+            </p>
+          )}
+          <p className="text-xs text-muted-foreground">
+            Confirming places the order on {sheet.accountLabel ?? sheet.accountId}. A live account
+            asks for the trading PIN.
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              loading={busy === sheet.id}
+              onClick={() => void resolve(sheet, "reject")}
+            >
+              Reject
+            </Button>
+            <Button
+              size="sm"
+              loading={busy === sheet.id}
+              onClick={() => void resolve(sheet, "confirm")}
+            >
+              Confirm
+            </Button>
+          </div>
+        </Overlay>
+      )}
+
+      {unlocking && (
+        <UnlockDialog
+          baseUrl={baseUrl}
+          pinSet={pinSet}
+          onClose={() => setUnlocking(null)}
+          onDone={async () => {
+            const draft = unlocking;
+            setUnlocking(null);
+            if (draft) void resolve(draft, "confirm");
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function Field({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
+  return (
+    <>
+      <dt className="text-muted-foreground">{label}</dt>
+      <dd className={mono ? "font-mono" : undefined}>{value}</dd>
+    </>
+  );
+}
+
+function priceText(value: number | null): string {
+  return value === null ? "market" : value.toFixed(5);
+}
+
+function moneyText(value: number | null): string {
+  return value === null ? "not measured" : value.toFixed(2);
+}
+
+function percentText(value: number | null): string {
+  return value === null ? "not measured" : `${value.toFixed(2)}%`;
+}
+
+function expiresText(expiresAt: number): string {
+  const seconds = Math.max(0, expiresAt - Math.floor(Date.now() / 1000));
+  const minutes = Math.ceil(seconds / 60);
+  return `${minutes} min`;
+}
+
+/**
+ * 66.5: an account's route. A live account's change asks for the PIN; the
+ * server decides, this only sends what the owner typed.
+ */
+function RouteEditor({
+  baseUrl,
+  account,
+  proxies,
+  onSaved,
+}: {
+  baseUrl: string;
+  account: OcdAccount;
+  proxies: ProxyProfile[];
+  onSaved: () => Promise<void> | void;
+}) {
+  const [choice, setChoice] = useState(account.proxyId ?? "");
+  const [fallback, setFallback] = useState(account.fallbackDirect ?? false);
+  const [pin, setPin] = useState("");
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  async function save() {
+    setError("");
+    setSaving(true);
+    try {
+      await accountsApi.setRoute(baseUrl, account.id, {
+        proxyId: choice,
+        fallbackDirect: fallback,
+        ...(pin ? { pin } : {}),
+      });
+      setPin("");
+      await onSaved();
+    } catch (failure) {
+      setError(messageOf(failure));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="mt-1 space-y-1 rounded border border-border/40 px-1.5 py-1">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="text-[11px] text-muted-foreground">route</span>
+        <select
+          aria-label={`Route for ${account.label}`}
+          className="h-6 rounded border border-border bg-background px-1 text-[11px]"
+          value={choice}
+          onChange={(event) => setChoice(event.target.value)}
+        >
+          <option value="">Global default</option>
+          <option value="direct">Direct</option>
+          {proxies.map((proxy) => (
+            <option key={proxy.id} value={proxy.id}>
+              {proxy.name} ({proxy.kind})
+            </option>
+          ))}
+          {account.proxyUsed && !proxies.some((proxy) => proxy.id === account.proxyUsed) && (
+            <option value={account.proxyId ?? ""}>Missing — {account.proxyUsed}</option>
+          )}
+        </select>
+        <label className="flex items-center gap-1 text-[11px] text-muted-foreground">
+          <input
+            type="checkbox"
+            aria-label={`Fallback direct for ${account.label}`}
+            checked={fallback}
+            onChange={(event) => setFallback(event.target.checked)}
+          />
+          fallback direct
+        </label>
+        <input
+          aria-label={`PIN for ${account.label}`}
+          type="password"
+          autoComplete="off"
+          className="h-6 w-24 rounded border border-border bg-background px-1 text-[11px]"
+          placeholder="PIN (live)"
+          value={pin}
+          onChange={(event) => setPin(event.target.value)}
+        />
+        <Button size="sm" variant="outline" disabled={saving} onClick={() => void save()}>
+          {saving ? "Saving…" : "Save route"}
+        </Button>
+      </div>
+      <p className="text-[11px] text-muted-foreground">
+        A changed connection address can be a rule matter for some firms, and using a proxy to
+        get around a regional restriction may break that provider&apos;s own terms. The terminal
+        does not check or decide that. A live account needs the trading PIN.
+      </p>
+      {error && <p className="text-[11px] text-red-500">{error}</p>}
+    </div>
+  );
+}
+
 function AccountsTab({ baseUrl }: { baseUrl: string }) {
   const [accounts, setAccounts] = useState<OcdAccount[] | null>(null);
+  const [proxies, setProxies] = useState<ProxyProfile[]>([]);
   const [showForm, setShowForm] = useState(false);
   // A cTrader card's Reconnect opens the same form for a new pair (50.2).
   const [editing, setEditing] = useState<OcdAccount | null>(null);
@@ -292,6 +632,15 @@ function AccountsTab({ baseUrl }: { baseUrl: string }) {
 
   useEffect(() => {
     let cancelled = false;
+    // The route editor lists the owner's profiles; without any it still offers
+    // global and direct (66.5).
+    void listProxies(baseUrl)
+      .then((next) => {
+        if (!cancelled) setProxies(next);
+      })
+      .catch(() => {
+        if (!cancelled) setProxies([]);
+      });
     void accountsApi
       .list(baseUrl)
       .then((next) => {
@@ -385,6 +734,21 @@ function AccountsTab({ baseUrl }: { baseUrl: string }) {
                   {account.expiresAt && <span>· expires {shortDate(account.expiresAt)}</span>}
                   {account.lastOk && <span>· last ok {shortDate(account.lastOk)}</span>}
                 </div>
+              )}
+              {account.proxyName && (
+                <div className="mt-0.5 text-[11px] text-muted-foreground">
+                  route: {account.proxyName}
+                  {account.fallbackDirect ? " · fallback direct" : ""}
+                </div>
+              )}
+              {account.status !== "finished" && (
+                <RouteEditor
+                  key={`${account.id}:${account.proxyId ?? ""}:${account.fallbackDirect}`}
+                  baseUrl={baseUrl}
+                  account={account}
+                  proxies={proxies}
+                  onSaved={load}
+                />
               )}
               <div className="mt-1 flex flex-wrap gap-1">
                 <Button size="sm" variant="outline" onClick={() => void test(account)}>
@@ -779,10 +1143,35 @@ function NewAccountForm({
   );
 }
 
+async function copy(text: string) {
+  // `navigator.clipboard` is undefined on the plain-HTTP LAN origin the box
+  // serves, so fall back to a selection + execCommand.
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.append(area);
+      area.select();
+      const copied = document.execCommand("copy");
+      area.remove();
+      if (!copied) throw new Error("execCommand refused");
+    }
+    toast.success("Copied", "Paste it where it belongs");
+  } catch {
+    toast.error("Copy failed", "Select the text and copy it");
+  }
+}
+
 function TokensTab({ baseUrl, unlocked }: { baseUrl: string; unlocked: boolean }) {
   const [tokens, setTokens] = useState<OcdToken[] | null>(null);
   const [minted, setMinted] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
+  const [confirming, setConfirming] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -810,6 +1199,50 @@ function TokensTab({ baseUrl, unlocked }: { baseUrl: string; unlocked: boolean }
     };
   }, [baseUrl]);
 
+  const [asking, setAsking] = useState<{
+    token: OcdToken;
+    accountId: string;
+    enabled: boolean;
+  } | null>(null);
+
+  async function toggleUiMoney(
+    token: OcdToken,
+    mode: { accountId: string; mode: string; uiMoney: boolean },
+  ) {
+    try {
+      await agentsApi.setUiMoney(baseUrl, token.id, {
+        accountId: mode.accountId,
+        enabled: !mode.uiMoney,
+      });
+      await load();
+    } catch (error) {
+      // A live account needs the typed name and the PIN, in this dialog.
+      if (codeOf(error) === "pin_required" || codeOf(error) === "account_name") {
+        setAsking({ token, accountId: mode.accountId, enabled: !mode.uiMoney });
+        return;
+      }
+      toast.error("Agent permission", messageOf(error));
+    }
+  }
+
+  async function confirmUiMoney(event: FormEvent) {
+    event.preventDefault();
+    if (!asking) return;
+    const form = new FormData(event.currentTarget as HTMLFormElement);
+    try {
+      await agentsApi.setUiMoney(baseUrl, asking.token.id, {
+        accountId: asking.accountId,
+        enabled: asking.enabled,
+        accountName: String(form.get("accountName") ?? ""),
+        pin: String(form.get("pin") ?? ""),
+      });
+      setAsking(null);
+      await load();
+    } catch (error) {
+      toast.error("Agent permission", messageOf(error));
+    }
+  }
+
   async function revoke(id: string) {
     try {
       await tokensApi.revoke(baseUrl, id);
@@ -819,8 +1252,49 @@ function TokensTab({ baseUrl, unlocked }: { baseUrl: string; unlocked: boolean }
     }
   }
 
+  const mcpUrl = `${(baseUrl || window.location.origin).replace(/\/$/, "")}/mcp`;
+  const snippets = harnessSnippets(mcpUrl);
+
   return (
     <div className="space-y-2 pt-2 text-xs">
+      <div className="space-y-1 rounded-md border border-border/60 p-2">
+        <div className="flex items-center justify-between gap-2">
+          <p className="font-medium">MCP connection</p>
+          <Button size="sm" variant="outline" onClick={() => void copy(mcpUrl)}>
+            Copy URL
+          </Button>
+        </div>
+        <code className="block break-all font-mono text-[11px] select-all">{mcpUrl}</code>
+        <details>
+          <summary className="cursor-pointer text-muted-foreground">Client snippets</summary>
+          <div className="mt-1 space-y-1">
+            {snippets.map((snippet) => (
+              <div key={snippet.id} className="space-y-0.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-muted-foreground">{snippet.label}</span>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => void copy(snippet.text)}
+                  >
+                    Copy
+                  </Button>
+                </div>
+                <pre className="overflow-x-auto rounded-md border border-border/60 bg-muted/40 p-2 font-mono text-[11px]">
+                  {snippet.text}
+                </pre>
+                <p className="text-muted-foreground">{snippet.note}</p>
+              </div>
+            ))}
+          </div>
+        </details>
+        <p className="text-muted-foreground">
+          The token replaces <code>&lt;token&gt;</code> and is shown once, when you create it.
+          A remote connector in Claude Desktop needs a public host; this URL works from
+          this machine or the LAN.
+        </p>
+        <p className="text-muted-foreground">{HARNESS_TLS_NOTE}</p>
+      </div>
       {minted && (
         <div className="space-y-1 rounded-md border border-primary/40 bg-primary/5 p-2">
           <p className="font-medium">Copy this token now — it is not shown again.</p>
@@ -833,28 +1307,114 @@ function TokensTab({ baseUrl, unlocked }: { baseUrl: string; unlocked: boolean }
       {tokens === null ? (
         <p className="text-muted-foreground">Loading…</p>
       ) : tokens.length === 0 ? (
-        <p className="text-muted-foreground">No API tokens yet.</p>
+        <p className="text-muted-foreground">No agents yet.</p>
       ) : (
         <ul className="space-y-1">
-          {tokens.map((token) => (
+          {tokens.map((token) => {
+            const last = token.recentCalls[0];
+            return (
             <li
               key={token.id}
               className="flex flex-wrap items-center gap-1.5 rounded-md border border-border/60 px-2 py-1.5"
             >
               <span className="font-medium">{token.label}</span>
+              <span className="rounded bg-muted px-1 text-muted-foreground">{token.kind}</span>
               <code className="text-muted-foreground">{token.prefix}…</code>
               <span className="text-muted-foreground">{token.scopes.join(", ")}</span>
+              <span className="text-muted-foreground">
+                {token.allowedAccounts.length === 0
+                  ? "all accounts"
+                  : token.allowedAccounts.join(", ")}
+              </span>
+              <span className="text-muted-foreground">
+                {token.dailyQuota > 0
+                  ? `${token.callsToday} / ${token.dailyQuota} calls today`
+                  : `${token.callsToday} calls today`}
+              </span>
+              {token.rateLimitPerMinute > 0 && (
+                <span className="text-muted-foreground">{token.rateLimitPerMinute}/min</span>
+              )}
               {token.scopes.includes("trade") && (
                 <span className="text-muted-foreground">
                   max {token.maxLots ?? 0} lots · {token.symbols.join(", ")}
                 </span>
               )}
-              <Button size="sm" variant="destructive" onClick={() => void revoke(token.id)}>
-                Revoke
+              {token.modes?.length > 0 && (
+                <span className="flex flex-wrap items-center gap-1 text-muted-foreground">
+                  {token.modes.map((mode) => (
+                    <button
+                      key={mode.accountId}
+                      type="button"
+                      title="Allow or stop money commands through the terminal UI"
+                      className="rounded border border-border/60 px-1 hover:bg-muted"
+                      onClick={() => void toggleUiMoney(token, mode)}
+                    >
+                      {mode.accountId}: {mode.mode}
+                      {mode.uiMoney ? " · ui money on" : ""}
+                    </button>
+                  ))}
+                </span>
+              )}
+              {last && (
+                <span
+                  className="text-muted-foreground"
+                  title={new Date(last.ts * 1000).toISOString()}
+                >
+                  last: {last.tool} ({last.result})
+                </span>
+              )}
+              <Button
+                size="sm"
+                variant="destructive"
+                onClick={() =>
+                  confirming === token.id
+                    ? void revoke(token.id)
+                    : setConfirming(token.id)
+                }
+              >
+                {confirming === token.id ? "Confirm revoke" : "Revoke"}
               </Button>
             </li>
-          ))}
+            );
+          })}
         </ul>
+      )}
+      {asking && (
+        <form
+          onSubmit={confirmUiMoney}
+          className="space-y-1 rounded-md border border-border/60 p-2"
+        >
+          <p className="font-medium">
+            Allow money commands on {asking.accountId}?
+          </p>
+          <p className="text-muted-foreground">
+            A live account needs its exact name and the trading PIN.
+          </p>
+          <div className="flex gap-2">
+            <input
+              name="accountName"
+              aria-label="Account name"
+              placeholder="Account name"
+              className="flex-1 rounded-md border border-border bg-background px-2 py-1"
+            />
+            <input
+              name="pin"
+              aria-label="PIN"
+              type="password"
+              inputMode="numeric"
+              placeholder="PIN"
+              className="w-24 rounded-md border border-border bg-background px-2 py-1"
+            />
+          </div>
+          <div className="flex gap-2">
+            <Button type="submit" size="sm">
+              Enable
+            </Button>
+            <Button type="button" size="sm" variant="ghost" onClick={() => setAsking(null)}>
+              Cancel
+            </Button>
+          </div>
+        </form>
       )}
       {showForm ? (
         <NewTokenForm
@@ -893,6 +1453,14 @@ function NewTokenForm({
   const [scopes, setScopes] = useState<string[]>(["read"]);
   const [maxLots, setMaxLots] = useState("0.1");
   const [symbols, setSymbols] = useState("EURUSD");
+  const [kind, setKind] = useState("assistant");
+  const [accounts, setAccounts] = useState("");
+  const [rateLimit, setRateLimit] = useState("0");
+  const [dailyQuota, setDailyQuota] = useState("0");
+  const [mode, setMode] = useState("none");
+  const [maxOpenLots, setMaxOpenLots] = useState("");
+  const [maxLossPerDay, setMaxLossPerDay] = useState("");
+  const [maxOrdersPerHour, setMaxOrdersPerHour] = useState("");
   const [busy, setBusy] = useState(false);
 
   function toggle(scope: string) {
@@ -912,6 +1480,17 @@ function NewTokenForm({
         symbols: scopes.includes("trade")
           ? symbols.split(",").map((symbol) => symbol.trim()).filter(Boolean)
           : undefined,
+        kind,
+        allowedAccounts: accounts
+          .split(",")
+          .map((account) => account.trim())
+          .filter(Boolean),
+        rateLimitPerMinute: Number(rateLimit) || 0,
+        dailyQuota: Number(dailyQuota) || 0,
+        mode: scopes.includes("trade") ? mode : undefined,
+        maxOpenLots: maxOpenLots === "" ? undefined : Number(maxOpenLots),
+        maxLossPerDay: maxLossPerDay === "" ? undefined : Number(maxLossPerDay),
+        maxOrdersPerHour: maxOrdersPerHour === "" ? undefined : Number(maxOrdersPerHour),
       });
       await onMinted(result.token);
     } catch (error) {
@@ -932,9 +1511,67 @@ function NewTokenForm({
         onChange={(event) => setLabel(event.target.value)}
         className="w-full rounded-md border border-border bg-background px-2 py-1"
       />
+      <div className="flex gap-2">
+        <div className="w-32">
+          <label className="block font-medium" htmlFor="agent-kind">
+            Kind
+          </label>
+          <select
+            id="agent-kind"
+            value={kind}
+            onChange={(event) => setKind(event.target.value)}
+            className="w-full rounded-md border border-border bg-background px-2 py-1"
+          >
+            <option value="assistant">assistant</option>
+            <option value="strategy">strategy</option>
+            <option value="script">script</option>
+          </select>
+        </div>
+        <div className="flex-1">
+          <label className="block font-medium" htmlFor="agent-accounts">
+            Allowed accounts
+          </label>
+          <input
+            id="agent-accounts"
+            value={accounts}
+            placeholder="empty means every account"
+            onChange={(event) => setAccounts(event.target.value)}
+            className="w-full rounded-md border border-border bg-background px-2 py-1"
+          />
+        </div>
+      </div>
+      <div className="flex gap-2">
+        <div className="w-32">
+          <label className="block font-medium" htmlFor="agent-rate">
+            Calls / minute
+          </label>
+          <input
+            id="agent-rate"
+            type="number"
+            min="0"
+            value={rateLimit}
+            onChange={(event) => setRateLimit(event.target.value)}
+            className="w-full rounded-md border border-border bg-background px-2 py-1"
+          />
+        </div>
+        <div className="w-32">
+          <label className="block font-medium" htmlFor="agent-quota">
+            Daily quota
+          </label>
+          <input
+            id="agent-quota"
+            type="number"
+            min="0"
+            value={dailyQuota}
+            onChange={(event) => setDailyQuota(event.target.value)}
+            className="w-full rounded-md border border-border bg-background px-2 py-1"
+          />
+        </div>
+        <p className="flex-1 self-end text-muted-foreground">0 means no limit.</p>
+      </div>
       <fieldset className="space-y-1">
         <legend className="font-medium">Scopes</legend>
-        {["read", "journal", "trade"].map((scope) => (
+        {["read", "journal", "trade", "admin"].map((scope) => (
           <label key={scope} className="mr-3 inline-flex items-center gap-1">
             <input
               type="checkbox"
@@ -972,6 +1609,73 @@ function NewTokenForm({
               className="w-full rounded-md border border-border bg-background px-2 py-1"
             />
           </div>
+        </div>
+      )}
+      {scopes.includes("trade") && (
+        <div className="space-y-1">
+          <div className="flex gap-2">
+            <div className="w-28">
+              <label className="block font-medium" htmlFor="token-mode">
+                Mode
+              </label>
+              <select
+                id="token-mode"
+                value={mode}
+                onChange={(event) => setMode(event.target.value)}
+                className="w-full rounded-md border border-border bg-background px-2 py-1"
+              >
+                <option value="none">none (off)</option>
+                <option value="propose">propose</option>
+                <option value="confirm">confirm</option>
+                <option value="auto">auto (simulated only)</option>
+              </select>
+            </div>
+            <div className="w-28">
+              <label className="block font-medium" htmlFor="token-open-lots">
+                Max open lots
+              </label>
+              <input
+                id="token-open-lots"
+                type="number"
+                step="0.01"
+                min="0"
+                value={maxOpenLots}
+                onChange={(event) => setMaxOpenLots(event.target.value)}
+                className="w-full rounded-md border border-border bg-background px-2 py-1"
+              />
+            </div>
+            <div className="w-28">
+              <label className="block font-medium" htmlFor="token-loss">
+                Max loss / day
+              </label>
+              <input
+                id="token-loss"
+                type="number"
+                step="0.01"
+                min="0"
+                value={maxLossPerDay}
+                onChange={(event) => setMaxLossPerDay(event.target.value)}
+                className="w-full rounded-md border border-border bg-background px-2 py-1"
+              />
+            </div>
+            <div className="w-28">
+              <label className="block font-medium" htmlFor="token-orders">
+                Orders / hour
+              </label>
+              <input
+                id="token-orders"
+                type="number"
+                min="0"
+                value={maxOrdersPerHour}
+                onChange={(event) => setMaxOrdersPerHour(event.target.value)}
+                className="w-full rounded-md border border-border bg-background px-2 py-1"
+              />
+            </div>
+          </div>
+          <p className="text-muted-foreground">
+            Blank caps mean none. A mode applies to every allowed account, so name them
+            explicitly.
+          </p>
         </div>
       )}
       <div className="flex justify-end gap-2">

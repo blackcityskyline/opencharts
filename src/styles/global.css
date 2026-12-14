@@ -26,8 +26,10 @@
     --radius: 0.5rem;
     --success: 160 84% 44%;
     --warning: 38 92% 50%;
-    --buy: 160 84% 44%;
-    --sell: 0 72% 56%;
+    /* Order bar, risk bar and price legend. Neutral by default (61.1): a
+       theme that declares `trade` overrides the pair on the terminal root. */
+    --buy: 215 12% 48%;
+    --sell: 215 12% 48%;
     --panel-header: 220 24% 8%;
     --glow: 168 80% 48%;
   }
@@ -54,8 +56,8 @@
     --radius: 0.5rem;
     --success: 160 84% 35%;
     --warning: 38 92% 45%;
-    --buy: 160 84% 35%;
-    --sell: 0 72% 51%;
+    --buy: 215 16% 47%;
+    --sell: 215 16% 47%;
     --panel-header: 210 25% 97.5%;
     --glow: 168 80% 38%;
   }

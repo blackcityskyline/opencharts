@@ -1,4 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
+import { TOKENS } from "../../styles/tokens.ts";
 import { attachTradeLayer, type TradeLayer } from "../../components/trading/trade-chart-layer.ts";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
 import {
@@ -23,6 +24,14 @@ import {
   type TickMarkType,
 } from "lightweight-charts";
 import { Clock, ListTree, Newspaper, Settings2 } from "lucide-react";
+import {
+  REPORT_FOCUS_EVENT,
+  REPORT_TRADES_EVENT,
+  type ReportFocusDetail,
+  type ReportTrade,
+  type ReportTradesDetail,
+  sameSymbol,
+} from "../../ocd/report-overlay.ts";
 import {
   type Dispatch,
   type MouseEvent as ReactMouseEvent,
@@ -272,6 +281,8 @@ export interface ChartPanelProps {
   selectedSymbol: string;
   timeframe: Timeframe;
   isDark: boolean;
+  /** Zen mode (61.2): hide the legend, the clock and the risk bar. */
+  chromeHidden?: boolean;
   activeIndicators: IndicatorInstance[];
   drawingTool: DrawingTool;
   drawings: DrawingLine[];
@@ -636,7 +647,7 @@ function applyBidAskLines(
     axisLabelVisible: false,
     title: "Bid",
     axisLabelColor: ctx.colors.bidLabelBg,
-    axisLabelTextColor: "#ffffff",
+    axisLabelTextColor: TOKENS.ink,
   });
   upsertPriceLine(ctx.askLine, series, prefs.showAskLine, {
     price: tick.ask,
@@ -646,18 +657,18 @@ function applyBidAskLines(
     axisLabelVisible: false,
     title: "Ask",
     axisLabelColor: ctx.colors.askLabelBg,
-    axisLabelTextColor: "#ffffff",
+    axisLabelTextColor: TOKENS.ink,
   });
   // Mid line only when both bid+ask are hidden — otherwise it overlaps them.
   upsertPriceLine(ctx.midLine, series, !prefs.showBidLine && !prefs.showAskLine, {
     price: (tick.bid + tick.ask) / 2,
-    color: "#7aa2ff99",
+    color: TOKENS.overlayLine,
     lineWidth: 1,
     lineStyle: LineStyle.Dashed,
     axisLabelVisible: false,
     title: "",
     axisLabelColor: MID_LABEL_BG,
-    axisLabelTextColor: "#ffffff",
+    axisLabelTextColor: TOKENS.ink,
   });
 }
 
@@ -948,7 +959,7 @@ function entryMarker(ev: ReplayTradeEvent, time: Time): SeriesMarker<Time> {
   return {
     time,
     position: isBuy ? "belowBar" : "aboveBar",
-    color: isBuy ? "#2196F3" : "#FF9800",
+    color: isBuy ? TOKENS.chartLong : TOKENS.chartShort,
     shape: isBuy ? "arrowUp" : "arrowDown",
     text: isBuy ? "B" : "S",
   };
@@ -960,7 +971,7 @@ function exitMarker(ev: ReplayTradeEvent, time: Time): SeriesMarker<Time> {
   return {
     time,
     position: profit ? "aboveBar" : "belowBar",
-    color: profit ? "#0ecb81" : "#f6465d",
+    color: profit ? TOKENS.up : TOKENS.down,
     shape: "circle",
     text,
   };
@@ -975,7 +986,7 @@ function buildReplayMarker(ev: ReplayTradeEvent, timeframe: Timeframe): SeriesMa
   return {
     time,
     position: "aboveBar",
-    color: "#FF1744",
+    color: TOKENS.alertLine,
     shape: "square",
     text: ev.ruleCode ?? "Rule",
   };
@@ -1003,7 +1014,7 @@ function OhlcvCell({
       <span className="text-muted-foreground/70">{label}</span>
       <span
         className={cn(
-          up ? "text-[#0ecb81]" : "text-[#f6465d]",
+          up ? "text-[hsl(var(--buy))]" : "text-[hsl(var(--sell))]",
           bold ? "font-semibold" : "font-medium",
         )}
       >
@@ -1022,7 +1033,11 @@ function OhlcvLegendRow({ legend, pipDigits }: { legend: OhlcvLegend; pipDigits:
       <OhlcvCell label="L" value={legend.l} digits={pipDigits} up={up} />
       <OhlcvCell label="C" value={legend.c} digits={pipDigits} up={up} bold />
       <span
-        className={cn("font-semibold", legend.change >= 0 ? "text-[#0ecb81]" : "text-[#f6465d]")}
+        data-testid="ohlc-change"
+        className={cn(
+          "font-semibold",
+          legend.change >= 0 ? "text-[hsl(var(--buy))]" : "text-[hsl(var(--sell))]",
+        )}
       >
         {legend.change >= 0 ? "+" : ""}
         {legend.change.toFixed(2)}%
@@ -1042,11 +1057,15 @@ function BidAskRow({ tick, pipDigits }: { tick: TickData; pipDigits: number }) {
   const live = Number.isFinite(tick.bid) && Number.isFinite(tick.ask) && tick.bid > 0 && tick.ask > 0;
   const spread = live ? ((tick.ask - tick.bid) * 10 ** pipDigits).toFixed(1) : "—";
   return (
-    <div className="flex items-center gap-2 text-[10px] font-mono">
+    <div className="flex items-center gap-2 text-xs font-mono">
       <span className="text-muted-foreground/50">Bid</span>
-      <span className="text-[#0ecb81]/80">{live ? tick.bid.toFixed(pipDigits) : "—"}</span>
+      <span className="text-[hsl(var(--buy))] opacity-80">
+        {live ? tick.bid.toFixed(pipDigits) : "—"}
+      </span>
       <span className="text-muted-foreground/50">Ask</span>
-      <span className="text-[#f6465d]/80">{live ? tick.ask.toFixed(pipDigits) : "—"}</span>
+      <span className="text-[hsl(var(--sell))] opacity-80">
+        {live ? tick.ask.toFixed(pipDigits) : "—"}
+      </span>
       <span className="text-muted-foreground/50">Spread</span>
       <span className="text-foreground/50">{spread}</span>
     </div>
@@ -1079,7 +1098,7 @@ export function ChartLegendHeader({
 }) {
   return (
     <div className="absolute top-2 left-3 z-10 pointer-events-none select-none" data-chart-legend-header>
-      <div className="flex items-center gap-2 text-[11px] font-mono leading-none mb-1">
+      <div className="flex items-center gap-2 text-xs font-mono leading-none mb-1">
         <span className="text-foreground font-bold text-[13px] tracking-tight">
           {selectedSymbol}
         </span>
@@ -1100,7 +1119,7 @@ export function ChartLegendHeader({
             title="News overlay settings"
             aria-label="News settings"
             className={cn(
-              "pointer-events-auto flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors",
+              "pointer-events-auto flex min-h-6 items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium transition-colors",
               news.enabled
                 ? "bg-red-500/15 text-red-400 hover:bg-red-500/25"
                 : "text-muted-foreground hover:bg-secondary hover:text-foreground",
@@ -1225,7 +1244,7 @@ function ObjectTreeOverlay({
 // ═══════════════════════════════════════════════════════════
 
 // Mid-price plate, used when bid and ask lines are both hidden.
-const MID_LABEL_BG = "#3b5ab5";
+const MID_LABEL_BG = TOKENS.midLabelBackground;
 
 /** Another surface (the alerts panel) asks for the chart settings dialog. */
 export const OPEN_CHART_SETTINGS = "oc:open-chart-settings";
@@ -1235,6 +1254,7 @@ export function ChartPanel({
   selectedSymbol,
   timeframe,
   isDark,
+  chromeHidden = false,
   activeIndicators,
   drawingTool,
   drawings,
@@ -1301,6 +1321,13 @@ export function ChartPanel({
   const volumeByTimeRef = useRef<Map<number, number>>(new Map());
   const watermarkRef = useRef<ITextWatermarkPluginApi<Time> | null>(null);
   const replayMarkersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
+  // The run report of 56.9: the Lab panel publishes its trades here, and the
+  // chart draws them only while its symbol is the run's.
+  const [reportTrades, setReportTrades] = useState<{
+    symbol: string;
+    trades: ReportTrade[];
+  }>({ symbol: "", trades: [] });
+  const [reportFocus, setReportFocus] = useState(-1);
   const replayArming = useTradingStore((s) => s.replayArming);
   const replayFollowChart = useTradingStore((s) => s.replayFollowChart);
   const replayRandomRequest = useTradingStore((s) => s.replayRandomRequest);
@@ -1413,6 +1440,8 @@ export function ChartPanel({
     null,
   );
   const [showChartSettings, setShowChartSettings] = useState(false);
+  /** Which tab the Settings dialog opens on; the context menu's About sets it. */
+  const [settingsTab, setSettingsTab] = useState<"appearance" | "about">("appearance");
   // The alerts panel's gear opens the settings dialog that lives here.
   useEffect(() => {
     const open = () => setShowChartSettings(true);
@@ -1638,7 +1667,7 @@ export function ChartPanel({
         id: uid(),
         type: "horizontal",
         price: rounded,
-        color: "#f0b90b",
+        color: TOKENS.accent,
         alertEnabled: true,
         createdTf: timeframe,
       });
@@ -1665,6 +1694,35 @@ export function ChartPanel({
     volumeSeriesRef,
   );
 
+  // ── Run report events (56.9) ───────────────────────────────
+  useEffect(() => {
+    const onTrades = (event: Event) => {
+      const detail = (event as CustomEvent<ReportTradesDetail>).detail;
+      setReportTrades({ symbol: detail?.symbol ?? "", trades: detail?.trades ?? [] });
+      setReportFocus(-1);
+    };
+    const onFocus = (event: Event) => {
+      setReportFocus((event as CustomEvent<ReportFocusDetail>).detail?.index ?? -1);
+    };
+    window.addEventListener(REPORT_TRADES_EVENT, onTrades);
+    window.addEventListener(REPORT_FOCUS_EVENT, onFocus);
+    return () => {
+      window.removeEventListener(REPORT_TRADES_EVENT, onTrades);
+      window.removeEventListener(REPORT_FOCUS_EVENT, onFocus);
+    };
+  }, []);
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    const trade = reportTrades.trades[reportFocus];
+    if (!chart || !trade || !sameSymbol(reportTrades.symbol, selectedSymbol)) return;
+    const pad = Math.max(trade.closedAt - trade.openedAt, 3_600) * 2;
+    chart.timeScale().setVisibleRange({
+      from: (trade.openedAt - pad) as Time,
+      to: (trade.closedAt + pad) as Time,
+    });
+  }, [reportFocus, reportTrades, selectedSymbol]);
+
   // ── Replay trade event markers ─────────────────────────────
   useEffect(() => {
     const series = candleSeriesRef.current;
@@ -1676,13 +1734,41 @@ export function ChartPanel({
       const marker = buildReplayMarker(ev, timeframe);
       if (marker) markers.push(marker);
     }
+    // A run may cover bars this chart does not hold; markers outside the
+    // loaded data would be ignored (or rejected), so only the overlapping ones
+    // are drawn.
+    if (sameSymbol(reportTrades.symbol, selectedSymbol)) {
+      const first = chartData[0]?.time as number | undefined;
+      const last = chartData[chartData.length - 1]?.time as number | undefined;
+      for (const trade of reportTrades.trades) {
+        if (first == null || last == null) break;
+        if (trade.openedAt < first || trade.openedAt > last) continue;
+        const long = trade.side === "long";
+        markers.push({
+          time: trade.openedAt as Time,
+          position: long ? "belowBar" : "aboveBar",
+          color: long ? TOKENS.chartLong : TOKENS.chartShort,
+          shape: long ? "arrowUp" : "arrowDown",
+          text: `${long ? "B" : "S"} ${trade.lots}`,
+        });
+        if (trade.closedAt >= first && trade.closedAt <= last) {
+          markers.push({
+            time: trade.closedAt as Time,
+            position: long ? "aboveBar" : "belowBar",
+            color: trade.net >= 0 ? TOKENS.profit : TOKENS.loss,
+            shape: "circle",
+            text: trade.net.toFixed(2),
+          });
+        }
+      }
+    }
     // lightweight-charts requires markers sorted by time ascending
     markers.sort((a, b) => (a.time as number) - (b.time as number));
     replayMarkersRef.current.setMarkers(markers);
     return () => {
       replayMarkersRef.current?.setMarkers([]);
     };
-  }, [replayTradeEvents, timeframe]);
+  }, [replayTradeEvents, timeframe, reportTrades, selectedSymbol, chartData]);
 
   // ── Candle close countdown timer ───────────────────────────
   // Every timeframe counts down; a day or more is printed as `2d 05h`.
@@ -1712,7 +1798,7 @@ export function ChartPanel({
     const series = candleSeriesRef.current;
     if (!series) return;
     const stack = new PricePlateStack();
-    stack.setCountdown(countdownTextRef.current, chartPrefs.showCountdown);
+    stack.setCountdown(countdownTextRef.current, chartPrefs.showCountdown && !chromeHidden);
     series.attachPrimitive(stack);
     priceStackRef.current = stack;
     return () => {
@@ -1730,8 +1816,8 @@ export function ChartPanel({
 
   // Keep the countdown box in sync with its text and visibility.
   useEffect(() => {
-    priceStackRef.current?.setCountdown(countdownText, chartPrefs.showCountdown);
-  }, [countdownText, chartPrefs.showCountdown, chartEpoch]);
+    priceStackRef.current?.setCountdown(countdownText, chartPrefs.showCountdown && !chromeHidden);
+  }, [countdownText, chartPrefs.showCountdown, chromeHidden, chartEpoch]);
 
   // ── Create / destroy the chart instance ────────────────────
   useEffect(() => {
@@ -1787,14 +1873,14 @@ export function ChartPanel({
           color: colors.crosshair,
           width: 1,
           style: LineStyle.Dashed,
-          labelBackgroundColor: "#363a45",
+          labelBackgroundColor: TOKENS.priceLabelBackground,
           labelVisible: true,
         },
         horzLine: {
           color: colors.crosshair,
           width: 1,
           style: LineStyle.Dashed,
-          labelBackgroundColor: "#363a45",
+          labelBackgroundColor: TOKENS.priceLabelBackground,
           labelVisible: true,
         },
       },
@@ -2423,8 +2509,8 @@ export function ChartPanel({
         countdown={countdownText}
         tick={tick}
         pipDigits={pipDigits}
-        showOhlcLegend={chartPrefs.showOhlcLegend}
-        showCountdown={chartPrefs.showCountdown}
+        showOhlcLegend={chartPrefs.showOhlcLegend && !chromeHidden}
+        showCountdown={chartPrefs.showCountdown && !chromeHidden}
         news={{
           enabled: newsConfig.enabled,
           onClick: () => {
@@ -2434,13 +2520,15 @@ export function ChartPanel({
         }}
       />
 
-      <Suspense fallback={null}>
-        <TradeRiskBar
-          symbol={selectedSymbol}
-          lastPrice={tick ? (tick.bid + tick.ask) / 2 : (candles.at(-1)?.close ?? null)}
-          symbolInfo={symbolInfo}
-        />
-      </Suspense>
+      {chartPrefs.showRiskBar && !chromeHidden && (
+        <Suspense fallback={null}>
+          <TradeRiskBar
+            symbol={selectedSymbol}
+            lastPrice={tick ? (tick.bid + tick.ask) / 2 : (candles.at(-1)?.close ?? null)}
+            symbolInfo={symbolInfo}
+          />
+        </Suspense>
+      )}
 
       <Suspense fallback={null}>
         <IndicatorLegends
@@ -2481,13 +2569,13 @@ export function ChartPanel({
             className={cn(
               "px-2 py-1 rounded text-[11px] font-mono font-bold shadow-lg border",
               dragPrice.field === "TP"
-                ? "bg-[#0ecb81]/20 text-[#0ecb81] border-[#0ecb81]/40"
-                : "bg-[#f6465d]/20 text-[#f6465d] border-[#f6465d]/40",
+                ? "bg-success/20 text-success border-success/40"
+                : "bg-destructive/20 text-destructive border-destructive/40",
             )}
           >
             {dragPrice.field} → {dragPrice.price.toFixed(pipDigits)}
             <span
-              className={dragPrice.pnlUsd >= 0 ? "ml-1.5 text-[#0ecb81]" : "ml-1.5 text-[#f6465d]"}
+              className={dragPrice.pnlUsd >= 0 ? "ml-1.5 text-success" : "ml-1.5 text-destructive"}
             >
               {dragPrice.pnlUsd >= 0 ? "+" : ""}${dragPrice.pnlUsd.toFixed(2)}
             </span>
@@ -2578,7 +2666,14 @@ export function ChartPanel({
           onOpenObjectTree={() => setShowObjectTree(true)}
           onRemoveAllDrawings={onClearDrawings}
           onClearIndicators={onClearIndicators}
-          onOpenSettings={() => setShowChartSettings(true)}
+          onOpenSettings={() => {
+            setSettingsTab("appearance");
+            setShowChartSettings(true);
+          }}
+          onOpenAbout={() => {
+            setSettingsTab("about");
+            setShowChartSettings(true);
+          }}
         />
         </Suspense>
       )}
@@ -2587,6 +2682,7 @@ export function ChartPanel({
         <Suspense fallback={null}>
           <ChartSettingsDialog
             open
+            initialTab={settingsTab}
             onClose={() => setShowChartSettings(false)}
             prefs={chartPrefs}
             isDark={isDark}

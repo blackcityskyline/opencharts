@@ -9,7 +9,7 @@ use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::mpsc;
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio_tungstenite::tungstenite::Message;
 
 use crate::{
     oanda::{Candle, CandleRequest, Instrument, Symbol},
@@ -252,6 +252,7 @@ pub struct BinanceClient {
     http: reqwest::Client,
     base: String,
     market: BinanceMarket,
+    route: crate::net::Route,
 }
 
 impl BinanceClient {
@@ -265,10 +266,18 @@ impl BinanceClient {
 
     fn new(market: BinanceMarket) -> Self {
         Self {
-            http: crate::http_client(),
+            http: crate::net::Route::direct().http(crate::net::ClientKind::Rest),
             base: market.rest_base().to_owned(),
             market,
+            route: crate::net::Route::direct(),
         }
+    }
+
+    /// Where this client leaves from (66.2).
+    pub fn with_route(mut self, route: crate::net::Route) -> Self {
+        self.http = route.http(crate::net::ClientKind::Rest);
+        self.route = route;
+        self
     }
 
     /// Tests point this at a mock instead of the real host.
@@ -336,6 +345,7 @@ impl BinanceClient {
 pub struct BinanceSource {
     market: BinanceMarket,
     base: String,
+    route: crate::net::Route,
 }
 
 impl BinanceSource {
@@ -351,6 +361,7 @@ impl BinanceSource {
         Self {
             market,
             base: market.rest_base().to_owned(),
+            route: crate::net::Route::direct(),
         }
     }
 
@@ -360,8 +371,16 @@ impl BinanceSource {
         self
     }
 
+    /// The proxy row behind this venue (66.2).
+    pub fn with_route(mut self, route: crate::net::Route) -> Self {
+        self.route = route;
+        self
+    }
+
     fn client(&self) -> BinanceClient {
-        BinanceClient::new(self.market).with_base(self.base.clone())
+        BinanceClient::new(self.market)
+            .with_base(self.base.clone())
+            .with_route(self.route.clone())
     }
 }
 
@@ -411,7 +430,9 @@ impl PriceSource for BinanceSource {
     }
 
     fn connect(&self, instruments: Vec<String>) -> BoxFuture<Result<LineFeed, String>> {
-        BinanceStream::new(self.market).connect(instruments)
+        BinanceStream::new(self.market)
+            .with_route(self.route.clone())
+            .connect(instruments)
     }
 }
 
@@ -449,6 +470,7 @@ pub fn parse_tick(line: &str) -> Option<Tick> {
 pub struct BinanceStream {
     endpoint: String,
     market: BinanceMarket,
+    route: crate::net::Route,
 }
 
 impl BinanceStream {
@@ -464,12 +486,19 @@ impl BinanceStream {
         Self {
             endpoint: market.stream_base().to_owned(),
             market,
+            route: crate::net::Route::direct(),
         }
     }
 
     /// Tests point this at a local mock.
     pub fn with_base(mut self, endpoint: impl Into<String>) -> Self {
         self.endpoint = endpoint.into();
+        self
+    }
+
+    /// The socket leaves through the row's proxy (66.2).
+    pub fn with_route(mut self, route: crate::net::Route) -> Self {
+        self.route = route;
         self
     }
 }
@@ -489,13 +518,14 @@ impl PriceSource for BinanceStream {
 
     fn connect(&self, instruments: Vec<String>) -> BoxFuture<Result<LineFeed, String>> {
         let endpoint = self.endpoint.clone();
+        let route = self.route.clone();
         Box::pin(async move {
             let (sender, receiver) = mpsc::channel(256);
             for chunk in instruments.chunks(MAX_STREAMS_PER_CONNECTION) {
                 let url = stream_url(&endpoint, chunk);
                 let connect =
-                    tokio::time::timeout(pricing::STREAM_CONNECT_TIMEOUT, connect_async(&url));
-                let (socket, _) = connect
+                    tokio::time::timeout(pricing::STREAM_CONNECT_TIMEOUT, route.websocket(&url));
+                let socket = connect
                     .await
                     .map_err(|_| "Binance stream: no handshake in time".to_owned())?
                     .map_err(|error| format!("Binance stream: {error}"))?;

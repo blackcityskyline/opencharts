@@ -23,6 +23,8 @@ export interface OcdAccount {
   policyNote: string;
   hasSecret: boolean;
   tradingEnabled: boolean;
+  /** Lab status (52.1): `finished` accounts are read-only. */
+  status?: string;
   createdAt: number;
   /** cTrader accounts only (docs/ROADMAP.md → 50.1): metadata, never a key. */
   connected?: boolean;
@@ -30,6 +32,11 @@ export interface OcdAccount {
   login?: string;
   expiresAt?: number;
   lastOk?: number;
+  /** The route (66.5): the stored choice and the label a human reads. */
+  proxyId?: string | null;
+  fallbackDirect?: boolean;
+  proxyName?: string;
+  proxyUsed?: string | null;
 }
 
 /** One trader account `POST /api/accounts/:id/test` returned. */
@@ -50,6 +57,13 @@ export interface CtraderFields {
   login?: string;
 }
 
+/** One audited call of an agent, for the Settings list (51.5). */
+export interface AgentCall {
+  ts: number;
+  tool: string;
+  result: string;
+}
+
 export interface OcdToken {
   id: string;
   label: string;
@@ -59,9 +73,31 @@ export interface OcdToken {
   symbols: string[];
   createdAt: number;
   lastUsedAt: number | null;
+  /** 51.5 — the agent view. `allowedAccounts` empty means every account. */
+  kind: string;
+  allowedAccounts: string[];
+  rateLimitPerMinute: number;
+  dailyQuota: number;
+  callsToday: number;
+  recentCalls: AgentCall[];
+  /** 51.8 — one row per account the agent may trade on with a mode. */
+  modes: { accountId: string; mode: string; uiMoney: boolean }[];
 }
 
-/** One password dialog: the first PIN, then a new one. */
+/** A refused request; `code` is the server's, for the paths that branch on it. */
+export class ApiFailure extends Error {
+  code: string | undefined;
+
+  constructor(message: string, code?: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+export function codeOf(error: unknown): string | undefined {
+  return error instanceof ApiFailure ? error.code : undefined;
+}
+
 async function call<T>(baseUrl: string, path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(`${baseUrl}/api${path}`, {
     credentials: "include",
@@ -69,10 +105,13 @@ async function call<T>(baseUrl: string, path: string, init: RequestInit = {}): P
     ...init,
   });
   const payload = (await response.json().catch(() => null)) as
-    | (T & { error?: { message?: string } })
+    | (T & { error?: { code?: string; message?: string } })
     | null;
   if (!response.ok) {
-    throw new Error(payload?.error?.message ?? `Request failed (${response.status})`);
+    throw new ApiFailure(
+      payload?.error?.message ?? `Request failed (${response.status})`,
+      payload?.error?.code,
+    );
   }
   return payload as T;
 }
@@ -93,6 +132,58 @@ export const tradingApi = {
   kill: (baseUrl: string) => call<{ ok: true }>(baseUrl, "/trading/kill", { method: "POST" }),
 };
 
+/** 51.7: a draft an agent proposed, as the owner's confirmation sheet shows it. */
+export interface OrderDraft {
+  id: string;
+  accountId: string;
+  accountLabel: string | null;
+  /** `agent:<token id>`; the Settings list shows the token's label instead. */
+  origin: string;
+  symbol: string;
+  side: string;
+  kind: string;
+  lots: number;
+  price: number | null;
+  stop: number | null;
+  take: number | null;
+  note: string;
+  riskMoney: number | null;
+  riskPercent: number | null;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export const draftsApi = {
+  list: (baseUrl: string) => call<{ drafts: OrderDraft[] }>(baseUrl, "/trading/drafts"),
+  confirm: (baseUrl: string, draft: OrderDraft) =>
+    call<{ executed: true; order: unknown }>(baseUrl, `/trading/drafts/${draft.id}/confirm`, {
+      method: "POST",
+      headers: { "x-ocd-account": draft.accountId },
+    }),
+  reject: (baseUrl: string, draft: OrderDraft) =>
+    call<{ id: string; state: string }>(baseUrl, `/trading/drafts/${draft.id}/reject`, {
+      method: "POST",
+      headers: { "x-ocd-account": draft.accountId },
+    }),
+};
+
+export interface UiMoneyBody {
+  accountId: string;
+  enabled: boolean;
+  pin?: string;
+  accountName?: string;
+}
+
+/** 51.9: the owner's switch for money commands through the terminal UI. */
+export const agentsApi = {
+  setUiMoney: (baseUrl: string, id: string, body: UiMoneyBody) =>
+    call<{ accountId: string; uiMoney: boolean }>(
+      baseUrl,
+      `/trading/agents/${id}/ui-money`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+};
+
 export interface NewAccount {
   label: string;
   platform: string;
@@ -102,6 +193,14 @@ export interface NewAccount {
   login?: string;
   tradingEnabled?: boolean;
   confirmLive?: boolean;
+}
+
+/** 66.5: an account's route; a live account's change also needs the PIN. */
+export interface AccountRoute {
+  /** `""` = the global default, `"direct"` = no proxy, else a profile id. */
+  proxyId: string;
+  fallbackDirect: boolean;
+  pin?: string;
 }
 
 export const accountsApi = {
@@ -115,6 +214,11 @@ export const accountsApi = {
     }),
   remove: (baseUrl: string, id: string) =>
     call<{ ok: true }>(baseUrl, `/accounts/${id}`, { method: "DELETE" }),
+  setRoute: (baseUrl: string, id: string, body: AccountRoute) =>
+    call<OcdAccount>(baseUrl, `/accounts/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
   test: (baseUrl: string, id: string) =>
     call<{ ok: boolean; error?: string; accounts?: TraderAccount[] }>(
       baseUrl,
@@ -136,10 +240,19 @@ export const oauthApi = {
 };
 
 export interface NewToken {
+  /** 51.8 — written to every `allowedAccounts` entry. */
+  mode?: string;
+  maxOpenLots?: number;
+  maxLossPerDay?: number;
+  maxOrdersPerHour?: number;
   label: string;
   scopes: string[];
   maxLots?: number;
   symbols?: string[];
+  kind?: string;
+  allowedAccounts?: string[];
+  rateLimitPerMinute?: number;
+  dailyQuota?: number;
 }
 
 export const tokensApi = {

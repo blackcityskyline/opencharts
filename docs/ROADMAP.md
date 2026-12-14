@@ -773,7 +773,7 @@ The owner's first use on real devices. The alert path works end to end (Telegram
 received `bybit:BTCUSDT ↗ crossed horizontal 46636.6`). Four defects were seen:
 
 1. Phone: `400 Bad Request — The plain HTTP request was sent to HTTPS port` (nginx,
-   the owner opened `http://192.168.1.10:3443` or typed the address without a scheme).
+   the owner opened `http://$OCD_HOST:3443` or typed the address without a scheme).
 2. The "feed data disconnected" banner flashes for a fraction of a second, repeatedly.
 3. Chart on `bybit:BTCUSDT` (5 min): the bid/ask plates at the bottom of the price
    scale read `0.00 / 0.00` next to a ticking candle countdown, and the header
@@ -1065,7 +1065,7 @@ Read-only quotes and candles for FX/indices/metals from the owner's Pepperstone
 demo account. Symbols `ctrader:EURUSD`. Needs from the owner: the cTrader credentials entered in the UI
 (Settings → Data sources → cTrader, section 50); if no enabled ctrader source exists, stop with
 `> blocked:`. Legacy fallback: `OCD_CTRADER_CLIENT_ID`, `OCD_CTRADER_SECRET`, `OCD_CTRADER_ACCESS_TOKEN`,
-`OCD_CTRADER_REFRESH_TOKEN`, `OCD_CTRADER_ACCOUNT_LOGIN=4292228`. No trading
+`OCD_CTRADER_REFRESH_TOKEN`, `OCD_CTRADER_ACCOUNT_LOGIN=<account-login>`. No trading
 messages are ever sent.
 
 - [x] **31.1** Protocol spike, report only. cTrader Open API: protobuf over TCP/TLS
@@ -1075,7 +1075,7 @@ messages are ever sent.
   avoids a protobuf build step), and write `docs/CTRADER.md`: message names and
   payload types we use, price scaling (integer / 100000), reconnect and heartbeat
   rules, token refresh, rate limits. No code. — `docs(ctrader): protocol notes`
-- [ ] **31.2** Client in `server/crates/ocd/src/ctrader.rs`: connect, application
+- [x] **31.2** Client in `server/crates/ocd/src/ctrader.rs`: connect, application
   auth, `GetAccountListByAccessToken`, pick the account by login, account auth,
   heartbeat, refresh of the token on `CH_ACCESS_TOKEN_INVALID` with the refresh token
   persisted in the sqlite db (not the env). Fixtures for every response are
@@ -1101,18 +1101,18 @@ messages are ever sent.
   > persists a refreshed pair) so that section 50 can replace the environment variables
   > with the encrypted account store without touching the client. On an expired refresh
   > token the source state says `ctrader token expired, re-authorize` (no retry storm).
-- [ ] **31.3** Symbols and candles: `GetSymbolsList` mapped to our `VenueSymbol`
+- [x] **31.3** Symbols and candles: `GetSymbolsList` mapped to our `VenueSymbol`
   (id `ctrader:<name>`, tick size from digits), `GetTrendbars` → candles for the
   timeframes we serve, history paging, scaling checked against a fixture. Test: the
   returned candles of EURUSD H1 from the fixture match the scaled raw values and the
   timeframe validation from 25.x applies. — `feat(ocd): ctrader candles`
-- [ ] **31.4** Live: `SubscribeSpots` for the symbols in `OCD_CTRADER_SYMBOLS` (default
+- [x] **31.4** Live: `SubscribeSpots` for the symbols in `OCD_CTRADER_SYMBOLS` (default
   `EURUSD,GBPUSD,USDJPY,XAUUSD,US500`), spot events (bid/ask deltas, merge with the
   last full quote like `TickerMerger`) published to the tick bus, supervisor with
   backoff and the 2 s banner rule from 28.2, source state in `state` frames. Tests:
   delta merge; a drop and reconnect resubscribes; wiring test that a spot event
   reaches the alert engine. — `feat(ocd): ctrader live ticks`
-- [ ] **31.5** Config, docs, deploy, acceptance: env vars in `deploy/.env.api.example`,
+- [x] **31.5** Config, docs, deploy, acceptance: env vars in `deploy/.env.api.example`,
   `docs/BACKEND.md`, `scripts/smoke.sh` check for `ctrader:EURUSD` quote and 100
   candles (skipped when not configured). On the box report: the symbol count, a
   quote of `ctrader:EURUSD` next to `EURUSD` from OANDA at the same second (the
@@ -1126,7 +1126,7 @@ alerts, inbound webhook alerts, outbound webhooks, OpenAPI document. See
 ## 33. UI audit (diagnosis only, the owner wants a minimal, uncluttered TradingView-like terminal)
 
 - [x] **33.1** No code changes. With Playwright (the box's Chromium or a local one),
-  open `https://192.168.1.10:3443` (ignore the self-signed certificate in the
+  open `https://$OCD_HOST:3443` (ignore the self-signed certificate in the
   harness only) at three sizes: 1440×900, 1024×768, 390×844 (phone). For each, take
   screenshots of: the empty terminal, a chart with two indicators, the symbol search,
   the indicator dialog, the alert dialog, the watchlist, a script indicator (the
@@ -1297,7 +1297,7 @@ spike step that finds the variables missing writes `> blocked:` and the agent mo
   taken before the event. Also two tabs: tab A adds an indicator, tab B adds another
   within 300 ms; after both settle both lists contain both (a 409 is resolved by
   re-reading and re-applying the change, not by dropping it). On the box, with Playwright
-  against `https://192.168.1.10:3443`: add an indicator, reload, five times in a row; it
+  against `https://$OCD_HOST:3443`: add an indicator, reload, five times in a row; it
   is there every time. — `fix(storage): an added indicator is never overwritten`
 
 ## 38. Data foundation: sessions, candle archive, first statistics
@@ -1979,7 +1979,7 @@ file edit after this section. The environment variables stay only as a first-run
   adding users later does not need a data migration. Test: two owners cannot see or use each
   other's rows. — `feat(ocd): source rows carry an owner`
 
-- [ ] **50.8** Broker-neutral names. The kind `ctrader` is shown as plain "cTrader" (today
+- [x] **50.8** Broker-neutral names. The kind `ctrader` is shown as plain "cTrader" (today
   `sources.rs` says "cTrader (Pepperstone)", which is only the owner's first broker). The
   source label is a free text field the user types (placeholder "e.g. Pepperstone demo, FTMO
   live"), and the symbol namespace comes from it as in 50.1. Check the other kinds and the
@@ -1987,7 +1987,7 @@ file edit after this section. The environment variables stay only as a first-run
   any label is listed and its symbols are namespaced by that label. —
   `fix(ocd): broker-neutral source names`
 
-- [ ] **50.9** The symbol set of a source is a setting. A source row has `symbols` (a list; empty
+- [x] **50.9** The symbol set of a source is a setting. A source row has `symbols` (a list; empty
   means the kind's defaults); the Sources form shows it as an editable list with a search over
   the broker's symbol list (the symbols the server already fetched for 31.2). Changing it
   restarts only that feed. `OCD_CTRADER_SYMBOLS` and the like stay a first-run seed (50.4).
@@ -2004,7 +2004,7 @@ prompts. Anything a client may not support (confirmation dialogs, sampling) has 
 the terminal UI, never a silent default. One registry feeds MCP, OpenAPI and the command
 registry (44.1), so a capability is declared once.
 
-- [ ] **51.1** One capability registry. Each capability is a row in code
+- [x] **51.1** One capability registry. Each capability is a row in code
   `{name, summary, input schema, output schema, scope: read|journal|trade|admin, effect:
   read-only|writes-data|moves-money, idempotent, max_output_bytes}`; `/mcp` tools, the
   OpenAPI document and the command registry are generated from it. Annotations
@@ -2012,7 +2012,7 @@ registry (44.1), so a capability is declared once.
   `tools/list` exists in the registry, a tool whose scope is above the token's is not even
   listed, and a drift test fails if OpenAPI and MCP disagree on a name. —
   `refactor(ocd): one capability registry for mcp, openapi and commands`
-- [ ] **51.2** Resources. Addressable read-only objects with URIs and templates:
+- [x] **51.2** Resources. Addressable read-only objects with URIs and templates:
   `ocd://journal/trade/{id}`, `ocd://journal/trade/{id}/screenshots`, `ocd://account/{id}`,
   `ocd://account/{id}/equity`, `ocd://lab/{id}/report`, `ocd://calendar/today`,
   `ocd://strategy/rules` (a markdown file the owner edits in the UI: his rules, his words),
@@ -2022,13 +2022,13 @@ registry (44.1), so a capability is declared once.
   `notifications/resources/list_changed`. Tests: a subscribed client gets exactly one update per
   change; a token without `journal` cannot read a journal URI; oversize is truncated with a
   marker, never silently. — `feat(ocd): mcp resources and subscriptions`
-- [ ] **51.3** Prompts. Parameterised workflows the client can offer as commands:
+- [x] **51.3** Prompts. Parameterised workflows the client can offer as commands:
   `review_trade(trade_id)`, `weekly_review(account?)`, `session_stats(symbol, from, to)`,
   `explain_loss_streak`, `build_indicator(idea)` (loads the SDK doc as a resource), `lab_report(lab_id)`.
   Each prompt only references tools and resources the token may use. Tests: `prompts/list`
   and `prompts/get` return valid messages; a prompt naming a tool above the token's scope is
   not listed. — `feat(ocd): mcp prompts`
-- [ ] **51.4** Aggregates without new code per question. Owner asked whether every aggregate
+- [x] **51.4** Aggregates without new code per question. Owner asked whether every aggregate
   must be coded in advance: no. `stats_describe` returns the dimensions (hour, weekday,
   session, symbol, tag, account, direction, month, R bucket, …), the measures (count, win rate,
   average R, expectancy, profit factor, drawdown, MAE, MFE, volatility measures) and the filters
@@ -2041,13 +2041,13 @@ registry (44.1), so a capability is declared once.
   same number as the hand-written query; an invalid expression is refused with the parser's
   message; the metrics table cannot contain a statement that reads outside the stats views. —
   `feat(ocd): self-describing stats and user-defined metrics`
-- [ ] **51.5** Agent identity. Every MCP token is an agent: name, kind (assistant, strategy
+- [x] **51.5** Agent identity. Every MCP token is an agent: name, kind (assistant, strategy
   bot, script), allowed scopes, allowed accounts, rate limit and daily call quota, last seen.
   The audit rows carry the agent id; the Settings screen lists agents with their last calls and
   a Revoke button. Tests: a revoked token is refused within one request; a token cannot see
   accounts outside its list (also in resources); quota exhaustion returns a clear error and is
   audited. — `feat(ocd): mcp agents with quotas and audit`
-- [ ] **51.6** Trading by an agent, designed now, off by default. Per agent and per account a
+- [x] **51.6** Trading by an agent, designed now, off by default. Per agent and per account a
   mode: `none` (default), `propose` (the agent creates a draft, only a human executes), `confirm`
   (executes after the owner confirms in the terminal or in Telegram), `auto` (executes
   alone). Caps on top of any mode: max lots per order, max open lots, allowed symbols, max loss per
@@ -2061,12 +2061,12 @@ registry (44.1), so a capability is declared once.
   15 minutes expires; killing the switch stops an `auto` agent mid-run; every attempt is
   audited with the agent id; token scopes `trade` and the mode must both allow. —
   `feat(ocd): agent trading modes with caps and drafts`
-- [ ] **51.7** The terminal side of confirmation: the Drafts list and a confirmation sheet
+- [x] **51.7** The terminal side of confirmation: the Drafts list and a confirmation sheet
   (entry, stop, take, size, risk in money and percent, the agent's note), Confirm requires the PIN
   on live accounts; the same confirmation can come through the Telegram bot as buttons for
   `confirm` mode. Tests on real components: confirm and reject paths, expired draft, PIN
   required on live. — `feat(ui): agent drafts and confirmations`
-- [ ] **51.8** Connection page and conformance. Settings → Agents shows the MCP URL, a token
+- [x] **51.8** Connection page and conformance. Settings → Agents shows the MCP URL, a token
   creator with scopes, accounts, mode and caps, and ready snippets for Claude Desktop, Claude
   Code and a generic client (placeholders instead of the token after creation). A conformance
   test starts the real server and drives every tool, resource and prompt through the real
@@ -2074,7 +2074,7 @@ registry (44.1), so a capability is declared once.
   counts per tool (as in 48.4) is regenerated by the same test. —
   `test(ocd): mcp conformance run over the real transport`
 
-- [ ] **51.9** Driving the terminal itself (the photocraft model: one command registry, called
+- [x] **51.9** Driving the terminal itself (the photocraft model: one command registry, called
   by the UI, a CLI, a control channel and MCP alike). The commands of 44.1 that act on the
   chart (open symbol, set timeframe, add or remove an indicator, draw an object, move a line,
   switch layout, jump in replay, create an alert, take a screenshot) get capability rows (51.1)
@@ -2095,7 +2095,7 @@ registry (44.1), so a capability is declared once.
   off, goes through the 51.6 caps when on, and a cap refusal is identical to the `order_*` one;
   enabling the setting through an MCP token is impossible. —
   `feat(ocd): mcp tools that drive the terminal ui`
-- [ ] **51.10** Headless CLI over the same registry. `ocd-cli run --cmd <name> --params <json>`
+- [x] **51.10** Headless CLI over the same registry. `ocd-cli run --cmd <name> --params <json>`
   (one command), `ocd-cli batch <file>` (a list of commands against a saved view or a lab
   account), `ocd-cli mcp` (stdio MCP server that proxies to the box with a token from the
   environment). The CLI is a thin client of the HTTP API and the registry, no logic of its own.
@@ -2103,7 +2103,7 @@ registry (44.1), so a capability is declared once.
   failure with its index; the stdio MCP passes the conformance run of 51.8. —
   `feat(ocd-cli): run, batch and stdio mcp over the registry`
 
-- [ ] **51.11** Agent harnesses (owner uses opencode and Kilo Code; Claude Code, Hermes and
+- [x] **51.11** Agent harnesses (owner uses opencode and Kilo Code; Claude Code, Hermes and
   others follow the same path). The integration is the standard MCP endpoint, no per-harness
   code on the server. Per harness the connection page (51.8) shows a ready snippet and a
   one-paragraph note, checked against the harness docs at the time of the step:
@@ -2128,7 +2128,7 @@ accounting mode, persisted, feeding the journal. Missing: purpose, limits, reali
 live equity record, a per-account dashboard, a finish-and-archive lifecycle, cloning, and
 use by agents. Check what 44.x already stores before adding columns.
 
-- [ ] **52.1** The lab account model. Fields: name, description, goal (free text, what is
+- [x] **52.1** The lab account model. Fields: name, description, goal (free text, what is
   being tested), hypothesis, tags, starting balance, currency, leverage, accounting mode, cost
   model (spread: fixed pips / from the archive; commission per lot; swap on/off; slippage
   pips), limits (max daily loss, max total drawdown, max open positions, max lots, allowed
@@ -2137,38 +2137,40 @@ use by agents. Check what 44.x already stores before adding columns.
   fields round-trips; the old paper accounts migrate with defaults; a limit breach rejects the
   order with the limit's name, and a total-drawdown breach pauses the account and writes the
   reason to the journal. — `feat(ocd): lab account model with limits and costs`
-- [ ] **52.2** Equity record. Equity and balance are stored at every fill, close and balance
+- [x] **52.2** Equity record. Equity and balance are stored at every fill, close and balance
   change and sampled every minute while positions are open (table, kept for the life of the
   account); balance operations (deposit, withdrawal, reset) are explicit rows. Tests: the curve
   rebuilt from rows equals the broker's equity at sample times; a reset keeps the history and
   starts a new period; an engine restart loses no sample longer than one interval. —
   `feat(ocd): lab equity record`
-- [ ] **52.3** Realistic fills. Market fills use the archive/tick price plus the cost model;
+- [x] **52.3** Realistic fills. Market fills use the archive/tick price plus the cost model;
   stops and limits fill by the same rules as live; no look-ahead (a candle's high is not used
   before its time). Tests with fixture candles: a spread of 1.2 pips changes fill and PnL by
   exactly that; a stop inside a gap fills at the gap price, not at the stop; slippage is
   applied only in the adverse direction. — `feat(oc-core): lab fills with costs`
-- [ ] **52.4** Live dashboard. A Lab screen: list of accounts with status and headline numbers;
+- [x] **52.4** Live dashboard. A Lab screen: list of accounts with status and headline numbers;
   an account page with equity and balance curves, drawdown, open positions, trades, and the
   stats of the engine of 48.2 (win rate, expectancy, profit factor, R distribution, by
   session/hour/symbol), updating live over the existing websocket; an overlay compare of
   several accounts on one chart. Tests on real components: live update on a fill, empty
   account, compare of two accounts. — `feat(ui): lab dashboard`
-- [ ] **52.5** Finish and archive. Finish with a closing note; a finished account is read-only
+- [x] **52.5** Finish and archive. Finish with a closing note; a finished account is read-only
   and stays in a History list with its final report (headline stats, curve, all trades,
   screenshots of the journal) reachable like any account; Clone creates a new account with the
   same settings (and optionally the same goal text); export of one account to markdown and CSV
   as in 42.x. Tests: no order can be placed on a finished account; the report of a finished
   account does not change when other accounts trade; clone copies settings only. —
   `feat(ocd): finish, archive and clone lab accounts`
-- [ ] **52.6** Agents and the lab. MCP tools `lab_create`, `lab_list`, `lab_get`, `lab_stats`,
+- [x] **52.6** Agents and the lab. The seven tools, the per-token ownership, the
+  active-account quota and the audit landed here; `ocd://lab/{id}/report` arrives with 51.2 and the
+  `auto` mode with 51.6. MCP tools `lab_create`, `lab_list`, `lab_get`, `lab_stats`,
   `lab_equity`, `lab_finish`, `lab_clone` and the resource `ocd://lab/{id}/report` (51.2); an
   agent can create lab accounts within a quota (number of active lab accounts per agent) and
   trade them in mode `auto` (51.6); all its trades carry the agent id into the journal.
   Tests: quota refusal; an agent cannot read or trade another agent's lab account unless
   granted; the audit shows the agent. — `feat(ocd): mcp tools for the lab`
 
-- [ ] **52.7** Fix found in review of 52.3: in `fixed` spread mode `costed_quote` widens the venue's
+- [x] **52.7** Fix found in review of 52.3: in `fixed` spread mode `costed_quote` widens the venue's
   own bid and ask by half the model spread on each side, but the doc and the test say "half the
   spread on each side of the mid". The test uses ticks with bid equal to ask, so it passes; on a real
   feed (OANDA 0.7 pip, cTrader 1-12 pips) the lab account pays the feed's spread **plus** the model's.
@@ -2185,7 +2187,7 @@ The owner can back up only over SSH to his work laptop, which is not always on a
 reachable from the box. So the laptop **pulls**; the box never pushes. No new dependencies
 (the existing XChaCha20-Poly1305 and argon2id crates are enough).
 
-- [ ] **53.1** `ocd backup create` on the box (also `POST /api/admin/backup`, admin scope):
+- [x] **53.1** `ocd backup create` on the box (also `POST /api/admin/backup`, admin scope):
   a consistent snapshot of every SQLite database with SQLite's online backup (not a file
   copy of a live WAL database), written to `/data/backups/<utc timestamp>/` together with a
   `manifest.json` (file names, sizes, sha256, schema version, `ocd` version) and the
@@ -2195,7 +2197,7 @@ reachable from the box. So the laptop **pulls**; the box never pushes. No new de
   writer is inserting opens, passes `PRAGMA integrity_check` and has the rows committed before
   it started; the manifest hashes match; a missing database aborts with a clear error and
   leaves no half snapshot. — `feat(ocd): consistent backup snapshots`
-- [ ] **53.2** `ocd-cli backup pull` (runs on the laptop; Rust binary, same crate as 51.10):
+- [x] **53.2** `ocd-cli backup pull` (runs on the laptop; Rust binary, same crate as 51.10):
   over `ssh` (the user's own config and keys; the tool shells out to `ssh`, it holds no
   credentials) it runs `ocd backup create` on the box, copies the snapshot and new attachment
   files (by hash, incremental), verifies every sha256, and fetches `master.key` once,
@@ -2206,21 +2208,21 @@ reachable from the box. So the laptop **pulls**; the box never pushes. No new de
   transfer, hash mismatch is refused and the partial file removed, retention keeps the right
   set, the passphrase never appears in a process argument list or a log. —
   `feat(ocd-cli): backup pull over ssh`
-- [ ] **53.3** `ocd-cli backup restore <snapshot> --to <dir>` and `backup verify <snapshot>`:
+- [x] **53.3** `ocd-cli backup restore <snapshot> --to <dir>` and `backup verify <snapshot>`:
   restore into an empty directory (never over a live data directory without `--force` and a
   typed confirmation), decrypt `master.key` with the passphrase, open every database,
   run `integrity_check`, and print counts (trades, journal notes, attachments, sources) to
   compare with the box. Tests: a full round trip in CI (create → pull from a local fake ssh →
   restore → counts equal → the restored server starts and decrypts a stored secret). —
   `feat(ocd-cli): backup restore and verify`
-- [ ] **53.4** Docs and a laptop timer: `docs/OPERATIONS.md` gets "Backups" with the exact
+- [x] **53.4** Docs and a laptop timer: `docs/OPERATIONS.md` gets "Backups" with the exact
   commands, a systemd user timer (and a cron line) example that runs `backup pull` daily
   and when the laptop wakes, what to do when the master key is lost (every encrypted secret must
   be entered again: the owner is told this plainly), and a quarterly restore drill checklist.
   The Settings screen shows "last backup" from `/api/admin/backup/status` (time and size, or a
   red "no backup for N days" past 3 days). Tests: the status endpoint reports a snapshot's
   age; the red state appears past the threshold. — `docs(ops): backups and the restore drill`
-- [ ] **53.5** Liveness. `ocd` sends a heartbeat (HTTPS GET, once a minute) to a URL the owner
+- [x] **53.5** Liveness. `ocd` sends a heartbeat (HTTPS GET, once a minute) to a URL the owner
   sets in Settings → Notifications (a dead-man's-switch service such as healthchecks.io,
   chosen by him; empty means off), so silence of the box is noticed from outside; and it
   pushes a Telegram/Web Push message when a data source stays disconnected for more than a
@@ -2241,7 +2243,7 @@ commit shows it red.
 
 **Round 1** (covers sections 30–52 as built):
 
-- [ ] **54.1** Regression ledger. `docs/REGRESSIONS.md` lists every defect found so far with a
+- [x] **54.1** Regression ledger. `docs/REGRESSIONS.md` lists every defect found so far with a
   link to its pinning test: sandbox escape by name shadowing (30.12), archive instrument
   matched by index (40.1), end-anchored fetch dropping the first minute (3b079da), CSV formula
   injection and YAML frontmatter quoting (43.1), import close time (43.2), paper exemption by
@@ -2252,7 +2254,7 @@ commit shows it red.
   `scripts/check-regressions.mjs` fails CI if an entry has no test path or the path does not
   exist. Entries without a test get one in this step (red first). —
   `test: regression ledger with pinning tests`
-- [ ] **54.2** Browser end-to-end of the real terminal against a real `ocd` in CI (the
+- [x] **54.2** Browser end-to-end of the real terminal against a real `ocd` in CI (the
   repository already has Playwright and `e2e/`; extend it, do not run Chromium on the box).
   CI starts `ocd` with fixture feeds (no network), logs in, and checks: the Chart Settings
   tabs Data, Sources and Journal exist, a source can be added and its secret field is empty
@@ -2260,22 +2262,22 @@ commit shows it red.
   a paper account can be created and a paper order placed and seen in the journal, an alert
   fires and arrives on `/ws`, reload keeps state. Screenshots on failure are artefacts. —
   `test(e2e): the terminal against a real ocd in ci`
-- [ ] **54.3** Contract tests for every external API from recorded real responses
+- [x] **54.3** Contract tests for every external API from recorded real responses
   (OANDA, Binance, Bybit, cTrader): fixtures in `server/fixtures/` replayed by a local fake;
   a script lists each fixture's capture date and CI warns (not fails) past 90 days. Reconnect,
   token refresh, rate-limit and malformed-frame cases are covered per venue. —
   `test(ocd): replay contract tests for market data venues`
-- [ ] **54.4** Property tests on the pure core (`oc-core`: sizing, trade manager state
+- [x] **54.4** Property tests on the pure core (`oc-core`: sizing, trade manager state
   machine, stats, sessions): the new dev-dependency `proptest` is named here and nowhere else.
   Properties include: size never risks more than requested, closing parts never exceeds the
   position, the manager never moves a stop against the position, session boundaries are
   monotone across DST. TS twins stay pinned by the same JSON fixtures. —
   `test(oc-core): property tests for sizing, manager, stats, sessions`
-- [ ] **54.5** Coverage report, no gate to start: `cargo llvm-cov` (a CI tool, not a
+- [x] **54.5** Coverage report, no gate to start: `cargo llvm-cov` (a CI tool, not a
   dependency) and the frontend's coverage output are published as CI artefacts and a table
   in `docs/diagnostics/` lists per module the uncovered public functions. The planner picks
   the next round's targets from it. — `ci: coverage report as artefact`
-- [ ] **54.6** Restore drill in CI: the round trip of 53.3 runs on every merge to `main`. —
+- [x] **54.6** Restore drill in CI: the round trip of 53.3 runs on every merge to `main`. —
   `ci: backup restore drill`
 
 ## 55. Licence attribution (found in review)
@@ -2285,7 +2287,7 @@ the README states the project never overrides it. Lightweight Charts is Apache-2
 requires the notice from its `NOTICE` file and a link to tradingview.com on a page of the app
 users can reach; hiding the logo is allowed only if that is placed elsewhere.
 
-- [ ] **55.1** Add Settings → About (reachable from the chart context menu too) showing the
+- [x] **55.1** Add Settings → About (reachable from the chart context menu too) showing the
   `TradingView Lightweight Charts™ / Copyright (c) 2025 TradingView, Inc.` notice with a link to
   https://www.tradingview.com/, the Apache-2.0 reference, and the third-party licence list
   (generated from `package.json`/`Cargo.lock` by a script, checked into `docs/THIRD_PARTY.md`).
@@ -2301,11 +2303,11 @@ serves manual replay, backtests, the lab (section 52) and live strategies; costs
 honestly; every run is a reproducible record. Indicators and strategies are written in JS
 (section 30); the server may accelerate popular built-ins in Rust, verified against the JS.
 
-- [ ] **56.1** Spike, report only: where do historical **bid and ask** come from? OANDA candles
+- [x] **56.1** Spike, report only: where do historical **bid and ask** come from? OANDA candles
   with `price=BA`, cTrader trendbars (bid) and tick data per quote type, Binance and Bybit book
   tickers (not historical). Record: what each returns, how far back, rate limits, size per symbol
   per year. No code in the product. — `docs(spikes): bid and ask history sources`
-- [ ] **56.2** Cost profiles instead of one spread model. The feed brokers (OANDA, Pepperstone) are
+- [x] **56.2** Cost profiles instead of one spread model. The feed brokers (OANDA, Pepperstone) are
   data sources only, the owner trades on prop accounts, so their spreads are not the trading
   costs. A **cost profile** is a named setting: per symbol (or class of symbols) the typical spread
   by **condition**, commission per lot, swap, slippage. Conditions: `normal`, `red_news` (the
@@ -2321,7 +2323,7 @@ honestly; every run is a reproducible record. Indicators and strategies are writ
   is classified `red_news` and does not move the `normal` median; recorded wins over profile
   over default; an empty condition falls back to the symbol's `normal` with a flag; the report
   fractions add up to the whole period. — `feat(ocd): cost profiles with news-aware spreads`
-- [ ] **56.3** The stepping engine in `oc-core` (twin in TS, pinned by shared fixtures): a
+- [x] **56.3** The stepping engine in `oc-core` (twin in TS, pinned by shared fixtures): a
   `Stepper` over the finest available data (M1, or ticks when a source has them) that builds the
   forming bar of any chart timeframe from the steps seen so far and the closed bars of higher
   timeframes only on their close. Intra-step order rule when a step's range touches both stop
@@ -2331,7 +2333,7 @@ honestly; every run is a reproducible record. Indicators and strategies are writ
   those k minutes exactly; a higher timeframe value never changes before its bar closes (no
   look-ahead, checked on a 10 000-bar fixture); the three rules give the expected fills on
   hand-made bars. — `feat(oc-core): stepping engine with forming bars`
-- [ ] **56.4** Replay UI on the engine (check 34.x first and reuse): replay settings has
+- [x] **56.4** Replay UI on the engine (check 34.x first and reuse): replay settings has
   **Step: M1 | M5 | M15 | … | tick when available**; a Forward button advances one step and
   the chart's forming bar updates; auto-play has speed multipliers (0.5x … 100x) and pause;
   scrubbing seeks. Orders placed during replay go to a lab account of 52. Tests on real
@@ -2347,8 +2349,10 @@ honestly; every run is a reproducible record. Indicators and strategies are writ
   exchange's own timezone. The anchor comes from the symbol's spec and may be overridden per run. Tests: replaying the
   M1 fixture of one week of EURUSD across a DST change gives H4 and D1 bars equal to the `ctrader:EURUSD` H4 and D1
   bars of the real-response fixtures (open, high, low, close within one tick); a futures-day and a utc-day fixture each
-  produce their own buckets; a weekend does not create an empty bar. — `fix(oc-core): calendar-anchored buckets for the stepper`
-- [ ] **56.5** (**design: `docs/design/STRATEGY_API.md`, binding; read it first**) Strategy API on the SDK, one API for backtest, lab and live: `onStep(ctx)` /
+  produce their own buckets; a weekend does not create an empty bar. The DST week replays from H1 because the demo venue
+  keeps only ~30 days of M1; a separate real-M1 block pins the minute path. The real M1-across-DST fixture stays open and
+  is recorded as a gap in `docs/spikes/history-sources.md` (56.13) as needing a deeper source than cTrader (65.1). — `fix(oc-core): calendar-anchored buckets for the stepper`
+- [x] **56.5** (**design: `docs/design/STRATEGY_API.md`, binding; read it first**) Strategy API on the SDK, one API for backtest, lab and live: `onStep(ctx)` /
   `onBarClose(ctx)`, orders (market, limit, stop, stop-limit, OCO), stop, take, partials,
   break-even, trailing, time exit, sizing by risk percent via the sizing function of 35.x, access
   to indicators and to calendar events. The host refuses a strategy that reads data after the
@@ -2368,13 +2372,13 @@ honestly; every run is a reproducible record. Indicators and strategies are writ
   clear message); a script with a type error still runs and `script_check` reports it; error lines map to the source; the
   browser and server outputs are byte-equal on the fixtures; `sdk.d.ts` compiles against every example of the docs. —
   `feat(sdk): typescript authoring with type stripping`
-- [ ] **56.6** One execution model for replay, backtest and lab (this is 52.3, extended; do
+- [x] **56.6** One execution model for replay, backtest and lab (this is 52.3, extended; do
   not write a second one): spread from 56.2, commission per lot, swap, slippage, gaps, margin
   and leverage, lot step and rounding, rejection by symbol spec, profit conversion to the
   account currency through the cross rate at the trade's time. Tests with fixtures: each cost
   changes the result by exactly the hand-computed amount; a weekend gap fills at the gap price;
   EURGBP on a USD account converts with the correct cross. — `feat(oc-core): shared execution model`
-- [ ] **56.7** Runner on the box: a job queue (one running job, the rest queued, a memory cap
+- [x] **56.7** Runner on the box: a job queue (one running job, the rest queued, a memory cap
   checked against the 1.6 GB box), chunked evaluation with progress and cancel, an indicator cache
   keyed by (indicator source hash, params, symbol, range), and Rust accelerators for the popular
   built-ins (SMA, EMA, RSI, ATR, MACD, Bollinger, Stochastic, VWAP) that the engine uses
@@ -2383,7 +2387,7 @@ honestly; every run is a reproducible record. Indicators and strategies are writ
   and peak memory, as numbers. Tests: accelerator output equals the JS output on the shared
   fixtures to a stated tolerance; a job over the memory cap is refused before it starts;
   cancel stops within one chunk. — `feat(ocd): backtest runner with queue and accelerators`
-- [ ] **56.8** Experiment records. Each run writes `lab/runs/<id>/run.json` (strategy file hash
+- [x] **56.8** Experiment records. Each run writes `lab/runs/<id>/run.json` (strategy file hash
   and source, parameters, symbols, period, step size, cost model and spread mode, seed, `ocd`
   version, data range references, result summary) and the trade list. Strategies are files
   `lab/strategies/<name>.js` in a git repository under `/data/lab` that the server commits to
@@ -2393,22 +2397,22 @@ honestly; every run is a reproducible record. Indicators and strategies are writ
   `source=backtest` and the run id. Tests: a re-run with the same record gives an identical
   result hash; a strategy edit creates a commit; the repository survives a restore round trip. —
   `feat(ocd): reproducible experiment records in git`
-- [ ] **56.9** Report. Equity and drawdown curves, R distribution, expectancy, profit factor,
+- [x] **56.9** Report. Equity and drawdown curves, R distribution, expectancy, profit factor,
   MAE/MFE, by session, hour and weekday, trade list; a button shows the run's trades on the chart
   and steps through them with the engine. Uses the stats engine (48.2), no second implementation.
   Tests: report numbers equal the stats engine on the same trades. — `feat(ui): backtest report`
-- [ ] **56.10** Robustness tools: split a period into tuning and holdout parts (the holdout is
+- [x] **56.10** Robustness tools: split a period into tuning and holdout parts (the holdout is
   hidden from parameter tuning until asked), walk-forward (tune on a window, test on the next, roll),
   Monte Carlo by reordering trades with a drawdown range, a parameter sweep with a **trial
   counter** printed in every report ("N parameter sets tried"). Tests: the holdout data is not
   reachable by a sweep job; the counter equals the sweep size; Monte Carlo is reproducible
   with its seed. — `feat(ocd): holdout, walk-forward, monte carlo, trial counter`
-- [ ] **56.11** MCP and CLI: `backtest_run`, `backtest_status`, `backtest_report`,
+- [x] **56.11** MCP and CLI: `backtest_run`, `backtest_status`, `backtest_report`,
   `experiments_list`, `experiments_compare` (agent quotas and audit as in 51.5); `ocd-cli
   backtest run` can run a job on the laptop from an exported data snapshot (the same engine
   and records), for heavy sweeps. Tests: quota refusal; the CLI result equals the box result on
   a fixture. — `feat(ocd): backtest through mcp and cli`
-- [ ] **56.12** Spike, report only: built-in indicators in Rust only. `oc-core` compiled to
+- [x] **56.12** Spike, report only: built-in indicators in Rust only. `oc-core` compiled to
   WebAssembly for the browser so the TS twin of each built-in disappears (one implementation,
   native on the server, WASM in the browser). Measure: WASM size added to the bundle against the
   budget (945/285 KB of 1250/380), time per indicator over 100 000 bars in the browser and native,
@@ -2752,25 +2756,25 @@ Principles: the chart is the product, everything else hides; one neutral grey de
 buttons; every action is a registered command (44.1) so hotkeys, palette, MCP (51.x) and the later vim mode share
 one list; no new key handler outside the registry. `ChartPanel.tsx` changes stay limited to mounting points.
 
-- [ ] **61.1** Tokens and the neutral default. Every colour, radius, spacing step and font size comes from one token
+- [x] **61.1** Tokens and the neutral default. Every colour, radius, spacing step and font size comes from one token
   file (`src/styles/tokens.ts` or the existing theme object of 7.x); no hex colour literal outside it and the theme
   files. The default theme is grey; order buttons and risk bar use neutral tokens plus an accent, the long and short
   colours are optional per theme. Tests: a script test fails when a hex literal appears in `src/components` or
   `src/pages` outside an allow-list; a theme swap changes the computed colour of the order bar and the legend in
   a Playwright test. — `refactor(ui): colour tokens only, neutral default`
-- [ ] **61.2** Panels hide, the chart stays. Header, side panel, bottom panel, risk bar, legends and clock each have a
+- [x] **61.2** Panels hide, the chart stays. Header, side panel, bottom panel, risk bar, legends and clock each have a
   visibility command (`ui.panel.<name>.toggle`) and a persisted state; one command `ui.zen` (default `Shift+Z`)
   hides everything except the chart and the crosshair readout and restores the previous state on a second press;
   below the desktop breakpoint the watchlist opens as a drawer (the audit found it missing at 390 px). Tests on the
   real shell: zen hides and restores, a persisted state survives reload, the drawer opens at 390 px and lists the
   watchlist. — `feat(ui): hideable panels, zen mode, watchlist drawer on narrow screens`
-- [ ] **61.3** Size floor. Text is at least 12 px everywhere except tick labels on the axis; mouse targets at least
+- [x] **61.3** Size floor. Text is at least 12 px everywhere except tick labels on the axis; mouse targets at least
   24 px high (touch 40 px) for anything the user clicks more than once a day: timeframe, symbol, tools, order buttons,
   panel tabs; list rows may stay compact when the whole row is the target. Counted by a Playwright test over the
   eight screens of 33.1 with the numbers stored in `docs/diagnostics/ui-floor.json`: **no screen may get worse**, the
   numbers must go down step by step. Tests: the counter itself on a fixture page; a regression fails the e2e job of
   54.x. — `feat(ui): text and target size floor with a regression counter`
-- [ ] **61.4** Trade hotkeys (M1). Registered commands with default keys, all remappable, all shown as hints on the
+- [x] **61.4** Trade hotkeys (M1). Registered commands with default keys, all remappable, all shown as hints on the
   buttons they belong to: `trade.market` (W) and `trade.limit` (Q) already exist; add `trade.close_all` (current
   symbol), `trade.close_half`, `trade.stop_to_break_even`, `trade.cancel_orders` (current symbol), `trade.flatten`
   (every position of the selected accounts), `trade.reverse`, `trade.risk_up` and `trade.risk_down`. Rules: on
@@ -2779,7 +2783,7 @@ one list; no new key handler outside the registry. `ChartPanel.tsx` changes stay
   row. A key in a text field does nothing. Tests on the real components with a fake store: each command calls the
   right route with its idempotency key; a held key does not repeat an order; the confirmation expires; the hint
   follows a remapped key. — `feat(ui): trade management hotkeys`
-- [ ] **61.5** Hotkey editor. A settings screen listing every command with its key, a search box, rebind by pressing
+- [x] **61.5** Hotkey editor. A settings screen listing every command with its key, a search box, rebind by pressing
   keys, conflicts shown and refused, reset one or all, export and import as JSON, up to three named profiles
   (for example "scalp" and "review") switched by a command. Tests: a rebind persists, a conflict is refused with the
   name of the other command, an imported file with an unknown command is rejected naming it, a profile switch
@@ -2999,7 +3003,7 @@ and let the chart and the backtest read both through one reader with an honest s
 4. **Budget.** The exchange-data vendor charges by usage; every request is priced before it runs and capped.
 Databento is postponed until the owner has a payment card; steps 65.4 and 65.6 are written now and marked blocked.
 
-- [ ] **65.1** Spike, report only (replaces the report of 60.1): **sources, terms, depth, size and price**. For the
+- [x] **65.1** Spike, report only (replaces the report of 60.1): **sources, terms, depth, size and price**. For the
   over-the-counter archive of Dukascopy (instruments the owner needs: EURUSD, GBPUSD, USDJPY, gold, silver, the US index
   CFDs, DAX, and what crypto exists; ticks and minutes, depth per instrument, file format, request limits, what its terms
   say about private use and storage, which side is quoted) and for Databento CME Globex data (instruments NQ, ES, YM,
@@ -3100,7 +3104,7 @@ connection**; a proxy is chosen per source and per account, with a global defaul
 nothing falls back to a direct connection unless the owner said so, because for a trading connection a silent change of
 exit address can be an account-risk of its own. Priority: early, after 53.x (backups) and before the data providers of 63.
 
-- [ ] **66.1** Proxy profiles in the registry: `proxies(id, owner, name, kind, host, port, username, password_ref,
+- [x] **66.1** Proxy profiles in the registry: `proxies(id, owner, name, kind, host, port, username, password_ref,
   created_at)` with `kind` = `http` (CONNECT), `socks5`, `socks5h` (the name is resolved by the proxy, so no DNS leak);
   the password goes to the secrets store like any other secret and never appears in an API answer, a log, a URL in an error
   message or a diagnostics file. `/api/proxies` (list without secrets, create, update, delete, **test**), a Sources-tab
@@ -3109,7 +3113,7 @@ exit address can be an account-risk of its own. Priority: early, after 53.x (bac
   is my address" service unless the owner types that address himself. Tests: a secret never leaves the store, an unknown
   kind is a 400 naming the field, the test reports a refused connection and a wrong password with different messages. —
   `feat(ocd): proxy profiles and test`
-- [ ] **66.2** One connection factory. Every outbound HTTP, WebSocket and push call in `ocd` (OANDA, Binance, Bybit,
+- [x] **66.2** One connection factory. Every outbound HTTP, WebSocket and push call in `ocd` (OANDA, Binance, Bybit,
   Hyperliquid, Lighter, Exness, the calendar fetch, Telegram, Web Push, outgoing webhooks of 62.4, update checks) gets its
   client from one factory that takes the **source or account id** and returns a client routed by that row's `proxy_id`
   (`null` = the global default, `direct` = no proxy). The standard environment variables `ALL_PROXY` and `NO_PROXY` are only
@@ -3117,17 +3121,18 @@ exit address can be an account-risk of its own. Priority: early, after 53.x (bac
   client directly. Tests: a source with a proxy reaches a local test host only through the local test proxy, a source set
   to `direct` ignores the default, the CI check catches a direct client in a fixture file. —
   `refactor(ocd): one outbound connection factory with proxy routing`
-- [ ] **66.3** Raw connections: the cTrader feed (JSON over TLS on a plain TCP port) and any later raw socket go through the
+- [x] **66.3** Raw connections: the cTrader feed (JSON over TLS on a plain TCP port) and any later raw socket go through the
   same factory using SOCKS5 or HTTP CONNECT, with TLS started **after** the tunnel is up and the server name checked
   against the real host, not the proxy. Tests against a local SOCKS5 and a local CONNECT proxy with a fake TLS server:
   the handshake succeeds through each, a certificate for the wrong name is refused. — `feat(ocd): tunnelled raw connections`
-- [ ] **66.4** Failure policy and visibility. A source or account whose proxy fails shows the state `proxy_error` with the
-  class of the error and **never** switches to a direct connection by itself; a per-row option `fallback: direct`
-  exists, is off by default, and cannot be turned on for a trading account without the PIN. Reconnect with backoff, the
-  state goes into the notifications and the heartbeat of 53.5, the Sources tab shows which proxy each source uses and its
+- [x] **66.4** Failure policy and visibility. A source whose proxy fails shows the state `proxy_error` with the class of
+  the error and **never** switches to a direct connection by itself; a per-row option `fallback: direct` exists, is off by
+  default, and cannot be turned on for a trading account without the PIN (the account row's status and that gate land with
+  66.5, where a trading account's route is set). Reconnect with backoff, the state goes into the source-outage notification
+  of 53.5 (the heartbeat itself stays a box-liveness ping), and the Sources tab shows which proxy each source uses and its
   last test. Tests with a proxy that dies in the middle of a stream: the state changes, no direct request is made, a source
   with the fallback on switches and says so in the log. — `feat(ocd): proxy failure policy and status`
-- [ ] **66.5** Safety, audit and documentation: setting or changing a proxy on a **trading** account needs the PIN and writes
+- [x] **66.5** Safety, audit and documentation: setting or changing a proxy on a **trading** account needs the PIN and writes
   an audit row; the UI warns, in plain words, that some firms treat a changed connection address as a rule matter and that
   using a proxy to get around a provider's regional restriction may break that provider's own terms, which the terminal
   neither checks nor decides. `docs/PROXY.md`: profile fields, routing rules, a worked example with a proxy on a small server
@@ -3143,15 +3148,15 @@ is 6.8k lines in `oc-core` against 62k in `ocd`. This costs the WASM build of 56
 The work is **behaviour-preserving moves**: no feature changes, tests travel with the code, public routes and
 schemas stay identical. Run after 56.12 and before more new features; do not start sections 57+ before 67.5.
 
-- [ ] **67.1** Guard first. `server/crates/oc-core/ALLOWED_DEPS` lists the dependencies `oc-core` may have (serde, thiserror,
+- [x] **67.1** Guard first. `server/crates/oc-core/ALLOWED_DEPS` lists the dependencies `oc-core` may have (serde, thiserror,
   and the like; no `tokio`, `sqlx`, `axum`, `reqwest`, `rusqlite`, no `std::time::SystemTime::now` or `Instant::now`
   outside a single `Clock` trait). A test reads `cargo metadata` and a source scan and fails on anything else; CI runs it.
   A second CI job builds `oc-core` for `wasm32-unknown-unknown`. Tests: the guard fails on a fixture crate with a forbidden
   dependency and on a clock call, passes on the current `oc-core`. — `ci: oc-core dependency and wasm guard`
-- [ ] **67.2** Inventory, report only: for every module of `ocd` list lines, what it touches (database, network, clock,
+- [x] **67.2** Inventory, report only: for every module of `ocd` list lines, what it touches (database, network, clock,
   files, none), the pure part's size, and the order of moves (smallest pure modules with the most tests first). Output
   `docs/spikes/crate-boundaries.md` with a table and the planned batches (each at most 1 500 lines). — `docs(spikes): crate boundary inventory`
-- [ ] **67.3** Batch A: move the pure logic of the money and risk modules (cost models, limits and caps of 51.6, lab rules and
+- [x] **67.3** Batch A: move the pure logic of the money and risk modules (cost models, limits and caps of 51.6, lab rules and
   stats of 52.x, exposure) to `oc-core`, leaving thin wrappers in `ocd`. One commit per module. Tests move with the code;
   the route-level tests in `ocd` stay and must pass unchanged. — `refactor: move money and risk logic to oc-core` (per module)
 - [ ] **67.4** Batch B: calendar and sessions logic, alert evaluation, journal statistics, formats and parsers (cTrader
@@ -3168,7 +3173,7 @@ The repository is public and several documents name the home box, its user, its 
 and id. They are not secrets but they describe the owner's infrastructure. History is not rewritten (rule of PIPELINE), so
 this step cleans the **current tree** and stops it from coming back.
 
-- [ ] **68.1** Scrub and guard. Replace in every tracked file (`AGENTS.md`, `docs/`, `scripts/`, fixtures, tests): private network
+- [x] **68.1** Scrub and guard. Replace in every tracked file (`AGENTS.md`, `docs/`, `scripts/`, fixtures, tests): private network
   addresses, the box's user name and login method, the demo account's login and `ctid`, and any similar identifier, by
   placeholders (`<box>`, `<account-login>`, `$OCD_HOST`); scripts read `OCD_HOST` and the like from the environment or
   from `deploy/.env` (not committed; a `.env.example` shows the names only). Then add a CI check that fails on RFC 1918
@@ -3179,14 +3184,14 @@ this step cleans the **current tree** and stops it from coming back.
 
 ## 51 and 56 (follow-ups from the 61.x report, 2026-12-14)
 
-- [ ] **51.12** Every route is admitted. The agent's report says pre-existing `/api` routes bypass `agents::admit` (quotas, mode,
+- [x] **51.12** Every route is admitted. The agent's report says pre-existing `/api` routes bypass `agents::admit` (quotas, mode,
   scope, audit), so an agent token could use the old REST surface without the limits MCP has. Build a table of every route the
   router serves and classify each as `public` (health, login), `owner_session` (only the logged-in owner's cookie works, no token),
   or `admitted` (goes through `agents::admit` with its scope, quota and audit row). A test walks the real router, fails on any route
   missing from the table and on any route that accepts a bearer token without `admitted`. Tests: a token whose quota is exhausted
   gets the quota error on an old REST route as well as on MCP; a token without `trade` is refused on every money route; an agent
   token on an `owner_session` route is refused; the audit has one row per admitted call. — `fix(ocd): admit every route through the agent gate`
-- [ ] **56.13** Leftovers of 56.5, 56.11 and 56.12 named in the report. (1) The browser/server parity test of
+- [x] **56.13** Leftovers of 56.5, 56.11 and 56.12 named in the report. (1) The browser/server parity test of
   `docs/design/STRATEGY_API.md` test 10: the same strategy source gives the same trades in the browser host and in the server runner
   on one fixture. (2) `report()` for a record without a contract size must either compute gross, net and R from the symbol spec or
   refuse with a named reason, never return silently empty fields. (3) the global `--lab` flag is refused outside a backtest run with a
@@ -3200,7 +3205,7 @@ this step cleans the **current tree** and stops it from coming back.
   next step's price) and assert that the poison test **fails** on it: the test of the test. Add the same poison test for
   the Stepper forming bar and the calendar `actual` value.
   Tests for 1-3 and 5 as stated. — `fix: close the 56.x leftovers`
-- [ ] **56.14** Execution model leftovers found in review of 56.6 (`oc-core/src/broker.rs`, `server/fixtures/execution/cases.json`).
+- [x] **56.14** Execution model leftovers found in review of 56.6 (`oc-core/src/broker.rs`, `server/fixtures/execution/cases.json`).
   (1) The fixed-spread fixture case uses a quote whose own spread already equals the fixed 2 pips, so it cannot tell "mid plus or
   minus half the spread" from "the quote's ask": the exact bug class of 52.7. Change the case to a quote with a different spread
   (bid 1.1000, ask 1.1004, fixed 2 pips: the buy fills at 1.1003) and add the sell side. (2) Swap is charged per elapsed fraction of

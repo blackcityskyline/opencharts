@@ -1,3 +1,4 @@
+import { TOKENS } from "../../styles/tokens.ts";
 import { useState } from "react";
 import { X } from "lucide-react";
 import { findIndicatorConfig } from "../../lib/indicator-plugins/registry.ts";
@@ -11,7 +12,7 @@ const LINE_STYLES = ["solid", "dotted", "dashed"] as const;
 /** `#rrggbb` for the native colour input; plugin defaults may carry alpha. */
 function hex(value: string | number): string {
   const text = String(value);
-  return /^#[0-9a-f]{6}/i.test(text) ? text.slice(0, 7) : "#888888";
+  return /^#[0-9a-f]{6}/i.test(text) ? text.slice(0, 7) : TOKENS.fallback;
 }
 
 /**

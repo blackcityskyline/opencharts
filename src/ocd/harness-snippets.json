@@ -1,0 +1,86 @@
+{
+  "tls": "If the box answers with a certificate error, the browser trust store is the problem: install the box's CA (or use the public host from docs/BACKEND.md §Remote access) on the machine that runs the agent. An agent that runs on the box itself can use http://127.0.0.1:8787/mcp and skip TLS.",
+  "harnesses": [
+    {
+      "id": "opencode",
+      "label": "opencode (v2)",
+      "note": "opencode v2 keeps servers under `mcp.servers`; the layout is checked against `opencode mcp list` of the installed version. Export OCD_MCP_TOKEN before starting opencode — the config file holds only the `{env:...}` reference, never the token. `oauth: false` stops the OAuth probe: this server takes a bearer header.",
+      "headers": {
+        "Authorization": "Bearer {env:OCD_MCP_TOKEN}"
+      },
+      "snippet": {
+        "$schema": "https://opencode.ai/config.json",
+        "mcp": {
+          "servers": {
+            "opencharts": {
+              "type": "remote",
+              "url": "{url}",
+              "oauth": false,
+              "headers": {
+                "Authorization": "Bearer {env:OCD_MCP_TOKEN}"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "kilo",
+      "label": "Kilo Code",
+      "note": "Kilo Code and the Kilo CLI read the same `kilo.jsonc` (`mcp.<name>`, `type: \"remote\"`). Project config wins over `~/.config/kilo/kilo.jsonc`. `enabled: true` keeps the server on; `{env:OCD_MCP_TOKEN}` is Kilo's own substitution, so the file never holds the token.",
+      "headers": {
+        "Authorization": "Bearer {env:OCD_MCP_TOKEN}"
+      },
+      "snippet": {
+        "$schema": "https://app.kilo.ai/config.json",
+        "mcp": {
+          "opencharts": {
+            "type": "remote",
+            "url": "{url}",
+            "enabled": true,
+            "headers": {
+              "Authorization": "Bearer {env:OCD_MCP_TOKEN}"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "claude-code",
+      "label": "Claude Code",
+      "note": "One command, no file to edit. `--transport http` is Streamable HTTP; the token stays on the command line of your own machine and is stored by Claude Code, not here.",
+      "snippet": "claude mcp add --transport http opencharts {url} --header \"Authorization: Bearer <token>\""
+    },
+    {
+      "id": "claude-desktop",
+      "label": "Claude Desktop (mcp-remote)",
+      "note": "Desktop's config only starts local processes, so a remote server goes through `npx mcp-remote`. Its connector view needs a public host; on a LAN address it works but the OAuth probe is pointless, hence the explicit header.",
+      "snippet": {
+        "mcpServers": {
+          "opencharts": {
+            "command": "npx",
+            "args": [
+              "-y",
+              "mcp-remote",
+              "{url}",
+              "--header",
+              "Authorization: Bearer <token>"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "generic",
+      "label": "Any client",
+      "note": "The endpoint is one JSON-RPC 2.0 request per POST, so anything that can send a bearer header works. `initialize` first is optional; this server answers `tools/list` straight away.",
+      "snippet": "curl -s {url} -H \"Authorization: Bearer <token>\" -H 'content-type: application/json' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}'"
+    },
+    {
+      "id": "agents-md",
+      "label": "AGENTS.md snippet",
+      "note": "Drop this into a project's AGENTS.md so the agent knows what the terminal offers and what it must not do on its own. The rule is server-enforced: an agent's scopes, per-account mode and caps are checked on every call, so a client-side \"always allow\" widens nothing.",
+      "snippet": "## OpenCharts terminal\n\nThe terminal is an MCP server at {url} (`Authorization: Bearer {env:OCD_MCP_TOKEN}`).\n\n- Tools: `stats_query`, `journal_search`, `order_propose`, `order_confirm`, `order_execute`, `lab_*`, `ui_state`, `ui_command` — `tools/list` is the authority for the token you hold.\n- Prompts: `review_trade`, `weekly_review`, `session_stats`, `explain_loss_streak`, `build_indicator`, `lab_report`.\n- Propose, do not execute. `order_propose` writes a draft; `order_execute` runs only when the account's mode is `auto` and the server's caps allow it. Confirmation happens in the terminal's Drafts tab unless the mode says otherwise.\n- The terminal's UI commands are relayed to a connected tab; a screenshot or a layout change needs that tab open."
+    }
+  ]
+}

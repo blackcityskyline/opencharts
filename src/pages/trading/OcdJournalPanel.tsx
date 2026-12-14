@@ -6,6 +6,7 @@
  * its device-local journal (TradeJournalPanel).
  */
 
+import { TOKENS } from "../../styles/tokens.ts";
 import { useEffect, useMemo, useState } from "react";
 import { cn } from "../../lib/utils.ts";
 import { ocdBaseUrl } from "../../ocd/alerts.ts";
@@ -84,7 +85,7 @@ function Sparkline({ equity }: { equity: JournalStats["equity"] }) {
       <polyline
         points={points}
         fill="none"
-        stroke={last >= 0 ? "#089981" : "#f23645"}
+        stroke={last >= 0 ? TOKENS.journalUp : TOKENS.journalDown}
         strokeWidth="1.5"
         vectorEffect="non-scaling-stroke"
       />

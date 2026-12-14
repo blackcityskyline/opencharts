@@ -52,10 +52,12 @@ async fn log(state: &AppState, auth: Option<&AuthInfo>, action: &str, detail: Va
     }
 }
 
-pub const COOKIE: &str = "ocd_trading";
+// The cookie and the PIN rule are `oc_core::trading` (67.3): the browser's
+// copy of the same contract. `COOKIE` is kept at its old public path.
+pub use oc_core::trading::COOKIE;
+
 /// Five wrong PINs inside ten minutes lock the address (39.3).
 const PIN_WINDOW_SECONDS: i64 = 10 * 60;
-const MIN_PIN_DIGITS: usize = 6;
 
 fn bad(message: impl Into<String>) -> ApiError {
     ApiError::new(StatusCode::BAD_REQUEST, "bad_request", message)
@@ -66,26 +68,20 @@ fn forbidden(code: &'static str, message: &'static str) -> ApiError {
 }
 
 fn trading_cookie(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(';'))
-        .find_map(|pair| {
-            let (name, value) = pair.trim().split_once('=')?;
-            (name == COOKIE).then(|| value.to_owned())
-        })
+    oc_core::trading::trading_cookie(
+        headers
+            .get_all(header::COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok()),
+    )
 }
 
 fn pin_cookie(token: &str, max_age: i64) -> String {
-    format!("{COOKIE}={token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={max_age}")
+    oc_core::trading::pin_cookie(token, max_age)
 }
 
 fn validate_pin(pin: &str) -> Result<(), ApiError> {
-    if pin.len() < MIN_PIN_DIGITS || !pin.chars().all(|c| c.is_ascii_digit()) {
-        return Err(bad("the PIN must be at least 6 digits"));
-    }
-    Ok(())
+    oc_core::trading::validate_pin(pin).map_err(bad)
 }
 
 async fn hash(pin: String) -> Result<String, ApiError> {
@@ -120,6 +116,40 @@ async fn pin_hash(state: &AppState) -> Result<Option<String>, ApiError> {
         .fetch_one(&state.pool)
         .await
         .map_err(ApiError::internal)
+}
+
+/// 51.9: verify the PIN for one owner action (enabling a live agent's money
+/// commands) without issuing an unlock token. Throttled like `unlock`.
+pub(crate) async fn check_pin(
+    state: &AppState,
+    ip: std::net::IpAddr,
+    pin: String,
+) -> Result<(), ApiError> {
+    let Some(existing) = pin_hash(state).await? else {
+        return Err(bad("no PIN is set yet"));
+    };
+    let now = now_seconds();
+    if auth::is_locked(&state.pin_failures, ip, now, PIN_WINDOW_SECONDS) {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too_many_attempts",
+            "too many wrong PINs, retry in ten minutes",
+        ));
+    }
+    if !verify(pin, existing).await? {
+        auth::record_failure(&state.pin_failures, ip, now, PIN_WINDOW_SECONDS);
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "wrong PIN",
+        ));
+    }
+    state
+        .pin_failures
+        .lock()
+        .expect("pin failure map")
+        .remove(&ip);
+    Ok(())
 }
 
 pub(crate) async fn kill_switch(state: &AppState) -> Result<bool, ApiError> {

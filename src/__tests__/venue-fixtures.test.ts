@@ -1,0 +1,46 @@
+// 54.3 — the age check that keeps a stale venue fixture visible. The gate is a
+// warning by design, so the logic is pinned here: 90 days is the threshold and
+// every fixture in the tree must be listed.
+import { describe, expect, it } from "vitest";
+
+import manifestRaw from "../../server/fixtures/venues.json?raw";
+import { ageDays, evaluate } from "../../scripts/check-venue-fixtures.mjs";
+
+describe("venue fixture ages (54.3)", () => {
+  it("counts whole days and rejects a malformed date", () => {
+    expect(ageDays("2026-12-06", "2026-12-12")).toBe(6);
+    expect(ageDays("2026-12-06", "2026-03-01")).toBeLessThan(0);
+    expect(ageDays("6 December", "2026-12-12")).toBe(null);
+  });
+
+  it("warns past ninety days but never throws", () => {
+    const old = evaluate(
+      { fixtures: { "binance-spot-klines.json": "2026-01-01" } },
+      "2026-12-12",
+      [],
+    );
+    expect(old.warnings.some((warning) => warning.includes("> 90"))).toBe(true);
+
+    const fresh = evaluate(
+      { fixtures: { "binance-spot-klines.json": "2026-12-06" } },
+      "2026-12-12",
+      [],
+    );
+    expect(fresh.warnings).toEqual([]);
+    expect(fresh.rows).toEqual([
+      { path: "binance-spot-klines.json", captured: "2026-12-06", age: 6 },
+    ]);
+  });
+
+  it("names a fixture that is in the tree but not the manifest", () => {
+    const { warnings } = evaluate({ fixtures: {} }, "2026-12-12", ["binance-spot-klines.json"]);
+    expect(warnings.some((warning) => warning.includes("binance-spot-klines.json"))).toBe(true);
+  });
+
+  it("every committed venue fixture has a capture date and none is missing", () => {
+    const manifest = JSON.parse(manifestRaw) as { fixtures: Record<string, string> };
+    const { warnings } = evaluate(manifest, "2026-12-12");
+    expect(warnings.filter((warning) => warning.includes("not in venues.json"))).toEqual([]);
+    expect(warnings.filter((warning) => warning.includes("missing from the tree"))).toEqual([]);
+  });
+});

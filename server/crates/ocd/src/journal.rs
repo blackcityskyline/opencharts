@@ -163,6 +163,7 @@ impl JournalService {
                     side,
                     price,
                     lots,
+                    commission,
                     ts,
                     ..
                 } => {
@@ -204,7 +205,10 @@ impl JournalService {
                                 price: *price,
                                 lots: *lots,
                                 gross: None,
-                                commission: 0.0,
+                                // The broker's cost is positive; the journal
+                                // stores a cost as a negative contribution to
+                                // `net`.
+                                commission: -commission,
                                 swap: 0.0,
                             },
                             &trade.symbol,
@@ -216,6 +220,7 @@ impl JournalService {
                     price,
                     lots,
                     reason,
+                    commission,
                     ts,
                 } => {
                     let Some(trade) = self.trade(account, position_id).await? else {
@@ -236,7 +241,7 @@ impl JournalService {
                                 price: *price,
                                 lots: *lots,
                                 gross: None,
-                                commission: 0.0,
+                                commission: -commission,
                                 swap: 0.0,
                             },
                             &trade.symbol,
@@ -271,8 +276,10 @@ impl JournalService {
                         price: deal.price,
                         lots: deal.lots,
                         gross: deal.gross,
-                        commission: deal.commission,
-                        swap: deal.swap,
+                        // `Deal` states costs as positive money out;
+                        // `Fill` states them as negative money in `net`.
+                        commission: -deal.commission,
+                        swap: -deal.swap,
                     },
                     &trade.symbol,
                 )
@@ -941,6 +948,49 @@ mod tests {
             .expect("count")
     }
 
+    /// The broker books the commission against the balance, so the trade's
+    /// `net` must include it too — else the journal reports a profit the
+    /// account never had.
+    #[tokio::test]
+    async fn a_paper_commission_lands_in_the_trade_net() {
+        async fn net_of(costs: oc_core::broker::CostModel) -> f64 {
+            let service = service().await;
+            let mut broker = PaperBroker::hedging("demo", "Demo", 10_000.0);
+            broker.set_symbol_spec("EURUSD", EURUSD);
+            broker.set_costs(costs);
+            broker.on_tick("EURUSD", 1.1000, 1.1000);
+            broker.place("demo", &intent(Side::Buy, 1.0), "c").unwrap();
+            let position = broker.positions("demo")[0].id.clone();
+            broker
+                .close(
+                    "demo",
+                    &PartClose {
+                        position_id: position,
+                        lots: 1.0,
+                    },
+                )
+                .unwrap();
+            service
+                .ingest_events("demo", &broker.events())
+                .await
+                .unwrap();
+            sqlx::query_scalar("SELECT net FROM trades")
+                .fetch_one(&service.pool)
+                .await
+                .expect("one trade")
+        }
+
+        let free = net_of(oc_core::broker::CostModel::default()).await;
+        let costed = net_of(oc_core::broker::CostModel {
+            commission_per_lot: 7.0,
+            ..Default::default()
+        })
+        .await;
+        // A round turn: the commission is charged on the entry and on the
+        // exit, so `net` falls by twice the per-lot rate.
+        assert!((free - costed - 14.0).abs() < 1e-9, "{free} vs {costed}");
+    }
+
     #[tokio::test]
     async fn one_paper_trade_builds_and_a_replay_changes_nothing() {
         let service = service().await;
@@ -1111,6 +1161,27 @@ mod context_tests {
         // 1970-01-01T00:02:00Z is a Thursday, inside the Asian session.
         assert_eq!(weekday, Some(3));
         assert_eq!(session.as_deref(), Some("asia"));
+    }
+
+    /// 5058134: the source is a row in `archive_ranges`; a symbol lookup over
+    /// the candle table has no index and scanned 6 M rows on the box. A decoy
+    /// candle row under another source would win that scan and find no bars.
+    #[tokio::test]
+    async fn the_source_comes_from_the_range_table_not_a_candle_scan() {
+        let service = service().await;
+        let id = buy(&service).await;
+        sqlx::query(
+            "INSERT INTO archive_candles (source, symbol, ts, open, high, low, close, volume, \
+             tick_size) VALUES ('aaa', 'EURUSD', 60, 11000, 11000, 11000, 11000, 0, '0.0001')",
+        )
+        .execute(&service.pool)
+        .await
+        .expect("decoy bar");
+
+        service.refresh_trade(&id, None).await.expect("context");
+        let (mae, mfe, _, _, pending) = context(&service, &id).await;
+        assert_eq!((mae, mfe), (Some(10_970), Some(11_045)));
+        assert_eq!(pending, 0, "the range table named the bars' source");
     }
 
     #[tokio::test]

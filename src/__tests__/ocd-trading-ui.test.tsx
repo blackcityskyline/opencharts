@@ -22,6 +22,10 @@ interface FakeAccount {
   login?: string;
   expiresAt?: number;
   lastOk?: number;
+  proxyId?: string | null;
+  fallbackDirect?: boolean;
+  proxyName?: string;
+  proxyUsed?: string | null;
 }
 
 function json(body: unknown, status = 200) {
@@ -38,13 +42,15 @@ function installServer() {
     unlocked: false,
     killSwitch: false,
     accounts: [] as FakeAccount[],
+    proxies: [] as { id: string; name: string; kind: string }[],
+    tokens: [] as Record<string, unknown>[],
     bodies: [] as string[],
     // What `POST /api/accounts/:id/test` answers (docs/ROADMAP.md → 50.2).
     testResult: {
       ok: true,
       accounts: [
-        { ctidTraderAccountId: 4242, isLive: false, traderLogin: 4292228, brokerTitleShort: "Pepperstone" },
-        { ctidTraderAccountId: 4343, isLive: true, traderLogin: 4292229, brokerTitleShort: "Pepperstone" },
+        { ctidTraderAccountId: 4242, isLive: false, traderLogin: 1001, brokerTitleShort: "Pepperstone" },
+        { ctidTraderAccountId: 4343, isLive: true, traderLogin: 1002, brokerTitleShort: "Pepperstone" },
       ],
     } as { ok: boolean; error?: string; accounts?: unknown[] },
   };
@@ -73,6 +79,7 @@ function installServer() {
       server.unlocked = false;
       return json({ ok: true });
     }
+    if (url.endsWith("/api/proxies") && method === "GET") return json(server.proxies);
     if (url.endsWith("/api/accounts") && method === "POST") {
       const credential = body.credential as Record<string, string> | string | undefined;
       const account: FakeAccount = {
@@ -106,6 +113,24 @@ function installServer() {
       if (!account) return json({ error: { message: "no such account" } }, 404);
       if (typeof body.label === "string") account.label = body.label;
       if (typeof body.login === "string") account.login = body.login;
+      // 66.5: a live route change needs the PIN; the server owns that rule.
+      if (typeof body.proxyId === "string") {
+        if (account.mode === "live" && !body.pin) {
+          return json(
+            { error: { code: "pin_required", message: "a live account's route needs the PIN" } },
+            403,
+          );
+        }
+        account.proxyId = body.proxyId;
+        account.fallbackDirect = body.fallbackDirect === true;
+        const chosen = server.proxies.find((proxy) => proxy.id === body.proxyId);
+        account.proxyName = chosen
+          ? `${chosen.name} (${chosen.kind})`
+          : body.proxyId === "direct"
+            ? "Direct"
+            : "Global default";
+        account.proxyUsed = chosen ? chosen.id : null;
+      }
       if (body.credential) {
         account.hasSecret = true;
         account.connected = true;
@@ -117,7 +142,45 @@ function installServer() {
       return json({ ok: true });
     }
     if (url.endsWith("/api/accounts")) return json(server.accounts);
-    if (url.endsWith("/api/api-tokens")) return json([]);
+    const revokedToken = url.match(/\/api\/api-tokens\/([^/]+)$/);
+    if (revokedToken && method === "DELETE") {
+      server.tokens = server.tokens.filter((token) => token.id !== revokedToken[1]);
+      return json({ ok: true });
+    }
+    const uiMoney = url.match(/\/api\/trading\/agents\/([^/]+)\/ui-money$/);
+    if (uiMoney && method === "POST") {
+      const token = server.tokens.find((row) => row.id === uiMoney[1]);
+      const modes = (token?.modes as { accountId: string; mode: string; uiMoney?: boolean }[]) ?? [];
+      const mode = modes.find((row) => row.accountId === body.accountId);
+      if (!token || !mode) return json({ error: { message: "no mode" } }, 400);
+      mode.uiMoney = Boolean(body.enabled);
+      return json({ accountId: mode.accountId, uiMoney: mode.uiMoney });
+    }
+    if (url.endsWith("/api/api-tokens") && method === "POST") {
+      const accounts = (body.allowedAccounts as string[] | undefined) ?? [];
+      const mode = body.mode as string | undefined;
+      const token = {
+        id: `ag-${server.tokens.length + 2}`,
+        label: body.label,
+        prefix: "ocd_new1",
+        scopes: body.scopes,
+        maxLots: body.maxLots ?? null,
+        symbols: body.symbols ?? [],
+        kind: body.kind ?? "assistant",
+        allowedAccounts: accounts,
+        rateLimitPerMinute: body.rateLimitPerMinute ?? 0,
+        dailyQuota: body.dailyQuota ?? 0,
+        callsToday: 0,
+        recentCalls: [],
+        modes:
+          mode && mode !== "none"
+            ? accounts.map((account) => ({ accountId: account, mode, uiMoney: false }))
+            : [],
+      };
+      server.tokens.push(token);
+      return json({ token: "ocd_shown_once_1234", tokenInfo: token });
+    }
+    if (url.endsWith("/api/api-tokens")) return json(server.tokens);
     return json({ error: { message: "not found" } }, 404);
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -190,10 +253,141 @@ describe("the trading guard", () => {
     expect(server.bodies.filter((body) => body.includes("hunter2-secret"))).toHaveLength(1);
   });
 
+  it("warns about a route change and asks for the PIN on a live account", async () => {
+    const server = installServer();
+    server.proxies.push({ id: "p1", name: "box", kind: "socks5h" });
+    server.accounts.push({
+      id: "a-live",
+      label: "Live",
+      platform: "ctrader",
+      mode: "live",
+      hasSecret: true,
+      tradingEnabled: false,
+      proxyName: "Global default — box (socks5h)",
+      proxyUsed: "p1",
+      fallbackDirect: false,
+    });
+    const user = userEvent.setup();
+    render(<TradingGuard baseUrl="http://ocd.test" />);
+
+    await screen.findByRole("button", { name: "Trading locked" });
+    await user.click(screen.getByRole("button", { name: "Trading settings" }));
+    await screen.findByText(/Global default — box \(socks5h\)/);
+    // The plain-words warning sits with the editor, not in a doc only.
+    expect(screen.getByText(/does not check or decide that/)).toBeTruthy();
+
+    await user.selectOptions(screen.getByLabelText("Route for Live"), "direct");
+    await user.click(screen.getByRole("button", { name: "Save route" }));
+    await screen.findByText("a live account's route needs the PIN");
+    // The refused change was not written.
+    expect(server.accounts[0]?.proxyName).toContain("Global default");
+
+    await user.type(screen.getByLabelText("PIN for Live"), "123456");
+    await user.click(screen.getByRole("button", { name: "Save route" }));
+    await screen.findByText(/route: Direct/);
+  });
+
   it("renders nothing outside an ocd build", () => {
     vi.stubEnv("VITE_OCD", "0");
     const { container } = render(<TradingGuard baseUrl="http://ocd.test" />);
     expect(container.firstChild).toBeNull();
+  });
+});
+
+describe("the agents tab (51.5)", () => {
+  it("lists an agent with its kind, quota and last call, and revokes it", async () => {
+    const server = installServer();
+    server.tokens = [
+      {
+        id: "ag-1",
+        label: "Claude",
+        prefix: "ocd_ab12",
+        scopes: ["read"],
+        maxLots: null,
+        symbols: [],
+        createdAt: 1_765_000_000,
+        lastUsedAt: 1_765_000_000,
+        kind: "assistant",
+        allowedAccounts: ["a-1"],
+        rateLimitPerMinute: 30,
+        dailyQuota: 5,
+        callsToday: 2,
+        recentCalls: [{ ts: 1_765_000_000, tool: "sessions_list", result: "ok" }],
+      },
+    ];
+    const user = userEvent.setup();
+    render(<TradingGuard baseUrl="http://ocd.test" />);
+
+    await screen.findByRole("button", { name: "Trading locked" });
+    await user.click(screen.getByRole("button", { name: "Trading settings" }));
+    await user.click(screen.getByRole("button", { name: "Agents" }));
+
+    await screen.findByText("Claude");
+    expect(screen.getByText("assistant")).toBeTruthy();
+    expect(screen.getByText("a-1")).toBeTruthy();
+    expect(screen.getByText("2 / 5 calls today")).toBeTruthy();
+    expect(screen.getByText("30/min")).toBeTruthy();
+    expect(screen.getByText("last: sessions_list (ok)")).toBeTruthy();
+
+    // One click asks, the second revokes: the credential is not recoverable.
+    await user.click(screen.getByRole("button", { name: "Revoke" }));
+    expect(server.tokens).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: "Confirm revoke" }));
+    await waitFor(() => expect(server.tokens).toHaveLength(0));
+  });
+});
+
+describe("the connection page (51.8)", () => {
+  it("shows the MCP URL and creates a token with a mode and caps", async () => {
+    const server = installServer();
+    server.unlocked = true;
+    const user = userEvent.setup();
+    render(<TradingGuard baseUrl="http://ocd.test" />);
+
+    await screen.findByRole("button", { name: "Trading unlocked" });
+    await user.click(screen.getByRole("button", { name: "Trading settings" }));
+    await user.click(screen.getByRole("button", { name: "Agents" }));
+
+    expect(screen.getByText("http://ocd.test/mcp")).toBeTruthy();
+    await user.click(screen.getByText("Client snippets"));
+    expect(screen.getByText(/claude mcp add --transport http opencharts/)).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Create token" }));
+    await user.type(screen.getByLabelText("Label"), "Claude");
+    await user.click(screen.getByRole("checkbox", { name: "trade" }));
+    await user.type(screen.getByLabelText("Allowed accounts"), "paper-1");
+    await user.selectOptions(screen.getByLabelText("Mode"), "auto");
+    await user.type(screen.getByLabelText("Max open lots"), "1");
+    await user.type(screen.getByLabelText("Max loss / day"), "50");
+    await user.type(screen.getByLabelText("Orders / hour"), "5");
+    await user.click(screen.getByRole("button", { name: "Create token", hidden: false }));
+
+    await screen.findByText(/Copy this token now/);
+    expect(screen.getByText("ocd_shown_once_1234")).toBeTruthy();
+    const sent = server.bodies
+      .map((raw) => {
+        try {
+          return JSON.parse(raw) as Record<string, unknown>;
+        } catch {
+          return {};
+        }
+      })
+      .find((entry) => entry.label === "Claude");
+    expect(sent).toMatchObject({
+      mode: "auto",
+      allowedAccounts: ["paper-1"],
+      maxOpenLots: 1,
+      maxLossPerDay: 50,
+      maxOrdersPerHour: 5,
+    });
+    expect(await screen.findByText("paper-1: auto")).toBeTruthy();
+
+    // 51.9: the owner's money-command switch, per account row.
+    await user.click(screen.getByRole("button", { name: "paper-1: auto" }));
+    expect(await screen.findByText("paper-1: auto · ui money on")).toBeTruthy();
+    expect(
+      server.bodies.map((raw) => raw && JSON.parse(raw)).find((entry) => entry?.accountId === "paper-1"),
+    ).toMatchObject({ accountId: "paper-1", enabled: true });
   });
 });
 
@@ -219,8 +413,8 @@ describe("the cTrader account form (50.2)", () => {
     await user.click(screen.getByRole("button", { name: "Test" }));
 
     // The fake's accounts are listed to pick from, demo first and live too.
-    await screen.findByText(/4292228 · Pepperstone · demo/);
-    expect(screen.getByText(/4292229 · Pepperstone · live/)).toBeTruthy();
+    await screen.findByText(/1001 · Pepperstone · demo/);
+    expect(screen.getByText(/1002 · Pepperstone · live/)).toBeTruthy();
 
     await user.click(screen.getByRole("button", { name: "Save account" }));
     await screen.findByText("Pepperstone demo");
@@ -228,7 +422,7 @@ describe("the cTrader account form (50.2)", () => {
     expect(document.body.textContent).not.toContain(secret);
 
     expect(server.accounts).toHaveLength(1);
-    expect(server.accounts[0]?.login).toBe("4292228");
+    expect(server.accounts[0]?.login).toBe("1001");
     expect(server.accounts[0]?.connected).toBe(true);
     // The secret crossed the wire once, in the draft create; the save is a pick.
     expect(server.bodies.filter((body) => body.includes(secret))).toHaveLength(1);
@@ -270,7 +464,7 @@ describe("the cTrader account form (50.2)", () => {
         tradingEnabled: false,
         connected: true,
         environment: "demo",
-        login: "4292228",
+        login: "1001",
       },
     ];
     render(<TradingGuard baseUrl="http://ocd.test" />);
@@ -302,7 +496,7 @@ describe("the cTrader account form (50.2)", () => {
         tradingEnabled: false,
         connected: true,
         environment: "demo",
-        login: "4292228",
+        login: "1001",
         expiresAt,
         lastOk: 1_765_000_000,
       },
@@ -313,7 +507,7 @@ describe("the cTrader account form (50.2)", () => {
     await user.click(screen.getByRole("button", { name: "Trading settings" }));
     await screen.findByText("Pepperstone");
     expect(screen.getByText("connected")).toBeTruthy();
-    expect(screen.getByText(/login 4292228/)).toBeTruthy();
+    expect(screen.getByText(/login 1001/)).toBeTruthy();
     expect(screen.getByText(/expires 2030-01-01/)).toBeTruthy();
 
     await user.click(screen.getByRole("button", { name: "Reconnect" }));

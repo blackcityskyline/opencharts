@@ -28,11 +28,13 @@ TradingView's license terms require that the attribution notice above, and a
 link to https://www.tradingview.com/, appear on the page of your website or
 application that is available to your users.
 
-OpenCharts satisfies this through the chart's built-in attribution logo: the
-`attributionLogo` layout option defaults to `true` and this project never
-overrides it, so the TradingView link renders on the chart pane. If you set
-`attributionLogo: false` in a fork or deployment, you must place the notice and
-link somewhere your users can see them.
+OpenCharts satisfies this in Settings → About (also reachable from the chart's
+right-click menu): the notice above, the TradingView link, the Apache-2.0
+reference and the third-party licence list. The chart's built-in attribution
+logo also stays on: the `attributionLogo` layout option defaults to `true` and
+this project never overrides it. If you set `attributionLogo: false` in a fork
+or deployment, you must still place the notice and link somewhere your users
+can see them.
 
 If you redistribute OpenCharts, keep this NOTICE file with it.
 

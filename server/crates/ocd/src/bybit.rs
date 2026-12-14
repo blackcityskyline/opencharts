@@ -11,7 +11,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::mpsc;
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio_tungstenite::tungstenite::Message;
 
 use crate::{
     oanda::{Candle, CandleRequest, Instrument, Symbol},
@@ -285,6 +285,7 @@ pub struct BybitClient {
     http: reqwest::Client,
     base: String,
     market: BybitMarket,
+    route: crate::net::Route,
 }
 
 impl BybitClient {
@@ -298,10 +299,18 @@ impl BybitClient {
 
     fn new(market: BybitMarket) -> Self {
         Self {
-            http: crate::http_client(),
+            http: crate::net::Route::direct().http(crate::net::ClientKind::Rest),
             base: BASE.to_owned(),
             market,
+            route: crate::net::Route::direct(),
         }
+    }
+
+    /// Where this client leaves from (66.2).
+    pub fn with_route(mut self, route: crate::net::Route) -> Self {
+        self.http = route.http(crate::net::ClientKind::Rest);
+        self.route = route;
+        self
     }
 
     /// Tests point this at a mock instead of the real host.
@@ -386,6 +395,7 @@ impl BybitClient {
 pub struct BybitSource {
     market: BybitMarket,
     base: String,
+    route: crate::net::Route,
 }
 
 impl BybitSource {
@@ -401,6 +411,7 @@ impl BybitSource {
         Self {
             market,
             base: BASE.to_owned(),
+            route: crate::net::Route::direct(),
         }
     }
 
@@ -410,8 +421,16 @@ impl BybitSource {
         self
     }
 
+    /// The proxy row behind this venue (66.2).
+    pub fn with_route(mut self, route: crate::net::Route) -> Self {
+        self.route = route;
+        self
+    }
+
     fn client(&self) -> BybitClient {
-        BybitClient::new(self.market).with_base(self.base.clone())
+        BybitClient::new(self.market)
+            .with_base(self.base.clone())
+            .with_route(self.route.clone())
     }
 }
 
@@ -461,7 +480,9 @@ impl PriceSource for BybitSource {
     }
 
     fn connect(&self, instruments: Vec<String>) -> BoxFuture<Result<LineFeed, String>> {
-        BybitStream::new(self.market).connect(instruments)
+        BybitStream::new(self.market)
+            .with_route(self.route.clone())
+            .connect(instruments)
     }
 }
 
@@ -568,6 +589,7 @@ pub struct BybitStream {
     endpoint: String,
     market: BybitMarket,
     ping_every: Duration,
+    route: crate::net::Route,
 }
 
 impl BybitStream {
@@ -584,7 +606,14 @@ impl BybitStream {
             endpoint: market.stream_url().to_owned(),
             market,
             ping_every: PING_EVERY,
+            route: crate::net::Route::direct(),
         }
+    }
+
+    /// The socket leaves through the row's proxy (66.2).
+    pub fn with_route(mut self, route: crate::net::Route) -> Self {
+        self.route = route;
+        self
     }
 
     /// Tests point this at a local mock.
@@ -617,10 +646,11 @@ impl PriceSource for BybitStream {
         let url = self.endpoint.clone();
         let market = self.market;
         let ping_every = self.ping_every;
+        let route = self.route.clone();
         Box::pin(async move {
             let connect =
-                tokio::time::timeout(pricing::STREAM_CONNECT_TIMEOUT, connect_async(&url));
-            let (socket, _) = connect
+                tokio::time::timeout(pricing::STREAM_CONNECT_TIMEOUT, route.websocket(&url));
+            let socket = connect
                 .await
                 .map_err(|_| "Bybit stream: no handshake in time".to_owned())?
                 .map_err(|error| format!("Bybit stream: {error}"))?;

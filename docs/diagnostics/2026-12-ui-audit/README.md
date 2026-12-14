@@ -3,7 +3,7 @@
 Measurements for `docs/ROADMAP.md` step 33.1. Screenshots and numbers only; no
 recommendations.
 
-- Target: `https://192.168.1.10:3443`, deployed build `8b2f5e2`.
+- Target: `https://$OCD_HOST:3443`, deployed build `8b2f5e2`.
 - Browser: Chrome for Testing 148.0.7778.96 (Playwright `chromium-1223`),
   `deviceScaleFactor: 1`, the self-signed certificate ignored by the harness only.
 - Viewports: 1440×900, 1024×768, 390×844.
@@ -130,7 +130,7 @@ x=1398 and `METALS` at 1458, inside a panel column whose content scrolls
 ## Lighthouse
 
 Lighthouse 12.8.2 from `npx --yes lighthouse@12`, one run per preset against
-`https://192.168.1.10:3443`, certificate errors ignored by the browser flags.
+`https://$OCD_HOST:3443`, certificate errors ignored by the browser flags.
 
 | preset | performance | accessibility | FCP | LCP | TBT | CLS | speed index | TTI |
 |---|---|---|---|---|---|---|---|---|

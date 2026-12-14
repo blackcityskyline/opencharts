@@ -1,5 +1,7 @@
 // ── Trading Page Constants ────────────────────────────────────────────────────
 
+import { PRIMITIVES as P } from "../../styles/tokens.ts";
+
 /** What one step of an interval counts. */
 export type IntervalUnit = "tick" | "sec" | "min" | "hour" | "day" | "week" | "month" | "year";
 
@@ -231,62 +233,67 @@ export interface ChartTheme {
   border: string;
   /** Primary action colour. */
   accent: string;
+  /**
+   * Optional trade-direction pair for the order bar, risk bar and price
+   * legend. Absent means the neutral default of `global.css`.
+   */
+  trade?: { long: string; short: string };
   /** Replay transport: idle chrome, its text, and the active accent. */
   replay: { chrome: string; text: string; active: string };
 }
 
 const DARK_CHART_COLORS: ChartColors = {
-  background: "#0b0e14",
-  text: "#9298a5",
-  grid: "#151923",
-  crosshair: "#555c68",
-  up: "#0ecb81",
-  down: "#f6465d",
-  borderUp: "#0ecb81",
-  borderDown: "#f6465d",
-  wickUp: "#0ecb81",
-  wickDown: "#f6465d",
-  volumeUp: "rgba(14, 203, 129, 0.18)",
-  volumeDown: "rgba(246, 70, 93, 0.18)",
-  bidLine: "#0ecb81",
-  askLine: "#f6465d",
-  bidLabelBg: "#0ecb81",
-  askLabelBg: "#f6465d",
-  watermark: "rgba(255, 255, 255, 0.03)",
-  lastPriceUp: "#0ecb81",
-  lastPriceDown: "#f6465d",
-  orderLine: "#f0b90b",
-  positionLong: "#0ecb81",
-  positionShort: "#f6465d",
-  tpLine: "#0ecb81",
-  slLine: "#f6465d",
+  background: P.surface,
+  text: P.text,
+  grid: P.grid,
+  crosshair: P.crosshair,
+  up: P.up,
+  down: P.down,
+  borderUp: P.up,
+  borderDown: P.down,
+  wickUp: P.up,
+  wickDown: P.down,
+  volumeUp: P.upVolumeDark,
+  volumeDown: P.downVolumeDark,
+  bidLine: P.up,
+  askLine: P.down,
+  bidLabelBg: P.up,
+  askLabelBg: P.down,
+  watermark: P.watermarkDark,
+  lastPriceUp: P.up,
+  lastPriceDown: P.down,
+  orderLine: P.accentAmber,
+  positionLong: P.up,
+  positionShort: P.down,
+  tpLine: P.up,
+  slLine: P.down,
 };
 
 const LIGHT_CHART_COLORS: ChartColors = {
-  background: "#ffffff",
-  text: "#5d6068",
-  grid: "#f0f2f5",
-  crosshair: "#999",
-  up: "#0ecb81",
-  down: "#f6465d",
-  borderUp: "#0ecb81",
-  borderDown: "#f6465d",
-  wickUp: "#0ecb81",
-  wickDown: "#f6465d",
-  volumeUp: "rgba(14, 203, 129, 0.25)",
-  volumeDown: "rgba(246, 70, 93, 0.25)",
-  bidLine: "#0ecb81",
-  askLine: "#f6465d",
-  bidLabelBg: "#0ecb81",
-  askLabelBg: "#f6465d",
-  watermark: "rgba(0, 0, 0, 0.03)",
-  lastPriceUp: "#0ecb81",
-  lastPriceDown: "#f6465d",
-  orderLine: "#f0b90b",
-  positionLong: "#0ecb81",
-  positionShort: "#f6465d",
-  tpLine: "#0ecb81",
-  slLine: "#f6465d",
+  background: P.surfaceWhite,
+  text: P.textLight,
+  grid: P.gridPaper,
+  crosshair: P.crosshairLight,
+  up: P.up,
+  down: P.down,
+  borderUp: P.up,
+  borderDown: P.down,
+  wickUp: P.up,
+  wickDown: P.down,
+  volumeUp: P.upVolumeLight,
+  volumeDown: P.downVolumeLight,
+  bidLine: P.up,
+  askLine: P.down,
+  bidLabelBg: P.up,
+  askLabelBg: P.down,
+  watermark: P.watermarkLight,
+  lastPriceUp: P.up,
+  lastPriceDown: P.down,
+  orderLine: P.accentAmber,
+  positionLong: P.up,
+  positionShort: P.down,
+  tpLine: P.up,
+  slLine: P.down,
 };
 
 export const CHART_THEMES = {
@@ -294,48 +301,51 @@ export const CHART_THEMES = {
     id: "dark",
     label: "Midnight",
     colors: DARK_CHART_COLORS,
-    panel: "#0b0e14",
-    border: "#1f2430",
-    accent: "#f0b90b",
-    replay: { chrome: "#23262f", text: "#9298a5", active: "#f0b90b" },
+    panel: P.surface,
+    border: P.border,
+    accent: P.accentAmber,
+    replay: { chrome: P.chrome, text: P.text, active: P.accentAmber },
   },
   light: {
     id: "light",
     label: "Paper",
     colors: LIGHT_CHART_COLORS,
-    panel: "#ffffff",
-    border: "#e5e7eb",
-    accent: "#f0b90b",
-    replay: { chrome: "#eceef2", text: "#5d6068", active: "#f0b90b" },
+    panel: P.surfaceWhite,
+    border: P.borderPaper,
+    accent: P.accentAmber,
+    replay: { chrome: P.chromePaper, text: P.textLight, active: P.accentAmber },
   },
   graphite: {
     id: "graphite",
     label: "Graphite",
     colors: {
       ...DARK_CHART_COLORS,
-      background: "#15181e",
-      grid: "#23262f",
-      watermark: "rgba(255, 255, 255, 0.04)",
+      background: P.surfaceAlt,
+      grid: P.gridAlt,
+      watermark: P.watermarkGraphite,
     },
-    panel: "#15181e",
-    border: "#2a2e39",
-    accent: "#4c9aff",
-    replay: { chrome: "#252932", text: "#a4abba", active: "#4c9aff" },
+    panel: P.surfaceAlt,
+    border: P.borderAlt,
+    accent: P.accentBlue,
+    replay: { chrome: P.chromeAlt, text: P.textGraphite, active: P.accentBlue },
+    // The opt-in sample: a theme that colours its trade actions. Without it
+    // the order bar, risk bar and price legend stay on the neutral default.
+    trade: { long: P.up, short: P.down },
   },
   daylight: {
     id: "daylight",
     label: "Daylight",
     colors: {
       ...LIGHT_CHART_COLORS,
-      background: "#fafafa",
-      grid: "#e8eaef",
-      text: "#4b4f58",
-      watermark: "rgba(0, 0, 0, 0.035)",
+      background: P.surfacePaper,
+      grid: P.gridPaperAlt,
+      text: P.textDaylight,
+      watermark: P.watermarkDaylight,
     },
-    panel: "#ffffff",
-    border: "#dcdfe6",
-    accent: "#2f7de1",
-    replay: { chrome: "#eef0f4", text: "#5d6068", active: "#2f7de1" },
+    panel: P.surfaceWhite,
+    border: P.borderPaperAlt,
+    accent: P.accentDaylight,
+    replay: { chrome: P.chromePaperAlt, text: P.textLight, active: P.accentDaylight },
   },
 } satisfies Record<string, ChartTheme>;
 
@@ -526,18 +536,20 @@ export interface DrawingLine {
   /** When set, the platform alerts when price crosses this line. */
   alertEnabled?: boolean;
   alertMessage?: string;
+  /** 51.9: `agent:<name>` when an MCP caller drew it, absent for the owner. */
+  origin?: string;
 }
 
 /** Swatch palette for the floating drawing toolbar (TradingView-style). */
 export const DRAWING_COLORS = [
-  "#2196F3",
-  "#f0b90b",
-  "#0ecb81",
-  "#f6465d",
-  "#9c27b0",
-  "#ff9800",
-  "#787b86",
-  "#ffffff",
+  P.long,
+  P.accentAmber,
+  P.up,
+  P.down,
+  P.purple,
+  P.short,
+  P.textMuted,
+  P.surfaceWhite,
 ] as const;
 
 export const DRAWING_WIDTHS = [1, 2, 3, 4] as const;

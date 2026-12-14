@@ -17,6 +17,8 @@ pub enum SourceId {
     BinancePerp,
     BybitSpot,
     BybitLinear,
+    /// One cTrader account (`ctrader:EURUSD`, docs/CTRADER.md).
+    Ctrader,
 }
 
 impl SourceId {
@@ -25,12 +27,13 @@ impl SourceId {
             Self::Oanda => "oanda",
             Self::BinanceSpot | Self::BinancePerp => "binance",
             Self::BybitSpot | Self::BybitLinear => "bybit",
+            Self::Ctrader => "ctrader",
         }
     }
 
     pub fn market(self) -> &'static str {
         match self {
-            Self::Oanda => "fx",
+            Self::Oanda | Self::Ctrader => "fx",
             Self::BinanceSpot | Self::BybitSpot => "spot",
             Self::BinancePerp | Self::BybitLinear => "perp",
         }
@@ -43,6 +46,7 @@ impl SourceId {
             ("binance", true) => Some(Self::BinancePerp),
             ("bybit", false) => Some(Self::BybitSpot),
             ("bybit", true) => Some(Self::BybitLinear),
+            ("ctrader", false) => Some(Self::Ctrader),
             _ => None,
         }
     }

@@ -67,12 +67,15 @@ pub struct QueryBody {
     pub timezone: String,
     #[serde(default)]
     pub filters: Filters,
+    /// A primitive metric name, or a named metric from `stats_describe`.
     pub metric: String,
-    #[serde(default = "price")]
-    pub unit: String,
+    /// Absent takes the named metric's unit, or `price`.
+    #[serde(default)]
+    pub unit: Option<String>,
     pub group_by: String,
-    #[serde(default = "default_aggregates")]
-    pub aggregates: Vec<String>,
+    /// Absent takes the named metric's aggregates, or the five defaults.
+    #[serde(default)]
+    pub aggregates: Option<Vec<String>>,
     #[serde(default)]
     pub with_days: bool,
 }
@@ -265,9 +268,9 @@ pub async fn query(
     Ok(Json(report))
 }
 
-/// The query itself, shared with the MCP `stats_query` tool (48.3), so both
-/// surfaces validate and compute through one function.
-pub(crate) async fn run(state: &AppState, body: QueryBody) -> Result<QueryReport, ApiError> {
+/// Validate a body and build the engine's spec. `stats_saved` uses it too, so a
+/// stored query is refused by the same parser that would run it.
+pub(crate) async fn spec_of(state: &AppState, body: &QueryBody) -> Result<Spec, ApiError> {
     let from = date(&body.from, "from")?;
     let to = date(&body.to, "to")?;
     if to <= from {
@@ -276,12 +279,38 @@ pub(crate) async fn run(state: &AppState, body: QueryBody) -> Result<QueryReport
     if body.symbols.is_empty() {
         return Err(bad("`symbols` is empty"));
     }
+    // A stored query is checked against the same universe a direct one reads
+    // (51.4), so a typo is refused at save time, not only at run time.
+    {
+        let interest = state.interest();
+        for symbol in &body.symbols {
+            if interest.entry(symbol).is_none() {
+                return Err(bad(format!("unknown symbol {symbol:?}")));
+            }
+        }
+    }
     let tz: Tz = timezone(&body.timezone).map_err(bad)?;
-    let metric = Metric::parse(&body.metric).map_err(bad)?;
-    let unit = Unit::parse(&body.unit).map_err(bad)?;
-    let group_by = GroupBy::parse(&body.group_by).map_err(bad)?;
-    let aggregates = body
+    // A named metric is data: its measure goes through the same parsers a
+    // hand-written query uses. An explicit `unit`/`aggregates` still wins.
+    let named = crate::stats_registry::named_metric(state.reader(), &body.metric).await?;
+    let metric_name = named
+        .as_ref()
+        .map(|row| row.metric.clone())
+        .unwrap_or_else(|| body.metric.clone());
+    let unit_name = body
+        .unit
+        .clone()
+        .or_else(|| named.as_ref().map(|row| row.unit.clone()))
+        .unwrap_or_else(price);
+    let aggregates_names = body
         .aggregates
+        .clone()
+        .or_else(|| named.as_ref().map(|row| row.aggregates.clone()))
+        .unwrap_or_else(default_aggregates);
+    let metric = Metric::parse(&metric_name).map_err(bad)?;
+    let unit = Unit::parse(&unit_name).map_err(bad)?;
+    let group_by = GroupBy::parse(&body.group_by).map_err(bad)?;
+    let aggregates = aggregates_names
         .iter()
         .map(|name| Aggregate::parse(name).map_err(bad))
         .collect::<Result<Vec<_>, _>>()?;
@@ -327,10 +356,7 @@ pub(crate) async fn run(state: &AppState, body: QueryBody) -> Result<QueryReport
         return Err(bad("`group_by` session_hour needs `filters.session`"));
     }
 
-    #[cfg(test)]
-    hold_a_read_connection(state).await?;
-
-    let spec = Spec {
+    Ok(Spec {
         from,
         to,
         tz,
@@ -343,7 +369,16 @@ pub(crate) async fn run(state: &AppState, body: QueryBody) -> Result<QueryReport
         group_by,
         aggregates,
         with_days: body.with_days,
-    };
+    })
+}
+
+/// The query itself, shared with the MCP `stats_query` tool (48.3), so both
+/// surfaces validate and compute through one function.
+pub(crate) async fn run(state: &AppState, body: QueryBody) -> Result<QueryReport, ApiError> {
+    let spec = spec_of(state, &body).await?;
+
+    #[cfg(test)]
+    hold_a_read_connection(state).await?;
 
     // Only the spans the filters can want: a year of Wednesdays is 52 local
     // days, not 365 (49.2). The per-bar filter still decides.
@@ -386,9 +421,9 @@ pub(crate) async fn run(state: &AppState, body: QueryBody) -> Result<QueryReport
         from: body.from,
         to: body.to,
         timezone: body.timezone,
-        metric: metric.name().to_owned(),
-        unit: unit.name().to_owned(),
-        group_by: group_by.name().to_owned(),
+        metric: body.metric,
+        unit: spec.unit.name().to_owned(),
+        group_by: spec.group_by.name().to_owned(),
         cells: report.cells,
         truncated: report.truncated,
         skipped: report.skipped,

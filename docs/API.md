@@ -13,7 +13,8 @@ Two credentials are accepted:
 - a browser session cookie (`ocd_session`), set by `POST /api/login`;
 - `Authorization: Bearer <token>` with an API token created on the Tokens page.
 
-Token scopes are `read`, `journal` and `trade`. The scope column below is what
+Token scopes are `read`, `journal`, `trade` and `ui` (`ui` is the MCP scope for
+the three terminal-driving tools, never part of `read`). The scope column below is what
 `api_tokens::required_scope` enforces for that method and path:
 
 | Scope | Routes |
@@ -170,6 +171,10 @@ is not enough while the kill switch is on.
 | GET | `/api/trading/accounts/{id}/positions` | trade | — | — | Open positions of an account | `curl -s -H "Authorization: Bearer $TOKEN" $OCD/api/trading/accounts/{id}/positions` |
 | GET | `/api/trading/accounts/{id}/orders` | trade | — | — | Pending orders of an account | `curl -s -H "Authorization: Bearer $TOKEN" $OCD/api/trading/accounts/{id}/orders` |
 | GET | `/api/trading/accounts/{id}/balance` | trade | — | — | Balance of an account | `curl -s -H "Authorization: Bearer $TOKEN" $OCD/api/trading/accounts/{id}/balance` |
+| GET | `/api/trading/drafts` | trade | — | — | Agent drafts waiting for the owner (session only) | `curl -s $OCD/api/trading/drafts -H "Cookie: $SESSION"` |
+| POST | `/api/trading/drafts/{id}/confirm` | trade | — | — | Confirm and place a draft | `curl -s -X POST $OCD/api/trading/drafts/{id}/confirm -H "Cookie: $SESSION" -H 'x-ocd-account: …'` |
+| POST | `/api/trading/drafts/{id}/reject` | trade | — | — | Reject a draft | `curl -s -X POST $OCD/api/trading/drafts/{id}/reject -H "Cookie: $SESSION" -H 'x-ocd-account: …'` |
+| POST | `/api/trading/agents/{id}/ui-money` | trade | — | JSON body | Allow or stop one agent's money commands in the terminal UI (session only) | `curl -s -X POST $OCD/api/trading/agents/{id}/ui-money -H "Cookie: $SESSION" -H 'content-type: application/json' -d '{"accountId":"…","enabled":true}'` |
 
 ## Key-value
 
@@ -236,11 +241,25 @@ scope depends on the tool:
 |---|---|
 | `read` | `stats_query`, `candles_get`, `symbols_search`, `sessions_list`, `archive_status`, `calendar_events`, `alerts_list` |
 | `journal` | `journal_search`, `journal_get`, `journal_stats`, `attachment_get`, `alerts_create`, `alerts_delete` |
+| `trade` | `order_propose`, `order_confirm`, `order_execute`, `order_cancel_draft`, `lab_create`, `lab_list`, `lab_get`, `lab_stats`, `lab_equity`, `lab_finish`, `lab_clone` |
+| `ui` | `ui_state`, `ui_command`, `ui_screenshot` |
 
-There are **no trading tools**. Every result is capped at 32 000 bytes (the
-largest array is trimmed) with a `truncated` flag; `candles_get` stops at 5 000
-rows and `attachment_get` returns text instead of an image above 1 MiB. Every
-call writes one `mcp.call` audit row whose actor is `token:<label>`.
+The trading tools are off until the owner gives the token a mode on that account
+(`agent_modes`, written by the token creator in Settings → Agents); a `trade`
+scope alone places nothing, and `tools/list` hides the four order tools until a
+mode row exists. The owner confirms drafts in the terminal's Drafts tab or, for
+`confirm` mode, with Telegram buttons.
+
+Money commands through `ui_command` pass the same gate, with two limits: the
+closing commands (`trade.close`, `trade.closeHalf`, `trade.closeAll`,
+`trade.breakeven`, `trade.cancelOrder`) do not check the agent's symbol
+allowlist, and `trade.market`/`trade.limit` only arm the risk panel — the order
+is placed by the human's click, not by the tool.
+
+Every result is capped at 32 000 bytes (the largest array is trimmed) with a
+`truncated` flag; `candles_get` stops at 5 000 rows and `attachment_get` returns
+text instead of an image above 1 MiB. Every call writes one `mcp.call` audit row
+whose actor is `token:<label>` (order calls use `agent:<id>`).
 
 ```bash
 curl -s -H "Authorization: Bearer $TOKEN" $OCD/mcp -H 'content-type: application/json'   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}'

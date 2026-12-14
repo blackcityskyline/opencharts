@@ -1,0 +1,154 @@
+{
+  "symbol": [
+    {
+      "digits": 5,
+      "lotSize": 10000000,
+      "pipPosition": 4,
+      "symbolId": 1
+    },
+    {
+      "digits": 3,
+      "lotSize": 10000000,
+      "pipPosition": 2,
+      "symbolId": 3
+    },
+    {
+      "digits": 5,
+      "lotSize": 10000000,
+      "pipPosition": 4,
+      "symbolId": 18
+    },
+    {
+      "digits": 2,
+      "lotSize": 10000,
+      "pipPosition": 1,
+      "symbolId": 41
+    },
+    {
+      "digits": 5,
+      "lotSize": 10000000,
+      "pipPosition": 4,
+      "symbolId": 2
+    },
+    {
+      "digits": 3,
+      "lotSize": 10000000,
+      "pipPosition": 2,
+      "symbolId": 7
+    },
+    {
+      "digits": 3,
+      "lotSize": 500000,
+      "pipPosition": 2,
+      "symbolId": 42
+    },
+    {
+      "digits": 3,
+      "lotSize": 10000000,
+      "pipPosition": 2,
+      "symbolId": 4
+    },
+    {
+      "digits": 3,
+      "lotSize": 10000000,
+      "pipPosition": 2,
+      "symbolId": 11
+    },
+    {
+      "digits": 5,
+      "lotSize": 10000000,
+      "pipPosition": 4,
+      "symbolId": 20
+    },
+    {
+      "digits": 5,
+      "lotSize": 10000000,
+      "pipPosition": 4,
+      "symbolId": 5
+    },
+    {
+      "digits": 3,
+      "lotSize": 10000000,
+      "pipPosition": 2,
+      "symbolId": 13
+    },
+    {
+      "digits": 5,
+      "lotSize": 10000000,
+      "pipPosition": 4,
+      "symbolId": 6
+    },
+    {
+      "digits": 5,
+      "lotSize": 10000000,
+      "pipPosition": 4,
+      "symbolId": 14
+    },
+    {
+      "digits": 3,
+      "lotSize": 10000000,
+      "pipPosition": 2,
+      "symbolId": 15
+    },
+    {
+      "digits": 5,
+      "lotSize": 10000000,
+      "pipPosition": 4,
+      "symbolId": 8
+    },
+    {
+      "digits": 5,
+      "lotSize": 10000000,
+      "pipPosition": 4,
+      "symbolId": 10
+    },
+    {
+      "digits": 5,
+      "lotSize": 10000000,
+      "pipPosition": 4,
+      "symbolId": 17
+    },
+    {
+      "digits": 2,
+      "lotSize": 10000,
+      "pipPosition": 1,
+      "symbolId": 97
+    },
+    {
+      "digits": 5,
+      "lotSize": 10000000,
+      "pipPosition": 4,
+      "symbolId": 9
+    },
+    {
+      "digits": 5,
+      "lotSize": 10000000,
+      "pipPosition": 4,
+      "symbolId": 19
+    },
+    {
+      "digits": 5,
+      "lotSize": 10000000,
+      "pipPosition": 4,
+      "symbolId": 16
+    },
+    {
+      "digits": 5,
+      "lotSize": 10000000,
+      "pipPosition": 4,
+      "symbolId": 12
+    },
+    {
+      "digits": 1,
+      "lotSize": 100,
+      "pipPosition": 0,
+      "symbolId": 115
+    },
+    {
+      "digits": 1,
+      "lotSize": 100,
+      "pipPosition": 0,
+      "symbolId": 117
+    }
+  ]
+}

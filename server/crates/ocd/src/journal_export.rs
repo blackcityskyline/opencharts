@@ -411,11 +411,14 @@ pub async fn export(
         side: None,
         result: None,
         source: None,
+        run: None,
         setup: None,
         starred: None,
         limit: None,
         offset: None,
         group_by: None,
+        visible_accounts: None,
+        include_unassigned: false,
     });
     let trades = load(&state, &filters).await?;
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();

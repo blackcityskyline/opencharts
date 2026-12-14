@@ -452,10 +452,30 @@ async fn a_trade_token_enforces_its_scope_limits_and_symbols() {
         create(json!(["trade"]), json!(0.5), json!(["EURUSD"])),
     )
     .await;
-    let trade_token = body(trade_token).await["token"]
+    let created = body(trade_token).await;
+    let trade_token = created["token"].as_str().expect("token").to_owned();
+    let trade_id = created["tokenInfo"]["id"]
         .as_str()
-        .expect("token")
+        .expect("token id")
         .to_owned();
+
+    // 51.6: a trade token on `/api` needs `auto` mode on the account; with no
+    // row (the default) the order is refused before the broker.
+    let mut no_mode = order(None, "t0b", &paper, "EURUSD", 0.1);
+    bearer(&mut no_mode, &trade_token);
+    assert_eq!(
+        body(call(&state, no_mode).await).await["error"]["code"],
+        "agent_mode"
+    );
+    sqlx::query(
+        "INSERT INTO agent_modes (token_id, account_id, mode, symbols, created_at, updated_at) \
+         VALUES (?, ?, 'auto', '[]', 0, 0)",
+    )
+    .bind(&trade_id)
+    .bind(&paper)
+    .execute(&state.pool)
+    .await
+    .expect("mode row");
 
     let mut too_large = order(None, "t1", &paper, "EURUSD", 1.0);
     bearer(&mut too_large, &trade_token);

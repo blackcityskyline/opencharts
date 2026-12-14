@@ -115,6 +115,12 @@ impl Session {
 
     /// 0-based elapsed hour inside the session, `None` outside it.
     pub fn hour_of(&self, ts: i64) -> Option<u32> {
+        self.minute_of(ts).map(|minute| minute / 60)
+    }
+
+    /// 0-based elapsed minute inside the session, `None` outside it. 56.2
+    /// classifies a session's first minutes as `session_open`.
+    pub fn minute_of(&self, ts: i64) -> Option<u32> {
         let local = DateTime::<Utc>::from_timestamp(ts, 0)?
             .with_timezone(&self.tz)
             .date_naive();
@@ -122,7 +128,7 @@ impl Session {
         for date in std::iter::once(local).chain(local.pred_opt()) {
             let (start, end) = self.window(date);
             if ts >= start && ts < end {
-                return Some(((ts - start) / 3600) as u32);
+                return Some(((ts - start) / 60) as u32);
             }
         }
         None

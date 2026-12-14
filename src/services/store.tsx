@@ -313,6 +313,9 @@ interface TradingState {
   replayBarIntervalMs: number;
   /** Cursor position in the replay timeline (epoch ms). */
   replayCursorTimestamp: number | null;
+  /** First and last step of the loaded session, for the scrubber. */
+  replayBufferStart: number | null;
+  replayBufferEnd: number | null;
   /** Session date (YYYY-MM-DD) of the active replay, set when replay starts. */
   replaySessionDate: string | null;
   /** Keep the chart scrolled to the replay cursor while it runs. */
@@ -338,6 +341,7 @@ interface TradingState {
   setReplaySecondsPerBar: (seconds: number) => void;
   setReplayFollowChart: (follow: boolean) => void;
   setReplayBarInterval: (tf: Timeframe) => void;
+  setReplayBuffer: (start: number | null, end: number | null) => void;
   setReplayArming: (arming: boolean) => void;
   requestRandomReplay: () => void;
   /** Bump replay version and update replay state — call on ReplayStateChanged WS events */
@@ -378,6 +382,8 @@ export const useTradingStore = create<TradingState>((set, get) => ({
   replayBarInterval: STORED_REPLAY_INTERVAL,
   replayBarIntervalMs: replayBarIntervalMsFor(STORED_REPLAY_INTERVAL),
   replayCursorTimestamp: null,
+  replayBufferStart: null,
+  replayBufferEnd: null,
   replaySessionDate: null,
   replayFollowChart: true,
   replayArming: false,
@@ -530,6 +536,7 @@ export const useTradingStore = create<TradingState>((set, get) => ({
   setReplaySessionDate: (date) => set({ replaySessionDate: date }),
   setReplaySecondsPerBar: (seconds) => set({ replaySecondsPerBar: seconds }),
   setReplayFollowChart: (follow) => set({ replayFollowChart: follow }),
+  setReplayBuffer: (start, end) => set({ replayBufferStart: start, replayBufferEnd: end }),
   setReplayBarInterval: (tf) => {
     userData.set(REPLAY_INTERVAL_KEY, tf);
     set({ replayBarInterval: tf, replayBarIntervalMs: replayBarIntervalMsFor(tf) });
@@ -557,7 +564,14 @@ function replayPausedAfter(action: string, prevPaused: boolean): boolean {
 function nextReplayState(
   state: Pick<
     TradingState,
-    "replayVersion" | "replayPaused" | "replaySecondsPerBar" | "replayCursorTimestamp" | "replaySessionDate" | "replayArming"
+    | "replayVersion"
+    | "replayPaused"
+    | "replaySecondsPerBar"
+    | "replayCursorTimestamp"
+    | "replaySessionDate"
+    | "replayArming"
+    | "replayBufferStart"
+    | "replayBufferEnd"
   >,
   action: string,
   opts?: { speed?: number; cursorTimestamp?: number },
@@ -572,6 +586,8 @@ function nextReplayState(
       ? null
       : (opts?.cursorTimestamp ?? state.replayCursorTimestamp),
     replaySessionDate: isStopped ? null : state.replaySessionDate,
+    replayBufferStart: isStopped ? null : state.replayBufferStart,
+    replayBufferEnd: isStopped ? null : state.replayBufferEnd,
     // A start consumes the pick; a stop cannot leave the chart armed.
     replayArming: isStopped || action === "started" ? false : state.replayArming,
     liveCandleUpdates: {},

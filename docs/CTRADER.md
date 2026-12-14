@@ -61,7 +61,7 @@ mandatory and is what the 31.2 fake-server test pins:
 3. `2149` `ProtoOAGetAccountListByAccessTokenReq` — `accessToken` → `2150`.
    The response lists `ctidTraderAccount[]` with `ctidTraderAccountId`,
    `isLive`, `traderLogin`, `brokerTitleShort`; pick the entry whose
-   `traderLogin` equals `OCD_CTRADER_ACCOUNT_LOGIN` (`4292228`).
+   `traderLogin` equals `OCD_CTRADER_ACCOUNT_LOGIN` (`<account-login>`).
 4. `2102` `ProtoOAAccountAuthReq` — `ctidTraderAccountId`, `accessToken` → `2103`.
 5. From here: `2114` symbols, `2116` symbol details, `2137` trendbars, `2127`
    spot subscription.
@@ -137,6 +137,13 @@ index or a metal it is still `quote currency × 100000`. Spot events
   publishing, otherwise a 5-digit symbol shows `1.2345600000000001` against
   OANDA's `1.23456` in the 31.5 side-by-side check.
 
+Confirmed against the demo venue (31.2/31.3, `server/fixtures/ctrader/`): the
+request carries the period as its **name** (`"period": "H1"`) and the response
+answers the same field as its number (`9`). `ProtoOALightSymbol.symbolName` is
+`EURUSD`, not `EUR/USD`, so the slash-cleaning in the client is only for the
+docs' spelling. `ProtoOAGetTrendbarsRes` also answers `hasMore`, which is what
+the paging loop reads.
+
 ## Timeframes
 
 `ProtoOATrendbarPeriod`: `M1=1, M2=2, M3=3, M4=4, M5=5, M10=6, M15=7, M30=8,
@@ -170,6 +177,15 @@ and treats "window too wide" as an error to shrink on, not as a value to guess.
   2 s banner rule from 28.2 reports the outage.
 - The first `2131` after a subscription always carries the latest bid/ask even
   when the market is closed, so a quiet symbol still gets one quote.
+
+Confirmed in 31.4 (fake venue in `tests/ctrader.rs`): a `2131` carries only
+the sides that moved, so the client merges each delta with the last quote of
+that symbol and publishes nothing until both sides are known. The event's
+`timestamp` is in milliseconds and is absent on some deltas, so the merge keeps
+the last one. `2147` is answered by reconnecting, not by a special path: the
+handshake's refresh runs there and the subscription is redone. Only a refused
+refresh is fatal — the row's status becomes `ctrader token expired,
+re-authorize` and the task stops instead of reconnecting forever.
 
 ## Token refresh
 

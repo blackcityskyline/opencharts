@@ -155,6 +155,18 @@ impl Interest {
         self.bump();
     }
 
+    /// Add to the base set without dropping what is there: a venue's own
+    /// default watchlist, so its feed streams before a tab asks (31.4).
+    pub fn add_base(&self, instruments: impl IntoIterator<Item = String>) {
+        {
+            let mut inner = self.inner.lock().expect("interest lock");
+            inner
+                .base
+                .extend(instruments.into_iter().map(|symbol| symbol.to_uppercase()));
+        }
+        self.bump();
+    }
+
     /// Teach the set an OANDA universe. Called once at startup, so a symbol
     /// such as `DE30EUR` maps to `DE30_EUR` instead of passing through and
     /// making OANDA reject the whole stream request.
@@ -446,6 +458,17 @@ pub trait PriceSource: Send + Sync + 'static {
     fn connect(&self, instruments: Vec<String>) -> BoxFuture<Result<LineFeed, String>>;
     /// One wire line → a tick, or `None` for heartbeats and other chatter.
     fn parse(&self, line: &str) -> Option<Tick>;
+    /// The row status for a failure no reconnect can cure, or `None` for the
+    /// usual flapping socket. The supervisor reports it and stops instead of
+    /// retrying forever (31.4).
+    fn fatal(&self, _error: &str) -> Option<&'static str> {
+        None
+    }
+    /// Change the live set on the open socket (50.9). `None` means the venue
+    /// has no delta message: the supervisor reconnects with the new set.
+    fn resubscribe(&self, _instruments: Vec<String>) -> Option<BoxFuture<Result<(), String>>> {
+        None
+    }
 }
 
 /// A stream request that waits this long for response headers is dead; the
@@ -454,7 +477,9 @@ pub(crate) const STREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Real OANDA `/pricing/stream`.
 pub struct OandaPricing {
-    http: reqwest::Client,
+    /// The client is rebuilt per dial: an HTTP/reqwest stream cannot re-route a
+    /// client that was built before its proxy failed (66.4).
+    route: crate::net::Route,
     base: String,
     token: String,
     account: String,
@@ -465,12 +490,18 @@ pub struct OandaPricing {
 impl OandaPricing {
     pub fn new(token: impl Into<String>, account: impl Into<String>, env: oanda::OandaEnv) -> Self {
         Self {
-            http: crate::stream_client(),
+            route: crate::net::Route::direct(),
             base: env.stream_base_url().to_owned(),
             token: token.into(),
             account: account.into(),
             connect_timeout: STREAM_CONNECT_TIMEOUT,
         }
+    }
+
+    /// The stream leaves the way its REST client does: the row's proxy (66.2).
+    pub fn with_route(mut self, route: crate::net::Route) -> Self {
+        self.route = route;
+        self
     }
 
     pub fn from_env() -> Result<Self, oanda::OandaError> {
@@ -484,7 +515,7 @@ impl OandaPricing {
 
     /// The same credentials as a REST client, so one source holds both.
     pub fn from_client(client: &oanda::OandaClient) -> Self {
-        Self::new(client.token(), client.account(), client.env())
+        Self::new(client.token(), client.account(), client.env()).with_route(client.route().clone())
     }
 
     /// Tests point this at a local mock and shorten the header wait.
@@ -513,7 +544,8 @@ impl PriceSource for OandaPricing {
     }
 
     fn connect(&self, instruments: Vec<String>) -> BoxFuture<Result<LineFeed, String>> {
-        let http = self.http.clone();
+        let route = self.route.clone();
+        let http = route.http(crate::net::ClientKind::Stream);
         let token = self.token.clone();
         let account = self.account.clone();
         let base = self.base.clone();
@@ -529,9 +561,25 @@ impl PriceSource for OandaPricing {
                 tokio::time::timeout(connect_timeout, http.get(url).bearer_auth(token).send())
                     .await
                     .map_err(|_| {
+                        // A proxy the stream never got through is a proxy
+                        // failure, not a venue one (66.4).
+                        if route.is_proxied() {
+                            route.record("timeout");
+                        }
                         format!("OANDA pricing stream: no headers within {connect_timeout:?}")
                     })?
-                    .map_err(|error| error.to_string())?;
+                    .map_err(|error| {
+                        // Only a hop failure says anything about the proxy; a
+                        // decode or status error is the venue's business.
+                        if route.is_proxied() {
+                            if error.is_timeout() {
+                                route.record("timeout");
+                            } else if error.is_connect() {
+                                route.record("connect");
+                            }
+                        }
+                        error.to_string()
+                    })?;
             if !response.status().is_success() {
                 return Err(format!("OANDA pricing stream: {}", response.status()));
             }
@@ -679,6 +727,9 @@ pub struct Pricing {
     backoff: Backoff,
     settle: Duration,
     healthy_after: Duration,
+    /// The registry row behind this feed, when it came from one: a fatal
+    /// failure writes its status here.
+    row: Option<String>,
 }
 
 impl Pricing {
@@ -695,7 +746,14 @@ impl Pricing {
             backoff,
             settle: SETTLE,
             healthy_after: HEALTHY_AFTER,
+            row: None,
         }
+    }
+
+    /// Report a fatal failure on this registry row.
+    pub fn with_row(mut self, row: Option<String>) -> Self {
+        self.row = row;
+        self
     }
 
     /// Test knobs: the production defaults are 2 s and 60 s.
@@ -714,13 +772,20 @@ impl Pricing {
         let source_id = self.source.id();
         let mut changes = interest.watch();
         loop {
-            let instruments = interest.all_for(source_id);
+            let mut instruments = interest.all_for(source_id);
             if instruments.is_empty() {
                 self.state.set_state(source_id, LinkState::Down);
                 let _ = changes.changed().await;
                 continue;
             }
 
+            // The proxy may have failed on an earlier attempt; a successful
+            // dial clears the map and must clear the row's `proxy_error` too
+            // (66.4). Read before `connect`: the dial itself clears the entry.
+            let was_failing = self
+                .row
+                .as_deref()
+                .and_then(|row| self.state.proxy_health().class(row));
             match self.source.connect(instruments.clone()).await {
                 Ok(mut feed) => {
                     // The ops signal that a venue really streamed, not just
@@ -734,8 +799,36 @@ impl Pricing {
                         "pricing stream connected"
                     );
                     self.state.set_state(source_id, LinkState::Connected);
+                    if let Some(row) = self.row.as_deref() {
+                        match self.state.proxy_health().class(row) {
+                            // The fallback carried this connection: the feed is
+                            // up, the proxy is still broken, and the row keeps
+                            // saying so (66.4).
+                            Some(class) => {
+                                crate::sources::report_proxy_failure(
+                                    &self.state.pool,
+                                    &crate::sources::owner(),
+                                    row,
+                                    &class,
+                                )
+                                .await;
+                            }
+                            None if was_failing.is_some() => {
+                                crate::sources::report_status(
+                                    &self.state.pool,
+                                    &crate::sources::owner(),
+                                    row,
+                                    "ok",
+                                )
+                                .await;
+                            }
+                            None => {}
+                        }
+                    }
                     let opened = Instant::now();
-                    let end = self.consume(&mut feed, &mut changes, &instruments).await;
+                    let end = self
+                        .consume(&mut feed, &mut changes, &mut instruments)
+                        .await;
                     reset_backoff_when_healthy(
                         &mut self.backoff,
                         opened.elapsed(),
@@ -770,15 +863,44 @@ impl Pricing {
                     }
                 }
                 Err(error) => {
+                    // A credential the venue refused is a fact about the
+                    // venue: it must beat any proxy class left on the row.
+                    if let Some(status) = self.source.fatal(&error) {
+                        if let Some(row) = self.row.as_deref() {
+                            crate::sources::report_status(
+                                &self.state.pool,
+                                &crate::sources::owner(),
+                                row,
+                                status,
+                            )
+                            .await;
+                        }
+                        self.state.set_state(source_id, LinkState::Down);
+                        return;
+                    }
+                    let proxy = self
+                        .row
+                        .as_deref()
+                        .and_then(|row| self.state.proxy_health().class(row));
                     tracing::warn!(
                         source = self.source.name(),
                         venue = source_id.venue(),
                         market = source_id.market(),
                         reason = DropReason::Connect.as_str(),
                         since_connect_secs = 0,
+                        proxy = proxy.as_deref().unwrap_or("-"),
                         %error,
                         "pricing stream dropped"
                     );
+                    if let (Some(row), Some(class)) = (self.row.as_deref(), proxy.as_deref()) {
+                        crate::sources::report_proxy_failure(
+                            &self.state.pool,
+                            &crate::sources::owner(),
+                            row,
+                            class,
+                        )
+                        .await;
+                    }
                 }
             }
 
@@ -808,7 +930,7 @@ impl Pricing {
         &self,
         feed: &mut LineFeed,
         changes: &mut watch::Receiver<u64>,
-        current: &[String],
+        current: &mut Vec<String>,
     ) -> StreamEnd {
         loop {
             tokio::select! {
@@ -816,15 +938,37 @@ impl Pricing {
                     if changed.is_err() {
                         return StreamEnd::Dropped(DropReason::Socket);
                     }
+                    let next = self.state.interest().all_for(self.source.id());
                     // A refcount update can leave the effective set untouched;
                     // reconnecting then would churn the shared stream.
-                    if self.state.interest().all_for(self.source.id()).as_slice() != current {
+                    if next == *current {
+                        continue;
+                    }
+                    // 50.9: a venue that speaks a delta stays on its socket.
+                    let Some(future) = self.source.resubscribe(next.clone()) else {
+                        return StreamEnd::SetChanged;
+                    };
+                    if let Err(error) = future.await {
+                        tracing::warn!(source = self.source.name(), %error, "pricing stream resubscribe failed");
                         return StreamEnd::SetChanged;
                     }
+                    *current = next;
+                    tracing::info!(
+                        source = self.source.name(),
+                        venue = self.source.id().venue(),
+                        market = self.source.id().market(),
+                        instruments = current.len(),
+                        "pricing stream re-subscribed for a new set"
+                    );
                 }
                 line = tokio::time::timeout(self.heartbeat, feed.recv()) => match line {
                     Ok(Some(Ok(line))) => {
                         if let Some(tick) = self.source.parse(&line) {
+                            // The row id when this feed came from one (53.5):
+                            // two cTrader accounts share `ctrader:EURUSD`.
+                            self.state.record_tick(
+                                self.row.as_deref().unwrap_or(self.source.id().venue()),
+                            );
                             // Ticks carry the terminal id; native names are
                             // not unique across venues (`BTCUSDT`).
                             self.state.announce(ServerEvent::Tick {
@@ -1177,6 +1321,7 @@ mod tests {
         let mut events = state.subscribe();
         let mut bus = state.ticks().subscribe();
         let ticks = state.ticks().clone();
+        let watched = state.clone();
         let (source, first, _second) = fake();
         let calls = source.calls.clone();
 
@@ -1215,6 +1360,9 @@ mod tests {
         .await
         .expect("tick in time");
         assert_eq!(ticks.latest("EURUSD").expect("tick").bid, 1.1);
+        // 53.5 — OANDA ticks are bare (`EURUSD`), so the clock is keyed by the
+        // venue, not by splitting the instrument.
+        assert!(watched.last_tick("oanda").is_some());
 
         // Dropping the sender closes the feed, as a dropped connection would.
         drop(first);

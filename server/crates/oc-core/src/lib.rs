@@ -1,13 +1,19 @@
 //! Pure logic shared by `ocd` and the browser: no I/O, no tokio, so this
 //! crate also builds for `wasm32`.
 
+pub mod agent;
 pub mod alerts;
 pub mod broker;
+pub mod costs;
+pub mod indicators;
 pub mod journal;
 pub mod journal_settings;
 pub mod journal_stats;
+pub mod lab;
 pub mod manage;
 pub mod sessions;
 pub mod sizing;
 pub mod stats;
+pub mod stepper;
 pub mod tradeplan;
+pub mod trading;

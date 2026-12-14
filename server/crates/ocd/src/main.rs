@@ -2,13 +2,17 @@ use std::{net::SocketAddr, process::ExitCode, time::Duration, time::Instant};
 
 use ocd::{config::Config, db, wiring, AppState};
 use tokio::net::TcpListener;
-use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
-        .init();
+    let format = tracing_subscriber::fmt().with_env_filter(ocd::log_filter());
+    // `backup create --json` is parsed by the laptop's ocd-cli, so a warning
+    // must not land in the middle of the JSON on stdout.
+    if std::env::args().any(|arg| arg == "--json") {
+        format.with_writer(std::io::stderr).init();
+    } else {
+        format.init();
+    }
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -18,7 +22,49 @@ async fn main() -> ExitCode {
     }
 }
 
+/// `ocd backup create [--with-archive]`: one snapshot in
+/// `OCD_DATA_DIR/backups/<utc timestamp>/`, old ones pruned to three.
+async fn backup_command() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    if args.first().map(String::as_str) != Some("create") {
+        return Err("usage: ocd backup create [--with-archive] [--json]".into());
+    }
+    let data_dir = std::path::PathBuf::from(
+        std::env::var("OCD_DATA_DIR")
+            .ok()
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "/data".to_owned()),
+    );
+    let db = std::env::var("OCD_DB")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "/data/ocd.sqlite".to_owned());
+    let snapshot = ocd::backup::create(
+        std::path::Path::new(&db),
+        &data_dir,
+        &data_dir.join("backups"),
+        args.iter().any(|arg| arg == "--with-archive"),
+    )
+    .await?;
+    if args.iter().any(|arg| arg == "--json") {
+        println!("{}", ocd::backup::answer(&snapshot));
+    } else {
+        println!(
+            "{} ({} bytes, {} attachment(s))",
+            snapshot.dir.display(),
+            snapshot.manifest.bytes,
+            snapshot.manifest.attachments.len()
+        );
+    }
+    Ok(())
+}
+
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    // The backup reads `OCD_DB` and `OCD_DATA_DIR` and nothing else: a box
+    // whose trader password changed can still snapshot itself (53.1).
+    if std::env::args().nth(1).as_deref() == Some("backup") {
+        return backup_command().await;
+    }
     let config = Config::from_env()?;
     let pools = db::open(&config.db).await?;
     let pool = pools.write;
@@ -39,11 +85,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     let state = AppState::new(pool.clone(), config.password.clone())
         .with_reader(pools.read)
-        .with_notifiers(ocd::notifier::from_env(pool))
         .with_archive(ocd::archive::BackfillConfig::from_env(&config))
         .with_sessions(config.sessions.clone())
         .with_secrets(secrets)
         .with_trading_idle(config.trading_idle_secs);
+
+    // 66.2: `ALL_PROXY`/`NO_PROXY` become the global default once; after that
+    // the settings screen owns it.
+    ocd::net::seed(&state).await;
+    let global = ocd::net::route(&state, None).await;
+    let state = state.with_notifiers(ocd::notifier::from_env(pool, &global));
 
     state.interest().set_base(
         config
@@ -69,8 +120,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut feeds = wiring::Feeds::new();
     feeds.poll(&state, &config).await;
     ocd::alerts::spawn(state.clone(), state.notifiers());
+    ocd::notifier::spawn(state.clone());
+    ocd::liveness::spawn(state.clone());
     ocd::archive::spawn(state.clone());
+    ocd::backtest::spawn(state.clone());
     ocd::paper::spawn(state.clone());
+    ocd::costs::spawn(state.clone());
     if config.calendar {
         tokio::spawn(ocd::calendar::supervise(
             state.clone(),
@@ -139,7 +194,7 @@ async fn calendar_backfill(
 
     let before = std::fs::metadata(&config.db).map(|file| file.len()).ok();
     let started = Instant::now();
-    let service = ocd::calendar::CalendarService::new();
+    let service = ocd::calendar::CalendarService::new(&ocd::net::Route::direct());
     // The site's terms forbid scraping; this fills the owner's own database.
     println!("reading one month page every 10 s; stop it freely, it resumes");
     let report = ocd::calendar::backfill(pool, &service, from, to, Duration::from_secs(10))

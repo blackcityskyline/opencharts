@@ -142,13 +142,17 @@ export default defineConfig(({ mode }) => {
   },
   server: {
     port: 5173,
+    // 54.2: the browser run points both at the real `ocd` the same way the
+    // deploy's nginx does, so cookies and `/ws` stay same-origin.
     proxy: {
       "/api": {
-        target: "http://localhost:3000",
-        changeOrigin: true,
+        target: env.VITE_OCD_PROXY ?? "http://localhost:3000",
+        // Keep the browser's Host: `ocd` rejects a state-changing request whose
+        // Origin names another host (29.2).
+        changeOrigin: false,
       },
       "/ws": {
-        target: "ws://localhost:3000",
+        target: (env.VITE_OCD_PROXY ?? "http://localhost:3000").replace("http", "ws"),
         ws: true,
       },
     },

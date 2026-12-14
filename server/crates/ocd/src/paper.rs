@@ -18,7 +18,10 @@ use oc_core::{
 };
 use tokio::sync::Mutex;
 
-use crate::{auth::ApiError, broker::BrokerStore, journal::JournalService, AppState, ServerEvent};
+use crate::{
+    auth::ApiError, broker::BrokerStore, journal::JournalService, now_seconds, AppState,
+    ServerEvent,
+};
 
 /// Loaded brokers, one async lock per account so two tabs cannot race a fill.
 #[derive(Clone, Default)]
@@ -37,7 +40,7 @@ impl PaperDesk {
         if let Some(cell) = map.get(id) {
             return Ok(cell.clone());
         }
-        let broker = store
+        let mut broker = store
             .load(id)
             .await
             .map_err(ApiError::internal)?
@@ -48,6 +51,24 @@ impl PaperDesk {
                     "no paper broker for this account",
                 )
             })?;
+        // The cost model is an account setting (52.1), so the row is the
+        // source of truth and the snapshot only carries the last copy.
+        let costs: Option<String> =
+            sqlx::query_scalar("SELECT cost_model FROM accounts WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&store.pool)
+                .await
+                .map_err(ApiError::internal)?;
+        if let Some(costs) = costs {
+            match serde_json::from_str(&costs) {
+                Ok(costs) => broker.set_costs(costs),
+                // A broken cost model must be loud: defaulting it is a money
+                // setting quietly turning into free fills.
+                Err(error) => {
+                    tracing::error!(%id, %error, "the cost model could not be read; fills are free")
+                }
+            }
+        }
         let cell = Arc::new(Mutex::new(broker));
         map.insert(id.to_owned(), cell.clone());
         Ok(cell)
@@ -58,6 +79,12 @@ impl PaperDesk {
             .lock()
             .await
             .insert(id.to_owned(), Arc::new(Mutex::new(broker)));
+    }
+
+    /// Drop a cell whose account no longer exists (a create rolled back by the
+    /// lab quota, 52.6): the id is never reused, so the cell would only leak.
+    pub async fn forget(&self, id: &str) {
+        self.inner.lock().await.remove(id);
     }
 
     async fn all(&self) -> Vec<(String, Arc<Mutex<PaperBroker>>)> {
@@ -126,6 +153,28 @@ pub async fn deliver(
             0
         }
     };
+    // 52.2: the book after this call, as a point of the curve. `close` wins
+    // when one call both filled and closed, because the snapshot is the end.
+    let at = events.iter().rev().find_map(|event| match event {
+        BrokerEvent::Filled { ts, .. } | BrokerEvent::Closed { ts, .. } => Some(*ts),
+        _ => None,
+    });
+    let closes = events
+        .iter()
+        .any(|event| matches!(event, BrokerEvent::Closed { .. }));
+    if let Some(ts) = at {
+        if let Some(balance) = broker.balance(account) {
+            record(
+                state,
+                account,
+                if closes { "close" } else { "fill" },
+                balance.balance,
+                balance.equity,
+                ts,
+            )
+            .await;
+        }
+    }
     for event in events {
         state.announce(ServerEvent::Trade {
             account: account.to_owned(),
@@ -133,6 +182,94 @@ pub async fn deliver(
         });
     }
     written
+}
+
+/// One row of the equity record for one call, or a sample. A duplicate
+/// `(account, ts, kind)` is ignored, so a restart or a double tick cannot
+/// duplicate a point.
+pub(crate) async fn record(
+    state: &AppState,
+    account: &str,
+    kind: &str,
+    balance: f64,
+    equity: f64,
+    ts: i64,
+) {
+    // The period a point belongs to is the one open at its own timestamp, not
+    // today's: a close that happened before a reset stays in the old period.
+    let period: i64 = match sqlx::query_scalar(
+        "SELECT COALESCE((SELECT period FROM lab_equity \
+          WHERE account_id = ? AND kind = 'reset' AND ts <= ? \
+          ORDER BY ts DESC, id DESC LIMIT 1), 0)",
+    )
+    .bind(account)
+    .bind(ts)
+    .fetch_one(&state.pool)
+    .await
+    {
+        Ok(period) => period,
+        Err(error) => {
+            tracing::warn!(%account, %error, "lab period could not be read");
+            return;
+        }
+    };
+    // One sample per (account, second); a movement is never deduped, because
+    // two deposits in one second are two movements.
+    let insert = if kind == "sample" {
+        "INSERT OR IGNORE INTO lab_equity (account_id, ts, period, kind, balance, equity) \
+         VALUES (?, ?, ?, ?, ?, ?)"
+    } else {
+        "INSERT INTO lab_equity (account_id, ts, period, kind, balance, equity) \
+         VALUES (?, ?, ?, ?, ?, ?)"
+    };
+    match sqlx::query(insert)
+        .bind(account)
+        .bind(ts)
+        .bind(period)
+        .bind(kind)
+        .bind(balance)
+        .bind(equity)
+        .execute(&state.pool)
+        .await
+    {
+        Ok(done) if done.rows_affected() > 0 => {
+            state.resource_changed(crate::mcp_resources::equity_uri(account));
+        }
+        Ok(_) => {}
+        Err(error) => tracing::warn!(%account, %error, "lab equity row could not be written"),
+    }
+}
+
+/// The record's second hand: one `sample` row per open account per minute,
+/// driven by the task `spawn` starts (and directly by tests).
+pub const SAMPLE_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+pub async fn sample_at(state: &AppState, now: i64) {
+    let store = BrokerStore::new(state.pool.clone());
+    let ids: Vec<String> = match sqlx::query_scalar("SELECT id FROM paper_broker")
+        .fetch_all(&state.pool)
+        .await
+    {
+        Ok(ids) => ids,
+        Err(error) => {
+            tracing::warn!(%error, "paper accounts could not be listed for a sample");
+            return;
+        }
+    };
+    for id in ids {
+        let Ok(cell) = state.paper().broker(&store, &id).await else {
+            continue;
+        };
+        let broker = cell.lock().await;
+        // ponytail: a flat account writes no sample; the record of a closed
+        // position is its own close row.
+        if broker.positions(&id).is_empty() {
+            continue;
+        }
+        if let Some(balance) = broker.balance(&id) {
+            record(state, &id, "sample", balance.balance, balance.equity, now).await;
+        }
+    }
 }
 
 /// One quote for every loaded paper account. Saves only when an event fired:
@@ -181,20 +318,31 @@ pub fn spawn(state: AppState) {
             Err(error) => tracing::warn!(%error, "paper brokers could not be listed"),
         }
         let mut ticks = state.ticks().subscribe();
+        // 52.2: the sample clock runs beside the tick loop, so a quiet market
+        // still records equity once a minute.
+        let mut sample = tokio::time::interval(SAMPLE_EVERY);
+        sample.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            if ticks.changed().await.is_err() {
-                return;
-            }
-            // ponytail: a full scan per tick; a filter index if paper accounts
-            // ever number in the hundreds.
-            let mut symbols = HashSet::new();
-            for (id, cell) in state.paper().all().await {
-                let broker = cell.lock().await;
-                symbols.extend(symbols_of(&broker, &id));
-            }
-            for symbol in symbols {
-                if let Some(quote) = state.ticks().latest(&symbol) {
-                    tick(&state, &quote.instrument, quote.bid, quote.ask, quote.ts).await;
+            tokio::select! {
+                changed = ticks.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    // ponytail: a full scan per tick; a filter index if paper
+                    // accounts ever number in the hundreds.
+                    let mut symbols = HashSet::new();
+                    for (id, cell) in state.paper().all().await {
+                        let broker = cell.lock().await;
+                        symbols.extend(symbols_of(&broker, &id));
+                    }
+                    for symbol in symbols {
+                        if let Some(quote) = state.ticks().latest(&symbol) {
+                            tick(&state, &quote.instrument, quote.bid, quote.ask, quote.ts).await;
+                        }
+                    }
+                }
+                _ = sample.tick() => {
+                    sample_at(&state, now_seconds()).await;
                 }
             }
         }

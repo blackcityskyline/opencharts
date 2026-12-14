@@ -194,7 +194,7 @@ to copying the page link there; over HTTPS it writes the PNG.
 Run after every deploy, from any machine that can reach the host:
 
 ```bash
-SMOKE_INSECURE=1 scripts/smoke.sh https://192.168.1.10:3443 "$OCD_PASSWORD"
+SMOKE_INSECURE=1 scripts/smoke.sh https://$OCD_HOST:3443 "$OCD_PASSWORD"
 ```
 
 `SMOKE_INSECURE=1` accepts the self-signed certificate; omit it behind a real
@@ -308,3 +308,147 @@ in ticks. `/api/archive/status` shows `checked`, `mismatches` and `lastCheck` pe
 symbol; a mismatch writes a `warn` log with the symbol and the minute, drops
 that hour and queues it as a `repair` job. Settings → Data shows the same
 numbers.
+
+## 10. Backups
+
+The box snapshots itself; the laptop pulls, verifies and restores. The box never
+pushes and holds no credential to the laptop's disk: every remote step is the
+operator's own `ssh` (53.2–53.3).
+
+```bash
+# once, to get a key pair for ssh to the box
+ssh-keygen -t ed25519 -f ~/.ssh/ocd-box -N ''
+ssh-copy-id -i ~/.ssh/ocd-box.pub <box-user>@$OCD_HOST
+
+# the snapshot the box just took, copied to the laptop, verified, restored
+ocd-cli backup pull --from <box-user>@$OCD_HOST \
+  --remote /data --local ~/.local/share/ocd-backups
+ocd-cli backup verify 2026-12-11T08-00-00Z
+ocd-cli backup restore 2026-12-11T08-00-00Z --to /tmp/ocd-restore
+```
+
+`pull` creates a snapshot on the box (`ocd backup create --json`, three kept),
+copies it and the attachments the laptop does not have, verifies every sha256,
+and writes the box's `master.key` once as `master.key.enc` (argon2id +
+XChaCha20-Poly1305, passphrase only). It keeps the newest 14 days and 8 weeks on
+the laptop. `OCD_CLI_BOX`, `OCD_CLI_REMOTE_DIR`, `OCD_CLI_BACKUP_DIR`,
+`OCD_CLI_REMOTE_CMD` (`docker exec opencharts-api ocd` when the binary is inside
+the container) and `OCD_CLI_PASSPHRASE` (for a timer) are the inputs.
+
+The passphrase is never an argument and never leaves the laptop. A pull that
+cannot reach the box exits non-zero with one line and changes nothing.
+
+### Daily pull on the laptop
+
+`systemd` user timer — runs at boot and once a day, and `Persistent=true`
+catches up after the laptop wakes:
+
+```ini
+# ~/.config/systemd/user/ocd-backup.service
+[Unit]
+Description=Pull the OCD backup from the box
+
+[Service]
+Type=oneshot
+Environment=OCD_CLI_BOX=<box-user>@<box>
+Environment=OCD_CLI_REMOTE_DIR=/data
+# Prefer the keychain or a 0600 EnvironmentFile over a literal here.
+EnvironmentFile=%h/.config/ocd-backup.env
+
+[Install]
+WantedBy=default.target
+```
+
+```ini
+# ~/.config/systemd/user/ocd-backup.timer
+[Unit]
+Description=Daily OCD backup
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=1d
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target
+```
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now ocd-backup.timer
+systemctl --user list-timers ocd-backup.timer
+```
+
+The same pull from cron (no user session, so the env file must carry the
+variables):
+
+```cron
+17 3 * * *  . $HOME/.config/ocd-backup.env && ocd-cli backup pull >> $HOME/.local/share/ocd-backups/pull.log 2>&1
+@reboot     sleep 300 && ocd-cli backup pull >> $HOME/.local/share/ocd-backups/pull.log 2>&1
+```
+
+Settings → Data shows the newest snapshot's age from
+`GET /api/admin/backup/status`, red past three days (`text-red-500`, "no backup
+for N days"). If it is red, the timer did not run: check `pull.log` and
+`systemctl --user status ocd-backup.timer`.
+
+### When the master key is lost
+
+The box's `master.key` is the only key to the `secrets` table (every feed
+credential, every broker token). A snapshot never contains it on purpose. If the
+sealed `master.key.enc` and its passphrase are both gone, **the encrypted rows
+cannot be recovered — not by this project, not by anyone.** The journal, the
+archive, the trades and the accounts are intact; every encrypted secret must be
+entered again:
+
+1. Generate a new key on the box: 32 random bytes at `OCD_MASTER_KEY_FILE`
+   (`/data/master.key`), mode 0600.
+2. Start the box; its secret store opens fresh (the old rows are
+   undecryptable and stay in place).
+3. In Settings → Data sources, replace every credential (OANDA practice token
+   and account id, cTrader client/access/refresh tokens, broker keys) and press
+   "Test" on each.
+4. Take a snapshot and pull it, so the next loss is only a passphrase away.
+
+Do not regenerate the key to "fix" an authentication error: if the file was
+merely replaced, the old rows are lost; if it was a wrong passphrase, the file
+is fine.
+
+### Quarterly restore drill
+
+Once a quarter, on the laptop, with the box untouched:
+
+- [ ] `ocd-cli backup pull` — the run prints a snapshot name and a non-zero
+      fetched/skipped count; no `ssh` error.
+- [ ] `ocd-cli backup verify <snapshot>` — every hash matches, `integrity_check`
+      says `ok`, and the counts look like the live box.
+- [ ] `ocd-cli backup restore <snapshot> --to /tmp/ocd-drill-<date>` — counts
+      match `verify`, `master.key` is written, attachments are present.
+- [ ] Start a scratch server on the restored directory (`OCD_DATA_DIR`,
+      `OCD_DB`, `OCD_MASTER_KEY_FILE`) and open Settings → Data sources: the
+      stored credentials decrypt (the form says `ok`, not `auth failed`).
+- [ ] Delete `/tmp/ocd-drill-<date>`; the drill never touches the box or the
+      live data directory.
+
+## 11. Liveness
+
+The box tells an outside service it is alive, and tells the owner when a feed
+goes quiet. Both are configured in Settings → Notifications and stored as the
+`oc_watch` kv row; nothing is an environment variable.
+
+1. Create a check on the dead-man's-switch service the owner chose (for
+   example healthchecks.io, period one minute, grace a few minutes) and copy
+   its ping URL.
+2. Settings → Notifications → Heartbeat URL: paste `https://hc-ping.com/…`,
+   Save. `ocd` GETs it once a minute. Empty is off. A wrong URL is a log line,
+   not a stalled server.
+3. Same form: "Tell me when a source has not ticked for N minutes" (default 2).
+   A silent source sends one Telegram/Web Push message, and one more when its
+   ticks return — not one per check. Settings → Data → Sources shows
+   "tick 4 s ago" or "no tick yet" per source; a red-ish `unreachable` status
+   there means the credential or the venue, not the heartbeat.
+
+If the outside check turns red, the box or its network is down; that is what the
+heartbeat is for. If it stays green while a chart is frozen, the box is alive
+and a feed is down — the outage message (or the Sources page) says which.

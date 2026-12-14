@@ -36,11 +36,30 @@ interface FakeSource {
   status: string;
   hasSecret: boolean;
   updatedAt: number;
+  symbols: string[];
+  statusDetail?: string;
+  fallbackDirect?: boolean;
+  proxyName?: string;
+  proxyUsed?: string | null;
+}
+
+interface FakeProxy {
+  id: string;
+  name: string;
+  kind: string;
+  host: string;
+  port: number;
+  username: string;
+  hasPassword: boolean;
+  createdAt: number;
+  lastTestAt: number;
+  lastTestError: string;
 }
 
 interface FakeServer {
   kinds: FakeKind[];
   sources: FakeSource[];
+  proxies: FakeProxy[];
   bodies: Array<Record<string, unknown>>;
   calls: string[];
   testResult: { ok: boolean; detail?: string; error?: string };
@@ -86,8 +105,10 @@ function installServer(): FakeServer {
         status: "ok",
         hasSecret: true,
         updatedAt: 1,
+        symbols: [],
       },
     ],
+    proxies: [],
     bodies: [],
     calls: [],
     testResult: { ok: false, error: "OANDA 401 Unauthorized: no" },
@@ -100,7 +121,17 @@ function installServer(): FakeServer {
     if (text) server.bodies.push(body);
     server.calls.push(`${method} ${url}`);
 
+    if (url.endsWith("/api/symbols")) {
+      return json([
+        { id: "EURUSD", name: "EURUSD", source: "oanda", market: "fx" },
+        { id: "GBPUSD", name: "GBPUSD", source: "oanda", market: "fx" },
+        { id: "ctrader:EURUSD", name: "EURUSD", source: "ctrader", market: "fx" },
+      ]);
+    }
     if (url.endsWith("/api/sources/kinds")) return json(server.kinds);
+    // The Proxies section below the sources asks for its list; this suite does
+    // not exercise it.
+    if (url.endsWith("/api/proxies") && method === "GET") return json(server.proxies);
     if (url.endsWith("/api/sources") && method === "GET") return json(server.sources);
     if (url.endsWith("/api/sources") && method === "POST") {
       const created: FakeSource = {
@@ -112,6 +143,7 @@ function installServer(): FakeServer {
         status: "new",
         hasSecret: Boolean(body.fields && Object.keys(body.fields as object).length > 0),
         updatedAt: 2,
+        symbols: Array.isArray(body.symbols) ? (body.symbols as string[]) : [],
       };
       server.sources.push(created);
       return json(created);
@@ -123,11 +155,22 @@ function installServer(): FakeServer {
       if (typeof body.label === "string") row.label = body.label;
       if (typeof body.enabled === "boolean") row.enabled = body.enabled;
       if (body.fields) row.hasSecret = Object.keys(body.fields as object).length > 0;
+      if (Array.isArray(body.symbols)) row.symbols = body.symbols as string[];
+      if (typeof body.fallbackDirect === "boolean") row.fallbackDirect = body.fallbackDirect;
       return json(row);
     }
     if (patched && method === "DELETE") {
       server.sources = server.sources.filter((source) => source.id !== patched[1]);
       return json({ ok: true });
+    }
+    const tested = url.match(/\/api\/proxies\/([^/]+)\/test$/);
+    if (tested && method === "POST") {
+      const row = server.proxies.find((proxy) => proxy.id === tested[1]);
+      if (row) {
+        row.lastTestAt = 3;
+        row.lastTestError = server.testResult.ok ? "" : "connect";
+      }
+      return json(server.testResult);
     }
     if (url.endsWith("/test") && method === "POST") return json(server.testResult);
     return json({ error: { message: "not found" } }, 404);
@@ -160,6 +203,39 @@ describe("Settings → Sources", () => {
     // No form was opened for a venue with nothing to enter.
     expect(screen.queryByLabelText("Label")).toBeNull();
     await screen.findByText("Binance", { selector: "span" });
+  });
+
+  it("shows the route, the proxy error and the last test, and toggles the fallback", async () => {
+    const server = installServer();
+    const row = server.sources[0];
+    if (!row) throw new Error("the fixture has no source");
+    row.status = "proxy_error";
+    row.statusDetail = "connect";
+    row.proxyName = "Global default — box (socks5h)";
+    row.proxyUsed = "pxy-1";
+    row.fallbackDirect = false;
+    server.proxies.push({
+      id: "pxy-1",
+      name: "box",
+      kind: "socks5h",
+      host: "127.0.0.1",
+      port: 1080,
+      username: "",
+      hasPassword: false,
+      createdAt: 1,
+      lastTestAt: 2,
+      lastTestError: "auth",
+    });
+    render(<DataSourcesTab />);
+
+    await screen.findByText("proxy error (connect)");
+    expect(screen.getByText(/Global default — box \(socks5h\)/)).toBeTruthy();
+    expect(screen.getByText(/last test: auth/)).toBeTruthy();
+
+    await userEvent.click(screen.getByRole("button", { name: /Toggle proxy fallback for OANDA/ }));
+    await waitFor(() =>
+      expect(server.bodies.some((body) => body.fallbackDirect === true)).toBe(true),
+    );
   });
 
   it("a kind the server declares appears without a UI change", async () => {
@@ -195,6 +271,7 @@ describe("Settings → Sources", () => {
 
     await userEvent.type(token, secret);
     await userEvent.type(screen.getByLabelText("Account id"), "101-004-1-001");
+    await userEvent.type(screen.getByLabelText("Label"), "Practice");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => expect(server.sources).toHaveLength(2));
@@ -208,6 +285,31 @@ describe("Settings → Sources", () => {
     await userEvent.click(pick());
     const again = (await screen.findByLabelText("API token")) as HTMLInputElement;
     expect(again.value).toBe("");
+  });
+
+  it("takes the label from the user, not from the broker (50.8)", async () => {
+    const server = installServer();
+    render(<DataSourcesTab />);
+    await screen.findByText("OANDA");
+
+    await userEvent.click(screen.getAllByRole("button", { name: /OANDA v20/ }).at(-1)!);
+    const label = (await screen.findByLabelText("Label")) as HTMLInputElement;
+    // No broker is baked into the row: the field is empty and says what to type.
+    expect(label.value).toBe("");
+    expect(label.placeholder).toBe("e.g. Pepperstone demo, FTMO live");
+
+    // A blank label cannot be saved.
+    await userEvent.type(screen.getByLabelText("API token"), "tok");
+    await userEvent.type(screen.getByLabelText("Account id"), "101-004-1-001");
+    expect(
+      (screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+
+    await userEvent.type(label, "FTMO live");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(server.sources).toHaveLength(2));
+    const created = server.bodies.find((body) => body.kind === "oanda");
+    expect(created?.label).toBe("FTMO live");
   });
 
   it("a failed test shows the server's text, never the key", async () => {
@@ -229,12 +331,37 @@ describe("Settings → Sources", () => {
     expect(token.value).toBe("");
     await userEvent.type(token, secret);
     await userEvent.type(screen.getByLabelText("Account id"), "101-004-1-001");
+    await userEvent.type(screen.getByLabelText("Label"), "Practice");
     await userEvent.click(screen.getByRole("button", { name: "Replace key" }));
 
     await waitFor(() => expect(server.sources[0]?.hasSecret).toBe(true));
     const replaced = server.bodies.filter((body) => body.fields);
     expect(replaced.at(-1)?.fields).toEqual({ token: secret, account: "101-004-1-001" });
     expect(document.body.textContent).not.toContain(secret);
+  });
+
+  it("a source keeps its own symbol list (50.9)", async () => {
+    const server = installServer();
+    render(<DataSourcesTab />);
+    await screen.findByText("OANDA");
+
+    await userEvent.click(screen.getAllByRole("button", { name: /OANDA v20/ }).at(-1)!);
+    const search = await screen.findByLabelText("Symbol search");
+    // Nothing picked: the feed's defaults, not a stored empty list.
+    expect(screen.getByText(/the feed's defaults/)).toBeTruthy();
+
+    await userEvent.type(search, "GBP");
+    await userEvent.click(await screen.findByRole("button", { name: "Add GBPUSD" }));
+    expect(screen.getByRole("button", { name: "Remove GBPUSD" })).toBeTruthy();
+
+    await userEvent.type(screen.getByLabelText("API token"), "tok");
+    await userEvent.type(screen.getByLabelText("Account id"), "101-004-1-001");
+    await userEvent.type(screen.getByLabelText("Label"), "Practice");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(server.sources).toHaveLength(2));
+    const created = server.bodies.find((body) => body.kind === "oanda");
+    expect(created?.symbols).toEqual(["GBPUSD"]);
   });
 
   it("disables and deletes a row", async () => {

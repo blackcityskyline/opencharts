@@ -118,6 +118,18 @@ function rOf(row: PanelRow, price: number | undefined, spec: PriceSpec | undefin
 const money = (value: number | null) =>
   value == null ? "—" : `${value >= 0 ? "+" : ""}$${value.toFixed(2)}`;
 
+// 51.9: a `ui_command` was gated for one account; the panel may have a row
+// from another account selected, and that must never be the one acted on.
+function requireAccount(params: Record<string, unknown> | undefined, account: string): void {
+  const wanted = params?.accountId;
+  if (typeof wanted === "string" && wanted !== account) {
+    throw {
+      code: "account_mismatch",
+      message: `the command was gated for ${wanted}, not ${account}`,
+    };
+  }
+}
+
 export function PositionsPanel({
   store = tradingStore,
   prices = {},
@@ -208,18 +220,22 @@ export function PositionsPanel({
       id: "trade.close",
       title: "Positions: close the selected row",
       enabled: () => row()?.kind === "position",
-      run: () => {
+      run: (params) => {
         const found = row();
-        if (found) void closeRow(found);
+        if (!found) return;
+        requireAccount(params, found.account);
+        void closeRow(found);
       },
     });
     registerCommand({
       id: "trade.closeHalf",
       title: "Positions: close half the selected position",
       enabled: () => row()?.kind === "position",
-      run: () => {
+      run: (params) => {
         const found = row();
-        if (found) void closeRow(found, true);
+        if (!found) return;
+        requireAccount(params, found.account);
+        void closeRow(found, true);
       },
     });
     registerCommand({
@@ -229,24 +245,38 @@ export function PositionsPanel({
         const found = row();
         return found != null && found.entry != null;
       },
-      run: () => {
+      run: (params) => {
         const found = row();
-        if (found) void breakEven(found);
+        if (!found) return;
+        requireAccount(params, found.account);
+        void breakEven(found);
       },
     });
     registerCommand({
       id: "trade.cancelOrder",
       title: "Positions: cancel the selected working order",
       enabled: () => row()?.kind === "order",
-      run: () => {
+      run: (params) => {
         const found = row();
-        if (found) void closeRow(found);
+        if (!found) return;
+        requireAccount(params, found.account);
+        void closeRow(found);
       },
     });
     registerCommand({
       id: "trade.closeAll",
       title: "Positions: close everything in scope",
-      run: () => setConfirming(rowsRef.current),
+      run: (params) => {
+        const wanted = params?.accountId;
+        const list =
+          typeof wanted === "string"
+            ? rowsRef.current.filter((row) => row.account === wanted)
+            : rowsRef.current;
+        if (typeof wanted === "string" && list.length === 0) {
+          throw { code: "not_found", message: `nothing to close on ${wanted}` };
+        }
+        setConfirming(list);
+      },
     });
     return () => {
       for (const id of ["trade.close", "trade.closeHalf", "trade.breakeven", "trade.cancelOrder", "trade.closeAll"]) {

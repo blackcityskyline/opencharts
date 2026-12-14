@@ -59,7 +59,7 @@ impl WebPush {
         let public_key = lookup("VAPID_PUBLIC_KEY").filter(|value| !value.is_empty())?;
         Some(Self {
             pool,
-            http: crate::http_client(),
+            http: crate::net::Route::direct().http(crate::net::ClientKind::Rest),
             // Secrets often arrive as one env line with escaped newlines.
             private_key: private_key.replace("\\n", "\n"),
             public_key,
@@ -76,6 +76,12 @@ impl WebPush {
 
     pub fn with_retry_delay(mut self, delay: Duration) -> Self {
         self.retry_delay = delay;
+        self
+    }
+
+    /// Where push leaves from (66.2).
+    pub fn with_route(mut self, route: crate::net::Route) -> Self {
+        self.http = route.http(crate::net::ClientKind::Rest);
         self
     }
 

@@ -1,43 +1,83 @@
 pub mod accounts;
+pub mod agent_trade;
+pub mod agents;
 pub mod alerts;
 pub mod api_tokens;
 pub mod archive;
 pub mod audit;
 pub mod auth;
+pub mod backtest;
+pub mod backup;
 pub mod binance;
 pub mod broker;
 pub mod bybit;
 pub mod calendar;
 pub mod candles;
+pub mod capabilities;
 pub mod captures;
 pub mod config;
+pub mod costs;
 pub mod ctrader;
 pub mod db;
+pub mod experiments;
+pub mod fixture;
 pub mod journal;
 pub mod journal_api;
 pub mod journal_attachments;
 pub mod journal_export;
 pub mod journal_import;
 pub mod kv;
+pub mod lab;
+pub mod lab_api;
+pub mod liveness;
 pub mod manager;
 pub mod market;
 pub mod mcp;
+pub mod mcp_prompts;
+pub mod mcp_resources;
+pub mod net;
 pub mod notifier;
 pub mod oanda;
 pub mod oauth;
 pub mod openapi;
 pub mod paper;
 pub mod pricing;
+pub mod proxies;
+pub mod robustness;
 pub mod secrets;
 pub mod sessions;
 pub mod source;
 pub mod sources;
 pub mod stats;
+pub mod stats_registry;
 pub mod trading;
 pub mod trading_api;
+pub mod ui_bridge;
 pub mod webpush;
 pub mod wiring;
 pub mod ws;
+
+/// The log filter, read from `RUST_LOG` (default `info`).
+///
+/// `tungstenite` prints every WebSocket frame at TRACE, and the application
+/// auth frame carries the client secret. A `RUST_LOG=trace` run must not turn
+/// that into a credential in the journal, so the crate's target is pinned to
+/// `info` whatever the global level says.
+pub fn log_filter_from(spec: &str) -> tracing_subscriber::EnvFilter {
+    use tracing_subscriber::EnvFilter;
+    EnvFilter::try_new(spec)
+        .unwrap_or_else(|_| EnvFilter::new("info"))
+        .add_directive(
+            "tungstenite=info"
+                .parse()
+                .expect("the tungstenite directive is valid"),
+        )
+}
+
+/// [`log_filter_from`] with the environment as the spec.
+pub fn log_filter() -> tracing_subscriber::EnvFilter {
+    log_filter_from(&std::env::var("RUST_LOG").unwrap_or_else(|_| "info".to_owned()))
+}
 
 use std::{
     collections::HashMap,
@@ -122,9 +162,19 @@ pub struct AppState {
     pub(crate) ws_idle: Duration,
     notifiers: Arc<Vec<Arc<dyn Notifier>>>,
     events: broadcast::Sender<ServerEvent>,
+    /// MCP resource subscriptions and their notifications (51.2).
+    pub(crate) resources: Arc<mcp_resources::ResourceHub>,
     ticks: TickBus,
+    /// Receive time of the newest tick, per source namespace (`oanda:`), for
+    /// the outage monitor and the Sources page (53.5). In memory: a restart
+    /// starts the clock again, which is what a liveness signal is.
+    tick_times: Arc<Mutex<HashMap<String, i64>>>,
     /// The archive set, its job queue and the per-source budgets (38.5).
     archive: Arc<archive::ArchiveService>,
+    /// The backtest queue and its one running job (56.7).
+    backtest: Arc<backtest::Service>,
+    /// The experiment records, one git repository under `/data/lab` (56.8).
+    lab: experiments::Store,
     /// `OCD_SESSIONS`, before the kv override is applied at read time.
     sessions: oc_core::sessions::Sessions,
     /// `None` until `main` opens `OCD_MASTER_KEY_FILE` (39.1).
@@ -138,6 +188,10 @@ pub struct AppState {
     trading_idle: i64,
     /// Connected tabs for the automatic trade screenshots (42.9).
     captures: Arc<captures::CaptureHub>,
+    /// Connected tabs that can run UI commands over MCP (51.9).
+    ui: Arc<ui_bridge::UiHub>,
+    /// The class of the last proxy failure per source or account row (66.4).
+    proxy_health: Arc<net::ProxyHealth>,
     /// The live paper brokers; sqlite holds the truth (44.2).
     paper: paper::PaperDesk,
     /// Contract specs the server trades with, when no venue list is at hand
@@ -186,6 +240,17 @@ impl TickBus {
         sender.send_replace(Some(tick));
         self.version
             .send_modify(|version| *version = version.wrapping_add(1));
+    }
+
+    /// Every symbol with a quote, for the spread sampler (56.2). The map only
+    /// holds symbols something asked for, so this is the watched set.
+    pub fn symbols(&self) -> Vec<String> {
+        self.latest
+            .lock()
+            .expect("tick bus lock")
+            .keys()
+            .cloned()
+            .collect()
     }
 
     pub fn latest(&self, symbol: &str) -> Option<Tick> {
@@ -239,22 +304,53 @@ impl AppState {
             ws_idle: Duration::from_secs(60),
             notifiers: Arc::new(Vec::new()),
             events,
+            resources: Arc::new(mcp_resources::ResourceHub::new()),
             ticks: TickBus::default(),
+            tick_times: Arc::new(Mutex::new(HashMap::new())),
             archive: Arc::new(archive::ArchiveService::new(
                 archive::BackfillConfig::default(),
             )),
+            backtest: {
+                // A test binary never writes the real `/data/lab`: a release
+                // build (the box) records by default, a debug build opts in
+                // with `OCD_LAB_DIR`, which is also what the tests set.
+                let service = backtest::Service::new(backtest::memory_cap_from_env());
+                let recording = std::env::var("OCD_LAB_DIR").is_ok() || !cfg!(debug_assertions);
+                let service = if recording {
+                    let lab = experiments::Store::from_env();
+                    let recorder: backtest::Recorder =
+                        Arc::new(move |request, report| lab.record(request, report));
+                    service.with_recorder(recorder)
+                } else {
+                    service
+                };
+                Arc::new(service)
+            },
+            lab: experiments::Store::from_env(),
             sessions: oc_core::sessions::Sessions::defaults(),
             secrets: None,
             adapters: None,
             pin_failures: Arc::new(Mutex::new(HashMap::new())),
             trading_idle: 900,
             captures: Arc::new(captures::CaptureHub::new()),
+            ui: Arc::new(ui_bridge::UiHub::new()),
+            proxy_health: Arc::new(net::ProxyHealth::default()),
             paper: paper::PaperDesk::default(),
             trading_specs: Arc::new(Mutex::new(HashMap::new())),
             query_timeout: Duration::from_secs(30),
             #[cfg(test)]
             test_read_delay_ms: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
+    }
+
+    /// The backtest queue (56.7).
+    pub fn backtest(&self) -> Arc<backtest::Service> {
+        self.backtest.clone()
+    }
+
+    /// The experiment record repository (56.8).
+    pub fn lab(&self) -> experiments::Store {
+        self.lab.clone()
     }
 
     pub fn paper(&self) -> paper::PaperDesk {
@@ -306,6 +402,16 @@ impl AppState {
             .expect("trading specs lock")
             .get(symbol)
             .copied()
+    }
+
+    pub fn ui(&self) -> Arc<ui_bridge::UiHub> {
+        self.ui.clone()
+    }
+
+    /// The class of the last proxy failure per row (66.4); a successful dial
+    /// clears the entry, so the Sources page can show a recovered route.
+    pub fn proxy_health(&self) -> Arc<net::ProxyHealth> {
+        self.proxy_health.clone()
     }
 
     pub fn captures(&self) -> Arc<captures::CaptureHub> {
@@ -527,8 +633,43 @@ impl AppState {
         self.events.subscribe()
     }
 
+    /// One addressable object changed (51.2). Fire once per write, after the
+    /// write commits, so a subscriber is told to re-read and nothing else.
+    pub fn resource_changed(&self, uri: impl Into<String>) {
+        self.resources
+            .publish(mcp_resources::ResourceEvent::Updated(uri.into()));
+    }
+
+    /// The set `resources/list` returns changed: an object was added or
+    /// removed.
+    pub fn resource_list_changed(&self) {
+        self.resources
+            .publish(mcp_resources::ResourceEvent::ListChanged);
+    }
+
     pub fn ticks(&self) -> &TickBus {
         &self.ticks
+    }
+
+    /// Note that `key` ticked, for the outage monitor (53.5). `key` is the
+    /// registry row id when the feed came from one, otherwise the venue: a
+    /// tick id alone cannot name the row (`ctrader:EURUSD` is every cTrader
+    /// account at once).
+    pub fn record_tick(&self, key: &str) {
+        self.tick_times
+            .lock()
+            .expect("tick times lock")
+            .insert(key.to_owned(), crate::now_seconds());
+    }
+
+    /// When the newest tick of `key` arrived, in the server's seconds. `None`
+    /// means no tick since this process started.
+    pub fn last_tick(&self, key: &str) -> Option<i64> {
+        self.tick_times
+            .lock()
+            .expect("tick times lock")
+            .get(key)
+            .copied()
     }
 
     pub(crate) fn set_state(&self, source: SourceId, state: LinkState) {
@@ -595,25 +736,6 @@ async fn health() -> Json<Health> {
     })
 }
 
-/// Outbound REST/notifier HTTP: fail in seconds instead of hanging a handler.
-pub fn http_client() -> reqwest::Client {
-    build_http_client(Duration::from_secs(5), Some(Duration::from_secs(20)))
-}
-
-/// The price stream: connecting must not hang, but the response body never
-/// ends, so only the connect is bounded (the heartbeat watchdog covers silence).
-pub fn stream_client() -> reqwest::Client {
-    build_http_client(Duration::from_secs(5), None)
-}
-
-fn build_http_client(connect: Duration, total: Option<Duration>) -> reqwest::Client {
-    let mut builder = reqwest::Client::builder().connect_timeout(connect);
-    if let Some(total) = total {
-        builder = builder.timeout(total);
-    }
-    builder.build().expect("http client")
-}
-
 pub(crate) fn now_seconds() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -623,50 +745,61 @@ pub(crate) fn now_seconds() -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::{
+        io::Write,
+        sync::{Arc, Mutex},
+    };
 
     use super::*;
 
-    async fn silent_server() -> std::net::SocketAddr {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        tokio::spawn(async move {
-            let _connection = listener.accept().await;
-            tokio::time::sleep(Duration::from_secs(10)).await;
-        });
-        addr
+    #[derive(Clone, Default)]
+    struct Buffer(Arc<Mutex<Vec<u8>>>);
+
+    impl Buffer {
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().expect("log").clone()).into_owned()
+        }
     }
 
-    #[tokio::test]
-    async fn a_request_without_an_answer_times_out() {
-        let addr = silent_server().await;
-        let client =
-            build_http_client(Duration::from_millis(200), Some(Duration::from_millis(200)));
-
-        let started = Instant::now();
-        let error = client
-            .get(format!("http://{addr}/"))
-            .send()
-            .await
-            .expect_err("timeout");
-
-        assert!(error.is_timeout());
-        assert!(started.elapsed() < Duration::from_secs(2));
+    impl Write for Buffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("log").extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
     }
 
-    #[tokio::test]
-    async fn the_stream_client_has_no_total_timeout() {
-        let addr = silent_server().await;
-        let client = build_http_client(Duration::from_millis(200), None);
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Buffer {
+        type Writer = Buffer;
+        fn make_writer(&'a self) -> Buffer {
+            self.clone()
+        }
+    }
 
-        let pending = tokio::time::timeout(
-            Duration::from_millis(500),
-            client.get(format!("http://{addr}/")).send(),
-        )
-        .await;
+    /// 31.2: a WebSocket frame must not reach the log, even at `RUST_LOG=trace`.
+    #[test]
+    fn a_websocket_frame_is_never_logged_even_at_trace() {
+        let buffer = Buffer::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(buffer.clone())
+            .with_env_filter(log_filter_from("trace"))
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
 
-        assert!(pending.is_err(), "the stream request must still be waiting");
+        tracing::trace!(
+            target: "tungstenite::protocol",
+            "Sending frame: clientSecret={}",
+            "THE-SECRET"
+        );
+        tracing::debug!(target: "ocd::stats", "stats query rows=28620");
+
+        let text = buffer.text();
+        assert!(!text.contains("THE-SECRET"), "{text}");
+        assert!(!text.contains("Sending frame"), "{text}");
+        // The rest of the crate keeps its level: only the frames are pinned.
+        assert!(text.contains("stats query rows=28620"), "{text}");
     }
 }

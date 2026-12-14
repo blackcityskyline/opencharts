@@ -259,6 +259,9 @@ async fn no_response_log_or_audit_line_contains_a_field_value() {
         .try_init();
 
     let (state, store) = state().await;
+    // The ctrader test below must not reach the real venue: a closed local port
+    // answers the socket and the claim stays hermetic.
+    state.set_ctrader_url("ws://127.0.0.1:9");
     let token = login(&state).await;
 
     let (status, row) = create(
@@ -306,8 +309,8 @@ async fn no_response_log_or_audit_line_contains_a_field_value() {
             format!("/api/sources/{id}"),
             Some(json!({ "label": "Renamed" })),
         ),
-        // The ctrader kind has no connection test yet (50.1), so this answers
-        // without reaching a venue: the grep stays hermetic.
+        // The ctrader row is tested too (31.2): the handshake fails at the
+        // closed port, and neither the answer nor the log may hold its secret.
         (
             Method::POST,
             format!("/api/sources/{pepperstone}/test"),
@@ -778,4 +781,246 @@ async fn two_owners_cannot_see_or_use_each_others_rows() {
         .expect("row")
         .status;
     assert_eq!(status, "auth failed");
+}
+
+// ── 50.8: broker-neutral names ─────────────────────────────────────────────
+
+/// The kind is `cTrader`, full stop: Pepperstone is the owner's first broker,
+/// not the name of the protocol. The row's label is the user's own text, and a
+/// second ctrader row takes its symbol prefix from that label.
+#[tokio::test]
+async fn a_ctrader_source_is_named_by_its_label_not_by_a_broker() {
+    let (state, _store) = state().await;
+    let token = login(&state).await;
+
+    let kinds = call(
+        &state,
+        request(Method::GET, "/api/sources/kinds", None, Some(&token)),
+    )
+    .await;
+    let kinds: Value = serde_json::from_str(&text(kinds).await).expect("kinds");
+    let ctrader = kinds
+        .as_array()
+        .expect("kinds")
+        .iter()
+        .find(|kind| kind["id"] == "ctrader")
+        .expect("ctrader kind")
+        .clone();
+    assert_eq!(ctrader["label"], "cTrader");
+    assert!(
+        !ctrader.to_string().contains("Pepperstone"),
+        "the kind still names a broker: {ctrader}"
+    );
+
+    // Any label is stored and listed exactly as typed.
+    let (status, first) = create(
+        &state,
+        &token,
+        json!({
+            "kind": "ctrader",
+            "label": "FTMO live",
+            "environment": "live",
+            "fields": {
+                "client_id": "app-1",
+                "client_secret": "cli-secret",
+                "access_token": "tok",
+            },
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["label"], "FTMO live");
+
+    let (status, second) = create(
+        &state,
+        &token,
+        json!({
+            "kind": "ctrader",
+            "label": "Pepperstone demo / 1",
+            "environment": "demo",
+            "fields": {
+                "client_id": "app-2",
+                "client_secret": "cli-secret",
+                "access_token": "tok",
+            },
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+
+    let rows = sources::rows(&state.pool, &sources::owner())
+        .await
+        .expect("rows");
+    let listed: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
+    assert!(listed.contains(&"FTMO live"), "{listed:?}");
+    assert!(listed.contains(&"Pepperstone demo / 1"), "{listed:?}");
+
+    // The first ctrader row keeps the bare `ctrader:` prefix the roadmap and
+    // `scripts/smoke.sh` use; the next one is `ctrader.<label>:` with the label
+    // cut down to something a symbol id can carry.
+    let of_kind: Vec<_> = rows.iter().filter(|row| row.kind == "ctrader").collect();
+    assert_eq!(sources::namespace(&rows, of_kind[0]), "ctrader:");
+    assert_eq!(
+        sources::namespace(&rows, of_kind[1]),
+        "ctrader.pepperstone-demo-1:"
+    );
+}
+
+/// 50.9: a row carries its own symbol list, an empty one means the kind's
+/// defaults, and a name the venue does not list is refused with its nearest
+/// neighbours instead of being stored and silently never streaming.
+#[tokio::test]
+async fn a_symbol_list_is_stored_and_an_unknown_name_is_refused_with_its_nearest() {
+    use ocd::oanda::Instrument;
+    use ocd::source::SourceId;
+
+    let (state, _store) = state().await;
+    let instrument = |name: &str| Instrument {
+        name: name.to_owned(),
+        kind: "FOREX".to_owned(),
+        display_name: name.to_owned(),
+        display_precision: 5,
+        margin_rate: 0.0,
+    };
+    state.interest().set_source_instruments(
+        SourceId::Ctrader,
+        &[
+            instrument("EURUSD"),
+            instrument("GBPUSD"),
+            instrument("XAUUSD"),
+        ],
+    );
+    let token = login(&state).await;
+
+    let (status, created) = create(
+        &state,
+        &token,
+        json!({
+            "kind": "ctrader",
+            "label": "Pepperstone demo",
+            "environment": "demo",
+            "fields": {
+                "client_id": "1234",
+                "client_secret": PLAINTEXT,
+                "access_token": PLAINTEXT
+            },
+            "symbols": ["ctrader:EURUSD", "ctrader:XAUUSD"]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert_eq!(
+        created["symbols"],
+        json!(["ctrader:EURUSD", "ctrader:XAUUSD"])
+    );
+    let id = created["id"].as_str().expect("id").to_owned();
+
+    // A typo is named, and the answer says what the venue does list.
+    let response = call(
+        &state,
+        request(
+            Method::PATCH,
+            &format!("/api/sources/{id}"),
+            Some(json!({ "symbols": ["ctrader:EURUSDD"] })),
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = text(response).await;
+    assert!(body.contains("ctrader:EURUSDD"), "{body}");
+    assert!(body.contains("ctrader:EURUSD"), "{body}");
+
+    // An id from another venue is not a ctrader symbol either.
+    let response = call(
+        &state,
+        request(
+            Method::PATCH,
+            &format!("/api/sources/{id}"),
+            Some(json!({ "symbols": ["binance:BTCUSDT"] })),
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    // A clean list replaces the old one; empty means the defaults again.
+    let response = call(
+        &state,
+        request(
+            Method::PATCH,
+            &format!("/api/sources/{id}"),
+            Some(json!({ "symbols": ["ctrader:GBPUSD"] })),
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = serde_json::from_str(&text(response).await).expect("row");
+    assert_eq!(body["symbols"], json!(["ctrader:GBPUSD"]));
+
+    let response = call(
+        &state,
+        request(
+            Method::PATCH,
+            &format!("/api/sources/{id}"),
+            Some(json!({ "symbols": [] })),
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = serde_json::from_str(&text(response).await).expect("row");
+    assert_eq!(body["symbols"], json!([]), "empty = the kind's defaults");
+
+    // A settings list is hand-written: a body of thousands is refused before
+    // the nearest-name search runs.
+    let many: Vec<String> = (0..201).map(|n| format!("ctrader:S{n}")).collect();
+    let response = call(
+        &state,
+        request(
+            Method::PATCH,
+            &format!("/api/sources/{id}"),
+            Some(json!({ "symbols": many })),
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = text(response).await;
+    assert!(body.contains("at most 200"), "{body}");
+}
+
+/// 53.5 — `/api/sources` carries the newest tick per row, so the Sources page
+/// can say "tick 4 s ago" or "no tick yet" without a second request.
+#[tokio::test]
+async fn the_list_carries_the_last_tick_time_per_source() {
+    let (state, _store) = state().await;
+    let token = login(&state).await;
+    let (status, binance) = create(
+        &state,
+        &token,
+        json!({"kind": "binance", "label": "Binance"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let id = binance["id"].as_str().expect("id").to_owned();
+
+    let list = || async {
+        let body = text(
+            call(
+                &state,
+                request(Method::GET, "/api/sources", None, Some(&token)),
+            )
+            .await,
+        )
+        .await;
+        serde_json::from_str::<Value>(&body).expect("list")
+    };
+    let before = list().await;
+    assert!(before[0]["lastTick"].is_null(), "{before}");
+
+    state.record_tick(&id);
+    let after = list().await;
+    assert!(after[0]["lastTick"].is_i64(), "{after}");
 }

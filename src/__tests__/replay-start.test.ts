@@ -4,7 +4,7 @@ import {
   barCenterX,
   barTimeToSec,
   randomBarTime,
-  replayAdvanceMs,
+  replaySteps,
   replayDateForBar,
 } from "../pages/trading/replay-start.ts";
 
@@ -41,12 +41,17 @@ describe("replay bar start", () => {
     expect(replayDateForBar(1_700_000_000)).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 
-  it("advances one bar per seconds-per-bar of real time", () => {
-    const minute = 60_000;
-    // One 1m bar per real second is 60x real time.
-    expect(replayAdvanceMs(100, minute, 1)).toBe(6_000);
-    expect(replayAdvanceMs(100, minute, 5)).toBe(1_200);
-    expect(replayAdvanceMs(100, 5 * minute, 0.5)).toBe(60_000);
-    expect(replayAdvanceMs(100, minute, 0)).toBe(0);
+  it("pays out whole steps only, never a fraction of one", () => {
+    // One second per step: 1 999 ms has bought exactly one step, and the
+    // remainder is carried, so a pace change cannot jump the cursor.
+    expect(replaySteps(1_000, 1)).toBe(1);
+    expect(replaySteps(1_999, 1)).toBe(1);
+    expect(replaySteps(2_000, 1)).toBe(2);
+    // 0.5x is two seconds per step; 100x is ten milliseconds per step.
+    expect(replaySteps(1_999, 2)).toBe(0);
+    expect(replaySteps(4_000, 2)).toBe(2);
+    expect(replaySteps(100, 0.01)).toBe(10);
+    expect(replaySteps(100, 0)).toBe(0);
+    expect(replaySteps(-5, 1)).toBe(0);
   });
 });

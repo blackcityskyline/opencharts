@@ -20,14 +20,34 @@ import {
   chartThemeFor,
   replayChromeVars,
   intervalMenu,
+  type TimeframeMeta,
 } from "./constants.ts";
+import { REPLAY_STEP_SECONDS } from "./replay-chart.ts";
 import { REPLAY_STARTING_BALANCE, useReplayPaperStore } from "./replay-paper.ts";
-import { startReplayOnDate, stepReplay } from "./replay-actions.ts";
+import { seekReplay, startReplayOnDate, stepReplay } from "./replay-actions.ts";
 
-const SPEED_MIN_SEC = 0.1;
-const SPEED_MAX_SEC = 5;
+/** Playback pace in multiples of one step per real second. */
+const SPEED_MIN = 0.5;
+const SPEED_MAX = 100;
 /** Menu presets; a typed value between the min and max is accepted too. */
-const SPEED_PRESETS = [0.1, 0.25, 0.5, 1, 2, 3, 5];
+const SPEED_PRESETS = [0.5, 1, 2, 5, 10, 25, 50, 100];
+
+/** `0.5x` … `100x`, from the pace stored as real seconds per step. */
+function speedLabel(seconds: number): string {
+  const multiplier = 1 / seconds;
+  return `${Number.isInteger(multiplier) ? multiplier : Number(multiplier.toFixed(2))}x`;
+}
+
+/**
+ * The replay step ladder: the session's own step and coarser whole-minute
+ * intervals up to a day. A step is what one Forward click and one tick of
+ * auto-play advance, whatever the chart shows.
+ */
+function stepMenu(): TimeframeMeta[] {
+  return intervalMenu().filter(
+    (meta) => meta.seconds >= REPLAY_STEP_SECONDS && meta.seconds <= 86_400,
+  );
+}
 
 /** Shared icon-button shell; the focus ring reads the replay accent token. */
 const BTN =
@@ -74,23 +94,27 @@ function EquitySpark({ points }: { points: Array<{ t: number; value: number }> }
 }
 
 /**
- * Speed picker: the same shape as the interval menu — presets plus a typed
- * value — because a slider cannot show or type an exact pace.
+ * Speed picker: the same shape as the step menu — presets plus a typed value —
+ * because a slider cannot show or type an exact pace.
  */
 function SpeedMenu({ seconds, onPick }: { seconds: number; onPick: (seconds: number) => void }) {
   const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState(seconds.toFixed(1));
+  const [draft, setDraft] = useState(String(1 / seconds));
   const typed = Number(draft);
-  const valid =
-    Number.isFinite(typed) && typed >= SPEED_MIN_SEC && typed <= SPEED_MAX_SEC;
+  const valid = Number.isFinite(typed) && typed >= SPEED_MIN && typed <= SPEED_MAX;
+  const pick = (multiplier: number) => {
+    onPick(1 / multiplier);
+    setDraft(String(multiplier));
+    setOpen(false);
+  };
 
   return (
     <div className="relative">
       <button
         type="button"
         onClick={() => setOpen((value) => !value)}
-        aria-label="Seconds per bar"
-        title="Seconds per bar"
+        aria-label="Replay speed"
+        title="Replay speed"
         aria-expanded={open}
         className={cn(
           BTN,
@@ -98,7 +122,7 @@ function SpeedMenu({ seconds, onPick }: { seconds: number; onPick: (seconds: num
           open && "bg-secondary",
         )}
       >
-        {seconds.toFixed(1)}s
+        {speedLabel(seconds)}
         <ChevronDown className="h-3 w-3 opacity-60" />
       </button>
 
@@ -110,39 +134,36 @@ function SpeedMenu({ seconds, onPick }: { seconds: number; onPick: (seconds: num
               <button
                 key={preset}
                 type="button"
-                onClick={() => {
-                  onPick(preset);
-                  setDraft(preset.toFixed(1));
-                  setOpen(false);
-                }}
+                onClick={() => pick(preset)}
                 className={cn(
                   "block w-full px-2 py-1 text-left text-[10px] tabular-nums hover:bg-secondary",
-                  preset === seconds ? "text-[var(--replay-active)]" : "text-foreground",
+                  Math.abs(1 / preset - seconds) < 1e-9
+                    ? "text-[var(--replay-active)]"
+                    : "text-foreground",
                 )}
               >
-                {preset.toFixed(1)}s
+                {speedLabel(1 / preset)}
               </button>
             ))}
             <div className="mt-1 flex items-center gap-1 border-t border-[var(--replay-border)] px-1 pb-0.5 pt-1.5">
               <input
                 type="number"
-                min={SPEED_MIN_SEC}
-                max={SPEED_MAX_SEC}
-                step={0.1}
+                min={SPEED_MIN}
+                max={SPEED_MAX}
+                step={0.5}
                 value={draft}
                 onChange={(event) => setDraft(event.target.value)}
-                aria-label="Custom seconds per bar"
+                aria-label="Custom replay speed"
                 className="w-14 rounded border border-[var(--replay-border)] bg-transparent px-1 py-0.5 text-[10px] text-foreground"
               />
               <button
                 type="button"
                 disabled={!valid}
-                aria-label="Apply seconds per bar"
+                aria-label="Apply replay speed"
                 title="Apply this speed"
                 onClick={() => {
                   if (!valid) return;
-                  onPick(typed);
-                  setOpen(false);
+                  pick(typed);
                 }}
                 className="rounded border border-[var(--replay-border)] px-1 py-0.5 text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-40"
               >
@@ -157,12 +178,13 @@ function SpeedMenu({ seconds, onPick }: { seconds: number; onPick: (seconds: num
 }
 
 /**
- * Replay bar interval: a capped menu instead of a native select, whose Linux
- * dropdown grows to the full screen when the ladder is long.
+ * Replay step: a capped menu instead of a native select, whose Linux dropdown
+ * grows to the full screen when the ladder is long. Tick is listed but off:
+ * a session is one-minute history, so there is no tick step to give.
  */
-function IntervalMenu({ value, onPick }: { value: string; onPick: (tf: string) => void }) {
+function StepMenu({ value, onPick }: { value: string; onPick: (tf: string) => void }) {
   const [open, setOpen] = useState(false);
-  const menu = intervalMenu();
+  const menu = stepMenu();
   const current = menu.find((meta) => meta.tf === value);
 
   return (
@@ -170,8 +192,8 @@ function IntervalMenu({ value, onPick }: { value: string; onPick: (tf: string) =
       <button
         type="button"
         onClick={() => setOpen((next) => !next)}
-        aria-label="Replay bar interval"
-        title="Replay bar interval"
+        aria-label="Replay step"
+        title="Replay step"
         aria-expanded={open}
         className={cn(
           BTN,
@@ -203,6 +225,14 @@ function IntervalMenu({ value, onPick }: { value: string; onPick: (tf: string) =
                 {meta.label}
               </button>
             ))}
+            <button
+              type="button"
+              disabled
+              title="This session is one-minute history, so it has no tick step"
+              className="block w-full px-2 py-1 text-left text-[10px] text-muted-foreground opacity-50"
+            >
+              1 tick
+            </button>
           </div>
         </>
       )}
@@ -221,7 +251,10 @@ export function ReplayTransport({ accountId }: { accountId: string }) {
     replayPaused,
     replaySecondsPerBar,
     replayBarInterval,
+    replayBarIntervalMs,
     replayCursorTimestamp,
+    replayBufferStart,
+    replayBufferEnd,
     replayFollowChart,
     setReplaySecondsPerBar,
     setReplayBarInterval,
@@ -315,7 +348,7 @@ export function ReplayTransport({ accountId }: { accountId: string }) {
 
       <SpeedMenu seconds={replaySecondsPerBar} onPick={handleSpeed} />
 
-      <IntervalMenu value={replayBarInterval} onPick={setReplayBarInterval} />
+      <StepMenu value={replayBarInterval} onPick={setReplayBarInterval} />
 
       <div className="relative">
         <button
@@ -389,6 +422,19 @@ export function ReplayTransport({ accountId }: { accountId: string }) {
         <X className="h-4 w-4" />
       </button>
 
+      {isReplaying && replayBufferStart != null && replayBufferEnd != null && (
+        <input
+          type="range"
+          aria-label="Replay position"
+          title="Scrub the replay"
+          min={replayBufferStart}
+          max={replayBufferEnd}
+          step={replayBarIntervalMs}
+          value={replayCursorTimestamp ?? replayBufferStart}
+          onChange={(event) => seekReplay(accountId, Number(event.target.value))}
+          className="h-1 w-32 accent-[var(--replay-active)]"
+        />
+      )}
       {isReplaying && replayCursorTimestamp != null && (
         <span className="text-[10px] font-mono tabular-nums text-foreground">
           {formatReplayTime(replayCursorTimestamp)}

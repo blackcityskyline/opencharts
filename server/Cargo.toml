@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/oc-core", "crates/ocd"]
+members = ["crates/oc-core", "crates/ocd", "crates/ocd-cli"]
 
 [workspace.package]
 version = "0.1.0"

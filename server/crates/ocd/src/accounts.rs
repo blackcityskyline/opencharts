@@ -6,18 +6,18 @@
 //! adapter with the decrypted credential and reports only success or the
 //! adapter's own message.
 
-use std::sync::Arc;
+use std::{net::SocketAddr, sync::Arc};
 
 use axum::{
-    extract::{Path, State},
-    http::StatusCode,
+    extract::{ConnectInfo, Path, State},
+    http::{HeaderMap, StatusCode},
     Extension, Json,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::SqlitePool;
 
-use oc_core::broker::{AccountingMode, PaperBroker};
+use oc_core::broker::{AccountingMode, BrokerAdapter, PaperBroker};
 
 use crate::{
     audit,
@@ -28,7 +28,7 @@ use crate::{
 
 /// One audit row per change; a failed write must not undo the change the owner
 /// asked for, so the error is logged and dropped.
-async fn log(
+pub(crate) async fn log(
     state: &AppState,
     auth: Option<&AuthInfo>,
     action: &str,
@@ -72,50 +72,97 @@ pub struct StoredAccount {
     pub secret_id: Option<String>,
     pub trading_enabled: bool,
     pub created_at: i64,
+    // The lab model (52.1); 44.2's balance, currency and accounting mode stay
+    // in the `paper_broker` JSON and are not duplicated here.
+    pub description: String,
+    pub goal: String,
+    pub hypothesis: String,
+    pub leverage: f64,
+    pub cost_model: crate::lab::CostModel,
+    /// The cost profile this account trades on (56.2); empty reads `cost_model`.
+    pub cost_profile: String,
+    pub limits: crate::lab::Limits,
+    pub kind: String,
+    pub status: String,
+    pub status_reason: String,
+    pub finished_at: Option<i64>,
+    /// The lab's current period (52.2); a reset opens the next.
+    pub period: i64,
+    /// The route this account leaves through (66.2/66.5): `None` the global
+    /// default, `"direct"` no proxy, else a profile id.
+    pub proxy_id: Option<String>,
+    /// May the account go direct when its proxy fails (66.4)? Off by default.
+    pub fallback_direct: bool,
 }
 
-type Row = (
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    Option<String>,
-    i64,
-    i64,
-);
+/// The row as `sqlx` reads it: named columns, because the lab model takes the
+/// tuple past the sixteen fields a `FromRow` tuple can carry.
+#[derive(sqlx::FromRow)]
+struct AccountRow {
+    id: String,
+    label: String,
+    platform: String,
+    mode: String,
+    group_name: String,
+    tags: String,
+    policy_note: String,
+    secret_id: Option<String>,
+    trading_enabled: i64,
+    created_at: i64,
+    description: String,
+    goal: String,
+    hypothesis: String,
+    leverage: f64,
+    cost_model: String,
+    cost_profile: String,
+    limits: String,
+    kind: String,
+    status: String,
+    status_reason: String,
+    finished_at: Option<i64>,
+    period: i64,
+    proxy_id: Option<String>,
+    fallback_direct: i64,
+}
 
-fn stored(row: Row) -> StoredAccount {
-    let (
-        id,
-        label,
-        platform,
-        mode,
-        group_name,
-        tags,
-        policy_note,
-        secret_id,
-        trading_enabled,
-        created_at,
-    ) = row;
+fn stored(row: AccountRow) -> StoredAccount {
     StoredAccount {
-        id,
-        label,
-        platform,
-        mode,
-        group_name,
-        tags: serde_json::from_str(&tags).unwrap_or_default(),
-        policy_note,
-        secret_id,
-        trading_enabled: trading_enabled != 0,
-        created_at,
+        id: row.id,
+        label: row.label,
+        platform: row.platform,
+        mode: row.mode,
+        group_name: row.group_name,
+        tags: serde_json::from_str(&row.tags).unwrap_or_default(),
+        policy_note: row.policy_note,
+        secret_id: row.secret_id,
+        trading_enabled: row.trading_enabled != 0,
+        created_at: row.created_at,
+        description: row.description,
+        goal: row.goal,
+        hypothesis: row.hypothesis,
+        leverage: row.leverage,
+        // A broken value reads as the default for the response, but never
+        // silently in the log: the trace says which account it is.
+        cost_model: serde_json::from_str(&row.cost_model).unwrap_or_else(|error| {
+            tracing::error!(%error, "the cost model of an account could not be read");
+            Default::default()
+        }),
+        cost_profile: row.cost_profile,
+        limits: serde_json::from_str(&row.limits).unwrap_or_default(),
+        kind: row.kind,
+        status: row.status,
+        status_reason: row.status_reason,
+        finished_at: row.finished_at,
+        period: row.period,
+        proxy_id: row.proxy_id,
+        fallback_direct: row.fallback_direct != 0,
     }
 }
 
 const COLUMNS: &str = "id, label, platform, mode, group_name, tags, policy_note, secret_id, \
-                       trading_enabled, created_at";
+                       trading_enabled, created_at, description, goal, hypothesis, leverage, \
+                       cost_model, cost_profile, limits, kind, status, status_reason, finished_at, \
+                       period, proxy_id, fallback_direct";
 
 /// The wire shape: no `secret_id`, only whether one exists.
 #[derive(Serialize)]
@@ -131,6 +178,20 @@ pub struct AccountView {
     pub has_secret: bool,
     pub trading_enabled: bool,
     pub created_at: i64,
+    // The lab model (52.1).
+    pub description: String,
+    pub goal: String,
+    pub hypothesis: String,
+    pub leverage: f64,
+    pub cost_model: crate::lab::CostModel,
+    pub cost_profile: String,
+    pub limits: crate::lab::Limits,
+    pub kind: String,
+    pub status: String,
+    pub status_reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<i64>,
+    pub period: i64,
     // cTrader accounts only (50.1): read from the stored secret, never echoed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connected: Option<bool>,
@@ -142,6 +203,12 @@ pub struct AccountView {
     pub expires_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_ok: Option<i64>,
+    /// The route (66.5): the stored choice, the label a human reads and the
+    /// profile it resolves to.
+    pub proxy_id: Option<String>,
+    pub fallback_direct: bool,
+    pub proxy_name: String,
+    pub proxy_used: Option<String>,
 }
 
 impl From<StoredAccount> for AccountView {
@@ -157,6 +224,22 @@ impl From<StoredAccount> for AccountView {
             has_secret: account.secret_id.is_some(),
             trading_enabled: account.trading_enabled,
             created_at: account.created_at,
+            description: account.description,
+            goal: account.goal,
+            hypothesis: account.hypothesis,
+            leverage: account.leverage,
+            cost_model: account.cost_model,
+            cost_profile: account.cost_profile,
+            limits: account.limits,
+            kind: account.kind,
+            status: account.status,
+            status_reason: account.status_reason,
+            finished_at: account.finished_at,
+            period: account.period,
+            proxy_id: account.proxy_id,
+            fallback_direct: account.fallback_direct,
+            proxy_name: String::new(),
+            proxy_used: None,
             connected: None,
             environment: None,
             login: None,
@@ -195,6 +278,32 @@ pub struct CreateBody {
     pub currency: Option<String>,
     #[serde(default)]
     pub accounting: Option<String>,
+    /// The lab model (52.1); every field is optional and a paper account
+    /// created without them is an active human idea with no costs or limits.
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub goal: String,
+    #[serde(default)]
+    pub hypothesis: String,
+    #[serde(default)]
+    pub leverage: f64,
+    #[serde(default)]
+    pub cost_model: Option<crate::lab::CostModel>,
+    /// The cost profile of 56.2; empty means the account's own `costModel`.
+    #[serde(default)]
+    pub cost_profile: Option<String>,
+    #[serde(default)]
+    pub limits: Option<crate::lab::Limits>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    /// 52.6: the MCP token that owns an agent-made lab account. Not an HTTP
+    /// field: the owner is set by the tool that creates the account, so the
+    /// row is never briefly ownerless and never unmetered.
+    #[serde(skip)]
+    pub lab_owner: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -224,6 +333,43 @@ pub struct PatchBody {
     /// `POST /api/accounts/:id/test` returned (50.1/50.2).
     #[serde(default)]
     pub login: Option<String>,
+    /// The lab model (52.1); omitted fields keep the stored value.
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub goal: Option<String>,
+    #[serde(default)]
+    pub hypothesis: Option<String>,
+    #[serde(default)]
+    pub leverage: Option<f64>,
+    #[serde(default)]
+    pub cost_model: Option<crate::lab::CostModel>,
+    /// The cost profile of 56.2; omitted keeps, `""` goes back to the
+    /// account's own `costModel`.
+    #[serde(default)]
+    pub cost_profile: Option<String>,
+    #[serde(default)]
+    pub limits: Option<crate::lab::Limits>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    /// The route (66.5): omitted keeps the stored one, `""` puts the global
+    /// default back, `"direct"` or a profile id picks one. A live account's
+    /// change needs `pin`.
+    #[serde(default)]
+    pub proxy_id: Option<String>,
+    /// May the account go direct when its proxy fails (66.4)? A live account's
+    /// change needs `pin` too.
+    #[serde(default)]
+    pub fallback_direct: Option<bool>,
+    #[serde(default)]
+    pub pin: Option<String>,
+    /// 52.6: the MCP token that owns an agent-made lab account. Not an HTTP
+    /// field: the owner is set by the tool that creates the account, so the
+    /// row is never briefly ownerless and never unmetered.
+    #[serde(skip)]
+    pub lab_owner: Option<String>,
 }
 
 fn bad(message: impl Into<String>) -> ApiError {
@@ -240,6 +386,36 @@ fn validate(label: &str, platform: &str, mode: &str) -> Result<(), ApiError> {
     if !MODES.contains(&mode) {
         return Err(bad("`mode` must be demo, live or prop"));
     }
+    Ok(())
+}
+
+/// The lab model's own guard (52.1): a fixed kind and status, a sane leverage,
+/// and a cost/limit object that parses to what the fills and the order guard
+/// will read.
+fn check_lab(
+    leverage: f64,
+    cost: &crate::lab::CostModel,
+    limits: &crate::lab::Limits,
+    kind: &str,
+    status: &str,
+) -> Result<(), ApiError> {
+    if !crate::lab::KINDS.contains(&kind) {
+        return Err(bad(format!(
+            "`kind` must be one of {}, not {kind:?}",
+            crate::lab::KINDS.join(", ")
+        )));
+    }
+    if !crate::lab::STATUSES.contains(&status) {
+        return Err(bad(format!(
+            "`status` must be one of {}, not {status:?}",
+            crate::lab::STATUSES.join(", ")
+        )));
+    }
+    if !leverage.is_finite() || leverage < 0.0 {
+        return Err(bad("`leverage` must be zero or positive"));
+    }
+    cost.check().map_err(bad)?;
+    limits.check().map_err(bad)?;
     Ok(())
 }
 
@@ -274,11 +450,12 @@ fn new_id() -> String {
 }
 
 async fn fetch(pool: &SqlitePool, id: &str) -> Result<Option<StoredAccount>, ApiError> {
-    let row: Option<Row> = sqlx::query_as(&format!("SELECT {COLUMNS} FROM accounts WHERE id = ?"))
-        .bind(id)
-        .fetch_optional(pool)
-        .await
-        .map_err(ApiError::internal)?;
+    let row: Option<AccountRow> =
+        sqlx::query_as(&format!("SELECT {COLUMNS} FROM accounts WHERE id = ?"))
+            .bind(id)
+            .fetch_optional(pool)
+            .await
+            .map_err(ApiError::internal)?;
     Ok(row.map(stored))
 }
 
@@ -289,15 +466,17 @@ pub(crate) async fn require(pool: &SqlitePool, id: &str) -> Result<StoredAccount
 }
 
 pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<AccountView>>, ApiError> {
-    let rows: Vec<Row> = sqlx::query_as(&format!(
+    let rows: Vec<AccountRow> = sqlx::query_as(&format!(
         "SELECT {COLUMNS} FROM accounts ORDER BY created_at, id"
     ))
     .fetch_all(&state.pool)
     .await
     .map_err(ApiError::internal)?;
+    // One read of the defaults and every profile name for the whole page.
+    let labels = crate::net::labels(&state).await;
     let mut views = Vec::with_capacity(rows.len());
     for row in rows {
-        views.push(view(&state, stored(row)).await);
+        views.push(view_with(&state, stored(row), &labels).await);
     }
     Ok(Json(views))
 }
@@ -384,8 +563,19 @@ pub(crate) async fn credential_fields(
 
 /// A row plus what only its secret knows (50.1). The secret is read on the
 /// server and never leaves it: the view carries `hasSecret` and metadata.
-async fn view(state: &AppState, account: StoredAccount) -> AccountView {
+pub(crate) async fn view(state: &AppState, account: StoredAccount) -> AccountView {
+    let labels = crate::net::labels(state).await;
+    view_with(state, account, &labels).await
+}
+
+/// The same with the proxy names already read (a list pass reads them once).
+pub(crate) async fn view_with(
+    state: &AppState,
+    account: StoredAccount,
+    labels: &crate::net::Labels,
+) -> AccountView {
     let mut view = AccountView::from(account.clone());
+    (view.proxy_name, view.proxy_used) = crate::net::describe(labels, view.proxy_id.as_deref());
     if account.platform != "ctrader" {
         return view;
     }
@@ -438,6 +628,121 @@ pub(crate) async fn store_fields(
     Ok(())
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BalanceBody {
+    /// `deposit`, `withdraw` (or `withdrawal`) or `reset`.
+    pub kind: String,
+    pub amount: f64,
+}
+
+/// `POST /api/accounts/:id/balance` (52.2): a deposit, a withdrawal or a
+/// reset. Each is a row of the equity record, and a reset opens a new period.
+pub async fn balance(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+    Path(id): Path<String>,
+    Json(body): Json<BalanceBody>,
+) -> Result<Json<AccountView>, ApiError> {
+    let account = require(&state.pool, &id).await?;
+    if account.platform != "paper" {
+        return Err(bad("only a paper account has a lab balance"));
+    }
+    if account.status == "finished" {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "account_finished",
+            "the account is finished: its balance is part of its report",
+        ));
+    }
+    if !body.amount.is_finite() || body.amount <= 0.0 {
+        return Err(bad("`amount` must be positive"));
+    }
+    let kind = match body.kind.as_str() {
+        "deposit" => "deposit",
+        "withdraw" | "withdrawal" => "withdrawal",
+        "reset" => "reset",
+        other => return Err(bad(format!("unknown balance kind {other:?}"))),
+    };
+
+    let store = BrokerStore::new(state.pool.clone());
+    let cell = state.paper().broker(&store, &id).await?;
+    // The lock covers the write: a concurrent place that snapshotted the old
+    // book must not save after the reset and undo it in `paper_broker`.
+    let mut broker = cell.lock().await;
+    match kind {
+        "reset" => broker
+            .reset(body.amount)
+            .map_err(crate::trading_api::broker_error)?,
+        "withdrawal" => {
+            let current = broker
+                .balance(&id)
+                .map(|balance| balance.balance)
+                .unwrap_or_default();
+            if body.amount > current {
+                return Err(bad("the withdrawal is larger than the balance"));
+            }
+        }
+        _ => {}
+    }
+    if kind != "reset" {
+        let delta = if kind == "deposit" {
+            body.amount
+        } else {
+            -body.amount
+        };
+        broker.adjust_balance(delta);
+    }
+    let balance = broker
+        .balance(&id)
+        .ok_or_else(|| bad("no such paper broker"))?;
+    let period = account.period + i64::from(kind == "reset");
+
+    // One transaction: the book, the period and the row land together, so a
+    // crash cannot leave a bumped period with no `reset` row (or the reverse).
+    let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
+    store
+        .save_in(&mut tx, &id, &broker)
+        .await
+        .map_err(ApiError::internal)?;
+    if kind == "reset" {
+        sqlx::query("UPDATE accounts SET period = period + 1 WHERE id = ?")
+            .bind(&id)
+            .execute(&mut *tx)
+            .await
+            .map_err(ApiError::internal)?;
+    }
+    sqlx::query(
+        "INSERT INTO lab_equity (account_id, ts, period, kind, balance, equity) \
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(now_seconds())
+    .bind(period)
+    .bind(kind)
+    .bind(balance.balance)
+    .bind(balance.equity)
+    .execute(&mut *tx)
+    .await
+    .map_err(ApiError::internal)?;
+    tx.commit().await.map_err(ApiError::internal)?;
+    drop(broker);
+
+    log(
+        &state,
+        auth.as_ref().map(|Extension(info)| info),
+        "account.balance",
+        &id,
+        json!({ "kind": kind, "amount": body.amount }),
+        "ok",
+    )
+    .await;
+    state.resource_changed(crate::mcp_resources::account_uri(&id));
+    state.resource_changed(crate::mcp_resources::equity_uri(&id));
+    let updated = require(&state.pool, &id).await?;
+    Ok(Json(view(&state, updated).await))
+}
+
 pub async fn create(
     State(state): State<AppState>,
     auth: Option<Extension<AuthInfo>>,
@@ -462,9 +767,17 @@ pub async fn create(
     };
 
     let id = new_id();
+    let cost_model = body.cost_model.clone().unwrap_or_default();
+    let cost_profile =
+        crate::costs::check_profile(&state, body.cost_profile.as_deref().unwrap_or("")).await?;
+    let limits = body.limits.clone().unwrap_or_default();
+    let kind = body.kind.clone().unwrap_or_else(|| "human".to_owned());
+    let status = body.status.clone().unwrap_or_else(|| "active".to_owned());
+    check_lab(body.leverage, &cost_model, &limits, &kind, &status)?;
+
     // Validate and build the broker before the account row exists, so a bad
     // starting balance or accounting mode leaves nothing behind.
-    let broker = paper
+    let mut broker = paper
         .then(|| {
             paper_broker(
                 &id,
@@ -475,11 +788,16 @@ pub async fn create(
             )
         })
         .transpose()?;
+    if let Some(broker) = broker.as_mut() {
+        broker.set_costs(cost_model.clone());
+    }
 
     let tags = serde_json::to_string(&body.tags).expect("tags serialise");
     sqlx::query(
         "INSERT INTO accounts (id, label, platform, mode, group_name, tags, policy_note, \
-         secret_id, trading_enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         secret_id, trading_enabled, created_at, description, goal, hypothesis, leverage, \
+         cost_model, cost_profile, limits, kind, status, lab_owner) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(body.label.trim())
@@ -491,6 +809,16 @@ pub async fn create(
     .bind(&secret_id)
     .bind(i64::from(trading_enabled))
     .bind(now_seconds())
+    .bind(&body.description)
+    .bind(&body.goal)
+    .bind(&body.hypothesis)
+    .bind(body.leverage)
+    .bind(serde_json::to_string(&cost_model).expect("cost model serialises"))
+    .bind(&cost_profile)
+    .bind(serde_json::to_string(&limits).expect("limits serialise"))
+    .bind(&kind)
+    .bind(&status)
+    .bind(&body.lab_owner)
     .execute(&state.pool)
     .await
     .map_err(ApiError::internal)?;
@@ -510,10 +838,17 @@ pub async fn create(
         auth.as_ref().map(|Extension(info)| info),
         "account.create",
         &id,
-        json!({ "label": body.label, "platform": body.platform, "mode": body.mode }),
+        json!({
+            "label": body.label,
+            "platform": body.platform,
+            "mode": body.mode,
+            "costProfile": cost_profile,
+        }),
         "ok",
     )
     .await;
+    state.resource_changed(crate::mcp_resources::account_uri(&id));
+    state.resource_list_changed();
     let created = require(&state.pool, &id).await?;
     Ok(Json(view(&state, created).await))
 }
@@ -521,10 +856,25 @@ pub async fn create(
 pub async fn patch(
     State(state): State<AppState>,
     auth: Option<Extension<AuthInfo>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Path(id): Path<String>,
     Json(body): Json<PatchBody>,
 ) -> Result<Json<AccountView>, ApiError> {
     let current = require(&state.pool, &id).await?;
+    if current.status == "finished" {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "account_finished",
+            "the account is finished and read-only",
+        ));
+    }
+    // 56.2: the cost numbers an account reports are the owner's decision. A
+    // bearer token is an agent whose result those numbers move, so setting
+    // them (either field) needs the same password session as a route.
+    if body.cost_profile.is_some() || body.cost_model.is_some() {
+        crate::costs::session_only(auth.as_ref().map(|Extension(info)| info))?;
+    }
     // The broker an account runs is fixed at creation: changing it here would
     // swap the adapter under existing positions, and would let a label decide
     // the trade guard.
@@ -542,6 +892,53 @@ pub async fn patch(
     validate(&label, &platform, &mode)?;
     live_guard(&mode, trading_enabled, body.confirm_live)?;
 
+    // 66.5: the route is the one field of an account that decides where money
+    // leaves from. A bearer token may trade, it may not move a live account to
+    // another exit address: that is the owner at the keyboard, with the PIN.
+    // A credential swap under an existing route is the two-step form of the
+    // same thing: set the route while the account looks simulated, then point
+    // it at a live pair. Gate it as a route change too.
+    let route_change = body.proxy_id.is_some()
+        || body.fallback_direct.is_some()
+        || (body.credential.is_some() && (current.proxy_id.is_some() || current.fallback_direct));
+    if route_change {
+        crate::proxies::session_only(auth.as_ref().map(|Extension(info)| info))?;
+        // A patch that swaps the credential in the same request could turn a
+        // demo pair into a live one, so `simulated` cannot be believed: gate it.
+        let simulated = body.credential.is_none()
+            && crate::trading_api::simulated(&state, &platform, &id, current.secret_id.as_deref())
+                .await?;
+        if !simulated {
+            let Some(pin) = body.pin.clone() else {
+                return Err(ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "pin_required",
+                    "a live account's route needs the PIN",
+                ));
+            };
+            let ip = crate::auth::request_ip(addr.ip(), &headers, &state.trusted_proxies);
+            if let Err(error) = crate::trading::check_pin(&state, ip, pin).await {
+                // A guess against a route change leaves a trace even though
+                // the row was not touched (66.5).
+                log(
+                    &state,
+                    auth.as_ref().map(|Extension(info)| info),
+                    "account.route_denied",
+                    &id,
+                    json!({ "proxyId": body.proxy_id }),
+                    "denied",
+                )
+                .await;
+                return Err(error);
+            }
+        }
+    }
+    let proxy_id = match body.proxy_id.as_deref() {
+        Some(value) => crate::sources::check_proxy(&state, Some(value)).await?,
+        None => current.proxy_id.clone(),
+    };
+    let fallback_direct = body.fallback_direct.unwrap_or(current.fallback_direct);
+
     let mut secret_id = current.secret_id.clone();
     let mut replaced = None;
     if let Some(credential) = body.credential.as_ref() {
@@ -553,10 +950,31 @@ pub async fn patch(
         replaced = secret_id.replace(fresh);
     }
     let tags = serde_json::to_string(&body.tags.unwrap_or(current.tags)).expect("tags serialise");
+    let description = body.description.unwrap_or(current.description);
+    let goal = body.goal.unwrap_or(current.goal);
+    let hypothesis = body.hypothesis.unwrap_or(current.hypothesis);
+    let leverage = body.leverage.unwrap_or(current.leverage);
+    let cost_model_changed = body.cost_model.is_some();
+    let cost_model = body.cost_model.unwrap_or(current.cost_model);
+    let cost_profile = match body.cost_profile {
+        Some(value) => crate::costs::check_profile(&state, &value).await?,
+        None => current.cost_profile.clone(),
+    };
+    if platform != "paper" && !cost_profile.is_empty() {
+        return Err(bad(
+            "`costProfile` applies to a paper account: a live account's costs are its broker's",
+        ));
+    }
+    let limits = body.limits.unwrap_or(current.limits);
+    let kind = body.kind.unwrap_or(current.kind);
+    let status = body.status.unwrap_or(current.status);
+    check_lab(leverage, &cost_model, &limits, &kind, &status)?;
 
     sqlx::query(
         "UPDATE accounts SET label = ?, platform = ?, mode = ?, group_name = ?, tags = ?, \
-         policy_note = ?, secret_id = ?, trading_enabled = ? WHERE id = ?",
+         policy_note = ?, secret_id = ?, trading_enabled = ?, description = ?, goal = ?, \
+         hypothesis = ?, leverage = ?, cost_model = ?, cost_profile = ?, limits = ?, \
+         kind = ?, status = ?, proxy_id = ?, fallback_direct = ? WHERE id = ?",
     )
     .bind(label.trim())
     .bind(platform.trim())
@@ -566,10 +984,30 @@ pub async fn patch(
     .bind(body.policy_note.unwrap_or(current.policy_note))
     .bind(&secret_id)
     .bind(i64::from(trading_enabled))
+    .bind(&description)
+    .bind(&goal)
+    .bind(&hypothesis)
+    .bind(leverage)
+    .bind(serde_json::to_string(&cost_model).expect("cost model serialises"))
+    .bind(&cost_profile)
+    .bind(serde_json::to_string(&limits).expect("limits serialise"))
+    .bind(&kind)
+    .bind(&status)
+    .bind(&proxy_id)
+    .bind(i64::from(fallback_direct))
     .bind(&id)
     .execute(&state.pool)
     .await
     .map_err(ApiError::internal)?;
+
+    // A live broker keeps the old costs until it is told (52.3); the row is
+    // the source of truth on the next load either way.
+    if platform == "paper" {
+        let store = BrokerStore::new(state.pool.clone());
+        if let Ok(cell) = state.paper().broker(&store, &id).await {
+            cell.lock().await.set_costs(cost_model.clone());
+        }
+    }
 
     // Only after the row points at the new secret: a crash between the two
     // leaves an orphan, never a dangling pointer.
@@ -598,10 +1036,18 @@ pub async fn patch(
             "mode": mode,
             "tradingEnabled": trading_enabled,
             "credentialReplaced": body.credential.is_some(),
+            // The route the account left through after this change; never a
+            // password or the PIN (66.5).
+            "proxyId": proxy_id,
+            "fallbackDirect": fallback_direct,
+            "costProfile": cost_profile,
+            "costModelChanged": cost_model_changed,
         }),
         "ok",
     )
     .await;
+    state.resource_changed(crate::mcp_resources::account_uri(&id));
+    state.resource_changed(crate::mcp_resources::equity_uri(&id));
     let updated = require(&state.pool, &id).await?;
     Ok(Json(view(&state, updated).await))
 }
@@ -612,6 +1058,27 @@ pub async fn remove(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let account = require(&state.pool, &id).await?;
+    if account.status == "finished" {
+        // The finished row is the report: its note and equity record cascade
+        // away with it, so deleting one is not a normal account operation.
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "account_finished",
+            "the account is finished: its report is kept",
+        ));
+    }
+    // 51.6: the agent rows and drafts of a deleted account go with it, so no
+    // mode survives for an account id that no longer exists.
+    for statement in [
+        "DELETE FROM agent_modes WHERE account_id = ?",
+        "DELETE FROM order_drafts WHERE account_id = ?",
+    ] {
+        sqlx::query(statement)
+            .bind(&id)
+            .execute(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
+    }
     sqlx::query("DELETE FROM accounts WHERE id = ?")
         .bind(&id)
         .execute(&state.pool)
@@ -629,6 +1096,8 @@ pub async fn remove(
         "ok",
     )
     .await;
+    state.resource_changed(crate::mcp_resources::account_uri(&id));
+    state.resource_list_changed();
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -796,7 +1265,8 @@ async fn ctrader_test(
         })
     });
 
-    let result = match ctrader::authorize(&url, &credentials, Some(save)).await {
+    let route = crate::net::route(&state, Some(&account.id)).await;
+    let result = match ctrader::authorize(&url, &credentials, Some(save), &route).await {
         Ok(session) => {
             // What the handshake learned: the pick, the pair, the expiry and
             // the time it last worked.

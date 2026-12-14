@@ -22,7 +22,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::SqlitePool;
 
-use crate::{audit, auth::ApiError, auth::AuthInfo, now_seconds, AppState};
+use crate::{
+    audit,
+    auth::{ApiError, AuthInfo},
+    now_seconds,
+    source::{SourceId, VenueSymbol},
+    AppState,
+};
 
 /// One input of a kind. `secret` fields are masked in the UI and never
 /// returned; `required` fields must be present when a row is created.
@@ -133,12 +139,49 @@ pub const KINDS: &[Kind] = &[
     },
     Kind {
         id: "ctrader",
-        label: "cTrader (Pepperstone)",
+        label: "cTrader",
         fields: CTRADER_FIELDS,
         environments: &["demo", "live"],
         help: "Read-only quotes and candles from a cTrader Open API account.",
     },
 ];
+
+/// A label as one symbol segment (50.8): lowercase, letters and digits kept,
+/// every run of anything else becomes a single `-`. A free-text label such as
+/// "Pepperstone demo / 1" has to fit in `ctrader.pepperstone-demo-1:EURUSD`.
+pub fn slug(label: &str) -> String {
+    let mut out = String::with_capacity(label.len());
+    let mut dash = false;
+    for character in label.chars() {
+        if character.is_ascii_alphanumeric() {
+            out.push(character.to_ascii_lowercase());
+            dash = false;
+        } else if !out.is_empty() && !dash {
+            out.push('-');
+            dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
+}
+
+/// The prefix the symbols of one row carry (50.1, 50.8). The first row of a
+/// kind is `ctrader:` — the name the roadmap, the smoke script and the owner's
+/// templates already use — and every later row is `ctrader.<label>:` so two
+/// accounts of one broker cannot collide.
+pub fn namespace(rows: &[SourceRow], row: &SourceRow) -> String {
+    let earlier = rows
+        .iter()
+        .take_while(|candidate| candidate.id != row.id)
+        .any(|candidate| candidate.kind == row.kind);
+    if earlier {
+        format!("{}.{}:", row.kind, slug(&row.label))
+    } else {
+        format!("{}:", row.kind)
+    }
+}
 
 pub fn kind(id: &str) -> Option<&'static Kind> {
     KINDS.iter().find(|kind| kind.id == id)
@@ -158,9 +201,20 @@ pub struct SourceRow {
     pub secret_id: Option<String>,
     pub status: String,
     pub updated_at: i64,
+    /// Terminal ids (`ctrader:EURUSD`); empty means the kind's defaults (50.9).
+    pub symbols: Vec<String>,
+    /// `None` takes the global default, `"direct"` no proxy, else a proxy id
+    /// (66.2).
+    pub proxy_id: Option<String>,
+    /// The class of the last proxy failure (`connect`, `auth`, …), empty when
+    /// the status is not `proxy_error` (66.4).
+    pub status_detail: String,
+    /// This row may go direct when its proxy fails. Off unless set (66.4).
+    pub fallback_direct: bool,
 }
 
-const COLUMNS: &str = "id, kind, label, environment, enabled, secret_id, status, updated_at";
+const COLUMNS: &str = "id, kind, label, environment, enabled, secret_id, status, updated_at, \
+     symbols, proxy_id, status_detail, fallback_direct";
 
 /// The single current user (50.7).
 ///
@@ -185,10 +239,27 @@ type Row = (
     Option<String>,
     String,
     i64,
+    String,
+    Option<String>,
+    String,
+    i64,
 );
 
 fn row(values: Row) -> SourceRow {
-    let (id, kind, label, environment, enabled, secret_id, status, updated_at) = values;
+    let (
+        id,
+        kind,
+        label,
+        environment,
+        enabled,
+        secret_id,
+        status,
+        updated_at,
+        symbols,
+        proxy_id,
+        status_detail,
+        fallback_direct,
+    ) = values;
     SourceRow {
         id,
         kind,
@@ -198,6 +269,10 @@ fn row(values: Row) -> SourceRow {
         secret_id,
         status,
         updated_at,
+        symbols: serde_json::from_str(&symbols).unwrap_or_default(),
+        proxy_id,
+        status_detail,
+        fallback_direct: fallback_direct != 0,
     }
 }
 
@@ -250,8 +325,8 @@ pub async fn set_status(
     status: &str,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "UPDATE sources SET status = ?, updated_at = ? \
-         WHERE owner = ? AND id = ? AND status <> ?",
+        "UPDATE sources SET status = ?, status_detail = '', updated_at = ? \
+         WHERE owner = ? AND id = ? AND (status <> ? OR status_detail <> '')",
     )
     .bind(status)
     .bind(now_seconds())
@@ -261,6 +336,25 @@ pub async fn set_status(
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// A dial that never reached the venue: `proxy_error` plus the class, so the
+/// row says why it is down and never looks like a venue fault (66.4).
+pub async fn report_proxy_failure(pool: &SqlitePool, owner: &str, id: &str, class: &str) {
+    if let Err(error) = sqlx::query(
+        "UPDATE sources SET status = 'proxy_error', status_detail = ?, updated_at = ? \
+         WHERE owner = ? AND id = ? AND (status <> 'proxy_error' OR status_detail <> ?)",
+    )
+    .bind(class)
+    .bind(now_seconds())
+    .bind(owner)
+    .bind(id)
+    .bind(class)
+    .execute(pool)
+    .await
+    {
+        tracing::warn!(%error, "the proxy status could not be written");
+    }
 }
 
 /// [`set_status`] for a task that has no caller to return an error to.
@@ -297,6 +391,69 @@ pub fn field<'a>(fields: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     fields.get(key).and_then(Value::as_str).map(str::trim)
 }
 
+/// Rewrite one row's encrypted credential (31.2). The whole field object is
+/// replaced, so a refresh keeps the client id, secret and login the form wrote
+/// and only swaps the pair. The old secret row is deleted; a failure to delete
+/// is logged, not fatal — the fresh one is already in place.
+async fn store_fields(
+    state: &AppState,
+    owner: &str,
+    id: &str,
+    fields: Map<String, Value>,
+) -> Result<(), String> {
+    let store = state
+        .secrets()
+        .ok_or_else(|| "the secret store is not configured (OCD_MASTER_KEY_FILE)".to_owned())?;
+    let current = one(&state.pool, owner, id)
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "the source row is gone".to_owned())?;
+    let fresh = store
+        .put(&Value::Object(fields).to_string())
+        .await
+        .map_err(|error| error.to_string())?;
+    sqlx::query("UPDATE sources SET secret_id = ?, updated_at = ? WHERE owner = ? AND id = ?")
+        .bind(&fresh)
+        .bind(now_seconds())
+        .bind(owner)
+        .bind(id)
+        .execute(&state.pool)
+        .await
+        .map_err(|error| error.to_string())?;
+    if let Some(old) = current.secret_id {
+        if let Err(error) = store.delete(&old).await {
+            tracing::warn!(%error, "the replaced source secret could not be deleted");
+        }
+    }
+    Ok(())
+}
+
+/// The refresh callback of one row: the new pair is written into the row's
+/// secret **before** the caller uses it, because the old pair is already dead
+/// on the server (docs/CTRADER.md → token refresh).
+pub fn token_saver(state: AppState, owner: String, id: String) -> crate::ctrader::SaveTokens {
+    std::sync::Arc::new(move |tokens, expires_at| {
+        let state = state.clone();
+        let owner = owner.clone();
+        let id = id.clone();
+        Box::pin(async move {
+            let current = one(&state.pool, &owner, &id)
+                .await
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "the source row is gone".to_owned())?;
+            let mut fields = credential(&state, &current)
+                .await?
+                .ok_or_else(|| "the source has no credential to update".to_owned())?;
+            fields.insert("access_token".to_owned(), json!(tokens.access_token));
+            fields.insert("refresh_token".to_owned(), json!(tokens.refresh_token));
+            if let Some(expires_at) = expires_at {
+                fields.insert("expires_at".to_owned(), json!(expires_at));
+            }
+            store_fields(&state, &owner, &id, fields).await
+        })
+    })
+}
+
 /// The wire shape: no `secret_id`, only whether one exists.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -309,6 +466,22 @@ pub struct SourceView {
     pub status: String,
     pub has_secret: bool,
     pub updated_at: i64,
+    /// Empty means the kind's defaults (50.9); otherwise the row's own set.
+    pub symbols: Vec<String>,
+    /// The proxy this row leaves through (66.2): `null` is the global default.
+    pub proxy_id: Option<String>,
+    /// Server seconds of the newest tick on this row's namespace (53.5);
+    /// `None` means none since the process started.
+    pub last_tick: Option<i64>,
+    /// The class of the last proxy failure when `status` is `proxy_error`
+    /// (66.4); empty otherwise.
+    pub status_detail: String,
+    /// This row may go direct when its proxy fails (66.4). Off by default.
+    pub fallback_direct: bool,
+    /// How the row leaves, in words for the Sources page (66.4).
+    pub proxy_name: String,
+    /// The profile it actually uses; `None` for a direct route.
+    pub proxy_used: Option<String>,
 }
 
 impl From<SourceRow> for SourceView {
@@ -322,8 +495,30 @@ impl From<SourceRow> for SourceView {
             status: row.status,
             has_secret: row.secret_id.is_some(),
             updated_at: row.updated_at,
+            symbols: row.symbols,
+            proxy_id: row.proxy_id,
+            last_tick: None,
+            status_detail: row.status_detail,
+            fallback_direct: row.fallback_direct,
+            proxy_name: String::new(),
+            proxy_used: None,
         }
     }
+}
+
+/// One row as the Sources page reads it: the stored fields plus what only the
+/// running process knows (last tick, the route it resolves to).
+pub async fn view(state: &AppState, row: SourceRow) -> SourceView {
+    let labels = crate::net::labels(state).await;
+    view_with(state, row, &labels)
+}
+
+/// The same with the proxy names already read (a list pass reads them once).
+pub fn view_with(state: &AppState, row: SourceRow, labels: &crate::net::Labels) -> SourceView {
+    let mut view = SourceView::from(row);
+    view.last_tick = state.last_tick(&view.id);
+    (view.proxy_name, view.proxy_used) = crate::net::describe(labels, view.proxy_id.as_deref());
+    view
 }
 
 #[derive(Serialize)]
@@ -384,6 +579,16 @@ pub struct CreateBody {
     /// The kind's fields, by `Field::key`.
     #[serde(default)]
     pub fields: Option<Map<String, Value>>,
+    /// Terminal ids; empty means the kind's defaults (50.9).
+    #[serde(default)]
+    pub symbols: Option<Vec<String>>,
+    /// `null`/omitted takes the global default, `"direct"` no proxy, else a
+    /// proxy id (66.2).
+    #[serde(default)]
+    pub proxy_id: Option<String>,
+    /// May this row go direct when its proxy fails (66.4)? Off by default.
+    #[serde(default)]
+    pub fallback_direct: bool,
 }
 
 #[derive(Deserialize)]
@@ -398,10 +603,43 @@ pub struct PatchBody {
     /// Replaces every field: a form always sends the whole object.
     #[serde(default)]
     pub fields: Option<Map<String, Value>>,
+    /// Replaces the whole list (50.9). Omitted leaves it alone; `[]` puts the
+    /// kind's defaults back.
+    #[serde(default)]
+    pub symbols: Option<Vec<String>>,
+    /// Omitted leaves the route alone; `""` puts the global default back;
+    /// `"direct"` or a proxy id selects one (66.2).
+    #[serde(default)]
+    pub proxy_id: Option<String>,
+    /// Omitted keeps the setting; a trading account's switch needs the PIN
+    /// (66.4/66.5), which the accounts endpoint owns.
+    #[serde(default)]
+    pub fallback_direct: Option<bool>,
 }
 
 fn bad(message: impl Into<String>) -> ApiError {
     ApiError::new(StatusCode::BAD_REQUEST, "bad_request", message)
+}
+
+/// A row's route (66.2): `direct`, nothing, or a profile that exists. A typo
+/// is refused here, so a feed never starts on a route that cannot work.
+pub(crate) async fn check_proxy(
+    state: &AppState,
+    value: Option<&str>,
+) -> Result<Option<String>, ApiError> {
+    let Some(choice) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    if choice.eq_ignore_ascii_case(crate::net::DIRECT) {
+        return Ok(Some(crate::net::DIRECT.to_owned()));
+    }
+    let found = crate::proxies::one(&state.pool, &owner(), choice)
+        .await
+        .map_err(ApiError::internal)?;
+    match found {
+        Some(_) => Ok(Some(choice.to_owned())),
+        None => Err(bad(format!("`proxyId` names no proxy: {choice:?}"))),
+    }
 }
 
 fn new_id() -> String {
@@ -423,6 +661,148 @@ fn new_id() -> String {
 /// The field object a row may store: known keys only, no empty values, every
 /// required key present. An unknown key is refused by name so the form and the
 /// declaration cannot drift.
+/// The feed ids one kind can serve: a single row may cover two markets
+/// (`binance` is spot and perp), and its symbol list may name either.
+fn source_ids(kind: &str) -> &'static [SourceId] {
+    match kind {
+        "oanda" => &[SourceId::Oanda],
+        "binance" => &[SourceId::BinanceSpot, SourceId::BinancePerp],
+        "bybit" => &[SourceId::BybitSpot, SourceId::BybitLinear],
+        "ctrader" => &[SourceId::Ctrader],
+        _ => &[],
+    }
+}
+
+/// Every terminal id the kind's venues have listed, or `None` until at least
+/// one list has landed: a save before the first fetch must not be refused for
+/// lack of a list the server has not seen yet.
+fn known_symbols(state: &AppState, kind: &str) -> Option<Vec<String>> {
+    let sources = source_ids(kind);
+    if sources.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut known = Vec::new();
+    let mut any = false;
+    for source in sources {
+        if let Some(list) = state.interest().cached_instruments(*source) {
+            any = true;
+            for instrument in list {
+                known.push(match *source {
+                    SourceId::Oanda => crate::oanda::from_instrument(&instrument.name),
+                    other => VenueSymbol {
+                        source: other,
+                        symbol: instrument.name.clone(),
+                    }
+                    .format(),
+                });
+            }
+        }
+    }
+    any.then_some(known)
+}
+
+/// Levenshtein distance, two rows: only used to suggest names for a typo.
+fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut previous: Vec<usize> = (0..=b.len()).collect();
+    for (row, left) in a.chars().enumerate() {
+        let mut current = vec![row + 1];
+        for (column, right) in b.iter().enumerate() {
+            let replace = previous[column] + usize::from(left != *right);
+            current.push(
+                replace
+                    .min(previous[column + 1] + 1)
+                    .min(current[column] + 1),
+            );
+        }
+        previous = current;
+    }
+    previous[b.len()]
+}
+
+fn nearest(wanted: &str, known: &[String]) -> Vec<String> {
+    let mut scored: Vec<(usize, String)> = known
+        .iter()
+        .map(|candidate| {
+            (
+                distance(
+                    &wanted.to_ascii_uppercase(),
+                    &candidate.to_ascii_uppercase(),
+                ),
+                candidate.clone(),
+            )
+        })
+        .collect();
+    scored.sort();
+    scored.dedup_by(|left, right| left.1 == right.1);
+    scored.into_iter().take(3).map(|(_, name)| name).collect()
+}
+
+/// Normalize and check a row's symbol list (50.9). `None` and an empty list
+/// are both "the kind's defaults". A name the venue lists is stored in its
+/// canonical form; a typo is refused with the nearest names, and an id from
+/// another venue is refused with the venue's prefix.
+fn check_symbols(
+    state: &AppState,
+    kind: &Kind,
+    symbols: Option<&[String]>,
+) -> Result<Vec<String>, ApiError> {
+    let Some(entries) = symbols else {
+        return Ok(Vec::new());
+    };
+    // A settings list is hand-written; a 2 MB body of symbols would only pay
+    // the nearest-name search. Cap before the loop, not inside it.
+    if entries.len() > 200 {
+        return Err(bad(format!(
+            "a symbol list holds at most 200 names, not {}",
+            entries.len()
+        )));
+    }
+    let allowed = source_ids(kind.id);
+    let known = known_symbols(state, kind.id);
+    let mut cleaned: Vec<String> = Vec::new();
+    for entry in entries {
+        let text = entry.trim();
+        if text.is_empty() {
+            continue;
+        }
+        if text.len() > 40 {
+            return Err(bad(format!("{text:?} is too long to be a symbol")));
+        }
+        let parsed = VenueSymbol::parse(text)
+            .map_err(|error| bad(format!("{text:?} is not a symbol: {error}")))?;
+        if !allowed.contains(&parsed.source) {
+            return Err(bad(format!(
+                "{text:?} is not a symbol of {}; use {}",
+                kind.id,
+                allowed
+                    .iter()
+                    .map(|source| format!("{}:SYMBOL", source.venue()))
+                    .collect::<Vec<_>>()
+                    .join(" or ")
+            )));
+        }
+        let id = parsed.format();
+        if let Some(known) = &known {
+            if !known
+                .iter()
+                .any(|candidate| candidate.eq_ignore_ascii_case(&id))
+            {
+                let close = nearest(&id, known);
+                return Err(bad(format!(
+                    "{id} is not listed by {}; nearest: {}",
+                    kind.id,
+                    close.join(", ")
+                )));
+            }
+        }
+        if !cleaned.iter().any(|seen| seen.eq_ignore_ascii_case(&id)) {
+            cleaned.push(id);
+        }
+    }
+    Ok(cleaned)
+}
+
 fn check_fields(
     kind: &Kind,
     fields: Option<&Map<String, Value>>,
@@ -504,7 +884,13 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<SourceView>>
     let rows = rows(&state.pool, &owner())
         .await
         .map_err(ApiError::internal)?;
-    Ok(Json(rows.into_iter().map(SourceView::from).collect()))
+    // One read of the defaults and the profile names for the whole page.
+    let labels = crate::net::labels(&state).await;
+    let views: Vec<SourceView> = rows
+        .into_iter()
+        .map(|row| view_with(&state, row, &labels))
+        .collect();
+    Ok(Json(views))
 }
 
 /// `GET /api/sources/kinds`: the declarations the generic form renders.
@@ -525,6 +911,8 @@ pub async fn create(
     }
     let environment = check_environment(kind, &body.environment)?;
     let fields = check_fields(kind, body.fields.as_ref())?;
+    let symbols = check_symbols(&state, kind, body.symbols.as_deref())?;
+    let proxy_id = check_proxy(&state, body.proxy_id.as_deref()).await?;
     let secret_id = match fields.is_empty() {
         true => None,
         false => {
@@ -544,7 +932,8 @@ pub async fn create(
     let now = now_seconds();
     sqlx::query(
         "INSERT INTO sources (id, owner, kind, label, environment, enabled, secret_id, status, \
-         created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)",
+         symbols, proxy_id, fallback_direct, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(owner())
@@ -553,6 +942,9 @@ pub async fn create(
     .bind(&environment)
     .bind(i64::from(body.enabled.unwrap_or(true)))
     .bind(&secret_id)
+    .bind(serde_json::to_string(&symbols).unwrap_or_else(|_| "[]".to_owned()))
+    .bind(&proxy_id)
+    .bind(i64::from(body.fallback_direct))
     .bind(now)
     .bind(now)
     .execute(&state.pool)
@@ -578,7 +970,7 @@ pub async fn create(
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::internal("the source row vanished"))?;
-    Ok(Json(SourceView::from(created)))
+    Ok(Json(view(&state, created).await))
 }
 
 pub async fn patch(
@@ -603,6 +995,17 @@ pub async fn patch(
         kind,
         body.environment.as_deref().unwrap_or(&current.environment),
     )?;
+    let requested = body
+        .symbols
+        .as_deref()
+        .unwrap_or(current.symbols.as_slice());
+    let symbols = check_symbols(&state, kind, Some(requested))?;
+    let proxy_id = match body.proxy_id.as_deref() {
+        None => current.proxy_id.clone(),
+        Some("") => None,
+        Some(choice) => check_proxy(&state, Some(choice)).await?,
+    };
+    let fallback_direct = body.fallback_direct.unwrap_or(current.fallback_direct);
 
     let mut secret_id = current.secret_id.clone();
     let mut replaced = None;
@@ -624,12 +1027,16 @@ pub async fn patch(
 
     sqlx::query(
         "UPDATE sources SET label = ?, environment = ?, enabled = ?, secret_id = ?, \
-         updated_at = ? WHERE owner = ? AND id = ?",
+         symbols = ?, proxy_id = ?, fallback_direct = ?, updated_at = ? \
+         WHERE owner = ? AND id = ?",
     )
     .bind(label)
     .bind(&environment)
     .bind(i64::from(body.enabled.unwrap_or(current.enabled)))
     .bind(&secret_id)
+    .bind(serde_json::to_string(&symbols).unwrap_or_else(|_| "[]".to_owned()))
+    .bind(&proxy_id)
+    .bind(i64::from(fallback_direct))
     .bind(now_seconds())
     .bind(&owner)
     .bind(&id)
@@ -660,6 +1067,7 @@ pub async fn patch(
             "environment": environment,
             "enabled": body.enabled.unwrap_or(current.enabled),
             "fieldsReplaced": body.fields.is_some(),
+            "fallbackDirect": fallback_direct,
         }),
         "ok",
     )
@@ -668,7 +1076,7 @@ pub async fn patch(
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::internal("the source row vanished"))?;
-    Ok(Json(SourceView::from(updated)))
+    Ok(Json(view(&state, updated).await))
 }
 
 pub async fn remove(
@@ -709,18 +1117,58 @@ pub struct Probe {
     pub detail: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// What the row's `status` becomes; never part of the response.
+    #[serde(skip)]
+    pub status: &'static str,
+}
+
+impl Probe {
+    fn passed(detail: String) -> Self {
+        Self {
+            ok: true,
+            detail: Some(detail),
+            error: None,
+            status: "ok",
+        }
+    }
+
+    fn failed(error: String) -> Self {
+        Self {
+            ok: false,
+            detail: None,
+            error: Some(error),
+            status: "failed",
+        }
+    }
+
+    /// The refresh token is dead: the status says what the owner must do, and
+    /// the feed of 31.4 stops on it instead of reconnecting.
+    fn reauthorize(error: String) -> Self {
+        Self {
+            ok: false,
+            detail: None,
+            error: Some(error),
+            status: crate::ctrader::REAUTHORIZE_STATUS,
+        }
+    }
+}
+
+/// The status a failure the owner alone can fix puts on the row, or `None` for
+/// a failure a reconnect may cure. Read by the probe, the supervisor and the
+/// instrument refresh from the one wording in `ctrader::REAUTHORIZE_STATUS`.
+pub fn fatal_status(message: &str) -> Option<&'static str> {
+    message
+        .contains("re-authorize")
+        .then_some(crate::ctrader::REAUTHORIZE_STATUS)
 }
 
 /// A keyed kind answers its own reachability question; a public venue has
 /// nothing to test, so it says so instead of faking a call. The answer never
 /// repeats a field value — only the venue's own words.
-pub async fn probe(kind: &Kind, fields: &Map<String, Value>) -> Probe {
-    match kind.id {
-        "binance" | "bybit" => Probe {
-            ok: true,
-            detail: Some("public market data: no key to test".to_owned()),
-            error: None,
-        },
+pub async fn probe(state: &AppState, row: &SourceRow, fields: &Map<String, Value>) -> Probe {
+    let kind = row.kind.as_str();
+    match kind {
+        "binance" | "bybit" => Probe::passed("public market data: no key to test".to_owned()),
         "oanda" => {
             let credentials = crate::oanda::Credentials::new(
                 field(fields, "token").unwrap_or_default(),
@@ -731,27 +1179,42 @@ pub async fn probe(kind: &Kind, fields: &Map<String, Value>) -> Probe {
                 credentials.token(),
                 credentials.account(),
                 credentials.env(),
-            );
+            )
+            .with_route(crate::net::route(state, Some(&row.id)).await);
             let source = crate::source::OandaSource::new(client);
             match crate::source::MarketSource::instruments(&source).await {
-                Ok(list) => Probe {
-                    ok: true,
-                    detail: Some(format!("{} instruments", list.len())),
-                    error: None,
-                },
-                Err(error) => Probe {
-                    ok: false,
-                    detail: None,
-                    error: Some(error),
-                },
+                Ok(list) => Probe::passed(format!("{} instruments", list.len())),
+                Err(error) => Probe::failed(error),
             }
         }
-        // The cTrader handshake needs the client of 31.2/50.1.
-        other => Probe {
-            ok: false,
-            detail: None,
-            error: Some(format!("{other} has no connection test yet")),
-        },
+        "ctrader" => crate::sources::ctrader_probe(state, row, fields).await,
+        other => Probe::failed(format!("{other} has no connection test yet")),
+    }
+}
+
+/// The cTrader handshake (31.2) behind the Test button: app auth, the account
+/// list, the pick and the account auth. A refreshed pair is written into the
+/// row's secret before it is used, exactly like the account test of 50.1.
+async fn ctrader_probe(state: &AppState, row: &SourceRow, fields: &Map<String, Value>) -> Probe {
+    let mut fields = fields.clone();
+    // The registry keeps the environment in the row; the credential object
+    // carries it among its fields.
+    fields.insert("environment".to_owned(), json!(row.environment));
+    let credentials = match crate::ctrader::Credentials::from_fields(&fields) {
+        Ok(credentials) => credentials,
+        Err(error) => return Probe::failed(error),
+    };
+    let url = state.ctrader_url(credentials.environment);
+    let save = token_saver(state.clone(), owner(), row.id.clone());
+    let route = crate::net::route(state, Some(&row.id)).await;
+    match crate::ctrader::authorize(&url, &credentials, Some(save), &route).await {
+        Ok(session) => Probe::passed(format!(
+            "{} accounts, using {}",
+            session.accounts.len(),
+            session.account.trader_login
+        )),
+        Err(error) if error.is_reauthorize() => Probe::reauthorize(error.to_string()),
+        Err(error) => Probe::failed(error.to_string()),
     }
 }
 
@@ -772,15 +1235,18 @@ pub async fn test(
         .await
         .map_err(bad)?
         .unwrap_or_default();
-    let result = probe(kind, &fields).await;
-    sqlx::query("UPDATE sources SET status = ?, updated_at = ? WHERE owner = ? AND id = ?")
-        .bind(if result.ok { "ok" } else { "failed" })
-        .bind(now_seconds())
-        .bind(&owner)
-        .bind(&id)
-        .execute(&state.pool)
-        .await
-        .map_err(ApiError::internal)?;
+    let result = probe(&state, &current, &fields).await;
+    sqlx::query(
+        "UPDATE sources SET status = ?, status_detail = '', updated_at = ? \
+         WHERE owner = ? AND id = ?",
+    )
+    .bind(result.status)
+    .bind(now_seconds())
+    .bind(&owner)
+    .bind(&id)
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
     log(
         &state,
         auth.as_ref().map(|Extension(info)| info),
@@ -798,6 +1264,15 @@ pub async fn test(
 /// Every value is a secret and only the encrypted store may hold one, so with
 /// the store off nothing is imported and the marker is not written: the
 /// environment keeps working until a master key exists.
+/// One row the environment seeds: kind, label, environment, fields, symbols.
+type ImportedRow = (
+    &'static str,
+    String,
+    String,
+    Map<String, Value>,
+    Vec<String>,
+);
+
 pub async fn import_env(
     state: &AppState,
     lookup: impl Fn(&str) -> Option<String>,
@@ -816,7 +1291,7 @@ pub async fn import_env(
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
     };
-    let mut wanted: Vec<(&'static str, String, String, Map<String, Value>)> = Vec::new();
+    let mut wanted: Vec<ImportedRow> = Vec::new();
     let mut oanda = Map::new();
     if let Some(token) = get("OANDA_TOKEN") {
         oanda.insert("token".to_owned(), Value::String(token));
@@ -830,6 +1305,7 @@ pub async fn import_env(
             "OANDA".to_owned(),
             get("OANDA_ENV").unwrap_or_else(|| "practice".to_owned()),
             oanda,
+            Vec::new(),
         ));
     }
     let mut ctrader = Map::new();
@@ -845,20 +1321,38 @@ pub async fn import_env(
         }
     }
     if !ctrader.is_empty() {
+        // 50.9: the variable is the first-run seed of the row's symbol list;
+        // after the import the settings screen owns it, like every other key.
+        let symbols = get("OCD_CTRADER_SYMBOLS")
+            .map(|list| {
+                list.split(',')
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(|name| {
+                        VenueSymbol {
+                            source: SourceId::Ctrader,
+                            symbol: name.to_owned(),
+                        }
+                        .format()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         wanted.push((
             "ctrader",
             "cTrader".to_owned(),
             get("OCD_CTRADER_ENV").unwrap_or_else(|| "demo".to_owned()),
             ctrader,
+            symbols,
         ));
     }
     // Public venues have no variables but are rows all the same, so the screen
     // lists them and the feeds read their enabled flag.
     for (id, label) in [("binance", "Binance"), ("bybit", "Bybit")] {
-        wanted.push((id, label.to_owned(), String::new(), Map::new()));
+        wanted.push((id, label.to_owned(), String::new(), Map::new(), Vec::new()));
     }
 
-    let needs_store = wanted.iter().any(|(_, _, _, fields)| !fields.is_empty());
+    let needs_store = wanted.iter().any(|(_, _, _, fields, _)| !fields.is_empty());
     if needs_store && state.secrets().is_none() {
         tracing::warn!(
             "OCD_MASTER_KEY_FILE is not set: the environment variables are still the source of \
@@ -868,7 +1362,7 @@ pub async fn import_env(
     }
 
     let mut imported = 0;
-    for (kind_id, label, environment, fields) in wanted {
+    for (kind_id, label, environment, fields, symbols) in wanted {
         let kind = kind(kind_id).expect("declared kind");
         let environment = check_environment(kind, &environment).map_err(|error| {
             let (_, message, _) = error.parts();
@@ -889,8 +1383,8 @@ pub async fn import_env(
         let now = now_seconds();
         let written = sqlx::query(
             "INSERT OR IGNORE INTO sources (id, owner, kind, label, environment, enabled, \
-             secret_id, status, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, 1, ?, 'imported', ?, ?)",
+             secret_id, status, symbols, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, 1, ?, 'imported', ?, ?, ?)",
         )
         .bind(new_id())
         .bind(owner())
@@ -898,6 +1392,7 @@ pub async fn import_env(
         .bind(&label)
         .bind(&environment)
         .bind(&secret_id)
+        .bind(serde_json::to_string(&symbols).unwrap_or_else(|_| "[]".to_owned()))
         .bind(now)
         .bind(now)
         .execute(&state.pool)

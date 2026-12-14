@@ -181,6 +181,15 @@ impl ManagerState {
         }
     }
 
+    /// Would `candidate` be closer to profit than the live stop? A broker
+    /// stop never loosens, so no move is emitted unless it passes this.
+    fn stop_improves(&self, candidate: f64) -> bool {
+        match self.side {
+            PlanSide::Long => candidate > self.stop,
+            PlanSide::Short => candidate < self.stop,
+        }
+    }
+
     fn stop_hit(&self, price: f64) -> bool {
         match self.side {
             PlanSide::Long => price <= self.stop,
@@ -270,18 +279,24 @@ pub fn on_tick(state: &mut ManagerState, tick: &Tick) -> Vec<ManagerAction> {
         && !stop_blocked
         && state.reached(price, state.be.trigger_price)
     {
-        let key = state.next_key();
-        out.push(ManagerAction {
-            key: key.clone(),
-            action: Action::MoveStop {
+        if state.stop_improves(state.be.stop_price) {
+            let key = state.next_key();
+            out.push(ManagerAction {
+                key: key.clone(),
+                action: Action::MoveStop {
+                    price: state.be.stop_price,
+                },
+            });
+            state.pending = Some(PendingStop {
+                key,
                 price: state.be.stop_price,
-            },
-        });
-        state.pending = Some(PendingStop {
-            key,
-            price: state.be.stop_price,
-            reason: StopReason::Be,
-        });
+                reason: StopReason::Be,
+            });
+        } else {
+            // The trail already sits at or beyond breakeven: the BE intent is
+            // met, and moving to the BE price would loosen the stop (54.4).
+            state.be.done = true;
+        }
     }
 
     // Partials in plan order; a gap may fire more than one on the same tick.
@@ -352,11 +367,7 @@ pub fn on_tick(state: &mut ManagerState, tick: &Tick) -> Vec<ManagerAction> {
             PlanSide::Long => best - step_r * state.risk,
             PlanSide::Short => best + step_r * state.risk,
         };
-        let improves = match state.side {
-            PlanSide::Long => candidate > state.stop,
-            PlanSide::Short => candidate < state.stop,
-        };
-        if improves && !state.stop_manual && state.pending.is_none() {
+        if state.stop_improves(candidate) && !state.stop_manual && state.pending.is_none() {
             let key = state.next_key();
             out.push(ManagerAction {
                 key: key.clone(),

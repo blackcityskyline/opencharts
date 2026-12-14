@@ -1,5 +1,6 @@
 import { createOcdStorage, forgetMissing } from "../../examples/ocd-adapter/ocd-storage.ts";
 import { sessionExpired } from "./session.ts";
+import type { UiRequest } from "./ui-bridge.ts";
 
 /**
  * Keeps open charts in step with the `ocd` server.
@@ -16,6 +17,34 @@ import { sessionExpired } from "./session.ts";
 type KvListener = (key: string) => void;
 
 const listeners = new Set<KvListener>();
+
+/** A paper trade the server pushed: the account it belongs to, its event. */
+export interface OcdTrade {
+  account: string;
+  event: unknown;
+}
+
+type TradeListener = (trade: OcdTrade) => void;
+
+/** 51.9: the terminal's handler for `ui_*` requests, set by `UiBridge`. */
+let uiHandler: ((request: UiRequest) => Promise<unknown>) | null = null;
+
+export function setUiBridge(handler: ((request: UiRequest) => Promise<unknown>) | null): void {
+  uiHandler = handler;
+}
+
+
+
+const tradeListeners = new Set<TradeListener>();
+
+/**
+ * A `{"t":"trade"}` message on the same socket: the lab dashboard and the
+ * trading store both need it, and it is not a key.
+ */
+export function onOcdTrade(listener: TradeListener): () => void {
+  tradeListeners.add(listener);
+  return () => tradeListeners.delete(listener);
+}
 const UPLOADED_KEY = "ocd.uploaded";
 const RECONNECT_MS = 3_000;
 
@@ -76,6 +105,39 @@ export function startOcdSync(baseUrl = ""): OcdSync {
   // cannot see the server here. Pull through the driver directly instead (24.3).
   const remote = createOcdStorage(baseUrl);
   let socket: WebSocket | null = null;
+
+async function answerUi(frame: {
+  id: number;
+  op?: string;
+  command?: string;
+  params?: Record<string, unknown>;
+}): Promise<void> {
+  const reply = (ok: boolean, body: Record<string, unknown>) => {
+    if (socket?.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify({ t: "ui_result", id: frame.id, ok, ...body }));
+  };
+  try {
+    if (!uiHandler) {
+      throw { code: "no_ui_session", message: "this tab has no terminal bridge" };
+    }
+    const result = await uiHandler({
+      op: frame.op as UiRequest["op"],
+      command: frame.command,
+      params: frame.params,
+    });
+    reply(true, { result });
+  } catch (error) {
+    const coded = (error ?? {}) as { code?: unknown; message?: unknown };
+    reply(false, {
+      error: {
+        code: typeof coded.code === "string" ? coded.code : "ui_failed",
+        message:
+          typeof coded.message === "string" ? coded.message : String(error),
+      },
+    });
+  }
+}
+
   let stopped = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
 
@@ -144,10 +206,30 @@ export function startOcdSync(baseUrl = ""): OcdSync {
       void pull();
     };
     socket.onmessage = (event) => {
-      let message: { t?: unknown; key?: unknown; request?: unknown };
+      let message: {
+        t?: unknown;
+        key?: unknown;
+        request?: unknown;
+        id?: unknown;
+        op?: unknown;
+        command?: unknown;
+        params?: unknown;
+      };
       try {
         message = JSON.parse(String(event.data)) as typeof message;
       } catch {
+        return;
+      }
+      if (message.t === "ui" && typeof message.id === "number") {
+        void answerUi({
+          id: message.id,
+          op: typeof message.op === "string" ? message.op : undefined,
+          command: typeof message.command === "string" ? message.command : undefined,
+          params:
+            message.params && typeof message.params === "object"
+              ? (message.params as Record<string, unknown>)
+              : undefined,
+        });
         return;
       }
       if (message.t === "capture" && message.request != null) {
@@ -155,6 +237,19 @@ export function startOcdSync(baseUrl = ""): OcdSync {
         void import("./captures.ts")
           .then((module) => module.handleCapture(message.request as never, baseUrl))
           .catch((err) => console.error("[ocd] capture", err));
+        return;
+      }
+      if (message.t === "trade") {
+        const account = (message as { account?: unknown }).account;
+        if (typeof account !== "string") return;
+        const trade = { account, event: (message as { event?: unknown }).event };
+        for (const listener of [...tradeListeners]) {
+          try {
+            listener(trade);
+          } catch (err) {
+            console.error("[ocd] trade listener threw", err);
+          }
+        }
         return;
       }
       if (message.t !== "kv" || typeof message.key !== "string") return;

@@ -8,13 +8,37 @@ use axum::{
     extract::{rejection::JsonRejection, Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    Json,
+    Extension, Json,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::SqlitePool;
 
-use crate::{auth::ApiError, now_seconds, AppState, ServerEvent};
+use crate::{
+    auth::{ApiError, AuthInfo},
+    now_seconds, AppState, ServerEvent,
+};
+
+/// 51.12: `api_tokens::require` classifies this path from the raw URI, so
+/// `oc%5Fwatch` would reach the handler as the real key under a `journal`
+/// scope. The handler sees the decoded key, which is the one written, so the
+/// admin gate belongs here as well.
+fn admin_key(key: &str) -> bool {
+    key == "oc_watch" || key == "oc_proxy"
+}
+
+/// A bearer token may not write an admin key; a cookie session and an
+/// open-network client keep the access they had.
+fn refuse_token(auth: Option<&AuthInfo>, key: &str) -> Result<(), ApiError> {
+    if !admin_key(key) || !auth.is_some_and(|info| info.token_id().is_some()) {
+        return Ok(());
+    }
+    Err(ApiError::new(
+        StatusCode::FORBIDDEN,
+        "session_required",
+        "only a password session may change the watch or proxy setting",
+    ))
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -111,8 +135,10 @@ pub async fn get(
 pub async fn put(
     State(state): State<AppState>,
     Path(key): Path<String>,
+    auth: Option<Extension<AuthInfo>>,
     payload: Result<Json<PutBody>, JsonRejection>,
 ) -> Result<Response, ApiError> {
+    refuse_token(auth.as_ref().map(|Extension(info)| info), &key)?;
     let Json(body) = payload.map_err(|_| {
         ApiError::new(
             StatusCode::BAD_REQUEST,
@@ -169,6 +195,14 @@ pub async fn put(
         }
     };
     tx.commit().await.map_err(ApiError::internal)?;
+    // The strategy file and the alert drawings are MCP resources; every writer
+    // (UI, CLI, agent) goes through this route or the drawings writer, so the
+    // notification is published here and not per caller (51.2).
+    if key == crate::mcp_resources::STRATEGY_KEY {
+        state.resource_changed(crate::mcp_resources::STRATEGY_URI);
+    } else if key.starts_with(crate::mcp::DRAWINGS) {
+        state.resource_changed(crate::mcp_resources::ALERTS_URI);
+    }
     state.announce(ServerEvent::Kv {
         key: key.clone(),
         rev,
@@ -179,8 +213,10 @@ pub async fn put(
 pub async fn delete(
     State(state): State<AppState>,
     Path(key): Path<String>,
+    auth: Option<Extension<AuthInfo>>,
     payload: Option<Json<DeleteBody>>,
 ) -> Result<Response, ApiError> {
+    refuse_token(auth.as_ref().map(|Extension(info)| info), &key)?;
     let base_rev = payload.and_then(|Json(body)| body.base_rev);
     let now = now_seconds();
     let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
@@ -208,6 +244,13 @@ pub async fn delete(
         .map_err(ApiError::internal)?;
     tx.commit().await.map_err(ApiError::internal)?;
 
+    // A deleted strategy row or alert drawing is still a change to the
+    // resource; publish before the key moves into the event (51.2).
+    if key == crate::mcp_resources::STRATEGY_KEY {
+        state.resource_changed(crate::mcp_resources::STRATEGY_URI);
+    } else if key.starts_with(crate::mcp::DRAWINGS) {
+        state.resource_changed(crate::mcp_resources::ALERTS_URI);
+    }
     // The tombstone's rev is the new base for anyone recreating the key.
     state.announce(ServerEvent::Kv { key, rev: next });
     Ok(StatusCode::NO_CONTENT.into_response())

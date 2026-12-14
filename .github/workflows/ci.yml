@@ -59,6 +59,27 @@ jobs:
       - name: Check first-load payload
         run: npm run check:size
 
+      # docs/REGRESSIONS.md → 54.1: every fixed defect names a test that
+      # exists, so a deleted or renamed pin cannot silently drop the guard.
+      - name: Check regression ledger
+        run: npm run check:regressions
+
+      # 54.3: a captured venue reply that is over 90 days old is a stale
+      # contract. This prints a warning annotation and never fails the gate.
+      - name: Check venue fixture age
+        run: npm run check:fixtures
+
+      # 68.1: no private network address, demo login, ctid or the password-login phrase
+      # in a tracked file; history is not rewritten, this stops the next copy.
+      - name: Check infrastructure identifiers
+        run: npm run check:identifiers
+
+      # 66.2: every outbound HTTP/WebSocket client is built in
+      # server/crates/ocd/src/net.rs, so a proxy is a setting. A client built
+      # elsewhere bypasses the owner's route.
+      - name: Check outbound factory
+        run: npm run check:outbound
+
       # The npm package is a separate build from the demo; build it too so a
       # packaging regression fails here, not in an integrator's install. The
       # CSS step also fails if any selector escapes the .opencharts scope.
@@ -103,3 +124,104 @@ jobs:
 
       - name: Test
         run: cargo test
+
+      # 54.6: the restore drill of 53.3 on every merge to main. `cargo test`
+      # above already runs it; naming it makes a broken backup path a visible
+      # red check instead of one line in a long log.
+      - name: Backup restore drill
+        run: cargo test --test backup_roundtrip
+
+      # 67.1: oc-core may only have the crates in ALLOWED_DEPS and may not read
+      # the clock outside its Clock trait. `cargo test` runs it; naming it keeps
+      # the guard visible when it is the thing that broke.
+      - name: oc-core dependency guard
+        run: cargo test -p oc-core --test crate_guard
+
+  # 67.1: the pure crate has to keep building for the browser. A dependency
+  # with a runtime, a lock or a socket fails here, not in the spike.
+  oc-core-wasm:
+    name: oc-core — wasm32 build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: server
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            server/target
+          key: ${{ runner.os }}-cargo-wasm-${{ hashFiles('server/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-wasm-
+
+      - name: Add the target
+        run: rustup target add wasm32-unknown-unknown
+
+      - name: Build oc-core
+        run: cargo build -p oc-core --target wasm32-unknown-unknown
+
+  # 54.5: coverage is published, not gated. The planner picks the next round's
+  # targets from docs/diagnostics/2026-12-13-coverage.md; the table there is
+  # regenerated with `node scripts/coverage-table.mjs` from these two artefacts.
+  coverage:
+    name: Coverage artefacts
+    runs-on: ubuntu-latest
+    # Otherwise the job dies with the instrumented build unfinished.
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      # `llvm-cov` builds into target/llvm-cov-target and the instrumented tree
+      # is far past the cache limit, so only the registry is cached.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('server/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-registry-
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Frontend coverage
+        run: npm run coverage
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+
+      - name: Rust coverage
+        working-directory: server
+        run: cargo llvm-cov --workspace --lcov --output-path target/lcov.info
+
+      - name: Table for the planner
+        run: node scripts/coverage-table.mjs
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-frontend
+          path: coverage/
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-rust
+          path: server/target/lcov.info
+          retention-days: 14

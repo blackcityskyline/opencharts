@@ -14,6 +14,8 @@ Updated 2026-12-11. Read this first; everything else is linked from here.
 | `docs/RESEARCH_BIASMACHINE.md` | planner, agent | analysis of a third-party research product (reference only, see PIPELINE rule) |
 | `docs/TRADE_TOOL.md`, `JOURNAL.md`, `PLATFORMS.md`, `CTRADER.md`, `INDICATOR_SDK.md`, `EXTENSIBILITY.md` | agent | design of one area each |
 | `docs/BACKEND.md`, `OPERATIONS.md`, `SECURITY_MODEL.md` | owner, agent | what runs on the box, how to operate it, what protects money |
+| `docs/PROXY.md` | owner | outbound proxies: profiles, routing, a worked example, what is logged |
+| `docs/REGRESSIONS.md` | agent | every fixed defect and the test that pins it (checked by CI) |
 | `docs/diagnostics/` | planner | the agent's reports with numbers |
 
 ## ROADMAP sections in plain words

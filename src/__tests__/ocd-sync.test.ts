@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDemoAdapter } from "@/adapter/demo";
 import { setAdapter } from "@/adapter/registry";
 import { safeStorage } from "@/lib/safe-storage";
-import { onKvChange, startOcdSync, type OcdSync } from "@/ocd/sync";
+import { onKvChange, onOcdTrade, startOcdSync, type OcdSync } from "@/ocd/sync";
 import { onSessionExpired } from "@/ocd/session";
 
 class FakeSocket {
@@ -126,6 +126,24 @@ describe("ocd live sync", () => {
     FakeSocket.last?.onmessage?.({ data: JSON.stringify({ t: "kv", key: "oc_indicators", rev: 3 }) });
     await flush();
     expect(seen).toEqual(["oc_indicators"]);
+    off();
+  });
+
+  it("forwards a paper trade from the socket", async () => {
+    vi.stubGlobal("WebSocket", FakeSocket);
+    stubServer([]);
+    const seen: string[] = [];
+    const off = onOcdTrade((trade) => seen.push(trade.account));
+
+    sync = startOcdSync("http://ocd.test");
+    await sync.ready;
+    FakeSocket.last?.onmessage?.({
+      data: JSON.stringify({ t: "trade", account: "a1", event: { t: "fill" } }),
+    });
+    // A trade without an account is not a lab trade and is dropped.
+    FakeSocket.last?.onmessage?.({ data: JSON.stringify({ t: "trade" }) });
+
+    expect(seen).toEqual(["a1"]);
     off();
   });
 

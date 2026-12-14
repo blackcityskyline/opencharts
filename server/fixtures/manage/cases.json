@@ -710,6 +710,73 @@
           ]
         }
       ]
+    },
+    {
+      "name": "a trailing stop ahead of breakeven never moves back",
+      "note": "short, 1R = 0.0020. The tide turns before the 0.8R BE trigger (1.0984): at ask 1.0989 the trail moves the stop to 1.0989 + 0.2R = 1.0993, already better than the BE price 1.1000. The next ask 1.0983 reaches the BE trigger, but moving to 1.1000 would loosen the live stop, so the BE intent is recorded and the trail moves the stop to 1.0987 instead (54.4).",
+      "tradeId": "t1",
+      "plan": {
+        "take": {
+          "r": 100
+        },
+        "partials": [],
+        "be": {
+          "triggerR": 0.8,
+          "moveToR": 0
+        },
+        "trailStop": {
+          "stepR": 0.2
+        }
+      },
+      "input": {
+        "side": "short",
+        "entry": 1.1,
+        "stop": 1.102,
+        "lots": 1,
+        "spec": {
+          "tickSize": 0.0001,
+          "tickValue": 10,
+          "lotStep": 0.01,
+          "minLot": 0.01,
+          "maxLot": 100
+        }
+      },
+      "steps": [
+        {
+          "tick": {
+            "bid": 1.0988,
+            "ask": 1.0989,
+            "time": 1
+          },
+          "expect": [
+            {
+              "kind": "MoveStop",
+              "price": 1.0993
+            }
+          ]
+        },
+        {
+          "ack": true,
+          "expect": []
+        },
+        {
+          "tick": {
+            "bid": 1.0982,
+            "ask": 1.0983,
+            "time": 2
+          },
+          "expect": [
+            {
+              "kind": "MoveStop",
+              "price": 1.0987
+            }
+          ]
+        },
+        {
+          "ack": true,
+          "expect": []
+        }
+      ]
     }
   ]
 }

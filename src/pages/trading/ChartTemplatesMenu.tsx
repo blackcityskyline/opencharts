@@ -1,4 +1,3 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronDown, CloudUpload, Plus, Save, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -8,12 +7,15 @@ import {
   useChartPreferences,
 } from "../../hooks/useChartPreferences.ts";
 import { sanitizeInstances, serializeInstances } from "../../lib/indicator-plugins/instances.ts";
+import {
+  contentToPrefsPatch,
+  useChartTemplates,
+} from "./chart-templates.ts";
 import type { IndicatorInstance } from "../../lib/indicator-plugins/types.ts";
 import { cn } from "../../lib/utils.ts";
 import {
   type ChartTemplate,
   type ChartTemplateContent,
-  chartTemplatesApi,
 } from "../../services/api/chart-templates.ts";
 import { toast } from "../../services/toast.ts";
 
@@ -51,38 +53,6 @@ function snapshotContent(
     indicatorSet: serializeInstances(indicators),
     plugins,
   };
-}
-
-function contentToPrefsPatch(content: ChartTemplateContent): Partial<ChartPreferences> {
-  const patch: Record<string, string | number | boolean> = {};
-  for (const key of TEMPLATE_PREF_KEYS) {
-    const value = content.prefs[key];
-    if (value !== undefined) patch[key] = value;
-  }
-  return patch as Partial<ChartPreferences>;
-}
-
-function useChartTemplates() {
-  const queryClient = useQueryClient();
-  const { data: templates = [] } = useQuery({
-    queryKey: ["chart-templates"] as const,
-    queryFn: () => chartTemplatesApi.list(),
-    staleTime: 60_000,
-    retry: 1,
-  });
-  const invalidate = () => queryClient.invalidateQueries({ queryKey: ["chart-templates"] });
-  const save = useMutation({
-    mutationFn: (vars: { name: string; content: ChartTemplateContent }) =>
-      chartTemplatesApi.save(vars.name, vars.content),
-    onSuccess: invalidate,
-    onError: () => toast.error("Templates", "Failed to save template"),
-  });
-  const remove = useMutation({
-    mutationFn: (id: string) => chartTemplatesApi.remove(id),
-    onSuccess: invalidate,
-    onError: () => toast.error("Templates", "Failed to delete template"),
-  });
-  return { templates, save, remove };
 }
 
 /** Debounced autosave of the current settings into the active template. */

@@ -39,7 +39,7 @@ fn conflict(message: &'static str) -> ApiError {
 const TRADE_COLUMNS: &str = "id, account_id, symbol, side, opened_at, closed_at, status, \
      tick_size, lots_total, entry_avg, exit_avg, initial_stop, initial_take, risk_amount, \
      gross, commission, swap, net, r_multiple, mae, mfe, pending_context, session, weekday, \
-     setup, rating, starred, source, close_time_unknown, created_at, updated_at";
+     setup, rating, starred, source, run_id, close_time_unknown, created_at, updated_at";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -75,6 +75,8 @@ pub struct TradeView {
     pub rating: Option<i64>,
     pub starred: bool,
     pub source: String,
+    /// The recorded run a `source=backtest` trade came from (56.8).
+    pub run_id: Option<String>,
     pub close_time_unknown: bool,
     pub created_at: i64,
     pub updated_at: i64,
@@ -137,6 +139,14 @@ pub struct DetailView {
     attachments: Vec<AttachmentView>,
 }
 
+impl DetailView {
+    /// 51.5: the account the trade belongs to, for the agent's visibility
+    /// check. `None` is a trade with no account (an import without one).
+    pub(crate) fn account_id(&self) -> Option<&str> {
+        self.trade.account_id.as_deref()
+    }
+}
+
 /// Ticks in the table, display prices on the wire.
 fn trade_view(row: &sqlx::sqlite::SqliteRow, tick: f64) -> TradeView {
     let price = |ticks: i64| ticks as f64 * tick;
@@ -185,6 +195,7 @@ fn trade_view(row: &sqlx::sqlite::SqliteRow, tick: f64) -> TradeView {
         rating: row.get("rating"),
         starred: row.get::<i64, _>("starred") != 0,
         source: row.get("source"),
+        run_id: row.get("run_id"),
         close_time_unknown: row.get::<i64, _>("close_time_unknown") != 0,
         created_at: row.get("created_at"),
         updated_at: row.get("updated_at"),
@@ -229,7 +240,7 @@ async fn load(pool: &SqlitePool, id: &str) -> Result<Option<TradeView>, ApiError
     Ok(Some(view))
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TradeQuery {
     /// Comma-separated account ids.
@@ -243,6 +254,8 @@ pub struct TradeQuery {
     /// `win`, `loss` or `be`.
     pub result: Option<String>,
     pub source: Option<String>,
+    /// One recorded run's trades (56.8), `?run=run1700000000`.
+    pub run: Option<String>,
     pub setup: Option<String>,
     pub starred: Option<bool>,
     pub limit: Option<i64>,
@@ -250,6 +263,14 @@ pub struct TradeQuery {
     /// `tag`, `session`, `weekday`, `hour`, `symbol`, `setup`, `account` or
     /// `month`. Only `/stats` reads it.
     pub group_by: Option<String>,
+    /// 51.5: set only by the MCP dispatcher — the accounts the agent may read.
+    /// `serde(skip)` keeps a client from setting it itself.
+    #[serde(skip)]
+    pub visible_accounts: Option<Vec<String>>,
+    /// 51.5: whether accountless (owner-imported) trades are in scope. True for
+    /// an unrestricted agent, false for a restricted one.
+    #[serde(skip)]
+    pub include_unassigned: bool,
 }
 
 const SOURCES: [&str; 4] = ["broker", "manual", "import", "backtest"];
@@ -270,6 +291,25 @@ pub(crate) fn where_of(query: &TradeQuery) -> Result<(String, Vec<String>), ApiE
             binds.extend(ids.into_iter().map(str::to_owned));
         }
     }
+    // 51.5: the agent's visible set is an AND, on every reader of this query.
+    // It excludes other tokens' labs even when the agent's list is empty.
+    if let Some(ids) = &query.visible_accounts {
+        if ids.is_empty() {
+            clauses.push(if query.include_unassigned {
+                "account_id IS NULL".to_owned()
+            } else {
+                "0 = 1".to_owned()
+            });
+        } else {
+            let marks = vec!["?"; ids.len()].join(", ");
+            clauses.push(if query.include_unassigned {
+                format!("(account_id IN ({marks}) OR account_id IS NULL)")
+            } else {
+                format!("account_id IN ({marks})")
+            });
+            binds.extend(ids.iter().cloned());
+        }
+    }
     if let Some(group) = &query.group {
         clauses.push("account_id IN (SELECT id FROM accounts WHERE group_name = ?)".to_owned());
         binds.push(group.clone());
@@ -277,6 +317,10 @@ pub(crate) fn where_of(query: &TradeQuery) -> Result<(String, Vec<String>), ApiE
     if let Some(symbol) = &query.symbol {
         clauses.push("symbol = ?".to_owned());
         binds.push(symbol.clone());
+    }
+    if let Some(run) = &query.run {
+        clauses.push("run_id = ?".to_owned());
+        binds.push(run.clone());
     }
     if let Some(tag) = &query.tag {
         clauses.push(
@@ -480,7 +524,7 @@ pub async fn get_trade(
     }))
 }
 
-const GROUPS: [&str; 8] = [
+pub(crate) const GROUPS: [&str; 8] = [
     "tag", "session", "weekday", "hour", "symbol", "setup", "account", "month",
 ];
 
@@ -671,6 +715,8 @@ pub async fn patch_trade(
         journal(&state).set_tags(&id, tags).await.map_err(bad)?;
     }
     let trade = load(&state.pool, &id).await?.ok_or_else(not_found)?;
+    // 51.2: one event per change, after the write.
+    state.resource_changed(crate::mcp_resources::trade_uri(&id));
     Ok(Json(json!({ "trade": trade })))
 }
 
@@ -705,6 +751,7 @@ pub async fn add_note(
         .execute(&state.pool)
         .await
         .map_err(ApiError::internal)?;
+    state.resource_changed(crate::mcp_resources::trade_uri(&id));
     Ok(Json(
         json!({ "id": note_id, "ts": ts, "bodyMd": body.body_md }),
     ))
@@ -715,15 +762,20 @@ pub async fn delete_note(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let deleted = sqlx::query("DELETE FROM notes WHERE id = ?")
+    let trade_id: Option<String> = sqlx::query_scalar("SELECT trade_id FROM notes WHERE id = ?")
+        .bind(&id)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    let Some(trade_id) = trade_id else {
+        return Err(not_found());
+    };
+    sqlx::query("DELETE FROM notes WHERE id = ?")
         .bind(&id)
         .execute(&state.pool)
         .await
-        .map_err(ApiError::internal)?
-        .rows_affected();
-    if deleted == 0 {
-        return Err(not_found());
-    }
+        .map_err(ApiError::internal)?;
+    state.resource_changed(crate::mcp_resources::trade_uri(&trade_id));
     Ok(Json(json!({ "deleted": true })))
 }
 
@@ -734,6 +786,8 @@ pub async fn create_trade(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let id = journal(&state).add_manual(&body).await.map_err(bad)?;
     let trade = load(&state.pool, &id).await?.ok_or_else(not_found)?;
+    state.resource_changed(crate::mcp_resources::trade_uri(&id));
+    state.resource_list_changed();
     Ok((StatusCode::CREATED, Json(json!({ "trade": trade }))))
 }
 
@@ -758,6 +812,8 @@ pub async fn delete_trade(
         .execute(&state.pool)
         .await
         .map_err(ApiError::internal)?;
+    state.resource_changed(crate::mcp_resources::trade_uri(&id));
+    state.resource_list_changed();
     Ok(Json(json!({ "deleted": true })))
 }
 

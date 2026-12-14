@@ -2,8 +2,8 @@
 # Post-deploy smoke test for the self-hosted terminal (docs/ROADMAP.md → 25.10).
 # One line per check, non-zero exit if any fails. Run it after every deploy:
 #
-#   scripts/smoke.sh https://192.168.1.10:3443 "$OCD_PASSWORD"
-#   scripts/smoke.sh https://192.168.1.10:3443          # open network, no password
+#   scripts/smoke.sh https://$OCD_HOST:3443 "$OCD_PASSWORD"
+#   scripts/smoke.sh https://$OCD_HOST:3443          # open network, no password
 #
 #   SMOKE_INSECURE=1     accept the self-signed certificate (the LAN default)
 #   SMOKE_SKIP_LOCKOUT=1 skip the five-failure check when re-running inside the
@@ -158,6 +158,7 @@ async function nextOfType(socket, type, timeoutMs) {
 // ── symbols: every venue the resolver knows
 let symbols = [];
 let oandaPresent = false;
+let ctraderPresent = false;
 try {
   const response = await fetch(`${base}/api/symbols`, { headers });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -169,6 +170,9 @@ try {
   }
   const names = new Set(symbols.map((symbol) => symbol.name));
   oandaPresent = names.has("EURUSD");
+  // cTrader's `name` is the venue's own `EURUSD`; the terminal id carries the
+  // venue, which is what a client sends.
+  ctraderPresent = symbols.some((symbol) => symbol.id === "ctrader:EURUSD");
   const missing = ["binance", "bybit"].filter((venue) => !counts[venue]);
   if (!names.has("binance:BTCUSDT")) missing.push("binance:BTCUSDT");
   if (missing.length > 0) {
@@ -179,8 +183,10 @@ try {
       .join(", ");
     ok(`symbols ${symbols.length} (${summary})`);
   }
-  // A box without OANDA credentials is a supported deployment, not a failure.
+  // A box without OANDA or cTrader credentials is a supported deployment,
+  // not a failure (31.5).
   if (!oandaPresent) skip("symbols: no OANDA feed configured, FX checks skipped");
+  if (!ctraderPresent) skip("symbols: no cTrader feed configured, ctrader:EURUSD checks skipped");
 } catch (error) {
   fail(`symbols: ${error.message}`);
 }
@@ -208,6 +214,33 @@ if (!trading) {
   }
 }
 
+// ── 31.5: a hundred cTrader bars, scaled and ascending
+if (ctraderPresent) {
+  try {
+    const query = new URLSearchParams({
+      symbol: "ctrader:EURUSD",
+      timeframe: "1h",
+      limit: "100",
+    });
+    const response = await fetch(`${base}/api/candles?${query}`, { headers });
+    const candles = response.ok ? await response.json() : [];
+    const ascending = candles.every(
+      (candle, index) => index === 0 || candle.time > candles[index - 1].time,
+    );
+    // A hundred bars are asked for; the venue sends only the hours that had
+    // ticks, so a weekend inside the window leaves fewer than 100 (96 on the
+    // box, 31.5). The count, not the ask, would be the lie.
+    if (candles.length < 50 || !ascending || !candles.every((candle) => candle.close > 0)) {
+      fail(`candles ctrader:EURUSD: HTTP ${response.status}, ${candles.length} bars`);
+    } else {
+      const last = candles.at(-1);
+      ok(`candles ctrader:EURUSD 1h: ${candles.length} bars, last close ${last.close}`);
+    }
+  } catch (error) {
+    fail(`candles ctrader:EURUSD: ${error.message}`);
+  }
+}
+
 // ── one socket for the state and the ticks, a second for the kv fan-out
 let ticks = null;
 let kvSocket = null;
@@ -228,13 +261,20 @@ try {
   const oandaConnected = sources["oanda:fx"] === "connected" || state.oanda === "connected";
   const wantEur = oandaConnected && oandaPresent;
 
-  const wanted = [btc?.name, wantEur ? "EURUSD" : null].filter(Boolean);
-  if (btc) ticks.send({ t: "interest", symbols: wanted });
+  const wanted = [
+    btc?.name,
+    wantEur ? "EURUSD" : null,
+    ctraderPresent ? "ctrader:EURUSD" : null,
+  ].filter(Boolean);
+  if (wanted.length > 0) ticks.send({ t: "interest", symbols: wanted });
 
   const deadline = Date.now() + 15_000;
   let gotBtc = false;
   let gotEur = false;
-  while (wantEur !== gotEur || (btc && !gotBtc)) {
+  let gotCt = false;
+  const pending = () =>
+    wantEur !== gotEur || (btc && !gotBtc) || (ctraderPresent && !gotCt);
+  while (pending()) {
     if (Date.now() > deadline) break;
     let message;
     try {
@@ -255,11 +295,20 @@ try {
       ok(`tick EURUSD: ${message.bid}/${message.ask}`);
       gotEur = true;
     }
+    if (message.symbol === "ctrader:EURUSD" && !gotCt) {
+      ok(`tick ctrader:EURUSD: ${message.bid}/${message.ask}`);
+      gotCt = true;
+    }
   }
   if (btc && !gotBtc) fail(`tick ${btc.name}: none in 15 s`);
   if (wantEur && !gotEur) {
     // OANDA keeps the stream open while FX is closed and sends nothing.
     skip("tick EURUSD: oanda:fx connected, no tick in 15 s (market may be closed)");
+  }
+  if (ctraderPresent && !gotCt) {
+    // cTrader answers the subscription with the last quote even when closed,
+    // so a silence here is a real miss, not a closed market.
+    fail("tick ctrader:EURUSD: none in 15 s");
   }
 
   kvSocket = await connect(wsUrl);

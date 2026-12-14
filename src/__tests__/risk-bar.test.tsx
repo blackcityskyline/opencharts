@@ -170,7 +170,11 @@ describe("risk bar", () => {
     expect(key("w")).toBe(true);
     expect(key("Escape")).toBe(true);
 
-    expect(setKey("trade.market", "m")).toBe(true);
+    act(() => {
+      expect(setKey("trade.market", "m")).toBe(true);
+    });
+    // The hint on the button is the binding, remaps included.
+    expect(screen.getByRole("button", { name: "Market" }).textContent).toContain("M");
     // `w` is free again: nothing consumes it.
     expect(key("w")).toBe(false);
     expect(key("m")).toBe(true);

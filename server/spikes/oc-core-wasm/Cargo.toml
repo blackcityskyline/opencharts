@@ -1,0 +1,21 @@
+[package]
+name = "oc-core-wasm-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Throwaway spike (docs/ROADMAP.md 56.12): its own workspace. The product
+# workspace neither builds for wasm nor gains a target.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+oc-core = { path = "../../crates/oc-core" }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

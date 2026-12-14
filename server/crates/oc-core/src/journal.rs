@@ -54,6 +54,15 @@ pub struct SymbolSpec {
     pub contract_size: f64,
 }
 
+impl SymbolSpec {
+    /// Money at risk between `entry` and `stop` for `lots`: the distance in
+    /// ticks times the tick value. Shared by the journal's R-multiple (42.x)
+    /// and a draft's risk preview (51.6); one formula, not three.
+    pub fn risk_amount(&self, lots: f64, entry: f64, stop: f64) -> f64 {
+        (entry - stop).abs() / self.tick_size * self.tick_value * lots
+    }
+}
+
 /// The worst and the best price the trade saw while it was open (42.4).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Excursion {
@@ -181,8 +190,7 @@ pub fn build_trade(
 
     let (risk_amount, r_multiple) = match initial_stop {
         Some(stop) => {
-            let ticks = (entry_avg - stop).abs() / spec.tick_size;
-            let risk = ticks * spec.tick_value * lots_in;
+            let risk = spec.risk_amount(lots_in, entry_avg, stop);
             let r = (status == TradeStatus::Closed && risk > 0.0).then(|| net / risk);
             (Some(risk), r)
         }

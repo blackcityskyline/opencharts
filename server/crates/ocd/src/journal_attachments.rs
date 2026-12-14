@@ -271,6 +271,7 @@ pub async fn upload(
     }
     let bytes = body_bytes(request).await?;
     let saved = save_attachment(&state, &trade, &Capture::default(), &query, &bytes).await?;
+    state.resource_changed(crate::mcp_resources::trade_uri(&trade));
     Ok((StatusCode::CREATED, Json(saved)))
 }
 
@@ -324,6 +325,7 @@ pub async fn upload_capture(
         .execute(&state.pool)
         .await
         .map_err(ApiError::internal)?;
+    state.resource_changed(crate::mcp_resources::trade_uri(&trade));
     Ok((StatusCode::CREATED, Json(saved)))
 }
 
@@ -412,14 +414,14 @@ pub async fn patch(
     Path(id): Path<String>,
     Json(body): Json<PatchAttachment>,
 ) -> Result<Json<Value>, ApiError> {
-    let exists: Option<String> = sqlx::query_scalar("SELECT id FROM attachments WHERE id = ?")
+    let trade: Option<String> = sqlx::query_scalar("SELECT trade_id FROM attachments WHERE id = ?")
         .bind(&id)
         .fetch_optional(&state.pool)
         .await
         .map_err(ApiError::internal)?;
-    if exists.is_none() {
+    let Some(trade) = trade else {
         return Err(not_found());
-    }
+    };
     if let Some(caption) = &body.caption {
         let caption = caption.trim();
         sqlx::query("UPDATE attachments SET caption = ? WHERE id = ?")
@@ -437,6 +439,7 @@ pub async fn patch(
             .await
             .map_err(ApiError::internal)?;
     }
+    state.resource_changed(crate::mcp_resources::trade_uri(&trade));
     Ok(Json(json!({ "updated": true })))
 }
 
@@ -445,12 +448,13 @@ pub async fn delete(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let row: Option<(String,)> = sqlx::query_as("SELECT path FROM attachments WHERE id = ?")
-        .bind(&id)
-        .fetch_optional(&state.pool)
-        .await
-        .map_err(ApiError::internal)?;
-    let Some((relative,)) = row else {
+    let row: Option<(String, Option<String>)> =
+        sqlx::query_as("SELECT path, trade_id FROM attachments WHERE id = ?")
+            .bind(&id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
+    let Some((relative, trade)) = row else {
         return Err(not_found());
     };
     sqlx::query("DELETE FROM attachments WHERE id = ?")
@@ -460,6 +464,9 @@ pub async fn delete(
         .map_err(ApiError::internal)?;
     if let Err(error) = std::fs::remove_file(state.data_dir().join(&relative)) {
         tracing::warn!(%error, path = %relative, "attachment file removal");
+    }
+    if let Some(trade) = trade {
+        state.resource_changed(crate::mcp_resources::trade_uri(&trade));
     }
     Ok(Json(json!({ "deleted": true })))
 }

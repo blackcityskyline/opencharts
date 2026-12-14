@@ -11,7 +11,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use tokio::task::JoinHandle;
 
 use crate::{
@@ -41,13 +41,16 @@ impl Wired {
 
 /// The REST client for the configured OANDA credentials, if any. Kept apart
 /// from [`build_sources`] because the candles task needs the client itself.
-pub fn oanda_client(config: &Config) -> Option<OandaClient> {
+/// `route` is the global default: an environment-only setup has no source row
+/// to name one (66.2).
+pub fn oanda_client(config: &Config, route: &crate::net::Route) -> Option<OandaClient> {
     config.oanda.as_ref().map(|credentials| {
         OandaClient::new(
             credentials.token(),
             credentials.account(),
             credentials.env(),
         )
+        .with_route(route.clone())
     })
 }
 
@@ -63,9 +66,9 @@ fn wire<T: MarketSource + PriceSource>(source: Arc<T>) -> Wired {
 /// OANDA first (only with a token), then the four crypto markets. A venue that
 /// answers nothing leaves the others alone; the supervisor and the list fetch
 /// both report it.
-pub fn build_sources(config: &Config) -> Vec<Wired> {
+pub fn build_sources(config: &Config, route: &crate::net::Route) -> Vec<Wired> {
     let mut wired = Vec::new();
-    if let Some(client) = oanda_client(config) {
+    if let Some(client) = oanda_client(config, route) {
         let source = Arc::new(crate::source::OandaSource::new(client));
         wired.push(Wired {
             market: source.clone(),
@@ -73,26 +76,30 @@ pub fn build_sources(config: &Config) -> Vec<Wired> {
             row: None,
         });
     }
-    wired.push(wire(Arc::new(crate::binance::BinanceSource::spot())));
-    wired.push(wire(Arc::new(crate::binance::BinanceSource::perp())));
-    wired.push(wire(Arc::new(crate::bybit::BybitSource::spot())));
-    wired.push(wire(Arc::new(crate::bybit::BybitSource::linear())));
+    wired.push(wire(Arc::new(
+        crate::binance::BinanceSource::spot().with_route(route.clone()),
+    )));
+    wired.push(wire(Arc::new(
+        crate::binance::BinanceSource::perp().with_route(route.clone()),
+    )));
+    wired.push(wire(Arc::new(
+        crate::bybit::BybitSource::spot().with_route(route.clone()),
+    )));
+    wired.push(wire(Arc::new(
+        crate::bybit::BybitSource::linear().with_route(route.clone()),
+    )));
     wired
 }
 
-/// The sources one registry row runs, built from its decrypted fields. A venue
-/// with two markets (spot and perpetual) is two sources: they stream and page
-/// independently.
-pub fn sources_for(kind: &str, fields: Option<&Map<String, Value>>) -> Vec<Wired> {
-    sources_for_at(kind, fields, None)
-}
-
-/// The same, with every REST client pointed at `base` instead of the venue —
-/// the seam the fake-server tests use.
+/// The sources one registry row runs, built from its decrypted fields, with
+/// every REST client pointed at `base` instead of the venue — the seam the
+/// fake-server tests use. A venue with two markets (spot and perpetual) is two
+/// sources: they stream and page independently.
 pub fn sources_for_at(
     kind: &str,
     fields: Option<&Map<String, Value>>,
     base: Option<&str>,
+    route: &crate::net::Route,
 ) -> Vec<Wired> {
     match kind {
         "oanda" => oanda_client_from_fields(fields)
@@ -100,20 +107,65 @@ pub fn sources_for_at(
                 Some(base) => client.with_base(base),
                 None => client,
             })
+            .map(|client| client.with_route(route.clone()))
             .map(|client| vec![wire(Arc::new(crate::source::OandaSource::new(client)))])
             .unwrap_or_default(),
         "binance" => vec![
-            wire(Arc::new(crate::binance::BinanceSource::spot())),
-            wire(Arc::new(crate::binance::BinanceSource::perp())),
+            wire(Arc::new(
+                crate::binance::BinanceSource::spot().with_route(route.clone()),
+            )),
+            wire(Arc::new(
+                crate::binance::BinanceSource::perp().with_route(route.clone()),
+            )),
         ],
         "bybit" => vec![
-            wire(Arc::new(crate::bybit::BybitSource::spot())),
-            wire(Arc::new(crate::bybit::BybitSource::linear())),
+            wire(Arc::new(
+                crate::bybit::BybitSource::spot().with_route(route.clone()),
+            )),
+            wire(Arc::new(
+                crate::bybit::BybitSource::linear().with_route(route.clone()),
+            )),
         ],
-        // A kind with no feed yet (ctrader waits for 31.2–31.4) is a row the
-        // settings screen can hold; it starts nothing.
+        // A kind with no feed yet is a row the settings screen can hold; it
+        // starts nothing. cTrader needs the registry row and its state (the
+        // token saver, the environment's URL), so `wired_from` builds it.
         _ => Vec::new(),
     }
+}
+
+/// The cTrader source one registry row runs. The environment lives in the row,
+/// not among the fields, and a refreshed token is written back into the same
+/// row, so a restart keeps it (31.2).
+fn ctrader_wired(
+    state: &AppState,
+    row: &SourceRow,
+    fields: Option<&Map<String, Value>>,
+    route: &crate::net::Route,
+) -> Vec<Wired> {
+    let Some(fields) = fields else {
+        return Vec::new();
+    };
+    let mut fields = fields.clone();
+    fields.insert("environment".to_owned(), json!(row.environment));
+    let credentials = match crate::ctrader::Credentials::from_fields(&fields) {
+        Ok(credentials) => credentials,
+        Err(error) => {
+            tracing::warn!(source = %row.label, %error, "the cTrader row has no usable credential");
+            return Vec::new();
+        }
+    };
+    let url = state.ctrader_url(credentials.environment);
+    let save = crate::sources::token_saver(state.clone(), crate::sources::owner(), row.id.clone());
+    let source = Arc::new(
+        crate::ctrader::CtraderSource::new(credentials, url)
+            .with_save(save)
+            .with_route(route.clone()),
+    );
+    vec![Wired {
+        market: source.clone(),
+        stream: source,
+        row: None,
+    }]
 }
 
 /// The OANDA client one row's fields describe. `None` when the row has no
@@ -139,6 +191,17 @@ pub fn oanda_client_from_fields(fields: Option<&Map<String, Value>>) -> Option<O
     ))
 }
 
+/// The symbols a row streams when its own list is empty (50.9): the env list
+/// for OANDA and crypto, the venue's five for cTrader.
+fn defaults_for(kind: &str, config: &Config) -> Vec<String> {
+    match kind {
+        "oanda" => config.symbols.clone(),
+        "binance" | "bybit" => config.crypto_symbols.clone(),
+        "ctrader" => crate::ctrader::default_watchlist(),
+        _ => Vec::new(),
+    }
+}
+
 /// How often `main` asks the registry whether the feed set changed.
 pub const POLL: Duration = Duration::from_secs(5);
 
@@ -148,6 +211,8 @@ pub const POLL: Duration = Duration::from_secs(5);
 pub struct Feeds {
     handles: Vec<JoinHandle<()>>,
     fingerprint: Vec<String>,
+    /// The base set the last poll installed, so a quiet poll writes nothing.
+    base: Vec<String>,
     /// Test seam: the REST host every built client talks to.
     oanda_base: Option<String>,
 }
@@ -163,6 +228,7 @@ impl Feeds {
         Self {
             handles: Vec::new(),
             fingerprint: vec!["<never polled>".to_owned()],
+            base: Vec::new(),
             oanda_base: None,
         }
     }
@@ -188,17 +254,42 @@ impl Feeds {
         let all = crate::sources::rows(state.reader(), &crate::sources::owner())
             .await
             .unwrap_or_default();
+        let enabled: Vec<SourceRow> = all.iter().filter(|row| row.enabled).cloned().collect();
+        // 50.9: the base set is the enabled rows' own lists, or the kind's
+        // defaults when a list is empty. Recomputing it every poll is what
+        // lets a symbols-only edit reach a running feed without a rebuild:
+        // the supervisor sees the new set and resubscribes in place.
+        let base: Vec<String> = match all.is_empty() {
+            true => config
+                .symbols
+                .iter()
+                .chain(config.crypto_symbols.iter())
+                .cloned()
+                .collect(),
+            false => enabled
+                .iter()
+                .flat_map(|row| match row.symbols.is_empty() {
+                    true => defaults_for(&row.kind, config),
+                    false => row.symbols.clone(),
+                })
+                .collect(),
+        };
+        if base != self.base {
+            state.interest().set_base(base.clone());
+            self.base = base;
+        }
         let fingerprint: Vec<String> = all
             .iter()
             .filter(|row| row.enabled)
             .map(|row| {
                 format!(
-                    "{}:{}:{}:{}:{}",
+                    "{}:{}:{}:{}:{}:{}",
                     row.id,
                     row.kind,
                     row.environment,
                     row.secret_id.as_deref().unwrap_or("-"),
-                    row.id
+                    row.proxy_id.as_deref().unwrap_or("-"),
+                    row.fallback_direct
                 )
             })
             .collect();
@@ -206,6 +297,13 @@ impl Feeds {
             (true, _) => vec!["env".to_owned()],
             (false, true) => vec!["<all disabled>".to_owned()],
             (false, false) => fingerprint,
+        };
+        // 54.2: the browser run drives the real router against a fixed market
+        // and no network. The fixture replaces the venue list wholesale, so a
+        // stray row in the data directory cannot start a real socket.
+        let fingerprint = match crate::fixture::enabled() {
+            true => vec!["fixture".to_owned()],
+            false => fingerprint,
         };
         if fingerprint == self.fingerprint {
             return self.installed(state);
@@ -216,10 +314,29 @@ impl Feeds {
             handle.abort();
         }
 
-        let enabled: Vec<SourceRow> = all.iter().filter(|row| row.enabled).cloned().collect();
-        let (wired, oanda) = match all.is_empty() {
-            true => (build_sources(config), oanda_client_from(&config.oanda)),
-            false => self.wired_from(state, &enabled).await,
+        let (wired, oanda) = match (crate::fixture::enabled(), all.is_empty()) {
+            (true, _) => {
+                let source: Arc<dyn MarketSource> = Arc::new(crate::fixture::FixtureSource::new());
+                let stream: Arc<dyn PriceSource> = Arc::new(crate::fixture::FixtureSource::new());
+                (
+                    vec![Wired {
+                        market: source,
+                        stream,
+                        row: None,
+                    }],
+                    None,
+                )
+            }
+            (false, true) => {
+                // No registry rows: the environment's venues take the global
+                // default, which is the only route they have (66.2).
+                let global = crate::net::route(state, None).await;
+                (
+                    build_sources(config, &global),
+                    oanda_client_from(&config.oanda).map(|client| client.with_route(global)),
+                )
+            }
+            (false, false) => self.wired_from(state, &enabled).await,
         };
 
         let markets: Vec<Arc<dyn MarketSource>> =
@@ -240,14 +357,19 @@ impl Feeds {
                 .row
                 .clone()
                 .map(|row| (state.pool.clone(), crate::sources::owner(), row));
-            self.handles
-                .push(tokio::spawn(refresh_and_report(market, interest, status)));
+            self.handles.push(tokio::spawn(refresh_and_report(
+                market,
+                interest,
+                status,
+                state.proxy_health(),
+            )));
             let supervisor = Pricing::new(
                 wired.stream.clone(),
                 state.clone(),
                 Duration::from_secs(30),
                 Backoff::new(Duration::from_secs(1), Duration::from_secs(60)),
-            );
+            )
+            .with_row(wired.row.clone());
             self.handles.push(tokio::spawn(supervisor.run()));
         }
         // The candle cache (`candles::spawn`) is started once by `main`: it
@@ -284,10 +406,20 @@ impl Feeds {
                     continue;
                 }
             };
+            let route = crate::net::route(state, Some(&row.id)).await;
             if row.kind == "oanda" {
-                oanda = oanda_client_from_fields(fields.as_ref());
+                oanda = oanda_client_from_fields(fields.as_ref())
+                    .map(|client| client.with_route(route.clone()));
             }
-            for source in sources_for_at(&row.kind, fields.as_ref(), self.oanda_base.as_deref()) {
+            if row.kind == "ctrader" {
+                wired.extend(ctrader_wired(state, row, fields.as_ref(), &route));
+            }
+            for source in sources_for_at(
+                &row.kind,
+                fields.as_ref(),
+                self.oanda_base.as_deref(),
+                &route,
+            ) {
                 wired.push(Wired {
                     row: Some(row.id.clone()),
                     ..source
@@ -308,6 +440,7 @@ async fn refresh_and_report(
     source: Arc<dyn MarketSource>,
     interest: crate::pricing::Interest,
     status: Option<(sqlx::SqlitePool, String, String)>,
+    health: Arc<crate::net::ProxyHealth>,
 ) {
     let mut backoff = Backoff::new(Duration::from_secs(1), Duration::from_secs(60));
     loop {
@@ -316,24 +449,42 @@ async fn refresh_and_report(
                 interest.set_source_instruments(source.id(), &instruments);
                 backoff.reset();
                 if let Some((pool, owner, row)) = status.as_ref() {
-                    crate::sources::report_status(pool, owner, row, "ok").await;
+                    // A row running on its direct fallback still has a broken
+                    // proxy: the success is not proof the route recovered
+                    // (66.4).
+                    match health.class(row) {
+                        Some(class) => {
+                            crate::sources::report_proxy_failure(pool, owner, row, &class).await
+                        }
+                        None => crate::sources::report_status(pool, owner, row, "ok").await,
+                    }
                 }
                 tokio::time::sleep(Duration::from_secs(600)).await;
             }
             Err(error) => {
                 let refused = is_auth_failure(&error);
+                let fatal = crate::sources::fatal_status(&error);
                 if let Some((pool, owner, row)) = status.as_ref() {
-                    crate::sources::report_status(
-                        pool,
-                        owner,
-                        row,
-                        if refused {
-                            "auth failed"
-                        } else {
-                            "unreachable"
-                        },
-                    )
-                    .await;
+                    if fatal.is_some() || refused {
+                        crate::sources::report_status(
+                            pool,
+                            owner,
+                            row,
+                            fatal.unwrap_or("auth failed"),
+                        )
+                        .await;
+                    } else {
+                        // A dial the proxy refused is not a venue fault: the
+                        // row says `proxy_error` and the class (66.4).
+                        match health.class(row) {
+                            Some(class) => {
+                                crate::sources::report_proxy_failure(pool, owner, row, &class).await
+                            }
+                            None => {
+                                crate::sources::report_status(pool, owner, row, "unreachable").await
+                            }
+                        }
+                    }
                 }
                 tracing::warn!(
                     source = source.id().venue(),
@@ -341,7 +492,7 @@ async fn refresh_and_report(
                     %error,
                     "instrument list refresh failed"
                 );
-                if refused {
+                if refused || fatal.is_some() {
                     return;
                 }
                 tokio::time::sleep(backoff.delay()).await;
@@ -388,7 +539,7 @@ mod tests {
     }
 
     fn ids(config: &Config) -> Vec<&'static str> {
-        build_sources(config)
+        build_sources(config, &crate::net::Route::direct())
             .iter()
             .map(|wired| wired.id().venue())
             .collect()
@@ -398,7 +549,7 @@ mod tests {
     fn oanda_is_the_first_stream_when_it_is_configured() {
         let credentials =
             crate::oanda::Credentials::new("token", "account", crate::oanda::OandaEnv::Practice);
-        let wired = build_sources(&config(Some(credentials)));
+        let wired = build_sources(&config(Some(credentials)), &crate::net::Route::direct());
         assert_eq!(wired.len(), 5);
         assert_eq!(wired[0].id(), SourceId::Oanda);
         assert_eq!(
@@ -413,7 +564,7 @@ mod tests {
 
     #[test]
     fn without_a_token_the_crypto_venues_are_still_there() {
-        let wired = build_sources(&config(None));
+        let wired = build_sources(&config(None), &crate::net::Route::direct());
         assert_eq!(wired.len(), 4);
         assert!(wired.iter().all(|wired| wired.id() != SourceId::Oanda));
     }
