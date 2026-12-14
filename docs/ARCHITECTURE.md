@@ -114,3 +114,15 @@ flowchart LR
 - Unified accounts (verified live via `userAbstraction`): equity/free margin come from spot USDC + unrealised PnL and `tokenToAvailableAfterMaintenance`, not the near-empty perp slice. PortfolioMargin is not modelled.
 - `TradeError.code === "builder-fee-unapproved"` is set from the raw HL text before humanising; use `isBuilderFeeUnapprovedError`.
 - Known limitation: the SDK `modify` action has no `builder` field, so modified orders carry no builder fee.
+
+## Crate boundaries (rule, 2026-12-14)
+
+- **`oc-core`** holds every piece of logic that needs no input or output: calculations, rules, state machines, formats,
+  parsers, the stepping engine, sizing, cost models, limits, statistics. It takes time, randomness and data **as
+  arguments**; it never reads a clock, a file, a socket or a database. It must build for `wasm32` (step 56.12 needs this).
+  Allowed dependencies are listed in `server/crates/oc-core/ALLOWED_DEPS` and a test fails on any other.
+- **`ocd`** wires `oc-core` to the world: HTTP and WebSocket, SQLite, the clock, files, network clients, the secrets store,
+  process lifetime. A function in `ocd` that does arithmetic or applies a rule without touching the outside is in the wrong
+  place and moves to `oc-core` when the module is next touched (and in the batches of section 67).
+- **`ocd-cli`** is a thin client of `ocd`'s API plus the offline tools (backup, history import); no business rules.
+- When a roadmap step names a crate for its logic it names `oc-core`; the step's wiring part names `ocd`.

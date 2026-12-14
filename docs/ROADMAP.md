@@ -3135,3 +3135,29 @@ exit address can be an account-risk of its own. Priority: early, after 53.x (bac
   on the box, point the profile at its `localhost` port, test; the terminal does **not** install, configure or start such
   clients, and no step for that is planned. What is logged (never credentials). Tests: a PIN-less change on a trading account is refused, the audit row has
   no secret, the docs example validates against the schema. — `feat(ocd): proxy audit, warnings and docs`
+
+## 67. Crate boundaries: bring pure logic back into `oc-core` (planner, 2026-12-14)
+
+Why: the rule "pure logic in `oc-core`" was never written down or enforced, steps named `ocd` as the place, and the result
+is 6.8k lines in `oc-core` against 62k in `ocd`. This costs the WASM build of 56.12 and makes logic harder to test and reuse.
+The work is **behaviour-preserving moves**: no feature changes, tests travel with the code, public routes and
+schemas stay identical. Run after 56.12 and before more new features; do not start sections 57+ before 67.5.
+
+- [ ] **67.1** Guard first. `server/crates/oc-core/ALLOWED_DEPS` lists the dependencies `oc-core` may have (serde, thiserror,
+  and the like; no `tokio`, `sqlx`, `axum`, `reqwest`, `rusqlite`, no `std::time::SystemTime::now` or `Instant::now`
+  outside a single `Clock` trait). A test reads `cargo metadata` and a source scan and fails on anything else; CI runs it.
+  A second CI job builds `oc-core` for `wasm32-unknown-unknown`. Tests: the guard fails on a fixture crate with a forbidden
+  dependency and on a clock call, passes on the current `oc-core`. — `ci: oc-core dependency and wasm guard`
+- [ ] **67.2** Inventory, report only: for every module of `ocd` list lines, what it touches (database, network, clock,
+  files, none), the pure part's size, and the order of moves (smallest pure modules with the most tests first). Output
+  `docs/spikes/crate-boundaries.md` with a table and the planned batches (each at most 1 500 lines). — `docs(spikes): crate boundary inventory`
+- [ ] **67.3** Batch A: move the pure logic of the money and risk modules (cost models, limits and caps of 51.6, lab rules and
+  stats of 52.x, exposure) to `oc-core`, leaving thin wrappers in `ocd`. One commit per module. Tests move with the code;
+  the route-level tests in `ocd` stay and must pass unchanged. — `refactor: move money and risk logic to oc-core` (per module)
+- [ ] **67.4** Batch B: calendar and sessions logic, alert evaluation, journal statistics, formats and parsers (cTrader
+  messages, symbol mapping) the same way. — `refactor: move session, alert and parser logic to oc-core` (per module)
+- [ ] **67.5** Batch C and the measure: whatever 67.2 still lists as pure; then report the share of `oc-core` in server code
+  (target at least 25%), that `oc-core` builds for `wasm32`, and that no public API or fixture changed (a route and schema
+  snapshot test compares before and after). Update `docs/ARCHITECTURE.md` with the real tree. — `refactor: finish crate boundary moves`
+
+Each move commit must show, in the report, lines moved and the test count before and after (equal or higher).

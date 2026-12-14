@@ -94,3 +94,10 @@ and never put captures, tokens, **numbers, tables or other data taken from its p
 not); what may enter a design is a method, restated in our own words, never their figures. Reading its **public** pages, by hand or in a browser,
 slowly (one page at a time, at least 10 seconds apart) and without logging in, is allowed; stop on a 403 or 429. Every definition
 we use is rewritten in our own words in the roadmap and tested on our own fixtures.
+
+## Where new code goes (crate boundaries)
+
+Logic without input or output goes to `oc-core`, wiring to the world goes to `ocd` (see `docs/ARCHITECTURE.md`, "Crate
+boundaries"). When a step's title says `feat(ocd)` but part of the work is pure logic, put that part in `oc-core` and
+say so in the report. The dependency test of 67.1 must stay green. A step that touches an `ocd` module containing pure logic
+moves that logic to `oc-core` in the same commit when the move is under 300 lines; larger moves wait for section 67.
