@@ -29,6 +29,10 @@ pub struct ExportBody {
     pub format: String,
     #[serde(default)]
     pub filters: Option<TradeQuery>,
+    /// 69.9: the account screen exports settings too; the journal page's own
+    /// downloads stay journals.
+    #[serde(default, rename = "includeSettings")]
+    pub include_settings: bool,
 }
 
 /// One row as the export sees it; prices are already display numbers.
@@ -472,6 +476,21 @@ pub async fn export(
             ));
         }
     };
+
+    // 69.9: the settings documents are the account's data too. The encrypted
+    // secrets are in another table and never appear here.
+    if body.include_settings {
+        let docs: Vec<(String, String)> = sqlx::query_as(
+            "SELECT ns, doc FROM settings WHERE user_id = ? AND deleted = 0 ORDER BY ns",
+        )
+        .bind(user_id)
+        .fetch_all(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+        for (ns, doc) in docs {
+            files.push((format!("settings/{ns}.json"), doc.into_bytes()));
+        }
+    }
 
     let bytes = zip(&files);
     let mut headers = HeaderMap::new();

@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { toast } from "@/services/toast.ts";
 import { HARNESS_TLS_NOTE, harnessSnippets } from "./harness-snippets";
 import { listProxies, type ProxyProfile } from "./proxies.ts";
+import { accountApi, type AccountInfo } from "./account.ts";
 import {
   accountsApi,
   agentsApi,
@@ -246,8 +247,16 @@ function UnlockDialog({
   );
 }
 
-const SETTINGS_TABS = ["accounts", "tokens", "drafts"] as const;
-const SETTINGS_LABELS = { accounts: "Accounts", tokens: "Agents", drafts: "Drafts" } as const;
+/** The server's PIN rule (digits, six or more); the button only mirrors it. */
+const PIN = /^\d{6,}$/;
+
+const SETTINGS_TABS = ["account", "accounts", "tokens", "drafts"] as const;
+const SETTINGS_LABELS = {
+  account: "Account",
+  accounts: "Accounts",
+  tokens: "Agents",
+  drafts: "Drafts",
+} as const;
 
 function SettingsDialog({
   baseUrl,
@@ -288,6 +297,9 @@ function SettingsDialog({
         ))}
       </div>
       <div className="max-h-[65vh] overflow-y-auto pr-1">
+        {tab === "account" && (
+          <AccountTab baseUrl={baseUrl} pinSet={pinSet} onChanged={onChanged} />
+        )}
         {tab === "accounts" && <AccountsTab baseUrl={baseUrl} />}
         {tab === "tokens" && <TokensTab baseUrl={baseUrl} unlocked={unlocked} />}
         {tab === "drafts" && (
@@ -295,6 +307,228 @@ function SettingsDialog({
         )}
       </div>
     </Overlay>
+  );
+}
+
+/** 69.9: who I am, my password and PIN, every session of mine, and my data. */
+export function AccountTab({
+  baseUrl,
+  pinSet,
+  onChanged,
+}: {
+  baseUrl: string;
+  pinSet: boolean;
+  onChanged: () => Promise<void>;
+}) {
+  const [info, setInfo] = useState<AccountInfo | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [pin, setPin] = useState("");
+  const [currentPin, setCurrentPin] = useState("");
+  const [error, setError] = useState("");
+
+  const load = useCallback(async () => {
+    try {
+      setInfo(await accountApi.get(baseUrl));
+    } catch (failure) {
+      setError(messageOf(failure));
+    }
+  }, [baseUrl]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function revoke(id: string) {
+    setBusy(id);
+    setError("");
+    try {
+      await accountApi.revoke(baseUrl, id);
+      if (info?.sessions.find((session) => session.id === id)?.current) {
+        // This very session is gone; the app is logged out now.
+        window.location.reload();
+        return;
+      }
+      await load();
+    } catch (failure) {
+      setError(messageOf(failure));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function savePassword(event: FormEvent) {
+    event.preventDefault();
+    setBusy("password");
+    setError("");
+    try {
+      await accountApi.changePassword(baseUrl, current, next);
+      setCurrent("");
+      setNext("");
+      toast.success("Password changed", "Every other session was signed out.");
+      await load();
+    } catch (failure) {
+      setError(messageOf(failure));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function savePin(event: FormEvent) {
+    event.preventDefault();
+    setBusy("pin");
+    setError("");
+    try {
+      await tradingApi.setPin(baseUrl, pin, pinSet ? currentPin : undefined);
+      setPin("");
+      setCurrentPin("");
+      // The guard owns `pinSet`; without this the next change hides the
+      // "current PIN" field and the server refuses for a missing one.
+      await onChanged();
+      toast.success(pinSet ? "PIN changed" : "PIN set", "Six or more digits.");
+    } catch (failure) {
+      setError(messageOf(failure));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function exportMine() {
+    setBusy("export");
+    setError("");
+    try {
+      const response = await fetch(`${baseUrl}/api/journal/export`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ format: "obsidian", filters: {}, includeSettings: true }),
+      });
+      if (!response.ok) throw new Error(`export → ${response.status}`);
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "opencharts-export.zip";
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (failure) {
+      setError(messageOf(failure));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <div className="space-y-3 p-1 text-xs">
+      <p>
+        Signed in as <span className="font-medium">{info?.name ?? "…"}</span>
+      </p>
+
+      <section className="space-y-1">
+        <h3 className="font-medium">Sessions and devices</h3>
+        {info === null && <p className="text-muted-foreground">Loading…</p>}
+        {info?.sessions.map((session) => (
+          <div
+            key={session.id}
+            className="flex items-center justify-between gap-2 rounded-md border border-border p-2"
+          >
+            <span>
+              {session.current ? "This device" : "Another session"} · signed in{" "}
+              {new Date(session.created * 1000).toLocaleString()} · expires{" "}
+              {new Date(session.expires * 1000).toLocaleDateString()}
+            </span>
+            <Button
+              size="sm"
+              variant="outline"
+              loading={busy === session.id}
+              onClick={() => void revoke(session.id)}
+            >
+              {session.current ? "Sign out" : "Revoke"}
+            </Button>
+          </div>
+        ))}
+      </section>
+
+      <form className="space-y-1" onSubmit={savePassword}>
+        <h3 className="font-medium">Password</h3>
+        <div className="flex flex-wrap items-center gap-1">
+          <input
+            aria-label="Current password"
+            type="password"
+            autoComplete="current-password"
+            className="h-7 w-36 rounded border border-border bg-background px-1"
+            value={current}
+            onChange={(event) => setCurrent(event.target.value)}
+          />
+          <input
+            aria-label="New password"
+            type="password"
+            autoComplete="new-password"
+            className="h-7 w-36 rounded border border-border bg-background px-1"
+            value={next}
+            onChange={(event) => setNext(event.target.value)}
+          />
+          <Button
+            size="sm"
+            type="submit"
+            loading={busy === "password"}
+            disabled={current.length === 0 || next.length < 8}
+          >
+            Change
+          </Button>
+        </div>
+        <p className="text-muted-foreground">
+          At least eight characters. Changing it signs every other session out.
+        </p>
+      </form>
+
+      <form className="space-y-1" onSubmit={savePin}>
+        <h3 className="font-medium">Trading PIN</h3>
+        <div className="flex flex-wrap items-center gap-1">
+          {pinSet && (
+            <input
+              aria-label="Current PIN"
+              type="password"
+              autoComplete="off"
+              className="h-7 w-28 rounded border border-border bg-background px-1"
+              value={currentPin}
+              onChange={(event) => setCurrentPin(event.target.value)}
+            />
+          )}
+          <input
+            aria-label="New PIN"
+            type="password"
+            autoComplete="off"
+            className="h-7 w-28 rounded border border-border bg-background px-1"
+            value={pin}
+            onChange={(event) => setPin(event.target.value)}
+          />
+          <Button
+            size="sm"
+            type="submit"
+            loading={busy === "pin"}
+            disabled={!PIN.test(pin) || (pinSet && !PIN.test(currentPin))}
+          >
+            {pinSet ? "Change PIN" : "Set PIN"}
+          </Button>
+        </div>
+        <p className="text-muted-foreground">
+          Six or more digits. It never syncs between devices and is never exported.
+        </p>
+      </form>
+
+      <section className="space-y-1">
+        <h3 className="font-medium">Export</h3>
+        <Button size="sm" variant="outline" loading={busy === "export"} onClick={() => void exportMine()}>
+          Export my data
+        </Button>
+        <p className="text-muted-foreground">
+          Your journal and settings documents as a zip. Secrets are never in it.
+        </p>
+      </section>
+
+      {error.length > 0 && <p className="text-destructive">{error}</p>}
+    </div>
   );
 }
 

@@ -339,7 +339,7 @@ pub async fn owner_id_by_name(pool: &SqlitePool, name: &str) -> Result<Option<i6
 
 /// Argon2id is deliberately expensive; keep it off the async workers (the
 /// same pattern as the trading PIN in `trading.rs`).
-async fn hash_password(password: String) -> Result<String, String> {
+pub(crate) async fn hash_password(password: String) -> Result<String, String> {
     tokio::task::spawn_blocking(move || {
         let salt = SaltString::generate(&mut OsRng);
         Argon2::default()

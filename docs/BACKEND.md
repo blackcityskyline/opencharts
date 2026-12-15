@@ -311,6 +311,17 @@ All under `/api`, JSON, cookie session after login. Errors are
 - `POST /api/logout`. `GET /api/me` → 200 or 401. The body says how the request
   authenticated: `{"ok":true,"auth":"network","ip":"192.0.2.42"}` inside
   `OCD_OPEN_NETS`, `{"ok":true,"auth":"session"}` with a cookie.
+- The account screen (69.9), session-only — a bearer token is refused with
+  `403 session_required`. `GET /api/account` →
+  `{name, user_id, sessions:[{id, created, expires, current}]}`, where `id` is a
+  hash of the session token, so a listing never hands out a cookie.
+  `DELETE /api/sessions/:id` ends that session at once (204; revoking the
+  caller's own also clears the cookie; an unknown id is 404).
+  `POST /api/account/password {currentPassword, newPassword}` checks the stored
+  hash (never the env fallback), wants eight characters or more, and deletes
+  every other session of the user. `POST /api/journal/export` also writes the
+  user's settings documents as `settings/<ns>.json`; the encrypted secrets live
+  in another table and are never in a zip.
 
 **Open networks (29.3, owner's decision).** Typing a password on a phone is not
 wanted. A request whose real client IP is in `OCD_OPEN_NETS` (nginx forwards it

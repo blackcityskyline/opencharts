@@ -98,7 +98,7 @@ export function codeOf(error: unknown): string | undefined {
   return error instanceof ApiFailure ? error.code : undefined;
 }
 
-async function call<T>(baseUrl: string, path: string, init: RequestInit = {}): Promise<T> {
+export async function call<T>(baseUrl: string, path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(`${baseUrl}/api${path}`, {
     credentials: "include",
     headers: init.body ? { "content-type": "application/json" } : undefined,

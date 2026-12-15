@@ -3270,7 +3270,7 @@ the current `main` for what already exists and does only the missing part.
   accounts belong to a user`
 - [x] **69.8** Live sync: `settings.changed {ns, rev}` on `/ws`, a device fetches the document on the event and on start.
   Test: two clients converge; a client that was closed catches up. — `feat: settings sync between devices`
-- [ ] **69.9** Account screen in Settings: name, password change, PIN change, list and revoke sessions and devices, export
+- [x] **69.9** Account screen in Settings: name, password change, PIN change, list and revoke sessions and devices, export
   my data (settings and journal, never secrets). Tests per action, revoke ends the session at once. — `feat(ui): account screen`
 - [x] **69.11** Leftovers named in the 69.3 report, to close before 69.10 can ever start. (1) The backup route is open to any
   session: make it owner-only (the owner is the user created at migration), refused by name for others. (2) Journal storage

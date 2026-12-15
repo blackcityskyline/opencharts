@@ -384,6 +384,193 @@ pub async fn me(Extension(auth): Extension<AuthInfo>) -> Json<serde_json::Value>
     Json(body)
 }
 
+/// 69.9: the account screen's data — who this session is, and every live
+/// session of that user. The id is a hash of the token, so a listing never
+/// hands out a working cookie.
+fn session_id(token: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(token.as_bytes())
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// A route only a password session may use: a bearer token must not list,
+/// revoke or rotate cookies. Returns the caller's user and its token.
+fn session_of(
+    auth: Option<&AuthInfo>,
+    session: Option<&SessionToken>,
+) -> Result<(i64, String), ApiError> {
+    let session = session.ok_or_else(|| {
+        ApiError::new(
+            StatusCode::FORBIDDEN,
+            "session_required",
+            "only a password session may manage the account",
+        )
+    })?;
+    let user_id = auth
+        .and_then(|info| (info.is_session()).then(|| info.user_id()).flatten())
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::FORBIDDEN,
+                "session_required",
+                "only a password session may manage the account",
+            )
+        })?;
+    Ok((user_id, session.0.clone()))
+}
+
+pub async fn account(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+    session: Option<Extension<SessionToken>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (user_id, token) = session_of(
+        auth.as_ref().map(|Extension(info)| info),
+        session.as_ref().map(|Extension(token)| token),
+    )?;
+    let name: String = sqlx::query_scalar("SELECT name FROM users WHERE id = ?")
+        .bind(user_id)
+        .fetch_one(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    let now = now_seconds();
+    let rows: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT token, created_at, expires_at FROM sessions \
+         WHERE user_id = ? AND expires_at > ? ORDER BY created_at DESC",
+    )
+    .bind(user_id)
+    .bind(now)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    let current = session_id(&token);
+    let sessions: Vec<serde_json::Value> = rows
+        .into_iter()
+        .map(|(row, created, expires)| {
+            let id = session_id(&row);
+            json!({
+                "id": id,
+                "created": created,
+                "expires": expires,
+                "current": id == current,
+            })
+        })
+        .collect();
+    Ok(Json(
+        json!({ "name": name, "user_id": user_id, "sessions": sessions }),
+    ))
+}
+
+/// Ends one of this user's sessions at once; revoking the caller's own also
+/// clears its cookie, so the browser does not keep a dead one.
+pub async fn revoke_session(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    auth: Option<Extension<AuthInfo>>,
+    session: Option<Extension<SessionToken>>,
+) -> Result<Response, ApiError> {
+    let (user_id, token) = session_of(
+        auth.as_ref().map(|Extension(info)| info),
+        session.as_ref().map(|Extension(token)| token),
+    )?;
+    let rows: Vec<String> =
+        sqlx::query_scalar("SELECT token FROM sessions WHERE user_id = ? AND expires_at > ?")
+            .bind(user_id)
+            .bind(now_seconds())
+            .fetch_all(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
+    let Some(victim) = rows
+        .into_iter()
+        .find(|row| constant_time_eq(session_id(row).as_bytes(), id.as_bytes()))
+    else {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "no such session",
+        ));
+    };
+    sqlx::query("DELETE FROM sessions WHERE token = ?")
+        .bind(&victim)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    if victim == token {
+        let cookie = format!("{COOKIE}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0");
+        return Ok(([(header::SET_COOKIE, cookie)], StatusCode::NO_CONTENT).into_response());
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[derive(Deserialize)]
+pub struct PasswordBody {
+    #[serde(rename = "currentPassword")]
+    current_password: String,
+    #[serde(rename = "newPassword")]
+    new_password: String,
+}
+
+/// A password change proves the current password, takes a new one of at least
+/// eight characters, and ends every other session of the user.
+pub async fn change_password(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+    session: Option<Extension<SessionToken>>,
+    Json(body): Json<PasswordBody>,
+) -> Result<Response, ApiError> {
+    let (user_id, token) = session_of(
+        auth.as_ref().map(|Extension(info)| info),
+        session.as_ref().map(|Extension(token)| token),
+    )?;
+    if body.new_password.chars().count() < 8 {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "the password must be at least 8 characters",
+        ));
+    }
+    let name: String = sqlx::query_scalar("SELECT name FROM users WHERE id = ?")
+        .bind(user_id)
+        .fetch_one(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    // The stored hash is checked, never the env fallback: a fallback that
+    // still matched would otherwise let a wrong password through.
+    let ok = crate::users::authenticate(&state.pool, &name, &body.current_password, "")
+        .await
+        .map_err(ApiError::internal)?
+        .is_some();
+    if !ok {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "wrong current password",
+        ));
+    }
+    let hash = crate::users::hash_password(body.new_password)
+        .await
+        .map_err(ApiError::internal)?;
+    // One transaction: a stored password with the other sessions still alive
+    // would break the promise the screen makes.
+    let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
+    sqlx::query("UPDATE users SET password_hash = ? WHERE id = ?")
+        .bind(hash)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
+    sqlx::query("DELETE FROM sessions WHERE user_id = ? AND token != ?")
+        .bind(user_id)
+        .bind(&token)
+        .execute(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
+    tx.commit().await.map_err(ApiError::internal)?;
+    Ok(Json(json!({ "ok": true })).into_response())
+}
+
 /// State-changing requests must come from this site. An open network has no
 /// SameSite cookie to lean on, so a page on any LAN device could otherwise
 /// drive the API with the browser's ambient trust (29.2).

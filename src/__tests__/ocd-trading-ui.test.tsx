@@ -45,6 +45,11 @@ function installServer() {
     proxies: [] as { id: string; name: string; kind: string }[],
     tokens: [] as Record<string, unknown>[],
     bodies: [] as string[],
+    // 69.9: the account screen reads this; revoking removes the row.
+    sessions: [
+      { id: "s-this", created: 1_765_000_000, expires: 1_767_000_000, current: true },
+      { id: "s-other", created: 1_765_500_000, expires: 1_767_500_000, current: false },
+    ] as { id: string; created: number; expires: number; current: boolean }[],
     // What `POST /api/accounts/:id/test` answers (docs/ROADMAP.md → 50.2).
     testResult: {
       ok: true,
@@ -77,6 +82,25 @@ function installServer() {
     if (url.endsWith("/api/trading/kill")) {
       server.killSwitch = true;
       server.unlocked = false;
+      return json({ ok: true });
+    }
+    if (url.endsWith("/api/account") && method === "GET") {
+      return json({ name: "owner", user_id: 1, sessions: server.sessions });
+    }
+    const session = url.match(/\/api\/sessions\/([^/]+)$/);
+    if (session && method === "DELETE") {
+      server.sessions = server.sessions.filter((row) => row.id !== session[1]);
+      return new Response(null, { status: 204 });
+    }
+    if (url.endsWith("/api/account/password") && method === "POST") {
+      if (body.currentPassword !== "secret") {
+        return json({ error: { message: "wrong current password" } }, 401);
+      }
+      if (String(body.newPassword).length < 8) {
+        return json({ error: { message: "the password must be at least 8 characters" } }, 400);
+      }
+      // Every other session ends at once (the server does this).
+      server.sessions = server.sessions.filter((row) => row.current);
       return json({ ok: true });
     }
     if (url.endsWith("/api/proxies") && method === "GET") return json(server.proxies);
@@ -209,6 +233,34 @@ describe("the trading guard", () => {
 
     await screen.findByRole("button", { name: "Trading unlocked" });
     expect(server.unlocked).toBe(true);
+  });
+
+  it("the account tab lists sessions, revokes one and changes the password", async () => {
+    const server = installServer();
+    const user = userEvent.setup();
+    render(<TradingGuard baseUrl="http://ocd.test" />);
+
+    await screen.findByRole("button", { name: "Trading locked" });
+    await user.click(screen.getByRole("button", { name: "Trading settings" }));
+    await user.click(screen.getByRole("button", { name: "Account" }));
+
+    await screen.findByText("owner");
+    expect(screen.getByText("This device", { exact: false })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Revoke" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Revoke" })).toBeNull());
+
+    await user.type(screen.getByLabelText("Current password"), "secret");
+    await user.type(screen.getByLabelText("New password"), "newsecret");
+    await user.click(screen.getByRole("button", { name: "Change" }));
+    await waitFor(() =>
+      expect(server.bodies.some((body) => body.includes("newsecret"))).toBe(true),
+    );
+
+    // A wrong current password is refused and shown, not swallowed.
+    await user.type(screen.getByLabelText("Current password"), "wrong");
+    await user.type(screen.getByLabelText("New password"), "newsecret2");
+    await user.click(screen.getByRole("button", { name: "Change" }));
+    await screen.findByText("wrong current password");
   });
 
   it("stops everything with the kill switch, without asking for the PIN", async () => {
