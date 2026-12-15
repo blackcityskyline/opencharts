@@ -1,4 +1,6 @@
+import { useEffect, useState } from "react";
 import { readTraderPrefs, writeTraderPrefs } from "../../hooks/useTraderPreferences.ts";
+import { onKvChange } from "../../ocd/sync.ts";
 import { useAuthStore } from "../../services/store.tsx";
 import type { DrawingLine } from "./constants.ts";
 
@@ -77,6 +79,26 @@ export function saveTemplate(name: string, d: DrawingLine): void {
   const templates = getTemplates().filter((t) => t.name !== name);
   templates.push({ name, style: pickStyle(d) });
   persist(TEMPLATES_KEY, templates);
+}
+
+/**
+ * The templates of this account, live (69.6): a save on another device or in
+ * another tab reloads the list the open drawing panel shows.
+ */
+export function useDrawingTemplates(): DrawingTemplate[] {
+  const [templates, setTemplates] = useState<DrawingTemplate[]>(() => getTemplates());
+  useEffect(() => {
+    const reload = () => setTemplates(getTemplates());
+    const off = onKvChange((key) => {
+      if (key === "trader_prefs" || key.startsWith("trader_prefs:")) reload();
+    });
+    window.addEventListener(DRAWING_STYLES_EVENT, reload);
+    return () => {
+      off();
+      window.removeEventListener(DRAWING_STYLES_EVENT, reload);
+    };
+  }, []);
+  return templates;
 }
 
 export function deleteTemplate(name: string): void {

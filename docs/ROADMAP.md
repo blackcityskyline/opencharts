@@ -3262,7 +3262,7 @@ the current `main` for what already exists and does only the missing part.
   settings API, with `localStorage` as cache and a one-time import of existing local values. Tests: import happens once, an
   offline start renders from the cache, a stale `rev` merges per key. `ChartPanel.tsx` only at mounting points.
   — `feat(ui): settings follow the account`
-- [ ] **69.6** Drawings, drawing templates and alert definitions per user and synced the same way (check what is already
+- [x] **69.6** Drawings, drawing templates and alert definitions per user and synced the same way (check what is already
   server-side and do only the rest). Test: a drawing made on one client appears on another after the event. — `feat: drawings
   and templates follow the account`
 - [ ] **69.7** Data providers and broker accounts per user with the encrypted store keyed per user (design test 5); the UI of

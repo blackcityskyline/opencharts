@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ChartPreferences,
@@ -8,6 +9,7 @@ import {
   chartTemplatesApi,
 } from "../../services/api/chart-templates.ts";
 import { toast } from "../../services/toast.ts";
+import { onKvChange } from "../../ocd/sync.ts";
 
 /**
  * 51.9 — the template helpers live here, not in the menu component, so the
@@ -35,6 +37,17 @@ export function useChartTemplates() {
   });
   const invalidate = () =>
     queryClient.invalidateQueries({ queryKey: ["chart-templates"] });
+  // A template saved on another client arrives as a kv event (69.6): the list
+  // reloads instead of waiting for the next page load.
+  useEffect(
+    () =>
+      onKvChange((key) => {
+        if (key === "oc_chart_templates") void invalidate();
+      }),
+    // `invalidate` is the query client's; the key never changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [queryClient],
+  );
   const save = useMutation({
     mutationFn: (vars: { name: string; content: ChartTemplateContent }) =>
       chartTemplatesApi.save(vars.name, vars.content),

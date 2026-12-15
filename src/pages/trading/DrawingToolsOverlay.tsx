@@ -12,7 +12,6 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useState } from "react";
 import { useDragOffset } from "../../hooks/useDragOffset.ts";
 import { FIB_EXT_LEVELS, FIB_LEVELS } from "../../lib/chart-plugins/drawing-tools/resolve.ts";
 import { cn } from "../../lib/utils.ts";
@@ -23,8 +22,7 @@ import {
   type DrawingLineStyle,
 } from "./constants.ts";
 import {
-  type DrawingTemplate,
-  getTemplates,
+  useDrawingTemplates,
   saveTemplate,
   setTypeDefault,
 } from "./drawingStyles.ts";
@@ -586,7 +584,7 @@ function StyleTools({
   drawing: DrawingLine;
   patch: (p: Partial<DrawingLine>) => void;
 }) {
-  const [templates, setTemplates] = useState<DrawingTemplate[]>(() => getTemplates());
+  const templates = useDrawingTemplates();
   const btn = "px-2 py-1 rounded text-xs bg-secondary hover:bg-secondary/70";
   return (
     <div className="space-y-2 pt-1 border-t border-border/60">
@@ -601,7 +599,6 @@ function StyleTools({
             const name = window.prompt("Template name")?.trim();
             if (name) {
               saveTemplate(name, drawing);
-              setTemplates(getTemplates());
             }
           }}
         >
