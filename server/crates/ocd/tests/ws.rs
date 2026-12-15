@@ -145,6 +145,35 @@ fn request(method: Method, uri: &str, body: Option<Value>, token: &str) -> Reque
     request
 }
 
+/// A second user's session cookie; the owner is the one `start` logged in.
+async fn user_session(state: &AppState, name: &str, password: &str) -> String {
+    ocd::users::create_user(&state.pool, name, password)
+        .await
+        .expect("second user");
+    let response = app(state.clone())
+        .oneshot(request(
+            Method::POST,
+            "/api/login",
+            Some(json!({ "name": name, "password": password })),
+            "",
+        ))
+        .await
+        .expect("router");
+    assert_eq!(response.status(), StatusCode::OK);
+    response
+        .headers()
+        .get(header::SET_COOKIE)
+        .expect("set-cookie")
+        .to_str()
+        .expect("ascii")
+        .split(';')
+        .next()
+        .expect("pair")
+        .strip_prefix("ocd_session=")
+        .expect("cookie")
+        .to_owned()
+}
+
 async fn start() -> (SocketAddr, AppState, String) {
     start_with(None).await
 }
@@ -239,6 +268,141 @@ async fn a_write_reaches_every_other_client() {
         };
         assert_eq!(message["key"], "oc_probe");
         assert_eq!(message["rev"], 1);
+    }
+}
+
+/// 69.8: a settings document is the account's, so a write announces itself on
+/// every socket of that user (and only his), with the namespace and the rev
+/// the other device needs to fetch. Every successful write announces — create,
+/// update, delete — and a refused one announces nothing.
+#[tokio::test]
+async fn a_settings_write_reaches_the_users_sockets() {
+    let (addr, state, token) = start().await;
+    let (_, mut first) = Client::connect(addr, Some(&token)).await;
+    let (_, mut second) = Client::connect(addr, Some(&token)).await;
+    let (mut first, mut second) = (
+        first.take().expect("first upgraded"),
+        second.take().expect("second upgraded"),
+    );
+
+    for (index, (method, uri, body)) in [
+        (
+            Method::PUT,
+            "/api/settings/layouts",
+            json!({ "doc": { "active": "desk" }, "baseRev": null }),
+        ),
+        (
+            Method::PUT,
+            "/api/settings/layouts",
+            json!({ "doc": { "active": "desk 2" }, "baseRev": 1 }),
+        ),
+        (
+            Method::DELETE,
+            "/api/settings/layouts?baseRev=2",
+            json!(null),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let response = app(state.clone())
+            .oneshot(request(
+                method.clone(),
+                uri,
+                (method != Method::DELETE).then_some(body),
+                &token,
+            ))
+            .await
+            .expect("router");
+        assert!(
+            response.status().is_success(),
+            "{uri} answered {}",
+            response.status()
+        );
+        let expected = index as i64 + 1;
+        for socket in [&mut first, &mut second] {
+            let message = loop {
+                let message = timeout(Duration::from_secs(5), socket.next_text())
+                    .await
+                    .expect("settings message arrived");
+                if message["t"] == "settings.changed" {
+                    break message;
+                }
+            };
+            assert_eq!(message["ns"], "layouts");
+            assert_eq!(message["rev"], expected, "{uri} announced the wrong rev");
+        }
+    }
+
+    // A stale write is refused and silent: the next message these sockets can
+    // get is one they asked for, so nothing arriving is the assertion.
+    let refused = app(state.clone())
+        .oneshot(request(
+            Method::PUT,
+            "/api/settings/layouts",
+            Some(json!({ "doc": { "active": "loser" }, "baseRev": 1 })),
+            &token,
+        ))
+        .await
+        .expect("router");
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let Ok(message) = timeout(left, first.next_text()).await else {
+            break;
+        };
+        assert_ne!(
+            message["t"], "settings.changed",
+            "a refused write announced itself: {message}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_settings_write_stays_with_its_user() {
+    let (addr, state, token) = start().await;
+    let second = user_session(&state, "second", "pw2").await;
+    let (_, mut other) = Client::connect(addr, Some(&second)).await;
+    let (_, mut owner) = Client::connect(addr, Some(&token)).await;
+    let mut other = other.take().expect("other upgraded");
+    let mut owner = owner.take().expect("owner upgraded");
+
+    let response = app(state.clone())
+        .oneshot(request(
+            Method::PUT,
+            "/api/settings/layouts",
+            Some(json!({ "doc": { "active": "desk" }, "baseRev": null })),
+            &token,
+        ))
+        .await
+        .expect("router");
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // The owner does hear it in this very run, so silence below means the
+    // filter works rather than that nothing was announced.
+    let heard = loop {
+        let message = timeout(Duration::from_secs(5), owner.next_text())
+            .await
+            .expect("the owner's socket heard nothing");
+        if message["t"] == "settings.changed" {
+            break message;
+        }
+    };
+    assert_eq!(heard["ns"], "layouts");
+
+    // His socket may still be told about the upstream state; what it must
+    // never hear is the owner's namespace.
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(700);
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let Ok(message) = timeout(left, other.next_text()).await else {
+            break;
+        };
+        assert_ne!(
+            message["t"], "settings.changed",
+            "the other user heard a settings write: {message}"
+        );
     }
 }
 

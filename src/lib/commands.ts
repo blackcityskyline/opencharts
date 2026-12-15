@@ -43,6 +43,7 @@ const listeners = new Set<() => void>();
 /** Re-read the keymap after settings bootstrap refreshed the legacy keys. */
 export function reloadKeymap(): void {
   loadKeymap();
+  notify();
 }
 
 function loadKeymap(): void {
@@ -72,6 +73,10 @@ function loadKeymap(): void {
   profiles.maps[active] = { ...overrides };
 }
 loadKeymap();
+// 69.8: a hotkey set saved on another device arrives as `settings.changed`.
+settingsSync.onSettingsChange((ns) => {
+  if (ns === "hotkeys") reloadKeymap();
+});
 
 function persist(): void {
   profiles.maps[profiles.active] = { ...overrides };

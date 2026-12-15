@@ -959,6 +959,10 @@ One socket per tab, JSON messages, server → client:
 
 - `{"t":"tick","symbol","bid","ask","ts"}`
 - `{"t":"kv","key","rev"}` — another device changed a key
+- `{"t":"settings.changed","ns","rev"}` — another device wrote a settings
+  document (69.8). Only the owner of that document hears it; the device fetches
+  `/api/settings/:ns` itself, so a large document is not fanned out, and a
+  device that was closed catches up in the startup `bootstrap`.
 - `{"t":"alert","id","symbol","kind","price","ts","message"}`
 - `{"t":"state","oanda":"connected|reconnecting|down","sources":{"binance:spot":"connected",…}}`
   — `oanda` is kept for the client that only knows one venue; `sources` covers

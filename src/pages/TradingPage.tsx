@@ -265,6 +265,22 @@ export function TradingPage() {
     settingsSync.save("panels", panelsDoc);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [panelsDocJson, panelsBootstrapped]);
+  // 69.8: another device's panel layout arrives as a settings event.
+  useEffect(
+    () =>
+      settingsSync.onSettingsChange((ns) => {
+        if (ns !== "panels") return;
+        const doc = settingsSync.cached<PanelsDoc>("panels")?.doc;
+        if (!doc) return;
+        const clean = readPanelsCacheFrom(doc);
+        if (clean.bottomTab) setBottomTab(clean.bottomTab);
+        if (clean.rightPanel) setRightPanel(clean.rightPanel);
+        if (clean.showRightPanel !== undefined) setShowRightPanel(clean.showRightPanel);
+        if (clean.watchlistOpen !== undefined) setWatchlistOpen(clean.watchlistOpen);
+        if (clean.zen !== undefined) setZen(clean.zen);
+      }),
+    [],
+  );
   useEffect(() => {
     let live = true;
     void settingsSync.bootstrap(SETTINGS_BOOTSTRAP).then(() => {

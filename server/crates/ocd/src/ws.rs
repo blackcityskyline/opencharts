@@ -358,6 +358,19 @@ fn outgoing(event: Result<ServerEvent, RecvError>, user_id: Option<i64>) -> Outg
         // Ticks are on the tick bus; this variant never reaches the channel.
         Ok(ServerEvent::Tick { .. }) => Outgoing::Skip,
         Ok(ServerEvent::State { sources }) => Outgoing::Send(state_message(&sources)),
+        // 69.8: the device fetches the document itself; the event only says
+        // which namespace and rev. Another user's sockets never hear it.
+        Ok(ServerEvent::Settings {
+            ns,
+            rev,
+            user_id: owner,
+        }) => {
+            if user_id == Some(owner) {
+                Outgoing::Send(serde_json::json!({ "t": "settings.changed", "ns": ns, "rev": rev }))
+            } else {
+                Outgoing::Skip
+            }
+        }
         Ok(ServerEvent::Trade {
             account,
             event,

@@ -99,9 +99,9 @@ use oanda::OandaClient;
 use pricing::{Interest, LinkState, Tick};
 use source::{MarketSource, SourceId};
 
-/// Everything a `/ws` socket can receive. `Kv`, `State` and `Alert` are rare
-/// and ordered, so they share one broadcast channel; a tick does not: it is
-/// the newest value per symbol and nothing else (28.1).
+/// Everything a `/ws` socket can receive. `Kv`, `Settings`, `State` and
+/// `Alert` are rare and ordered, so they share one broadcast channel; a tick
+/// does not: it is the newest value per symbol and nothing else (28.1).
 #[derive(Debug, Clone)]
 pub enum ServerEvent {
     Kv {
@@ -110,6 +110,9 @@ pub enum ServerEvent {
         /// 69.3: whose row changed. A socket only hears its own user's keys.
         user_id: i64,
     },
+    /// 69.8: a settings document moved. The other devices of that user fetch
+    /// it; `rev` is the counter they store.
+    Settings { ns: String, rev: i64, user_id: i64 },
     Tick {
         instrument: String,
         bid: f64,

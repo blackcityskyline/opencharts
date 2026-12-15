@@ -158,6 +158,91 @@ describe("settings sync (69.5)", () => {
     expect(sync.cached("theme")?.doc).toEqual({ mode: "light" });
   });
 
+  it("a device converges on the event and a closed one catches up", async () => {
+    const server = new FakeServer();
+    const a = new SettingsSync(server, new MemoryStorage());
+    const bStorage = new MemoryStorage();
+    const b = new SettingsSync(server, bStorage);
+    await a.bootstrap([legacyLayouts]);
+    await b.bootstrap([legacyLayouts]);
+
+    // A writes; the server pushes `settings.changed {ns, rev}` to B.
+    a.save("layouts", { active: "desk" });
+    await vi.advanceTimersByTimeAsync(300);
+    const seen: string[] = [];
+    const off = b.onSettingsChange((ns) => seen.push(ns));
+    await b.refresh("layouts");
+    off();
+
+    expect(seen).toEqual(["layouts"]);
+    expect(b.cached("layouts")?.doc).toEqual({ active: "desk" });
+    expect(b.cached("layouts")?.rev).toBe(server.docs.get("layouts")?.rev);
+    // The legacy key is rewritten, so synchronous readers see the new copy.
+    expect(JSON.parse(bStorage.getItem("oc_chart_layouts") ?? "null")).toEqual({ active: "desk" });
+
+    // A client that was closed during the write catches up at start.
+    const closed = new SettingsSync(server, new MemoryStorage());
+    await closed.bootstrap([legacyLayouts]);
+    expect(closed.cached("layouts")?.doc).toEqual({ active: "desk" });
+  });
+
+  it("a refresh reads and never writes", async () => {
+    const server = new FakeServer();
+    const sync = new SettingsSync(server, new MemoryStorage());
+    await sync.bootstrap([legacyLayouts]);
+    server.docs.set("layouts", { rev: 5, doc: { active: "other" } });
+    const puts = server.puts;
+
+    await sync.refresh("layouts");
+
+    expect(server.puts).toBe(puts);
+    expect(sync.cached("layouts")).toEqual({ rev: 5, doc: { active: "other" } });
+
+    // A late event carrying an older rev changes nothing.
+    server.docs.set("layouts", { rev: 4, doc: { active: "stale" } });
+    await sync.refresh("layouts");
+    expect(sync.cached("layouts")?.doc).toEqual({ active: "other" });
+  });
+
+  it("a remote delete removes the document and its legacy key", async () => {
+    const server = new FakeServer();
+    const storage = new MemoryStorage();
+    const sync = new SettingsSync(server, storage);
+    server.docs.set("layouts", { rev: 1, doc: { active: "desk" } });
+    await sync.bootstrap([legacyLayouts]);
+    expect(storage.getItem("oc_chart_layouts")).toContain("desk");
+
+    const seen: string[] = [];
+    const off = sync.onSettingsChange((ns) => seen.push(ns));
+    server.docs.delete("layouts");
+    await sync.refresh("layouts");
+    off();
+
+    expect(seen).toEqual(["layouts"]);
+    expect(sync.cached("layouts")).toBeUndefined();
+    expect(storage.getItem("oc_chart_layouts")).toBe("null");
+  });
+
+  it("a document this device could not send is merged, not overwritten", async () => {
+    const server = new FakeServer();
+    const sync = new SettingsSync(server, new MemoryStorage());
+    await sync.bootstrap([legacyLayouts]);
+
+    // Offline edit: the PUT fails and the local copy is marked unsent.
+    server.offline = true;
+    sync.save("layouts", { active: "local" });
+    await vi.advanceTimersByTimeAsync(300);
+    server.offline = false;
+    // The other device wrote meanwhile.
+    server.docs.set("layouts", { rev: 7, doc: { active: "remote", zen: true } });
+
+    await sync.refresh("layouts");
+
+    const cached = sync.cached("layouts");
+    expect(cached?.doc).toEqual({ active: "local", zen: true });
+    expect(server.docs.get("layouts")?.doc).toEqual({ active: "local", zen: true });
+  });
+
   it("coalesces a burst of saves into one write", async () => {
     const storage = new MemoryStorage();
     const server = new FakeServer();

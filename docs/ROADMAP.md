@@ -3268,7 +3268,7 @@ the current `main` for what already exists and does only the missing part.
 - [ ] **69.7** Data providers and broker accounts per user with the encrypted store keyed per user (design test 5); the UI of
   63.x writes through it. A broker password or token is never in a settings document. — `feat(ocd): providers and broker
   accounts belong to a user`
-- [ ] **69.8** Live sync: `settings.changed {ns, rev}` on `/ws`, a device fetches the document on the event and on start.
+- [x] **69.8** Live sync: `settings.changed {ns, rev}` on `/ws`, a device fetches the document on the event and on start.
   Test: two clients converge; a client that was closed catches up. — `feat: settings sync between devices`
 - [ ] **69.9** Account screen in Settings: name, password change, PIN change, list and revoke sessions and devices, export
   my data (settings and journal, never secrets). Tests per action, revoke ends the session at once. — `feat(ui): account screen`

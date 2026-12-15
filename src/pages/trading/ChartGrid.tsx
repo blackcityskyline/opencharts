@@ -549,6 +549,23 @@ export function ChartGrid(props: ChartPanelProps) {
   const onDragStart = useCallback(() => {
     draggingRef.current = true;
   }, []);
+  // 69.8: another device's layout arrives as a settings event. The document
+  // is applied unless this one is mid-drag; the save effect then writes the
+  // same value back, which is a no-op.
+  useEffect(
+    () =>
+      settingsSync.onSettingsChange((ns) => {
+        if (ns !== "layouts" || draggingRef.current) return;
+        const doc = settingsSync.cached("layouts")?.doc;
+        const remote = doc === undefined ? null : parseLayouts(JSON.stringify(doc));
+        if (!remote) return;
+        setStore((prev) =>
+          JSON.stringify(prev) === JSON.stringify(remote) ? prev : remote,
+        );
+      }),
+    [],
+  );
+
   const storeRef = useRef(store);
   useEffect(() => {
     storeRef.current = store;
@@ -561,6 +578,10 @@ export function ChartGrid(props: ChartPanelProps) {
   const onDragEnd = useCallback(() => {
     draggingRef.current = false;
     safeStorage.setItem(LAYOUTS_KEY, serializeLayouts(storeRef.current));
+    // The save effect skipped every frame while the drag was live, and no
+    // store change follows pointer-up: the account learns the layout here
+    // (69.8), or the next start's bootstrap would put the old one back.
+    settingsSync.save("layouts", storeRef.current);
   }, []);
 
   const replaceLayout = useCallback((next: ChartLayout) => {

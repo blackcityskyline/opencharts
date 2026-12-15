@@ -95,6 +95,18 @@ export interface LegacyNamespace {
   writeLegacy: (storage: SyncStorage, doc: unknown) => void;
 }
 
+/** JSON with object keys sorted, so two equal documents compare equal. */
+function stable(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stable).join(",")}]`;
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([key, nested]) => `${JSON.stringify(key)}:${stable(nested)}`);
+    return `{${entries.join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
 /** Shallow per-key merge for the 409 path: local keys win, the rest is the server's. */
 export function mergeDocs(serverDoc: unknown, localDoc: unknown): unknown {
   const plain = (value: unknown): value is Record<string, unknown> =>
@@ -111,6 +123,11 @@ export class SettingsSync {
   private booted: Promise<void> | null = null;
   /** Off outside the OCD build: no store to sync to, and no 404 noise. */
   enabled = true;
+  /** Namespace → its legacy key, filled by `bootstrap` (69.8 refreshes). */
+  private legacy = new Map<string, LegacyNamespace>();
+  /** Documents this device edited but could not send yet (offline). */
+  private dirty = new Set<string>();
+  private listeners = new Set<(ns: string) => void>();
 
   constructor(
     private transport: SettingsTransport,
@@ -140,6 +157,74 @@ export class SettingsSync {
     }
   }
 
+  /** Notified after `refresh` fetched a newer document (69.8). */
+  onSettingsChange(listener: (ns: string) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  /**
+   * A `settings.changed {ns, rev}` arrived: fetch that document and hand it to
+   * this device's readers. A write still queued here is left alone — it lands
+   * on its own and the event that follows carries the merged rev.
+   */
+  async refresh(ns: string): Promise<void> {
+    if (!this.enabled || this.timers.has(ns)) return;
+    let server: SettingsEntry | null;
+    try {
+      server = await this.transport.get(ns);
+    } catch {
+      return; // Offline: the cache stands.
+    }
+    const cached = this.cache[ns];
+    if (server && cached && cached.rev >= server.rev) return;
+    const legacy = this.legacy.get(ns);
+    // A 404 on a namespace this device knew is the other device's delete: the
+    // tombstone is the newer state, so the cache and the legacy key go.
+    if (!server) {
+      if (!cached) return;
+      delete this.cache[ns];
+      this.dirty.delete(ns);
+      this.persistCache();
+      if (legacy) legacy.writeLegacy(this.storage, null);
+      this.notify(ns);
+      return;
+    }
+    // An edit this device never landed is not overwritten: merge it under the
+    // server's document (local keys win) and push the result.
+    if (this.dirty.has(ns) && cached) {
+      const merged = mergeDocs(server.doc, cached.doc);
+      if (JSON.stringify(merged) !== JSON.stringify(server.doc)) {
+        try {
+          const rev = await this.transport.put(ns, merged, server.rev);
+          this.cache[ns] = { rev, doc: merged };
+          this.dirty.delete(ns);
+          this.persistCache();
+          if (legacy) legacy.writeLegacy(this.storage, merged);
+          this.notify(ns);
+          return;
+        } catch {
+          return; // Still offline; the next change retries.
+        }
+      }
+      this.dirty.delete(ns);
+    }
+    this.cache[ns] = server;
+    this.persistCache();
+    if (legacy) legacy.writeLegacy(this.storage, server.doc);
+    this.notify(ns);
+  }
+
+  private notify(ns: string): void {
+    for (const listener of [...this.listeners]) {
+      try {
+        listener(ns);
+      } catch {
+        // A broken subscriber must not swallow the refresh.
+      }
+    }
+  }
+
   /** The cached document and rev, if this device has seen the namespace. */
   cached<T = unknown>(ns: string): SettingsEntry<T> | undefined {
     return this.cache[ns] as SettingsEntry<T> | undefined;
@@ -151,6 +236,9 @@ export class SettingsSync {
    * the legacy keys it feeds) stands. Running twice is a no-op.
    */
   bootstrap(legacy: LegacyNamespace[]): Promise<void> {
+    // Registered before the first await, so a `settings.changed` that lands
+    // while bootstrap is still fetching still writes the legacy key.
+    for (const item of legacy) this.legacy.set(item.ns, item);
     if (!this.enabled) return Promise.resolve();
     this.booted ??= this.runBootstrap(legacy);
     return this.booted;
@@ -223,6 +311,10 @@ export class SettingsSync {
   /** Queue a document write, coalesced per namespace. */
   save(ns: string, doc: unknown): void {
     if (!this.enabled) return;
+    // A document this device applied from the server is not written back:
+    // every echo PUT would bump the rev and wake every other device again.
+    const fresh = this.cache[ns];
+    if (fresh && fresh.rev > 0 && stable(fresh.doc) === stable(doc)) return;
     // Optimistic cache first: a reload before the PUT lands renders this
     // edit, never the older cached copy over the legacy key.
     this.cache[ns] = { rev: this.cache[ns]?.rev ?? 0, doc };
@@ -245,13 +337,17 @@ export class SettingsSync {
     const baseRev = cachedRev === 0 ? null : cachedRev;
     try {
       const rev = await this.transport.put(ns, doc, baseRev);
-      this.cache[ns] = { rev, doc };
+      // A refresh can have landed a higher rev during the await; never
+      // regress the cache below it.
+      if ((this.cache[ns]?.rev ?? 0) <= rev) this.cache[ns] = { rev, doc };
+      this.dirty.delete(ns);
     } catch (error) {
       if (error instanceof StaleRevError) {
         const merged = mergeDocs(error.doc, doc);
         try {
           const rev = await this.transport.put(ns, merged, error.rev === 0 ? null : error.rev);
-          this.cache[ns] = { rev, doc: merged };
+          if ((this.cache[ns]?.rev ?? 0) <= rev) this.cache[ns] = { rev, doc: merged };
+          this.dirty.delete(ns);
         } catch {
           // Still refused (or offline): keep the cache as it was; the next
           // save retries against the rev we now know.
@@ -260,9 +356,11 @@ export class SettingsSync {
       }
       // Any other failure (offline) keeps the previous cache; the value
       // stays in the caller's own store and the next change retries.
+      this.dirty.add(ns);
       this.persistCache();
       return;
     }
+    this.dirty.delete(ns);
     this.persistCache();
   }
 }

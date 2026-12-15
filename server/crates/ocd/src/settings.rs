@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 
 use crate::{
     auth::{acting_user, ApiError, AuthInfo},
-    AppState,
+    AppState, ServerEvent,
 };
 
 /// The serialized size cap for one document (design test 6).
@@ -54,6 +54,16 @@ fn has_secret_field(value: &Value) -> bool {
         Value::Array(items) => items.iter().any(has_secret_field),
         _ => false,
     }
+}
+
+/// 69.8: tell this user's other devices that `ns` moved. The event carries the
+/// rev only; a device fetches the document, so a large one is not fan-out.
+fn announce(state: &AppState, user_id: i64, ns: &str, rev: i64) {
+    state.announce(ServerEvent::Settings {
+        ns: ns.to_owned(),
+        rev,
+        user_id,
+    });
 }
 
 fn bad(message: impl Into<String>) -> ApiError {
@@ -235,6 +245,7 @@ pub async fn put(
                             serde_json::from_str(&winner_doc).unwrap_or(Value::Null);
                         return Ok(conflict(&ns, rev, Some(winner_doc)));
                     }
+                    announce(&state, user_id, &ns, 1);
                     Ok(Json(json!({ "ns": ns, "rev": 1 })).into_response())
                 }
             }
@@ -248,7 +259,9 @@ pub async fn put(
             }
         };
     }
-    Ok(Json(json!({ "ns": ns, "rev": new_rev.unwrap() })).into_response())
+    let rev = new_rev.unwrap();
+    announce(&state, user_id, &ns, rev);
+    Ok(Json(json!({ "ns": ns, "rev": rev })).into_response())
 }
 
 #[derive(Deserialize)]
@@ -300,5 +313,7 @@ pub async fn delete(
             }
         };
     }
-    Ok(Json(json!({ "ns": ns, "rev": new_rev.unwrap(), "deleted": true })).into_response())
+    let rev = new_rev.unwrap();
+    announce(&state, user_id, &ns, rev);
+    Ok(Json(json!({ "ns": ns, "rev": rev, "deleted": true })).into_response())
 }

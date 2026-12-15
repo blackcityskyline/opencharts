@@ -1,4 +1,5 @@
 import { createOcdStorage, forgetMissing } from "../../examples/ocd-adapter/ocd-storage.ts";
+import { settingsSync } from "../lib/settings-sync.ts";
 import { sessionExpired } from "./session.ts";
 import type { UiRequest } from "./ui-bridge.ts";
 
@@ -250,6 +251,13 @@ async function answerUi(frame: {
             console.error("[ocd] trade listener threw", err);
           }
         }
+        return;
+      }
+      // 69.8: the document itself is fetched, not pushed; a large one would
+      // otherwise ride every socket and every tab.
+      if (message.t === "settings.changed") {
+        const ns = (message as { ns?: unknown }).ns;
+        if (typeof ns === "string") void settingsSync.refresh(ns);
         return;
       }
       if (message.t !== "kv" || typeof message.key !== "string") return;

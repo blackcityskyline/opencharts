@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useChartDrawings } from "@/hooks/useChartDrawings";
+import { settingsSync } from "@/lib/settings-sync";
 import { safeStorage } from "@/lib/safe-storage";
 import { startOcdSync, type OcdSync } from "@/ocd/sync";
 import { useChartTemplates } from "@/pages/trading/chart-templates";
@@ -40,6 +41,9 @@ describe("drawings and templates on the socket", () => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     safeStorage.removeItem("oc_chart_templates");
+    // The settings singleton is module scope: a document cached here would
+    // make the next test's waitFor pass on this one's state.
+    safeStorage.removeItem("oc_settings_cache_v1");
   });
 
   /** The server answers the key pull with `value`; the socket is a stub. */
@@ -53,6 +57,11 @@ describe("drawings and templates on the socket", () => {
         const method = init?.method ?? "GET";
         if (method === "GET" && url.includes("/api/kv?")) {
           return new Response(JSON.stringify([]), { status: 200 });
+        }
+        if (url.includes("/api/settings/layouts")) {
+          return new Response(JSON.stringify({ rev: 1, doc: { active: "desk" } }), {
+            status: 200,
+          });
         }
         if (method === "GET") {
           const key = decodeURIComponent(url.split("/api/kv/")[1] ?? "");
@@ -109,6 +118,24 @@ describe("drawings and templates on the socket", () => {
     });
 
     await waitFor(() => expect(result.current.templates.map((t) => t.name)).toEqual(["Breakout"]));
+  });
+
+  it("a settings.changed event fetches the document", async () => {
+    await started("");
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockClear();
+
+    act(() => {
+      FakeSocket.last?.onmessage?.({
+        data: JSON.stringify({ t: "settings.changed", ns: "layouts", rev: 1 }),
+      });
+    });
+
+    await waitFor(() => expect(settingsSync.cached("layouts")?.doc).toEqual({ active: "desk" }));
+    expect(
+      fetchMock.mock.calls.some(([url]) => String(url).includes("/api/settings/layouts")),
+      "the event must make the device fetch that namespace",
+    ).toBe(true);
   });
 
   it("drawing style templates saved on another client arrive after the event", async () => {
