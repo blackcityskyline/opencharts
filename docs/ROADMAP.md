@@ -3272,6 +3272,13 @@ the current `main` for what already exists and does only the missing part.
   Test: two clients converge; a client that was closed catches up. — `feat: settings sync between devices`
 - [ ] **69.9** Account screen in Settings: name, password change, PIN change, list and revoke sessions and devices, export
   my data (settings and journal, never secrets). Tests per action, revoke ends the session at once. — `feat(ui): account screen`
+- [ ] **69.11** Leftovers named in the 69.3 report, to close before 69.10 can ever start. (1) The backup route is open to any
+  session: make it owner-only (the owner is the user created at migration), refused by name for others. (2) Journal storage
+  aggregates and the cTrader feed enumeration are server-wide: scope them by `user_id` or mark each as owner-only in the route
+  table with a test that fails if a route is neither. (3) The PIN is a singleton (`trading_state` id 1): make it per user with the
+  same rules (39.3, 51.9) and migrate the existing PIN to the owner; a second user has none and cannot unlock money commands.
+  Tests: design tests 1 and 4 extended over these routes; PIN of one user does not unlock another. — `fix(ocd): owner-only
+  backup and per-user PIN`
 - [ ] **69.10** Multi-user mode behind `OCD_MULTI_USER` (registration or invites, roles, quotas). **Blocked until the owner
   decides**; do not start. — `> blocked: owner decision`
 
