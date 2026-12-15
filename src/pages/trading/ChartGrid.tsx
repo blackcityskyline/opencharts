@@ -53,12 +53,14 @@ import { getPipDigits } from "./utils.ts";
 const DEFAULT_LAYOUT = "default";
 
 function loadLayouts(base: ChartPanelProps): StoredLayouts {
-  // 69.5: the synced document (cache-first) wins over the legacy key; the
-  // bootstrap import fills the cache from the legacy key on first run.
+  // 69.5: the legacy key is the synchronous cache — the settings bootstrap
+  // writes the server's document back into it before the grid mounts, and a
+  // stale in-memory cache must never shadow a newer local write. The sync
+  // cache stands in only when the legacy key has nothing.
   const synced = settingsSync.cached("layouts")?.doc;
   const parsed =
-    parseLayouts(synced !== undefined ? JSON.stringify(synced) : null) ??
-    parseLayouts(safeStorage.getItem(LAYOUTS_KEY));
+    parseLayouts(safeStorage.getItem(LAYOUTS_KEY)) ??
+    parseLayouts(synced !== undefined ? JSON.stringify(synced) : null);
   if (parsed) return parsed;
   return {
     active: DEFAULT_LAYOUT,
