@@ -256,6 +256,8 @@ async fn an_alert_reaches_the_socket() {
         price: 1.2,
         ts: 1_001,
         message: "EURUSD crossed horizontal at 1.2".to_owned(),
+        // The harness logs in as the owner, the first user row (id 1).
+        user_id: 1,
     });
 
     loop {
@@ -665,6 +667,7 @@ async fn a_control_bus_lag_closes_with_4000_resync() {
         state.announce(ServerEvent::Kv {
             key: "x".repeat(4_000),
             rev: index,
+            user_id: 0,
         });
     }
 

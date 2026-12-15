@@ -11,7 +11,7 @@ use axum::{
     extract::{FromRequest, Multipart, Path, Query, Request, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
-    Json,
+    Extension, Json,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -23,6 +23,13 @@ const MAX_BYTES: usize = 10 * 1024 * 1024;
 
 fn bad(message: impl Into<String>) -> ApiError {
     ApiError::new(StatusCode::BAD_REQUEST, "bad_request", message)
+}
+
+async fn handler_user(
+    state: &AppState,
+    auth: Option<&crate::auth::AuthInfo>,
+) -> Result<i64, ApiError> {
+    crate::auth::acting_user(state, auth).await
 }
 
 fn not_found() -> ApiError {
@@ -214,9 +221,16 @@ async fn save_attachment(
     );
     std::fs::write(state.data_dir().join(&relative), bytes).map_err(ApiError::internal)?;
 
+    let user_id: Option<i64> = sqlx::query_scalar("SELECT user_id FROM trades WHERE id = ?")
+        .bind(trade_id)
+        .fetch_optional(&state.pool)
+        .await
+        .ok()
+        .flatten()
+        .flatten();
     sqlx::query(
         "INSERT INTO attachments (id, trade_id, kind, path, tf, taken_at, mime, bytes, caption, \
-         pinned, capture_id, fidelity) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
+         pinned, capture_id, fidelity, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)",
     )
     .bind(&id)
     .bind(trade_id)
@@ -229,6 +243,7 @@ async fn save_attachment(
     .bind(&query.caption)
     .bind(capture.id)
     .bind(fidelity)
+    .bind(user_id)
     .execute(&state.pool)
     .await
     .map_err(ApiError::internal)?;
@@ -253,15 +268,19 @@ async fn save_attachment(
 /// `POST /api/journal/trades/:id/attachments`.
 pub async fn upload(
     State(state): State<AppState>,
+    auth: Option<Extension<crate::auth::AuthInfo>>,
     Path(trade): Path<String>,
     Query(query): Query<UploadQuery>,
     request: Request,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let exists: Option<String> = sqlx::query_scalar("SELECT id FROM trades WHERE id = ?")
-        .bind(&trade)
-        .fetch_optional(&state.pool)
-        .await
-        .map_err(ApiError::internal)?;
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let exists: Option<String> =
+        sqlx::query_scalar("SELECT id FROM trades WHERE id = ? AND user_id = ?")
+            .bind(&trade)
+            .bind(user_id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
     if exists.is_none() {
         return Err(ApiError::new(
             StatusCode::NOT_FOUND,
@@ -279,16 +298,20 @@ pub async fn upload(
 /// file serves every trade linked to the request; the first is the owner.
 pub async fn upload_capture(
     State(state): State<AppState>,
+    auth: Option<Extension<crate::auth::AuthInfo>>,
     Path(id): Path<String>,
     Query(query): Query<UploadQuery>,
     request: Request,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
     let row: Option<(String, String, String, i64)> = sqlx::query_as(
         "SELECT c.status, COALESCE(t.trade_id, ''), c.tf, c.event_at \
          FROM capture_requests c \
-         LEFT JOIN trade_captures t ON t.request_id = c.id WHERE c.id = ? LIMIT 1",
+         LEFT JOIN trade_captures t ON t.request_id = c.id \
+         WHERE c.id = ? AND c.user_id = ? LIMIT 1",
     )
     .bind(&id)
+    .bind(user_id)
     .fetch_optional(&state.pool)
     .await
     .map_err(ApiError::internal)?;
@@ -319,12 +342,16 @@ pub async fn upload_capture(
     )
     .await?;
     let attachment = saved["id"].as_str().unwrap_or_default().to_owned();
-    sqlx::query("UPDATE capture_requests SET status = 'done', attachment_id = ? WHERE id = ?")
-        .bind(&attachment)
-        .bind(&id)
-        .execute(&state.pool)
-        .await
-        .map_err(ApiError::internal)?;
+    sqlx::query(
+        "UPDATE capture_requests SET status = 'done', attachment_id = ? \
+         WHERE id = ? AND user_id = ?",
+    )
+    .bind(&attachment)
+    .bind(&id)
+    .bind(user_id)
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
     state.resource_changed(crate::mcp_resources::trade_uri(&trade));
     Ok((StatusCode::CREATED, Json(saved)))
 }
@@ -338,32 +365,40 @@ pub struct FailBody {
 /// `POST /api/journal/captures/:id/fail`: retry twice, then `failed`.
 pub async fn fail_capture(
     State(state): State<AppState>,
+    auth: Option<Extension<crate::auth::AuthInfo>>,
     Path(id): Path<String>,
     Json(body): Json<FailBody>,
 ) -> Result<Json<Value>, ApiError> {
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
     let reason = body.reason.trim();
     if reason.is_empty() {
         return Err(bad("a failure needs a reason"));
     }
     let service = crate::captures::CaptureService::new(state.pool.clone(), state.captures());
-    let (status, attempts) = service.fail(&id, reason).await.map_err(|error| {
-        if error == "no such capture" {
-            not_found()
-        } else {
-            ApiError::internal(error)
-        }
-    })?;
+    let (status, attempts) = service
+        .fail(&id, Some(user_id), reason)
+        .await
+        .map_err(|error| {
+            if error == "no such capture" {
+                not_found()
+            } else {
+                ApiError::internal(error)
+            }
+        })?;
     Ok(Json(json!({ "status": status, "attempts": attempts })))
 }
 
 /// `GET /api/journal/attachments/:id`: the bytes, after the session check.
 pub async fn download(
     State(state): State<AppState>,
+    auth: Option<Extension<crate::auth::AuthInfo>>,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
     let row: Option<(String, String)> =
-        sqlx::query_as("SELECT path, mime FROM attachments WHERE id = ?")
+        sqlx::query_as("SELECT path, mime FROM attachments WHERE id = ? AND user_id = ?")
             .bind(&id)
+            .bind(user_id)
             .fetch_optional(&state.pool)
             .await
             .map_err(ApiError::internal)?;
@@ -411,30 +446,36 @@ pub struct PatchAttachment {
 /// `PATCH /api/journal/attachments/:id`: caption and pin only.
 pub async fn patch(
     State(state): State<AppState>,
+    auth: Option<Extension<crate::auth::AuthInfo>>,
     Path(id): Path<String>,
     Json(body): Json<PatchAttachment>,
 ) -> Result<Json<Value>, ApiError> {
-    let trade: Option<String> = sqlx::query_scalar("SELECT trade_id FROM attachments WHERE id = ?")
-        .bind(&id)
-        .fetch_optional(&state.pool)
-        .await
-        .map_err(ApiError::internal)?;
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let trade: Option<String> =
+        sqlx::query_scalar("SELECT trade_id FROM attachments WHERE id = ? AND user_id = ?")
+            .bind(&id)
+            .bind(user_id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
     let Some(trade) = trade else {
         return Err(not_found());
     };
     if let Some(caption) = &body.caption {
         let caption = caption.trim();
-        sqlx::query("UPDATE attachments SET caption = ? WHERE id = ?")
+        sqlx::query("UPDATE attachments SET caption = ? WHERE id = ? AND user_id = ?")
             .bind((!caption.is_empty()).then_some(caption))
             .bind(&id)
+            .bind(user_id)
             .execute(&state.pool)
             .await
             .map_err(ApiError::internal)?;
     }
     if let Some(pinned) = body.pinned {
-        sqlx::query("UPDATE attachments SET pinned = ? WHERE id = ?")
+        sqlx::query("UPDATE attachments SET pinned = ? WHERE id = ? AND user_id = ?")
             .bind(i64::from(pinned))
             .bind(&id)
+            .bind(user_id)
             .execute(&state.pool)
             .await
             .map_err(ApiError::internal)?;
@@ -446,19 +487,23 @@ pub async fn patch(
 /// `DELETE /api/journal/attachments/:id`: the row and the file.
 pub async fn delete(
     State(state): State<AppState>,
+    auth: Option<Extension<crate::auth::AuthInfo>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
     let row: Option<(String, Option<String>)> =
-        sqlx::query_as("SELECT path, trade_id FROM attachments WHERE id = ?")
+        sqlx::query_as("SELECT path, trade_id FROM attachments WHERE id = ? AND user_id = ?")
             .bind(&id)
+            .bind(user_id)
             .fetch_optional(&state.pool)
             .await
             .map_err(ApiError::internal)?;
     let Some((relative, trade)) = row else {
         return Err(not_found());
     };
-    sqlx::query("DELETE FROM attachments WHERE id = ?")
+    sqlx::query("DELETE FROM attachments WHERE id = ? AND user_id = ?")
         .bind(&id)
+        .bind(user_id)
         .execute(&state.pool)
         .await
         .map_err(ApiError::internal)?;

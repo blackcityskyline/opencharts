@@ -11,7 +11,7 @@ use sqlx::SqlitePool;
 pub const KV_KEY: &str = "oc_sessions";
 
 pub async fn load(pool: &SqlitePool, configured: &Sessions) -> Sessions {
-    match crate::kv::get_value(pool, KV_KEY).await {
+    match crate::kv::get_value(pool, None, KV_KEY).await {
         Ok(Some(json)) => Sessions::parse(&json).unwrap_or_else(|error| {
             tracing::warn!(%error, "oc_sessions is not a session list; using the configured one");
             configured.clone()

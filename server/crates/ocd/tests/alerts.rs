@@ -44,15 +44,22 @@ fn horizontal(alert_enabled: bool) -> String {
 }
 
 async fn store(state: &AppState, value: &str) {
-    sqlx::query(
-        "INSERT INTO kv (key, value, rev, updated_at) VALUES (?, ?, 1, 0)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, rev = rev + 1",
-    )
-    .bind(KEY)
-    .bind(value)
-    .execute(&state.pool)
-    .await
-    .expect("kv seed");
+    // Update-then-insert, not ON CONFLICT(key): `ensure_owner` rebuilds kv
+    // with a per-user key once an owner exists (69.3).
+    let updated = sqlx::query("UPDATE kv SET value = ?, rev = rev + 1 WHERE key = ?")
+        .bind(value)
+        .bind(KEY)
+        .execute(&state.pool)
+        .await
+        .expect("kv seed");
+    if updated.rows_affected() == 0 {
+        sqlx::query("INSERT INTO kv (key, value, rev, updated_at) VALUES (?, ?, 1, 0)")
+            .bind(KEY)
+            .bind(value)
+            .execute(&state.pool)
+            .await
+            .expect("kv seed");
+    }
 }
 
 #[tokio::test]
@@ -72,6 +79,7 @@ async fn an_armed_drawing_joins_the_price_stream() {
         .handle(ServerEvent::Kv {
             key: KEY.to_owned(),
             rev: 2,
+            user_id: 1,
         })
         .await;
     assert!(engine_state_symbols(&state).is_empty());
@@ -220,6 +228,7 @@ async fn other_symbols_and_keys_are_left_alone() {
         .handle(ServerEvent::Kv {
             key: "oc_indicators".to_owned(),
             rev: 1,
+            user_id: 1,
         })
         .await;
     engine

@@ -404,7 +404,7 @@ async fn the_password_never_leaves_the_store() {
     let round_trip = state
         .secrets()
         .expect("store")
-        .get(&stored)
+        .get(None, &stored)
         .await
         .expect("secret");
     assert_eq!(round_trip.as_deref(), Some(password));
@@ -511,7 +511,7 @@ async fn a_replaced_password_leaves_one_secret_and_an_empty_one_deletes_it() {
     let value = state
         .secrets()
         .expect("store")
-        .get(&pointer)
+        .get(None, &pointer)
         .await
         .expect("secret");
     assert_eq!(value.as_deref(), Some("second"));

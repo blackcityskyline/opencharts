@@ -281,10 +281,15 @@ async fn a_closed_column_gives_the_real_hold_time() {
 async fn the_account_is_part_of_the_idempotency_key() {
     let state = AppState::new(db::open_memory().await.expect("db"), "secret");
     let session = login(&state).await;
+    let owner_id: i64 = sqlx::query_scalar("SELECT id FROM users ORDER BY id LIMIT 1")
+        .fetch_one(&state.pool)
+        .await
+        .expect("owner");
     sqlx::query(
         "INSERT INTO accounts (id, label, platform, mode, group_name, tags, policy_note, \
-         created_at) VALUES ('acc', 'Practice', 'oanda', 'demo', 'Prop', '[]', '', 1)",
+         created_at, user_id) VALUES ('acc', 'Practice', 'oanda', 'demo', 'Prop', '[]', '', 1, ?)",
     )
+    .bind(owner_id)
     .execute(&state.pool)
     .await
     .expect("account");

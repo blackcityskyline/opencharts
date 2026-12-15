@@ -59,10 +59,10 @@ fn the_laptop_and_the_box_produce_the_same_result_hash() {
     // The box: the queue runs the job, the recorder hashes the report.
     let service = Service::new(DEFAULT_MEMORY_CAP);
     let request: ocd::backtest::JobRequest = serde_json::from_value(document.clone()).expect("job");
-    let id = service.submit(request.clone()).expect("submit");
+    let id = service.submit(request.clone(), None).expect("submit");
     service.run_pending();
     let report = service
-        .get(&id)
+        .get(&id, None)
         .expect("job")
         .report
         .expect("a finished run has a report");

@@ -37,10 +37,17 @@ fn hash(path: &Path) -> String {
 
 /// One row per table the snapshot must see: kv, the archive, an attachment.
 async fn seed(pool: &sqlx::SqlitePool, data_dir: &Path) {
-    sqlx::query("INSERT INTO kv (key, value, rev, updated_at) VALUES ('oc_sessions', '[]', 1, 0)")
-        .execute(pool)
+    let owner_id: i64 = sqlx::query_scalar("SELECT id FROM users ORDER BY id LIMIT 1")
+        .fetch_one(pool)
         .await
-        .expect("kv row");
+        .expect("owner");
+    sqlx::query(
+        "INSERT INTO kv (user_id, key, value, rev, updated_at) VALUES (?, 'oc_sessions', '[]', 1, 0)",
+    )
+    .bind(owner_id)
+    .execute(pool)
+    .await
+    .expect("kv row");
     sqlx::query(
         "INSERT INTO archive_candles (source, symbol, ts, open, high, low, close, volume, tick_size) \
          VALUES ('oanda', 'EURUSD', 1, 1, 2, 0, 1, 1.0, '1e-5')",

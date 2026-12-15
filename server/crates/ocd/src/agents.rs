@@ -122,15 +122,20 @@ pub(crate) async fn visible_accounts(
     state: &AppState,
     token: &TokenRow,
 ) -> Result<Visible, ApiError> {
+    // 69.3: visibility is the token owner's accounts first, the allow-list
+    // second. An unrestricted token sees only its owner's rows, never all.
     let mut accounts: Vec<String> = if token.allowed_accounts.is_empty() {
-        sqlx::query_scalar("SELECT id FROM accounts WHERE lab_owner IS NULL")
+        sqlx::query_scalar("SELECT id FROM accounts WHERE lab_owner IS NULL AND user_id IS ?")
+            .bind(token.user_id)
             .fetch_all(state.reader())
             .await
             .map_err(ApiError::internal)?
     } else {
         let marks = vec!["?"; token.allowed_accounts.len()].join(", ");
-        let sql = format!("SELECT id FROM accounts WHERE lab_owner IS NULL AND id IN ({marks})");
-        let mut query = sqlx::query_scalar(&sql);
+        let sql = format!(
+            "SELECT id FROM accounts WHERE lab_owner IS NULL AND user_id IS ? AND id IN ({marks})"
+        );
+        let mut query = sqlx::query_scalar(&sql).bind(token.user_id);
         for id in &token.allowed_accounts {
             query = query.bind(id);
         }
@@ -139,11 +144,13 @@ pub(crate) async fn visible_accounts(
             .await
             .map_err(ApiError::internal)?
     };
-    let own: Vec<String> = sqlx::query_scalar("SELECT id FROM accounts WHERE lab_owner = ?")
-        .bind(&token.id)
-        .fetch_all(state.reader())
-        .await
-        .map_err(ApiError::internal)?;
+    let own: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM accounts WHERE lab_owner = ? AND user_id IS ?")
+            .bind(&token.id)
+            .bind(token.user_id)
+            .fetch_all(state.reader())
+            .await
+            .map_err(ApiError::internal)?;
     accounts.extend(own);
     Ok(Visible {
         accounts,
@@ -158,19 +165,20 @@ pub(crate) async fn account_visible(
     token: &TokenRow,
     id: &str,
 ) -> Result<bool, ApiError> {
-    let owner: Option<Option<String>> =
-        sqlx::query_scalar("SELECT lab_owner FROM accounts WHERE id = ?")
+    let row: Option<(Option<String>, Option<i64>)> =
+        sqlx::query_as("SELECT lab_owner, user_id FROM accounts WHERE id = ?")
             .bind(id)
             .fetch_optional(state.reader())
             .await
             .map_err(ApiError::internal)?;
-    Ok(match owner {
-        Some(Some(owner)) => owner == token.id,
-        Some(None) => {
-            token.allowed_accounts.is_empty()
-                || token.allowed_accounts.iter().any(|held| held == id)
+    Ok(match row {
+        Some((Some(owner), user_id)) => owner == token.id && user_id == token.user_id,
+        Some((None, user_id)) => {
+            user_id == token.user_id
+                && (token.allowed_accounts.is_empty()
+                    || token.allowed_accounts.iter().any(|held| held == id))
         }
-        None => false,
+        _ => false,
     })
 }
 
@@ -261,8 +269,9 @@ async fn record_refusal(
         }
     }
     let (code, _, _) = error.parts();
-    if let Err(error) = audit::record(
+    if let Err(error) = audit::record_for(
         &state.pool,
+        token.user_id,
         &actor(&token.id),
         "mcp.call",
         None,

@@ -25,12 +25,12 @@ pub fn run(options: &Options<'_>) -> Result<(), String> {
     let request: JobRequest =
         serde_json::from_str(&text).map_err(|error| format!("{}: {error}", options.job))?;
     let service = Service::new(memory_cap_from_env());
-    let queued = service.submit(request.clone()).map_err(|refused| {
+    let queued = service.submit(request.clone(), None).map_err(|refused| {
         format!("{refused} (raise OCD_BACKTEST_MEMORY_MB to run a bigger job)")
     })?;
     service.run_pending();
     let snapshot = service
-        .get(&queued)
+        .get(&queued, None)
         .ok_or_else(|| "the queue lost the job".to_owned())?;
     let report = snapshot.report.ok_or_else(|| {
         snapshot

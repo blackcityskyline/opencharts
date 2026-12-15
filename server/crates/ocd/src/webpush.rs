@@ -104,11 +104,16 @@ impl WebPush {
     }
 
     async fn subscriptions(&self) -> Result<Vec<Subscription>, NotifierError> {
-        let rows: Vec<(String, String, String)> =
-            sqlx::query_as("SELECT endpoint, p256dh, auth FROM push_subscriptions")
-                .fetch_all(&self.pool)
-                .await
-                .map_err(|error| NotifierError(error.to_string()))?;
+        // Alerts fire for the owner only today (the engine watches his
+        // drawings); another user's subscriptions must not receive them.
+        let owner_id = crate::users::resolve_owner_id(&self.pool).await;
+        let rows: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE user_id IS ?",
+        )
+        .bind(owner_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| NotifierError(error.to_string()))?;
         Ok(rows
             .into_iter()
             .map(|(endpoint, p256dh, auth)| Subscription {
@@ -247,8 +252,11 @@ pub struct SubscriptionKeys {
 
 pub async fn subscribe(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
+    auth: Option<axum::Extension<crate::auth::AuthInfo>>,
     axum::Json(body): axum::Json<SubscriptionBody>,
 ) -> Result<axum::Json<serde_json::Value>, crate::auth::ApiError> {
+    let user_id =
+        crate::auth::acting_user(&state, auth.as_ref().map(|axum::Extension(info)| info)).await?;
     use axum::http::StatusCode;
 
     if !body.endpoint.starts_with("https://")
@@ -263,16 +271,18 @@ pub async fn subscribe(
     }
 
     sqlx::query(
-        "INSERT INTO push_subscriptions (endpoint, p256dh, auth, created_at)
-         VALUES (?, ?, ?, ?)
+        "INSERT INTO push_subscriptions (endpoint, p256dh, auth, created_at, user_id)
+         VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(endpoint) DO UPDATE SET
             p256dh = excluded.p256dh,
-            auth = excluded.auth",
+            auth = excluded.auth,
+            user_id = excluded.user_id",
     )
     .bind(&body.endpoint)
     .bind(&body.keys.p256dh)
     .bind(&body.keys.auth)
     .bind(now_seconds())
+    .bind(user_id)
     .execute(&state.pool)
     .await
     .map_err(crate::auth::ApiError::internal)?;

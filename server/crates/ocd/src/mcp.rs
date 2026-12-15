@@ -359,8 +359,9 @@ async fn call_tool(state: &AppState, token: &TokenRow, params: &Value) -> Result
         },
         _ => None,
     };
-    if let Err(error) = audit::record(
+    if let Err(error) = audit::record_for(
         &state.pool,
+        token.user_id,
         &crate::agents::actor(&token.id),
         "mcp.call",
         account.as_deref(),
@@ -436,10 +437,14 @@ async fn execute(
     cap: usize,
 ) -> Result<Value, ApiError> {
     let reply = match name {
-        "stats_query" => stats_query(state, args).await?,
+        "stats_query" => stats_query(state, token, args).await?,
         "stats_describe" => Reply::Data(crate::stats_registry::describe(state, token).await?),
-        "metric_define" => Reply::Data(crate::stats_registry::metric_define(state, args).await?),
-        "stats_saved" => Reply::Data(crate::stats_registry::saved(state, args).await?),
+        "metric_define" => {
+            Reply::Data(crate::stats_registry::metric_define(state, token.user_id, args).await?)
+        }
+        "stats_saved" => {
+            Reply::Data(crate::stats_registry::saved(state, token.user_id, args).await?)
+        }
         "candles_get" => candles_get(state, args).await?,
         "symbols_search" => symbols_search(state, args).await?,
         "sessions_list" => sessions_list(state).await?,
@@ -449,9 +454,9 @@ async fn execute(
         "journal_stats" => journal_stats(state, token, args).await?,
         "attachment_get" => attachment_get(state, token, args).await?,
         "calendar_events" => calendar_events(state, args).await?,
-        "alerts_list" => alerts_list(state, args).await?,
-        "alerts_create" => alerts_create(state, args).await?,
-        "alerts_delete" => alerts_delete(state, args).await?,
+        "alerts_list" => alerts_list(state, token, args).await?,
+        "alerts_create" => alerts_create(state, token, args).await?,
+        "alerts_delete" => alerts_delete(state, token, args).await?,
         "order_propose" => {
             let (account, body) = order_body(state, token, args, false).await?;
             let policy = crate::agent_trade::policy(state, token, &account).await?;
@@ -486,14 +491,19 @@ async fn execute(
             let request: crate::backtest::JobRequest = serde_json::from_value(args.clone())
                 .map_err(|error| bad(format!("bad run: {error}")))?;
             Reply::Data(
-                crate::backtest::submit(axum::extract::State(state.clone()), axum::Json(request))
-                    .await?
-                    .0,
+                crate::backtest::submit(
+                    axum::extract::State(state.clone()),
+                    Some(token_auth(token)),
+                    axum::Json(request),
+                )
+                .await?
+                .0,
             )
         }
         "backtest_status" => {
             let mut job = crate::backtest::get(
                 axum::extract::State(state.clone()),
+                Some(token_auth(token)),
                 axum::extract::Path(required(args, "id")?.to_owned()),
             )
             .await?
@@ -519,10 +529,10 @@ async fn execute(
                 .0,
         ),
         "experiments_compare" => Reply::Data(experiments_compare(state, args).await?),
-        "ui_state" => Reply::Data(crate::ui_bridge::state(state).await?),
+        "ui_state" => Reply::Data(crate::ui_bridge::state(state, token).await?),
         "ui_command" => Reply::Data(crate::ui_bridge::command(state, token, args).await?),
         "ui_screenshot" => {
-            let (base64, mime) = crate::ui_bridge::screenshot(state).await?;
+            let (base64, mime) = crate::ui_bridge::screenshot(state, token).await?;
             if base64.len() > MAX_IMAGE_BYTES {
                 // A full-size PNG is not a chat attachment; say how big it is.
                 Reply::Data(json!({
@@ -764,9 +774,10 @@ fn truncate_strings(value: &mut Value, limit: usize) {
     }
 }
 
-async fn stats_query(state: &AppState, args: &Value) -> Result<Reply, ApiError> {
-    let body: stats::QueryBody =
+async fn stats_query(state: &AppState, token: &TokenRow, args: &Value) -> Result<Reply, ApiError> {
+    let mut body: stats::QueryBody =
         serde_json::from_value(args.clone()).map_err(|error| bad(error.to_string()))?;
+    body.user_id = token.user_id;
     // The same budget the HTTP route uses: a read token cannot hold a scan.
     let report = state
         .within_query_budget(async { stats::run(state, body).await })
@@ -869,13 +880,20 @@ async fn journal_search(
     let visible = crate::agents::visible_accounts(state, token).await?;
     query.visible_accounts = Some(visible.accounts);
     query.include_unassigned = visible.unassigned;
-    let Json(value) = journal_api::list_trades(State(state.clone()), Query(query)).await?;
+    let Json(value) =
+        journal_api::list_trades(State(state.clone()), Some(token_auth(token)), Query(query))
+            .await?;
     Ok(Reply::Data(value))
 }
 
 async fn journal_get(state: &AppState, token: &TokenRow, args: &Value) -> Result<Reply, ApiError> {
     let id = required(args, "id")?;
-    let Json(trade) = journal_api::get_trade(State(state.clone()), Path(id.to_owned())).await?;
+    let Json(trade) = journal_api::get_trade(
+        State(state.clone()),
+        Some(token_auth(token)),
+        Path(id.to_owned()),
+    )
+    .await?;
     trade_visible(state, token, trade.account_id()).await?;
     let value = serde_json::to_value(trade).map_err(ApiError::internal)?;
     Ok(Reply::Data(value))
@@ -891,7 +909,8 @@ async fn journal_stats(
     let visible = crate::agents::visible_accounts(state, token).await?;
     query.visible_accounts = Some(visible.accounts);
     query.include_unassigned = visible.unassigned;
-    let Json(value) = journal_api::stats(State(state.clone()), Query(query)).await?;
+    let Json(value) =
+        journal_api::stats(State(state.clone()), Some(token_auth(token)), Query(query)).await?;
     Ok(Reply::Data(value))
 }
 
@@ -995,23 +1014,37 @@ async fn calendar_events(state: &AppState, args: &Value) -> Result<Reply, ApiErr
 
 pub(crate) const DRAWINGS: &str = "oc_drawings_";
 
-async fn alerts_list(state: &AppState, args: &Value) -> Result<Reply, ApiError> {
+async fn alerts_list(state: &AppState, token: &TokenRow, args: &Value) -> Result<Reply, ApiError> {
     let symbol = args.get("symbol").and_then(Value::as_str);
-    Ok(Reply::Data(armed_alerts_for(state, symbol).await?))
+    Ok(Reply::Data(
+        armed_alerts_for(state, token.user_id, symbol).await?,
+    ))
 }
 
 /// The armed alerts, shared by the tool and `ocd://alerts` (51.2).
-pub(crate) async fn armed_alerts(state: &AppState) -> Result<Value, ApiError> {
-    armed_alerts_for(state, None).await
+pub(crate) async fn armed_alerts(
+    state: &AppState,
+    user_id: Option<i64>,
+) -> Result<Value, ApiError> {
+    armed_alerts_for(state, user_id, None).await
 }
 
-async fn armed_alerts_for(state: &AppState, symbol: Option<&str>) -> Result<Value, ApiError> {
-    let rows: Vec<(String, String)> =
-        sqlx::query_as("SELECT key, value FROM kv WHERE key LIKE ? AND deleted = 0 ORDER BY key")
-            .bind(format!("{DRAWINGS}%"))
-            .fetch_all(&state.pool)
-            .await
-            .map_err(ApiError::internal)?;
+async fn armed_alerts_for(
+    state: &AppState,
+    user_id: Option<i64>,
+    symbol: Option<&str>,
+) -> Result<Value, ApiError> {
+    // 69.3: only the caller's drawings — another user's armed lines never list.
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT key, value FROM kv \
+         WHERE key LIKE ? AND deleted = 0 AND (? IS NULL OR user_id = ?) ORDER BY key",
+    )
+    .bind(format!("{DRAWINGS}%"))
+    .bind(user_id)
+    .bind(user_id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
     let mut alerts = Vec::new();
     for (key, value) in rows {
         let Some(id) = key.strip_prefix(DRAWINGS) else {
@@ -1041,8 +1074,12 @@ async fn armed_alerts_for(state: &AppState, symbol: Option<&str>) -> Result<Valu
     Ok(json!({ "alerts": alerts, "truncated": truncated }))
 }
 
-async fn drawings_of(state: &AppState, symbol: &str) -> Result<Vec<Value>, ApiError> {
-    let value = crate::kv::get_value(&state.pool, &format!("{DRAWINGS}{symbol}"))
+async fn drawings_of(
+    state: &AppState,
+    user_id: Option<i64>,
+    symbol: &str,
+) -> Result<Vec<Value>, ApiError> {
+    let value = crate::kv::get_value(&state.pool, user_id, &format!("{DRAWINGS}{symbol}"))
         .await
         .map_err(ApiError::internal)?;
     Ok(value
@@ -1051,24 +1088,33 @@ async fn drawings_of(state: &AppState, symbol: &str) -> Result<Vec<Value>, ApiEr
         .unwrap_or_default())
 }
 
-async fn write_drawings(state: &AppState, symbol: &str, rows: &[Value]) -> Result<(), ApiError> {
+async fn write_drawings(
+    state: &AppState,
+    user_id: Option<i64>,
+    symbol: &str,
+    rows: &[Value],
+) -> Result<(), ApiError> {
     let key = format!("{DRAWINGS}{symbol}");
     let value = serde_json::to_string(rows).map_err(ApiError::internal)?;
     let now = crate::now_seconds();
     let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
-    let current: Option<(i64,)> = sqlx::query_as("SELECT rev FROM kv WHERE key = ?")
-        .bind(&key)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(ApiError::internal)?;
+    let current: Option<(i64,)> =
+        sqlx::query_as("SELECT rev FROM kv WHERE user_id IS ? AND key = ?")
+            .bind(user_id)
+            .bind(&key)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(ApiError::internal)?;
     let rev = match current {
         Some((rev,)) => {
             sqlx::query(
-                "UPDATE kv SET value = ?, rev = ?, updated_at = ?, deleted = 0 WHERE key = ?",
+                "UPDATE kv SET value = ?, rev = ?, updated_at = ?, deleted = 0 \
+                 WHERE user_id IS ? AND key = ?",
             )
             .bind(&value)
             .bind(rev + 1)
             .bind(now)
+            .bind(user_id)
             .bind(&key)
             .execute(&mut *tx)
             .await
@@ -1076,20 +1122,32 @@ async fn write_drawings(state: &AppState, symbol: &str, rows: &[Value]) -> Resul
             rev + 1
         }
         None => {
-            sqlx::query("INSERT INTO kv (key, value, rev, updated_at) VALUES (?, ?, 1, ?)")
-                .bind(&key)
-                .bind(&value)
-                .bind(now)
-                .execute(&mut *tx)
-                .await
-                .map_err(ApiError::internal)?;
+            sqlx::query(
+                "INSERT INTO kv (user_id, key, value, rev, updated_at) VALUES (?, ?, ?, 1, ?)",
+            )
+            .bind(user_id)
+            .bind(&key)
+            .bind(&value)
+            .bind(now)
+            .execute(&mut *tx)
+            .await
+            .map_err(ApiError::internal)?;
             1
         }
     };
     tx.commit().await.map_err(ApiError::internal)?;
+    // A legacy token with no owner stamped yet announces as the owner, the
+    // same fallback its scoped read uses.
+    let user_id = match user_id {
+        Some(id) => id,
+        None => crate::users::resolve_owner_id(&state.pool)
+            .await
+            .unwrap_or(0),
+    };
     state.announce(crate::ServerEvent::Kv {
         key: key.clone(),
         rev,
+        user_id,
     });
     // An alert is a drawing with `alertEnabled`; the UI and MCP both land
     // here, so one publish covers whichever wrote it (51.2).
@@ -1097,13 +1155,17 @@ async fn write_drawings(state: &AppState, symbol: &str, rows: &[Value]) -> Resul
     Ok(())
 }
 
-async fn alerts_create(state: &AppState, args: &Value) -> Result<Reply, ApiError> {
+async fn alerts_create(
+    state: &AppState,
+    token: &TokenRow,
+    args: &Value,
+) -> Result<Reply, ApiError> {
     let symbol = required(args, "symbol")?.to_owned();
     let price = args
         .get("price")
         .and_then(Value::as_f64)
         .ok_or_else(|| bad("`price` is required"))?;
-    let mut rows = drawings_of(state, &symbol).await?;
+    let mut rows = drawings_of(state, token.user_id, &symbol).await?;
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_nanos())
@@ -1120,21 +1182,25 @@ async fn alerts_create(state: &AppState, args: &Value) -> Result<Reply, ApiError
         "alertEnabled": true,
         "alertMessage": args.get("message").and_then(Value::as_str),
     }));
-    write_drawings(state, &symbol, &rows).await?;
+    write_drawings(state, token.user_id, &symbol, &rows).await?;
     Ok(Reply::Data(
         json!({ "created": true, "symbol": symbol, "id": id, "truncated": false }),
     ))
 }
 
-async fn alerts_delete(state: &AppState, args: &Value) -> Result<Reply, ApiError> {
+async fn alerts_delete(
+    state: &AppState,
+    token: &TokenRow,
+    args: &Value,
+) -> Result<Reply, ApiError> {
     let symbol = required(args, "symbol")?.to_owned();
     let id = required(args, "id")?;
-    let mut rows = drawings_of(state, &symbol).await?;
+    let mut rows = drawings_of(state, token.user_id, &symbol).await?;
     let before = rows.len();
     rows.retain(|row| row.get("id").and_then(Value::as_str) != Some(id));
     let deleted = rows.len() != before;
     if deleted {
-        write_drawings(state, &symbol, &rows).await?;
+        write_drawings(state, token.user_id, &symbol, &rows).await?;
     }
     Ok(Reply::Data(
         json!({ "deleted": deleted, "symbol": symbol, "id": id, "truncated": false }),
@@ -1556,15 +1622,22 @@ async fn lab_create(state: &AppState, token: &TokenRow, args: &Value) -> Result<
         status: Some("active".to_owned()),
         lab_owner: Some(token.id.clone()),
     };
-    let Json(created) = crate::accounts::create(State(state.clone()), None, Json(body)).await?;
+    let Json(created) =
+        crate::accounts::create(State(state.clone()), Some(token_auth(token)), Json(body)).await?;
     settle_quota(state, token, &created.id).await?;
     Ok(Reply::Data(
         serde_json::to_value(created).map_err(ApiError::internal)?,
     ))
 }
 
+fn token_auth(token: &TokenRow) -> axum::Extension<crate::auth::AuthInfo> {
+    axum::Extension(
+        crate::auth::AuthInfo::api_token_named(token.id.clone()).with_user_id(token.user_id),
+    )
+}
+
 async fn lab_list(state: &AppState, token: &TokenRow) -> Result<Reply, ApiError> {
-    let Json(rows) = crate::lab_api::list(State(state.clone())).await?;
+    let Json(rows) = crate::lab_api::list(State(state.clone()), Some(token_auth(token))).await?;
     let owned: Vec<String> = sqlx::query_scalar("SELECT id FROM accounts WHERE lab_owner = ?")
         .bind(&token.id)
         .fetch_all(&state.pool)
@@ -1582,7 +1655,12 @@ async fn lab_list(state: &AppState, token: &TokenRow) -> Result<Reply, ApiError>
 async fn lab_get(state: &AppState, token: &TokenRow, args: &Value) -> Result<Reply, ApiError> {
     let id = required(args, "id")?;
     lab_owned(state, token, id).await?;
-    let Json(page) = crate::lab_api::get(State(state.clone()), Path(id.to_owned())).await?;
+    let Json(page) = crate::lab_api::get(
+        State(state.clone()),
+        Some(token_auth(token)),
+        Path(id.to_owned()),
+    )
+    .await?;
     Ok(Reply::Data(page))
 }
 
@@ -1593,14 +1671,21 @@ async fn lab_stats(state: &AppState, token: &TokenRow, args: &Value) -> Result<R
         accounts: Some(id.to_owned()),
         ..Default::default()
     };
-    let Json(stats) = crate::journal_api::stats(State(state.clone()), Query(query)).await?;
+    let Json(stats) =
+        crate::journal_api::stats(State(state.clone()), Some(token_auth(token)), Query(query))
+            .await?;
     Ok(Reply::Data(stats))
 }
 
 async fn lab_equity(state: &AppState, token: &TokenRow, args: &Value) -> Result<Reply, ApiError> {
     let id = required(args, "id")?;
     lab_owned(state, token, id).await?;
-    let Json(page) = crate::lab_api::get(State(state.clone()), Path(id.to_owned())).await?;
+    let Json(page) = crate::lab_api::get(
+        State(state.clone()),
+        Some(token_auth(token)),
+        Path(id.to_owned()),
+    )
+    .await?;
     Ok(Reply::Data(
         json!({ "curve": page.get("curve").cloned().unwrap_or_default() }),
     ))

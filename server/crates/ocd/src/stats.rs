@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use axum::{
     extract::{rejection::JsonRejection, Query, State},
     http::StatusCode,
-    Json,
+    Extension, Json,
 };
 use chrono::{NaiveDate, Weekday};
 use oc_core::stats::{
@@ -78,6 +78,9 @@ pub struct QueryBody {
     pub aggregates: Option<Vec<String>>,
     #[serde(default)]
     pub with_days: bool,
+    /// 69.3: set by the handler/dispatcher, never by the client body.
+    #[serde(skip)]
+    pub user_id: Option<i64>,
 }
 
 fn utc() -> String {
@@ -259,9 +262,12 @@ fn parse<T: serde::de::DeserializeOwned>(
 /// `POST /api/stats/query`.
 pub async fn query(
     State(state): State<AppState>,
+    auth: Option<Extension<crate::auth::AuthInfo>>,
     payload: Result<Json<Value>, JsonRejection>,
 ) -> Result<Json<QueryReport>, ApiError> {
-    let body = parse(payload)?;
+    let mut body: QueryBody = parse(payload)?;
+    body.user_id =
+        Some(crate::auth::acting_user(&state, auth.as_ref().map(|Extension(info)| info)).await?);
     let report = state
         .within_query_budget(async { run(&state, body).await })
         .await?;
@@ -292,7 +298,8 @@ pub(crate) async fn spec_of(state: &AppState, body: &QueryBody) -> Result<Spec, 
     let tz: Tz = timezone(&body.timezone).map_err(bad)?;
     // A named metric is data: its measure goes through the same parsers a
     // hand-written query uses. An explicit `unit`/`aggregates` still wins.
-    let named = crate::stats_registry::named_metric(state.reader(), &body.metric).await?;
+    let named =
+        crate::stats_registry::named_metric(state.reader(), body.user_id, &body.metric).await?;
     let metric_name = named
         .as_ref()
         .map(|row| row.metric.clone())
@@ -639,14 +646,14 @@ mod tests {
             }],
         );
         state.test_read_delay_ms.store(500, Ordering::Relaxed);
-        match query(State(state.clone()), body()).await {
+        match query(State(state.clone()), None, body()).await {
             Ok(_) => panic!("the slow read must answer 503"),
             Err(error) => assert_eq!(error.parts().0, "query_too_slow"),
         }
 
         // The connection the dropped future held is back in the pool.
         state.test_read_delay_ms.store(0, Ordering::Relaxed);
-        assert!(query(State(state), body()).await.is_ok(), "fast read");
+        assert!(query(State(state), None, body()).await.is_ok(), "fast read");
     }
 
     #[test]

@@ -184,6 +184,8 @@ impl Signals {
 
 struct Job {
     id: String,
+    /// 69.3: whose run this is; jobs are listed and fetched per user.
+    user_id: Option<i64>,
     request: JobRequest,
     state: State,
     total: u32,
@@ -291,7 +293,7 @@ impl Service {
 
     /// Refuses before anything is queued, so a refused job never occupies the
     /// single running slot.
-    pub fn submit(&self, request: JobRequest) -> Result<String, Refused> {
+    pub fn submit(&self, request: JobRequest, user_id: Option<i64>) -> Result<String, Refused> {
         let steps = request.config["steps"]
             .as_array()
             .map(|steps| steps.len())
@@ -318,6 +320,7 @@ impl Service {
         let id = unique_id(&inner, id);
         inner.jobs.push(Job {
             id: id.clone(),
+            user_id,
             request,
             state: State::Queued,
             total: steps as u32,
@@ -335,24 +338,32 @@ impl Service {
 
     /// Every job, oldest first, without reports: a list of ten year-long runs
     /// would otherwise clone gigabytes per request. `get` carries the report.
-    pub fn list(&self) -> Vec<Value> {
-        self.lock().jobs.iter().map(Job::brief).collect()
-    }
-
-    pub fn get(&self, id: &str) -> Option<Snapshot> {
+    pub fn list(&self, user_id: Option<i64>) -> Vec<Value> {
         self.lock()
             .jobs
             .iter()
-            .find(|job| job.id == id)
+            .filter(|job| job.user_id == user_id)
+            .map(Job::brief)
+            .collect()
+    }
+
+    pub fn get(&self, id: &str, user_id: Option<i64>) -> Option<Snapshot> {
+        self.lock()
+            .jobs
+            .iter()
+            .find(|job| job.id == id && job.user_id == user_id)
             .map(Job::snapshot)
     }
 
     /// Cancels a queued job outright and flags a running one; a finished job
     /// is left alone and reported as unchanged.
-    pub fn cancel(&self, id: &str) -> Option<Snapshot> {
+    pub fn cancel(&self, id: &str, user_id: Option<i64>) -> Option<Snapshot> {
         let mut inner = self.lock();
         let running = inner.running.clone();
-        let job = inner.jobs.iter_mut().find(|job| job.id == id)?;
+        let job = inner
+            .jobs
+            .iter_mut()
+            .find(|job| job.id == id && job.user_id == user_id)?;
         match job.state {
             State::Queued => {
                 job.state = State::Cancelled;
@@ -729,31 +740,46 @@ pub fn spawn(state: AppState) {
 
 /// `POST /api/backtest/jobs`: queue a run. A job that cannot fit the box is
 /// refused here, before it takes the single running slot.
+async fn handler_user(
+    state: &AppState,
+    auth: Option<&crate::auth::AuthInfo>,
+) -> Result<Option<i64>, ApiError> {
+    Ok(Some(crate::auth::acting_user(state, auth).await?))
+}
+
 pub async fn submit(
     AxumState(state): AxumState<AppState>,
+    auth: Option<axum::Extension<crate::auth::AuthInfo>>,
     Json(request): Json<JobRequest>,
 ) -> Result<Json<Value>, ApiError> {
+    let user_id = handler_user(&state, auth.as_ref().map(|axum::Extension(info)| info)).await?;
     let id = state
         .backtest()
-        .submit(request)
+        .submit(request, user_id)
         .map_err(|refused| refused.api_error())?;
     Ok(Json(json!({ "id": id })))
 }
 
 /// `GET /api/backtest/jobs`: every job, oldest first, finished reports included.
-pub async fn list(AxumState(state): AxumState<AppState>) -> Json<Value> {
-    Json(json!({ "jobs": state.backtest().list() }))
+pub async fn list(
+    AxumState(state): AxumState<AppState>,
+    auth: Option<axum::Extension<crate::auth::AuthInfo>>,
+) -> Result<Json<Value>, ApiError> {
+    let user_id = handler_user(&state, auth.as_ref().map(|axum::Extension(info)| info)).await?;
+    Ok(Json(json!({ "jobs": state.backtest().list(user_id) })))
 }
 
 /// `GET /api/backtest/jobs/{id}`: one job's state and, when it is finished,
 /// its strategy report.
 pub async fn get(
     AxumState(state): AxumState<AppState>,
+    auth: Option<axum::Extension<crate::auth::AuthInfo>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
+    let user_id = handler_user(&state, auth.as_ref().map(|axum::Extension(info)| info)).await?;
     state
         .backtest()
-        .get(&id)
+        .get(&id, user_id)
         .map(|job| Json(json!(job)))
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no_job", "unknown job"))
 }
@@ -762,11 +788,13 @@ pub async fn get(
 /// at its next progress tick.
 pub async fn cancel(
     AxumState(state): AxumState<AppState>,
+    auth: Option<axum::Extension<crate::auth::AuthInfo>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
+    let user_id = handler_user(&state, auth.as_ref().map(|axum::Extension(info)| info)).await?;
     state
         .backtest()
-        .cancel(&id)
+        .cancel(&id, user_id)
         .map(|job| Json(json!(job)))
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no_job", "unknown job"))
 }
@@ -891,28 +919,31 @@ mod tests {
     fn a_job_over_the_memory_cap_is_refused_before_it_is_queued() {
         let service = Service::new(1_000_000);
         assert!(matches!(
-            service.submit(request(10_000, "strategy({ id: 'x', name: 'x' });")),
+            service.submit(request(10_000, "strategy({ id: 'x', name: 'x' });"), None),
             Err(Refused::TooBig { .. })
         ));
-        assert!(service.list().is_empty(), "nothing may occupy the queue");
+        assert!(
+            service.list(None).is_empty(),
+            "nothing may occupy the queue"
+        );
     }
 
     #[test]
     fn a_config_without_steps_is_refused() {
         let service = Service::new(DEFAULT_MEMORY_CAP);
         assert!(service
-            .submit(request(0, "strategy({ id: 'x', name: 'x' });"))
+            .submit(request(0, "strategy({ id: 'x', name: 'x' });"), None)
             .is_err());
     }
 
     #[test]
     fn one_job_runs_and_the_rest_wait_their_turn() {
         let service = Service::new(DEFAULT_MEMORY_CAP);
-        service.submit(request(5, OPEN_ONCE)).unwrap();
-        service.submit(request(5, OPEN_ONCE)).unwrap();
+        service.submit(request(5, OPEN_ONCE), None).unwrap();
+        service.submit(request(5, OPEN_ONCE), None).unwrap();
         let (id, _, _, _) = service.take().expect("first job");
         assert!(service.take().is_none(), "one running job, the rest queued");
-        assert_eq!(service.get(&id).unwrap().state, State::Running);
+        assert_eq!(service.get(&id, None).unwrap().state, State::Running);
         service.finish(&id, Ok((json!({ "ok": true }), false)), None);
         let (second, _, _, _) = service.take().expect("second job");
         assert_ne!(second, id);
@@ -921,9 +952,9 @@ mod tests {
     #[test]
     fn cancelling_a_queued_job_never_starts_it() {
         let service = Service::new(DEFAULT_MEMORY_CAP);
-        service.submit(request(5, OPEN_ONCE)).unwrap();
-        let queued = service.submit(request(5, OPEN_ONCE)).unwrap();
-        let snapshot = service.cancel(&queued).unwrap();
+        service.submit(request(5, OPEN_ONCE), None).unwrap();
+        let queued = service.submit(request(5, OPEN_ONCE), None).unwrap();
+        let snapshot = service.cancel(&queued, None).unwrap();
         assert_eq!(snapshot.state, State::Cancelled);
         assert!(service.take().is_some(), "the first job still runs");
         assert!(service.take().is_none(), "the cancelled job does not");
@@ -1126,10 +1157,10 @@ mod tests {
                 job.config["indicators"] = json!([{ "id": "SMA", "params": { "period": 20 } }]);
             }
             let start = Instant::now();
-            let id = service.submit(job).expect("fits the measurement cap");
+            let id = service.submit(job, None).expect("fits the measurement cap");
             service.run_pending();
             let elapsed = start.elapsed().as_secs_f64();
-            let snapshot = service.get(&id).expect("job");
+            let snapshot = service.get(&id, None).expect("job");
             assert_eq!(snapshot.state, State::Done, "{:?}", snapshot.error);
             let report = snapshot.report.expect("report");
             assert_eq!(report["ok"], json!(true), "{}", report["error"]);
@@ -1155,16 +1186,16 @@ mod tests {
     #[test]
     fn a_queued_job_runs_end_to_end_with_progress() {
         let service = Service::new(DEFAULT_MEMORY_CAP);
-        let id = service.submit(request(7, OPEN_ONCE)).unwrap();
-        assert_eq!(service.get(&id).unwrap().state, State::Queued);
+        let id = service.submit(request(7, OPEN_ONCE), None).unwrap();
+        assert_eq!(service.get(&id, None).unwrap().state, State::Queued);
         service.run_pending();
-        let done = service.get(&id).unwrap();
+        let done = service.get(&id, None).unwrap();
         assert_eq!(done.state, State::Done);
         assert_eq!((done.done, done.total), (7, 7), "progress covers the run");
         assert_eq!(done.report.unwrap()["fills"][0]["lots"], json!(0.1));
-        assert!(!service.list().is_empty());
+        assert!(!service.list(None).is_empty());
         // The list is the cheap view: no report to clone per request.
-        assert!(service.list()[0].get("report").is_none());
+        assert!(service.list(None)[0].get("report").is_none());
     }
 
     #[test]
@@ -1177,9 +1208,9 @@ mod tests {
                              if (c.state.n === 40) c.log(String(c.indicator("SMA"))); } });"#,
         );
         first.config["indicators"] = json!([{ "id": "SMA", "params": { "period": 5 } }]);
-        let id = service.submit(first).unwrap();
+        let id = service.submit(first, None).unwrap();
         service.run_pending();
-        let report = service.get(&id).unwrap().report.expect("report");
+        let report = service.get(&id, None).unwrap().report.expect("report");
         assert_eq!(report["ok"], json!(true), "{}", report["error"]);
         let value: f64 = report["logs"][0].as_str().unwrap().parse().unwrap();
         let bars: Vec<oc_core::stats::Bar> = request(40, "").config["steps"]
@@ -1203,7 +1234,7 @@ mod tests {
         // A second job over the same bars and params is a cache hit.
         let mut second = request(40, r#"strategy({ id: "i", name: "i", onStep(c) {} });"#);
         second.config["indicators"] = json!([{ "id": "SMA", "params": { "period": 5 } }]);
-        service.submit(second).unwrap();
+        service.submit(second, None).unwrap();
         service.run_pending();
         assert_eq!(
             service.cache.computed(),
@@ -1252,24 +1283,24 @@ mod tests {
             move |request: &JobRequest, report: &Value| recorder_store.record(request, report),
         ));
 
-        let id = service.submit(request(40, OPEN_ONCE)).unwrap();
+        let id = service.submit(request(40, OPEN_ONCE), None).unwrap();
         service.run_pending();
-        assert_eq!(service.get(&id).unwrap().state, State::Done);
+        assert_eq!(service.get(&id, None).unwrap().state, State::Done);
         let runs = store.list();
         assert_eq!(runs.len(), 1, "a finished job writes one record");
         let first = runs[0]["resultHash"].as_str().unwrap().to_owned();
         let run_id = runs[0]["id"].as_str().unwrap().to_owned();
         assert_eq!(
-            service.get(&id).unwrap().run.as_deref(),
+            service.get(&id, None).unwrap().run.as_deref(),
             Some(run_id.as_str()),
             "the job names the record it wrote"
         );
 
         // The recorded request goes back through the queue unchanged.
         let again = store.rerun(&run_id).expect("rerun");
-        let second = service.submit(again).unwrap();
+        let second = service.submit(again, None).unwrap();
         service.run_pending();
-        assert_eq!(service.get(&second).unwrap().state, State::Done);
+        assert_eq!(service.get(&second, None).unwrap().state, State::Done);
         let runs = store.list();
         assert_eq!(runs.len(), 2, "the rerun wrote a second record");
         for run in &runs {
@@ -1281,6 +1312,9 @@ mod tests {
     #[tokio::test]
     async fn a_run_imports_into_the_journal_once_with_its_source_and_run_id() {
         let pool = crate::db::open_memory().await.expect("db");
+        let owner_id = crate::users::ensure_owner(&pool, "owner")
+            .await
+            .expect("owner");
         let run = json!({
             "config": {
                 "spec": { "tickSize": 0.00001, "contractSize": 100000.0 },
@@ -1295,12 +1329,12 @@ mod tests {
                 "entry": 1.1, "exit": 1.106, "openedAt": 100, "closedAt": 200,
             }],
         });
-        let written = crate::experiments::import(&pool, "run9", "acc", &run)
+        let written = crate::experiments::import(&pool, "run9", "acc", owner_id, &run)
             .await
             .expect("import");
         assert_eq!(written, 1);
         assert_eq!(
-            crate::experiments::import(&pool, "run9", "acc", &run)
+            crate::experiments::import(&pool, "run9", "acc", owner_id, &run)
                 .await
                 .expect("second import"),
             0,

@@ -41,8 +41,12 @@ pub fn api(breach: &Breach) -> ApiError {
 
 /// The lab row of one account, parsed. `None` is not an error: a non-paper
 /// account has the default (empty) limits and is never refused here.
-pub async fn account(pool: &SqlitePool, id: &str) -> Result<StoredAccount, ApiError> {
-    crate::accounts::require(pool, id).await
+pub async fn account(
+    pool: &SqlitePool,
+    user_id: Option<i64>,
+    id: &str,
+) -> Result<StoredAccount, ApiError> {
+    crate::accounts::require(pool, user_id, id).await
 }
 
 /// The account's lifecycle on its own: every order path needs it, including a

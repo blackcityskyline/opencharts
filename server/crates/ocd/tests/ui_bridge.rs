@@ -244,11 +244,15 @@ fn code_of(result: &Value) -> String {
 }
 
 /// A tab: answers every request and counts what it saw.
-fn fake_tab(
+async fn fake_tab(
     state: &AppState,
     answer: impl Fn(&Value) -> Value + Send + 'static,
 ) -> Arc<AtomicUsize> {
-    let (client, mut rx, _last_active) = state.ui().register();
+    let owner_id: i64 = sqlx::query_scalar("SELECT id FROM users ORDER BY id LIMIT 1")
+        .fetch_one(&state.pool)
+        .await
+        .expect("owner");
+    let (client, mut rx, _last_active) = state.ui().register(Some(owner_id));
     let seen = Arc::new(AtomicUsize::new(0));
     let counter = seen.clone();
     let state = state.clone();
@@ -349,12 +353,12 @@ async fn the_ui_tools_relay_to_a_tab_and_gate_money_like_an_order() {
 
     // Only the tab that received a request may answer it.
     {
-        let (first, mut first_rx, active) = state.ui().register();
-        let (second, _second_rx, _) = state.ui().register();
+        let (first, mut first_rx, active) = state.ui().register(None);
+        let (second, _second_rx, _) = state.ui().register(None);
         active.store(i64::MAX, Ordering::Relaxed);
         let call = tokio::spawn({
             let state = state.clone();
-            async move { state.ui().request("state", json!({})).await }
+            async move { state.ui().request(None, "state", json!({})).await }
         });
         let frame: Value =
             serde_json::from_str(&first_rx.recv().await.expect("frame")).expect("json");
@@ -407,7 +411,8 @@ async fn the_ui_tools_relay_to_a_tab_and_gate_money_like_an_order() {
     let saw = fake_tab(&state, |message| {
         assert_eq!(message["op"], json!("state"));
         json!({ "symbol": "EURUSD", "timeframe": "1h", "indicators": [] })
-    });
+    })
+    .await;
     let reply = tool(&state, &token, "ui_state", json!({})).await;
     assert_eq!(reply["isError"], json!(false), "{reply}");
     assert_eq!(data(&reply)["symbol"], json!("EURUSD"));
@@ -419,7 +424,8 @@ async fn the_ui_tools_relay_to_a_tab_and_gate_money_like_an_order() {
         assert_eq!(message["command"], json!("chart.symbol"));
         assert_eq!(message["params"], json!({ "symbol": "GBPUSD" }));
         json!({ "applied": true })
-    });
+    })
+    .await;
     let reply = tool(
         &state,
         &token,
@@ -441,7 +447,8 @@ async fn the_ui_tools_relay_to_a_tab_and_gate_money_like_an_order() {
     let _ = fake_tab(&state, |message| {
         assert_eq!(message["op"], json!("screenshot"));
         json!({ "png": "aGk=", "mimeType": "image/png", "width": 1280, "height": 720 })
-    });
+    })
+    .await;
     let shot = tool(&state, &token, "ui_screenshot", json!({})).await;
     assert_eq!(shot["isError"], json!(false), "{shot}");
     assert_eq!(shot["content"][0]["type"], json!("image"));
@@ -452,7 +459,7 @@ async fn the_ui_tools_relay_to_a_tab_and_gate_money_like_an_order() {
     mode_row(&state, &token_id, &paper, "auto", Some(1)).await;
 
     // The tab gate is off by default: refused, and nothing is relayed.
-    let saw = fake_tab(&state, |_| json!({ "applied": true }));
+    let saw = fake_tab(&state, |_| json!({ "applied": true })).await;
     let off = tool(
         &state,
         &token,

@@ -12,7 +12,7 @@ use axum::{
     extract::State,
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
-    Json,
+    Extension, Json,
 };
 use serde::Deserialize;
 use sqlx::Row;
@@ -399,8 +399,11 @@ async fn load(state: &AppState, query: &TradeQuery) -> Result<Vec<ExportTrade>, 
 /// `POST /api/journal/export`.
 pub async fn export(
     State(state): State<AppState>,
+    auth: Option<Extension<crate::auth::AuthInfo>>,
     Json(body): Json<ExportBody>,
 ) -> Result<Response, ApiError> {
+    let user_id =
+        crate::auth::acting_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
     let filters = body.filters.unwrap_or(TradeQuery {
         accounts: None,
         group: None,
@@ -419,7 +422,12 @@ pub async fn export(
         group_by: None,
         visible_accounts: None,
         include_unassigned: false,
+        user_id: Some(user_id),
     });
+    let filters = TradeQuery {
+        user_id: Some(user_id),
+        ..filters
+    };
     let trades = load(&state, &filters).await?;
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let filename = match body.format.as_str() {

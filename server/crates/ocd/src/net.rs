@@ -419,7 +419,7 @@ pub struct Defaults {
 /// back to a direct connection on a corrupt row is the silent exit change the
 /// route exists to prevent.
 pub async fn defaults(state: &AppState) -> Result<Defaults, String> {
-    match crate::kv::get_value(&state.pool, SETTINGS_KEY).await {
+    match crate::kv::get_value(&state.pool, None, SETTINGS_KEY).await {
         Ok(Some(value)) => serde_json::from_str(&value).map_err(|error| error.to_string()),
         Ok(None) => Ok(Defaults::default()),
         Err(error) => Err(error.to_string()),
@@ -429,7 +429,6 @@ pub async fn defaults(state: &AppState) -> Result<Defaults, String> {
 /// The route a call for `row` (a source or account id) takes. `None` is the
 /// global default — a notifier, the calendar, the heartbeat.
 pub async fn route(state: &AppState, row: Option<&str>) -> Route {
-    let owner = crate::sources::owner();
     let defaults = match defaults(state).await {
         Ok(defaults) => defaults,
         Err(error) => {
@@ -437,10 +436,10 @@ pub async fn route(state: &AppState, row: Option<&str>) -> Route {
             return Route::broken("the global proxy setting (kv oc_proxy) is unreadable");
         }
     };
-    let (chosen, fallback) = match row {
-        Some(id) => match attached(&state.pool, &owner, id).await {
-            Ok(Some((choice, fallback))) => (choice, fallback),
-            Ok(None) => (Some(defaults.default.clone()), false),
+    let (chosen, fallback, row_user) = match row {
+        Some(id) => match attached(&state.pool, id).await {
+            Ok(Some((choice, fallback, user_id))) => (choice, fallback, user_id),
+            Ok(None) => (Some(defaults.default.clone()), false, None),
             Err(error) => {
                 // An unreadable column is not "no choice": guessing could move
                 // the feed to another exit address.
@@ -448,14 +447,24 @@ pub async fn route(state: &AppState, row: Option<&str>) -> Route {
                 return Route::broken("the row's proxy column (proxy_id) is unreadable");
             }
         },
-        None => (Some(defaults.default.clone()), false),
+        None => (Some(defaults.default.clone()), false, None),
     };
     let chosen = chosen.unwrap_or_else(|| defaults.default.clone());
+    // The row's user loads its own proxy; a global route loads the owner's.
+    let route_user = match row_user {
+        Some(id) => Some(id),
+        None => crate::users::resolve_owner_id(&state.pool).await,
+    };
     let route = if is_direct(&chosen) {
         Route::direct()
     } else {
-        match load(state, &owner, &chosen).await {
-            Some(profile) => Route::proxied(profile, defaults.no_proxy.clone()),
+        match route_user {
+            Some(user_id) => match load(state, user_id, &chosen).await {
+                Some(profile) => Route::proxied(profile, defaults.no_proxy.clone()),
+                None => Route::broken(format!(
+                    "the proxy {chosen:?} this row points at no longer exists"
+                )),
+            },
             None => Route::broken(format!(
                 "the proxy {chosen:?} this row points at no longer exists"
             )),
@@ -497,12 +506,15 @@ pub async fn labels(state: &AppState) -> Labels {
         Ok(defaults) => (defaults.default, false),
         Err(_) => (String::new(), true),
     };
-    let names = crate::proxies::rows(&state.pool, &crate::sources::owner())
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|row| (row.id, format!("{} ({})", row.name, row.kind)))
-        .collect();
+    let names = match crate::users::resolve_owner_id(&state.pool).await {
+        Some(owner_id) => crate::proxies::rows(&state.pool, owner_id)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|row| (row.id, format!("{} ({})", row.name, row.kind)))
+            .collect(),
+        None => HashMap::new(),
+    };
     Labels {
         default,
         names,
@@ -550,30 +562,18 @@ pub fn describe(labels: &Labels, proxy_id: Option<&str>) -> (String, Option<Stri
 /// overall means the id names no row.
 async fn attached(
     pool: &SqlitePool,
-    owner: &str,
     id: &str,
-) -> Result<Option<(Option<String>, bool)>, sqlx::Error> {
-    let read = |query: &'static str, owner: Option<&str>| {
-        let mut typed = sqlx::query_as::<_, (Option<String>, i64)>(query).bind(id.to_owned());
-        if let Some(owner) = owner {
-            typed = typed.bind(owner.to_owned());
-        }
-        typed
-    };
-    // Accounts have no owner column: the account tools already write for the
-    // one owner (39.2), so the id is the whole key.
-    for (query, owner) in [
-        (
-            "SELECT proxy_id, fallback_direct FROM sources WHERE id = ? AND owner = ?",
-            Some(owner),
-        ),
-        (
-            "SELECT proxy_id, fallback_direct FROM accounts WHERE id = ?",
-            None,
-        ),
+) -> Result<Option<(Option<String>, bool, Option<i64>)>, sqlx::Error> {
+    // The row's own user_id travels back (69.3): the proxy loaded for it must
+    // be that user's, never the configured owner's by accident.
+    for query in [
+        "SELECT proxy_id, fallback_direct, user_id FROM sources WHERE id = ?",
+        "SELECT proxy_id, fallback_direct, user_id FROM accounts WHERE id = ?",
     ] {
-        if let Some(row) = read(query, owner).fetch_optional(pool).await? {
-            return Ok(Some((row.0, row.1 != 0)));
+        let row: Option<(Option<String>, i64, Option<i64>)> =
+            sqlx::query_as(query).bind(id).fetch_optional(pool).await?;
+        if let Some(row) = row {
+            return Ok(Some((row.0, row.1 != 0, row.2)));
         }
     }
     Ok(None)
@@ -581,8 +581,8 @@ async fn attached(
 
 /// One profile with its password read from the store. The value never leaves
 /// this struct: `Profile`'s `Debug` redacts it.
-async fn load(state: &AppState, owner: &str, id: &str) -> Option<Profile> {
-    let row = match crate::proxies::one(&state.pool, owner, id).await {
+async fn load(state: &AppState, user_id: i64, id: &str) -> Option<Profile> {
+    let row = match crate::proxies::one(&state.pool, user_id, id).await {
         Ok(Some(row)) => row,
         Ok(None) => return None,
         Err(error) => {
@@ -593,7 +593,7 @@ async fn load(state: &AppState, owner: &str, id: &str) -> Option<Profile> {
     let kind = Kind::parse(&row.kind)?;
     let password = match (row.password_ref.as_deref(), state.secrets()) {
         (Some(reference), Some(store)) => store
-            .get(reference)
+            .get(row.user_id, reference)
             .await
             .ok()
             .flatten()

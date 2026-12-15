@@ -211,10 +211,12 @@ pub struct SourceRow {
     pub status_detail: String,
     /// This row may go direct when its proxy fails. Off unless set (66.4).
     pub fallback_direct: bool,
+    /// 69.3: whose row this is.
+    pub user_id: Option<i64>,
 }
 
 const COLUMNS: &str = "id, kind, label, environment, enabled, secret_id, status, updated_at, \
-     symbols, proxy_id, status_detail, fallback_direct";
+     symbols, proxy_id, status_detail, fallback_direct, user_id";
 
 /// The single current user (50.7).
 ///
@@ -222,6 +224,10 @@ const COLUMNS: &str = "id, kind, label, environment, enabled, secret_id, status,
 /// says otherwise. Every source query filters by it all the same: adding real
 /// users later is a login change, not a data migration. Read at call time, so
 /// a test can point at another history without a restart.
+async fn handler_user(state: &AppState, auth: Option<&AuthInfo>) -> Result<i64, ApiError> {
+    crate::auth::acting_user(state, auth).await
+}
+
 pub fn owner() -> String {
     std::env::var("OCD_OWNER")
         .ok()
@@ -243,6 +249,7 @@ type Row = (
     Option<String>,
     String,
     i64,
+    Option<i64>,
 );
 
 fn row(values: Row) -> SourceRow {
@@ -259,6 +266,7 @@ fn row(values: Row) -> SourceRow {
         proxy_id,
         status_detail,
         fallback_direct,
+        user_id,
     ) = values;
     SourceRow {
         id,
@@ -273,42 +281,43 @@ fn row(values: Row) -> SourceRow {
         proxy_id,
         status_detail,
         fallback_direct: fallback_direct != 0,
+        user_id,
     }
 }
 
-/// Every row of one owner, oldest first: the settings list, and the feed set.
-pub async fn rows(pool: &SqlitePool, owner: &str) -> Result<Vec<SourceRow>, sqlx::Error> {
+/// Every row of one user, oldest first: the settings list, and the feed set (69.3).
+pub async fn rows(pool: &SqlitePool, user_id: i64) -> Result<Vec<SourceRow>, sqlx::Error> {
     let rows: Vec<Row> = sqlx::query_as(&format!(
-        "SELECT {COLUMNS} FROM sources WHERE owner = ? ORDER BY created_at, rowid"
+        "SELECT {COLUMNS} FROM sources WHERE user_id = ? ORDER BY created_at, rowid"
     ))
-    .bind(owner)
+    .bind(user_id)
     .fetch_all(pool)
     .await?;
     Ok(rows.into_iter().map(row).collect())
 }
 
 /// Only the enabled rows: what the feeds may use.
-pub async fn enabled(pool: &SqlitePool, owner: &str) -> Result<Vec<SourceRow>, sqlx::Error> {
+pub async fn enabled(pool: &SqlitePool, user_id: i64) -> Result<Vec<SourceRow>, sqlx::Error> {
     let rows: Vec<Row> = sqlx::query_as(&format!(
-        "SELECT {COLUMNS} FROM sources WHERE owner = ? AND enabled = 1 \
+        "SELECT {COLUMNS} FROM sources WHERE user_id = ? AND enabled = 1 \
          ORDER BY created_at, rowid"
     ))
-    .bind(owner)
+    .bind(user_id)
     .fetch_all(pool)
     .await?;
     Ok(rows.into_iter().map(row).collect())
 }
 
-/// One row, by owner: another owner's id is simply not found.
+/// One row, by user: another user's id is simply not found.
 pub async fn one(
     pool: &SqlitePool,
-    owner: &str,
+    user_id: i64,
     id: &str,
 ) -> Result<Option<SourceRow>, sqlx::Error> {
     let found: Option<Row> = sqlx::query_as(&format!(
-        "SELECT {COLUMNS} FROM sources WHERE owner = ? AND id = ?"
+        "SELECT {COLUMNS} FROM sources WHERE user_id = ? AND id = ?"
     ))
-    .bind(owner)
+    .bind(user_id)
     .bind(id)
     .fetch_optional(pool)
     .await?;
@@ -320,17 +329,17 @@ pub async fn one(
 /// loop calls this every pass and the row is not worth a write per pass.
 pub async fn set_status(
     pool: &SqlitePool,
-    owner: &str,
+    user_id: i64,
     id: &str,
     status: &str,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE sources SET status = ?, status_detail = '', updated_at = ? \
-         WHERE owner = ? AND id = ? AND (status <> ? OR status_detail <> '')",
+         WHERE user_id = ? AND id = ? AND (status <> ? OR status_detail <> '')",
     )
     .bind(status)
     .bind(now_seconds())
-    .bind(owner)
+    .bind(user_id)
     .bind(id)
     .bind(status)
     .execute(pool)
@@ -340,14 +349,14 @@ pub async fn set_status(
 
 /// A dial that never reached the venue: `proxy_error` plus the class, so the
 /// row says why it is down and never looks like a venue fault (66.4).
-pub async fn report_proxy_failure(pool: &SqlitePool, owner: &str, id: &str, class: &str) {
+pub async fn report_proxy_failure(pool: &SqlitePool, user_id: i64, id: &str, class: &str) {
     if let Err(error) = sqlx::query(
         "UPDATE sources SET status = 'proxy_error', status_detail = ?, updated_at = ? \
-         WHERE owner = ? AND id = ? AND (status <> 'proxy_error' OR status_detail <> ?)",
+         WHERE user_id = ? AND id = ? AND (status <> 'proxy_error' OR status_detail <> ?)",
     )
     .bind(class)
     .bind(now_seconds())
-    .bind(owner)
+    .bind(user_id)
     .bind(id)
     .bind(class)
     .execute(pool)
@@ -358,8 +367,8 @@ pub async fn report_proxy_failure(pool: &SqlitePool, owner: &str, id: &str, clas
 }
 
 /// [`set_status`] for a task that has no caller to return an error to.
-pub async fn report_status(pool: &SqlitePool, owner: &str, id: &str, status: &str) {
-    if let Err(error) = set_status(pool, owner, id, status).await {
+pub async fn report_status(pool: &SqlitePool, user_id: i64, id: &str, status: &str) {
+    if let Err(error) = set_status(pool, user_id, id, status).await {
         tracing::warn!(%error, "the source status could not be written");
     }
 }
@@ -377,7 +386,7 @@ pub async fn credential(
         .secrets()
         .ok_or_else(|| "the secret store is not configured (OCD_MASTER_KEY_FILE)".to_owned())?;
     let text = store
-        .get(secret_id)
+        .get(row.user_id, secret_id)
         .await
         .map_err(|error| format!("the stored credential cannot be read: {error}"))?
         .ok_or_else(|| "the stored credential is gone".to_owned())?;
@@ -397,31 +406,31 @@ pub fn field<'a>(fields: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
 /// is logged, not fatal — the fresh one is already in place.
 async fn store_fields(
     state: &AppState,
-    owner: &str,
+    user_id: i64,
     id: &str,
     fields: Map<String, Value>,
 ) -> Result<(), String> {
     let store = state
         .secrets()
         .ok_or_else(|| "the secret store is not configured (OCD_MASTER_KEY_FILE)".to_owned())?;
-    let current = one(&state.pool, owner, id)
+    let current = one(&state.pool, user_id, id)
         .await
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "the source row is gone".to_owned())?;
     let fresh = store
-        .put(&Value::Object(fields).to_string())
+        .put(Some(user_id), &Value::Object(fields).to_string())
         .await
         .map_err(|error| error.to_string())?;
-    sqlx::query("UPDATE sources SET secret_id = ?, updated_at = ? WHERE owner = ? AND id = ?")
+    sqlx::query("UPDATE sources SET secret_id = ?, updated_at = ? WHERE user_id = ? AND id = ?")
         .bind(&fresh)
         .bind(now_seconds())
-        .bind(owner)
+        .bind(user_id)
         .bind(id)
         .execute(&state.pool)
         .await
         .map_err(|error| error.to_string())?;
     if let Some(old) = current.secret_id {
-        if let Err(error) = store.delete(&old).await {
+        if let Err(error) = store.delete(Some(user_id), &old).await {
             tracing::warn!(%error, "the replaced source secret could not be deleted");
         }
     }
@@ -431,13 +440,12 @@ async fn store_fields(
 /// The refresh callback of one row: the new pair is written into the row's
 /// secret **before** the caller uses it, because the old pair is already dead
 /// on the server (docs/CTRADER.md → token refresh).
-pub fn token_saver(state: AppState, owner: String, id: String) -> crate::ctrader::SaveTokens {
+pub fn token_saver(state: AppState, user_id: i64, id: String) -> crate::ctrader::SaveTokens {
     std::sync::Arc::new(move |tokens, expires_at| {
         let state = state.clone();
-        let owner = owner.clone();
         let id = id.clone();
         Box::pin(async move {
-            let current = one(&state.pool, &owner, &id)
+            let current = one(&state.pool, user_id, &id)
                 .await
                 .map_err(|error| error.to_string())?
                 .ok_or_else(|| "the source row is gone".to_owned())?;
@@ -449,7 +457,7 @@ pub fn token_saver(state: AppState, owner: String, id: String) -> crate::ctrader
             if let Some(expires_at) = expires_at {
                 fields.insert("expires_at".to_owned(), json!(expires_at));
             }
-            store_fields(&state, &owner, &id, fields).await
+            store_fields(&state, user_id, &id, fields).await
         })
     })
 }
@@ -625,6 +633,7 @@ fn bad(message: impl Into<String>) -> ApiError {
 /// is refused here, so a feed never starts on a route that cannot work.
 pub(crate) async fn check_proxy(
     state: &AppState,
+    user_id: i64,
     value: Option<&str>,
 ) -> Result<Option<String>, ApiError> {
     let Some(choice) = value.map(str::trim).filter(|value| !value.is_empty()) else {
@@ -633,7 +642,7 @@ pub(crate) async fn check_proxy(
     if choice.eq_ignore_ascii_case(crate::net::DIRECT) {
         return Ok(Some(crate::net::DIRECT.to_owned()));
     }
-    let found = crate::proxies::one(&state.pool, &owner(), choice)
+    let found = crate::proxies::one(&state.pool, user_id, choice)
         .await
         .map_err(ApiError::internal)?;
     match found {
@@ -865,8 +874,9 @@ async fn log(
     detail: Value,
     result: &str,
 ) {
-    if let Err(error) = audit::record(
+    if let Err(error) = audit::record_for(
         &state.pool,
+        auth.and_then(|info| info.user_id()),
         &audit::actor(auth),
         action,
         Some(id),
@@ -880,8 +890,12 @@ async fn log(
 }
 
 /// `GET /api/sources`: the rows, never a field value.
-pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<SourceView>>, ApiError> {
-    let rows = rows(&state.pool, &owner())
+pub async fn list(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+) -> Result<Json<Vec<SourceView>>, ApiError> {
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let rows = rows(&state.pool, user_id)
         .await
         .map_err(ApiError::internal)?;
     // One read of the defaults and the profile names for the whole page.
@@ -903,6 +917,7 @@ pub async fn create(
     auth: Option<Extension<AuthInfo>>,
     Json(body): Json<CreateBody>,
 ) -> Result<Json<SourceView>, ApiError> {
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
     let kind =
         kind(body.kind.trim()).ok_or_else(|| bad(format!("unknown kind {:?}", body.kind)))?;
     let label = body.label.trim();
@@ -912,7 +927,7 @@ pub async fn create(
     let environment = check_environment(kind, &body.environment)?;
     let fields = check_fields(kind, body.fields.as_ref())?;
     let symbols = check_symbols(&state, kind, body.symbols.as_deref())?;
-    let proxy_id = check_proxy(&state, body.proxy_id.as_deref()).await?;
+    let proxy_id = check_proxy(&state, user_id, body.proxy_id.as_deref()).await?;
     let secret_id = match fields.is_empty() {
         true => None,
         false => {
@@ -921,7 +936,7 @@ pub async fn create(
                 .ok_or_else(|| bad("the secret store is not configured (OCD_MASTER_KEY_FILE)"))?;
             Some(
                 store
-                    .put(&Value::Object(fields).to_string())
+                    .put(Some(user_id), &Value::Object(fields).to_string())
                     .await
                     .map_err(ApiError::internal)?,
             )
@@ -930,13 +945,19 @@ pub async fn create(
 
     let id = new_id();
     let now = now_seconds();
+    // Both keys land together (69.3): `owner` TEXT is read nowhere new after
+    // this step and is dropped by 69.7, but existing readers still see it.
+    let owner_name = crate::users::name_of(&state.pool, user_id)
+        .await
+        .map_err(ApiError::internal)?
+        .unwrap_or_else(owner);
     sqlx::query(
         "INSERT INTO sources (id, owner, kind, label, environment, enabled, secret_id, status, \
-         symbols, proxy_id, fallback_direct, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?)",
+         symbols, proxy_id, fallback_direct, created_at, updated_at, user_id) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
-    .bind(owner())
+    .bind(owner_name)
     .bind(kind.id)
     .bind(label)
     .bind(&environment)
@@ -947,6 +968,7 @@ pub async fn create(
     .bind(i64::from(body.fallback_direct))
     .bind(now)
     .bind(now)
+    .bind(user_id)
     .execute(&state.pool)
     .await
     .map_err(|error| match error {
@@ -966,7 +988,7 @@ pub async fn create(
         "ok",
     )
     .await;
-    let created = one(&state.pool, &owner(), &id)
+    let created = one(&state.pool, user_id, &id)
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::internal("the source row vanished"))?;
@@ -979,8 +1001,8 @@ pub async fn patch(
     Path(id): Path<String>,
     Json(body): Json<PatchBody>,
 ) -> Result<Json<SourceView>, ApiError> {
-    let owner = owner();
-    let current = one(&state.pool, &owner, &id)
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let current = one(&state.pool, user_id, &id)
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such source"))?;
@@ -1003,7 +1025,7 @@ pub async fn patch(
     let proxy_id = match body.proxy_id.as_deref() {
         None => current.proxy_id.clone(),
         Some("") => None,
-        Some(choice) => check_proxy(&state, Some(choice)).await?,
+        Some(choice) => check_proxy(&state, user_id, Some(choice)).await?,
     };
     let fallback_direct = body.fallback_direct.unwrap_or(current.fallback_direct);
 
@@ -1018,7 +1040,7 @@ pub async fn patch(
                 .secrets()
                 .ok_or_else(|| bad("the secret store is not configured (OCD_MASTER_KEY_FILE)"))?;
             let fresh = store
-                .put(&Value::Object(cleaned).to_string())
+                .put(Some(user_id), &Value::Object(cleaned).to_string())
                 .await
                 .map_err(ApiError::internal)?;
             replaced = secret_id.replace(fresh);
@@ -1028,7 +1050,7 @@ pub async fn patch(
     sqlx::query(
         "UPDATE sources SET label = ?, environment = ?, enabled = ?, secret_id = ?, \
          symbols = ?, proxy_id = ?, fallback_direct = ?, updated_at = ? \
-         WHERE owner = ? AND id = ?",
+         WHERE user_id = ? AND id = ?",
     )
     .bind(label)
     .bind(&environment)
@@ -1038,7 +1060,7 @@ pub async fn patch(
     .bind(&proxy_id)
     .bind(i64::from(fallback_direct))
     .bind(now_seconds())
-    .bind(&owner)
+    .bind(user_id)
     .bind(&id)
     .execute(&state.pool)
     .await
@@ -1053,7 +1075,10 @@ pub async fn patch(
     // After the row points at the new secret: a crash between the two leaves
     // an orphan, never a dangling pointer.
     if let (Some(old), Some(store)) = (replaced, state.secrets()) {
-        store.delete(&old).await.map_err(ApiError::internal)?;
+        store
+            .delete(Some(user_id), &old)
+            .await
+            .map_err(ApiError::internal)?;
     }
 
     log(
@@ -1072,7 +1097,7 @@ pub async fn patch(
         "ok",
     )
     .await;
-    let updated = one(&state.pool, &owner, &id)
+    let updated = one(&state.pool, user_id, &id)
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::internal("the source row vanished"))?;
@@ -1084,19 +1109,22 @@ pub async fn remove(
     auth: Option<Extension<AuthInfo>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let owner = owner();
-    let current = one(&state.pool, &owner, &id)
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let current = one(&state.pool, user_id, &id)
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such source"))?;
-    sqlx::query("DELETE FROM sources WHERE owner = ? AND id = ?")
-        .bind(&owner)
+    sqlx::query("DELETE FROM sources WHERE user_id = ? AND id = ?")
+        .bind(user_id)
         .bind(&id)
         .execute(&state.pool)
         .await
         .map_err(ApiError::internal)?;
     if let (Some(secret_id), Some(store)) = (current.secret_id.clone(), state.secrets()) {
-        store.delete(&secret_id).await.map_err(ApiError::internal)?;
+        store
+            .delete(Some(user_id), &secret_id)
+            .await
+            .map_err(ApiError::internal)?;
     }
     log(
         &state,
@@ -1205,7 +1233,7 @@ async fn ctrader_probe(state: &AppState, row: &SourceRow, fields: &Map<String, V
         Err(error) => return Probe::failed(error),
     };
     let url = state.ctrader_url(credentials.environment);
-    let save = token_saver(state.clone(), owner(), row.id.clone());
+    let save = token_saver(state.clone(), row.user_id.unwrap_or(0), row.id.clone());
     let route = crate::net::route(state, Some(&row.id)).await;
     match crate::ctrader::authorize(&url, &credentials, Some(save), &route).await {
         Ok(session) => Probe::passed(format!(
@@ -1224,8 +1252,8 @@ pub async fn test(
     auth: Option<Extension<AuthInfo>>,
     Path(id): Path<String>,
 ) -> Result<Json<Probe>, ApiError> {
-    let owner = owner();
-    let current = one(&state.pool, &owner, &id)
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let current = one(&state.pool, user_id, &id)
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such source"))?;
@@ -1238,11 +1266,11 @@ pub async fn test(
     let result = probe(&state, &current, &fields).await;
     sqlx::query(
         "UPDATE sources SET status = ?, status_detail = '', updated_at = ? \
-         WHERE owner = ? AND id = ?",
+         WHERE user_id = ? AND id = ?",
     )
     .bind(result.status)
     .bind(now_seconds())
-    .bind(&owner)
+    .bind(user_id)
     .bind(&id)
     .execute(&state.pool)
     .await
@@ -1361,6 +1389,8 @@ pub async fn import_env(
         return Ok(0);
     }
 
+    // The import writes the owner's rows (69.3).
+    let owner_id = crate::users::resolve_owner_id(&state.pool).await;
     let mut imported = 0;
     for (kind_id, label, environment, fields, symbols) in wanted {
         let kind = kind(kind_id).expect("declared kind");
@@ -1374,7 +1404,7 @@ pub async fn import_env(
                 let store = state.secrets().expect("checked above");
                 Some(
                     store
-                        .put(&Value::Object(fields).to_string())
+                        .put(owner_id, &Value::Object(fields).to_string())
                         .await
                         .map_err(ApiError::internal)?,
                 )
@@ -1383,8 +1413,8 @@ pub async fn import_env(
         let now = now_seconds();
         let written = sqlx::query(
             "INSERT OR IGNORE INTO sources (id, owner, kind, label, environment, enabled, \
-             secret_id, status, symbols, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, 1, ?, 'imported', ?, ?, ?)",
+             secret_id, status, symbols, created_at, updated_at, user_id) \
+             VALUES (?, ?, ?, ?, ?, 1, ?, 'imported', ?, ?, ?, ?)",
         )
         .bind(new_id())
         .bind(owner())
@@ -1395,6 +1425,7 @@ pub async fn import_env(
         .bind(serde_json::to_string(&symbols).unwrap_or_else(|_| "[]".to_owned()))
         .bind(now)
         .bind(now)
+        .bind(owner_id)
         .execute(&state.pool)
         .await
         .map_err(ApiError::internal)?;

@@ -299,7 +299,7 @@ async fn the_delete_event_carries_the_tombstone_rev() {
             .await
             .expect("event in time")
             .expect("channel open");
-        if let ServerEvent::Kv { key, rev } = event {
+        if let ServerEvent::Kv { key, rev, .. } = event {
             if key == "oc_tmp" {
                 assert_eq!(rev, 2);
                 break;

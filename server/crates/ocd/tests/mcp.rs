@@ -984,9 +984,14 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
 
     // An oversize markdown resource is cut with a marker, never silently.
     let long = "x".repeat(120_000);
+    let long_owner: i64 = sqlx::query_scalar("SELECT id FROM users ORDER BY id LIMIT 1")
+        .fetch_one(&state.pool)
+        .await
+        .expect("owner");
     sqlx::query(
-        "INSERT INTO kv (key, value, rev, updated_at) VALUES ('oc_strategy_rules', ?, 1, 0)",
+        "INSERT INTO kv (user_id, key, value, rev, updated_at) VALUES (?, 'oc_strategy_rules', ?, 1, 0)",
     )
+    .bind(long_owner)
     .bind(&long)
     .execute(&state.pool)
     .await
@@ -1216,10 +1221,16 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
 
     // 51.5 — every token is an agent: a kind, the accounts it may see, a daily
     // quota and a rate limit, all carried in the audit row by agent id.
+    let accounts_owner: i64 = sqlx::query_scalar("SELECT id FROM users ORDER BY id LIMIT 1")
+        .fetch_one(&state.pool)
+        .await
+        .expect("owner");
     sqlx::query(
-        "INSERT INTO accounts (id, label, platform, mode, created_at) VALUES \
-         ('a-1', 'FTMO A', 'ctrader', 'demo', 0), ('a-2', 'FTMO B', 'ctrader', 'demo', 0)",
+        "INSERT INTO accounts (id, label, platform, mode, created_at, user_id) VALUES \
+         ('a-1', 'FTMO A', 'ctrader', 'demo', 0, ?), ('a-2', 'FTMO B', 'ctrader', 'demo', 0, ?)",
     )
+    .bind(accounts_owner)
+    .bind(accounts_owner)
     .execute(&state.pool)
     .await
     .expect("accounts");
@@ -1227,8 +1238,8 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
         sqlx::query(
             "INSERT INTO trades (id, account_id, symbol, side, opened_at, closed_at, status, \
              tick_size, lots_total, entry_avg, exit_avg, gross, net, source, created_at, \
-             updated_at) VALUES (?, ?, 'EURUSD', 'buy', ?, ?, 'closed', '0.0001', 1.0, \
-             11000, 11010, 10, 10, 'manual', ?, ?)",
+             updated_at, user_id) VALUES (?, ?, 'EURUSD', 'buy', ?, ?, 'closed', '0.0001', 1.0, \
+             11000, 11010, 10, 10, 'manual', ?, ?, ?)",
         )
         .bind(id)
         .bind(account)
@@ -1236,6 +1247,7 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
         .bind(FROM + 600)
         .bind(FROM)
         .bind(FROM)
+        .bind(accounts_owner)
         .execute(&state.pool)
         .await
         .expect("account trade");

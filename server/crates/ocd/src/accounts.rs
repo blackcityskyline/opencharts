@@ -36,8 +36,9 @@ pub(crate) async fn log(
     detail: serde_json::Value,
     result: &str,
 ) {
-    if let Err(error) = audit::record(
+    if let Err(error) = audit::record_for(
         &state.pool,
+        auth.and_then(|info| info.user_id()),
         &audit::actor(auth),
         action,
         Some(account),
@@ -93,6 +94,9 @@ pub struct StoredAccount {
     pub proxy_id: Option<String>,
     /// May the account go direct when its proxy fails (66.4)? Off by default.
     pub fallback_direct: bool,
+    /// 69.3: whose account this is. `None` only on a pre-69.1 row a test
+    /// seeded by hand; every scoped read stamps it.
+    pub user_id: Option<i64>,
 }
 
 /// The row as `sqlx` reads it: named columns, because the lab model takes the
@@ -123,6 +127,7 @@ struct AccountRow {
     period: i64,
     proxy_id: Option<String>,
     fallback_direct: i64,
+    user_id: Option<i64>,
 }
 
 fn stored(row: AccountRow) -> StoredAccount {
@@ -156,13 +161,14 @@ fn stored(row: AccountRow) -> StoredAccount {
         period: row.period,
         proxy_id: row.proxy_id,
         fallback_direct: row.fallback_direct != 0,
+        user_id: row.user_id,
     }
 }
 
 const COLUMNS: &str = "id, label, platform, mode, group_name, tags, policy_note, secret_id, \
                        trading_enabled, created_at, description, goal, hypothesis, leverage, \
                        cost_model, cost_profile, limits, kind, status, status_reason, finished_at, \
-                       period, proxy_id, fallback_direct";
+                       period, proxy_id, fallback_direct, user_id";
 
 /// The wire shape: no `secret_id`, only whether one exists.
 #[derive(Serialize)]
@@ -449,26 +455,55 @@ fn new_id() -> String {
     format!("acct-{nanos}-{}", std::process::id())
 }
 
-async fn fetch(pool: &SqlitePool, id: &str) -> Result<Option<StoredAccount>, ApiError> {
-    let row: Option<AccountRow> =
-        sqlx::query_as(&format!("SELECT {COLUMNS} FROM accounts WHERE id = ?"))
+async fn fetch(
+    pool: &SqlitePool,
+    user_id: Option<i64>,
+    id: &str,
+) -> Result<Option<StoredAccount>, ApiError> {
+    // `Some` is the caller's scope (69.3); `None` only for server-side paths
+    // that act on an account the admission layer already vetted.
+    let row: Option<AccountRow> = match user_id {
+        Some(user_id) => sqlx::query_as(&format!(
+            "SELECT {COLUMNS} FROM accounts WHERE id = ? AND user_id = ?"
+        ))
+        .bind(id)
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(ApiError::internal)?,
+        None => sqlx::query_as(&format!("SELECT {COLUMNS} FROM accounts WHERE id = ?"))
             .bind(id)
             .fetch_optional(pool)
             .await
-            .map_err(ApiError::internal)?;
+            .map_err(ApiError::internal)?,
+    };
     Ok(row.map(stored))
 }
 
-pub(crate) async fn require(pool: &SqlitePool, id: &str) -> Result<StoredAccount, ApiError> {
-    fetch(pool, id)
+pub(crate) async fn require(
+    pool: &SqlitePool,
+    user_id: Option<i64>,
+    id: &str,
+) -> Result<StoredAccount, ApiError> {
+    fetch(pool, user_id, id)
         .await?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such account"))
 }
 
-pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<AccountView>>, ApiError> {
+/// The acting user for an accounts handler (69.3).
+async fn handler_user(state: &AppState, auth: Option<&AuthInfo>) -> Result<i64, ApiError> {
+    crate::auth::acting_user(state, auth).await
+}
+
+pub async fn list(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+) -> Result<Json<Vec<AccountView>>, ApiError> {
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
     let rows: Vec<AccountRow> = sqlx::query_as(&format!(
-        "SELECT {COLUMNS} FROM accounts ORDER BY created_at, id"
+        "SELECT {COLUMNS} FROM accounts WHERE user_id = ? ORDER BY created_at, id"
     ))
+    .bind(user_id)
     .fetch_all(&state.pool)
     .await
     .map_err(ApiError::internal)?;
@@ -483,9 +518,11 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<AccountView>
 
 pub async fn get_one(
     State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
     Path(id): Path<String>,
 ) -> Result<Json<AccountView>, ApiError> {
-    let account = require(&state.pool, &id).await?;
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let account = require(&state.pool, Some(user_id), &id).await?;
     Ok(Json(view(&state, account).await))
 }
 
@@ -557,7 +594,7 @@ pub(crate) async fn credential_fields(
 ) -> Option<Map<String, Value>> {
     let secret_id = account.secret_id.as_deref()?;
     let store = state.secrets()?;
-    let text = store.get(secret_id).await.ok()??;
+    let text = store.get(account.user_id, secret_id).await.ok()??;
     serde_json::from_str(&text).ok()
 }
 
@@ -600,6 +637,7 @@ pub(crate) async fn view_with(
 /// dangling pointer.
 pub(crate) async fn store_fields(
     state: &AppState,
+    user_id: Option<i64>,
     account_id: &str,
     fields: Map<String, Value>,
 ) -> Result<(), ApiError> {
@@ -607,23 +645,53 @@ pub(crate) async fn store_fields(
         .secrets()
         .ok_or_else(|| bad("the secret store is not configured (OCD_MASTER_KEY_FILE)"))?;
     let fresh = store
-        .put(&Value::Object(fields).to_string())
+        .put(user_id, &Value::Object(fields).to_string())
         .await
         .map_err(ApiError::internal)?;
-    let old: Option<(Option<String>,)> =
-        sqlx::query_as("SELECT secret_id FROM accounts WHERE id = ?")
+    let old: Option<(Option<String>,)> = match user_id {
+        Some(user_id) => {
+            sqlx::query_as("SELECT secret_id FROM accounts WHERE id = ? AND user_id = ?")
+                .bind(account_id)
+                .bind(user_id)
+                .fetch_optional(&state.pool)
+                .await
+                .map_err(ApiError::internal)?
+        }
+        None => sqlx::query_as("SELECT secret_id FROM accounts WHERE id = ?")
             .bind(account_id)
             .fetch_optional(&state.pool)
             .await
-            .map_err(ApiError::internal)?;
-    sqlx::query("UPDATE accounts SET secret_id = ? WHERE id = ?")
-        .bind(&fresh)
-        .bind(account_id)
-        .execute(&state.pool)
-        .await
-        .map_err(ApiError::internal)?;
+            .map_err(ApiError::internal)?,
+    };
+    let updated = match user_id {
+        Some(user_id) => {
+            sqlx::query("UPDATE accounts SET secret_id = ? WHERE id = ? AND user_id = ?")
+                .bind(&fresh)
+                .bind(account_id)
+                .bind(user_id)
+                .execute(&state.pool)
+                .await
+                .map_err(ApiError::internal)?
+        }
+        None => sqlx::query("UPDATE accounts SET secret_id = ? WHERE id = ?")
+            .bind(&fresh)
+            .bind(account_id)
+            .execute(&state.pool)
+            .await
+            .map_err(ApiError::internal)?,
+    };
+    if updated.rows_affected() == 0 {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "no such account",
+        ));
+    }
     if let Some(Some(old)) = old.map(|(id,)| id) {
-        store.delete(&old).await.map_err(ApiError::internal)?;
+        store
+            .delete(user_id, &old)
+            .await
+            .map_err(ApiError::internal)?;
     }
     Ok(())
 }
@@ -644,7 +712,8 @@ pub async fn balance(
     Path(id): Path<String>,
     Json(body): Json<BalanceBody>,
 ) -> Result<Json<AccountView>, ApiError> {
-    let account = require(&state.pool, &id).await?;
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let account = require(&state.pool, Some(user_id), &id).await?;
     if account.platform != "paper" {
         return Err(bad("only a paper account has a lab balance"));
     }
@@ -706,15 +775,16 @@ pub async fn balance(
         .await
         .map_err(ApiError::internal)?;
     if kind == "reset" {
-        sqlx::query("UPDATE accounts SET period = period + 1 WHERE id = ?")
+        sqlx::query("UPDATE accounts SET period = period + 1 WHERE id = ? AND user_id = ?")
             .bind(&id)
+            .bind(user_id)
             .execute(&mut *tx)
             .await
             .map_err(ApiError::internal)?;
     }
     sqlx::query(
-        "INSERT INTO lab_equity (account_id, ts, period, kind, balance, equity) \
-         VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO lab_equity (account_id, ts, period, kind, balance, equity, user_id) \
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(now_seconds())
@@ -722,6 +792,7 @@ pub async fn balance(
     .bind(kind)
     .bind(balance.balance)
     .bind(balance.equity)
+    .bind(user_id)
     .execute(&mut *tx)
     .await
     .map_err(ApiError::internal)?;
@@ -739,7 +810,7 @@ pub async fn balance(
     .await;
     state.resource_changed(crate::mcp_resources::account_uri(&id));
     state.resource_changed(crate::mcp_resources::equity_uri(&id));
-    let updated = require(&state.pool, &id).await?;
+    let updated = require(&state.pool, Some(user_id), &id).await?;
     Ok(Json(view(&state, updated).await))
 }
 
@@ -748,6 +819,7 @@ pub async fn create(
     auth: Option<Extension<AuthInfo>>,
     Json(body): Json<CreateBody>,
 ) -> Result<Json<AccountView>, ApiError> {
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
     validate(&body.label, &body.platform, &body.mode)?;
     let paper = body.platform.trim() == "paper";
     // A paper account is a trading account by definition; live still needs the
@@ -761,7 +833,12 @@ pub async fn create(
                 .secrets()
                 .ok_or_else(|| bad("the secret store is not configured (OCD_MASTER_KEY_FILE)"))?;
             let text = credential_text(body.platform.trim(), &body.mode, credential)?;
-            Some(store.put(&text).await.map_err(ApiError::internal)?)
+            Some(
+                store
+                    .put(Some(user_id), &text)
+                    .await
+                    .map_err(ApiError::internal)?,
+            )
         }
         None => None,
     };
@@ -769,7 +846,8 @@ pub async fn create(
     let id = new_id();
     let cost_model = body.cost_model.clone().unwrap_or_default();
     let cost_profile =
-        crate::costs::check_profile(&state, body.cost_profile.as_deref().unwrap_or("")).await?;
+        crate::costs::check_profile(&state, user_id, body.cost_profile.as_deref().unwrap_or(""))
+            .await?;
     let limits = body.limits.clone().unwrap_or_default();
     let kind = body.kind.clone().unwrap_or_else(|| "human".to_owned());
     let status = body.status.clone().unwrap_or_else(|| "active".to_owned());
@@ -796,8 +874,8 @@ pub async fn create(
     sqlx::query(
         "INSERT INTO accounts (id, label, platform, mode, group_name, tags, policy_note, \
          secret_id, trading_enabled, created_at, description, goal, hypothesis, leverage, \
-         cost_model, cost_profile, limits, kind, status, lab_owner) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         cost_model, cost_profile, limits, kind, status, lab_owner, user_id) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(body.label.trim())
@@ -819,6 +897,7 @@ pub async fn create(
     .bind(&kind)
     .bind(&status)
     .bind(&body.lab_owner)
+    .bind(user_id)
     .execute(&state.pool)
     .await
     .map_err(ApiError::internal)?;
@@ -849,7 +928,7 @@ pub async fn create(
     .await;
     state.resource_changed(crate::mcp_resources::account_uri(&id));
     state.resource_list_changed();
-    let created = require(&state.pool, &id).await?;
+    let created = require(&state.pool, Some(user_id), &id).await?;
     Ok(Json(view(&state, created).await))
 }
 
@@ -861,7 +940,8 @@ pub async fn patch(
     Path(id): Path<String>,
     Json(body): Json<PatchBody>,
 ) -> Result<Json<AccountView>, ApiError> {
-    let current = require(&state.pool, &id).await?;
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let current = require(&state.pool, Some(user_id), &id).await?;
     if current.status == "finished" {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -934,7 +1014,7 @@ pub async fn patch(
         }
     }
     let proxy_id = match body.proxy_id.as_deref() {
-        Some(value) => crate::sources::check_proxy(&state, Some(value)).await?,
+        Some(value) => crate::sources::check_proxy(&state, user_id, Some(value)).await?,
         None => current.proxy_id.clone(),
     };
     let fallback_direct = body.fallback_direct.unwrap_or(current.fallback_direct);
@@ -946,7 +1026,10 @@ pub async fn patch(
             .secrets()
             .ok_or_else(|| bad("the secret store is not configured (OCD_MASTER_KEY_FILE)"))?;
         let text = credential_text(&platform, &mode, credential)?;
-        let fresh = store.put(&text).await.map_err(ApiError::internal)?;
+        let fresh = store
+            .put(Some(user_id), &text)
+            .await
+            .map_err(ApiError::internal)?;
         replaced = secret_id.replace(fresh);
     }
     let tags = serde_json::to_string(&body.tags.unwrap_or(current.tags)).expect("tags serialise");
@@ -957,7 +1040,7 @@ pub async fn patch(
     let cost_model_changed = body.cost_model.is_some();
     let cost_model = body.cost_model.unwrap_or(current.cost_model);
     let cost_profile = match body.cost_profile {
-        Some(value) => crate::costs::check_profile(&state, &value).await?,
+        Some(value) => crate::costs::check_profile(&state, user_id, &value).await?,
         None => current.cost_profile.clone(),
     };
     if platform != "paper" && !cost_profile.is_empty() {
@@ -974,7 +1057,7 @@ pub async fn patch(
         "UPDATE accounts SET label = ?, platform = ?, mode = ?, group_name = ?, tags = ?, \
          policy_note = ?, secret_id = ?, trading_enabled = ?, description = ?, goal = ?, \
          hypothesis = ?, leverage = ?, cost_model = ?, cost_profile = ?, limits = ?, \
-         kind = ?, status = ?, proxy_id = ?, fallback_direct = ? WHERE id = ?",
+         kind = ?, status = ?, proxy_id = ?, fallback_direct = ? WHERE id = ? AND user_id = ?",
     )
     .bind(label.trim())
     .bind(platform.trim())
@@ -996,6 +1079,7 @@ pub async fn patch(
     .bind(&proxy_id)
     .bind(i64::from(fallback_direct))
     .bind(&id)
+    .bind(user_id)
     .execute(&state.pool)
     .await
     .map_err(ApiError::internal)?;
@@ -1012,16 +1096,19 @@ pub async fn patch(
     // Only after the row points at the new secret: a crash between the two
     // leaves an orphan, never a dangling pointer.
     if let (Some(old), Some(store)) = (replaced, state.secrets()) {
-        store.delete(&old).await.map_err(ApiError::internal)?;
+        store
+            .delete(current.user_id, &old)
+            .await
+            .map_err(ApiError::internal)?;
     }
 
     // The picker writes `login` alone: it is metadata inside the secret, not a
     // credential replacement, so the stored pair stays as it is.
     if let (Some(login), "ctrader") = (body.login.as_deref(), platform.as_str()) {
-        let fresh = require(&state.pool, &id).await?;
+        let fresh = require(&state.pool, Some(user_id), &id).await?;
         if let Some(mut fields) = credential_fields(&state, &fresh).await {
             fields.insert("login".to_owned(), json!(login.trim()));
-            store_fields(&state, &id, fields).await?;
+            store_fields(&state, Some(user_id), &id, fields).await?;
         }
     }
 
@@ -1048,7 +1135,7 @@ pub async fn patch(
     .await;
     state.resource_changed(crate::mcp_resources::account_uri(&id));
     state.resource_changed(crate::mcp_resources::equity_uri(&id));
-    let updated = require(&state.pool, &id).await?;
+    let updated = require(&state.pool, Some(user_id), &id).await?;
     Ok(Json(view(&state, updated).await))
 }
 
@@ -1057,7 +1144,8 @@ pub async fn remove(
     auth: Option<Extension<AuthInfo>>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let account = require(&state.pool, &id).await?;
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let account = require(&state.pool, Some(user_id), &id).await?;
     if account.status == "finished" {
         // The finished row is the report: its note and equity record cascade
         // away with it, so deleting one is not a normal account operation.
@@ -1079,13 +1167,17 @@ pub async fn remove(
             .await
             .map_err(ApiError::internal)?;
     }
-    sqlx::query("DELETE FROM accounts WHERE id = ?")
+    sqlx::query("DELETE FROM accounts WHERE id = ? AND user_id = ?")
         .bind(&id)
+        .bind(user_id)
         .execute(&state.pool)
         .await
         .map_err(ApiError::internal)?;
     if let (Some(secret_id), Some(store)) = (account.secret_id, state.secrets()) {
-        store.delete(&secret_id).await.map_err(ApiError::internal)?;
+        store
+            .delete(account.user_id, &secret_id)
+            .await
+            .map_err(ApiError::internal)?;
     }
     log(
         &state,
@@ -1127,7 +1219,8 @@ pub async fn test(
     auth: Option<Extension<AuthInfo>>,
     Path(id): Path<String>,
 ) -> Result<Json<TestResult>, ApiError> {
-    let account = require(&state.pool, &id).await?;
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let account = require(&state.pool, Some(user_id), &id).await?;
     if account.platform == "ctrader" {
         return ctrader_test(state, auth, account).await;
     }
@@ -1138,7 +1231,7 @@ pub async fn test(
         .secrets()
         .ok_or_else(|| bad("the secret store is not configured (OCD_MASTER_KEY_FILE)"))?;
     let credential = store
-        .get(&secret_id)
+        .get(account.user_id, &secret_id)
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| bad("the stored credential is gone"))?;
@@ -1176,9 +1269,10 @@ pub async fn test(
 /// One cTrader account, or a clear refusal for any other platform.
 pub(crate) async fn ctrader_account(
     pool: &SqlitePool,
+    user_id: Option<i64>,
     id: &str,
 ) -> Result<StoredAccount, ApiError> {
-    let account = require(pool, id).await?;
+    let account = require(pool, user_id, id).await?;
     if account.platform != "ctrader" {
         return Err(bad("this account is not a cTrader account"));
     }
@@ -1207,7 +1301,7 @@ pub async fn ctrader_credentials(
         let Some(store) = state.secrets() else {
             continue;
         };
-        let Ok(Some(text)) = store.get(&secret_id).await else {
+        let Ok(Some(text)) = store.get(None, &secret_id).await else {
             continue;
         };
         let Ok(fields) = serde_json::from_str::<Map<String, Value>>(&text) else {
@@ -1242,13 +1336,17 @@ async fn ctrader_test(
 
     // A refresh kills the old pair on the server, so the new one is stored
     // inside the handshake, before it is used.
+    let user_id = crate::auth::acting_user(&state, auth.as_ref().map(|Extension(info)| info))
+        .await
+        .ok();
     let saving_state = state.clone();
     let saving_id = account.id.clone();
     let save: ctrader::SaveTokens = Arc::new(move |tokens, expires_at| {
         let state = saving_state.clone();
         let account_id = saving_id.clone();
         Box::pin(async move {
-            let current = require(&state.pool, &account_id)
+            // The account was scoped by `test` before this closure ran.
+            let current = require(&state.pool, None, &account_id)
                 .await
                 .map_err(|error| error.to_string())?;
             let mut fields = credential_fields(&state, &current)
@@ -1259,7 +1357,7 @@ async fn ctrader_test(
             if let Some(expires_at) = expires_at {
                 fields.insert("expires_at".to_owned(), json!(expires_at));
             }
-            store_fields(&state, &account_id, fields)
+            store_fields(&state, user_id, &account_id, fields)
                 .await
                 .map_err(|error| error.to_string())
         })
@@ -1277,7 +1375,13 @@ async fn ctrader_test(
             if stored.login.is_none() {
                 stored.login = Some(session.account.trader_login.to_string());
             }
-            store_fields(&state, &account.id, stored.to_fields(Some(now_seconds()))).await?;
+            store_fields(
+                &state,
+                user_id,
+                &account.id,
+                stored.to_fields(Some(now_seconds())),
+            )
+            .await?;
             TestResult {
                 ok: true,
                 error: None,

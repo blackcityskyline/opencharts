@@ -116,9 +116,9 @@ async fn no_route_or_log_line_contains_a_stored_secret() {
     let state = AppState::new(pool, "secret").with_secrets(Some(store.clone()));
 
     // The store works, and the route sweep runs with the plaintext in the DB.
-    let id = store.put(PLAINTEXT).await.expect("put");
+    let id = store.put(None, PLAINTEXT).await.expect("put");
     assert_eq!(
-        store.get(&id).await.expect("get").as_deref(),
+        store.get(None, &id).await.expect("get").as_deref(),
         Some(PLAINTEXT)
     );
     tracing::info!("router sweep started");

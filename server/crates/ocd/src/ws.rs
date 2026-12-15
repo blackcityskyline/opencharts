@@ -55,17 +55,31 @@ pub async fn handler(
     }
     // A client from `OCD_OPEN_NETS` skips the cookie entirely (29.1).
     let ip = auth::request_ip(addr.ip(), &headers, &state.trusted_proxies);
-    if !state.is_open(ip) {
+    // 69.3: whose kv changes this socket may hear. An open-network client is
+    // the owner (29.3), as in the HTTP middleware.
+    let mut socket_user: Option<i64>;
+    if state.is_open(ip) {
+        socket_user = auth::resolve_owner(&state).await.ok().flatten();
+    } else {
         let Some(token) = auth::cookie_token(&headers) else {
             // A browser never opens the socket without the gate's cookie; a plain
             // rejection keeps non-browser clients honest.
             return auth::ApiError::unauthorized().into_response();
         };
-        if auth::session_valid(&state, &token).await.is_err() {
-            // The cookie is still sent after it expires. A 401 here would surface
-            // in the browser as an opaque 1006 and it would reconnect forever, so
-            // accept the upgrade and close with 4401 (24.5).
-            return ws.on_upgrade(close_expired);
+        match auth::session_valid(&state, &token).await {
+            Ok(user_id) => {
+                socket_user = user_id;
+                if socket_user.is_none() {
+                    // A legacy session predating user binding: the owner (69.2).
+                    socket_user = auth::resolve_owner(&state).await.ok().flatten();
+                }
+            }
+            Err(_) => {
+                // The cookie is still sent after it expires. A 401 here would surface
+                // in the browser as an opaque 1006 and it would reconnect forever, so
+                // accept the upgrade and close with 4401 (24.5).
+                return ws.on_upgrade(close_expired);
+            }
         }
     }
     // Subscribe before the 101 goes out, so no write between handshake and the
@@ -77,10 +91,10 @@ pub async fn handler(
     let idle = state.ws_idle;
     let hub = state.captures();
     let service = state.capture_service();
-    let (client, capture_rx, last_active) = hub.register();
+    let (client, capture_rx, last_active) = hub.register(socket_user);
     // 51.9: the same socket carries the requests `ui_*` relays to this tab.
     let ui_hub = state.ui();
-    let (ui_client, ui_rx, ui_active) = ui_hub.register();
+    let (ui_client, ui_rx, ui_active) = ui_hub.register(socket_user);
     ws.on_upgrade(move |socket| {
         run(
             socket,
@@ -90,6 +104,7 @@ pub async fn handler(
             states,
             idle,
             Sockets {
+                user_id: socket_user,
                 captures: capture_rx,
                 last_active,
                 hub,
@@ -106,6 +121,8 @@ pub async fn handler(
 
 /// What the capture queue and its registry need while the socket lives.
 struct Sockets {
+    /// 69.3: the socket's user; kv/trade/alert events of anyone else are skipped.
+    user_id: Option<i64>,
     captures: mpsc::Receiver<String>,
     last_active: Arc<AtomicI64>,
     hub: Arc<CaptureHub>,
@@ -210,7 +227,7 @@ async fn run(
                     Some(Err(_)) => break,
                 }
             }
-            event = events.recv() => match outgoing(event) {
+            event = events.recv() => match outgoing(event, sockets.user_id) {
                 Outgoing::Resync => {
                     // The tab missed an ordered event (kv): a bare close would
                     // read as 1006, so name the reason and let it refetch.
@@ -325,19 +342,37 @@ enum Outgoing {
     Resync,
 }
 
-fn outgoing(event: Result<ServerEvent, RecvError>) -> Outgoing {
+fn outgoing(event: Result<ServerEvent, RecvError>, user_id: Option<i64>) -> Outgoing {
     match event {
-        Ok(ServerEvent::Kv { key, rev }) => {
-            Outgoing::Send(serde_json::json!({ "t": "kv", "key": key, "rev": rev }))
+        Ok(ServerEvent::Kv {
+            key,
+            rev,
+            user_id: owner,
+        }) => {
+            if user_id == Some(owner) {
+                Outgoing::Send(serde_json::json!({ "t": "kv", "key": key, "rev": rev }))
+            } else {
+                Outgoing::Skip
+            }
         }
         // Ticks are on the tick bus; this variant never reaches the channel.
         Ok(ServerEvent::Tick { .. }) => Outgoing::Skip,
         Ok(ServerEvent::State { sources }) => Outgoing::Send(state_message(&sources)),
-        Ok(ServerEvent::Trade { account, event }) => Outgoing::Send(serde_json::json!({
-            "t": "trade",
-            "account": account,
-            "event": event,
-        })),
+        Ok(ServerEvent::Trade {
+            account,
+            event,
+            user_id: owner,
+        }) => {
+            if user_id == Some(owner) {
+                Outgoing::Send(serde_json::json!({
+                    "t": "trade",
+                    "account": account,
+                    "event": event,
+                }))
+            } else {
+                Outgoing::Skip
+            }
+        }
         Ok(ServerEvent::Alert {
             id,
             symbol,
@@ -345,15 +380,21 @@ fn outgoing(event: Result<ServerEvent, RecvError>) -> Outgoing {
             price,
             ts,
             message,
-        }) => Outgoing::Send(serde_json::json!({
-            "t": "alert",
-            "id": id,
-            "symbol": symbol,
-            "kind": kind,
-            "price": price,
-            "ts": ts,
-            "message": message,
-        })),
+            user_id: owner,
+        }) => {
+            if user_id != Some(owner) {
+                return Outgoing::Skip;
+            }
+            Outgoing::Send(serde_json::json!({
+                "t": "alert",
+                "id": id,
+                "symbol": symbol,
+                "kind": kind,
+                "price": price,
+                "ts": ts,
+                "message": message,
+            }))
+        }
         Err(RecvError::Lagged(_)) | Err(RecvError::Closed) => Outgoing::Resync,
     }
 }
@@ -455,18 +496,20 @@ mod tests {
             .send(ServerEvent::Kv {
                 key: "one".to_owned(),
                 rev: 1,
+                user_id: 1,
             })
             .expect("first");
         sender
             .send(ServerEvent::Kv {
                 key: "two".to_owned(),
                 rev: 2,
+                user_id: 1,
             })
             .expect("second");
 
         let event = receiver.recv().await;
         assert!(matches!(event, Err(RecvError::Lagged(_))));
-        assert!(matches!(outgoing(event), Outgoing::Resync));
+        assert!(matches!(outgoing(event, Some(1)), Outgoing::Resync));
     }
 
     fn instrument(name: &str, display_name: &str) -> oanda::Instrument {

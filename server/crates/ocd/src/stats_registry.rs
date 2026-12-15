@@ -56,14 +56,24 @@ fn identifier(value: &str) -> bool {
 /// Look a named metric up; `None` is a primitive name.
 pub(crate) async fn named_metric(
     pool: &SqlitePool,
+    user_id: Option<i64>,
     name: &str,
 ) -> Result<Option<NamedMetric>, ApiError> {
-    let row: Option<(String, String, String)> =
-        sqlx::query_as("SELECT metric, unit, aggregates FROM named_metrics WHERE name = ?")
+    let row: Option<(String, String, String)> = match user_id {
+        Some(user_id) => sqlx::query_as(
+            "SELECT metric, unit, aggregates FROM named_metrics WHERE name = ? AND user_id = ?",
+        )
+        .bind(name)
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(ApiError::internal)?,
+        None => sqlx::query_as("SELECT metric, unit, aggregates FROM named_metrics WHERE name = ?")
             .bind(name)
             .fetch_optional(pool)
             .await
-            .map_err(ApiError::internal)?;
+            .map_err(ApiError::internal)?,
+    };
     let Some((metric, unit, aggregates)) = row else {
         return Ok(None);
     };
@@ -75,11 +85,13 @@ pub(crate) async fn named_metric(
     }))
 }
 
-async fn named_rows(pool: &SqlitePool) -> Result<Vec<Value>, ApiError> {
+async fn named_rows(pool: &SqlitePool, user_id: Option<i64>) -> Result<Vec<Value>, ApiError> {
     let rows: Vec<(String, String, String, String, String, i64)> = sqlx::query_as(
         "SELECT name, description, metric, unit, aggregates, updated_at FROM named_metrics \
-         ORDER BY name",
+         WHERE (? IS NULL OR user_id = ?) ORDER BY name",
     )
+    .bind(user_id)
+    .bind(user_id)
     .fetch_all(pool)
     .await
     .map_err(ApiError::internal)?;
@@ -101,10 +113,13 @@ async fn named_rows(pool: &SqlitePool) -> Result<Vec<Value>, ApiError> {
         .collect()
 }
 
-async fn saved_rows(pool: &SqlitePool) -> Result<Vec<Value>, ApiError> {
+async fn saved_rows(pool: &SqlitePool, user_id: Option<i64>) -> Result<Vec<Value>, ApiError> {
     let rows: Vec<(String, String, String, i64)> = sqlx::query_as(
-        "SELECT name, description, query, updated_at FROM saved_queries ORDER BY name",
+        "SELECT name, description, query, updated_at FROM saved_queries \
+         WHERE (? IS NULL OR user_id = ?) ORDER BY name",
     )
+    .bind(user_id)
+    .bind(user_id)
     .fetch_all(pool)
     .await
     .map_err(ApiError::internal)?;
@@ -186,12 +201,12 @@ pub(crate) async fn describe(
     state: &AppState,
     token: &crate::api_tokens::TokenRow,
 ) -> Result<Value, ApiError> {
-    let metrics = named_rows(state.reader()).await?;
+    let metrics = named_rows(state.reader(), token.user_id).await?;
     // A named metric is usable through `stats_query` (`read`); a saved body is
     // only runnable through `stats_saved` (`journal`), so a read token is not
     // shown a command it cannot run.
     let saved = if crate::mcp::scope_allows(token, "journal") {
-        saved_rows(state.reader()).await?
+        saved_rows(state.reader(), token.user_id).await?
     } else {
         Vec::new()
     };
@@ -253,7 +268,11 @@ pub(crate) async fn describe(
 /// `metric_define`: validate a measure with the query's own parsers and store
 /// it. `name` is data — a metric can never shadow a primitive, so `stats_query`
 /// resolution stays unambiguous.
-pub(crate) async fn metric_define(state: &AppState, args: &Value) -> Result<Value, ApiError> {
+pub(crate) async fn metric_define(
+    state: &AppState,
+    user_id: Option<i64>,
+    args: &Value,
+) -> Result<Value, ApiError> {
     let name = required(args, "name")?;
     if !identifier(name) {
         return Err(bad(
@@ -295,23 +314,51 @@ pub(crate) async fn metric_define(state: &AppState, args: &Value) -> Result<Valu
     }
 
     let now = crate::now_seconds();
-    sqlx::query(
-        "INSERT INTO named_metrics (name, description, metric, unit, aggregates, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?) \
-         ON CONFLICT(name) DO UPDATE SET description = excluded.description, \
-         metric = excluded.metric, unit = excluded.unit, aggregates = excluded.aggregates, \
-         updated_at = excluded.updated_at",
+    let aggregates_text = serde_json::to_string(&aggregates).map_err(ApiError::internal)?;
+    // Select-then-write, not ON CONFLICT: the per-user unique key only exists
+    // after `users` rebuilt the table (69.3); this works on both shapes.
+    let existing: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM named_metrics WHERE name = ? AND (? IS NULL OR user_id = ?)",
     )
     .bind(name)
-    .bind(&description)
-    .bind(metric)
-    .bind(unit)
-    .bind(serde_json::to_string(&aggregates).map_err(ApiError::internal)?)
-    .bind(now)
-    .bind(now)
-    .execute(&state.pool)
+    .bind(user_id)
+    .bind(user_id)
+    .fetch_optional(&state.pool)
     .await
     .map_err(ApiError::internal)?;
+    if existing.is_some() {
+        sqlx::query(
+            "UPDATE named_metrics SET description = ?, metric = ?, unit = ?, aggregates = ?, \
+             updated_at = ? WHERE name = ? AND (? IS NULL OR user_id = ?)",
+        )
+        .bind(&description)
+        .bind(metric)
+        .bind(unit)
+        .bind(&aggregates_text)
+        .bind(now)
+        .bind(name)
+        .bind(user_id)
+        .bind(user_id)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    } else {
+        sqlx::query(
+            "INSERT INTO named_metrics (name, description, metric, unit, aggregates, created_at, updated_at, user_id) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(name)
+        .bind(&description)
+        .bind(metric)
+        .bind(unit)
+        .bind(&aggregates_text)
+        .bind(now)
+        .bind(now)
+        .bind(user_id)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    }
 
     Ok(json!({
         "defined": name,
@@ -325,10 +372,14 @@ pub(crate) async fn metric_define(state: &AppState, args: &Value) -> Result<Valu
 
 /// `stats_saved`: list, store, run or remove a named query. A stored body is
 /// validated by `stats::spec_of`, the function the query itself uses.
-pub(crate) async fn saved(state: &AppState, args: &Value) -> Result<Value, ApiError> {
+pub(crate) async fn saved(
+    state: &AppState,
+    user_id: Option<i64>,
+    args: &Value,
+) -> Result<Value, ApiError> {
     let action = args.get("action").and_then(Value::as_str).unwrap_or("list");
     match action {
-        "list" => Ok(json!({ "saved": saved_rows(state.reader()).await? })),
+        "list" => Ok(json!({ "saved": saved_rows(state.reader(), user_id).await? })),
         "save" => {
             let name = required(args, "name")?;
             if !identifier(name) {
@@ -340,8 +391,9 @@ pub(crate) async fn saved(state: &AppState, args: &Value) -> Result<Value, ApiEr
                 .get("query")
                 .filter(|value| value.is_object())
                 .ok_or_else(|| bad("`query` is required and must be the stats_query body"))?;
-            let body: QueryBody =
+            let mut body: QueryBody =
                 serde_json::from_value(query.clone()).map_err(|error| bad(error.to_string()))?;
+            body.user_id = user_id;
             // Validated now, so a stored query cannot be one that never runs.
             stats::spec_of(state, &body).await?;
             let description = args
@@ -351,20 +403,44 @@ pub(crate) async fn saved(state: &AppState, args: &Value) -> Result<Value, ApiEr
                 .trim()
                 .to_owned();
             let now = crate::now_seconds();
-            sqlx::query(
-                "INSERT INTO saved_queries (name, description, query, created_at, updated_at) \
-                 VALUES (?, ?, ?, ?, ?) \
-                 ON CONFLICT(name) DO UPDATE SET description = excluded.description, \
-                 query = excluded.query, updated_at = excluded.updated_at",
+            let existing: Option<String> = sqlx::query_scalar(
+                "SELECT name FROM saved_queries WHERE name = ? AND (? IS NULL OR user_id = ?)",
             )
             .bind(name)
-            .bind(&description)
-            .bind(query.to_string())
-            .bind(now)
-            .bind(now)
-            .execute(&state.pool)
+            .bind(user_id)
+            .bind(user_id)
+            .fetch_optional(&state.pool)
             .await
             .map_err(ApiError::internal)?;
+            if existing.is_some() {
+                sqlx::query(
+                    "UPDATE saved_queries SET description = ?, query = ?, updated_at = ? \
+                     WHERE name = ? AND (? IS NULL OR user_id = ?)",
+                )
+                .bind(&description)
+                .bind(query.to_string())
+                .bind(now)
+                .bind(name)
+                .bind(user_id)
+                .bind(user_id)
+                .execute(&state.pool)
+                .await
+                .map_err(ApiError::internal)?;
+            } else {
+                sqlx::query(
+                    "INSERT INTO saved_queries (name, description, query, created_at, updated_at, user_id) \
+                     VALUES (?, ?, ?, ?, ?, ?)",
+                )
+                .bind(name)
+                .bind(&description)
+                .bind(query.to_string())
+                .bind(now)
+                .bind(now)
+                .bind(user_id)
+                .execute(&state.pool)
+                .await
+                .map_err(ApiError::internal)?;
+            }
             Ok(json!({
                 "saved": name,
                 "description": description,
@@ -374,17 +450,21 @@ pub(crate) async fn saved(state: &AppState, args: &Value) -> Result<Value, ApiEr
         }
         "run" => {
             let name = required(args, "name")?;
-            let stored: Option<String> =
-                sqlx::query_scalar("SELECT query FROM saved_queries WHERE name = ?")
-                    .bind(name)
-                    .fetch_optional(state.reader())
-                    .await
-                    .map_err(ApiError::internal)?;
+            let stored: Option<String> = sqlx::query_scalar(
+                "SELECT query FROM saved_queries WHERE name = ? AND (? IS NULL OR user_id = ?)",
+            )
+            .bind(name)
+            .bind(user_id)
+            .bind(user_id)
+            .fetch_optional(state.reader())
+            .await
+            .map_err(ApiError::internal)?;
             let Some(stored) = stored else {
                 return Err(not_found(format!("no saved query {name:?}")));
             };
-            let body: QueryBody = serde_json::from_str(&stored)
+            let mut body: QueryBody = serde_json::from_str(&stored)
                 .map_err(|error| bad(format!("the stored query no longer parses: {error}")))?;
+            body.user_id = user_id;
             let report = state
                 .within_query_budget(async { stats::run(state, body).await })
                 .await?;
@@ -394,8 +474,10 @@ pub(crate) async fn saved(state: &AppState, args: &Value) -> Result<Value, ApiEr
         }
         "remove" => {
             let name = required(args, "name")?;
-            sqlx::query("DELETE FROM saved_queries WHERE name = ?")
+            sqlx::query("DELETE FROM saved_queries WHERE name = ? AND (? IS NULL OR user_id = ?)")
                 .bind(name)
+                .bind(user_id)
+                .bind(user_id)
                 .execute(&state.pool)
                 .await
                 .map_err(ApiError::internal)?;

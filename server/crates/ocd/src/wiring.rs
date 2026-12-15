@@ -136,7 +136,7 @@ pub fn sources_for_at(
 /// The cTrader source one registry row runs. The environment lives in the row,
 /// not among the fields, and a refreshed token is written back into the same
 /// row, so a restart keeps it (31.2).
-fn ctrader_wired(
+async fn ctrader_wired(
     state: &AppState,
     row: &SourceRow,
     fields: Option<&Map<String, Value>>,
@@ -155,7 +155,7 @@ fn ctrader_wired(
         }
     };
     let url = state.ctrader_url(credentials.environment);
-    let save = crate::sources::token_saver(state.clone(), crate::sources::owner(), row.id.clone());
+    let save = crate::sources::token_saver(state.clone(), row.user_id.unwrap_or(0), row.id.clone());
     let source = Arc::new(
         crate::ctrader::CtraderSource::new(credentials, url)
             .with_save(save)
@@ -251,9 +251,12 @@ impl Feeds {
     /// first start before the import, or a deployment without a master key);
     /// rows that exist but are disabled are respected and start nothing.
     pub async fn poll(&mut self, state: &AppState, config: &Config) -> Vec<SourceId> {
-        let all = crate::sources::rows(state.reader(), &crate::sources::owner())
-            .await
-            .unwrap_or_default();
+        let all = match crate::users::resolve_owner_id(state.reader()).await {
+            Some(owner_id) => crate::sources::rows(state.reader(), owner_id)
+                .await
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
         let enabled: Vec<SourceRow> = all.iter().filter(|row| row.enabled).cloned().collect();
         // 50.9: the base set is the enabled rows' own lists, or the kind's
         // defaults when a list is empty. Recomputing it every poll is what
@@ -350,13 +353,16 @@ impl Feeds {
             state.set_oanda(client);
         }
 
+        let owner_id = crate::users::resolve_owner_id(&state.pool)
+            .await
+            .unwrap_or(0);
         for wired in &wired {
             let market = wired.market.clone();
             let interest = state.interest();
             let status = wired
                 .row
                 .clone()
-                .map(|row| (state.pool.clone(), crate::sources::owner(), row));
+                .map(|row| (state.pool.clone(), owner_id, row));
             self.handles.push(tokio::spawn(refresh_and_report(
                 market,
                 interest,
@@ -412,7 +418,7 @@ impl Feeds {
                     .map(|client| client.with_route(route.clone()));
             }
             if row.kind == "ctrader" {
-                wired.extend(ctrader_wired(state, row, fields.as_ref(), &route));
+                wired.extend(ctrader_wired(state, row, fields.as_ref(), &route).await);
             }
             for source in sources_for_at(
                 &row.kind,
@@ -439,7 +445,7 @@ impl Feeds {
 async fn refresh_and_report(
     source: Arc<dyn MarketSource>,
     interest: crate::pricing::Interest,
-    status: Option<(sqlx::SqlitePool, String, String)>,
+    status: Option<(sqlx::SqlitePool, i64, String)>,
     health: Arc<crate::net::ProxyHealth>,
 ) {
     let mut backoff = Backoff::new(Duration::from_secs(1), Duration::from_secs(60));
@@ -454,9 +460,9 @@ async fn refresh_and_report(
                     // (66.4).
                     match health.class(row) {
                         Some(class) => {
-                            crate::sources::report_proxy_failure(pool, owner, row, &class).await
+                            crate::sources::report_proxy_failure(pool, *owner, row, &class).await
                         }
-                        None => crate::sources::report_status(pool, owner, row, "ok").await,
+                        None => crate::sources::report_status(pool, *owner, row, "ok").await,
                     }
                 }
                 tokio::time::sleep(Duration::from_secs(600)).await;
@@ -468,7 +474,7 @@ async fn refresh_and_report(
                     if fatal.is_some() || refused {
                         crate::sources::report_status(
                             pool,
-                            owner,
+                            *owner,
                             row,
                             fatal.unwrap_or("auth failed"),
                         )
@@ -478,10 +484,12 @@ async fn refresh_and_report(
                         // row says `proxy_error` and the class (66.4).
                         match health.class(row) {
                             Some(class) => {
-                                crate::sources::report_proxy_failure(pool, owner, row, &class).await
+                                crate::sources::report_proxy_failure(pool, *owner, row, &class)
+                                    .await
                             }
                             None => {
-                                crate::sources::report_status(pool, owner, row, "unreachable").await
+                                crate::sources::report_status(pool, *owner, row, "unreachable")
+                                    .await
                             }
                         }
                     }

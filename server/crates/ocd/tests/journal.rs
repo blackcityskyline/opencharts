@@ -146,14 +146,19 @@ impl Pipe for Response {
 async fn seeded() -> (AppState, String) {
     let state = AppState::new(db::open_memory().await.expect("db"), "secret");
     let session = login(&state).await;
+    let owner_id: i64 = sqlx::query_scalar("SELECT id FROM users ORDER BY id LIMIT 1")
+        .fetch_one(&state.pool)
+        .await
+        .expect("owner");
     for (id, group) in [("acc-a", "prop"), ("acc-b", "prop"), ("acc-c", "demo")] {
         sqlx::query(
-            "INSERT INTO accounts (id, label, platform, mode, group_name, created_at) \
-             VALUES (?, ?, 'paper', 'demo', ?, 1)",
+            "INSERT INTO accounts (id, label, platform, mode, group_name, created_at, user_id) \
+             VALUES (?, ?, 'paper', 'demo', ?, 1, ?)",
         )
         .bind(id)
         .bind(id)
         .bind(group)
+        .bind(owner_id)
         .execute(&state.pool)
         .await
         .expect("account");
@@ -359,12 +364,17 @@ async fn detail_carries_fills_notes_tags_and_the_patch() {
 #[tokio::test]
 async fn a_broker_trade_cannot_be_deleted() {
     let (state, session) = seeded().await;
+    let owner_id: i64 = sqlx::query_scalar("SELECT id FROM users ORDER BY id LIMIT 1")
+        .fetch_one(&state.pool)
+        .await
+        .expect("owner");
     sqlx::query(
         "INSERT INTO trades (id, symbol, side, opened_at, status, tick_size, lots_total, \
-         entry_avg, gross, commission, swap, net, source, created_at, updated_at) \
+         entry_avg, gross, commission, swap, net, source, created_at, updated_at, user_id) \
          VALUES ('broker-1', 'EURUSD', 'buy', 1, 'open', '0.0001', 1.0, 11000, 0, 0, 0, 0, \
-         'broker', 1, 1)",
+         'broker', 1, 1, ?)",
     )
+    .bind(owner_id)
     .execute(&state.pool)
     .await
     .expect("broker trade");

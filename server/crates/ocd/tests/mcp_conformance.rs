@@ -565,7 +565,11 @@ async fn every_capability_resource_and_prompt_answers_over_the_real_transport() 
 
     // 51.9: the three `ui_*` tools relay to a tab. This one answers them, so
     // every registry row can succeed in one run.
-    let (ui_id, mut ui_rx, _) = state.ui().register();
+    let owner_id: i64 = sqlx::query_scalar("SELECT id FROM users ORDER BY id LIMIT 1")
+        .fetch_one(&state.pool)
+        .await
+        .expect("owner");
+    let (ui_id, mut ui_rx, _) = state.ui().register(Some(owner_id));
     let ui_state_handle = state.clone();
     tokio::spawn(async move {
         while let Some(text) = ui_rx.recv().await {

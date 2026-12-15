@@ -52,8 +52,9 @@ async fn log(
     detail: Value,
     result: &str,
 ) {
-    if let Err(error) = audit::record(
+    if let Err(error) = audit::record_for(
         &state.pool,
+        auth.and_then(|info| info.user_id()),
         &audit::actor(auth),
         action,
         Some(account),
@@ -70,14 +71,23 @@ async fn log(
 /// path, 51.6).
 async fn log_as(
     state: &AppState,
+    user_id: Option<i64>,
     actor: &str,
     action: &str,
     account: &str,
     detail: Value,
     result: &str,
 ) {
-    if let Err(error) =
-        audit::record(&state.pool, actor, action, Some(account), detail, result).await
+    if let Err(error) = audit::record_for(
+        &state.pool,
+        user_id,
+        actor,
+        action,
+        Some(account),
+        detail,
+        result,
+    )
+    .await
     {
         tracing::warn!("audit write failed for {action}: {error}");
     }
@@ -112,12 +122,17 @@ async fn authorize(
     if path.is_some_and(|path| path != account) {
         return Err(bad("`X-OCD-Account` must name the account in the path"));
     }
-    let row: Option<(String, i64, Option<String>)> =
-        sqlx::query_as("SELECT platform, trading_enabled, secret_id FROM accounts WHERE id = ?")
-            .bind(&account)
-            .fetch_optional(&state.pool)
-            .await
-            .map_err(ApiError::internal)?;
+    // 69.3: the header may only name the caller's own account.
+    let row: Option<(String, i64, Option<String>)> = sqlx::query_as(
+        "SELECT platform, trading_enabled, secret_id FROM accounts \
+         WHERE id = ? AND (? IS NULL OR user_id = ?)",
+    )
+    .bind(&account)
+    .bind(auth.user_id())
+    .bind(auth.user_id())
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
     let Some((platform, enabled, secret_id)) = row else {
         return Err(ApiError::new(
             StatusCode::NOT_FOUND,
@@ -139,7 +154,7 @@ async fn authorize(
     // label over a real adapter still needs the unlock.
     if auth.is_session()
         && !simulated(state, &platform, &account, secret_id.as_deref()).await?
-        && !trading::is_unlocked(state, headers).await?
+        && !trading::is_unlocked(state, auth.user_id(), headers).await?
     {
         return Err(forbidden("locked", "trading is locked"));
     }
@@ -166,7 +181,11 @@ pub(crate) async fn simulated(
     let (Some(secret_id), Some(store)) = (secret_id, state.secrets()) else {
         return Ok(false);
     };
-    let Some(credential) = store.get(secret_id).await.map_err(ApiError::internal)? else {
+    let Some(credential) = store
+        .get(None, secret_id)
+        .await
+        .map_err(ApiError::internal)?
+    else {
         return Ok(false);
     };
     // A broken adapter is a real account as far as the guard is concerned.
@@ -275,9 +294,29 @@ pub async fn place(
             let agent = crate::agent_trade::policy(&state, &row, &account).await?;
             let _slot = crate::agent_trade::ORDERS.lock().await;
             crate::agent_trade::guard(&state, &row, &account, &agent, "auto", &body).await?;
-            submit(&state, &account, body, &audit::actor(auth), policy, &client).await?
+            submit(
+                &state,
+                Some(crate::auth::acting_user(&state, auth).await?),
+                &account,
+                body,
+                &audit::actor(auth),
+                policy,
+                &client,
+            )
+            .await?
         }
-        None => submit(&state, &account, body, &audit::actor(auth), policy, &client).await?,
+        None => {
+            submit(
+                &state,
+                Some(crate::auth::acting_user(&state, auth).await?),
+                &account,
+                body,
+                &audit::actor(auth),
+                policy,
+                &client,
+            )
+            .await?
+        }
     };
     Ok(Json(value))
 }
@@ -314,6 +353,7 @@ async fn agent_api_gate(
 /// row names the agent when an agent placed it.
 pub(crate) async fn submit(
     state: &AppState,
+    user_id: Option<i64>,
     account: &str,
     body: PlaceBody,
     actor: &str,
@@ -366,7 +406,7 @@ pub(crate) async fn submit(
         // cannot be overtaken by an order that read `active` before it; and
         // status still comes before `on_tick`, so a paused account cannot fill
         // a resting order on the way to being refused.
-        let lab = crate::lab::account(&state.pool, account).await?;
+        let lab = crate::lab::account(&state.pool, user_id, account).await?;
         crate::lab::status(&lab).map_err(|breach| crate::lab::api(&breach))?;
         broker.set_symbol_spec(&symbol, spec);
         // 56.2: an account on a cost profile pays that profile's numbers for
@@ -380,7 +420,8 @@ pub(crate) async fn submit(
             serde_json::Value::Null
         } else {
             let now = crate::now_seconds();
-            let cost = crate::costs::resolve(state, &lab.cost_profile, &symbol, now).await?;
+            let cost =
+                crate::costs::resolve(state, user_id, &lab.cost_profile, &symbol, now).await?;
             broker.set_costs(oc_core::broker::CostModel {
                 spread: "fixed".to_owned(),
                 spread_pips: cost.spread_pips,
@@ -442,6 +483,7 @@ pub(crate) async fn submit(
         }
         log_as(
             state,
+            user_id,
             actor,
             "trade.place",
             account,
@@ -462,6 +504,7 @@ pub(crate) async fn submit(
         Err(error) => {
             log_as(
                 state,
+                user_id,
                 actor,
                 "trade.place",
                 account,
@@ -528,6 +571,7 @@ pub(crate) async fn submit(
 
     log_as(
         state,
+        user_id,
         actor,
         "trade.place",
         account,
@@ -578,7 +622,12 @@ pub async fn modify(
     let (result, events, snapshot) = {
         let mut broker = cell.lock().await;
         // Read under the lock for the same reason as `place` (52.5).
-        let lab = crate::lab::account(&state.pool, &account).await?;
+        let lab = crate::lab::account(
+            &state.pool,
+            Some(crate::auth::acting_user(&state, auth).await?),
+            &account,
+        )
+        .await?;
         let symbol = broker
             .orders(&account)
             .into_iter()
@@ -803,9 +852,12 @@ pub async fn manager(
         return Err(forbidden("kill_switch", "the kill switch is on"));
     }
     Ok(Json(
-        crate::manager::active(&state)
-            .await
-            .map_err(ApiError::internal)?,
+        crate::manager::active(
+            &state,
+            Some(crate::auth::acting_user(&state, Some(auth)).await?),
+        )
+        .await
+        .map_err(ApiError::internal)?,
     ))
 }
 
@@ -843,7 +895,9 @@ pub async fn drafts(
     auth: Option<Extension<AuthInfo>>,
 ) -> Result<Json<Value>, ApiError> {
     session_only(auth.as_ref().map(|Extension(info)| info))?;
-    Ok(Json(crate::agent_trade::list(&state).await?))
+    let user_id =
+        crate::auth::acting_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    Ok(Json(crate::agent_trade::list(&state, Some(user_id)).await?))
 }
 
 /// The draft's account must be the one `X-OCD-Account` names, so a paper
@@ -877,7 +931,14 @@ pub async fn confirm_draft(
     let auth = auth.as_ref().map(|Extension(info)| info);
     draft_for_owner(&state, auth, &headers, &id).await?;
     Ok(Json(
-        crate::agent_trade::owner_confirm(&state, &id, &audit::actor(auth), "terminal").await?,
+        crate::agent_trade::owner_confirm(
+            &state,
+            Some(crate::auth::acting_user(&state, auth).await?),
+            &id,
+            &audit::actor(auth),
+            "terminal",
+        )
+        .await?,
     ))
 }
 
@@ -890,7 +951,14 @@ pub async fn reject_draft(
     let auth = auth.as_ref().map(|Extension(info)| info);
     draft_for_owner(&state, auth, &headers, &id).await?;
     Ok(Json(
-        crate::agent_trade::owner_reject(&state, &id, &audit::actor(auth), "terminal").await?,
+        crate::agent_trade::owner_reject(
+            &state,
+            Some(crate::auth::acting_user(&state, auth).await?),
+            &id,
+            &audit::actor(auth),
+            "terminal",
+        )
+        .await?,
     ))
 }
 

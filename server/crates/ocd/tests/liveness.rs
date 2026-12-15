@@ -48,26 +48,43 @@ fn now() -> i64 {
 }
 
 async fn set_watch(state: &AppState, value: &str) {
-    sqlx::query(
-        "INSERT INTO kv (key, value, rev, updated_at, deleted) VALUES (?, ?, 1, ?, 0) \
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, rev = kv.rev + 1, \
-         updated_at = excluded.updated_at, deleted = 0",
+    ocd::users::ensure_owner(&state.pool, &ocd::sources::owner())
+        .await
+        .expect("owner");
+    let updated = sqlx::query(
+        "UPDATE kv SET value = ?, rev = rev + 1, updated_at = ?, deleted = 0 WHERE key = ?",
     )
-    .bind(liveness::SETTINGS_KEY)
     .bind(value)
     .bind(now())
+    .bind(liveness::SETTINGS_KEY)
     .execute(&state.pool)
     .await
     .expect("kv row");
+    if updated.rows_affected() == 0 {
+        sqlx::query(
+            "INSERT INTO kv (user_id, key, value, rev, updated_at, deleted) \
+             SELECT id, ?, ?, 1, ?, 0 FROM users ORDER BY id LIMIT 1",
+        )
+        .bind(liveness::SETTINGS_KEY)
+        .bind(value)
+        .bind(now())
+        .execute(&state.pool)
+        .await
+        .expect("kv row");
+    }
 }
 
 async fn seed_source(state: &AppState) {
+    let owner_id = ocd::users::ensure_owner(&state.pool, &ocd::sources::owner())
+        .await
+        .expect("owner");
     sqlx::query(
         "INSERT INTO sources (id, owner, kind, label, environment, enabled, secret_id, status, \
-         symbols, created_at, updated_at) \
-         VALUES ('s1', ?, 'binance', 'binance', '', 1, NULL, 'ok', '[]', 1, 1)",
+         symbols, created_at, updated_at, user_id) \
+         VALUES ('s1', ?, 'binance', 'binance', '', 1, NULL, 'ok', '[]', 1, 1, ?)",
     )
     .bind(ocd::sources::owner())
+    .bind(owner_id)
     .execute(&state.pool)
     .await
     .expect("source row");

@@ -548,12 +548,22 @@ async fn account_visible(state: &AppState, token: &TokenRow, id: &str) -> Result
 
 /// The account a trade belongs to must be visible before its URI is.
 async fn trade_visible(state: &AppState, token: &TokenRow, id: &str) -> Result<(), ApiError> {
-    let account: Option<Option<String>> =
-        sqlx::query_scalar("SELECT account_id FROM trades WHERE id = ?")
+    // 69.3: another user's trade is not there for this token at all.
+    let row: Option<(Option<String>, Option<i64>)> =
+        sqlx::query_as("SELECT account_id, user_id FROM trades WHERE id = ?")
             .bind(id)
             .fetch_optional(state.reader())
             .await
             .map_err(ApiError::internal)?;
+    let account = match row {
+        Some((account, user_id))
+            if user_id.is_none() || token.user_id.is_none() || user_id == token.user_id =>
+        {
+            Some(account)
+        }
+        Some(_) => None,
+        None => None,
+    };
     match account {
         Some(account) => mcp::trade_visible(state, token, account.as_deref()).await,
         None => Err(ApiError::new(
@@ -573,9 +583,16 @@ async fn render(
     match target {
         Target::Trade(id) => {
             trade_visible(state, token, &id).await?;
-            let view = journal_api::get_trade(State(state.clone()), axum::extract::Path(id))
-                .await?
-                .0;
+            let view = journal_api::get_trade(
+                State(state.clone()),
+                Some(axum::Extension(
+                    crate::auth::AuthInfo::api_token_named(token.id.clone())
+                        .with_user_id(token.user_id),
+                )),
+                axum::extract::Path(id),
+            )
+            .await?
+            .0;
             Ok((
                 json,
                 serde_json::to_value(view).map_err(ApiError::internal)?,
@@ -612,9 +629,16 @@ async fn render(
         }
         Target::Account(id) => {
             account_visible(state, token, &id).await?;
-            let view = accounts::get_one(State(state.clone()), axum::extract::Path(id))
-                .await?
-                .0;
+            let view = accounts::get_one(
+                State(state.clone()),
+                Some(axum::Extension(
+                    crate::auth::AuthInfo::api_token_named(token.id.clone())
+                        .with_user_id(token.user_id),
+                )),
+                axum::extract::Path(id),
+            )
+            .await?
+            .0;
             Ok((
                 json,
                 serde_json::to_value(view).map_err(ApiError::internal)?,
@@ -648,9 +672,16 @@ async fn render(
             // 52.6's ownership rule applies to resources too: another token's
             // lab account is not_found, not a readable page.
             mcp::lab_owned(state, token, &id).await?;
-            let view = lab_api::get(State(state.clone()), axum::extract::Path(id))
-                .await?
-                .0;
+            let view = lab_api::get(
+                State(state.clone()),
+                Some(axum::Extension(
+                    crate::auth::AuthInfo::api_token_named(token.id.clone())
+                        .with_user_id(token.user_id),
+                )),
+                axum::extract::Path(id),
+            )
+            .await?
+            .0;
             Ok((json, view))
         }
         Target::Symbol(symbol) => {
@@ -665,7 +696,9 @@ async fn render(
             Ok((json, json!({ "symbols": found })))
         }
         Target::Alerts => {
-            let value = mcp::armed_alerts(state).await.map_err(ApiError::internal)?;
+            let value = mcp::armed_alerts(state, token.user_id)
+                .await
+                .map_err(ApiError::internal)?;
             Ok((json, value))
         }
         Target::Sessions => {
@@ -695,7 +728,7 @@ async fn render(
             Ok((json, json!({ "events": events })))
         }
         Target::Strategy => {
-            let text = kv::get_value(&state.pool, STRATEGY_KEY)
+            let text = kv::get_value(&state.pool, token.user_id, STRATEGY_KEY)
                 .await
                 .map_err(ApiError::internal)?
                 .unwrap_or_else(|| {
@@ -788,8 +821,9 @@ pub(crate) async fn stream(State(state): State<AppState>, headers: HeaderMap) ->
     if let Err(error) = crate::agents::admit(&state, &token).await {
         return error.into_response();
     }
-    if let Err(error) = crate::audit::record(
+    if let Err(error) = crate::audit::record_for(
         &state.pool,
+        token.user_id,
         &crate::agents::actor(&token.id),
         "api.call",
         None,

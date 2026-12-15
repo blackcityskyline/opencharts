@@ -389,7 +389,7 @@ async fn a_stop_hit_closes_once_and_joins_the_journal() {
     let mut filled = 0;
     let mut closed = 0;
     while let Ok(event) = events.try_recv() {
-        if let ServerEvent::Trade { account, event } = event {
+        if let ServerEvent::Trade { account, event, .. } = event {
             assert_eq!(account, paper);
             match event["type"].as_str().expect("type") {
                 "filled" => filled += 1,

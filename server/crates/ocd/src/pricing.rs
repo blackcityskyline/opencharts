@@ -807,7 +807,9 @@ impl Pricing {
                             Some(class) => {
                                 crate::sources::report_proxy_failure(
                                     &self.state.pool,
-                                    &crate::sources::owner(),
+                                    crate::users::resolve_owner_id(&self.state.pool)
+                                        .await
+                                        .unwrap_or(0),
                                     row,
                                     &class,
                                 )
@@ -816,7 +818,9 @@ impl Pricing {
                             None if was_failing.is_some() => {
                                 crate::sources::report_status(
                                     &self.state.pool,
-                                    &crate::sources::owner(),
+                                    crate::users::resolve_owner_id(&self.state.pool)
+                                        .await
+                                        .unwrap_or(0),
                                     row,
                                     "ok",
                                 )
@@ -869,7 +873,9 @@ impl Pricing {
                         if let Some(row) = self.row.as_deref() {
                             crate::sources::report_status(
                                 &self.state.pool,
-                                &crate::sources::owner(),
+                                crate::users::resolve_owner_id(&self.state.pool)
+                                    .await
+                                    .unwrap_or(0),
                                 row,
                                 status,
                             )
@@ -895,7 +901,9 @@ impl Pricing {
                     if let (Some(row), Some(class)) = (self.row.as_deref(), proxy.as_deref()) {
                         crate::sources::report_proxy_failure(
                             &self.state.pool,
-                            &crate::sources::owner(),
+                            crate::users::resolve_owner_id(&self.state.pool)
+                                .await
+                                .unwrap_or(0),
                             row,
                             class,
                         )

@@ -63,11 +63,11 @@ fn bad(message: impl Into<String>) -> ApiError {
 
 const PROFILE_COLUMNS: &str = "id, name, notes, created_at";
 
-pub(crate) async fn rows(pool: &SqlitePool, owner: &str) -> Result<Vec<Profile>, sqlx::Error> {
+pub(crate) async fn rows(pool: &SqlitePool, user_id: i64) -> Result<Vec<Profile>, sqlx::Error> {
     let list: Vec<(String, String, String, i64)> = sqlx::query_as(&format!(
-        "SELECT {PROFILE_COLUMNS} FROM cost_profiles WHERE owner = ? ORDER BY created_at, name"
+        "SELECT {PROFILE_COLUMNS} FROM cost_profiles WHERE user_id = ? ORDER BY created_at, name"
     ))
-    .bind(owner)
+    .bind(user_id)
     .fetch_all(pool)
     .await?;
     let mut profiles = Vec::with_capacity(list.len());
@@ -85,13 +85,13 @@ pub(crate) async fn rows(pool: &SqlitePool, owner: &str) -> Result<Vec<Profile>,
 
 pub(crate) async fn one(
     pool: &SqlitePool,
-    owner: &str,
+    user_id: i64,
     id: &str,
 ) -> Result<Option<Profile>, sqlx::Error> {
     let row: Option<(String, String, String, i64)> = sqlx::query_as(&format!(
-        "SELECT {PROFILE_COLUMNS} FROM cost_profiles WHERE owner = ? AND id = ?"
+        "SELECT {PROFILE_COLUMNS} FROM cost_profiles WHERE user_id = ? AND id = ?"
     ))
-    .bind(owner)
+    .bind(user_id)
     .bind(id)
     .fetch_optional(pool)
     .await?;
@@ -132,12 +132,16 @@ async fn rules_of(pool: &SqlitePool, profile: &str) -> Result<Vec<Rule>, sqlx::E
 
 /// A profile chosen by an account must exist. `""` (the account's own cost
 /// model) and the built-in id are fine.
-pub(crate) async fn check_profile(state: &AppState, value: &str) -> Result<String, ApiError> {
+pub(crate) async fn check_profile(
+    state: &AppState,
+    user_id: i64,
+    value: &str,
+) -> Result<String, ApiError> {
     let value = value.trim();
     if value.is_empty() || value == DEFAULT_PROFILE {
         return Ok(value.to_owned());
     }
-    let found = one(&state.pool, &crate::sources::owner(), value)
+    let found = one(&state.pool, user_id, value)
         .await
         .map_err(ApiError::internal)?;
     match found {
@@ -149,7 +153,7 @@ pub(crate) async fn check_profile(state: &AppState, value: &str) -> Result<Strin
 /// The stored settings, or the defaults when the key is absent or unreadable.
 /// A broken window must not stop a backtest: it logs and uses the defaults.
 pub async fn conditions(state: &AppState) -> ConditionSettings {
-    let raw = match crate::kv::get_value(&state.pool, SETTINGS_KEY).await {
+    let raw = match crate::kv::get_value(&state.pool, None, SETTINGS_KEY).await {
         Ok(Some(raw)) => raw,
         Ok(None) => return ConditionSettings::default(),
         Err(error) => {
@@ -278,6 +282,7 @@ pub struct Resolved {
 /// falls back to `normal` and says so.
 pub async fn resolve(
     state: &AppState,
+    user_id: Option<i64>,
     profile: &str,
     symbol: &str,
     ts: i64,
@@ -291,7 +296,13 @@ pub async fn resolve(
     let own = if profile.trim().is_empty() || profile.trim() == DEFAULT_PROFILE {
         None
     } else {
-        match one(&state.pool, &crate::sources::owner(), profile.trim())
+        let user_id = match user_id {
+            Some(id) => id,
+            None => crate::users::resolve_owner_id(&state.pool)
+                .await
+                .unwrap_or(0),
+        };
+        match one(&state.pool, user_id, profile.trim())
             .await
             .map_err(ApiError::internal)?
         {
@@ -474,6 +485,7 @@ pub struct Coverage {
 
 pub async fn coverage(
     state: &AppState,
+    user_id: Option<i64>,
     profile: &str,
     symbol: &str,
     from: i64,
@@ -487,7 +499,13 @@ pub async fn coverage(
     let own = if profile.trim().is_empty() || profile.trim() == DEFAULT_PROFILE {
         Vec::new()
     } else {
-        match one(&state.pool, &crate::sources::owner(), profile.trim())
+        let user_id = match user_id {
+            Some(id) => id,
+            None => crate::users::resolve_owner_id(&state.pool)
+                .await
+                .unwrap_or(0),
+        };
+        match one(&state.pool, user_id, profile.trim())
             .await
             .map_err(ApiError::internal)?
         {
@@ -655,8 +673,9 @@ async fn log(
     detail: serde_json::Value,
     result: &str,
 ) {
-    if let Err(error) = audit::record(
+    if let Err(error) = audit::record_for(
         &state.pool,
+        auth.and_then(|info| info.user_id()),
         &audit::actor(auth),
         action,
         Some(id),
@@ -669,11 +688,19 @@ async fn log(
     }
 }
 
-/// `GET /api/costs/profiles`: the built-in default first, then the owner's.
-pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<Profile>>, ApiError> {
+async fn handler_user(state: &AppState, auth: Option<&AuthInfo>) -> Result<i64, ApiError> {
+    crate::auth::acting_user(state, auth).await
+}
+
+/// `GET /api/costs/profiles`: the built-in default first, then the caller's.
+pub async fn list(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+) -> Result<Json<Vec<Profile>>, ApiError> {
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
     let mut list = vec![default_profile()];
     list.extend(
-        rows(&state.pool, &crate::sources::owner())
+        rows(&state.pool, user_id)
             .await
             .map_err(ApiError::internal)?,
     );
@@ -712,17 +739,19 @@ fn new_id() -> String {
 
 async fn write_rules(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    user_id: i64,
     profile: &str,
     rules: &[Rule],
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("DELETE FROM cost_rules WHERE profile_id = ?")
+    sqlx::query("DELETE FROM cost_rules WHERE profile_id = ? AND user_id = ?")
         .bind(profile)
+        .bind(user_id)
         .execute(&mut **tx)
         .await?;
     for rule in rules {
         sqlx::query(
             "INSERT INTO cost_rules (profile_id, target, condition, spread_pips, \
-             commission_per_lot, swap, slippage_pips) VALUES (?, ?, ?, ?, ?, ?, ?)",
+             commission_per_lot, swap, slippage_pips, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(profile)
         .bind(rule.target.trim())
@@ -731,6 +760,7 @@ async fn write_rules(
         .bind(rule.commission_per_lot)
         .bind(i64::from(rule.swap))
         .bind(rule.slippage_pips)
+        .bind(user_id)
         .execute(&mut **tx)
         .await?;
     }
@@ -755,21 +785,26 @@ pub async fn create(
     Json(body): Json<CreateBody>,
 ) -> Result<Json<Profile>, ApiError> {
     session_only(auth.as_ref().map(|Extension(info)| info))?;
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
     let name = check_name(&body.name)?;
     let notes = body.notes.trim().to_owned();
     let rules = body.rules.unwrap_or_default();
     check_rules(&rules)?;
     let id = new_id();
-    let owner = crate::sources::owner();
+    let owner = crate::users::name_of(&state.pool, user_id)
+        .await
+        .map_err(ApiError::internal)?
+        .unwrap_or_else(crate::sources::owner);
     let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
     let inserted = sqlx::query(
-        "INSERT INTO cost_profiles (id, owner, name, notes, created_at) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO cost_profiles (id, owner, name, notes, created_at, user_id) VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&owner)
     .bind(&name)
     .bind(&notes)
     .bind(now_seconds())
+    .bind(user_id)
     .execute(&mut *tx)
     .await;
     if let Err(error) = inserted {
@@ -780,7 +815,7 @@ pub async fn create(
             other => ApiError::internal(other),
         });
     }
-    write_rules(&mut tx, &id, &rules)
+    write_rules(&mut tx, user_id, &id, &rules)
         .await
         .map_err(ApiError::internal)?;
     tx.commit().await.map_err(ApiError::internal)?;
@@ -793,7 +828,7 @@ pub async fn create(
         "ok",
     )
     .await;
-    let created = one(&state.pool, &owner, &id)
+    let created = one(&state.pool, user_id, &id)
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::internal("the cost profile vanished"))?;
@@ -820,8 +855,8 @@ pub async fn patch(
     Json(body): Json<PatchBody>,
 ) -> Result<Json<Profile>, ApiError> {
     session_only(auth.as_ref().map(|Extension(info)| info))?;
-    let owner = crate::sources::owner();
-    let current = one(&state.pool, &owner, &id)
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let current = one(&state.pool, user_id, &id)
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such profile"))?;
@@ -840,12 +875,14 @@ pub async fn patch(
     }
     let rule_count = body.rules.as_ref().map(Vec::len);
     let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
-    let updated = sqlx::query("UPDATE cost_profiles SET name = ?, notes = ? WHERE id = ?")
-        .bind(&name)
-        .bind(&notes)
-        .bind(&id)
-        .execute(&mut *tx)
-        .await;
+    let updated =
+        sqlx::query("UPDATE cost_profiles SET name = ?, notes = ? WHERE id = ? AND user_id = ?")
+            .bind(&name)
+            .bind(&notes)
+            .bind(&id)
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await;
     if let Err(error) = updated {
         return Err(match error {
             sqlx::Error::Database(ref failure) if failure.is_unique_violation() => {
@@ -855,7 +892,7 @@ pub async fn patch(
         });
     }
     if let Some(rules) = body.rules.as_ref() {
-        write_rules(&mut tx, &id, rules)
+        write_rules(&mut tx, user_id, &id, rules)
             .await
             .map_err(ApiError::internal)?;
     }
@@ -869,7 +906,7 @@ pub async fn patch(
         "ok",
     )
     .await;
-    let updated = one(&state.pool, &owner, &id)
+    let updated = one(&state.pool, user_id, &id)
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::internal("the cost profile vanished"))?;
@@ -884,12 +921,14 @@ pub async fn remove(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     session_only(auth.as_ref().map(|Extension(info)| info))?;
-    let owner = crate::sources::owner();
-    let used: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts WHERE cost_profile = ?")
-        .bind(&id)
-        .fetch_one(&state.pool)
-        .await
-        .map_err(ApiError::internal)?;
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let used: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM accounts WHERE cost_profile = ? AND user_id = ?")
+            .bind(&id)
+            .bind(user_id)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
     if used > 0 {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -897,8 +936,8 @@ pub async fn remove(
             format!("{used} account(s) still trade on this profile"),
         ));
     }
-    let deleted = sqlx::query("DELETE FROM cost_profiles WHERE owner = ? AND id = ?")
-        .bind(&owner)
+    let deleted = sqlx::query("DELETE FROM cost_profiles WHERE user_id = ? AND id = ?")
+        .bind(user_id)
         .bind(&id)
         .execute(&state.pool)
         .await
@@ -935,11 +974,15 @@ pub struct SpreadQuery {
 /// `GET /api/costs/spread`: what one decision costs now, and where from.
 pub async fn spread(
     State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
     Query(query): Query<SpreadQuery>,
 ) -> Result<Json<Resolved>, ApiError> {
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
     let at = query.at.unwrap_or_else(now_seconds);
     let profile = query.profile.unwrap_or_default();
-    Ok(Json(resolve(&state, &profile, &query.symbol, at).await?))
+    Ok(Json(
+        resolve(&state, Some(user_id), &profile, &query.symbol, at).await?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -974,10 +1017,20 @@ pub async fn stats(
 /// `GET /api/costs/coverage`: recorded / profile / default fractions.
 pub async fn coverage_handler(
     State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
     Query(query): Query<RangeQuery>,
 ) -> Result<Json<Coverage>, ApiError> {
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
     let profile = query.profile.unwrap_or_default();
     Ok(Json(
-        coverage(&state, &profile, &query.symbol, query.from, query.to).await?,
+        coverage(
+            &state,
+            Some(user_id),
+            &profile,
+            &query.symbol,
+            query.from,
+            query.to,
+        )
+        .await?,
     ))
 }

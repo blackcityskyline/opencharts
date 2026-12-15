@@ -20,10 +20,17 @@ async fn seeded(name: &str) -> AppState {
     let path = scratch(name);
     let pools = db::open(&path).await.expect("db");
     let state = AppState::new(pools.write.clone(), "secret").with_reader(pools.read);
-    sqlx::query("INSERT INTO kv (key, value, rev, updated_at) VALUES ('seed', '1', 1, 0)")
-        .execute(&state.pool)
+    let owner_id: i64 = sqlx::query_scalar("SELECT id FROM users ORDER BY id LIMIT 1")
+        .fetch_one(&state.pool)
         .await
-        .expect("seed kv");
+        .expect("owner");
+    sqlx::query(
+        "INSERT INTO kv (user_id, key, value, rev, updated_at) VALUES (?, 'seed', '1', 1, 0)",
+    )
+    .bind(owner_id)
+    .execute(&state.pool)
+    .await
+    .expect("seed kv");
     sqlx::query(
         "INSERT INTO trades (id, symbol, side, opened_at, status, tick_size, lots_total, \
          entry_avg, source, created_at, updated_at) VALUES ('seed', 'EURUSD', 'buy', 0, 'open', \
@@ -55,13 +62,19 @@ async fn a_three_second_read_leaves_the_writer_free() {
     tokio::time::sleep(Duration::from_millis(200)).await;
 
     let started = Instant::now();
-    sqlx::query(
-        "INSERT INTO kv (key, value, rev, updated_at) VALUES ('live', '1', 1, 0) \
-         ON CONFLICT(key) DO UPDATE SET rev = rev + 1",
-    )
-    .execute(&state.pool)
-    .await
-    .expect("kv write");
+    let updated = sqlx::query("UPDATE kv SET rev = rev + 1 WHERE key = 'live'")
+        .execute(&state.pool)
+        .await
+        .expect("kv write");
+    if updated.rows_affected() == 0 {
+        sqlx::query(
+            "INSERT INTO kv (user_id, key, value, rev, updated_at) \
+             SELECT id, 'live', '1', 1, 0 FROM users ORDER BY id LIMIT 1",
+        )
+        .execute(&state.pool)
+        .await
+        .expect("kv write");
+    }
     let kv_write = started.elapsed();
 
     let started = Instant::now();

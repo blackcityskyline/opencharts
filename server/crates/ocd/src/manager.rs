@@ -51,9 +51,16 @@ pub async fn attach(
     plan: &Value,
     manager: &ManagerState,
 ) -> Result<(), sqlx::Error> {
+    let user_id: Option<i64> = sqlx::query_scalar("SELECT user_id FROM accounts WHERE id = ?")
+        .bind(account)
+        .fetch_optional(&state.pool)
+        .await
+        .ok()
+        .flatten()
+        .flatten();
     sqlx::query(
-        "INSERT INTO trade_manager (trade_id, account_id, plan, state, updated_at) \
-         VALUES (?, ?, ?, ?, ?) \
+        "INSERT INTO trade_manager (trade_id, account_id, plan, state, updated_at, user_id) \
+         VALUES (?, ?, ?, ?, ?, ?) \
          ON CONFLICT(trade_id) DO UPDATE SET plan = excluded.plan, state = excluded.state, \
          updated_at = excluded.updated_at",
     )
@@ -62,6 +69,7 @@ pub async fn attach(
     .bind(plan.to_string())
     .bind(serde_json::to_string(manager).expect("manager state serialises"))
     .bind(now_seconds())
+    .bind(user_id)
     .execute(&state.pool)
     .await?;
     let _ = external_ref;
@@ -233,13 +241,16 @@ type ManagedRow = (
 );
 
 /// `GET /api/trading/manager`: the active managed trades and their next state.
-pub async fn active(state: &AppState) -> Result<Value, sqlx::Error> {
+pub async fn active(state: &AppState, user_id: Option<i64>) -> Result<Value, sqlx::Error> {
     let rows: Vec<ManagedRow> = sqlx::query_as(
         "SELECT m.trade_id, m.account_id, m.plan, m.state, t.symbol, t.side, t.status, \
                 t.external_ref \
          FROM trade_manager m JOIN trades t ON t.id = m.trade_id \
-         WHERE t.status = 'open' ORDER BY t.opened_at, m.trade_id",
+         WHERE t.status = 'open' AND (? IS NULL OR t.user_id = ?) \
+         ORDER BY t.opened_at, m.trade_id",
     )
+    .bind(user_id)
+    .bind(user_id)
     .fetch_all(&state.pool)
     .await?;
     let trades: Vec<Value> = rows

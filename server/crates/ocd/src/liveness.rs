@@ -59,7 +59,7 @@ static WARNED: AtomicBool = AtomicBool::new(false);
 /// Read the settings; a missing or malformed row is the default (off, 2 min),
 /// never an error the task has to handle.
 pub async fn settings(state: &AppState) -> Settings {
-    match crate::kv::get_value(&state.pool, SETTINGS_KEY).await {
+    match crate::kv::get_value(&state.pool, None, SETTINGS_KEY).await {
         Ok(Some(value)) => match serde_json::from_str(&value) {
             Ok(settings) => settings,
             Err(error) => {
@@ -137,12 +137,15 @@ pub async fn run_outages(state: AppState, every: Duration) {
         tokio::time::sleep(every).await;
         let settings = settings(&state).await;
         let timeout = settings.timeout_seconds();
-        let rows = match crate::sources::enabled(&state.pool, &crate::sources::owner()).await {
-            Ok(rows) => rows,
-            Err(error) => {
-                tracing::warn!(%error, "the outage monitor cannot read the sources");
-                continue;
-            }
+        let rows = match crate::users::resolve_owner_id(&state.pool).await {
+            Some(owner_id) => match crate::sources::enabled(&state.pool, owner_id).await {
+                Ok(rows) => rows,
+                Err(error) => {
+                    tracing::warn!(%error, "the outage monitor cannot read the sources");
+                    continue;
+                }
+            },
+            None => Vec::new(),
         };
         let now = crate::now_seconds();
         for row in &rows {
@@ -232,6 +235,7 @@ mod tests {
             proxy_id: None,
             status_detail: String::new(),
             fallback_direct: false,
+            user_id: None,
         };
         assert_eq!(
             outage_message("eurusd", 3, &row),

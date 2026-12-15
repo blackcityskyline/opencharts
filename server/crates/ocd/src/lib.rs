@@ -106,6 +106,8 @@ pub enum ServerEvent {
     Kv {
         key: String,
         rev: i64,
+        /// 69.3: whose row changed. A socket only hears its own user's keys.
+        user_id: i64,
     },
     Tick {
         instrument: String,
@@ -114,9 +116,7 @@ pub enum ServerEvent {
         ts: i64,
     },
     /// Every source's link state; one venue going down leaves the rest alone.
-    State {
-        sources: Vec<(SourceId, LinkState)>,
-    },
+    State { sources: Vec<(SourceId, LinkState)> },
     Alert {
         id: i64,
         symbol: String,
@@ -124,10 +124,14 @@ pub enum ServerEvent {
         price: f64,
         ts: i64,
         message: String,
+        /// 69.3: whose alert fired; only his sockets hear it.
+        user_id: i64,
     },
     /// A paper broker action: the `/ws` `trade` channel (44.2).
     Trade {
         account: String,
+        /// 69.3: the account's owner; only his sockets hear it.
+        user_id: i64,
         event: serde_json::Value,
     },
 }

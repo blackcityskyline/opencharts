@@ -8,7 +8,7 @@
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
-    Json,
+    Extension, Json,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -226,12 +226,26 @@ fn tick_size(row: &sqlx::sqlite::SqliteRow) -> f64 {
     row.get::<String, _>("tick_size").parse().unwrap_or(1e-5)
 }
 
-async fn load(pool: &SqlitePool, id: &str) -> Result<Option<TradeView>, ApiError> {
-    let row = sqlx::query(&format!("SELECT {TRADE_COLUMNS} FROM trades WHERE id = ?"))
+async fn load(
+    pool: &SqlitePool,
+    user_id: Option<i64>,
+    id: &str,
+) -> Result<Option<TradeView>, ApiError> {
+    let row = match user_id {
+        Some(user_id) => sqlx::query(&format!(
+            "SELECT {TRADE_COLUMNS} FROM trades WHERE id = ? AND user_id = ?"
+        ))
         .bind(id)
+        .bind(user_id)
         .fetch_optional(pool)
         .await
-        .map_err(ApiError::internal)?;
+        .map_err(ApiError::internal)?,
+        None => sqlx::query(&format!("SELECT {TRADE_COLUMNS} FROM trades WHERE id = ?"))
+            .bind(id)
+            .fetch_optional(pool)
+            .await
+            .map_err(ApiError::internal)?,
+    };
     let Some(row) = row else {
         return Ok(None);
     };
@@ -267,6 +281,9 @@ pub struct TradeQuery {
     /// `serde(skip)` keeps a client from setting it itself.
     #[serde(skip)]
     pub visible_accounts: Option<Vec<String>>,
+    /// 69.3: the acting user, set by handlers/dispatcher like `visible_accounts`.
+    #[serde(skip)]
+    pub user_id: Option<i64>,
     /// 51.5: whether accountless (owner-imported) trades are in scope. True for
     /// an unrestricted agent, false for a restricted one.
     #[serde(skip)]
@@ -278,6 +295,13 @@ const SOURCES: [&str; 4] = ["broker", "manual", "import", "backtest"];
 pub(crate) fn where_of(query: &TradeQuery) -> Result<(String, Vec<String>), ApiError> {
     let mut clauses: Vec<String> = Vec::new();
     let mut binds: Vec<String> = Vec::new();
+
+    // 69.3: a user's journal is his alone; no filter may widen past it. The
+    // group subquery below joins `accounts`, so it is scoped the same way.
+    if let Some(user_id) = query.user_id {
+        clauses.push("user_id = ?".to_owned());
+        binds.push(user_id.to_string());
+    }
 
     if let Some(accounts) = query.accounts.as_deref() {
         let ids: Vec<&str> = accounts
@@ -311,8 +335,22 @@ pub(crate) fn where_of(query: &TradeQuery) -> Result<(String, Vec<String>), ApiE
         }
     }
     if let Some(group) = &query.group {
-        clauses.push("account_id IN (SELECT id FROM accounts WHERE group_name = ?)".to_owned());
-        binds.push(group.clone());
+        match query.user_id {
+            Some(user_id) => {
+                clauses.push(
+                    "account_id IN (SELECT id FROM accounts WHERE group_name = ? AND user_id = ?)"
+                        .to_owned(),
+                );
+                binds.push(group.clone());
+                binds.push(user_id.to_string());
+            }
+            None => {
+                clauses.push(
+                    "account_id IN (SELECT id FROM accounts WHERE group_name = ?)".to_owned(),
+                );
+                binds.push(group.clone());
+            }
+        }
     }
     if let Some(symbol) = &query.symbol {
         clauses.push("symbol = ?".to_owned());
@@ -377,12 +415,21 @@ pub(crate) fn where_of(query: &TradeQuery) -> Result<(String, Vec<String>), ApiE
     Ok((where_sql, binds))
 }
 
+async fn handler_user(
+    state: &AppState,
+    auth: Option<&crate::auth::AuthInfo>,
+) -> Result<i64, ApiError> {
+    crate::auth::acting_user(state, auth).await
+}
+
 /// `GET /api/journal/trades`: newest first, ties broken by id, so paging is
 /// stable while trades keep arriving.
 pub async fn list_trades(
     State(state): State<AppState>,
-    Query(query): Query<TradeQuery>,
+    auth: Option<Extension<crate::auth::AuthInfo>>,
+    Query(mut query): Query<TradeQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    query.user_id = Some(handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?);
     let (where_sql, binds) = where_of(&query)?;
     let limit = query.limit.unwrap_or(50).clamp(1, 500);
     let offset = query.offset.unwrap_or(0).max(0);
@@ -429,9 +476,11 @@ pub async fn list_trades(
 /// `GET /api/journal/trades/:id`: the row plus fills, notes and attachments.
 pub async fn get_trade(
     State(state): State<AppState>,
+    auth: Option<Extension<crate::auth::AuthInfo>>,
     Path(id): Path<String>,
 ) -> Result<Json<DetailView>, ApiError> {
-    let Some(trade) = load(&state.pool, &id).await? else {
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let Some(trade) = load(&state.pool, Some(user_id), &id).await? else {
         return Err(not_found());
     };
     // The row's own tick size is what the fills were stored at.
@@ -532,8 +581,10 @@ pub(crate) const GROUPS: [&str; 8] = [
 /// optionally grouped. Open trades are excluded by `summarize`.
 pub async fn stats(
     State(state): State<AppState>,
-    Query(query): Query<TradeQuery>,
+    auth: Option<Extension<crate::auth::AuthInfo>>,
+    Query(mut query): Query<TradeQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    query.user_id = Some(handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?);
     let group_by = query.group_by.as_deref();
     if let Some(group) = group_by {
         if !GROUPS.contains(&group) {
@@ -674,39 +725,44 @@ pub struct PatchBody {
 /// `PATCH /api/journal/trades/:id`: setup, rating, star and the whole tag list.
 pub async fn patch_trade(
     State(state): State<AppState>,
+    auth: Option<Extension<crate::auth::AuthInfo>>,
     Path(id): Path<String>,
     Json(body): Json<PatchBody>,
 ) -> Result<Json<Value>, ApiError> {
-    if load(&state.pool, &id).await?.is_none() {
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    if load(&state.pool, Some(user_id), &id).await?.is_none() {
         return Err(not_found());
     }
     if let Some(rating) = body.rating {
         if !(0..=5).contains(&rating) {
             return Err(bad("rating is 1..5, or 0 to clear"));
         }
-        sqlx::query("UPDATE trades SET rating = ?, updated_at = ? WHERE id = ?")
+        sqlx::query("UPDATE trades SET rating = ?, updated_at = ? WHERE id = ? AND user_id = ?")
             .bind((rating != 0).then_some(rating))
             .bind(now_seconds())
             .bind(&id)
+            .bind(user_id)
             .execute(&state.pool)
             .await
             .map_err(ApiError::internal)?;
     }
     if let Some(setup) = &body.setup {
         let setup = setup.trim();
-        sqlx::query("UPDATE trades SET setup = ?, updated_at = ? WHERE id = ?")
+        sqlx::query("UPDATE trades SET setup = ?, updated_at = ? WHERE id = ? AND user_id = ?")
             .bind((!setup.is_empty()).then_some(setup))
             .bind(now_seconds())
             .bind(&id)
+            .bind(user_id)
             .execute(&state.pool)
             .await
             .map_err(ApiError::internal)?;
     }
     if let Some(starred) = body.starred {
-        sqlx::query("UPDATE trades SET starred = ?, updated_at = ? WHERE id = ?")
+        sqlx::query("UPDATE trades SET starred = ?, updated_at = ? WHERE id = ? AND user_id = ?")
             .bind(i64::from(starred))
             .bind(now_seconds())
             .bind(&id)
+            .bind(user_id)
             .execute(&state.pool)
             .await
             .map_err(ApiError::internal)?;
@@ -714,7 +770,9 @@ pub async fn patch_trade(
     if let Some(tags) = &body.tags {
         journal(&state).set_tags(&id, tags).await.map_err(bad)?;
     }
-    let trade = load(&state.pool, &id).await?.ok_or_else(not_found)?;
+    let trade = load(&state.pool, Some(user_id), &id)
+        .await?
+        .ok_or_else(not_found)?;
     // 51.2: one event per change, after the write.
     state.resource_changed(crate::mcp_resources::trade_uri(&id));
     Ok(Json(json!({ "trade": trade })))
@@ -729,13 +787,15 @@ pub struct NoteBody {
 /// `POST /api/journal/trades/:id/notes`.
 pub async fn add_note(
     State(state): State<AppState>,
+    auth: Option<Extension<crate::auth::AuthInfo>>,
     Path(id): Path<String>,
     Json(body): Json<NoteBody>,
 ) -> Result<Json<Value>, ApiError> {
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
     if body.body_md.trim().is_empty() {
         return Err(bad("a note needs a body"));
     }
-    if load(&state.pool, &id).await?.is_none() {
+    if load(&state.pool, Some(user_id), &id).await?.is_none() {
         return Err(not_found());
     }
     let note_id: String = sqlx::query_scalar("SELECT lower(hex(randomblob(16)))")
@@ -743,11 +803,12 @@ pub async fn add_note(
         .await
         .map_err(ApiError::internal)?;
     let ts = now_seconds();
-    sqlx::query("INSERT INTO notes (id, trade_id, ts, body_md) VALUES (?, ?, ?, ?)")
+    sqlx::query("INSERT INTO notes (id, trade_id, ts, body_md, user_id) VALUES (?, ?, ?, ?, ?)")
         .bind(&note_id)
         .bind(&id)
         .bind(ts)
         .bind(&body.body_md)
+        .bind(user_id)
         .execute(&state.pool)
         .await
         .map_err(ApiError::internal)?;
@@ -760,18 +821,23 @@ pub async fn add_note(
 /// `DELETE /api/journal/notes/:id`.
 pub async fn delete_note(
     State(state): State<AppState>,
+    auth: Option<Extension<crate::auth::AuthInfo>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let trade_id: Option<String> = sqlx::query_scalar("SELECT trade_id FROM notes WHERE id = ?")
-        .bind(&id)
-        .fetch_optional(&state.pool)
-        .await
-        .map_err(ApiError::internal)?;
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let trade_id: Option<String> =
+        sqlx::query_scalar("SELECT trade_id FROM notes WHERE id = ? AND user_id = ?")
+            .bind(&id)
+            .bind(user_id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
     let Some(trade_id) = trade_id else {
         return Err(not_found());
     };
-    sqlx::query("DELETE FROM notes WHERE id = ?")
+    sqlx::query("DELETE FROM notes WHERE id = ? AND user_id = ?")
         .bind(&id)
+        .bind(user_id)
         .execute(&state.pool)
         .await
         .map_err(ApiError::internal)?;
@@ -782,10 +848,15 @@ pub async fn delete_note(
 /// `POST /api/journal/trades`: a hand-written trade, `source=manual`.
 pub async fn create_trade(
     State(state): State<AppState>,
-    Json(body): Json<ManualTrade>,
+    auth: Option<Extension<crate::auth::AuthInfo>>,
+    Json(mut body): Json<ManualTrade>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    body.user_id = Some(user_id);
     let id = journal(&state).add_manual(&body).await.map_err(bad)?;
-    let trade = load(&state.pool, &id).await?.ok_or_else(not_found)?;
+    let trade = load(&state.pool, Some(user_id), &id)
+        .await?
+        .ok_or_else(not_found)?;
     state.resource_changed(crate::mcp_resources::trade_uri(&id));
     state.resource_list_changed();
     Ok((StatusCode::CREATED, Json(json!({ "trade": trade }))))
@@ -794,21 +865,26 @@ pub async fn create_trade(
 /// `DELETE /api/journal/trades/:id`: manual and imported trades only.
 pub async fn delete_trade(
     State(state): State<AppState>,
+    auth: Option<Extension<crate::auth::AuthInfo>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let source: Option<String> = sqlx::query_scalar("SELECT source FROM trades WHERE id = ?")
-        .bind(&id)
-        .fetch_optional(&state.pool)
-        .await
-        .map_err(ApiError::internal)?;
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let source: Option<String> =
+        sqlx::query_scalar("SELECT source FROM trades WHERE id = ? AND user_id = ?")
+            .bind(&id)
+            .bind(user_id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
     let Some(source) = source else {
         return Err(not_found());
     };
     if source != "manual" && source != "import" {
         return Err(conflict("a broker trade cannot be deleted"));
     }
-    sqlx::query("DELETE FROM trades WHERE id = ?")
+    sqlx::query("DELETE FROM trades WHERE id = ? AND user_id = ?")
         .bind(&id)
+        .bind(user_id)
         .execute(&state.pool)
         .await
         .map_err(ApiError::internal)?;
@@ -818,8 +894,13 @@ pub async fn delete_trade(
 }
 
 /// `GET /api/journal/tags`.
-pub async fn list_tags(State(state): State<AppState>) -> Result<Json<Vec<TagView>>, ApiError> {
-    let rows = sqlx::query("SELECT id, name, color FROM tags ORDER BY name")
+pub async fn list_tags(
+    State(state): State<AppState>,
+    auth: Option<Extension<crate::auth::AuthInfo>>,
+) -> Result<Json<Vec<TagView>>, ApiError> {
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let rows = sqlx::query("SELECT id, name, color FROM tags WHERE user_id = ? ORDER BY name")
+        .bind(user_id)
         .fetch_all(&state.pool)
         .await
         .map_err(ApiError::internal)?;
@@ -845,22 +926,26 @@ pub struct TagBody {
 /// `POST /api/journal/tags`: creates it or returns the one with that name.
 pub async fn create_tag(
     State(state): State<AppState>,
+    auth: Option<Extension<crate::auth::AuthInfo>>,
     Json(body): Json<TagBody>,
 ) -> Result<(StatusCode, Json<TagView>), ApiError> {
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
     let name = body.name.trim();
     if name.is_empty() {
         return Err(bad("a tag needs a name"));
     }
-    let existing: Option<TagView> = sqlx::query("SELECT id, name, color FROM tags WHERE name = ?")
-        .bind(name)
-        .fetch_optional(&state.pool)
-        .await
-        .map_err(ApiError::internal)?
-        .map(|row| TagView {
-            id: row.get(0),
-            name: row.get(1),
-            color: row.get(2),
-        });
+    let existing: Option<TagView> =
+        sqlx::query("SELECT id, name, color FROM tags WHERE name = ? AND user_id = ?")
+            .bind(name)
+            .bind(user_id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(ApiError::internal)?
+            .map(|row| TagView {
+                id: row.get(0),
+                name: row.get(1),
+                color: row.get(2),
+            });
     if let Some(tag) = existing {
         return Ok((StatusCode::OK, Json(tag)));
     }
@@ -868,10 +953,11 @@ pub async fn create_tag(
         .fetch_one(&state.pool)
         .await
         .map_err(ApiError::internal)?;
-    sqlx::query("INSERT INTO tags (id, name, color) VALUES (?, ?, ?)")
+    sqlx::query("INSERT INTO tags (id, name, color, user_id) VALUES (?, ?, ?, ?)")
         .bind(&id)
         .bind(name)
         .bind(&body.color)
+        .bind(user_id)
         .execute(&state.pool)
         .await
         .map_err(ApiError::internal)?;
@@ -888,10 +974,13 @@ pub async fn create_tag(
 /// `DELETE /api/journal/tags/:id`.
 pub async fn delete_tag(
     State(state): State<AppState>,
+    auth: Option<Extension<crate::auth::AuthInfo>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let deleted = sqlx::query("DELETE FROM tags WHERE id = ?")
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let deleted = sqlx::query("DELETE FROM tags WHERE id = ? AND user_id = ?")
         .bind(&id)
+        .bind(user_id)
         .execute(&state.pool)
         .await
         .map_err(ApiError::internal)?

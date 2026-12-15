@@ -13,7 +13,7 @@ use std::{
 
 use axum::{
     extract::{Query, State},
-    Json,
+    Extension, Json,
 };
 use oc_core::alerts::{detect_crossings, line_price_at, DrawingLine};
 use serde::{Deserialize, Serialize};
@@ -46,13 +46,17 @@ pub struct EventsQuery {
 /// Newest first; the log the terminal shows in the alerts tab.
 pub async fn events(
     State(state): State<AppState>,
+    auth: Option<Extension<crate::auth::AuthInfo>>,
     Query(query): Query<EventsQuery>,
 ) -> Result<Json<Vec<AlertEvent>>, ApiError> {
+    let user_id =
+        crate::auth::acting_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
     let limit = query.limit.unwrap_or(50).clamp(1, 500) as i64;
     let rows: Vec<(i64, String, String, f64, i64, String)> = sqlx::query_as(
         "SELECT id, symbol, kind, price, ts, message FROM alert_events
-         ORDER BY ts DESC, id DESC LIMIT ?",
+         WHERE user_id = ? ORDER BY ts DESC, id DESC LIMIT ?",
     )
+    .bind(user_id)
     .bind(limit)
     .fetch_all(&state.pool)
     .await
@@ -75,6 +79,8 @@ pub async fn events(
 /// Per-symbol state, rebuilt from the kv store as drawings change.
 pub struct Engine {
     state: AppState,
+    /// 69.3: the user whose drawings this engine watches (the owner today).
+    user_id: i64,
     notifiers: Vec<Arc<dyn Notifier>>,
     drawings: HashMap<String, Vec<DrawingLine>>,
     /// Drawings whose symbol the fetched lists cannot resolve yet. Kept, not
@@ -102,10 +108,17 @@ impl Engine {
         notifiers: Vec<Arc<dyn Notifier>>,
         armed: HashSet<String>,
     ) -> Result<Self, sqlx::Error> {
-        let rows: Vec<(String, String)> =
-            sqlx::query_as("SELECT key, value FROM kv WHERE key LIKE 'oc_drawings_%'")
-                .fetch_all(&state.pool)
-                .await?;
+        let user_id = crate::auth::resolve_owner(&state)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(0);
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT key, value FROM kv WHERE key LIKE 'oc_drawings_%' AND user_id = ?",
+        )
+        .bind(user_id)
+        .fetch_all(&state.pool)
+        .await?;
 
         let mut drawings: HashMap<String, Vec<DrawingLine>> = HashMap::new();
         let mut pending: HashMap<String, Vec<DrawingLine>> = HashMap::new();
@@ -130,12 +143,14 @@ impl Engine {
         }
 
         let fired: Vec<(String, i64)> =
-            sqlx::query_as("SELECT drawing_id, fired_at FROM alert_fired")
+            sqlx::query_as("SELECT drawing_id, fired_at FROM alert_fired WHERE user_id = ?")
+                .bind(user_id)
                 .fetch_all(&state.pool)
                 .await?;
 
         let mut engine = Self {
             state,
+            user_id,
             notifiers,
             drawings,
             pending,
@@ -184,9 +199,14 @@ impl Engine {
     /// Consume one broadcast event; kv rebuilds the index, ticks cross it.
     pub async fn handle(&mut self, event: ServerEvent) {
         match event {
-            ServerEvent::Kv { key, .. } => {
-                if let Some(symbol) = drawing_symbol(&key) {
-                    self.refresh(&symbol, &key).await;
+            ServerEvent::Kv { key, user_id, .. } => {
+                // The alert engine watches the owner's drawings (69.3); a
+                // second user's lines are his own engine's business, later.
+                let owner = crate::auth::resolve_owner(&self.state).await.ok().flatten();
+                if owner == Some(user_id) {
+                    if let Some(symbol) = drawing_symbol(&key) {
+                        self.refresh(&symbol, &key).await;
+                    }
                 }
             }
             ServerEvent::Tick {
@@ -204,13 +224,15 @@ impl Engine {
             tracing::warn!(%symbol, "alert ignored: symbol is not tradable");
             return;
         };
-        let value: Option<String> = sqlx::query_scalar("SELECT value FROM kv WHERE key = ?")
-            .bind(key)
-            .fetch_optional(&self.state.pool)
-            .await
-            .ok()
-            .flatten();
-
+        let value: Option<String> = sqlx::query_scalar(
+            "SELECT value FROM kv WHERE key = ? AND deleted = 0 AND user_id = ?",
+        )
+        .bind(key)
+        .bind(self.user_id)
+        .fetch_optional(&self.state.pool)
+        .await
+        .ok()
+        .flatten();
         let drawings = value
             .as_deref()
             .and_then(parse_drawings)
@@ -264,8 +286,8 @@ impl Engine {
             .unwrap_or_else(|| format!("{symbol} crossed {} at {price}", drawing.kind));
 
         let inserted = match sqlx::query(
-            "INSERT INTO alert_events (drawing_id, symbol, kind, price, ts, message)
-             VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO alert_events (drawing_id, symbol, kind, price, ts, message, user_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&drawing.id)
         .bind(&symbol)
@@ -273,6 +295,7 @@ impl Engine {
         .bind(price)
         .bind(ts)
         .bind(&message)
+        .bind(self.user_id)
         .execute(&self.state.pool)
         .await
         {
@@ -283,15 +306,28 @@ impl Engine {
             }
         };
 
-        if let Err(error) = sqlx::query(
-            "INSERT INTO alert_fired (drawing_id, fired_at) VALUES (?, ?)
-             ON CONFLICT(drawing_id) DO UPDATE SET fired_at = excluded.fired_at",
-        )
-        .bind(&drawing.id)
-        .bind(ts)
-        .execute(&self.state.pool)
-        .await
-        {
+        let fired_upsert = async {
+            let updated = sqlx::query(
+                "UPDATE alert_fired SET fired_at = ? WHERE drawing_id = ? AND user_id = ?",
+            )
+            .bind(ts)
+            .bind(&drawing.id)
+            .bind(self.user_id)
+            .execute(&self.state.pool)
+            .await?;
+            if updated.rows_affected() == 0 {
+                sqlx::query(
+                    "INSERT INTO alert_fired (drawing_id, fired_at, user_id) VALUES (?, ?, ?)",
+                )
+                .bind(&drawing.id)
+                .bind(ts)
+                .bind(self.user_id)
+                .execute(&self.state.pool)
+                .await?;
+            }
+            Ok::<(), sqlx::Error>(())
+        };
+        if let Err(error) = fired_upsert.await {
             tracing::error!(%error, drawing = %drawing.id, "alert cooldown not stored");
         }
 
@@ -303,6 +339,7 @@ impl Engine {
             price,
             ts,
             message: message.clone(),
+            user_id: self.user_id,
         });
 
         if !self.notifiers.is_empty() {
@@ -453,15 +490,30 @@ mod tests {
             "color": "#fff",
         }])
         .to_string();
-        sqlx::query(
-            "INSERT INTO kv (key, value, rev, updated_at) VALUES (?, ?, 1, 0)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value, rev = rev + 1",
-        )
-        .bind(key)
-        .bind(value)
-        .execute(&state.pool)
-        .await
-        .expect("kv seed");
+        let user_id = crate::auth::resolve_owner(state)
+            .await
+            .ok()
+            .flatten()
+            .expect("owner");
+        let updated =
+            sqlx::query("UPDATE kv SET value = ?, rev = rev + 1 WHERE key = ? AND user_id = ?")
+                .bind(&value)
+                .bind(key)
+                .bind(user_id)
+                .execute(&state.pool)
+                .await
+                .expect("kv seed");
+        if updated.rows_affected() == 0 {
+            sqlx::query(
+                "INSERT INTO kv (user_id, key, value, rev, updated_at) VALUES (?, ?, ?, 1, 0)",
+            )
+            .bind(user_id)
+            .bind(key)
+            .bind(value)
+            .execute(&state.pool)
+            .await
+            .expect("kv seed");
+        }
     }
 
     fn instrument(name: &str) -> crate::oanda::Instrument {

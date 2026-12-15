@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 
-use axum::{extract::State, Json};
+use axum::{extract::State, Extension, Json};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -223,8 +223,11 @@ pub struct Preview {
 /// `POST /api/journal/import/preview`.
 pub async fn preview(
     State(state): State<AppState>,
+    auth: Option<Extension<crate::auth::AuthInfo>>,
     Json(body): Json<PreviewBody>,
 ) -> Result<Json<Preview>, ApiError> {
+    let user_id =
+        crate::auth::acting_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
     let mut rows = parse_csv(&body.csv);
     if rows.len() < 2 {
         return Err(bad("a CSV needs a header row and at least one data row"));
@@ -232,8 +235,9 @@ pub async fn preview(
     let headers = rows.remove(0);
     let shape = shape_of(&headers);
     let saved: Option<String> =
-        sqlx::query_scalar("SELECT mapping FROM import_presets WHERE shape = ?")
+        sqlx::query_scalar("SELECT mapping FROM import_presets WHERE shape = ? AND user_id = ?")
             .bind(&shape)
+            .bind(user_id)
             .fetch_optional(&state.pool)
             .await
             .map_err(ApiError::internal)?;
@@ -282,8 +286,11 @@ pub struct Report {
 /// `POST /api/journal/import`.
 pub async fn import(
     State(state): State<AppState>,
+    auth: Option<Extension<crate::auth::AuthInfo>>,
     Json(body): Json<ImportBody>,
 ) -> Result<Json<Report>, ApiError> {
+    let user_id =
+        crate::auth::acting_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
     let mapping = body.mapping;
     if !mapping.is_complete() {
         return Err(bad("map at least time, symbol, side, lots and entry"));
@@ -295,6 +302,23 @@ pub async fn import(
     let headers = rows.remove(0);
     let shape = shape_of(&headers);
     let account = body.account_id.unwrap_or_default();
+    if !account.is_empty() {
+        let owner: Option<Option<i64>> =
+            sqlx::query_scalar("SELECT user_id FROM accounts WHERE id = ?")
+                .bind(&account)
+                .fetch_optional(&state.pool)
+                .await
+                .map_err(ApiError::internal)?;
+        match owner {
+            // Another user's existing account is refused; a name with no row
+            // (or a legacy unowned one) imports as it always did — the key
+            // includes the account either way.
+            Some(Some(row_user)) if row_user != user_id => {
+                return Err(bad("that account is not yours"))
+            }
+            _ => {}
+        }
+    }
     let fields = mapping.fields();
     let cache: HashMap<&str, Option<usize>> = fields
         .iter()
@@ -459,10 +483,11 @@ pub async fn import(
             pnl.map(|value| value.to_string()).unwrap_or_default(),
         ));
         let exists: Option<String> = sqlx::query_scalar(
-            "SELECT trade_id FROM import_rows WHERE account_id = ? AND hash = ?",
+            "SELECT trade_id FROM import_rows WHERE account_id = ? AND hash = ? AND user_id = ?",
         )
         .bind(&account)
         .bind(&hash)
+        .bind(user_id)
         .fetch_optional(&mut *transaction)
         .await
         .map_err(ApiError::internal)?;
@@ -489,9 +514,9 @@ pub async fn import(
              closed_at, status, tick_size, lots_total, entry_avg, exit_avg, initial_stop, \
              initial_take, risk_amount, gross, commission, swap, net, r_multiple, mae, mfe, \
              session, weekday, setup, rating, starred, source, close_time_unknown, \
-             created_at, updated_at) \
+             created_at, updated_at, user_id) \
              VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, 0, ?, \
-             NULL, NULL, NULL, NULL, ?, NULL, NULL, 0, 'import', ?, ?, ?)",
+             NULL, NULL, NULL, NULL, ?, NULL, NULL, 0, 'import', ?, ?, ?, ?)",
         )
         .bind(&id)
         .bind(if account.is_empty() {
@@ -515,6 +540,7 @@ pub async fn import(
         .bind(i64::from(close_time_unknown))
         .bind(now)
         .bind(now)
+        .bind(user_id)
         .execute(&mut *transaction)
         .await;
         if let Err(error) = result {
@@ -526,29 +552,51 @@ pub async fn import(
             continue;
         }
         sqlx::query(
-            "INSERT INTO import_rows (account_id, hash, trade_id, imported_at) VALUES (?, ?, ?, ?)",
+            "INSERT INTO import_rows (account_id, hash, trade_id, imported_at, user_id) \
+             VALUES (?, ?, ?, ?, ?)",
         )
         .bind(&account)
         .bind(&hash)
         .bind(&id)
         .bind(now)
+        .bind(user_id)
         .execute(&mut *transaction)
         .await
         .map_err(ApiError::internal)?;
         report.imported += 1;
     }
     let mapping_text = serde_json::to_string(&mapping).expect("mapping serialises");
-    sqlx::query(
-        "INSERT INTO import_presets (shape, mapping, updated_at) VALUES (?, ?, ?) \
-         ON CONFLICT (shape) DO UPDATE SET mapping = excluded.mapping, \
-         updated_at = excluded.updated_at",
+    let preset_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM import_presets WHERE shape = ? AND user_id = ?)",
     )
     .bind(&shape)
-    .bind(mapping_text)
-    .bind(now_seconds())
-    .execute(&mut *transaction)
+    .bind(user_id)
+    .fetch_one(&mut *transaction)
     .await
     .map_err(ApiError::internal)?;
+    if preset_exists {
+        sqlx::query(
+            "UPDATE import_presets SET mapping = ?, updated_at = ? WHERE shape = ? AND user_id = ?",
+        )
+        .bind(&mapping_text)
+        .bind(now_seconds())
+        .bind(&shape)
+        .bind(user_id)
+        .execute(&mut *transaction)
+        .await
+        .map_err(ApiError::internal)?;
+    } else {
+        sqlx::query(
+            "INSERT INTO import_presets (shape, mapping, updated_at, user_id) VALUES (?, ?, ?, ?)",
+        )
+        .bind(&shape)
+        .bind(mapping_text)
+        .bind(now_seconds())
+        .bind(user_id)
+        .execute(&mut *transaction)
+        .await
+        .map_err(ApiError::internal)?;
+    }
     transaction.commit().await.map_err(ApiError::internal)?;
     report.preset = true;
     Ok(Json(report))

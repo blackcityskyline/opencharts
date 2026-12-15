@@ -106,7 +106,201 @@ pub async fn ensure_owner(pool: &SqlitePool, name: &str) -> Result<i64, sqlx::Er
         .execute(pool)
         .await?;
     }
+    rebuild_kv_if_needed(pool).await?;
+    rebuild_named_if_needed(pool).await?;
     Ok(id)
+}
+
+/// Tables whose whole-row key is the *name* (`named_metrics`, `saved_queries`,
+/// `import_presets` by shape, `tags` by name): a second user could neither
+/// hold his own row under the first's name nor be refused cleanly. Rebuilt
+/// once, after the backfill, with the key scoped per user — the same story as
+/// `kv` above. Idempotent: a no-op once the composite key is in place.
+async fn rebuild_named_if_needed(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    let specs: &[(&str, &str, &str)] = &[
+        (
+            "named_metrics",
+            "user_id INTEGER NOT NULL REFERENCES users(id), name TEXT NOT NULL, description TEXT NOT NULL, \
+             metric TEXT NOT NULL, unit TEXT NOT NULL, aggregates TEXT NOT NULL, \
+             created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, \
+             PRIMARY KEY (user_id, name)",
+            "user_id, name, description, metric, unit, aggregates, created_at, updated_at",
+        ),
+        (
+            "saved_queries",
+            "user_id INTEGER NOT NULL REFERENCES users(id), name TEXT NOT NULL, description TEXT NOT NULL, \
+             query TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, \
+             PRIMARY KEY (user_id, name)",
+            "user_id, name, description, query, created_at, updated_at",
+        ),
+        (
+            "import_presets",
+            "user_id INTEGER NOT NULL REFERENCES users(id), shape TEXT NOT NULL, mapping TEXT NOT NULL, \
+             updated_at INTEGER NOT NULL, PRIMARY KEY (user_id, shape)",
+            "user_id, shape, mapping, updated_at",
+        ),
+        (
+            "tags",
+            "id TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), name TEXT NOT NULL, \
+             color TEXT, UNIQUE (user_id, name)",
+            "id, user_id, name, color",
+        ),
+        (
+            "alert_fired",
+            "drawing_id TEXT NOT NULL, fired_at INTEGER NOT NULL, \
+             user_id INTEGER NOT NULL REFERENCES users(id), \
+             PRIMARY KEY (user_id, drawing_id)",
+            "drawing_id, fired_at, user_id",
+        ),
+        (
+            "capture_requests",
+            "id TEXT PRIMARY KEY, symbol TEXT NOT NULL, tf TEXT NOT NULL, event TEXT NOT NULL, \
+             event_at INTEGER NOT NULL, view_state TEXT NOT NULL, \
+             status TEXT NOT NULL DEFAULT 'pending', reason TEXT, \
+             attempts INTEGER NOT NULL DEFAULT 0, attachment_id TEXT, \
+             created_at INTEGER NOT NULL, served_at INTEGER, \
+             user_id INTEGER NOT NULL REFERENCES users(id), \
+             UNIQUE (user_id, symbol, tf, event_at)",
+            "id, symbol, tf, event, event_at, view_state, status, reason, attempts, \
+             attachment_id, created_at, served_at, user_id",
+        ),
+    ];
+    for (table, schema, columns) in specs {
+        let pk: Vec<(String, i64)> =
+            sqlx::query_as("SELECT name, \"pk\" FROM pragma_table_info(?)")
+                .bind(table)
+                .fetch_all(pool)
+                .await?;
+        // `tags` keeps `id` as its key and scopes by a UNIQUE(user_id, name)
+        // instead; its rebuilt DDL is the marker that it is done.
+        let ddl: Option<(String,)> =
+            sqlx::query_as("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?")
+                .bind(table)
+                .fetch_optional(pool)
+                .await?;
+        let scoped = pk.iter().any(|(name, pk)| name == "user_id" && *pk > 0)
+            || ddl.is_some_and(|(sql,)| sql.contains("UNIQUE (user_id,"));
+        if scoped || pk.is_empty() {
+            continue;
+        }
+        let staging = format!("{table}_scoped");
+        sqlx::query("PRAGMA foreign_keys = OFF")
+            .execute(pool)
+            .await?;
+        let rebuilt = rebuild_one_named(pool, &staging, table, schema, columns).await;
+        sqlx::query("PRAGMA foreign_keys = ON")
+            .execute(pool)
+            .await?;
+        rebuilt?;
+    }
+    Ok(())
+}
+
+async fn rebuild_one_named(
+    pool: &SqlitePool,
+    staging: &str,
+    table: &str,
+    schema: &str,
+    columns: &str,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(&format!("CREATE TABLE {staging} ({schema})"))
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(&format!(
+        "INSERT INTO {staging} ({columns}) SELECT {columns} FROM {table}"
+    ))
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(&format!("DROP TABLE {table}"))
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(&format!("ALTER TABLE {staging} RENAME TO {table}"))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// `kv.key` was the whole primary key, so every user would share one row per
+/// key and a second user's write would overwrite the first's (69.3). Rebuild
+/// it once, after the backfill above has given every row an owner, with the
+/// key scoped per user. A no-op once the composite key is in place.
+async fn rebuild_kv_if_needed(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    let columns: Vec<(String, i64)> =
+        sqlx::query_as("SELECT name, \"pk\" FROM pragma_table_info('kv')")
+            .fetch_all(pool)
+            .await?;
+    let scoped = columns
+        .iter()
+        .any(|(name, pk)| name == "user_id" && *pk > 0)
+        && columns.iter().any(|(name, pk)| name == "key" && *pk > 0);
+    if scoped {
+        return Ok(());
+    }
+    // FK off around the swap: DROP TABLE would otherwise cascade into tables
+    // referencing the rebuilt one and take their rows with it.
+    sqlx::query("PRAGMA foreign_keys = OFF")
+        .execute(pool)
+        .await?;
+    let rebuilt = rebuild_kv_inner(pool, &columns).await;
+    sqlx::query("PRAGMA foreign_keys = ON")
+        .execute(pool)
+        .await?;
+    rebuilt
+}
+
+async fn rebuild_kv_inner(pool: &SqlitePool, columns: &[(String, i64)]) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "CREATE TABLE kv_scoped (
+            user_id INTEGER NOT NULL REFERENCES users(id),
+            key TEXT NOT NULL,
+            value TEXT NOT NULL,
+            rev INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            deleted INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (user_id, key)
+        )",
+    )
+    .execute(&mut *tx)
+    .await?;
+    if columns.iter().any(|(name, _)| name == "key") {
+        sqlx::query(
+            "INSERT INTO kv_scoped (user_id, key, value, rev, updated_at, deleted) \
+             SELECT user_id, key, value, rev, updated_at, deleted FROM kv",
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("DROP TABLE kv").execute(&mut *tx).await?;
+    }
+    sqlx::query("ALTER TABLE kv_scoped RENAME TO kv")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("CREATE INDEX IF NOT EXISTS kv_user_key ON kv (user_id, key)")
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// A user's name by id (the TEXT `owner` columns written alongside `user_id`
+/// until 69.7 drops them).
+pub async fn name_of(pool: &SqlitePool, id: i64) -> Result<Option<String>, sqlx::Error> {
+    let row: Option<(String,)> = sqlx::query_as("SELECT name FROM users WHERE id = ?")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.map(|(name,)| name))
+}
+
+/// The configured owner's id, looked up without creating him (the feed
+/// wiring reads sources for whoever the rows belong to; no row, no feeds).
+pub async fn resolve_owner_id(pool: &SqlitePool) -> Option<i64> {
+    owner_id_by_name(pool, &crate::sources::owner())
+        .await
+        .ok()
+        .flatten()
 }
 
 /// The owner's id by configured name, if his row exists and is enabled.
@@ -144,6 +338,23 @@ async fn verify_password(password: String, hash: String) -> Result<bool, String>
     })
     .await
     .map_err(|error| error.to_string())
+}
+
+/// Create a user with an argon2id password hash: the second account, and
+/// the only way one comes to exist until 69.10 opens self-service creation.
+pub async fn create_user(pool: &SqlitePool, name: &str, password: &str) -> Result<i64, String> {
+    let hash = hash_password(password.to_owned()).await?;
+    let (id,): (i64,) = sqlx::query_as(
+        "INSERT INTO users (name, password_hash, created_at, disabled) \
+         VALUES (?, ?, ?, 0) RETURNING id",
+    )
+    .bind(name)
+    .bind(hash)
+    .bind(crate::now_seconds())
+    .fetch_one(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    Ok(id)
 }
 
 /// Make the configured password the owner's, once (69.2): the existing

@@ -184,6 +184,12 @@ impl AuthInfo {
         self.user_id
     }
 
+    /// Attach the resolved user (69.3, a bearer token's owner).
+    pub fn with_user_id(mut self, user_id: Option<i64>) -> Self {
+        self.user_id = user_id;
+        self
+    }
+
     /// 51.6: the row of a bearer token, so a trading route can load its mode.
     pub fn token_id(&self) -> Option<&str> {
         self.id.as_deref()
@@ -423,6 +429,46 @@ fn origin_host(origin: &str) -> Option<&str> {
     (!host.is_empty()).then_some(host)
 }
 
+/// The owner's user id, creating his row if this state never went through
+/// `db::open` (tests, embeddings). Production binds it at startup
+/// (`with_owner`), so this is a lookup at most there.
+pub(crate) async fn resolve_owner(state: &AppState) -> Result<Option<i64>, ApiError> {
+    if let Some(id) = state.owner_id {
+        return Ok(Some(id));
+    }
+    match crate::users::owner_id_by_name(&state.pool, &crate::sources::owner()).await {
+        Ok(Some(id)) => Ok(Some(id)),
+        Ok(None) => crate::users::ensure_owner(&state.pool, &crate::sources::owner())
+            .await
+            .map(Some)
+            .map_err(ApiError::internal),
+        Err(error) => Err(ApiError::internal(error)),
+    }
+}
+
+/// The user a handler acts for (69.3): admission resolved one — the session's,
+/// the open network's owner, or the token's owner.
+///
+/// A bearer token whose row carries no `user_id` gets no fallback: minting
+/// stamps one and startup backfills the rest, so a NULL here is a row nobody
+/// stamped — guessing the owner would silently act for him. Sessions and
+/// open-network clients keep the owner fallback (legacy sessions predate the
+/// binding, 69.2; the network rule is 29.3 by design).
+pub(crate) async fn acting_user(
+    state: &AppState,
+    auth: Option<&AuthInfo>,
+) -> Result<i64, ApiError> {
+    if let Some(id) = auth.and_then(AuthInfo::user_id) {
+        return Ok(id);
+    }
+    match auth.map(|info| info.kind) {
+        Some("token") => Err(ApiError::unauthorized()),
+        _ => resolve_owner(state)
+            .await?
+            .ok_or_else(ApiError::unauthorized),
+    }
+}
+
 /// Guards everything behind login: an open-network client, or a valid,
 /// unexpired session. A network client carries no cookie and no token.
 pub async fn require_session(
@@ -437,16 +483,12 @@ pub async fn require_session(
     if let Some(ip) = ip.filter(|ip| state.is_open(*ip)) {
         // An open-network client acts as the owner (29.3): what is reachable
         // with no cookie was reachable before users existed, and he owns it.
-        let owner_id = match state.owner_id {
-            Some(id) => Some(id),
-            None => crate::users::owner_id_by_name(&state.pool, &crate::sources::owner())
-                .await
-                .map_err(|error| {
-                    tracing::warn!("resolving the owner for an open-network client: {error}");
-                    error
-                })
-                .ok()
-                .flatten(),
+        let owner_id = match resolve_owner(&state).await {
+            Ok(id) => id,
+            Err(error) => {
+                tracing::warn!("resolving the owner for an open-network client: {error}");
+                None
+            }
         };
         request.extensions_mut().insert(AuthInfo {
             kind: "network",
@@ -477,12 +519,7 @@ pub async fn require_session(
     // owner until its next login binds it (69.1 backfilled the rest).
     let user_id = match user_id {
         Some(id) => Some(id),
-        None => match state.owner_id {
-            Some(id) => Some(id),
-            None => crate::users::owner_id_by_name(&state.pool, &crate::sources::owner())
-                .await
-                .unwrap_or(None),
-        },
+        None => resolve_owner(&state).await.unwrap_or(None),
     };
     request.extensions_mut().insert(SessionToken(token));
     request.extensions_mut().insert(AuthInfo {

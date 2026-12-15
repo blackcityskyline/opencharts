@@ -546,7 +546,7 @@ pub async fn rerun(
         .map_err(|error| crate::auth::ApiError::new(StatusCode::NOT_FOUND, "no_run", error))?;
     let job = state
         .backtest()
-        .submit(request)
+        .submit(request, None)
         .map_err(|refused| refused.api_error())?;
     Ok(axum::Json(json!({ "id": job })))
 }
@@ -572,10 +572,25 @@ pub async fn strategy(
 /// `PUT /api/backtest/strategies/{name}`: save and commit an edit.
 pub async fn save_strategy(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
+    auth: Option<axum::Extension<crate::auth::AuthInfo>>,
     axum::extract::Path(name): axum::extract::Path<String>,
     axum::Json(body): axum::Json<Value>,
 ) -> Result<axum::Json<Value>, crate::auth::ApiError> {
     use axum::http::StatusCode;
+    // 69.3: the lab store is one shared directory until per-user labs land;
+    // only the owner writes strategies into it.
+    let user_id =
+        crate::auth::acting_user(&state, auth.as_ref().map(|axum::Extension(info)| info)).await?;
+    let owner_id = crate::auth::resolve_owner(&state).await?.ok_or_else(|| {
+        crate::auth::ApiError::new(StatusCode::FORBIDDEN, "forbidden", "no owner user")
+    })?;
+    if user_id != owner_id {
+        return Err(crate::auth::ApiError::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "only the owner edits strategies",
+        ));
+    }
     let source = body["source"].as_str().ok_or_else(|| {
         crate::auth::ApiError::new(
             StatusCode::BAD_REQUEST,
@@ -593,10 +608,13 @@ pub async fn save_strategy(
 /// journal with `source=backtest` and the run id. Re-importing is a no-op.
 pub async fn journal(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
+    auth: Option<axum::Extension<crate::auth::AuthInfo>>,
     axum::extract::Path(id): axum::extract::Path<String>,
     axum::Json(body): axum::Json<Value>,
 ) -> Result<axum::Json<Value>, crate::auth::ApiError> {
     use axum::http::StatusCode;
+    let user_id =
+        crate::auth::acting_user(&state, auth.as_ref().map(|axum::Extension(info)| info)).await?;
     let Some(account) = body["account"].as_str() else {
         return Err(crate::auth::ApiError::new(
             StatusCode::BAD_REQUEST,
@@ -604,10 +622,29 @@ pub async fn journal(
             "`account` is required",
         ));
     };
+    // 69.3: a run imports only into the caller's own account (or none).
+    if !account.is_empty() {
+        let owner: Option<Option<i64>> =
+            sqlx::query_scalar("SELECT user_id FROM accounts WHERE id = ?")
+                .bind(account)
+                .fetch_optional(&state.pool)
+                .await
+                .map_err(crate::auth::ApiError::internal)?;
+        match owner {
+            Some(Some(row_user)) if row_user != user_id => {
+                return Err(crate::auth::ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "bad_request",
+                    "that account is not yours",
+                ));
+            }
+            _ => {}
+        }
+    }
     let run = state.lab().get(&id).ok_or_else(|| {
         crate::auth::ApiError::new(StatusCode::NOT_FOUND, "no_run", "unknown run")
     })?;
-    let written = import(&state.pool, &id, account, &run)
+    let written = import(&state.pool, &id, account, user_id, &run)
         .await
         .map_err(crate::auth::ApiError::internal)?;
     Ok(axum::Json(json!({ "imported": written })))
@@ -619,6 +656,7 @@ pub async fn import(
     pool: &sqlx::SqlitePool,
     run_id: &str,
     account: &str,
+    user_id: i64,
     run: &Value,
 ) -> Result<usize, String> {
     let tick = run["config"]["spec"]["tickSize"]
@@ -673,8 +711,8 @@ pub async fn import(
         let inserted = sqlx::query(
             "INSERT INTO trades (id, account_id, external_ref, symbol, side, opened_at, closed_at, \
              status, tick_size, lots_total, entry_avg, exit_avg, gross, commission, swap, net, \
-             mae, mfe, source, run_id, close_time_unknown, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, 'closed', ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'backtest', ?, ?, ?, ?) \
+             mae, mfe, source, run_id, close_time_unknown, created_at, updated_at, user_id) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'closed', ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'backtest', ?, ?, ?, ?, ?) \
              ON CONFLICT DO NOTHING",
         )
         .bind(&id[..32])
@@ -697,6 +735,7 @@ pub async fn import(
         .bind(close_time_unknown)
         .bind(crate::now_seconds())
         .bind(crate::now_seconds())
+        .bind(user_id)
         .execute(&mut *transaction)
         .await
         .map_err(|error| error.to_string())?

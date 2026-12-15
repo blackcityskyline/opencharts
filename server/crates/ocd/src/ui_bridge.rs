@@ -37,6 +37,8 @@ struct Client {
     id: u64,
     tx: mpsc::Sender<String>,
     last_active: Arc<AtomicI64>,
+    /// 69.3: whose tab this is; UI requests go only to their owner's tabs.
+    user_id: Option<i64>,
 }
 
 /// Connected tabs that can run UI commands. A request goes to the one that was
@@ -57,7 +59,7 @@ impl UiHub {
 
     /// A slot for one socket. The returned reader feeds the socket; the clock
     /// is bumped by the socket on every incoming frame.
-    pub fn register(&self) -> (u64, mpsc::Receiver<String>, Arc<AtomicI64>) {
+    pub fn register(&self, user_id: Option<i64>) -> (u64, mpsc::Receiver<String>, Arc<AtomicI64>) {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, rx) = mpsc::channel(16);
         let last_active = Arc::new(AtomicI64::new(now_seconds()));
@@ -65,6 +67,7 @@ impl UiHub {
             id,
             tx,
             last_active: last_active.clone(),
+            user_id,
         });
         (id, rx, last_active)
     }
@@ -81,8 +84,13 @@ impl UiHub {
     }
 
     /// Ask the newest tab to do one thing and wait for its reply.
-    pub async fn request(&self, op: &str, params: Value) -> Result<Value, ApiError> {
-        self.request_frame(json!({ "op": op, "params": params }))
+    pub async fn request(
+        &self,
+        user_id: Option<i64>,
+        op: &str,
+        params: Value,
+    ) -> Result<Value, ApiError> {
+        self.request_frame(user_id, json!({ "op": op, "params": params }))
             .await
     }
 
@@ -90,17 +98,25 @@ impl UiHub {
     /// the id at the top level so a bridge never parses it out of `params`.
     pub(crate) async fn request_command(
         &self,
+        user_id: Option<i64>,
         command: &str,
         params: Value,
     ) -> Result<Value, ApiError> {
-        self.request_frame(json!({ "op": "command", "command": command, "params": params }))
-            .await
+        self.request_frame(
+            user_id,
+            json!({ "op": "command", "command": command, "params": params }),
+        )
+        .await
     }
 
-    async fn request_frame(&self, mut frame: Value) -> Result<Value, ApiError> {
+    async fn request_frame(
+        &self,
+        user_id: Option<i64>,
+        mut frame: Value,
+    ) -> Result<Value, ApiError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         // Take the slot before sending, so a very fast answer finds a waiter.
-        let Some(client) = self.pick() else {
+        let Some(client) = self.pick(user_id) else {
             return Err(ApiError::new(
                 StatusCode::CONFLICT,
                 "no_ui_session",
@@ -146,11 +162,12 @@ impl UiHub {
         sender.send(reply).is_ok()
     }
 
-    /// The most recently active tab's id.
-    fn pick(&self) -> Option<u64> {
+    /// The most recently active tab of one user (69.3).
+    fn pick(&self, user_id: Option<i64>) -> Option<u64> {
         let clients = self.clients.lock().expect("ui clients");
         clients
             .iter()
+            .filter(|client| client.user_id == user_id)
             .max_by_key(|client| client.last_active.load(Ordering::Relaxed))
             .map(|client| client.id)
     }
@@ -192,8 +209,8 @@ fn reply_value(reply: Value) -> Result<Value, ApiError> {
 }
 
 /// `ui_state`: whatever the tab shows right now.
-pub(crate) async fn state(state: &AppState) -> Result<Value, ApiError> {
-    state.ui().request("state", json!({})).await
+pub(crate) async fn state(state: &AppState, token: &TokenRow) -> Result<Value, ApiError> {
+    state.ui().request(token.user_id, "state", json!({})).await
 }
 
 /// `ui_command`: run one browser command. A money command passes exactly the
@@ -264,12 +281,21 @@ pub(crate) async fn command(
     if name.starts_with("chart.drawing.") || name == "chart.alert.create" {
         params["agent"] = json!(format!("agent:{}", token.label));
     }
-    state.ui().request_command(name, params).await
+    state
+        .ui()
+        .request_command(token.user_id, name, params)
+        .await
 }
 
 /// `ui_screenshot`: the tab renders the chart and returns a PNG data URL.
-pub(crate) async fn screenshot(state: &AppState) -> Result<(String, String), ApiError> {
-    let reply = state.ui().request("screenshot", json!({})).await?;
+pub(crate) async fn screenshot(
+    state: &AppState,
+    token: &TokenRow,
+) -> Result<(String, String), ApiError> {
+    let reply = state
+        .ui()
+        .request(token.user_id, "screenshot", json!({}))
+        .await?;
     let png = reply.get("png").and_then(Value::as_str).ok_or_else(|| {
         ApiError::new(
             StatusCode::BAD_GATEWAY,
@@ -297,18 +323,21 @@ pub async fn set_ui_money(
 ) -> Result<axum::Json<Value>, ApiError> {
     let auth = auth.as_ref().map(|Extension(info)| info);
     api_tokens::session_only(auth).await?;
-    if !crate::trading::is_unlocked(&state, &headers).await? {
+    if !crate::trading::is_unlocked(&state, auth.and_then(|info| info.user_id()), &headers).await? {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "locked",
             "unlock trading before changing an agent's permissions",
         ));
     }
-    let known: Option<String> = sqlx::query_scalar("SELECT id FROM api_tokens WHERE id = ?")
-        .bind(&token_id)
-        .fetch_optional(&state.pool)
-        .await
-        .map_err(ApiError::internal)?;
+    let known: Option<String> =
+        sqlx::query_scalar("SELECT id FROM api_tokens WHERE id = ? AND (? IS NULL OR user_id = ?)")
+            .bind(&token_id)
+            .bind(auth.and_then(|info| info.user_id()))
+            .bind(auth.and_then(|info| info.user_id()))
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
     if known.is_none() {
         return Err(ApiError::new(
             StatusCode::NOT_FOUND,
@@ -378,8 +407,9 @@ pub async fn set_ui_money(
     .execute(&state.pool)
     .await
     .map_err(ApiError::internal)?;
-    if let Err(error) = audit::record(
+    if let Err(error) = audit::record_for(
         &state.pool,
+        auth.and_then(|info| info.user_id()),
         &audit::actor(auth),
         "agent.ui_money",
         Some(&body.account_id),

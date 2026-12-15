@@ -237,10 +237,15 @@ async fn an_old_paper_account_reads_with_the_model_defaults() {
     let token = login(&state).await;
 
     // A row written by 44.2: the columns the lab model added have no value.
+    let owner_id: i64 = sqlx::query_scalar("SELECT id FROM users ORDER BY id LIMIT 1")
+        .fetch_one(&state.pool)
+        .await
+        .expect("owner");
     sqlx::query(
-        "INSERT INTO accounts (id, label, platform, mode, tags, created_at) \
-         VALUES ('old-paper', 'Old idea', 'paper', 'demo', '[]', 1)",
+        "INSERT INTO accounts (id, label, platform, mode, tags, created_at, user_id) \
+         VALUES ('old-paper', 'Old idea', 'paper', 'demo', '[]', 1, ?)",
     )
+    .bind(owner_id)
     .execute(&state.pool)
     .await
     .expect("insert");

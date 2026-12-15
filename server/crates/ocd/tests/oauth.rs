@@ -371,7 +371,7 @@ async fn the_code_exchange_stores_the_pair_and_logs_nothing() {
             .await
             .expect("row");
     let stored = store
-        .get(&secret_id.expect("secret"))
+        .get(None, &secret_id.expect("secret"))
         .await
         .expect("get")
         .expect("stored");

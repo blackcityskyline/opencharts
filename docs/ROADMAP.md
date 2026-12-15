@@ -3253,7 +3253,7 @@ the current `main` for what already exists and does only the missing part.
   password becomes the owner's password at the migration; the open-nets rule (29.3) keeps resolving to the owner. Rate limit
   on failed logins, named refusals. Tests: wrong password, locked after N failures, open-nets still works, session carries the
   user. — `feat(ocd): password login bound to a user`
-- [ ] **69.3** One admission layer resolves session, API token and MCP token to `user_id`; every handler scopes its query by
+- [x] **69.3** One admission layer resolves session, API token and MCP token to `user_id`; every handler scopes its query by
   it. Extend the route-table test of 51.12 with a second user: design tests 1 and 4 on every route. Fix every route that fails.
   — `fix(ocd): scope every route by user`
 - [ ] **69.4** Settings store: `/api/settings`, `/api/settings/:ns`, `rev` and `409 stale_rev`, size cap, namespace list. Tests

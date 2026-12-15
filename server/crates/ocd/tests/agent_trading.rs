@@ -420,10 +420,16 @@ async fn a_live_draft_needs_the_pin_to_confirm() {
     let unlock = pin_and_unlock(&state, &session).await;
     let account = paper(&state, &session).await;
     quote(&state, "EURUSD", 1.1000, 1.1002);
+    let owner_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE name = ?")
+        .bind(ocd::sources::owner())
+        .fetch_one(&state.pool)
+        .await
+        .expect("owner");
     sqlx::query(
-        "INSERT INTO accounts (id, label, platform, mode, trading_enabled, created_at) \
-         VALUES ('live-2', 'Live', 'ctrader', 'live', 1, 0)",
+        "INSERT INTO accounts (id, label, platform, mode, trading_enabled, created_at, user_id) \
+         VALUES ('live-2', 'Live', 'ctrader', 'live', 1, 0, ?)",
     )
+    .bind(owner_id)
     .execute(&state.pool)
     .await
     .expect("live account");
@@ -894,10 +900,15 @@ async fn every_cap_refuses_with_its_own_reason() {
     assert!(reason(&daily).contains("daily_loss"), "{daily}");
 
     // A live account never runs alone.
+    let owner_id: i64 = sqlx::query_scalar("SELECT id FROM users ORDER BY id LIMIT 1")
+        .fetch_one(&state.pool)
+        .await
+        .expect("owner");
     sqlx::query(
-        "INSERT INTO accounts (id, label, platform, mode, trading_enabled, created_at) \
-         VALUES ('live-1', 'Live', 'ctrader', 'live', 1, 0)",
+        "INSERT INTO accounts (id, label, platform, mode, trading_enabled, created_at, user_id) \
+         VALUES ('live-1', 'Live', 'ctrader', 'live', 1, 0, ?)",
     )
+    .bind(owner_id)
     .execute(&state.pool)
     .await
     .expect("live account");

@@ -59,10 +59,23 @@ pub async fn record(
     detail: Value,
     result: &str,
 ) -> Result<(), sqlx::Error> {
+    record_for(pool, None, actor, action, account_id, detail, result).await
+}
+
+/// One row for one user (69.3): the log list reads only the caller's rows.
+pub async fn record_for(
+    pool: &SqlitePool,
+    user_id: Option<i64>,
+    actor: &str,
+    action: &str,
+    account_id: Option<&str>,
+    detail: Value,
+    result: &str,
+) -> Result<(), sqlx::Error> {
     let detail = redact(detail).to_string();
     sqlx::query(
-        "INSERT INTO audit (ts, actor, action, account_id, detail_json, result) \
-         VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO audit (ts, actor, action, account_id, detail_json, result, user_id) \
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(crate::now_seconds())
     .bind(actor)
@@ -70,6 +83,7 @@ pub async fn record(
     .bind(account_id)
     .bind(detail)
     .bind(result)
+    .bind(user_id)
     .execute(pool)
     .await?;
     Ok(())
@@ -113,13 +127,18 @@ pub async fn list(
             "the audit log is visible to the owner's session only",
         ));
     }
+    // 69.3: only the caller's own rows — another user's session never reads
+    // this user's tool arguments or account ids.
+    let user_id =
+        crate::auth::acting_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
     let limit = query.limit.unwrap_or(100).clamp(1, 1_000);
     let from = query.from.unwrap_or(i64::MIN);
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT id, ts, actor, action, account_id, detail_json, result FROM audit \
-         WHERE ts >= ? ORDER BY ts DESC, id DESC LIMIT ?",
+         WHERE ts >= ? AND user_id = ? ORDER BY ts DESC, id DESC LIMIT ?",
     )
     .bind(from)
+    .bind(user_id)
     .bind(limit)
     .fetch_all(&state.pool)
     .await

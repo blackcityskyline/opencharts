@@ -190,17 +190,21 @@ async fn a_fallback_row_switches_to_direct_and_says_so() {
 async fn the_row_says_proxy_error_until_a_dial_succeeds() {
     let pool = db::open_memory().await.expect("db");
     let state = AppState::new(pool, "secret");
+    let owner_id = ocd::users::ensure_owner(&state.pool, "owner")
+        .await
+        .expect("owner");
     sqlx::query(
         "INSERT INTO sources (id, owner, kind, label, environment, enabled, secret_id, status, \
-         symbols, proxy_id, created_at, updated_at) VALUES ('src-1', 'owner', 'oanda', 'test', '', \
-         1, NULL, 'ok', '[]', NULL, 1, 1)",
+         symbols, proxy_id, created_at, updated_at, user_id) VALUES ('src-1', 'owner', 'oanda', 'test', '', \
+         1, NULL, 'ok', '[]', NULL, 1, 1, ?)",
     )
+    .bind(owner_id)
     .execute(&state.pool)
     .await
     .expect("source row");
 
-    sources::report_proxy_failure(&state.pool, "owner", "src-1", "connect").await;
-    let row = &sources::rows(&state.pool, "owner").await.expect("rows")[0];
+    sources::report_proxy_failure(&state.pool, owner_id, "src-1", "connect").await;
+    let row = &sources::rows(&state.pool, owner_id).await.expect("rows")[0];
     assert_eq!(row.status, "proxy_error");
     assert_eq!(row.status_detail, "connect");
     // The Sources page reads both, together with the route it resolves to.
@@ -209,8 +213,8 @@ async fn the_row_says_proxy_error_until_a_dial_succeeds() {
     assert_eq!(view.proxy_name, "Direct (global default)");
 
     // A recovered dial clears the class, and a plain status clears the detail.
-    sources::report_status(&state.pool, "owner", "src-1", "ok").await;
-    let row = &sources::rows(&state.pool, "owner").await.expect("rows")[0];
+    sources::report_status(&state.pool, owner_id, "src-1", "ok").await;
+    let row = &sources::rows(&state.pool, owner_id).await.expect("rows")[0];
     assert_eq!(row.status, "ok");
     assert_eq!(row.status_detail, "");
 }

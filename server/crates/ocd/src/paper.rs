@@ -190,10 +190,20 @@ pub async fn deliver(
             .await;
         }
     }
+    let user_id: i64 =
+        sqlx::query_scalar::<_, Option<i64>>("SELECT user_id FROM accounts WHERE id = ?")
+            .bind(account)
+            .fetch_optional(&state.pool)
+            .await
+            .ok()
+            .flatten()
+            .flatten()
+            .unwrap_or(0);
     for event in events {
         state.announce(ServerEvent::Trade {
             account: account.to_owned(),
             event: serde_json::to_value(event).unwrap_or(serde_json::Value::Null),
+            user_id,
         });
     }
     written

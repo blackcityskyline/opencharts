@@ -88,6 +88,8 @@ pub struct ProxyRow {
     pub last_test_at: i64,
     /// The class of that test's failure; empty means it passed.
     pub last_test_error: String,
+    /// 69.3: whose profile this is.
+    pub user_id: Option<i64>,
 }
 
 type Row = (
@@ -101,6 +103,7 @@ type Row = (
     i64,
     i64,
     String,
+    Option<i64>,
 );
 
 impl From<Row> for ProxyRow {
@@ -118,18 +121,19 @@ impl From<Row> for ProxyRow {
             created_at: row.7,
             last_test_at: row.8,
             last_test_error: row.9,
+            user_id: row.10,
         }
     }
 }
 
 const COLUMNS: &str = "id, name, kind, host, port, username, password_ref, created_at, \
-     last_test_at, last_test_error";
+     last_test_at, last_test_error, user_id";
 
-pub(crate) async fn rows(pool: &SqlitePool, owner: &str) -> Result<Vec<ProxyRow>, sqlx::Error> {
+pub(crate) async fn rows(pool: &SqlitePool, user_id: i64) -> Result<Vec<ProxyRow>, sqlx::Error> {
     sqlx::query_as::<_, Row>(&format!(
-        "SELECT {COLUMNS} FROM proxies WHERE owner = ? ORDER BY created_at, name"
+        "SELECT {COLUMNS} FROM proxies WHERE user_id = ? ORDER BY created_at, name"
     ))
-    .bind(owner)
+    .bind(user_id)
     .fetch_all(pool)
     .await
     .map(|list| list.into_iter().map(ProxyRow::from).collect())
@@ -137,13 +141,13 @@ pub(crate) async fn rows(pool: &SqlitePool, owner: &str) -> Result<Vec<ProxyRow>
 
 pub(crate) async fn one(
     pool: &SqlitePool,
-    owner: &str,
+    user_id: i64,
     id: &str,
 ) -> Result<Option<ProxyRow>, sqlx::Error> {
     sqlx::query_as::<_, Row>(&format!(
-        "SELECT {COLUMNS} FROM proxies WHERE owner = ? AND id = ?"
+        "SELECT {COLUMNS} FROM proxies WHERE user_id = ? AND id = ?"
     ))
-    .bind(owner)
+    .bind(user_id)
     .bind(id)
     .fetch_optional(pool)
     .await
@@ -269,9 +273,9 @@ pub(crate) fn session_only(auth: Option<&AuthInfo>) -> Result<(), ApiError> {
 
 /// Remove a secret a failed write no longer points at. Never fatal: the row
 /// was not written, so at worst one ciphertext row stays unreachable.
-async fn drop_secret(state: &AppState, id: Option<&str>) {
+async fn drop_secret(state: &AppState, user_id: Option<i64>, id: Option<&str>) {
     if let (Some(store), Some(id)) = (state.secrets(), id) {
-        if let Err(error) = store.delete(id).await {
+        if let Err(error) = store.delete(user_id, id).await {
             tracing::warn!(%error, "an unused proxy secret could not be deleted");
         }
     }
@@ -290,8 +294,9 @@ async fn log(
     detail: serde_json::Value,
     result: &str,
 ) {
-    if let Err(error) = audit::record(
+    if let Err(error) = audit::record_for(
         &state.pool,
+        auth.and_then(|info| info.user_id()),
         &audit::actor(auth),
         action,
         Some(id),
@@ -304,9 +309,17 @@ async fn log(
     }
 }
 
+async fn handler_user(state: &AppState, auth: Option<&AuthInfo>) -> Result<i64, ApiError> {
+    crate::auth::acting_user(state, auth).await
+}
+
 /// `GET /api/proxies`: the rows, never a password.
-pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<ProxyView>>, ApiError> {
-    let list = rows(&state.pool, &crate::sources::owner())
+pub async fn list(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+) -> Result<Json<Vec<ProxyView>>, ApiError> {
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let list = rows(&state.pool, user_id)
         .await
         .map_err(ApiError::internal)?;
     Ok(Json(list.into_iter().map(ProxyView::from).collect()))
@@ -333,6 +346,7 @@ pub async fn create(
     Json(body): Json<CreateBody>,
 ) -> Result<Json<ProxyView>, ApiError> {
     session_only(auth.as_ref().map(|Extension(info)| info))?;
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
     let name = check_name(&body.name)?;
     let kind = check_kind(&body.kind)?;
     let host = check_host(&body.host)?;
@@ -348,19 +362,24 @@ pub async fn create(
             state
                 .secrets()
                 .ok_or_else(|| bad("the secret store is not configured (OCD_MASTER_KEY_FILE)"))?
-                .put(&password)
+                .put(Some(user_id), &password)
                 .await
                 .map_err(ApiError::internal)?,
         ),
     };
 
     let id = new_id();
+    // Both keys land together (69.3); `owner` TEXT retires in 69.7.
+    let owner_name = crate::users::name_of(&state.pool, user_id)
+        .await
+        .map_err(ApiError::internal)?
+        .unwrap_or_else(crate::sources::owner);
     let inserted = sqlx::query(
         "INSERT INTO proxies (id, owner, name, kind, host, port, username, password_ref, \
-         created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         created_at, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
-    .bind(crate::sources::owner())
+    .bind(owner_name)
     .bind(&name)
     .bind(kind.as_str())
     .bind(&host)
@@ -368,10 +387,11 @@ pub async fn create(
     .bind(&username)
     .bind(&password_ref)
     .bind(now_seconds())
+    .bind(user_id)
     .execute(&state.pool)
     .await;
     if let Err(error) = inserted {
-        drop_secret(&state, password_ref.as_deref()).await;
+        drop_secret(&state, Some(user_id), password_ref.as_deref()).await;
         return Err(match error {
             sqlx::Error::Database(ref failure) if failure.is_unique_violation() => {
                 bad(format!("there is already a proxy named {name:?}"))
@@ -390,7 +410,7 @@ pub async fn create(
     )
     .await;
 
-    let created = one(&state.pool, &crate::sources::owner(), &id)
+    let created = one(&state.pool, user_id, &id)
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::internal("the proxy row vanished"))?;
@@ -424,8 +444,8 @@ pub async fn patch(
     Json(body): Json<PatchBody>,
 ) -> Result<Json<ProxyView>, ApiError> {
     session_only(auth.as_ref().map(|Extension(info)| info))?;
-    let owner = crate::sources::owner();
-    let current = one(&state.pool, &owner, &id)
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let current = one(&state.pool, user_id, &id)
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such proxy"))?;
@@ -463,7 +483,10 @@ pub async fn patch(
             let store = state
                 .secrets()
                 .ok_or_else(|| bad("the secret store is not configured (OCD_MASTER_KEY_FILE)"))?;
-            let fresh = store.put(password).await.map_err(ApiError::internal)?;
+            let fresh = store
+                .put(Some(user_id), password)
+                .await
+                .map_err(ApiError::internal)?;
             replaced = password_ref.replace(fresh);
         }
     }
@@ -472,7 +495,7 @@ pub async fn patch(
     // claim the old test covered this configuration (66.4).
     let updated = sqlx::query(
         "UPDATE proxies SET name = ?, kind = ?, host = ?, port = ?, username = ?, \
-         password_ref = ?, last_test_at = 0, last_test_error = '' WHERE owner = ? AND id = ?",
+         password_ref = ?, last_test_at = 0, last_test_error = '' WHERE user_id = ? AND id = ?",
     )
     .bind(&name)
     .bind(kind.as_str())
@@ -480,7 +503,7 @@ pub async fn patch(
     .bind(i64::from(port))
     .bind(&username)
     .bind(&password_ref)
-    .bind(&owner)
+    .bind(user_id)
     .bind(&id)
     .execute(&state.pool)
     .await;
@@ -492,7 +515,7 @@ pub async fn patch(
             .as_deref()
             .is_some_and(|value| !value.is_empty())
         {
-            drop_secret(&state, password_ref.as_deref()).await;
+            drop_secret(&state, Some(user_id), password_ref.as_deref()).await;
         }
         return Err(match error {
             sqlx::Error::Database(ref failure) if failure.is_unique_violation() => {
@@ -505,7 +528,10 @@ pub async fn patch(
     // After the row points at the fresh secret: a crash leaves an orphan, never
     // a dangling pointer.
     if let (Some(old), Some(store)) = (replaced, state.secrets()) {
-        store.delete(&old).await.map_err(ApiError::internal)?;
+        store
+            .delete(Some(user_id), &old)
+            .await
+            .map_err(ApiError::internal)?;
     }
 
     log(
@@ -524,7 +550,7 @@ pub async fn patch(
     )
     .await;
 
-    let updated = one(&state.pool, &owner, &id)
+    let updated = one(&state.pool, user_id, &id)
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::internal("the proxy row vanished"))?;
@@ -538,13 +564,13 @@ pub async fn remove(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     session_only(auth.as_ref().map(|Extension(info)| info))?;
-    let owner = crate::sources::owner();
-    let current = one(&state.pool, &owner, &id)
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let current = one(&state.pool, user_id, &id)
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such proxy"))?;
-    sqlx::query("DELETE FROM proxies WHERE owner = ? AND id = ?")
-        .bind(&owner)
+    sqlx::query("DELETE FROM proxies WHERE user_id = ? AND id = ?")
+        .bind(user_id)
         .bind(&id)
         .execute(&state.pool)
         .await
@@ -552,7 +578,7 @@ pub async fn remove(
     // The row is gone, so a store failure must not turn a delete into a 500:
     // the ciphertext left behind is unreachable.
     if let (Some(secret_id), Some(store)) = (current.password_ref.clone(), state.secrets()) {
-        if let Err(error) = store.delete(&secret_id).await {
+        if let Err(error) = store.delete(Some(user_id), &secret_id).await {
             tracing::warn!(%error, "a deleted proxy's secret could not be removed");
         }
     }
@@ -660,7 +686,7 @@ pub struct Report {
 /// 66.2: the first run reads `ALL_PROXY`/`NO_PROXY` into the global default,
 /// once, the way every other environment seed becomes a row.
 pub async fn seed_from_env(state: &AppState) {
-    if crate::kv::get_value(&state.pool, crate::net::SETTINGS_KEY)
+    if crate::kv::get_value(&state.pool, None, crate::net::SETTINGS_KEY)
         .await
         .ok()
         .flatten()
@@ -680,13 +706,15 @@ pub async fn seed_from_env(state: &AppState) {
         }
     }
     let value = serde_json::json!({ "default": default, "noProxy": no_proxy }).to_string();
-    if let Err(error) =
-        sqlx::query("INSERT INTO kv (key, value, rev, updated_at, deleted) VALUES (?, ?, 1, ?, 0)")
-            .bind(crate::net::SETTINGS_KEY)
-            .bind(&value)
-            .bind(now_seconds())
-            .execute(&state.pool)
-            .await
+    if let Err(error) = sqlx::query(
+        "INSERT INTO kv (user_id, key, value, rev, updated_at, deleted) VALUES (?, ?, ?, 1, ?, 0)",
+    )
+    .bind(crate::users::resolve_owner_id(&state.pool).await)
+    .bind(crate::net::SETTINGS_KEY)
+    .bind(&value)
+    .bind(now_seconds())
+    .execute(&state.pool)
+    .await
     {
         tracing::warn!(%error, "the proxy default could not be written");
     }
@@ -711,6 +739,7 @@ async fn seed_profile(state: &AppState, url: &str) -> Option<String> {
     };
     let name = "ALL_PROXY".to_owned();
     let owner = crate::sources::owner();
+    let owner_id = crate::users::resolve_owner_id(&state.pool).await;
     let existing: Option<String> =
         sqlx::query_scalar("SELECT id FROM proxies WHERE owner = ? AND name = ?")
             .bind(&owner)
@@ -724,12 +753,12 @@ async fn seed_profile(state: &AppState, url: &str) -> Option<String> {
     }
     let password_ref = match password.is_empty() {
         true => None,
-        false => Some(state.secrets()?.put(&password).await.ok()?),
+        false => Some(state.secrets()?.put(owner_id, &password).await.ok()?),
     };
     let id = new_id();
     sqlx::query(
         "INSERT INTO proxies (id, owner, name, kind, host, port, username, password_ref, \
-         created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         created_at, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&owner)
@@ -740,6 +769,7 @@ async fn seed_profile(state: &AppState, url: &str) -> Option<String> {
     .bind(&username)
     .bind(&password_ref)
     .bind(now_seconds())
+    .bind(owner_id)
     .execute(&state.pool)
     .await
     .ok()?;
@@ -1111,8 +1141,8 @@ pub async fn test(
     Json(body): Json<TestBody>,
 ) -> Result<Json<Report>, ApiError> {
     session_only(auth.as_ref().map(|Extension(info)| info))?;
-    let owner = crate::sources::owner();
-    let current = one(&state.pool, &owner, &id)
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let current = one(&state.pool, user_id, &id)
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such proxy"))?;
@@ -1122,7 +1152,7 @@ pub async fn test(
         Some(secret_id) => state
             .secrets()
             .ok_or_else(|| bad("the secret store is not configured (OCD_MASTER_KEY_FILE)"))?
-            .get(secret_id)
+            .get(current.user_id, secret_id)
             .await
             .map_err(ApiError::internal)?
             .ok_or_else(|| bad("the stored password is gone"))?,
@@ -1139,11 +1169,11 @@ pub async fn test(
     let report = probe(&profile, &target, port).await;
     // The Sources page shows this against every source on the route (66.4).
     sqlx::query(
-        "UPDATE proxies SET last_test_at = ?, last_test_error = ? WHERE owner = ? AND id = ?",
+        "UPDATE proxies SET last_test_at = ?, last_test_error = ? WHERE user_id = ? AND id = ?",
     )
     .bind(crate::now_seconds())
     .bind(report.error_class.unwrap_or(""))
-    .bind(&owner)
+    .bind(user_id)
     .bind(&id)
     .execute(&state.pool)
     .await

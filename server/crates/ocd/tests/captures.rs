@@ -79,14 +79,29 @@ async fn settings(state: &AppState, auto: bool, events: &[&str]) {
         "window": 60,
         "timezone": "utc",
     });
-    sqlx::query(
-        "INSERT INTO kv (key, value, rev, updated_at, deleted) VALUES ('oc_journal_settings', ?, 1, 1, 0) \
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, deleted = 0",
-    )
-    .bind(value.to_string())
-    .execute(&state.pool)
-    .await
-    .expect("settings");
+    let updated =
+        sqlx::query("UPDATE kv SET value = ?, deleted = 0 WHERE key = 'oc_journal_settings'")
+            .bind(value.to_string())
+            .execute(&state.pool)
+            .await
+            .expect("settings");
+    if updated.rows_affected() == 0 {
+        sqlx::query(
+            "INSERT INTO kv (user_id, key, value, rev, updated_at, deleted) \
+             SELECT id, 'oc_journal_settings', ?, 1, 1, 0 FROM users ORDER BY id LIMIT 1",
+        )
+        .bind(value.to_string())
+        .execute(&state.pool)
+        .await
+        .expect("settings");
+    }
+}
+
+async fn owner_id(state: &AppState) -> i64 {
+    sqlx::query_scalar("SELECT id FROM users ORDER BY id LIMIT 1")
+        .fetch_one(&state.pool)
+        .await
+        .expect("owner")
 }
 
 async fn account(state: &AppState, id: &str) {
@@ -158,7 +173,7 @@ async fn one_entry_reaches_the_active_client_per_timeframe() {
     account(&state, "acc").await;
     settings(&state, true, &["entry"]).await;
 
-    let (_id, mut messages, _clock) = state.captures().register();
+    let (_id, mut messages, _clock) = state.captures().register(Some(owner_id(&state).await));
     let trade_id = trade(&state, &session, "acc", 1_700_000_000).await;
     assert!(!trade_id.is_empty());
 
@@ -204,7 +219,7 @@ async fn two_accounts_at_one_entry_share_the_files_but_not_the_rows() {
     account(&state, "acc-a").await;
     account(&state, "acc-b").await;
     settings(&state, true, &["entry"]).await;
-    let (_id, _messages, _clock) = state.captures().register();
+    let (_id, _messages, _clock) = state.captures().register(Some(owner_id(&state).await));
 
     let opened = 1_700_000_000;
     let first = trade(&state, &session, "acc-a", opened).await;
@@ -274,7 +289,7 @@ async fn a_request_waits_for_a_client_and_expires_after_48_hours() {
         .all(|(_, status)| status == "pending"));
 
     // A tab connecting takes them.
-    let (_id, mut messages, _clock) = state.captures().register();
+    let (_id, mut messages, _clock) = state.captures().register(Some(owner_id(&state).await));
     let served = state
         .capture_service()
         .serve_pending()
@@ -314,7 +329,7 @@ async fn a_failing_render_retries_then_marks_failed_and_keeps_the_trade() {
     let session = login(&state).await;
     account(&state, "acc").await;
     settings(&state, true, &["entry"]).await;
-    let (_id, _messages, _clock) = state.captures().register();
+    let (_id, _messages, _clock) = state.captures().register(Some(owner_id(&state).await));
     let trade = trade(&state, &session, "acc", 1_700_000_000).await;
 
     let capture: String = sqlx::query_scalar("SELECT id FROM capture_requests WHERE tf = 'M5'")

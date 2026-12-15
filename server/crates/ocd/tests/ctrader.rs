@@ -562,7 +562,7 @@ async fn a_refreshed_pair_is_persisted_and_used_on_the_next_start() {
             .await
             .expect("row");
     let stored = store
-        .get(&secret_id.expect("secret"))
+        .get(None, &secret_id.expect("secret"))
         .await
         .expect("get")
         .expect("stored");
@@ -779,7 +779,7 @@ async fn the_connection_heartbeats_and_the_source_test_lists_the_accounts() {
             .await
             .expect("row");
     let stored = store
-        .get(&secret_id.clone().expect("secret"))
+        .get(None, &secret_id.clone().expect("secret"))
         .await
         .expect("get")
         .expect("stored");
@@ -1269,7 +1269,7 @@ async fn a_restart_after_the_refresh_starts_the_feed_with_the_stored_pair() {
             .await
             .expect("row");
     let stored = store
-        .get(secret_id.as_deref().expect("secret"))
+        .get(None, secret_id.as_deref().expect("secret"))
         .await
         .expect("get")
         .expect("stored");

@@ -46,13 +46,19 @@ impl BrokerStore {
     ) -> Result<(), sqlx::Error> {
         let state =
             serde_json::to_string(broker).map_err(|error| sqlx::Error::Encode(Box::new(error)))?;
+        let user_id: Option<i64> = sqlx::query_scalar("SELECT user_id FROM accounts WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&mut **tx)
+            .await?
+            .flatten();
         sqlx::query(
-            "INSERT INTO paper_broker (id, state, updated_at) VALUES (?, ?, ?) \
+            "INSERT INTO paper_broker (id, state, updated_at, user_id) VALUES (?, ?, ?, ?) \
              ON CONFLICT(id) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at",
         )
         .bind(id)
         .bind(state)
         .bind(now_seconds())
+        .bind(user_id)
         .execute(&mut **tx)
         .await?;
         Ok(())

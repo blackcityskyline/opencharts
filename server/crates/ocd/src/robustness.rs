@@ -188,16 +188,19 @@ pub async fn sweep(
     }
     let mut ids = Vec::with_capacity(plans.len());
     for plan in plans {
-        match state.backtest().submit(crate::backtest::JobRequest {
-            source: source.to_owned(),
-            config: plan,
-        }) {
+        match state.backtest().submit(
+            crate::backtest::JobRequest {
+                source: source.to_owned(),
+                config: plan,
+            },
+            None,
+        ) {
             Ok(job) => ids.push(job),
             Err(refused) => {
                 // All or nothing: a partial queue would record runs claiming the
                 // full trial counter and hide the refusal from the caller.
                 for id in &ids {
-                    state.backtest().cancel(id);
+                    state.backtest().cancel(id, None);
                 }
                 return Err(refused.api_error());
             }
@@ -270,10 +273,13 @@ pub async fn holdout(
     config["trials"] = json!(trials);
     let job = state
         .backtest()
-        .submit(crate::backtest::JobRequest {
-            source: source.to_owned(),
-            config,
-        })
+        .submit(
+            crate::backtest::JobRequest {
+                source: source.to_owned(),
+                config,
+            },
+            None,
+        )
         .map_err(|refused| refused.api_error())?;
     Ok(axum::Json(json!({ "id": job, "trials": trials })))
 }

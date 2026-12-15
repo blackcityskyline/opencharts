@@ -126,8 +126,10 @@ impl SecretStore {
         }
     }
 
-    /// Encrypt and store; returns the random row id.
-    pub async fn put(&self, plain: &str) -> Result<String, SecretError> {
+    /// Encrypt and store for one user (69.3); returns the random row id.
+    /// `None` stamps no owner — only the test seed and a credential written
+    /// for an already-scoped row that carried none.
+    pub async fn put(&self, user_id: Option<i64>, plain: &str) -> Result<String, SecretError> {
         let id = hex(&random::<16>()?);
         let nonce = random::<NONCE_BYTES>()?;
         let ciphertext = self
@@ -140,11 +142,14 @@ impl SecretStore {
                 },
             )
             .map_err(|_| SecretError::Tampered)?;
-        sqlx::query("INSERT INTO secrets (id, nonce, ciphertext, created_at) VALUES (?, ?, ?, ?)")
-            .bind(&id)
-            .bind(nonce.to_vec())
-            .bind(ciphertext)
-            .bind(crate::now_seconds())
+        sqlx::query(
+            "INSERT INTO secrets (id, nonce, ciphertext, created_at, user_id) VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(nonce.to_vec())
+        .bind(ciphertext)
+        .bind(crate::now_seconds())
+        .bind(user_id)
             .execute(&self.pool)
             .await?;
         Ok(id)
@@ -152,22 +157,43 @@ impl SecretStore {
 
     /// Remove a row, used when an account is deleted or its credential is
     /// replaced. A missing id is not an error.
-    pub async fn delete(&self, id: &str) -> Result<(), SecretError> {
-        sqlx::query("DELETE FROM secrets WHERE id = ?")
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
+    pub async fn delete(&self, user_id: Option<i64>, id: &str) -> Result<(), SecretError> {
+        match user_id {
+            Some(user_id) => {
+                sqlx::query("DELETE FROM secrets WHERE id = ? AND user_id = ?")
+                    .bind(id)
+                    .bind(user_id)
+                    .execute(&self.pool)
+                    .await?;
+            }
+            None => {
+                sqlx::query("DELETE FROM secrets WHERE id = ?")
+                    .bind(id)
+                    .execute(&self.pool)
+                    .await?;
+            }
+        }
         Ok(())
     }
 
     /// Decrypt one row. `None` means "no such id"; a bad tag is an error, not
     /// an empty secret.
-    pub async fn get(&self, id: &str) -> Result<Option<String>, SecretError> {
-        let row: Option<(Vec<u8>, Vec<u8>)> =
-            sqlx::query_as("SELECT nonce, ciphertext FROM secrets WHERE id = ?")
-                .bind(id)
-                .fetch_optional(&self.pool)
-                .await?;
+    pub async fn get(&self, user_id: Option<i64>, id: &str) -> Result<Option<String>, SecretError> {
+        let row: Option<(Vec<u8>, Vec<u8>)> = match user_id {
+            Some(user_id) => {
+                sqlx::query_as("SELECT nonce, ciphertext FROM secrets WHERE id = ? AND user_id = ?")
+                    .bind(id)
+                    .bind(user_id)
+                    .fetch_optional(&self.pool)
+                    .await?
+            }
+            None => {
+                sqlx::query_as("SELECT nonce, ciphertext FROM secrets WHERE id = ?")
+                    .bind(id)
+                    .fetch_optional(&self.pool)
+                    .await?
+            }
+        };
         let Some((nonce, ciphertext)) = row else {
             return Ok(None);
         };
@@ -203,12 +229,12 @@ mod tests {
     #[tokio::test]
     async fn a_secret_round_trips_and_an_edited_row_fails_authentication() {
         let store = seeded().await;
-        let id = store.put("sk-live-1234567890").await.expect("put");
+        let id = store.put(None, "sk-live-1234567890").await.expect("put");
         assert_eq!(
-            store.get(&id).await.expect("get").as_deref(),
+            store.get(None, &id).await.expect("get").as_deref(),
             Some("sk-live-1234567890")
         );
-        assert_eq!(store.get("missing").await.expect("missing"), None);
+        assert_eq!(store.get(None, "missing").await.expect("missing"), None);
 
         // Flip one ciphertext byte.
         let (nonce, mut ciphertext): (Vec<u8>, Vec<u8>) =
@@ -225,7 +251,10 @@ mod tests {
             .execute(&store.pool)
             .await
             .expect("update");
-        assert!(matches!(store.get(&id).await, Err(SecretError::Tampered)));
+        assert!(matches!(
+            store.get(None, &id).await,
+            Err(SecretError::Tampered)
+        ));
     }
 
     #[test]

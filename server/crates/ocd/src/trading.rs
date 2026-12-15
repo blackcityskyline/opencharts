@@ -38,8 +38,9 @@ use crate::{
 /// Best effort: a failed audit write is logged, never allowed to undo a
 /// security action the owner asked for.
 async fn log(state: &AppState, auth: Option<&AuthInfo>, action: &str, detail: Value, result: &str) {
-    if let Err(error) = audit::record(
+    if let Err(error) = audit::record_for(
         &state.pool,
+        auth.and_then(|info| info.user_id()),
         &audit::actor(auth),
         action,
         None,
@@ -160,15 +161,25 @@ pub(crate) async fn kill_switch(state: &AppState) -> Result<bool, ApiError> {
     Ok(value != 0)
 }
 
-async fn token_seen(state: &AppState, token: &str) -> Result<Option<i64>, ApiError> {
-    sqlx::query_scalar("SELECT seen_at FROM unlock_tokens WHERE token = ?")
-        .bind(token)
-        .fetch_optional(&state.pool)
-        .await
-        .map_err(ApiError::internal)
+async fn token_seen(
+    state: &AppState,
+    user_id: Option<i64>,
+    token: &str,
+) -> Result<Option<i64>, ApiError> {
+    sqlx::query_scalar(
+        "SELECT seen_at FROM unlock_tokens WHERE token = ? AND (? IS NULL OR user_id = ?)",
+    )
+    .bind(token)
+    .bind(user_id)
+    .bind(user_id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(ApiError::internal)
 }
 
 pub(crate) async fn account_enabled(state: &AppState, id: &str) -> Result<bool, ApiError> {
+    // Existence is all this guard needs; ownership was settled by the
+    // account check in `authorize`/handler before the middleware ran.
     let enabled: Option<i64> =
         sqlx::query_scalar("SELECT trading_enabled FROM accounts WHERE id = ?")
             .bind(id)
@@ -179,12 +190,16 @@ pub(crate) async fn account_enabled(state: &AppState, id: &str) -> Result<bool, 
 }
 
 /// True when the request carries an unlock token that has not gone idle.
-pub(crate) async fn is_unlocked(state: &AppState, headers: &HeaderMap) -> Result<bool, ApiError> {
+pub(crate) async fn is_unlocked(
+    state: &AppState,
+    user_id: Option<i64>,
+    headers: &HeaderMap,
+) -> Result<bool, ApiError> {
     let Some(token) = trading_cookie(headers) else {
         return Ok(false);
     };
     let now = now_seconds();
-    Ok(token_seen(state, &token)
+    Ok(token_seen(state, user_id, &token)
         .await?
         .is_some_and(|seen| now - seen <= state.trading_idle()))
 }
@@ -299,14 +314,19 @@ pub async fn unlock(
         .expect("pin failure map")
         .remove(&ip);
 
+    let user_id =
+        crate::auth::acting_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
     let token = new_token().map_err(ApiError::internal)?;
-    sqlx::query("INSERT INTO unlock_tokens (token, created_at, seen_at) VALUES (?, ?, ?)")
-        .bind(&token)
-        .bind(now)
-        .bind(now)
-        .execute(&state.pool)
-        .await
-        .map_err(ApiError::internal)?;
+    sqlx::query(
+        "INSERT INTO unlock_tokens (token, created_at, seen_at, user_id) VALUES (?, ?, ?, ?)",
+    )
+    .bind(&token)
+    .bind(now)
+    .bind(now)
+    .bind(user_id)
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
     // The PIN holder is the one who may resume after a panic stop.
     sqlx::query("UPDATE trading_state SET kill_switch = 0, updated_at = ? WHERE id = 1")
         .bind(now)
@@ -334,9 +354,14 @@ pub async fn lock(
     auth: Option<Extension<AuthInfo>>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    let user_id = crate::auth::acting_user(&state, auth.as_ref().map(|Extension(info)| info))
+        .await
+        .ok();
     if let Some(token) = trading_cookie(&headers) {
-        sqlx::query("DELETE FROM unlock_tokens WHERE token = ?")
+        sqlx::query("DELETE FROM unlock_tokens WHERE token = ? AND (? IS NULL OR user_id = ?)")
             .bind(token)
+            .bind(user_id)
+            .bind(user_id)
             .execute(&state.pool)
             .await
             .map_err(ApiError::internal)?;
@@ -389,11 +414,15 @@ pub async fn kill(
 /// `GET /api/trading/state`: what the header badge and the unlock dialog show.
 pub async fn state_of(
     State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
+    let user_id = crate::auth::acting_user(&state, auth.as_ref().map(|Extension(info)| info))
+        .await
+        .ok();
     let now = now_seconds();
     let unlocked = match trading_cookie(&headers) {
-        Some(token) => token_seen(&state, &token)
+        Some(token) => token_seen(&state, user_id, &token)
             .await?
             .is_some_and(|seen| now - seen <= state.trading_idle()),
         None => false,
@@ -423,7 +452,7 @@ pub async fn require_trading(
         return forbidden("locked", "trading is locked").into_response();
     };
     let now = now_seconds();
-    match token_seen(&state, &token).await {
+    match token_seen(&state, auth.user_id(), &token).await {
         Ok(Some(seen)) if now - seen <= state.trading_idle() => {}
         Ok(_) => return forbidden("locked", "trading is locked").into_response(),
         Err(error) => return error.into_response(),
@@ -449,11 +478,15 @@ pub async fn require_trading(
         }
         Err(error) => return error.into_response(),
     }
-    if let Err(error) = sqlx::query("UPDATE unlock_tokens SET seen_at = ? WHERE token = ?")
-        .bind(now)
-        .bind(&token)
-        .execute(&state.pool)
-        .await
+    if let Err(error) = sqlx::query(
+        "UPDATE unlock_tokens SET seen_at = ? WHERE token = ? AND (? IS NULL OR user_id = ?)",
+    )
+    .bind(now)
+    .bind(&token)
+    .bind(auth.user_id())
+    .bind(auth.user_id())
+    .execute(&state.pool)
+    .await
     {
         return ApiError::internal(error).into_response();
     }

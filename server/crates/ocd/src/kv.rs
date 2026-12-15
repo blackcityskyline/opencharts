@@ -27,6 +27,11 @@ fn admin_key(key: &str) -> bool {
     key == "oc_watch" || key == "oc_proxy"
 }
 
+/// The user a kv handler acts for (69.3), via `auth::acting_user`.
+async fn handler_user(state: &AppState, auth: Option<&AuthInfo>) -> Result<i64, ApiError> {
+    crate::auth::acting_user(state, auth).await
+}
+
 /// A bearer token may not write an admin key; a cookie session and an
 /// open-network client keep the access they had.
 fn refuse_token(auth: Option<&AuthInfo>, key: &str) -> Result<(), ApiError> {
@@ -81,12 +86,15 @@ pub struct DeleteBody {
 pub async fn list(
     State(state): State<AppState>,
     Query(query): Query<ListQuery>,
+    auth: Option<Extension<AuthInfo>>,
 ) -> Result<Json<Vec<KeyMeta>>, ApiError> {
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
     let rows: Vec<(String, i64, i64)> = sqlx::query_as(
         "SELECT key, rev, updated_at FROM kv
-         WHERE deleted = 0 AND substr(key, 1, length(?)) = ?
+         WHERE user_id = ? AND deleted = 0 AND substr(key, 1, length(?)) = ?
          ORDER BY key",
     )
+    .bind(user_id)
     .bind(&query.prefix)
     .bind(&query.prefix)
     .fetch_all(&state.pool)
@@ -104,25 +112,53 @@ pub async fn list(
 }
 
 /// The stored value of one key, for the server's own reads (sessions, 38.4).
-pub async fn get_value(pool: &SqlitePool, key: &str) -> Result<Option<String>, sqlx::Error> {
-    let row: Option<(String,)> =
-        sqlx::query_as("SELECT value FROM kv WHERE key = ? AND deleted = 0")
+///
+/// `Some(user_id)` is a strict scope. `None` is the owner's rows plus legacy
+/// rows no `user_id` was ever stamped on — the server's own settings read
+/// (proxy, sessions, capture) and test seeds written before 69.3. Handlers
+/// always pass their resolved user.
+pub async fn get_value(
+    pool: &SqlitePool,
+    user_id: Option<i64>,
+    key: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    let row: Option<(String,)> = match user_id {
+        Some(user_id) => {
+            sqlx::query_as("SELECT value FROM kv WHERE user_id = ? AND key = ? AND deleted = 0")
+                .bind(user_id)
+                .bind(key)
+                .fetch_optional(pool)
+                .await?
+        }
+        None => {
+            let owner = crate::users::owner_id_by_name(pool, &crate::sources::owner()).await?;
+            sqlx::query_as(
+                "SELECT value FROM kv WHERE key = ? AND deleted = 0 \
+                 AND (user_id IS NULL OR user_id = ?)",
+            )
             .bind(key)
+            .bind(owner)
             .fetch_optional(pool)
-            .await?;
+            .await?
+        }
+    };
     Ok(row.map(|(value,)| value))
 }
 
 pub async fn get(
     State(state): State<AppState>,
     Path(key): Path<String>,
+    auth: Option<Extension<AuthInfo>>,
 ) -> Result<Json<KeyValue>, ApiError> {
-    let row: Option<(String, i64, i64)> =
-        sqlx::query_as("SELECT value, rev, updated_at FROM kv WHERE key = ? AND deleted = 0")
-            .bind(&key)
-            .fetch_optional(&state.pool)
-            .await
-            .map_err(ApiError::internal)?;
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let row: Option<(String, i64, i64)> = sqlx::query_as(
+        "SELECT value, rev, updated_at FROM kv WHERE user_id = ? AND key = ? AND deleted = 0",
+    )
+    .bind(user_id)
+    .bind(&key)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
     let (value, rev, updated_at) = row.ok_or_else(not_found)?;
     Ok(Json(KeyValue {
         key,
@@ -139,6 +175,7 @@ pub async fn put(
     payload: Result<Json<PutBody>, JsonRejection>,
 ) -> Result<Response, ApiError> {
     refuse_token(auth.as_ref().map(|Extension(info)| info), &key)?;
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
     let Json(body) = payload.map_err(|_| {
         ApiError::new(
             StatusCode::BAD_REQUEST,
@@ -150,12 +187,14 @@ pub async fn put(
     let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
 
     // A tombstone still carries its rev, so a recreate continues from there.
-    let current: Option<(String, i64, i64, bool)> =
-        sqlx::query_as("SELECT value, rev, updated_at, deleted FROM kv WHERE key = ?")
-            .bind(&key)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(ApiError::internal)?;
+    let current: Option<(String, i64, i64, bool)> = sqlx::query_as(
+        "SELECT value, rev, updated_at, deleted FROM kv WHERE user_id = ? AND key = ?",
+    )
+    .bind(user_id)
+    .bind(&key)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(ApiError::internal)?;
 
     let rev = match current {
         Some((value, rev, updated_at, deleted)) => {
@@ -169,11 +208,13 @@ pub async fn put(
                 });
             }
             sqlx::query(
-                "UPDATE kv SET value = ?, rev = ?, updated_at = ?, deleted = 0 WHERE key = ?",
+                "UPDATE kv SET value = ?, rev = ?, updated_at = ?, deleted = 0 \
+                 WHERE user_id = ? AND key = ?",
             )
             .bind(&body.value)
             .bind(rev + 1)
             .bind(now)
+            .bind(user_id)
             .bind(&key)
             .execute(&mut *tx)
             .await
@@ -184,13 +225,16 @@ pub async fn put(
             if body.base_rev.is_some() {
                 return Ok(conflict_missing(&key));
             }
-            sqlx::query("INSERT INTO kv (key, value, rev, updated_at) VALUES (?, ?, 1, ?)")
-                .bind(&key)
-                .bind(&body.value)
-                .bind(now)
-                .execute(&mut *tx)
-                .await
-                .map_err(ApiError::internal)?;
+            sqlx::query(
+                "INSERT INTO kv (user_id, key, value, rev, updated_at) VALUES (?, ?, ?, 1, ?)",
+            )
+            .bind(user_id)
+            .bind(&key)
+            .bind(&body.value)
+            .bind(now)
+            .execute(&mut *tx)
+            .await
+            .map_err(ApiError::internal)?;
             1
         }
     };
@@ -206,6 +250,7 @@ pub async fn put(
     state.announce(ServerEvent::Kv {
         key: key.clone(),
         rev,
+        user_id,
     });
     Ok(Json(json!({ "rev": rev })).into_response())
 }
@@ -217,16 +262,19 @@ pub async fn delete(
     payload: Option<Json<DeleteBody>>,
 ) -> Result<Response, ApiError> {
     refuse_token(auth.as_ref().map(|Extension(info)| info), &key)?;
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
     let base_rev = payload.and_then(|Json(body)| body.base_rev);
     let now = now_seconds();
     let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
 
-    let current: Option<(String, i64, i64)> =
-        sqlx::query_as("SELECT value, rev, updated_at FROM kv WHERE key = ? AND deleted = 0")
-            .bind(&key)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(ApiError::internal)?;
+    let current: Option<(String, i64, i64)> = sqlx::query_as(
+        "SELECT value, rev, updated_at FROM kv WHERE user_id = ? AND key = ? AND deleted = 0",
+    )
+    .bind(user_id)
+    .bind(&key)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(ApiError::internal)?;
     let Some((value, rev, updated_at)) = current else {
         return Err(not_found());
     };
@@ -235,13 +283,17 @@ pub async fn delete(
     }
 
     let next = rev + 1;
-    sqlx::query("UPDATE kv SET value = '', rev = ?, updated_at = ?, deleted = 1 WHERE key = ?")
-        .bind(next)
-        .bind(now)
-        .bind(&key)
-        .execute(&mut *tx)
-        .await
-        .map_err(ApiError::internal)?;
+    sqlx::query(
+        "UPDATE kv SET value = '', rev = ?, updated_at = ?, deleted = 1 \
+         WHERE user_id = ? AND key = ?",
+    )
+    .bind(next)
+    .bind(now)
+    .bind(user_id)
+    .bind(&key)
+    .execute(&mut *tx)
+    .await
+    .map_err(ApiError::internal)?;
     tx.commit().await.map_err(ApiError::internal)?;
 
     // A deleted strategy row or alert drawing is still a change to the
@@ -252,7 +304,11 @@ pub async fn delete(
         state.resource_changed(crate::mcp_resources::ALERTS_URI);
     }
     // The tombstone's rev is the new base for anyone recreating the key.
-    state.announce(ServerEvent::Kv { key, rev: next });
+    state.announce(ServerEvent::Kv {
+        key,
+        rev: next,
+        user_id,
+    });
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

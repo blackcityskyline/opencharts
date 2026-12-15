@@ -99,30 +99,43 @@ async fn target() -> (std::net::SocketAddr, Arc<AtomicUsize>) {
 async fn state() -> AppState {
     let pool = db::open_memory().await.expect("db");
     let store = Arc::new(SecretStore::for_tests([13_u8; 32], pool.clone()));
+    // 69.3: rows are scoped per user; the seeded owner owns the fixtures.
+    ocd::users::ensure_owner(&pool, "owner")
+        .await
+        .expect("owner");
     AppState::new(pool, "secret").with_secrets(Some(store))
+}
+
+async fn owner_id(state: &AppState) -> i64 {
+    sqlx::query_scalar("SELECT id FROM users WHERE name = 'owner'")
+        .fetch_one(&state.pool)
+        .await
+        .expect("owner id")
 }
 
 /// A proxy row plus a source row that points at it. Returns `(proxy id, source id)`.
 async fn attached(state: &AppState, proxy: std::net::SocketAddr, choice: &str) -> String {
     let proxy_id = "pxy-test";
     sqlx::query(
-        "INSERT INTO proxies (id, owner, name, kind, host, port, username, password_ref, created_at) \
-         VALUES (?, 'owner', 'test', 'http', ?, ?, '', NULL, 1)",
+        "INSERT INTO proxies (id, owner, name, kind, host, port, username, password_ref, created_at, user_id) \
+         VALUES (?, 'owner', 'test', 'http', ?, ?, '', NULL, 1, ?)",
     )
     .bind(proxy_id)
     .bind(proxy.ip().to_string())
     .bind(i64::from(proxy.port()))
+    .bind(owner_id(state).await)
     .execute(&state.pool)
     .await
     .expect("proxy row");
     let source_id = "src-test";
     sqlx::query(
         "INSERT INTO sources (id, owner, kind, label, environment, enabled, secret_id, status, \
-         symbols, proxy_id, created_at, updated_at) VALUES (?, 'owner', 'oanda', 'test', '', 1, \
-         NULL, 'new', '[]', ?, 1, 1)",
+         symbols, proxy_id, created_at, updated_at, user_id) VALUES (?, 'owner', 'oanda', 'test', '', 1, \
+         NULL, 'new', '[]', ?, 1, 1, ?)",
     )
     .bind(source_id)
     .bind(choice)
+    .bind(owner_id(state).await)
     .execute(&state.pool)
     .await
     .expect("source row");
@@ -131,8 +144,9 @@ async fn attached(state: &AppState, proxy: std::net::SocketAddr, choice: &str) -
 
 async fn set_default(state: &AppState, default: &str, no_proxy: &str) {
     sqlx::query(
-        "INSERT OR REPLACE INTO kv (key, value, rev, updated_at, deleted) VALUES (?, ?, 1, 1, 0)",
+        "INSERT OR REPLACE INTO kv (user_id, key, value, rev, updated_at, deleted) VALUES (?, ?, ?, 1, 1, 0)",
     )
+    .bind(owner_id(state).await)
     .bind(net::SETTINGS_KEY)
     .bind(json!({ "default": default, "noProxy": no_proxy }).to_string())
     .execute(&state.pool)
@@ -180,22 +194,27 @@ async fn an_http_proxy_login_reaches_the_proxy_as_a_header() {
     let (proxy, seen) = fake_proxy().await;
     let (host, hits) = target().await;
     let store = state.secrets().expect("secret store");
-    let reference = store.put("s3cret").await.expect("password");
+    let reference = store
+        .put(Some(owner_id(&state).await), "s3cret")
+        .await
+        .expect("password");
     sqlx::query(
-        "INSERT INTO proxies (id, owner, name, kind, host, port, username, password_ref, created_at) \
-         VALUES ('pxy-auth', 'owner', 'auth', 'http', ?, ?, 'terminal', ?, 1)",
+        "INSERT INTO proxies (id, owner, name, kind, host, port, username, password_ref, created_at, user_id) \
+         VALUES ('pxy-auth', 'owner', 'auth', 'http', ?, ?, 'terminal', ?, 1, ?)",
     )
     .bind(proxy.ip().to_string())
     .bind(i64::from(proxy.port()))
     .bind(&reference)
+    .bind(owner_id(&state).await)
     .execute(&state.pool)
     .await
     .expect("proxy row");
     sqlx::query(
         "INSERT INTO sources (id, owner, kind, label, environment, enabled, secret_id, status, \
-         symbols, proxy_id, created_at, updated_at) VALUES ('src-auth', 'owner', 'oanda', 'auth', \
-         '', 1, NULL, 'new', '[]', 'pxy-auth', 1, 1)",
+         symbols, proxy_id, created_at, updated_at, user_id) VALUES ('src-auth', 'owner', 'oanda', 'auth', \
+         '', 1, NULL, 'new', '[]', 'pxy-auth', 1, 1, ?)",
     )
+    .bind(owner_id(&state).await)
     .execute(&state.pool)
     .await
     .expect("source row");
@@ -322,9 +341,10 @@ async fn an_account_route_reads_from_its_own_row() {
     attached(&state, proxy, "pxy-test").await;
     set_default(&state, net::DIRECT, "").await;
     sqlx::query(
-        "INSERT INTO accounts (id, label, platform, mode, created_at, proxy_id) \
-         VALUES ('acc-1', 'acc', 'ctrader', 'demo', 1, 'pxy-test')",
+        "INSERT INTO accounts (id, label, platform, mode, created_at, proxy_id, user_id) \
+         VALUES ('acc-1', 'acc', 'ctrader', 'demo', 1, 'pxy-test', ?)",
     )
+    .bind(owner_id(&state).await)
     .execute(&state.pool)
     .await
     .expect("account row");
@@ -361,8 +381,10 @@ async fn a_corrupt_default_is_broken_not_direct() {
     let state = state().await;
     let (host, hits) = target().await;
     sqlx::query(
-        "INSERT OR REPLACE INTO kv (key, value, rev, updated_at, deleted) VALUES (?, '{', 1, 1, 0)",
+        "INSERT OR REPLACE INTO kv (user_id, key, value, rev, updated_at, deleted) \
+         VALUES (?, ?, '{', 1, 1, 0)",
     )
+    .bind(owner_id(&state).await)
     .bind(net::SETTINGS_KEY)
     .execute(&state.pool)
     .await

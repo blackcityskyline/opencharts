@@ -56,8 +56,9 @@ async fn refuse_call(
     error: ApiError,
 ) -> Response {
     let (code, _, _) = error.parts();
-    if let Err(write) = audit::record(
+    if let Err(write) = audit::record_for(
         &state.pool,
+        token.user_id,
         &crate::agents::actor(&token.id),
         "api.call",
         None,
@@ -116,6 +117,8 @@ pub(crate) struct TokenRow {
     pub(crate) daily_quota: i64,
     calls_day: Option<String>,
     calls_today: i64,
+    /// 69.3: the user who minted (and owns) this token.
+    pub(crate) user_id: Option<i64>,
 }
 
 impl TokenRow {
@@ -145,9 +148,10 @@ type Row = (
     i64,
     Option<String>,
     i64,
+    Option<i64>,
 );
 
-const COLUMNS: &str = "id, label, prefix, scopes, max_lots, symbols, created_at, last_used_at,      max_lab_accounts, kind, allowed_accounts, rate_limit_per_minute, daily_quota, calls_day,      calls_today";
+const COLUMNS: &str = "id, label, prefix, scopes, max_lots, symbols, created_at, last_used_at, max_lab_accounts, kind, allowed_accounts, rate_limit_per_minute, daily_quota, calls_day, calls_today, user_id";
 
 /// 51.6: the row of a bearer token already admitted by `require`, so a
 /// trading route can read its `agent_modes` row.
@@ -178,6 +182,7 @@ fn row_of(row: Row) -> TokenRow {
         daily_quota: row.12,
         calls_day: row.13,
         calls_today: row.14,
+        user_id: row.15,
     }
 }
 
@@ -282,15 +287,22 @@ pub(crate) async fn session_only(auth: Option<&AuthInfo>) -> Result<(), ApiError
     }
 }
 
+/// The session user managing tokens (69.3): his tokens, and no one else's.
+async fn manager_user(state: &AppState, auth: Option<&AuthInfo>) -> Result<i64, ApiError> {
+    crate::auth::acting_user(state, auth).await
+}
+
 /// `GET /api/api-tokens`: metadata only, never the value or its hash.
 pub async fn list(
     State(state): State<AppState>,
     auth: Option<Extension<AuthInfo>>,
 ) -> Result<Json<Vec<TokenView>>, ApiError> {
     session_only(auth.as_ref().map(|Extension(info)| info)).await?;
+    let user_id = manager_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
     let rows: Vec<Row> = sqlx::query_as(&format!(
-        "SELECT {COLUMNS} FROM api_tokens ORDER BY created_at, id"
+        "SELECT {COLUMNS} FROM api_tokens WHERE user_id = ? ORDER BY created_at, id"
     ))
+    .bind(user_id)
     .fetch_all(&state.pool)
     .await
     .map_err(ApiError::internal)?;
@@ -317,7 +329,8 @@ pub async fn create(
 ) -> Result<Json<Value>, ApiError> {
     let auth = auth.as_ref().map(|Extension(info)| info);
     session_only(auth).await?;
-    if !trading::is_unlocked(&state, &headers).await? {
+    let user_id = manager_user(&state, auth).await?;
+    if !trading::is_unlocked(&state, auth.and_then(AuthInfo::user_id), &headers).await? {
         return Err(forbidden(
             "locked",
             "unlock trading before creating an API token",
@@ -360,8 +373,9 @@ pub async fn create(
         // 51.5: only a configured account can be handed to another agent; a
         // lab account belongs to its own token and is never listable here.
         let owner: Option<Option<String>> =
-            sqlx::query_scalar("SELECT lab_owner FROM accounts WHERE id = ?")
+            sqlx::query_scalar("SELECT lab_owner FROM accounts WHERE id = ? AND user_id = ?")
                 .bind(id)
+                .bind(user_id)
                 .fetch_optional(&state.pool)
                 .await
                 .map_err(ApiError::internal)?;
@@ -413,12 +427,14 @@ pub async fn create(
     }
     if mode == "auto" {
         for id in &accounts {
-            let row: Option<(String, Option<String>)> =
-                sqlx::query_as("SELECT platform, secret_id FROM accounts WHERE id = ?")
-                    .bind(id)
-                    .fetch_optional(&state.pool)
-                    .await
-                    .map_err(ApiError::internal)?;
+            let row: Option<(String, Option<String>)> = sqlx::query_as(
+                "SELECT platform, secret_id FROM accounts WHERE id = ? AND user_id = ?",
+            )
+            .bind(id)
+            .bind(user_id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
             let Some((platform, secret)) = row else {
                 return Err(bad(format!("unknown account {id:?}")));
             };
@@ -440,8 +456,8 @@ pub async fn create(
     let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
     sqlx::query(
         "INSERT INTO api_tokens (id, label, prefix, hash, scopes, max_lots, symbols, created_at, \
-         kind, allowed_accounts, rate_limit_per_minute, daily_quota) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         kind, allowed_accounts, rate_limit_per_minute, daily_quota, user_id) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(body.label.trim())
@@ -455,6 +471,7 @@ pub async fn create(
     .bind(serde_json::to_string(&accounts).expect("accounts serialise"))
     .bind(rate_limit_per_minute)
     .bind(daily_quota)
+    .bind(user_id)
     .execute(&mut *tx)
     .await
     .map_err(ApiError::internal)?;
@@ -464,7 +481,7 @@ pub async fn create(
             sqlx::query(
                 "INSERT INTO agent_modes (token_id, account_id, mode, max_lots_per_order, \
                  max_open_lots, symbols, max_loss_per_day, max_orders_per_hour, created_at, \
-                 updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 updated_at, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&id)
             .bind(account)
@@ -476,6 +493,7 @@ pub async fn create(
             .bind(body.max_orders_per_hour)
             .bind(now_seconds())
             .bind(now_seconds())
+            .bind(user_id)
             .execute(&mut *tx)
             .await
             .map_err(ApiError::internal)?;
@@ -483,8 +501,9 @@ pub async fn create(
     }
     tx.commit().await.map_err(ApiError::internal)?;
 
-    if let Err(error) = audit::record(
+    if let Err(error) = audit::record_for(
         &state.pool,
+        auth.and_then(|info| info.user_id()),
         &audit::actor(auth),
         "token.create",
         None,
@@ -535,8 +554,10 @@ pub async fn revoke(
 ) -> Result<Json<Value>, ApiError> {
     let auth = auth.as_ref().map(|Extension(info)| info);
     session_only(auth).await?;
-    let result = sqlx::query("DELETE FROM api_tokens WHERE id = ?")
+    let user_id = manager_user(&state, auth).await?;
+    let result = sqlx::query("DELETE FROM api_tokens WHERE id = ? AND user_id = ?")
         .bind(&id)
+        .bind(user_id)
         .execute(&state.pool)
         .await
         .map_err(ApiError::internal)?;
@@ -560,8 +581,9 @@ pub async fn revoke(
             .await
             .map_err(ApiError::internal)?;
     }
-    if let Err(error) = audit::record(
+    if let Err(error) = audit::record_for(
         &state.pool,
+        auth.and_then(|info| info.user_id()),
         &audit::actor(auth),
         "token.revoke",
         None,
@@ -700,10 +722,11 @@ pub async fn require(State(state): State<AppState>, mut request: Request, next: 
         )
         .into_response();
     }
-    // The audit trail names the agent, not just "token" (51.5).
+    // The audit trail names the agent, not just "token" (51.5). The token's
+    // owner rides along (69.3): scoped queries act for him, not for a global.
     request
         .extensions_mut()
-        .insert(AuthInfo::api_token_named(token.id.clone()));
+        .insert(AuthInfo::api_token_named(token.id.clone()).with_user_id(token.user_id));
     // 51.12: every admitted call takes one slot of the token's per-minute
     // limit and daily quota, whichever REST route it is. Before this, only the
     // MCP surface counted.
@@ -783,8 +806,9 @@ pub async fn require(State(state): State<AppState>, mut request: Request, next: 
     }
     let response = next.run(request).await;
     // One row per admitted call, with the status the route returned (51.12).
-    if let Err(error) = audit::record(
+    if let Err(error) = audit::record_for(
         &state.pool,
+        token.user_id,
         &actor,
         "api.call",
         None,

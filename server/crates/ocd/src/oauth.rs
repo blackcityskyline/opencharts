@@ -165,10 +165,14 @@ pub struct StartQuery {
 /// exact redirect URI the owner must register.
 pub async fn start(
     State(state): State<AppState>,
+    auth: Option<axum::Extension<crate::auth::AuthInfo>>,
     headers: HeaderMap,
     Query(query): Query<StartQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let account = accounts::ctrader_account(&state.pool, &query.account).await?;
+    // 69.3: another user's account never starts a flow here.
+    let user_id =
+        crate::auth::acting_user(&state, auth.as_ref().map(|axum::Extension(info)| info)).await?;
+    let account = accounts::ctrader_account(&state.pool, Some(user_id), &query.account).await?;
     let fields = accounts::credential_fields(&state, &account)
         .await
         .ok_or_else(|| bad("this account has no stored cTrader client id"))?;
@@ -205,9 +209,12 @@ pub struct CallbackQuery {
 /// the pair. A browser lands here, so the answer is a page, not JSON.
 pub async fn callback(
     State(state): State<AppState>,
+    auth: Option<axum::Extension<crate::auth::AuthInfo>>,
     headers: HeaderMap,
     Query(query): Query<CallbackQuery>,
 ) -> Result<Response, ApiError> {
+    let user_id =
+        crate::auth::acting_user(&state, auth.as_ref().map(|axum::Extension(info)| info)).await?;
     if !query.error.trim().is_empty() {
         return Err(bad(format!(
             "cTrader refused the authorisation: {}",
@@ -221,7 +228,7 @@ pub async fn callback(
     if query.code.trim().is_empty() {
         return Err(bad("cTrader answered no code"));
     }
-    let account = accounts::ctrader_account(&state.pool, &account_id).await?;
+    let account = accounts::ctrader_account(&state.pool, Some(user_id), &account_id).await?;
     let fields = accounts::credential_fields(&state, &account)
         .await
         .ok_or_else(|| bad("the account has no stored cTrader client id"))?;
@@ -250,7 +257,7 @@ pub async fn callback(
     if let Some(expires_at) = exchanged.expires_at {
         fields.insert("expires_at".to_owned(), json!(expires_at));
     }
-    accounts::store_fields(&state, &account_id, fields).await?;
+    accounts::store_fields(&state, account.user_id, &account_id, fields).await?;
 
     Ok(Html(
         "<!doctype html><meta charset=\"utf-8\"><title>cTrader authorised</title>\

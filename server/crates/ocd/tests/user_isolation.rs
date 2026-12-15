@@ -1,0 +1,352 @@
+//! Design test 1 in docs/design/ACCOUNTS.md (ROADMAP 69.3): a second user
+//! cannot read or write the first one's rows on any route. The first user's
+//! rows carry a marker; the second walks every GET route in the 51.12 table
+//! and the marker must not appear, and writes that name the first user's
+//! rows must refuse without touching them.
+
+use std::net::SocketAddr;
+
+use axum::{
+    body::{to_bytes, Body},
+    extract::ConnectInfo,
+    http::{header, Method, Request, StatusCode},
+    response::Response,
+};
+use ocd::{app, db, openapi, AppState};
+use serde_json::{json, Value};
+use sqlx::SqlitePool;
+use tower::ServiceExt;
+
+const MARKER: &str = "USER1SECRET7f3a";
+
+fn request(method: Method, uri: &str, body: Option<Value>, token: Option<&str>) -> Request<Body> {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if body.is_some() {
+        builder = builder.header(header::CONTENT_TYPE, "application/json");
+    }
+    if let Some(token) = token {
+        builder = builder.header(header::COOKIE, format!("ocd_session={token}"));
+    }
+    let body = body.map_or_else(Body::empty, |value| Body::from(value.to_string()));
+    let mut request = builder.body(body).expect("request");
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
+    request
+}
+
+async fn call(state: &AppState, request: Request<Body>) -> Response {
+    app(state.clone()).oneshot(request).await.expect("router")
+}
+
+async fn text(response: Response) -> String {
+    let bytes = to_bytes(response.into_body(), 16 * 1024 * 1024)
+        .await
+        .expect("body");
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+async fn login(state: &AppState, name: &str, password: &str) -> String {
+    let response = call(
+        state,
+        request(
+            Method::POST,
+            "/api/login",
+            Some(json!({ "name": name, "password": password })),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "login as {name}: {}",
+        text(response).await
+    );
+    response
+        .headers()
+        .get(header::SET_COOKIE)
+        .expect("set-cookie")
+        .to_str()
+        .expect("ascii")
+        .split(';')
+        .next()
+        .expect("cookie pair")
+        .strip_prefix("ocd_session=")
+        .expect("cookie name")
+        .to_owned()
+}
+
+async fn seed_owner_rows(pool: &SqlitePool, owner_id: i64) {
+    sqlx::query(
+        "INSERT INTO accounts (id, label, platform, mode, created_at, user_id) \
+         VALUES ('acc1', ?, 'paper', 'demo', 1, ?)",
+    )
+    .bind(MARKER)
+    .bind(owner_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO sources (id, owner, kind, label, environment, enabled, status, \
+         created_at, updated_at, user_id) VALUES ('src1', 'owner', 'oanda', ?, '', 0, 'new', 1, 1, ?)",
+    )
+    .bind(MARKER)
+    .bind(owner_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO trades (id, symbol, side, opened_at, status, setup, tick_size, \
+         lots_total, entry_avg, source, created_at, updated_at, user_id) \
+         VALUES ('trade1', 'EURUSD', 'buy', 1, 'open', ?, '0.00001', 0.1, 110000, 'manual', 1, 1, ?)",
+    )
+    .bind(MARKER)
+    .bind(owner_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO alert_events (drawing_id, symbol, kind, price, ts, message, user_id) \
+         VALUES ('d1', 'EURUSD', 'cross', 1.1, 1, ?, ?)",
+    )
+    .bind(MARKER)
+    .bind(owner_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO api_tokens (id, label, prefix, hash, scopes, created_at, user_id) \
+         VALUES ('tok1', ?, 'ocd_x', 'h1', '[\"read\"]', 1, ?)",
+    )
+    .bind(MARKER)
+    .bind(owner_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO saved_queries (name, description, query, created_at, updated_at, user_id) \
+         VALUES ('q1', ?, '{}', 1, 1, ?)",
+    )
+    .bind(MARKER)
+    .bind(owner_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO named_metrics (name, description, metric, unit, aggregates, created_at, updated_at, user_id) \
+         VALUES ('m1', ?, 'range', 'price', '[]', 1, 1, ?)",
+    )
+    .bind(MARKER)
+    .bind(owner_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO tags (id, name, color, user_id) VALUES ('tag1', ?, NULL, ?)")
+        .bind(MARKER)
+        .bind(owner_id)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO audit (ts, actor, action, detail_json, result, user_id) \
+         VALUES (1, 'owner', 'journal.delete', ?, 'ok', ?)",
+    )
+    .bind(format!("{{\"note\":\"{MARKER}\"}}"))
+    .bind(owner_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO proxies (id, owner, name, kind, host, port, username, password_ref, \
+         created_at, user_id) VALUES ('pxy1', 'owner', ?, 'http', '127.0.0.1', 8080, '', NULL, 1, ?)",
+    )
+    .bind(MARKER)
+    .bind(owner_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO cost_profiles (id, owner, name, notes, created_at, user_id) \
+         VALUES ('cst1', 'owner', ?, '', 1, ?)",
+    )
+    .bind(MARKER)
+    .bind(owner_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO order_drafts (id, token_id, account_id, symbol, side, kind, lots, created_at, \
+         expires_at, state, note, user_id) VALUES ('dft1', 'tok1', 'acc1', 'EURUSD', 'buy', \
+         'market', 0.1, 1, 9999999999, 'open', ?, ?)",
+    )
+    .bind(MARKER)
+    .bind(owner_id)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn second_user_sees_none_of_the_first_users_rows_on_any_route() {
+    let pool = db::open_memory().await.unwrap();
+    let state = AppState::new(pool.clone(), "secret");
+    let owner_token = login(&state, "owner", "secret").await;
+    let (owner_id,): (i64,) = sqlx::query_as("SELECT id FROM users WHERE name = 'owner'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let second_id = ocd::users::create_user(&pool, "second", "pw2")
+        .await
+        .expect("second user");
+
+    seed_owner_rows(&pool, owner_id).await;
+    // A kv row of the owner's, written through the API like the terminal does.
+    let put = call(
+        &state,
+        request(
+            Method::PUT,
+            "/api/kv/oc_drawings_EURUSD",
+            Some(json!({ "value": MARKER })),
+            Some(&owner_token),
+        ),
+    )
+    .await;
+    assert_eq!(
+        put.status(),
+        StatusCode::OK,
+        "owner kv put: {}",
+        text(put).await
+    );
+
+    let second_token = login(&state, "second", "pw2").await;
+
+    // The walk: every GET route in the 51.12 table, as the second user.
+    let mut checked = 0;
+    for route in openapi::protected_routes() {
+        if route.method != Method::GET {
+            continue;
+        }
+        let mut path = route.path.to_owned();
+        while let Some(open) = path.find('{') {
+            let close = path.find('}').expect("balanced braces");
+            path.replace_range(open..=close, "nope");
+        }
+        let uri = format!("/api{path}?symbol=EURUSD&tf=1m&from=0&to=9999999999&limit=5");
+        let response = call(
+            &state,
+            request(Method::GET, &uri, None, Some(&second_token)),
+        )
+        .await;
+        let status = response.status();
+        let body = text(response).await;
+        assert_ne!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "second user's session refused by {}",
+            route.path
+        );
+        assert!(
+            !body.contains(MARKER),
+            "second user read the first user's marker via {}: {body}",
+            route.path
+        );
+        checked += 1;
+    }
+    assert!(checked >= 20, "the walk covered only {checked} GET routes");
+
+    // Writes naming the first user's rows refuse, and change nothing.
+    let write = call(
+        &state,
+        request(
+            Method::PUT,
+            "/api/kv/oc_drawings_EURUSD",
+            Some(json!({ "value": "USER2VALUE" })),
+            Some(&second_token),
+        ),
+    )
+    .await;
+    assert_eq!(write.status(), StatusCode::OK);
+    let owner_view = call(
+        &state,
+        request(
+            Method::GET,
+            "/api/kv/oc_drawings_EURUSD",
+            None,
+            Some(&owner_token),
+        ),
+    )
+    .await;
+    assert_eq!(owner_view.status(), StatusCode::OK);
+    let owner_body = text(owner_view).await;
+    assert!(
+        owner_body.contains(MARKER) && !owner_body.contains("USER2VALUE"),
+        "second user's kv write landed on the first user's row: {owner_body}"
+    );
+
+    for (method, uri, body) in [
+        (Method::GET, "/api/journal/trades/trade1", None),
+        (
+            Method::PATCH,
+            "/api/journal/trades/trade1",
+            Some(json!({ "starred": true })),
+        ),
+        (Method::GET, "/api/accounts/acc1", None),
+        (Method::DELETE, "/api/accounts/acc1", None),
+        (Method::DELETE, "/api/sources/src1", None),
+        (
+            Method::PATCH,
+            "/api/proxies/pxy1",
+            Some(json!({ "name": "renamed by the second user" })),
+        ),
+        (Method::DELETE, "/api/proxies/pxy1", None),
+        (Method::DELETE, "/api/api-tokens/tok1", None),
+    ] {
+        let response = call(
+            &state,
+            request(method.clone(), uri, body, Some(&second_token)),
+        )
+        .await;
+        assert_eq!(
+            response.status(),
+            StatusCode::NOT_FOUND,
+            "{method} {uri} reached the first user's row"
+        );
+    }
+
+    // A confirm names the first user's draft: the PIN gate answers first
+    // (403, his session never unlocked), and either way nothing executes.
+    let confirm = call(
+        &state,
+        request(
+            Method::POST,
+            "/api/trading/drafts/dft1/confirm",
+            None,
+            Some(&second_token),
+        ),
+    )
+    .await;
+    assert!(
+        matches!(
+            confirm.status(),
+            StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+        ),
+        "confirm status {}",
+        confirm.status()
+    );
+    let (draft_state,): (String,) =
+        sqlx::query_as("SELECT state FROM order_drafts WHERE id = 'dft1'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(draft_state, "open");
+
+    // The second user's own rows exist under his id, and only his.
+    let (owned,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM kv WHERE key = 'oc_drawings_EURUSD' AND user_id = ?")
+            .bind(second_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(owned, 1);
+}

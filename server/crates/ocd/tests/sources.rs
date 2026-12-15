@@ -105,6 +105,12 @@ async fn login(state: &AppState) -> String {
         .to_owned()
 }
 
+async fn owner_id(state: &AppState) -> i64 {
+    ocd::users::ensure_owner(&state.pool, &ocd::sources::owner())
+        .await
+        .expect("owner")
+}
+
 async fn state() -> (AppState, Arc<SecretStore>) {
     let pool = db::open_memory().await.expect("db");
     let store = Arc::new(SecretStore::for_tests([7_u8; 32], pool.clone()));
@@ -296,7 +302,11 @@ async fn no_response_log_or_audit_line_contains_a_field_value() {
         .expect("row");
     let secret_id = secret_id.expect("secret id").0;
     assert_eq!(
-        store.get(&secret_id).await.expect("get").expect("stored"),
+        store
+            .get(None, &secret_id)
+            .await
+            .expect("get")
+            .expect("stored"),
         json!({ "token": PLAINTEXT, "account": "101-004-1-001" }).to_string()
     );
 
@@ -369,7 +379,7 @@ async fn the_environment_import_happens_once() {
     };
     assert_eq!(sources::import_env(&state, env).await.expect("import"), 3);
 
-    let rows = sources::rows(&state.pool, &sources::owner())
+    let rows = sources::rows(&state.pool, owner_id(&state).await)
         .await
         .expect("rows");
     let labels: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
@@ -378,7 +388,7 @@ async fn the_environment_import_happens_once() {
     // A second start imports nothing: the marker is the gate, not the values.
     assert_eq!(sources::import_env(&state, env).await.expect("import"), 0);
     assert_eq!(
-        sources::rows(&state.pool, &sources::owner())
+        sources::rows(&state.pool, owner_id(&state).await)
             .await
             .expect("rows")
             .len(),
@@ -395,7 +405,7 @@ async fn the_environment_import_happens_once() {
         sources::import_env(&state, changed).await.expect("import"),
         0
     );
-    let oanda = sources::rows(&state.pool, &sources::owner())
+    let oanda = sources::rows(&state.pool, owner_id(&state).await)
         .await
         .expect("rows")
         .into_iter()
@@ -418,7 +428,7 @@ async fn without_a_master_key_the_environment_is_not_imported() {
         _ => None,
     };
     assert_eq!(sources::import_env(&state, env).await.expect("import"), 0);
-    assert!(sources::rows(&state.pool, &sources::owner())
+    assert!(sources::rows(&state.pool, owner_id(&state).await)
         .await
         .expect("rows")
         .is_empty());
@@ -501,7 +511,7 @@ async fn deleting_a_source_stops_its_feed_within_one_poll() {
     assert!(feeds.poll(&state, &config).await.is_empty());
     assert_eq!(feeds.running(), 0);
     assert_eq!(
-        sources::rows(&state.pool, &sources::owner())
+        sources::rows(&state.pool, owner_id(&state).await)
             .await
             .expect("rows")
             .len(),
@@ -673,7 +683,7 @@ async fn a_wrong_token_marks_the_row_and_stops_retrying() {
     let mut status = String::new();
     for _ in 0..40 {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        status = sources::rows(&state.pool, &sources::owner())
+        status = sources::rows(&state.pool, owner_id(&state).await)
             .await
             .expect("rows")
             .into_iter()
@@ -716,13 +726,27 @@ async fn two_owners_cannot_see_or_use_each_others_rows() {
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock")
         .as_secs() as i64;
-    for (id, owner, enabled, status) in [
-        ("alice-oanda", "alice", 1, "ok"),
-        ("bob-bybit", "bob", 0, "auth failed"),
+    // Direct inserts, not `ensure_owner`: that helper renames a lone row when
+    // the configured owner changes name, which is not creating a second user.
+    let alice_id: i64 =
+        sqlx::query_scalar("INSERT INTO users (name, created_at) VALUES ('alice', ?) RETURNING id")
+            .bind(now)
+            .fetch_one(&state.pool)
+            .await
+            .expect("alice user");
+    let bob_user: i64 =
+        sqlx::query_scalar("INSERT INTO users (name, created_at) VALUES ('bob', ?) RETURNING id")
+            .bind(now)
+            .fetch_one(&state.pool)
+            .await
+            .expect("bob user");
+    for (id, owner, user_id, enabled, status) in [
+        ("alice-oanda", "alice", alice_id, 1, "ok"),
+        ("bob-bybit", "bob", bob_user, 0, "auth failed"),
     ] {
         sqlx::query(
             "INSERT INTO sources (id, owner, kind, label, environment, enabled, secret_id, \
-             status, created_at, updated_at) VALUES (?, ?, ?, ?, '', ?, NULL, ?, ?, ?)",
+             status, created_at, updated_at, user_id) VALUES (?, ?, ?, ?, '', ?, NULL, ?, ?, ?, ?)",
         )
         .bind(id)
         .bind(owner)
@@ -732,28 +756,29 @@ async fn two_owners_cannot_see_or_use_each_others_rows() {
         .bind(status)
         .bind(now)
         .bind(now)
+        .bind(user_id)
         .execute(&state.pool)
         .await
         .expect("insert");
     }
 
-    let alice = sources::rows(&state.pool, "alice").await.expect("alice");
+    let alice = sources::rows(&state.pool, alice_id).await.expect("alice");
     assert_eq!(
         alice.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
         ["alice-oanda"]
     );
-    let bob = sources::rows(&state.pool, "bob").await.expect("bob");
+    let bob = sources::rows(&state.pool, bob_user).await.expect("bob");
     assert_eq!(
         bob.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
         ["bob-bybit"]
     );
     // A disabled row still shows to its owner; it is only absent from the feed.
-    assert!(sources::enabled(&state.pool, "bob")
+    assert!(sources::enabled(&state.pool, bob_user)
         .await
         .expect("bob")
         .is_empty());
     assert_eq!(
-        sources::enabled(&state.pool, "alice")
+        sources::enabled(&state.pool, alice_id)
             .await
             .expect("alice")
             .len(),
@@ -761,21 +786,21 @@ async fn two_owners_cannot_see_or_use_each_others_rows() {
     );
 
     // "Use" is a lookup by `(owner, id)`: bob's id does not resolve for alice.
-    assert!(sources::one(&state.pool, "alice", "bob-bybit")
+    assert!(sources::one(&state.pool, alice_id, "bob-bybit")
         .await
         .expect("lookup")
         .is_none());
-    assert!(sources::one(&state.pool, "bob", "bob-bybit")
+    assert!(sources::one(&state.pool, bob_user, "bob-bybit")
         .await
         .expect("lookup")
         .is_some());
 
     // Even a write keyed only by id is scoped: alice's status write cannot land
     // on bob's row.
-    sources::set_status(&state.pool, "alice", "bob-bybit", "ok")
+    sources::set_status(&state.pool, alice_id, "bob-bybit", "ok")
         .await
         .expect("status");
-    let status = sources::one(&state.pool, "bob", "bob-bybit")
+    let status = sources::one(&state.pool, bob_user, "bob-bybit")
         .await
         .expect("lookup")
         .expect("row")
@@ -848,7 +873,7 @@ async fn a_ctrader_source_is_named_by_its_label_not_by_a_broker() {
     .await;
     assert_eq!(status, StatusCode::OK, "{second}");
 
-    let rows = sources::rows(&state.pool, &sources::owner())
+    let rows = sources::rows(&state.pool, owner_id(&state).await)
         .await
         .expect("rows");
     let listed: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();

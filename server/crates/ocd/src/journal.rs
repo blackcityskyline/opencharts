@@ -104,14 +104,17 @@ impl JournalService {
     }
 
     async fn kv_json(&self, key: &str) -> Option<Value> {
-        let raw = crate::kv::get_value(&self.pool, key).await.ok().flatten()?;
+        let raw = crate::kv::get_value(&self.pool, None, key)
+            .await
+            .ok()
+            .flatten()?;
         serde_json::from_str(&raw).ok()
     }
 
     /// `trader_prefs`, or the first user-scoped copy when the unscoped key is
     /// empty. The chart preferences of 42.7 live there as JSON strings.
     async fn chart_prefs(&self) -> serde_json::Map<String, Value> {
-        let mut raw = crate::kv::get_value(&self.pool, "trader_prefs")
+        let mut raw = crate::kv::get_value(&self.pool, None, "trader_prefs")
             .await
             .ok()
             .flatten();
@@ -288,6 +291,29 @@ impl JournalService {
         Ok(written)
     }
 
+    /// The owner of an account row, for stamping new journal rows (69.3).
+    async fn account_user(&self, account: Option<&str>) -> Option<i64> {
+        let account = account?;
+        sqlx::query_scalar::<_, Option<i64>>("SELECT user_id FROM accounts WHERE id = ?")
+            .bind(account)
+            .fetch_optional(&self.pool)
+            .await
+            .ok()
+            .flatten()
+            .flatten()
+    }
+
+    /// The owner of a trade row.
+    async fn trade_user(&self, trade_id: &str) -> Option<i64> {
+        sqlx::query_scalar::<_, Option<i64>>("SELECT user_id FROM trades WHERE id = ?")
+            .bind(trade_id)
+            .fetch_optional(&self.pool)
+            .await
+            .ok()
+            .flatten()
+            .flatten()
+    }
+
     /// The trade row behind one broker position.
     async fn trade(&self, account: &str, external_ref: &str) -> Result<Option<TradeRow>, String> {
         let row = sqlx::query(
@@ -327,11 +353,12 @@ impl JournalService {
             .await
             .map_err(|error| error.to_string())?;
         let now = now_seconds();
+        let user_id = self.account_user(Some(account)).await;
         sqlx::query(
             "INSERT INTO trades (id, account_id, external_ref, symbol, side, opened_at, status, \
              tick_size, lots_total, entry_avg, gross, commission, swap, net, source, \
-             created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, 'open', ?, 0, 0, 0, 0, 0, 0, 'broker', ?, ?) \
+             created_at, updated_at, user_id) \
+             VALUES (?, ?, ?, ?, ?, ?, 'open', ?, 0, 0, 0, 0, 0, 0, 'broker', ?, ?, ?) \
              ON CONFLICT DO NOTHING",
         )
         .bind(&id)
@@ -346,6 +373,7 @@ impl JournalService {
         .bind(spec.tick_size.to_string())
         .bind(now)
         .bind(now)
+        .bind(user_id)
         .execute(&self.pool)
         .await
         .map_err(|error| error.to_string())?;
@@ -372,10 +400,11 @@ impl JournalService {
     ) -> Result<usize, String> {
         let spec = self.spec(symbol)?;
         let ticks = (fill.price / spec.tick_size).round() as i64;
+        let user_id = self.trade_user(trade_id).await;
         let inserted = sqlx::query(
             "INSERT INTO trade_fills (trade_id, ts, kind, side, price, lots, gross, \
-             commission, swap) \
-             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? \
+             commission, swap, user_id) \
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? \
              WHERE NOT EXISTS (SELECT 1 FROM trade_fills WHERE trade_id = ? AND ts = ? \
              AND kind = ?)",
         )
@@ -391,6 +420,7 @@ impl JournalService {
         .bind(fill.gross.unwrap_or(0.0))
         .bind(fill.commission)
         .bind(fill.swap)
+        .bind(user_id)
         .bind(trade_id)
         .bind(fill.ts)
         .bind(fill_kind_text(fill.kind))
@@ -525,6 +555,9 @@ pub struct ManualTrade {
     pub setup: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// 69.3: set by the handler/dispatcher, never by the client body.
+    #[serde(skip)]
+    pub user_id: Option<i64>,
 }
 
 fn one() -> f64 {
@@ -559,13 +592,22 @@ impl JournalService {
             .await
             .map_err(|error| error.to_string())?;
         let now = now_seconds();
+        // 69.3: the handler stamps the acting user; an account row or the
+        // configured owner covers the server-side callers (MCP, tests).
+        let user_id = match input.user_id {
+            Some(id) => Some(id),
+            None => match self.account_user(input.account_id.as_deref()).await {
+                Some(id) => Some(id),
+                None => crate::users::resolve_owner_id(&self.pool).await,
+            },
+        };
         sqlx::query(
             "INSERT INTO trades (id, account_id, external_ref, symbol, side, opened_at, \
              closed_at, status, tick_size, lots_total, entry_avg, exit_avg, initial_stop, \
              risk_amount, gross, commission, swap, net, r_multiple, setup, source, \
-             created_at, updated_at) \
+             created_at, updated_at, user_id) \
              VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
-             'manual', ?, ?)",
+             'manual', ?, ?, ?)",
         )
         .bind(&id)
         .bind(&input.account_id)
@@ -596,6 +638,7 @@ impl JournalService {
         .bind(&input.setup)
         .bind(now)
         .bind(now)
+        .bind(user_id)
         .execute(&self.pool)
         .await
         .map_err(|error| error.to_string())?;
@@ -603,7 +646,7 @@ impl JournalService {
         for fill in &input.fills {
             sqlx::query(
                 "INSERT INTO trade_fills (trade_id, ts, kind, side, price, lots, gross, \
-                 commission, swap) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 commission, swap, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&id)
             .bind(fill.ts)
@@ -614,6 +657,7 @@ impl JournalService {
             .bind(fill.gross.unwrap_or(0.0))
             .bind(fill.commission)
             .bind(fill.swap)
+            .bind(user_id)
             .execute(&self.pool)
             .await
             .map_err(|error| error.to_string())?;
@@ -769,6 +813,7 @@ impl JournalService {
     }
 
     pub(crate) async fn set_tags(&self, trade_id: &str, names: &[String]) -> Result<(), String> {
+        let user_id = self.trade_user(trade_id).await;
         sqlx::query("DELETE FROM trade_tags WHERE trade_id = ?")
             .bind(trade_id)
             .execute(&self.pool)
@@ -779,11 +824,21 @@ impl JournalService {
             if name.is_empty() {
                 continue;
             }
-            let existing: Option<String> = sqlx::query_scalar("SELECT id FROM tags WHERE name = ?")
-                .bind(name)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(|error| error.to_string())?;
+            let existing: Option<String> = match user_id {
+                Some(user_id) => {
+                    sqlx::query_scalar("SELECT id FROM tags WHERE name = ? AND user_id = ?")
+                        .bind(name)
+                        .bind(user_id)
+                        .fetch_optional(&self.pool)
+                        .await
+                        .map_err(|error| error.to_string())?
+                }
+                None => sqlx::query_scalar("SELECT id FROM tags WHERE name = ?")
+                    .bind(name)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(|error| error.to_string())?,
+            };
             let tag_id = match existing {
                 Some(id) => id,
                 None => {
@@ -791,9 +846,12 @@ impl JournalService {
                         .fetch_one(&self.pool)
                         .await
                         .map_err(|error| error.to_string())?;
-                    sqlx::query("INSERT INTO tags (id, name) VALUES (?, ?) ON CONFLICT DO NOTHING")
-                        .bind(&id)
-                        .bind(name)
+                    sqlx::query(
+                        "INSERT INTO tags (id, name, user_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+                    )
+                    .bind(&id)
+                    .bind(name)
+                    .bind(user_id)
                         .execute(&self.pool)
                         .await
                         .map_err(|error| error.to_string())?;

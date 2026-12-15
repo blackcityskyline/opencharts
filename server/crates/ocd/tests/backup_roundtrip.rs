@@ -77,7 +77,7 @@ async fn seed(path: &Path) -> String {
     .await
     .expect("source");
     let id = SecretStore::for_tests(KEY, pool.clone())
-        .put("sk-live-1234567890")
+        .put(None, "sk-live-1234567890")
         .await
         .expect("secret");
     pools.read.close().await;
@@ -191,7 +191,9 @@ fn a_snapshot_goes_box_to_laptop_to_a_starting_server() {
     let pools = run(ocd::db::open(&restored.join("ocd.sqlite"))).expect("restored db");
     let secrets =
         SecretStore::from_file(&restored.join("master.key"), pools.write.clone()).expect("store");
-    let plain = run(secrets.get(&id)).expect("get").expect("the secret");
+    let plain = run(secrets.get(None, &id))
+        .expect("get")
+        .expect("the secret");
     assert_eq!(plain, "sk-live-1234567890");
     run(pools.write.close());
 

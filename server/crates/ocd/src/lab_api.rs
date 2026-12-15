@@ -34,27 +34,40 @@ pub struct LabRow {
     pub drawdown: f64,
 }
 
-/// `GET /api/lab/accounts`: every paper account, one row each.
-pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<LabRow>>, ApiError> {
+async fn handler_user(state: &AppState, auth: Option<&AuthInfo>) -> Result<i64, ApiError> {
+    crate::auth::acting_user(state, auth).await
+}
+
+/// `GET /api/lab/accounts`: the caller's paper accounts, one row each (69.3).
+pub async fn list(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+) -> Result<Json<Vec<LabRow>>, ApiError> {
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
     let ids: Vec<String> = sqlx::query_scalar(
-        "SELECT id FROM accounts WHERE platform = 'paper' ORDER BY created_at, id",
+        "SELECT id FROM accounts WHERE platform = 'paper' AND user_id = ? ORDER BY created_at, id",
     )
+    .bind(user_id)
     .fetch_all(&state.pool)
     .await
     .map_err(ApiError::internal)?;
-    Ok(Json(rows_of(&state, ids).await?))
+    Ok(Json(rows_of(&state, Some(user_id), ids).await?))
 }
 
 /// The same rows for a known id list: an MCP token asks for the accounts it
 /// owns, so the shared list (and its one-broker-load per account) never runs
 /// over another tenant's account.
-pub async fn rows_of(state: &AppState, ids: Vec<String>) -> Result<Vec<LabRow>, ApiError> {
+pub async fn rows_of(
+    state: &AppState,
+    user_id: Option<i64>,
+    ids: Vec<String>,
+) -> Result<Vec<LabRow>, ApiError> {
     let store = BrokerStore::new(state.pool.clone());
     // One read of the proxy labels for the whole list, not two per row (66.5).
     let labels = crate::net::labels(state).await;
     let mut rows = Vec::with_capacity(ids.len());
     for id in ids {
-        let account = accounts::require(&state.pool, &id).await?;
+        let account = accounts::require(&state.pool, user_id, &id).await?;
         let cell = state.paper().broker(&store, &id).await?;
         let (balance, equity, initial, open) = {
             let broker = cell.lock().await;
@@ -94,9 +107,11 @@ struct EquityRow {
 /// book and the equity record.
 pub async fn get(
     State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let account = accounts::require(&state.pool, &id).await?;
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let account = accounts::require(&state.pool, Some(user_id), &id).await?;
     if account.platform != "paper" {
         return Err(ApiError::new(
             axum::http::StatusCode::BAD_REQUEST,
@@ -160,7 +175,8 @@ pub async fn finish(
     Path(id): Path<String>,
     Json(body): Json<FinishBody>,
 ) -> Result<Json<AccountView>, ApiError> {
-    let account = accounts::require(&state.pool, &id).await?;
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let account = accounts::require(&state.pool, Some(user_id), &id).await?;
     if account.platform != "paper" {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
@@ -198,20 +214,22 @@ pub async fn finish(
         }
         sqlx::query(
             "UPDATE accounts SET status = 'finished', status_reason = ?, finished_at = ? \
-             WHERE id = ?",
+             WHERE id = ? AND user_id = ?",
         )
         .bind(note)
         .bind(finished_at)
         .bind(&id)
+        .bind(user_id)
         .execute(&state.pool)
         .await
         .map_err(ApiError::internal)?;
         sqlx::query(
-            "INSERT INTO lab_journal (account_id, ts, kind, body) VALUES (?, ?, 'finish', ?)",
+            "INSERT INTO lab_journal (account_id, ts, kind, body, user_id) VALUES (?, ?, 'finish', ?, ?)",
         )
         .bind(&id)
         .bind(finished_at)
         .bind(note)
+        .bind(user_id)
         .execute(&state.pool)
         .await
         .map_err(ApiError::internal)?;
@@ -232,7 +250,7 @@ pub async fn finish(
     )
     .await;
 
-    let finished = accounts::require(&state.pool, &id).await?;
+    let finished = accounts::require(&state.pool, Some(user_id), &id).await?;
     state.resource_changed(crate::mcp_resources::lab_report_uri(&id));
     Ok(Json(accounts::view(&state, finished).await))
 }
@@ -257,7 +275,8 @@ pub async fn clone(
     Path(id): Path<String>,
     Json(body): Json<CloneBody>,
 ) -> Result<Json<AccountView>, ApiError> {
-    let source = accounts::require(&state.pool, &id).await?;
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let source = accounts::require(&state.pool, Some(user_id), &id).await?;
     if source.platform != "paper" {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,

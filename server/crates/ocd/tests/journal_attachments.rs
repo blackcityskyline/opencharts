@@ -74,15 +74,20 @@ fn png() -> Vec<u8> {
 }
 
 async fn trade(state: &AppState, session: &str, starred: bool, opened: i64) -> String {
+    let owner_id: i64 = sqlx::query_scalar("SELECT id FROM users ORDER BY id LIMIT 1")
+        .fetch_one(&state.pool)
+        .await
+        .expect("owner");
     sqlx::query(
         "INSERT INTO trades (id, symbol, side, opened_at, status, tick_size, lots_total, \
-         entry_avg, gross, commission, swap, net, source, starred, created_at, updated_at) \
+         entry_avg, gross, commission, swap, net, source, starred, created_at, updated_at, user_id) \
          VALUES (?, 'EURUSD', 'buy', ?, 'open', '0.0001', 1.0, 11000, 0, 0, 0, 0, \
-         'manual', ?, 1, 1)",
+         'manual', ?, 1, 1, ?)",
     )
     .bind(format!("trade-{opened}"))
     .bind(opened)
     .bind(i64::from(starred))
+    .bind(owner_id)
     .execute(&state.pool)
     .await
     .expect("trade");

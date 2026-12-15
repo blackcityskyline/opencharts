@@ -412,8 +412,8 @@ pub(crate) async fn propose(
     let expires = now + DRAFT_SECONDS;
     sqlx::query(
         "INSERT INTO order_drafts (id, token_id, account_id, symbol, side, kind, lots, price, \
-         stop, take, note, created_at, expires_at, state) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open')",
+         stop, take, note, created_at, expires_at, state, user_id) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)",
     )
     .bind(&id)
     .bind(&token.id)
@@ -428,6 +428,7 @@ pub(crate) async fn propose(
     .bind(note.chars().take(1_000).collect::<String>())
     .bind(now)
     .bind(expires)
+    .bind(token.user_id)
     .execute(&state.pool)
     .await
     .map_err(ApiError::internal)?;
@@ -552,6 +553,7 @@ pub(crate) async fn execute_direct(
     guard(state, token, account, policy, "auto", &body).await?;
     let placed = crate::trading_api::submit(
         state,
+        token.user_id,
         account,
         body,
         &crate::agents::actor(&token.id),
@@ -605,6 +607,7 @@ async fn execute_draft(
     }
     let placed = crate::trading_api::submit(
         state,
+        token.user_id,
         account,
         body,
         actor,
@@ -690,11 +693,18 @@ type DraftListRow = (
 const DRAFT_COLUMNS: &str =
     "token_id, account_id, symbol, side, kind, lots, price, stop, take, expires_at, state";
 
-async fn draft_of(state: &AppState, id: &str) -> Result<Option<Draft>, ApiError> {
+async fn draft_of(
+    state: &AppState,
+    user_id: Option<i64>,
+    id: &str,
+) -> Result<Option<Draft>, ApiError> {
     let row: Option<FullDraft> = sqlx::query_as(&format!(
-        "SELECT {DRAFT_COLUMNS} FROM order_drafts WHERE id = ?"
+        "SELECT {DRAFT_COLUMNS} FROM order_drafts \
+         WHERE id = ? AND (? IS NULL OR user_id = ?)"
     ))
     .bind(id)
+    .bind(user_id)
+    .bind(user_id)
     .fetch_optional(&state.pool)
     .await
     .map_err(ApiError::internal)?;
@@ -755,14 +765,17 @@ async fn risk(
 
 /// `GET /api/trading/drafts`: the open drafts, oldest expiry first. The owner
 /// sees every account, as with the rest of `/api`.
-pub(crate) async fn list(state: &AppState) -> Result<Value, ApiError> {
+pub(crate) async fn list(state: &AppState, user_id: Option<i64>) -> Result<Value, ApiError> {
     sweep(state).await?;
     let rows: Vec<DraftListRow> = sqlx::query_as(
         "SELECT d.id, d.account_id, a.label, d.token_id, d.symbol, d.side, d.kind, d.lots, \
              d.price, d.stop, d.take, d.note, d.created_at, d.expires_at \
              FROM order_drafts d LEFT JOIN accounts a ON a.id = d.account_id \
-             WHERE d.state = 'open' ORDER BY d.expires_at ASC LIMIT 100",
+             WHERE d.state = 'open' AND (? IS NULL OR d.user_id = ?) \
+             ORDER BY d.expires_at ASC LIMIT 100",
     )
+    .bind(user_id)
+    .bind(user_id)
     .fetch_all(state.reader())
     .await
     .map_err(ApiError::internal)?;
@@ -813,12 +826,13 @@ pub(crate) async fn list(state: &AppState) -> Result<Value, ApiError> {
 /// confirmation as the owner's.
 pub(crate) async fn owner_confirm(
     state: &AppState,
+    user_id: Option<i64>,
     id: &str,
     actor: &str,
     channel: &str,
 ) -> Result<Value, ApiError> {
     sweep(state).await?;
-    let Some(draft) = draft_of(state, id).await? else {
+    let Some(draft) = draft_of(state, user_id, id).await? else {
         return Err(not_found());
     };
     // The sweep above turns a stale row into `expired`, so test both: a draft
@@ -868,8 +882,9 @@ pub(crate) async fn owner_confirm(
         "agent",
     )
     .await?;
-    if let Err(error) = crate::audit::record(
+    if let Err(error) = crate::audit::record_for(
         &state.pool,
+        user_id,
         actor,
         "draft.confirm",
         Some(&draft.account),
@@ -886,21 +901,27 @@ pub(crate) async fn owner_confirm(
 /// `POST /api/trading/drafts/{id}/reject`: no order, and the row says why.
 pub(crate) async fn owner_reject(
     state: &AppState,
+    user_id: Option<i64>,
     id: &str,
     actor: &str,
     channel: &str,
 ) -> Result<Value, ApiError> {
-    let changed =
-        sqlx::query("UPDATE order_drafts SET state = 'rejected' WHERE id = ? AND state = 'open'")
-            .bind(id)
-            .execute(&state.pool)
-            .await
-            .map_err(ApiError::internal)?;
+    let changed = sqlx::query(
+        "UPDATE order_drafts SET state = 'rejected' \
+         WHERE id = ? AND state = 'open' AND (? IS NULL OR user_id = ?)",
+    )
+    .bind(id)
+    .bind(user_id)
+    .bind(user_id)
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
     if changed.rows_affected() == 0 {
         return Err(not_found());
     }
-    if let Err(error) = crate::audit::record(
+    if let Err(error) = crate::audit::record_for(
         &state.pool,
+        user_id,
         actor,
         "draft.reject",
         None,
@@ -920,7 +941,7 @@ pub(crate) async fn callback(state: &AppState, data: &str) -> String {
         return "Unknown action".to_owned();
     };
     if action == "reject" {
-        return match owner_reject(state, id, "owner", "telegram").await {
+        return match owner_reject(state, None, id, "owner", "telegram").await {
             Ok(_) => "Rejected".to_owned(),
             Err(error) => {
                 tracing::warn!("telegram reject {id}: {}", error.parts().1);
@@ -946,7 +967,7 @@ pub(crate) async fn callback(state: &AppState, data: &str) -> String {
             return "Could not confirm the draft".to_owned();
         }
     }
-    match owner_confirm(state, id, "owner", "telegram").await {
+    match owner_confirm(state, None, id, "owner", "telegram").await {
         Ok(_) => "Confirmed and placed".to_owned(),
         Err(error) => {
             tracing::warn!("telegram confirm {id}: {}", error.parts().1);
