@@ -3282,3 +3282,53 @@ the current `main` for what already exists and does only the missing part.
 - [ ] **69.10** Multi-user mode behind `OCD_MULTI_USER` (registration or invites, roles, quotas). **Blocked until the owner
   decides**; do not start. — `> blocked: owner decision`
 
+## 70. Shrink and sweep: measure the bloat, review the existing code, stop it growing (owner's request, 2026-12-16)
+
+Why: the code base is about three times the size of the upstream project, about half of the Rust is tests, and review has found
+duplicates (the risk formula twice) and weak tests. Agents add code beside old code and nothing in the pipeline rewards deleting.
+This section measures it, changes the rules, then reviews the written code module by module. **It goes first in the queue, before
+69.7 and 57.x.** Behaviour never changes in a shrink commit: the tests that were green stay green and are not weakened.
+
+- [ ] **70.1** Baseline, report only, nothing committed except `docs/spikes/shrink-baseline.md`. Measure and write the numbers:
+  lines per crate and per `src/` directory (production and tests apart); duplicate blocks (`jscpd` for TS and Rust, minimum 8
+  lines or 80 tokens, tests excluded and included as two figures); unused exports and files (`knip`); unused Rust dependencies
+  (`cargo machete` or `cargo udeps`); the 30 largest files and the 30 longest functions; modules with the fewest tests per line.
+  The tools run from `npx` or `cargo install` and are **not** added to any manifest in this step. A tool that cannot run is NOT
+  MEASURED with the reason. The file ends with a ranked list of the 15 biggest findings. — `docs(spikes): shrink baseline`
+- [ ] **70.2** Rules, in `docs/PIPELINE.md`: (1) every step report states the **net line change** (production and tests apart)
+  and the reviewer answers in writing: "could this be done with less code or by reusing something that exists, and what did you
+  check"; (2) **look before you write**: before a new helper, type or component the step greps for an existing one and names it in
+  the report; (3) a step that adds more than 400 production lines without adding a feature says why; (4) a deletion that follows
+  from a step (the old path it replaces) is part of that step, not a later one. — `docs: pipeline rules against growth`
+- [ ] **70.3** Sweep protocol, applied by every batch below. For one batch: (a) a read-only reviewer that did not write the code
+  reads it module by module with one question per module: what is dead, what is duplicated, what is defensive code for an input
+  that cannot occur, what is a test that cannot fail, what is a money or security bug; (b) findings go to
+  `docs/reviews/<batch>.md` as a table (file, line range, kind, severity, action); (c) one commit removes or merges what the
+  findings justify, with lines before and after, tests green and unweakened; a test is removed only when it tests code that was
+  removed, and the commit says which; (d) every real bug found gets its own failing test first and its own commit
+  (`fix: ...`), never hidden in the cleanup; (e) the report gives, per batch: lines before and after, findings by kind, bugs found,
+  anything deliberately kept and why. Batches stay under 1 500 production lines. — `refactor: sweep <batch>`
+- [ ] **70.4** Sweep batch A, the money core: `oc-core` `broker.rs`, `costs.rs`, `lab.rs`, `journal.rs`, `sizing`, `stepper`, and in
+  `ocd` `paper.rs`, `trading.rs`, `trading_api.rs`, `agent_trade.rs`, `manager.rs`, `lab.rs`, `costs.rs`. Money bugs first. By 70.3.
+- [ ] **70.5** Sweep batch B, identity and secrets: `auth.rs`, `users.rs`, `sessions.rs`, `api_tokens.rs`, `secrets.rs`, `kv.rs`,
+  `settings`, `agents.rs`, `oauth.rs`, `capabilities.rs`. Security bugs first. By 70.3.
+- [ ] **70.6** Sweep batch C, data feeds: `oanda.rs`, `binance.rs`, `bybit.rs`, `ctrader.rs`, `market.rs`, `candles.rs`, `source.rs`,
+  `sources.rs`, `net.rs`, `proxies.rs`, `liveness.rs`, `calendar.rs`, `archive.rs`. By 70.3.
+- [ ] **70.7** Sweep batch D, alerts and delivery: `alerts.rs`, `notifier.rs`, `webpush.rs`, `ws.rs`, `ui_bridge.rs`, `captures.rs`. By 70.3.
+- [ ] **70.8** Sweep batch E, backtest and research: `backtest.rs`, `experiments.rs`, `robustness.rs`, `stats.rs`, `stats_registry.rs`,
+  `pricing.rs`, `oc-core` `stats`, `indicators`, `strategy` parts. By 70.3.
+- [ ] **70.9** Sweep batch F, agent surface: `mcp.rs`, `mcp_prompts.rs`, `mcp_resources.rs`, `openapi.rs`, `ocd-cli`, `journal*.rs`,
+  `backup.rs`, `db.rs`, `config.rs`, `wiring.rs`. By 70.3.
+- [ ] **70.10** Sweep batch G, frontend chart: `src/pages/trading/`, `src/lib/chart-plugins/`, `src/hooks/useChart*`. By 70.3.
+- [ ] **70.11** Sweep batch H, frontend shell: `src/terminal/`, `src/pages/` outside trading, `src/services/`, settings, account,
+  hotkeys, panels, `src/ocd/`. By 70.3.
+- [ ] **70.12** Sweep batch I, SDK and tooling: `src/sdk/`, `scripts/`, `server/fixtures/`, CI files, `deploy/`. By 70.3.
+- [ ] **70.13** Sweep batch J, the tests themselves: tests that cannot fail (assert on a value the test itself set), duplicated
+  fixtures, snapshot noise, tests of removed behaviour, flaky tests named in reports (`backtest::tests::a_recorded_run_reruns`,
+  `a_cancel_lands`, `stats::tests::the_budget_answers_503`, `ocd-cli pull` ETXTBSY): fix the cause, not the retry. By 70.3.
+- [ ] **70.14** Ratchet in CI: the baseline numbers of 70.1 are written to `scripts/shrink-budget.json`; CI fails when the count of
+  unused exports, duplicate blocks or unused dependencies grows beyond the budget, and the budget is lowered by hand after a
+  sweep, never raised without a line in the commit that says why. — `ci: shrink ratchet`
+- [ ] **70.15** Repeat 70.1 after the last batch and write the delta (lines, duplicates, dead exports, bugs found by the sweep) in
+  `docs/spikes/shrink-result.md`. The planner reads it against the baseline. — `docs(spikes): shrink result`
+

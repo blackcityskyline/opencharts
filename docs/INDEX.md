@@ -46,6 +46,7 @@ Updated 2026-12-11. Read this first; everything else is linked from here.
 | 67 | crate boundaries: guard, inventory, batches of moves into `oc-core` | written, after 56.12, before section 57+ |
 | 68 | repository hygiene: remove infrastructure identifiers from the tree, CI guard | written, do right after 67.1 |
 | 69 | accounts and synced settings: users, scoping, settings store, sync, account screen | written, after 61.8 (69.10 blocked on owner) |
+| 70 | shrink and sweep: baseline, rules against growth, module-by-module review of written code, CI ratchet | written, **first in the queue** |
 
 ## Milestone M1 ("Lab")
 
