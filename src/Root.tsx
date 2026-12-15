@@ -1,4 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from "react";
+import { settingsSync, SETTINGS_BOOTSTRAP } from "./lib/settings-sync.ts";
+import { reloadKeymap } from "./lib/commands.ts";
 import { createDemoAdapter } from "./adapter/demo.ts";
 import { OpenChartsProvider } from "./adapter/provider.tsx";
 import type { OpenChartsAdapter } from "./adapter/types.ts";
@@ -49,6 +51,16 @@ function BinanceOrDemo() {
   const [adapter, setAdapter] = useState<OpenChartsAdapter | null>(() =>
     wantsBinance || wantsOanda ? null : createDemoAdapter(),
   );
+
+  // 69.5: in OCD mode the terminal's settings sync to the account; the
+  // bootstrap imports legacy local values once and refreshes from the
+  // server (offline it stands on the cache). Other adapters have no store.
+  useEffect(() => {
+    settingsSync.setEnabled(wantsOcd);
+    if (wantsOcd) {
+      void settingsSync.bootstrap(SETTINGS_BOOTSTRAP).then(() => reloadKeymap());
+    }
+  }, []);
 
   useEffect(() => {
     if (!wantsBinance && !wantsOanda) return;

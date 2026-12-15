@@ -18,6 +18,7 @@ import { WatchlistPanel } from "./trading/WatchlistPanel.tsx";
 import { PanelSkeleton } from "../components/ui/panel-skeleton.tsx";
 import { hexToHslTriplet } from "./trading/utils.ts";
 import { registerCommand, unregisterCommand } from "../lib/commands.ts";
+import { settingsSync, SETTINGS_BOOTSTRAP } from "../lib/settings-sync.ts";
 import { ListTree, X } from "lucide-react";
 
 /**
@@ -82,6 +83,45 @@ const MarketClosedBanner = lazy(() =>
     default: module.MarketClosedBanner,
   })),
 );
+
+type BottomTab = "positions" | "orders" | "history" | "journal" | "lab" | "calendar" | "news";
+type RightPanelTab = "order" | "dom" | "positions" | "watchlist" | "alerts" | "news" | "tv-analysis";
+
+interface PanelsDoc {
+  bottomTab?: BottomTab;
+  rightPanel?: RightPanelTab;
+  showRightPanel?: boolean;
+  watchlistOpen?: boolean;
+  zen?: boolean;
+}
+
+const PANELS_KEY = "oc_terminal_panels";
+const BOTTOM_TABS: BottomTab[] = ["positions", "orders", "history", "journal", "lab", "calendar", "news"];
+const RIGHT_PANELS: RightPanelTab[] = ["order", "dom", "positions", "watchlist", "alerts", "news", "tv-analysis"];
+
+/** A panel layout from anywhere (cache, server doc), validated field by field. */
+function cleanPanels(raw: unknown): PanelsDoc {
+  if (!raw || typeof raw !== "object") return {};
+  const doc = raw as PanelsDoc;
+  return {
+    ...(BOTTOM_TABS.includes(doc.bottomTab as BottomTab) ? { bottomTab: doc.bottomTab } : {}),
+    ...(RIGHT_PANELS.includes(doc.rightPanel as RightPanelTab)
+      ? { rightPanel: doc.rightPanel }
+      : {}),
+    ...(typeof doc.showRightPanel === "boolean" ? { showRightPanel: doc.showRightPanel } : {}),
+    ...(typeof doc.watchlistOpen === "boolean" ? { watchlistOpen: doc.watchlistOpen } : {}),
+    ...(typeof doc.zen === "boolean" ? { zen: doc.zen } : {}),
+  };
+}
+
+/** The cached panel layout, validated against the known tab names. */
+function readPanelsCache(): PanelsDoc {
+  return cleanPanels(safeStorage.getJSON<PanelsDoc>(PANELS_KEY, {}));
+}
+
+function readPanelsCacheFrom(doc: unknown): PanelsDoc {
+  return cleanPanels(doc);
+}
 
 export function TradingPage() {
   // Shared terminal state lives in <TerminalProvider>; this component is the
@@ -183,29 +223,69 @@ export function TradingPage() {
   }, [chartBackground, tradeLong, tradeShort]);
 
   // ── Layout state ──
+  // 69.5: the panel layout follows the account (settings ns `panels`), with
+  // this local key as the offline cache the bootstrap keeps fresh.
   const [showIndicatorMenu, setShowIndicatorMenu] = useState(false);
   /** Indicator whose settings sit in the floating panel over the chart. */
   const [indicatorSettingsUid, setIndicatorSettingsUid] = useState<string | null>(null);
-  const [bottomTab, setBottomTab] = useState<
-    "positions" | "orders" | "history" | "journal" | "lab" | "calendar" | "news"
-  >("positions");
+  const [bottomTab, setBottomTab] = useState<BottomTab>(
+    () => readPanelsCache().bottomTab ?? "positions",
+  );
   // A chart bubble's popover link opens the Calendar tab under the chart.
   useEffect(() => {
     const open = () => setBottomTab("calendar");
     window.addEventListener("oc-calendar-open", open);
     return () => window.removeEventListener("oc-calendar-open", open);
   }, []);
-  const [rightPanel, setRightPanel] = useState<
-    "order" | "dom" | "positions" | "watchlist" | "alerts" | "news" | "tv-analysis"
-  >("order");
+  const [rightPanel, setRightPanel] = useState<RightPanelTab>(
+    () => readPanelsCache().rightPanel ?? "order",
+  );
   /** Alert the side panel is editing; the dialog is shared with the legend. */
   const [editingAlert, setEditingAlert] = useState<{ uid: string; id: string } | null>(null);
-  const [showRightPanel, setShowRightPanel] = useState(true);
+  const [showRightPanel, setShowRightPanel] = useState(
+    () => readPanelsCache().showRightPanel ?? true,
+  );
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
   /** 61.2: the watchlist drawer below the desktop breakpoint. */
-  const [watchlistOpen, setWatchlistOpen] = useState(false);
+  const [watchlistOpen, setWatchlistOpen] = useState(
+    () => readPanelsCache().watchlistOpen ?? false,
+  );
   /** 61.2 `ui.zen`: hide every panel without touching the saved layout. */
-  const [zen, setZen] = useState(false);
+  const [zen, setZen] = useState(() => readPanelsCache().zen ?? false);
+
+  // 69.5: persist the panel layout (local cache + account sync), and apply
+  // the server's copy once the bootstrap lands. The apply runs once on
+  // mount; later writes are this page's own.
+  const panelsDoc: PanelsDoc = { bottomTab, rightPanel, showRightPanel, watchlistOpen, zen };
+  const panelsDocJson = JSON.stringify(panelsDoc);
+  const [panelsBootstrapped, setPanelsBootstrapped] = useState(false);
+  useEffect(() => {
+    if (!panelsBootstrapped) return;
+    safeStorage.setItem(PANELS_KEY, panelsDocJson);
+    settingsSync.save("panels", panelsDoc);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [panelsDocJson, panelsBootstrapped]);
+  useEffect(() => {
+    let live = true;
+    void settingsSync.bootstrap(SETTINGS_BOOTSTRAP).then(() => {
+      if (!live) return;
+      const doc = settingsSync.cached<PanelsDoc>("panels")?.doc;
+      if (!doc) {
+        setPanelsBootstrapped(true);
+        return;
+      }
+      const clean = readPanelsCacheFrom(doc);
+      if (clean.bottomTab) setBottomTab(clean.bottomTab);
+      if (clean.rightPanel) setRightPanel(clean.rightPanel);
+      if (clean.showRightPanel !== undefined) setShowRightPanel(clean.showRightPanel);
+      if (clean.watchlistOpen !== undefined) setWatchlistOpen(clean.watchlistOpen);
+      if (clean.zen !== undefined) setZen(clean.zen);
+      setPanelsBootstrapped(true);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
 
   // 61.2: one command per panel, registered by the shell so a hidden panel
   // can bring itself back. `run` re-reads the stored prefs, so the closure

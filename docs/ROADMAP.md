@@ -3258,7 +3258,7 @@ the current `main` for what already exists and does only the missing part.
   — `fix(ocd): scope every route by user`
 - [x] **69.4** Settings store: `/api/settings`, `/api/settings/:ns`, `rev` and `409 stale_rev`, size cap, namespace list. Tests
   3 and 6. — `feat(ocd): synced settings documents`
-- [ ] **69.5** The web client reads and writes layouts (61.7/61.8), hotkeys (61.5), panels, themes and favorites through the
+- [x] **69.5** The web client reads and writes layouts (61.7/61.8), hotkeys (61.5), panels, themes and favorites through the
   settings API, with `localStorage` as cache and a one-time import of existing local values. Tests: import happens once, an
   offline start renders from the cache, a stale `rev` merges per key. `ChartPanel.tsx` only at mounting points.
   — `feat(ui): settings follow the account`

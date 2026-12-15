@@ -8,6 +8,7 @@ import {
 } from "react";
 import type { IChartApi, IRange, ISeriesApi, Time } from "lightweight-charts";
 import { useChartDrawings } from "../../hooks/useChartDrawings.ts";
+import { settingsSync } from "../../lib/settings-sync.ts";
 import { registerCommand, unregisterCommand } from "../../lib/commands.ts";
 import { safeStorage } from "../../lib/safe-storage.ts";
 import { useCandles } from "../../services/queries.ts";
@@ -52,7 +53,12 @@ import { getPipDigits } from "./utils.ts";
 const DEFAULT_LAYOUT = "default";
 
 function loadLayouts(base: ChartPanelProps): StoredLayouts {
-  const parsed = parseLayouts(safeStorage.getItem(LAYOUTS_KEY));
+  // 69.5: the synced document (cache-first) wins over the legacy key; the
+  // bootstrap import fills the cache from the legacy key on first run.
+  const synced = settingsSync.cached("layouts")?.doc;
+  const parsed =
+    parseLayouts(synced !== undefined ? JSON.stringify(synced) : null) ??
+    parseLayouts(safeStorage.getItem(LAYOUTS_KEY));
   if (parsed) return parsed;
   return {
     active: DEFAULT_LAYOUT,
@@ -534,6 +540,8 @@ export function ChartGrid(props: ChartPanelProps) {
   useEffect(() => {
     if (!draggingRef.current) {
       safeStorage.setItem(LAYOUTS_KEY, serializeLayouts(store));
+      // 69.5: the same change syncs to the account (debounced inside).
+      settingsSync.save("layouts", store);
     }
   }, [store]);
   const onDragStart = useCallback(() => {

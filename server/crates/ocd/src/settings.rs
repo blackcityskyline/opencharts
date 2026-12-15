@@ -28,15 +28,29 @@ pub const MAX_DOC_BYTES: usize = 256 * 1024;
 /// The longest namespace name.
 pub const MAX_NS_LEN: usize = 32;
 
-/// The keys a settings document may never carry (design test 6): a secret
-/// belongs in the encrypted store, never in a document every tab downloads.
-const SECRET_KEYS: [&str; 5] = ["password", "pin", "token", "secret", "key"];
+/// The field names a settings document may never carry (design test 6): a
+/// secret belongs in the encrypted store, never in a document every tab
+/// downloads. Exact names, not substrings — a `keymap` of hotkey bindings is
+/// data, not a credential, while `apiToken` is refused on sight.
+const SECRET_KEYS: [&str; 11] = [
+    "password",
+    "pin",
+    "token",
+    "secret",
+    "key",
+    "apikey",
+    "apitoken",
+    "accesstoken",
+    "refreshtoken",
+    "privatekey",
+    "secretkey",
+];
 
 fn has_secret_field(value: &Value) -> bool {
     match value {
         Value::Object(map) => map.iter().any(|(key, nested)| {
-            let lower = key.to_ascii_lowercase();
-            SECRET_KEYS.iter().any(|needle| lower.contains(needle)) || has_secret_field(nested)
+            SECRET_KEYS.contains(&key.to_ascii_lowercase().as_str())
+                || has_secret_field(nested)
         }),
         Value::Array(items) => items.iter().any(has_secret_field),
         _ => false,

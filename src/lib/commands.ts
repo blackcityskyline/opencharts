@@ -8,6 +8,7 @@
  */
 
 import { safeStorage } from "./safe-storage.ts";
+import { settingsSync } from "./settings-sync.ts";
 
 export interface Command {
   /** Stable id, e.g. `trade.market`. */
@@ -39,7 +40,23 @@ let overrides: Record<string, string> = {};
 let profiles: KeymapProfiles = { active: DEFAULT_PROFILE, maps: {} };
 const listeners = new Set<() => void>();
 
+/** Re-read the keymap after settings bootstrap refreshed the legacy keys. */
+export function reloadKeymap(): void {
+  loadKeymap();
+}
+
 function loadKeymap(): void {
+  // 69.5: a synced hotkeys document outranks the legacy local keys.
+  const synced = settingsSync.cached<{ keymap?: Record<string, string>; profiles?: Partial<KeymapProfiles> }>("hotkeys")?.doc;
+  if (synced && typeof synced === "object") {
+    const stored = synced.profiles ?? {};
+    const maps =
+      stored && typeof stored.maps === "object" && stored.maps != null ? stored.maps : {};
+    const active = typeof stored.active === "string" ? stored.active : DEFAULT_PROFILE;
+    profiles = { active, maps };
+    overrides = maps[active] ? { ...maps[active] } : { ...(synced.keymap ?? {}) };
+    return;
+  }
   const stored = safeStorage.getJSON<Partial<KeymapProfiles>>(PROFILES_PREF, {});
   const maps =
     stored && typeof stored.maps === "object" && stored.maps != null ? stored.maps : {};
@@ -60,6 +77,7 @@ function persist(): void {
   profiles.maps[profiles.active] = { ...overrides };
   safeStorage.setJSON(KEYMAP_PREF, overrides);
   safeStorage.setJSON(PROFILES_PREF, profiles);
+  settingsSync.save("hotkeys", { keymap: overrides, profiles });
 }
 
 /** `ctrl+shift+k`, `w`, `f2`; modifiers always in this order. */
