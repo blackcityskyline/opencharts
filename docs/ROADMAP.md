@@ -3265,7 +3265,7 @@ the current `main` for what already exists and does only the missing part.
 - [x] **69.6** Drawings, drawing templates and alert definitions per user and synced the same way (check what is already
   server-side and do only the rest). Test: a drawing made on one client appears on another after the event. — `feat: drawings
   and templates follow the account`
-- [ ] **69.7** Data providers and broker accounts per user with the encrypted store keyed per user (design test 5); the UI of
+- [x] **69.7** Data providers and broker accounts per user with the encrypted store keyed per user (design test 5); the UI of
   63.x writes through it. A broker password or token is never in a settings document. — `feat(ocd): providers and broker
   accounts belong to a user`
 - [x] **69.8** Live sync: `settings.changed {ns, rev}` on `/ws`, a device fetches the document on the event and on start.

@@ -181,8 +181,19 @@ pub(crate) async fn simulated(
     let (Some(secret_id), Some(store)) = (secret_id, state.secrets()) else {
         return Ok(false);
     };
+    // 69.7: the credential takes its owner's key; an account with no user is
+    // treated as real, so the guard asks for the PIN.
+    let owner: Option<i64> = sqlx::query_scalar("SELECT user_id FROM accounts WHERE id = ?")
+        .bind(account)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(ApiError::internal)?
+        .flatten();
+    let Some(owner) = owner else {
+        return Ok(false);
+    };
     let Some(credential) = store
-        .get(None, secret_id)
+        .get(Some(owner), secret_id)
         .await
         .map_err(ApiError::internal)?
     else {

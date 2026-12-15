@@ -555,14 +555,14 @@ async fn a_refreshed_pair_is_persisted_and_used_on_the_next_start() {
     assert_eq!(fake.tokens(), [ACCESS, FRESH_ACCESS]);
 
     // The new pair is in the encrypted store, with the expiry from `expiresIn`.
-    let (secret_id,): (Option<String>,) =
-        sqlx::query_as("SELECT secret_id FROM accounts WHERE id = ?")
+    let (secret_id, user_id): (Option<String>, Option<i64>) =
+        sqlx::query_as("SELECT secret_id, user_id FROM accounts WHERE id = ?")
             .bind(&id)
             .fetch_one(&state.pool)
             .await
             .expect("row");
     let stored = store
-        .get(None, &secret_id.expect("secret"))
+        .get(user_id, &secret_id.expect("secret"))
         .await
         .expect("get")
         .expect("stored");
@@ -772,14 +772,14 @@ async fn the_connection_heartbeats_and_the_source_test_lists_the_accounts() {
 
     // The fresh pair lives in the row's encrypted secret, with the fields the
     // form wrote untouched.
-    let (secret_id,): (Option<String>,) =
-        sqlx::query_as("SELECT secret_id FROM sources WHERE id = ?")
+    let (secret_id, user_id): (Option<String>, Option<i64>) =
+        sqlx::query_as("SELECT secret_id, user_id FROM sources WHERE id = ?")
             .bind(&id)
             .fetch_one(&state.pool)
             .await
             .expect("row");
     let stored = store
-        .get(None, &secret_id.clone().expect("secret"))
+        .get(user_id, &secret_id.clone().expect("secret"))
         .await
         .expect("get")
         .expect("stored");
@@ -1262,14 +1262,14 @@ async fn a_restart_after_the_refresh_starts_the_feed_with_the_stored_pair() {
         "{body}"
     );
     assert_eq!(fake.frames(), [2100, 2149, 2173, 2149, 2102]);
-    let (secret_id,): (Option<String>,) =
-        sqlx::query_as("SELECT secret_id FROM sources WHERE id = ?")
+    let (secret_id, user_id): (Option<String>, Option<i64>) =
+        sqlx::query_as("SELECT secret_id, user_id FROM sources WHERE id = ?")
             .bind(&id)
             .fetch_one(&state.pool)
             .await
             .expect("row");
     let stored = store
-        .get(None, secret_id.as_deref().expect("secret"))
+        .get(user_id, secret_id.as_deref().expect("secret"))
         .await
         .expect("get")
         .expect("stored");

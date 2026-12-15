@@ -366,6 +366,29 @@ restart therefore starts from the refreshed pair. `PATCH {"login": "…"}` sets
 the pick without touching the pair. Balance is not read: it needs a trader
 request that 50.1 does not make.
 
+#### Keys are per user (69.7)
+
+A stored credential is encrypted with a key derived from the master key file
+and the row's `user_id` (`sha256("ocd-secret-user-v1" ‖ master ‖ user_id)`), so
+a ciphertext moved to another user's row fails authentication instead of
+decrypting — the `WHERE user_id` filter is not the only barrier (design test 5,
+`tests/secrets.rs`). `secrets.key_version` says which key a row takes: `0` is
+the master key directly (every row written before 69.7), `1` is the user's key.
+At startup, after `ensure_owner` assigns the unowned rows to the owner, the
+server re-encrypts his rows to the user key once and logs the count; the same
+function run the other way (`rekey(owner, false)`) restores the previous deploy
+exactly, row for row, and both directions are idempotent, so a half-finished
+run resumes at the next start. A row that cannot be decrypted is counted,
+left as it is and logged, never fatal. `OCD_SECRET_KEY_MODE=master` runs the
+move backwards for every user, which is the supported rollback to a build that
+knows only master-key rows (`docs/OPERATIONS.md`). Backups carry both the
+database and the key file, so a restore needs no re-key; `tests/secrets.rs`
+runs the whole move on a copy of a populated database and checks the row count
+before and after.
+
+A source label is unique per user, not globally (`sources_user_kind_label`), so
+two accounts may both call their feed "Binance".
+
 ### The lab equity record (52.2)
 
 Every fill, close, balance operation and per-minute sample of a paper account

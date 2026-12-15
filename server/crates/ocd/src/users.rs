@@ -308,8 +308,9 @@ async fn rebuild_kv_inner(pool: &SqlitePool, columns: &[(String, i64)]) -> Resul
     Ok(())
 }
 
-/// A user's name by id (the TEXT `owner` columns written alongside `user_id`
-/// until 69.7 drops them).
+/// A user's name by id: the TEXT `owner` columns on `sources`, `proxies` and
+/// `cost_profiles` are written alongside `user_id` and read by nothing new;
+/// 69.7 left them in place (a table rewrite for no behaviour).
 pub async fn name_of(pool: &SqlitePool, id: i64) -> Result<Option<String>, sqlx::Error> {
     let row: Option<(String,)> = sqlx::query_as("SELECT name FROM users WHERE id = ?")
         .bind(id)

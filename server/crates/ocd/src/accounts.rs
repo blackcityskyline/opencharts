@@ -1295,33 +1295,34 @@ pub async fn ctrader_credentials(
     // ACCOUNTS.md). Another user's cTrader account must not become every
     // device's price source; with no owner row resolved there is nothing.
     let owner = crate::auth::resolve_owner(state).await.ok().flatten();
-    let rows: Vec<(String, Option<String>)> = match owner {
-        Some(user_id) => sqlx::query_as(
+    let mut found = Vec::new();
+    if let Some(user_id) = owner {
+        let rows: Vec<(String, Option<String>)> = sqlx::query_as(
             "SELECT id, secret_id FROM accounts WHERE platform = 'ctrader' AND user_id = ? \
              ORDER BY created_at",
         )
         .bind(user_id)
         .fetch_all(&state.pool)
         .await
-        .unwrap_or_default(),
-        None => Vec::new(),
-    };
-    let mut found = Vec::new();
-    for (id, secret_id) in rows {
-        let Some(secret_id) = secret_id else { continue };
-        let Some(store) = state.secrets() else {
-            continue;
-        };
-        let Ok(Some(text)) = store.get(None, &secret_id).await else {
-            continue;
-        };
-        let Ok(fields) = serde_json::from_str::<Map<String, Value>>(&text) else {
-            continue;
-        };
-        if let Ok(credentials) = ctrader::Credentials::from_fields(&fields) {
-            found.push(credentials);
+        .unwrap_or_default();
+        for (id, secret_id) in rows {
+            let Some(secret_id) = secret_id else { continue };
+            let Some(store) = state.secrets() else {
+                continue;
+            };
+            // 69.7: the credential is encrypted with its owner's key, so the
+            // read names him; a `None` read would fail authentication.
+            let Ok(Some(text)) = store.get(Some(user_id), &secret_id).await else {
+                continue;
+            };
+            let Ok(fields) = serde_json::from_str::<Map<String, Value>>(&text) else {
+                continue;
+            };
+            if let Ok(credentials) = ctrader::Credentials::from_fields(&fields) {
+                found.push(credentials);
+            }
+            let _ = id;
         }
-        let _ = id;
     }
     if found.is_empty() {
         if let Some(seed) = ctrader::Credentials::from_lookup(lookup) {
@@ -1347,9 +1348,10 @@ async fn ctrader_test(
 
     // A refresh kills the old pair on the server, so the new one is stored
     // inside the handshake, before it is used.
-    let user_id = crate::auth::acting_user(&state, auth.as_ref().map(|Extension(info)| info))
-        .await
-        .ok();
+    // The refreshed pair lands under the same owner the test was scoped by:
+    // an unowned row would be unreadable for him (69.7).
+    let user_id =
+        crate::auth::acting_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
     let saving_state = state.clone();
     let saving_id = account.id.clone();
     let save: ctrader::SaveTokens = Arc::new(move |tokens, expires_at| {
@@ -1368,7 +1370,7 @@ async fn ctrader_test(
             if let Some(expires_at) = expires_at {
                 fields.insert("expires_at".to_owned(), json!(expires_at));
             }
-            store_fields(&state, user_id, &account_id, fields)
+            store_fields(&state, Some(user_id), &account_id, fields)
                 .await
                 .map_err(|error| error.to_string())
         })
@@ -1388,7 +1390,7 @@ async fn ctrader_test(
             }
             store_fields(
                 &state,
-                user_id,
+                Some(user_id),
                 &account.id,
                 stored.to_fields(Some(now_seconds())),
             )

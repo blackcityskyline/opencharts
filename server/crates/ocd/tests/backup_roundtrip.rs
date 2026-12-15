@@ -76,8 +76,14 @@ async fn seed(path: &Path) -> String {
     .execute(&pool)
     .await
     .expect("source");
+    // 69.7: a live box stores a credential under its owner's key, so the
+    // round trip proves that shape survives, not only a version-0 row.
+    let owner: i64 = sqlx::query_scalar("SELECT id FROM users ORDER BY id LIMIT 1")
+        .fetch_one(&pool)
+        .await
+        .expect("owner");
     let id = SecretStore::for_tests(KEY, pool.clone())
-        .put(None, "sk-live-1234567890")
+        .put(Some(owner), "sk-live-1234567890")
         .await
         .expect("secret");
     pools.read.close().await;
@@ -191,7 +197,10 @@ fn a_snapshot_goes_box_to_laptop_to_a_starting_server() {
     let pools = run(ocd::db::open(&restored.join("ocd.sqlite"))).expect("restored db");
     let secrets =
         SecretStore::from_file(&restored.join("master.key"), pools.write.clone()).expect("store");
-    let plain = run(secrets.get(None, &id))
+    let owner: i64 =
+        run(sqlx::query_scalar("SELECT id FROM users ORDER BY id LIMIT 1").fetch_one(&pools.write))
+            .expect("owner");
+    let plain = run(secrets.get(Some(owner), &id))
         .expect("get")
         .expect("the secret");
     assert_eq!(plain, "sk-live-1234567890");

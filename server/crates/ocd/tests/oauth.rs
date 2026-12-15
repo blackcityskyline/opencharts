@@ -364,14 +364,14 @@ async fn the_code_exchange_stores_the_pair_and_logs_nothing() {
     );
 
     // The pair is stored encrypted, with an expiry.
-    let (secret_id,): (Option<String>,) =
-        sqlx::query_as("SELECT secret_id FROM accounts WHERE id = ?")
+    let (secret_id, user_id): (Option<String>, Option<i64>) =
+        sqlx::query_as("SELECT secret_id, user_id FROM accounts WHERE id = ?")
             .bind(&id)
             .fetch_one(&state.pool)
             .await
             .expect("row");
     let stored = store
-        .get(None, &secret_id.expect("secret"))
+        .get(user_id, &secret_id.expect("secret"))
         .await
         .expect("get")
         .expect("stored");
