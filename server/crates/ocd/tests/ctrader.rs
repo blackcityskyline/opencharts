@@ -1490,3 +1490,32 @@ async fn a_changed_symbol_list_resubscribes_without_a_new_handshake() {
         "the base set follows the row"
     );
 }
+
+/// 69.11 (2): the price feed is one per box, so it belongs to the owner.
+/// Another user's cTrader account must not become the shared feed's source.
+#[tokio::test]
+async fn a_second_users_ctrader_account_does_not_feed_the_box() {
+    let (state, _store) = state().await;
+    let owner_token = login(&state).await;
+    let (status, body) = create(&state, &owner_token, credential("row-access")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let second = ocd::users::create_user(&state.pool, "second", "pw2")
+        .await
+        .expect("second user");
+    sqlx::query("UPDATE accounts SET user_id = ? WHERE platform = 'ctrader'")
+        .bind(second)
+        .execute(&state.pool)
+        .await
+        .expect("reassign");
+
+    // The owner has no cTrader account any more, and the environment is not
+    // configured here: the feed has nothing rather than the other user's pair.
+    let env = |_: &str| None;
+    let found = accounts::ctrader_credentials(&state, env).await;
+    assert!(
+        found.is_empty(),
+        "the shared feed took a second user's credentials: {}",
+        found.len()
+    );
+}

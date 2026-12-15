@@ -997,7 +997,9 @@ pub async fn patch(
                 ));
             };
             let ip = crate::auth::request_ip(addr.ip(), &headers, &state.trusted_proxies);
-            if let Err(error) = crate::trading::check_pin(&state, ip, pin).await {
+            let pin_owner =
+                crate::auth::acting_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+            if let Err(error) = crate::trading::check_pin(&state, ip, pin_owner, pin).await {
                 // A guess against a route change leaves a trace even though
                 // the row was not touched (66.5).
                 log(
@@ -1289,12 +1291,21 @@ pub async fn ctrader_credentials(
     state: &AppState,
     lookup: impl Fn(&str) -> Option<String>,
 ) -> Vec<ctrader::Credentials> {
-    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
-        "SELECT id, secret_id FROM accounts WHERE platform = 'ctrader' ORDER BY created_at",
-    )
-    .fetch_all(&state.pool)
-    .await
-    .unwrap_or_default();
+    // 69.11: the feed is one per box, so it is the owner's (docs/design/
+    // ACCOUNTS.md). Another user's cTrader account must not become every
+    // device's price source; with no owner row resolved there is nothing.
+    let owner = crate::auth::resolve_owner(state).await.ok().flatten();
+    let rows: Vec<(String, Option<String>)> = match owner {
+        Some(user_id) => sqlx::query_as(
+            "SELECT id, secret_id FROM accounts WHERE platform = 'ctrader' AND user_id = ? \
+             ORDER BY created_at",
+        )
+        .bind(user_id)
+        .fetch_all(&state.pool)
+        .await
+        .unwrap_or_default(),
+        None => Vec::new(),
+    };
     let mut found = Vec::new();
     for (id, secret_id) in rows {
         let Some(secret_id) = secret_id else { continue };

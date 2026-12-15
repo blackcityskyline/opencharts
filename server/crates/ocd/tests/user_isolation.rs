@@ -350,3 +350,243 @@ async fn second_user_sees_none_of_the_first_users_rows_on_any_route() {
             .unwrap();
     assert_eq!(owned, 1);
 }
+
+/// 69.11 (1): a snapshot carries every user's rows and the attachments index,
+/// so only the owner may ask for one. Refused by name, not with a bare 403.
+#[tokio::test]
+async fn the_backup_routes_belong_to_the_owner() {
+    let pool = db::open_memory().await.unwrap();
+    let state = AppState::new(pool.clone(), "secret");
+    let owner_token = login(&state, "owner", "secret").await;
+    ocd::users::create_user(&pool, "second", "pw2")
+        .await
+        .expect("second user");
+    let second_token = login(&state, "second", "pw2").await;
+
+    for (method, path) in [
+        (Method::POST, "/api/admin/backup"),
+        (Method::GET, "/api/admin/backup/status"),
+    ] {
+        let refused = call(
+            &state,
+            request(method.clone(), path, None, Some(&second_token)),
+        )
+        .await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{path}");
+        let body = text(refused).await;
+        assert!(body.contains("owner_only"), "{path} said {body}");
+
+        // The owner is not refused by the gate; the snapshot itself may still
+        // fail for want of a database file, which is a different answer.
+        let allowed = call(
+            &state,
+            request(method.clone(), path, None, Some(&owner_token)),
+        )
+        .await;
+        assert_ne!(
+            allowed.status(),
+            StatusCode::FORBIDDEN,
+            "{path} for the owner"
+        );
+        // Locked out is not "allowed": a 401 would pass the check above.
+        assert_ne!(
+            allowed.status(),
+            StatusCode::UNAUTHORIZED,
+            "{path} for the owner"
+        );
+        assert!(
+            !text(allowed).await.contains("owner_only"),
+            "{path} for the owner"
+        );
+    }
+}
+
+/// 69.11 (2): the storage aggregate was the box's total; it is one user's.
+#[tokio::test]
+async fn journal_storage_counts_only_your_own_attachments() {
+    let pool = db::open_memory().await.unwrap();
+    let state = AppState::new(pool.clone(), "secret");
+    login(&state, "owner", "secret").await;
+    let (owner_id,): (i64,) = sqlx::query_as("SELECT id FROM users WHERE name = 'owner'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    ocd::users::create_user(&pool, "second", "pw2")
+        .await
+        .expect("second user");
+    seed_owner_rows(&pool, owner_id).await;
+    sqlx::query(
+        "INSERT INTO attachments (id, trade_id, kind, path, mime, bytes, user_id) \
+         VALUES ('att1', 'trade1', 'upload', 'attachments/2026/01/att1.png', 'image/png', 4096, ?)",
+    )
+    .bind(owner_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let second_token = login(&state, "second", "pw2").await;
+    let response = call(
+        &state,
+        request(
+            Method::GET,
+            "/api/journal/storage",
+            None,
+            Some(&second_token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = serde_json::from_str(&text(response).await).expect("json");
+    assert_eq!(
+        body["count"], 0,
+        "the second user counted the owner's file: {body}"
+    );
+    assert_eq!(body["bytes"], 0, "{body}");
+
+    let owner_token = login(&state, "owner", "secret").await;
+    let response = call(
+        &state,
+        request(
+            Method::GET,
+            "/api/journal/storage",
+            None,
+            Some(&owner_token),
+        ),
+    )
+    .await;
+    let body: Value = serde_json::from_str(&text(response).await).expect("json");
+    assert_eq!(body["count"], 1, "{body}");
+    assert_eq!(body["bytes"], 4096, "{body}");
+}
+
+/// 69.11 (3): the PIN is the user's, not a box-wide singleton. A second user
+/// has none, so the owner's PIN cannot unlock money for him.
+#[tokio::test]
+async fn a_pin_belongs_to_the_user_who_set_it() {
+    let pool = db::open_memory().await.unwrap();
+    let state = AppState::new(pool.clone(), "secret");
+    let owner_token = login(&state, "owner", "secret").await;
+    ocd::users::create_user(&pool, "second", "pw2")
+        .await
+        .expect("second user");
+    let second_token = login(&state, "second", "pw2").await;
+
+    let set = call(
+        &state,
+        request(
+            Method::POST,
+            "/api/trading/pin",
+            Some(json!({ "pin": "123456" })),
+            Some(&owner_token),
+        ),
+    )
+    .await;
+    assert_eq!(set.status(), StatusCode::OK, "{}", text(set).await);
+
+    let own = call(
+        &state,
+        request(Method::GET, "/api/trading/state", None, Some(&owner_token)),
+    )
+    .await;
+    let own: Value = serde_json::from_str(&text(own).await).expect("json");
+    assert_eq!(own["pinSet"], true, "{own}");
+
+    let other = call(
+        &state,
+        request(Method::GET, "/api/trading/state", None, Some(&second_token)),
+    )
+    .await;
+    let other: Value = serde_json::from_str(&text(other).await).expect("json");
+    assert_eq!(
+        other["pinSet"], false,
+        "the second user inherited a PIN: {other}"
+    );
+
+    let unlocked = call(
+        &state,
+        request(
+            Method::POST,
+            "/api/trading/unlock",
+            Some(json!({ "pin": "123456" })),
+            Some(&second_token),
+        ),
+    )
+    .await;
+    assert_eq!(
+        unlocked.status(),
+        StatusCode::BAD_REQUEST,
+        "the owner's PIN unlocked the second user: {}",
+        text(unlocked).await
+    );
+    let body = text(unlocked).await;
+    assert!(body.contains("no PIN is set yet"), "{body}");
+
+    let unlocked = call(
+        &state,
+        request(
+            Method::POST,
+            "/api/trading/unlock",
+            Some(json!({ "pin": "123456" })),
+            Some(&owner_token),
+        ),
+    )
+    .await;
+    assert_eq!(
+        unlocked.status(),
+        StatusCode::OK,
+        "{}",
+        text(unlocked).await
+    );
+}
+
+/// 69.11 (3): a database written before the PIN moved still has the hash in
+/// `trading_state` row 1. The startup step copies it to the owner once and
+/// only then clears the old column; running it again changes nothing.
+#[tokio::test]
+async fn the_legacy_pin_moves_to_the_owner_once() {
+    let pool = db::open_memory().await.unwrap();
+    let owner_id = ocd::users::ensure_owner(&pool, "owner")
+        .await
+        .expect("owner");
+    sqlx::query("DELETE FROM trading_pins")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE trading_state SET pin_hash = 'legacy-hash', user_id = ? WHERE id = 1")
+        .bind(owner_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    ocd::users::ensure_owner(&pool, "owner")
+        .await
+        .expect("second start");
+
+    let (moved,): (String,) = sqlx::query_as("SELECT pin_hash FROM trading_pins WHERE user_id = ?")
+        .bind(owner_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(moved, "legacy-hash");
+    let (left,): (String,) = sqlx::query_as("SELECT COALESCE(pin_hash, '') FROM trading_state")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, "", "the singleton kept the hash");
+
+    // Idempotent: a third start finds nothing to copy and does not resurrect
+    // the old column or duplicate the row.
+    ocd::users::ensure_owner(&pool, "owner")
+        .await
+        .expect("third start");
+    let (rows,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM trading_pins")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 1);
+    let (left,): (String,) = sqlx::query_as("SELECT COALESCE(pin_hash, '') FROM trading_state")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, "");
+}

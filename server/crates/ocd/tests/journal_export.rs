@@ -160,10 +160,19 @@ async fn the_zip_holds_the_markdown_the_assets_and_no_secrets() {
     .execute(&state.pool)
     .await
     .expect("account");
-    sqlx::query("UPDATE trading_state SET pin_hash = 'PIN-HASH-MARKER'")
-        .execute(&state.pool)
+    // The PIN hash lives per user in `trading_pins` since 69.11; the export must
+    // still omit it.
+    let owner_id: i64 = sqlx::query_scalar("SELECT id FROM users ORDER BY id LIMIT 1")
+        .fetch_one(&state.pool)
         .await
-        .expect("pin");
+        .expect("owner");
+    sqlx::query(
+        "INSERT INTO trading_pins (user_id, pin_hash, updated_at) VALUES (?, 'PIN-HASH-MARKER', 1)",
+    )
+    .bind(owner_id)
+    .execute(&state.pool)
+    .await
+    .expect("pin");
 
     let id = trade(&state, &session, "Waited for the retest.\n").await;
     sqlx::query(

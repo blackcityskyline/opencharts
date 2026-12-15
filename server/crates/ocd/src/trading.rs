@@ -112,9 +112,15 @@ async fn verify(pin: String, hash: String) -> Result<bool, ApiError> {
     .map_err(ApiError::internal)
 }
 
-async fn pin_hash(state: &AppState) -> Result<Option<String>, ApiError> {
-    sqlx::query_scalar("SELECT pin_hash FROM trading_state WHERE id = 1")
-        .fetch_one(&state.pool)
+/// The PIN of one user (69.11). The box-wide singleton is gone: a second user
+/// has none, which is what stops the owner's PIN from unlocking his money.
+async fn pin_hash(state: &AppState, user_id: Option<i64>) -> Result<Option<String>, ApiError> {
+    let Some(user_id) = user_id else {
+        return Ok(None);
+    };
+    sqlx::query_scalar("SELECT pin_hash FROM trading_pins WHERE user_id = ?")
+        .bind(user_id)
+        .fetch_optional(&state.pool)
         .await
         .map_err(ApiError::internal)
 }
@@ -124,9 +130,10 @@ async fn pin_hash(state: &AppState) -> Result<Option<String>, ApiError> {
 pub(crate) async fn check_pin(
     state: &AppState,
     ip: std::net::IpAddr,
+    user_id: i64,
     pin: String,
 ) -> Result<(), ApiError> {
-    let Some(existing) = pin_hash(state).await? else {
+    let Some(existing) = pin_hash(state, Some(user_id)).await? else {
         return Err(bad("no PIN is set yet"));
     };
     let now = now_seconds();
@@ -230,7 +237,9 @@ pub async fn set_pin(
         ));
     }
     validate_pin(&body.pin)?;
-    let existing = pin_hash(&state).await?;
+    let user_id =
+        crate::auth::acting_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let existing = pin_hash(&state, Some(user_id)).await?;
     let current_pin_was_set = existing.is_some();
     if let Some(existing) = existing {
         let Some(current) = body.current_pin else {
@@ -247,12 +256,17 @@ pub async fn set_pin(
         }
     }
     let hashed = hash(body.pin).await?;
-    sqlx::query("UPDATE trading_state SET pin_hash = ?, updated_at = ? WHERE id = 1")
-        .bind(hashed)
-        .bind(now_seconds())
-        .execute(&state.pool)
-        .await
-        .map_err(ApiError::internal)?;
+    sqlx::query(
+        "INSERT INTO trading_pins (user_id, pin_hash, updated_at) VALUES (?, ?, ?) \
+         ON CONFLICT (user_id) DO UPDATE SET \
+         pin_hash = excluded.pin_hash, updated_at = excluded.updated_at",
+    )
+    .bind(user_id)
+    .bind(hashed)
+    .bind(now_seconds())
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
     log(
         &state,
         auth.as_ref().map(|Extension(info)| info),
@@ -288,7 +302,9 @@ pub async fn unlock(
             "only a password session may unlock trading",
         ));
     }
-    let Some(existing) = pin_hash(&state).await? else {
+    let pin_owner =
+        crate::auth::acting_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let Some(existing) = pin_hash(&state, Some(pin_owner)).await? else {
         return Err(bad("no PIN is set yet"));
     };
     let ip = auth::request_ip(addr.ip(), &headers, &state.trusted_proxies);
@@ -314,8 +330,8 @@ pub async fn unlock(
         .expect("pin failure map")
         .remove(&ip);
 
-    let user_id =
-        crate::auth::acting_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    // The token belongs to the PIN's user, which `unlock` resolved above.
+    let user_id = pin_owner;
     let token = new_token().map_err(ApiError::internal)?;
     sqlx::query(
         "INSERT INTO unlock_tokens (token, created_at, seen_at, user_id) VALUES (?, ?, ?, ?)",
@@ -428,7 +444,7 @@ pub async fn state_of(
         None => false,
     };
     Ok(Json(json!({
-        "pinSet": pin_hash(&state).await?.is_some(),
+        "pinSet": pin_hash(&state, user_id).await?.is_some(),
         "unlocked": unlocked,
         "killSwitch": kill_switch(&state).await?,
         "idleSecs": state.trading_idle(),

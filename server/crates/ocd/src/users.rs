@@ -47,6 +47,7 @@ pub const OWNED_TABLES: &[&str] = &[
     "saved_queries",
     "agent_modes",
     "order_drafts",
+    "trading_pins",
     "proxies",
     "cost_profiles",
     "cost_rules",
@@ -109,7 +110,29 @@ pub async fn ensure_owner(pool: &SqlitePool, name: &str) -> Result<i64, sqlx::Er
     }
     rebuild_kv_if_needed(pool).await?;
     rebuild_named_if_needed(pool).await?;
+    migrate_pin(pool).await?;
     Ok(id)
+}
+
+/// 69.11: the PIN was one row of `trading_state`; move it to the owner's
+/// user row and empty the singleton. `INSERT OR IGNORE` keeps a PIN already
+/// set per user — the old column is a leftover, never a second source.
+async fn migrate_pin(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    let copied = sqlx::query(
+        "INSERT OR IGNORE INTO trading_pins (user_id, pin_hash, updated_at) \
+         SELECT user_id, pin_hash, updated_at FROM trading_state \
+         WHERE id = 1 AND pin_hash <> '' AND user_id IS NOT NULL",
+    )
+    .execute(pool)
+    .await?;
+    // Only the copy may clear the old column: if the row was skipped (no owner
+    // id yet, or the owner already set a PIN) the hash stays where it is.
+    if copied.rows_affected() > 0 {
+        sqlx::query("UPDATE trading_state SET pin_hash = '' WHERE id = 1")
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
 }
 
 /// Tables whose whole-row key is the *name* (`named_metrics`, `saved_queries`,

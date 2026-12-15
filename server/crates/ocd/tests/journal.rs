@@ -414,11 +414,17 @@ async fn a_read_token_reads_but_cannot_write() {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
+    // A token is minted with an owner (69.3); a row without one fails closed.
+    let owner_id: i64 = sqlx::query_scalar("SELECT id FROM users ORDER BY id LIMIT 1")
+        .fetch_one(&state.pool)
+        .await
+        .expect("owner");
     sqlx::query(
-        "INSERT INTO api_tokens (id, label, prefix, hash, scopes, created_at) \
-         VALUES ('tok-1', 'Reader', 'ocd_read', ?, '[\"read\"]', 1)",
+        "INSERT INTO api_tokens (id, label, prefix, hash, scopes, created_at, user_id) \
+         VALUES ('tok-1', 'Reader', 'ocd_read', ?, '[\"read\"]', 1, ?)",
     )
     .bind(&hash)
+    .bind(owner_id)
     .execute(&state.pool)
     .await
     .expect("token");

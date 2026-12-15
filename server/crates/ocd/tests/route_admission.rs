@@ -246,7 +246,7 @@ async fn an_exhausted_quota_is_refused_on_every_admitted_route() {
         let uri = format!("/api{}", concrete(route.path));
         let response = call(&state, request(&route.method, &uri, None, Some(&token))).await;
         match route.access {
-            Access::OwnerSession => assert_eq!(
+            Access::OwnerSession | Access::OwnerOnly => assert_eq!(
                 response.status(),
                 StatusCode::FORBIDDEN,
                 "{uri} let a token in"
@@ -297,7 +297,7 @@ async fn an_owner_session_route_refuses_a_token_even_with_every_scope() {
     let mut checked = 0;
 
     for route in openapi::protected_routes() {
-        if route.access != Access::OwnerSession {
+        if !matches!(route.access, Access::OwnerSession | Access::OwnerOnly) {
             continue;
         }
         // axum serves HEAD from the GET handler, so HEAD must be classified
@@ -323,6 +323,34 @@ async fn an_owner_session_route_refuses_a_token_even_with_every_scope() {
     }
 
     assert!(checked >= 10, "only {checked} owner routes were walked");
+}
+
+/// 69.11 (2): the two leftovers that read the whole box through a route. The
+/// snapshot is owner-only; the storage aggregate stays a user-scoped route and
+/// `user_isolation` proves it reads nothing of another user's. The third, the
+/// cTrader feed enumeration, is not a route and is pinned in `ctrader.rs`.
+#[tokio::test]
+async fn the_backup_routes_are_owner_only_and_storage_stays_user_scoped() {
+    // The middleware consults `access_of`, not the table, so ask that: a
+    // duplicate table entry would otherwise pass here and lose mid-flight.
+    // A snapshot carries every user's rows and the attachments index.
+    assert_eq!(
+        openapi::access_of(&Method::POST, "/api/admin/backup"),
+        Some(Access::OwnerOnly),
+        "the backup route must be owner-only"
+    );
+    assert_eq!(
+        openapi::access_of(&Method::GET, "/api/admin/backup/status"),
+        Some(Access::OwnerOnly),
+        "the backup status must be owner-only"
+    );
+    // The storage aggregate is a user's own files: the handler scopes it, and
+    // `user_isolation` proves it reads nothing of another user's.
+    assert_eq!(
+        openapi::access_of(&Method::GET, "/api/journal/storage"),
+        Some(Access::Admitted),
+        "the storage aggregate must stay a user-scoped route"
+    );
 }
 
 #[tokio::test]

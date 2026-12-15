@@ -18,7 +18,7 @@ use std::{
 use std::fmt;
 
 use axum::{
-    extract::{rejection::JsonRejection, ConnectInfo, Request, State},
+    extract::{rejection::JsonRejection, ConnectInfo, MatchedPath, Request, State},
     http::{header, HeaderMap, Method, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -480,6 +480,7 @@ pub async fn require_session(
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|ConnectInfo(addr)| request_ip(addr.ip(), request.headers(), &state.trusted_proxies));
+    let mut bearer = false;
     if let Some(ip) = ip.filter(|ip| state.is_open(*ip)) {
         // An open-network client acts as the owner (29.3): what is reachable
         // with no cookie was reachable before users existed, and he owns it.
@@ -496,39 +497,68 @@ pub async fn require_session(
             id: None,
             user_id: owner_id,
         });
-        return next.run(request).await;
-    }
-    // A bearer token bypasses the cookie; `api_tokens::require` decides
-    // whether the token is real and whether its scope covers this route.
-    if request
+    } else if request
         .headers()
         .get(header::AUTHORIZATION)
         .is_some_and(|value| value.to_str().is_ok_and(|text| text.starts_with("Bearer ")))
     {
+        // A bearer token bypasses the cookie; `api_tokens::require` decides
+        // whether the token is real and whether its scope covers this route,
+        // owner-only ones included (it answers `session_required` there).
+        bearer = true;
         request.extensions_mut().insert(AuthInfo::api_token());
-        return next.run(request).await;
+    } else {
+        let Some(token) = cookie_token(request.headers()) else {
+            return ApiError::unauthorized().into_response();
+        };
+        let user_id = match session_valid(&state, &token).await {
+            Ok(user_id) => user_id,
+            Err(error) => return error.into_response(),
+        };
+        // A session minted before 69.2 has no `user_id` yet; it belongs to the
+        // owner until its next login binds it (69.1 backfilled the rest).
+        let user_id = match user_id {
+            Some(id) => Some(id),
+            None => resolve_owner(&state).await.unwrap_or(None),
+        };
+        request.extensions_mut().insert(SessionToken(token));
+        request.extensions_mut().insert(AuthInfo {
+            kind: "session",
+            ip: None,
+            id: None,
+            user_id,
+        });
     }
-    let Some(token) = cookie_token(request.headers()) else {
-        return ApiError::unauthorized().into_response();
-    };
-    let user_id = match session_valid(&state, &token).await {
-        Ok(user_id) => user_id,
-        Err(error) => return error.into_response(),
-    };
-    // A session minted before 69.2 has no `user_id` yet; it belongs to the
-    // owner until its next login binds it (69.1 backfilled the rest).
-    let user_id = match user_id {
-        Some(id) => Some(id),
-        None => resolve_owner(&state).await.unwrap_or(None),
-    };
-    request.extensions_mut().insert(SessionToken(token));
-    request.extensions_mut().insert(AuthInfo {
-        kind: "session",
-        ip: None,
-        id: None,
-        user_id,
-    });
+    // 69.11: an owner-only route is the whole box, not a user's rows. Refused
+    // by name, after the actor resolved, so the answer says why. Every branch
+    // reaches this check, open-network included; a token is left to
+    // `api_tokens::require`, which owns its refusal code.
+    if !bearer && is_owner_only(&request) {
+        let owner = resolve_owner(&state).await.ok().flatten();
+        let actor = request
+            .extensions()
+            .get::<AuthInfo>()
+            .and_then(|info| info.user_id);
+        if owner.is_none() || actor != owner {
+            return ApiError::new(
+                StatusCode::FORBIDDEN,
+                "owner_only",
+                "only the owner may use this route",
+            )
+            .into_response();
+        }
+    }
     next.run(request).await
+}
+
+/// The 51.12 table's class for the route this request matched.
+fn is_owner_only(request: &Request) -> bool {
+    request
+        .extensions()
+        .get::<MatchedPath>()
+        .map(MatchedPath::as_str)
+        .and_then(|path| crate::openapi::access_of(request.method(), path))
+        == Some(crate::openapi::Access::OwnerOnly)
 }
 
 /// The same check the middleware makes, for upgrades that bypass it (`/ws`):

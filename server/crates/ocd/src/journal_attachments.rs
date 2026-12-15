@@ -102,25 +102,29 @@ async fn attachment_dir(state: &AppState, taken_at: i64) -> PathBuf {
         .join(at.format("%m").to_string())
 }
 
-async fn total_bytes(state: &AppState) -> Result<i64, ApiError> {
-    sqlx::query_scalar("SELECT COALESCE(SUM(bytes), 0) FROM attachments")
+async fn total_bytes(state: &AppState, user_id: i64) -> Result<i64, ApiError> {
+    sqlx::query_scalar("SELECT COALESCE(SUM(bytes), 0) FROM attachments WHERE user_id = ?")
+        .bind(user_id)
         .fetch_one(&state.pool)
         .await
         .map_err(ApiError::internal)
 }
 
-/// Delete the oldest unpinned files of trades that are not starred until the
-/// stored bytes are under `OCD_SHOTS_MAX_GB`. Returns how many went.
-async fn evict(state: &AppState, mut bytes: i64) -> Result<usize, ApiError> {
+/// Delete the acting user's oldest unpinned files of trades that are not
+/// starred until his stored bytes are under `OCD_SHOTS_MAX_GB` (69.11: the
+/// budget is one user's, so an upload never evicts another user's file).
+/// Returns how many went.
+async fn evict(state: &AppState, user_id: i64, mut bytes: i64) -> Result<usize, ApiError> {
     let limit = (state.shots_max_gb() * 1024.0 * 1024.0 * 1024.0) as i64;
     let mut removed = 0;
     while bytes > limit {
         let row: Option<(String, String, i64)> = sqlx::query_as(
             "SELECT a.id, a.path, a.bytes FROM attachments a \
              JOIN trades t ON t.id = a.trade_id \
-             WHERE a.pinned = 0 AND t.starred = 0 \
+             WHERE a.user_id = ? AND a.pinned = 0 AND t.starred = 0 \
              ORDER BY a.taken_at, a.id LIMIT 1",
         )
+        .bind(user_id)
         .fetch_optional(&state.pool)
         .await
         .map_err(ApiError::internal)?;
@@ -221,13 +225,17 @@ async fn save_attachment(
     );
     std::fs::write(state.data_dir().join(&relative), bytes).map_err(ApiError::internal)?;
 
+    // The file belongs to the trade's user: that is whose budget it counts
+    // against (69.11). A trade without an owner cannot hold one.
     let user_id: Option<i64> = sqlx::query_scalar("SELECT user_id FROM trades WHERE id = ?")
         .bind(trade_id)
         .fetch_optional(&state.pool)
         .await
-        .ok()
-        .flatten()
+        .map_err(ApiError::internal)?
         .flatten();
+    let Some(user_id) = user_id else {
+        return Err(ApiError::internal("the trade has no owner"));
+    };
     sqlx::query(
         "INSERT INTO attachments (id, trade_id, kind, path, tf, taken_at, mime, bytes, caption, \
          pinned, capture_id, fidelity, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)",
@@ -248,8 +256,8 @@ async fn save_attachment(
     .await
     .map_err(ApiError::internal)?;
 
-    let total = total_bytes(state).await?;
-    evict(state, total).await?;
+    let total = total_bytes(state, user_id).await?;
+    evict(state, user_id, total).await?;
 
     Ok(json!({
         "id": id,
@@ -516,13 +524,19 @@ pub async fn delete(
     Ok(Json(json!({ "deleted": true })))
 }
 
-/// `GET /api/journal/storage`.
-pub async fn storage(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
-    let (count, bytes): (i64, i64) =
-        sqlx::query_as("SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM attachments")
-            .fetch_one(&state.pool)
-            .await
-            .map_err(ApiError::internal)?;
+/// `GET /api/journal/storage`: one user's files, not the box's (69.11).
+pub async fn storage(
+    State(state): State<AppState>,
+    auth: Option<Extension<crate::auth::AuthInfo>>,
+) -> Result<Json<Value>, ApiError> {
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let (count, bytes): (i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM attachments WHERE user_id = ?",
+    )
+    .bind(user_id)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
     let limit_bytes = (state.shots_max_gb() * 1024.0 * 1024.0 * 1024.0) as i64;
     Ok(Json(json!({
         "count": count,

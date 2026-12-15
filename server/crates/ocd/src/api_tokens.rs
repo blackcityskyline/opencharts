@@ -704,7 +704,10 @@ pub async fn require(State(state): State<AppState>, mut request: Request, next: 
     let access = matched
         .as_deref()
         .and_then(|path| crate::openapi::access_of(request.method(), path));
-    if access == Some(crate::openapi::Access::OwnerSession) {
+    if matches!(
+        access,
+        Some(crate::openapi::Access::OwnerSession | crate::openapi::Access::OwnerOnly)
+    ) {
         return forbidden(
             "session_required",
             "only a password session may use this route",

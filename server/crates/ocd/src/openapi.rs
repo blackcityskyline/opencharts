@@ -35,13 +35,17 @@ use crate::{
 ///
 /// `Public` needs no bearer: health, login, the document, the socket, and MCP,
 /// which authenticates per tool. `OwnerSession` refuses a bearer token outright
-/// — token management, proxies, cost profiles, draft confirmation. `Admitted`
-/// is every other protected route: a bearer token goes through
-/// `agents::admit` (scope, rate limit, daily quota) and each call is audited.
+/// — token management, proxies, cost profiles, draft confirmation. `OwnerOnly`
+/// is the whole box in one answer, not a user's rows: the backup snapshot, its
+/// status. It refuses a token like `OwnerSession` and refuses every user who is
+/// not the owner. `Admitted` is every other protected route: a bearer token
+/// goes through `agents::admit` (scope, rate limit, daily quota), each call is
+/// audited, and the handler scopes its query the acting user's `user_id`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
     Public,
     OwnerSession,
+    OwnerOnly,
     Admitted,
 }
 
@@ -416,7 +420,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::POST,
             path: "/admin/backup",
-            access: Access::Admitted,
+            access: Access::OwnerOnly,
             mount: || post(backup::route),
             summary: "Snapshot the databases and the attachment index (admin scope)",
             query: &["withArchive"],
@@ -426,7 +430,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
         ApiRoute {
             method: Method::GET,
             path: "/admin/backup/status",
-            access: Access::Admitted,
+            access: Access::OwnerOnly,
             mount: || get(backup::status_route),
             summary: "The newest completed snapshot and its age (admin scope)",
             query: &[],

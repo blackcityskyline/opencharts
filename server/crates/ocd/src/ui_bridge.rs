@@ -395,7 +395,8 @@ pub async fn set_ui_money(
             ));
         };
         let ip = crate::auth::request_ip(addr.ip(), &headers, &state.trusted_proxies);
-        crate::trading::check_pin(&state, ip, pin).await?;
+        let pin_owner = crate::auth::acting_user(&state, auth).await?;
+        crate::trading::check_pin(&state, ip, pin_owner, pin).await?;
     }
     sqlx::query(
         "UPDATE agent_modes SET ui_money = ?, updated_at = ? WHERE token_id = ? AND account_id = ?",

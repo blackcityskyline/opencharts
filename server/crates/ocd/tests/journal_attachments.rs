@@ -43,12 +43,20 @@ async fn json(response: Response) -> Value {
 }
 
 async fn login(state: &AppState) -> String {
+    login_as(state, None, "secret").await
+}
+
+async fn login_as(state: &AppState, name: Option<&str>, password: &str) -> String {
+    let body = match name {
+        Some(name) => json!({ "name": name, "password": password }),
+        None => json!({ "password": password }),
+    };
     let response = call(
         state,
         request(
             Method::POST,
             "/api/login",
-            serde_json::to_vec(&json!({ "password": "secret" })).expect("json"),
+            serde_json::to_vec(&body).expect("json"),
             None,
         ),
     )
@@ -309,6 +317,98 @@ async fn attachments_are_typed_stored_evicted_and_deleted_together() {
     assert!(audited > 0, "the eviction is in the audit log");
     assert_eq!(files_under(&root).len(), 2);
     // The starred file survived every eviction.
+    let kept = call(
+        &state,
+        request(
+            Method::GET,
+            &format!("/api/journal/attachments/{keep_id}"),
+            Vec::new(),
+            Some(&session),
+        ),
+    )
+    .await;
+    assert_eq!(kept.status(), StatusCode::OK);
+
+    // 69.11: the budget is one user's. The owner keeps an unprotected file and
+    // the limit sits above it but below owner+second: a box-wide eviction would
+    // delete the owner's file on the second user's upload, his own must not.
+    std::env::set_var("OCD_SHOTS_MAX_GB", "1");
+    let legacy = trade(&state, &session, false, 6_000).await;
+    let mine = call(
+        &state,
+        request(
+            Method::POST,
+            &format!("/api/journal/trades/{legacy}/attachments"),
+            png(),
+            Some(&session),
+        ),
+    )
+    .await;
+    assert_eq!(mine.status(), StatusCode::CREATED);
+    let legacy_id = json(mine).await["id"].as_str().unwrap().to_owned();
+
+    // The limit is below one file, so the second user's own upload must be
+    // evicted. A box-wide count would reach the owner's older unprotected file
+    // first and delete that instead.
+    std::env::set_var("OCD_SHOTS_MAX_GB", "0.000000001");
+
+    let second = ocd::users::create_user(&state.pool, "second", "pw2")
+        .await
+        .expect("second user");
+    let second_session = login_as(&state, Some("second"), "pw2").await;
+    sqlx::query(
+        "INSERT INTO trades (id, symbol, side, opened_at, status, tick_size, lots_total, \
+         entry_avg, gross, commission, swap, net, source, created_at, updated_at, user_id) \
+         VALUES ('trade-9', 'EURUSD', 'buy', 9_000, 'open', '0.0001', 1.0, 11000, 0, 0, 0, 0, \
+         'manual', 1, 1, ?)",
+    )
+    .bind(second)
+    .execute(&state.pool)
+    .await
+    .expect("second trade");
+    let theirs = call(
+        &state,
+        request(
+            Method::POST,
+            "/api/journal/trades/trade-9/attachments",
+            png(),
+            Some(&second_session),
+        ),
+    )
+    .await;
+    assert_eq!(theirs.status(), StatusCode::CREATED);
+    let theirs = json(
+        call(
+            &state,
+            request(
+                Method::GET,
+                "/api/journal/storage",
+                Vec::new(),
+                Some(&second_session),
+            ),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        theirs["count"], 0,
+        "the second user's own upload escaped his own budget: {theirs}"
+    );
+    let still_there = call(
+        &state,
+        request(
+            Method::GET,
+            &format!("/api/journal/attachments/{legacy_id}"),
+            Vec::new(),
+            Some(&session),
+        ),
+    )
+    .await;
+    assert_eq!(
+        still_there.status(),
+        StatusCode::OK,
+        "the second user's upload evicted the owner's file"
+    );
     let kept = call(
         &state,
         request(

@@ -654,8 +654,10 @@ manages accounts; the owner (or the terminal) places the orders.
 `ocd backup create [--with-archive]` writes one snapshot to
 `OCD_DATA_DIR/backups/<utc timestamp>/` (on the box `/data/backups/…`) and keeps
 the newest three. `POST /api/admin/backup?withArchive=true` does the same from
-the running server; it is the one route behind the `admin` token scope, so a
-`read`/`journal`/`trade` token cannot reach it while the owner's session can.
+the running server; the snapshot holds every user's rows and the attachments
+index, so the route is `Access::OwnerOnly` (69.11): no token reaches it, and a
+second user's session is refused by name (`owner_only`), while the owner's
+session still can.
 Neither needs the trader password: the command reads `OCD_DB` and
 `OCD_DATA_DIR` only, so a box whose password changed can still back itself up.
 
@@ -716,7 +718,7 @@ Retention on the laptop: the union of the latest 14 distinct days and the
 latest 8 distinct ISO weeks, each keeping its newest snapshot; the new snapshot
 is always kept. Only directories with a `manifest.json` are candidates.
 
-`GET /api/admin/backup/status` (admin scope) names the newest completed
+`GET /api/admin/backup/status` (also owner-only) names the newest completed
 snapshot — a directory under `OCD_DATA_DIR/backups` with a `manifest.json` — and
 its age: `{"last": {"name", "createdAt", "bytes"}, "ageSeconds",
 "staleAfterSeconds": 259200, "stale"}`. A half snapshot is skipped, so the line
