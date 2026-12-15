@@ -49,8 +49,7 @@ const SECRET_KEYS: [&str; 11] = [
 fn has_secret_field(value: &Value) -> bool {
     match value {
         Value::Object(map) => map.iter().any(|(key, nested)| {
-            SECRET_KEYS.contains(&key.to_ascii_lowercase().as_str())
-                || has_secret_field(nested)
+            SECRET_KEYS.contains(&key.to_ascii_lowercase().as_str()) || has_secret_field(nested)
         }),
         Value::Array(items) => items.iter().any(has_secret_field),
         _ => false,
@@ -171,7 +170,10 @@ pub async fn put(
         return Err(ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             "too_large",
-            format!("the document is {} bytes; the cap is {MAX_DOC_BYTES}", doc.len()),
+            format!(
+                "the document is {} bytes; the cap is {MAX_DOC_BYTES}",
+                doc.len()
+            ),
         ));
     }
     let now = crate::now_seconds();
@@ -193,14 +195,13 @@ pub async fn put(
     .map_err(ApiError::internal)?;
     if new_rev.is_none() {
         // Either absent (create it, rev 1) or stale (409 with the truth).
-        let current: Option<(i64, String, i64)> = sqlx::query_as(
-            "SELECT rev, doc, deleted FROM settings WHERE user_id = ? AND ns = ?",
-        )
-        .bind(user_id)
-        .bind(&ns)
-        .fetch_optional(&state.pool)
-        .await
-        .map_err(ApiError::internal)?;
+        let current: Option<(i64, String, i64)> =
+            sqlx::query_as("SELECT rev, doc, deleted FROM settings WHERE user_id = ? AND ns = ?")
+                .bind(user_id)
+                .bind(&ns)
+                .fetch_optional(&state.pool)
+                .await
+                .map_err(ApiError::internal)?;
         return match current {
             None => {
                 if body.base_rev.is_some() {
@@ -279,14 +280,13 @@ pub async fn delete(
     .await
     .map_err(ApiError::internal)?;
     if new_rev.is_none() {
-        let current: Option<(i64, String, i64)> = sqlx::query_as(
-            "SELECT rev, doc, deleted FROM settings WHERE user_id = ? AND ns = ?",
-        )
-        .bind(user_id)
-        .bind(&ns)
-        .fetch_optional(&state.pool)
-        .await
-        .map_err(ApiError::internal)?;
+        let current: Option<(i64, String, i64)> =
+            sqlx::query_as("SELECT rev, doc, deleted FROM settings WHERE user_id = ? AND ns = ?")
+                .bind(user_id)
+                .bind(&ns)
+                .fetch_optional(&state.pool)
+                .await
+                .map_err(ApiError::internal)?;
         return match current {
             // Already gone (or never there): a second delete is a 404.
             None => Err(not_found(&ns)),

@@ -34,7 +34,9 @@ async fn call(state: &AppState, request: Request<Body>) -> Response {
 }
 
 async fn body_of(response: Response) -> Value {
-    let bytes = to_bytes(response.into_body(), 4 * 1024 * 1024).await.expect("body");
+    let bytes = to_bytes(response.into_body(), 4 * 1024 * 1024)
+        .await
+        .expect("body");
     serde_json::from_slice(&bytes).expect("json body")
 }
 
@@ -131,7 +133,12 @@ async fn rev_conflicts_and_the_size_cap() {
     // instead of restarting at 1 (a stale writer must still lose).
     let deleted = call(
         &state,
-        request(Method::DELETE, "/api/settings/layout?baseRev=2", None, Some(&token)),
+        request(
+            Method::DELETE,
+            "/api/settings/layout?baseRev=2",
+            None,
+            Some(&token),
+        ),
     )
     .await;
     assert_eq!(deleted.status(), StatusCode::OK);
@@ -198,7 +205,12 @@ async fn rev_conflicts_and_the_size_cap() {
     // is a 404 (the kv precedent the client retries against).
     let stale_delete = call(
         &state,
-        request(Method::DELETE, "/api/settings/layout?baseRev=4", None, Some(&token)),
+        request(
+            Method::DELETE,
+            "/api/settings/layout?baseRev=4",
+            None,
+            Some(&token),
+        ),
     )
     .await;
     assert_eq!(stale_delete.status(), StatusCode::CONFLICT);
@@ -207,13 +219,23 @@ async fn rev_conflicts_and_the_size_cap() {
     assert_eq!(stale_body["ns"], "layout");
     let deleted = call(
         &state,
-        request(Method::DELETE, "/api/settings/layout?baseRev=5", None, Some(&token)),
+        request(
+            Method::DELETE,
+            "/api/settings/layout?baseRev=5",
+            None,
+            Some(&token),
+        ),
     )
     .await;
     assert_eq!(deleted.status(), StatusCode::OK);
     let again = call(
         &state,
-        request(Method::DELETE, "/api/settings/layout?baseRev=6", None, Some(&token)),
+        request(
+            Method::DELETE,
+            "/api/settings/layout?baseRev=6",
+            None,
+            Some(&token),
+        ),
     )
     .await;
     assert_eq!(again.status(), StatusCode::NOT_FOUND);
@@ -241,13 +263,16 @@ async fn rev_conflicts_and_the_size_cap() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    for ns in ["Layout", "1layout", "this_namespace_name_is_far_too_long_for_the_cap", "with%20space", "-leading", "_leading"] {
+    for ns in [
+        "Layout",
+        "1layout",
+        "this_namespace_name_is_far_too_long_for_the_cap",
+        "with%20space",
+        "-leading",
+        "_leading",
+    ] {
         let uri = format!("/api/settings/{ns}");
-        let response = call(
-            &state,
-            request(Method::GET, &uri, None, Some(&token)),
-        )
-        .await;
+        let response = call(&state, request(Method::GET, &uri, None, Some(&token))).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{ns}");
     }
 }
@@ -278,7 +303,13 @@ async fn documents_are_the_callers_only() {
     )
     .await;
     assert_eq!(body_of(list).await, json!([]));
-    let (status, own) = put(&state, &second, "theme", json!({ "doc": { "dark": false } })).await;
+    let (status, own) = put(
+        &state,
+        &second,
+        "theme",
+        json!({ "doc": { "dark": false } }),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(own["rev"], 1);
 
@@ -288,10 +319,7 @@ async fn documents_are_the_callers_only() {
         request(Method::GET, "/api/settings", None, Some(&owner)),
     )
     .await;
-    assert_eq!(
-        body_of(list).await,
-        json!([{ "ns": "theme", "rev": 1 }])
-    );
+    assert_eq!(body_of(list).await, json!([{ "ns": "theme", "rev": 1 }]));
 
     // And the owner's document is untouched by the second user's write.
     let got = call(
