@@ -632,6 +632,14 @@ pub fn required_scope(method: &Method, path: &str) -> &'static str {
         // neither is the connection route of every unrouted feed: that moves
         // the box's exit address, exactly what `/api/proxies` refuses a token.
         "admin"
+    } else if path.starts_with("/settings") {
+        // 69.4: a synced document is user data like kv; reads need `read`,
+        // writes need `journal`, exactly like `/kv`.
+        if *method == Method::GET || *method == Method::HEAD {
+            "read"
+        } else {
+            "journal"
+        }
     } else if path.starts_with("/kv") {
         "journal"
     } else {

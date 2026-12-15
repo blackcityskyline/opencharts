@@ -18,6 +18,7 @@ use sqlx::SqlitePool;
 pub const OWNED_TABLES: &[&str] = &[
     "sessions",
     "kv",
+    "settings",
     "alert_events",
     "alert_fired",
     "push_subscriptions",

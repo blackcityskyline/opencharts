@@ -3256,7 +3256,7 @@ the current `main` for what already exists and does only the missing part.
 - [x] **69.3** One admission layer resolves session, API token and MCP token to `user_id`; every handler scopes its query by
   it. Extend the route-table test of 51.12 with a second user: design tests 1 and 4 on every route. Fix every route that fails.
   — `fix(ocd): scope every route by user`
-- [ ] **69.4** Settings store: `/api/settings`, `/api/settings/:ns`, `rev` and `409 stale_rev`, size cap, namespace list. Tests
+- [x] **69.4** Settings store: `/api/settings`, `/api/settings/:ns`, `rev` and `409 stale_rev`, size cap, namespace list. Tests
   3 and 6. — `feat(ocd): synced settings documents`
 - [ ] **69.5** The web client reads and writes layouts (61.7/61.8), hotkeys (61.5), panels, themes and favorites through the
   settings API, with `localStorage` as cache and a one-time import of existing local values. Tests: import happens once, an

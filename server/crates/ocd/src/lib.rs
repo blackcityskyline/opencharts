@@ -46,6 +46,7 @@ pub mod proxies;
 pub mod robustness;
 pub mod secrets;
 pub mod sessions;
+pub mod settings;
 pub mod source;
 pub mod sources;
 pub mod stats;

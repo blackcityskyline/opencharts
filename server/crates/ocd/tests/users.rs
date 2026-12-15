@@ -184,7 +184,16 @@ async fn pre_account_database_upgrades_to_one_owner_through_open() {
     let before: Vec<i64> = {
         let mut counts = Vec::new();
         for table in OWNED_TABLES {
-            counts.push(total(&pre, table).await);
+            // Tables born after 0039 (settings, 0041) do not exist yet here.
+            counts.push(
+                sqlx::query_as::<_, (i64,)>(&format!("SELECT COUNT(*) FROM {table}"))
+                    .fetch_optional(&pre)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|(n,)| n)
+                    .unwrap_or(0),
+            );
         }
         counts
     };
