@@ -893,7 +893,14 @@ this browser, not the account.
   the lists the server refreshes every 10 minutes and never from a request
   that fetches them; a venue whose first list has not landed is absent and
   named in `X-Ocd-Pending: binance:spot,…`, and a failed refresh keeps the
-  last good list.
+  last good list. Each row also carries the venue's own lot grid and stop
+  distance — `lotStep`, `minLot`, `maxLot`, `minStop` (57.3). cTrader fills
+  them from `2117` (`stepVolume`/`minVolume`/`maxVolume` over `lotSize`, and
+  `slDistance`/`tpDistance` in points, the wider of the two); a venue that says
+  nothing, or a percentage distance that needs the price, leaves the field 0
+  and the terminal's default (`0.01`/`0.01`/`100`) stands in. The paper
+  routes and the manager size with those numbers, so a lot the venue would
+  refuse is refused before the wire.
 - The M1 cache stores only closed OANDA bars and answers only when it covers
   the whole requested window; otherwise the request goes upstream. A stream
   reconnect backfills the missed minutes from OANDA.

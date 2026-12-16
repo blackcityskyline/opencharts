@@ -1192,6 +1192,7 @@ mod tests {
             name: "EUR/USD".to_owned(),
             digits: 5,
             lot_size: 10_000_000,
+            ..SymbolInfo::default()
         }
     }
 

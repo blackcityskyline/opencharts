@@ -132,6 +132,27 @@ fn swap_profile_for(category: &str, venue: &str, symbol: &str) -> SwapProfile {
     )
 }
 
+/// The venue's own lot grid for a symbol (57.3), from the same instrument list
+/// `/api/symbols` is built from. A symbol the venue said nothing about keeps
+/// the terminal's default.
+pub fn lot_rules(state: &AppState, symbol: &str) -> oc_core::sizing::LotRules {
+    state
+        .interest()
+        .source_of(symbol)
+        .and_then(|(source_id, _)| {
+            let source = state.source(source_id)?;
+            let instruments = state.interest().cached_instruments(source_id)?;
+            source
+                .symbols(&instruments)
+                .into_iter()
+                .find(|candidate| candidate.id == symbol)
+        })
+        .map_or_else(
+            || oc_core::sizing::LotRules::default().resolved(),
+            |found| found.lot_rules(),
+        )
+}
+
 fn symbols_of(broker: &PaperBroker, account: &str) -> Vec<String> {
     let mut symbols: Vec<String> = broker
         .positions(account)

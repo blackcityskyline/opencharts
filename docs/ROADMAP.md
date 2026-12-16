@@ -2438,8 +2438,15 @@ honestly; every run is a reproducible record. Indicators and strategies are writ
   `cancel`. The broker side is the paper brokers the trading routes serve; a real account's
   snapshot arrives with the held order session (57.1's adapter), and the "after every reconnect"
   trigger belongs to that supervisor.
-- [ ] **57.3** Symbol specifications per broker (contract size, tick, lot step and limits, min stop
+- [x] **57.3** Symbol specifications per broker (contract size, tick, lot step and limits, min stop
   distance, trading hours and holidays, swap rollover) fetched from the broker and used by sizing.
+  — `feat(ocd): the venue's lot grid and stop distance`
+  `crates/oc-core/src/sizing.rs` (`LotRules`), `crates/ocd/src/ctrader.rs` (`2117` → `SymbolInfo`,
+  `lot_rules`, `price_distance`), and `Symbol.lot_step`/`min_lot`/`max_lot`/`min_stop` in
+  `crates/ocd/src/oanda.rs`. The manager sizes with the venue's grid (`manager::sizing_spec`), a
+  silent venue keeps the terminal default, and a percentage stop distance is left unknown rather
+  than guessed. The schedule, holidays, swaps and rollover day are parsed and carried on
+  `SymbolInfo`; wiring them into the calendar and the swap profile belongs to their own steps.
 - [ ] **57.4** Rejections and slippage shown with the broker's reason; partial fills handled;
   fat-finger protection: confirm above a risk threshold, double-click guard, order round-trip time
   displayed.

@@ -36,6 +36,76 @@ pub struct SizingRisk {
     pub base: RiskBase,
 }
 
+/// The terminal's own lot rule, used when the venue did not send one.
+pub const DEFAULT_LOT_STEP: f64 = 0.01;
+pub const DEFAULT_MIN_LOT: f64 = 0.01;
+pub const DEFAULT_MAX_LOT: f64 = 100.0;
+
+/// The venue's own lot grid and stop distance for one symbol (57.3). A zero
+/// field means the venue did not say; [`LotRules::resolved`] fills it with the
+/// terminal's default, so a caller never has to branch on "unknown".
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LotRules {
+    pub lot_step: f64,
+    pub min_lot: f64,
+    pub max_lot: f64,
+    /// The closest a stop or a take may sit to the entry, in price units.
+    pub min_stop: f64,
+}
+
+impl LotRules {
+    pub fn resolved(self) -> Self {
+        Self {
+            lot_step: if self.lot_step > 0.0 {
+                self.lot_step
+            } else {
+                DEFAULT_LOT_STEP
+            },
+            min_lot: if self.min_lot > 0.0 {
+                self.min_lot
+            } else {
+                DEFAULT_MIN_LOT
+            },
+            max_lot: if self.max_lot > 0.0 {
+                self.max_lot
+            } else {
+                DEFAULT_MAX_LOT
+            },
+            min_stop: self.min_stop.max(0.0),
+        }
+    }
+
+    /// `lots` is on the grid and inside the limits the venue gave. `None` when
+    /// it is not, naming what broke so the trader sees the venue's rule.
+    pub fn check(&self, lots: f64) -> Option<String> {
+        let rules = self.resolved();
+        if !lots.is_finite() || lots <= 0.0 {
+            return Some(format!("{lots} is not a volume"));
+        }
+        if lots < rules.min_lot - 1e-9 {
+            return Some(format!(
+                "{lots} lots is below the venue minimum of {}",
+                rules.min_lot
+            ));
+        }
+        if lots > rules.max_lot + 1e-9 {
+            return Some(format!(
+                "{lots} lots is above the venue maximum of {}",
+                rules.max_lot
+            ));
+        }
+        let steps = lots / rules.lot_step;
+        if (steps - steps.round()).abs() > 1e-6 {
+            return Some(format!(
+                "{lots} lots is not a multiple of the venue step {}",
+                rules.lot_step
+            ));
+        }
+        None
+    }
+}
+
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstrumentSpec {
@@ -346,5 +416,27 @@ mod tests {
                 SizingResult::Err(err) => panic!("expected ok, got {}", err.code()),
             }
         }
+    }
+
+    /// 57.3: a size the venue would refuse is named before it is sent.
+    #[test]
+    fn the_venue_grid_gates_a_lot_size() {
+        let rules = LotRules {
+            lot_step: 0.1,
+            min_lot: 0.1,
+            max_lot: 5.0,
+            min_stop: 0.0,
+        };
+        assert!(rules.check(0.3).is_none());
+        assert!(rules.check(0.35).expect("off the grid").contains("step"));
+        assert!(rules.check(0.05).expect("too small").contains("minimum"));
+        assert!(rules.check(6.0).expect("too large").contains("maximum"));
+        assert!(rules.check(0.0).is_some());
+        assert!(rules.check(f64::NAN).is_some());
+        // A silent venue keeps the terminal's own grid.
+        let silent = LotRules::default().resolved();
+        assert_eq!(silent.lot_step, DEFAULT_LOT_STEP);
+        assert_eq!(silent.min_lot, DEFAULT_MIN_LOT);
+        assert_eq!(silent.max_lot, DEFAULT_MAX_LOT);
     }
 }

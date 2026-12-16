@@ -154,6 +154,10 @@ impl MarketSource for FixtureSource {
                 is_active: true,
                 source: "oanda".to_owned(),
                 market: "fx".to_owned(),
+                lot_step: 0.0,
+                min_lot: 0.0,
+                max_lot: 0.0,
+                min_stop: 0.0,
             })
             .collect()
     }

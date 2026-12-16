@@ -233,6 +233,29 @@ pub struct Symbol {
     /// (`fx`, `spot`, `perp`). Clients that predate crypto ignore them.
     pub source: String,
     pub market: String,
+    /// The venue's own lot grid and stop distance (57.3). Zero means the venue
+    /// did not send one and the terminal's default stands in.
+    #[serde(default)]
+    pub lot_step: f64,
+    #[serde(default)]
+    pub min_lot: f64,
+    #[serde(default)]
+    pub max_lot: f64,
+    #[serde(default)]
+    pub min_stop: f64,
+}
+
+impl Symbol {
+    /// The venue's grid, or the terminal's default where it said nothing.
+    pub fn lot_rules(&self) -> oc_core::sizing::LotRules {
+        oc_core::sizing::LotRules {
+            lot_step: self.lot_step,
+            min_lot: self.min_lot,
+            max_lot: self.max_lot,
+            min_stop: self.min_stop,
+        }
+        .resolved()
+    }
 }
 
 const CATEGORY_ORDER: [&str; 5] = ["FOREX", "INDICES", "METALS", "COMMODITIES", "BONDS"];
@@ -307,6 +330,11 @@ pub fn symbol(instrument: &Instrument) -> Symbol {
         is_active: true,
         source: "oanda".to_owned(),
         market: "fx".to_owned(),
+        // 57.3 fills these from the venue's own instrument list.
+        lot_step: 0.0,
+        min_lot: 0.0,
+        max_lot: 0.0,
+        min_stop: 0.0,
     }
 }
 

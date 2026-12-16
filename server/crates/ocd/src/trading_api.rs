@@ -567,7 +567,7 @@ pub(crate) async fn submit(
                     price,
                     body.stop.expect("validated above"),
                     body.lots,
-                    spec,
+                    crate::manager::sizing_spec(spec, crate::paper::lot_rules(state, &symbol)),
                 );
                 crate::manager::attach(
                     state,
