@@ -371,12 +371,17 @@ pub fn base_id(symbol: &str) -> String {
         .to_ascii_uppercase()
 }
 
+/// The rule a symbol's cost comes from: its own base id first, then its class.
+/// Both sides are reduced to the base id, because the rule is written
+/// `EURUSD` and the order arrives as `ctrader:EUR_USD` (70.3).
 pub fn pick<'a>(rules: &'a [Rule], symbol: &str, condition: &str) -> Option<&'a Rule> {
-    let id = symbol.trim().to_ascii_uppercase();
+    // The venue writes `EUR_USD` and the terminal id is `EURUSD`; the
+    // underscore is the only spelling difference inside a base id (57.8).
+    let id = base_id(symbol).replace('_', "");
     let class = format!("class:{}", class_of(symbol));
     rules
         .iter()
-        .find(|rule| rule.condition == condition && rule.target.trim().eq_ignore_ascii_case(&id))
+        .find(|rule| rule.condition == condition && base_id(&rule.target).replace('_', "") == id)
         .or_else(|| {
             rules.iter().find(|rule| {
                 rule.condition == condition && rule.target.trim().eq_ignore_ascii_case(&class)
@@ -503,5 +508,54 @@ mod tests {
         assert_eq!(picked.spread_pips, 1.0);
         assert_eq!(median(&[1.0, 2.0, 3.0, 4.0]), 2.5);
         assert_eq!(p90(&[1.0, 2.0, 3.0, 4.0]), 4.0);
+    }
+
+    /// 70.3: a rule is written in the base id (`EURUSD`), while the order
+    /// carries the venue form (`ctrader:EUR_USD`) or the terminal id. The
+    /// lookup used the raw name, so the rule never matched and the order paid
+    /// the class default instead.
+    #[test]
+    fn a_rule_matches_the_symbol_through_its_base_id() {
+        let rules = vec![
+            Rule {
+                target: "EURUSD".to_owned(),
+                condition: "normal".to_owned(),
+                spread_pips: 7.0,
+                commission_per_lot: 3.0,
+                swap: false,
+                slippage_pips: 0.5,
+            },
+            Rule {
+                target: "BTCUSDT".to_owned(),
+                condition: "normal".to_owned(),
+                spread_pips: 9.0,
+                commission_per_lot: 0.0,
+                swap: true,
+                slippage_pips: 0.0,
+            },
+        ];
+        for symbol in ["EURUSD", "eur_usd", "ctrader:EURUSD", "oanda:EUR_USD"] {
+            let picked = pick(&rules, symbol, "normal").expect(symbol);
+            assert_eq!(picked.spread_pips, 7.0, "{symbol}");
+        }
+        for symbol in ["BTCUSDT", "binance:BTCUSDT", "binance:BTCUSDT.P"] {
+            let picked = pick(&rules, symbol, "normal").expect(symbol);
+            assert_eq!(picked.spread_pips, 9.0, "{symbol}");
+        }
+        // A rule whose own target carries the venue prefix matches too.
+        let prefixed = vec![Rule {
+            target: "binance:BTCUSDT".to_owned(),
+            condition: "normal".to_owned(),
+            spread_pips: 4.0,
+            commission_per_lot: 0.0,
+            swap: true,
+            slippage_pips: 0.0,
+        }];
+        assert_eq!(
+            pick(&prefixed, "BTCUSDT", "normal")
+                .expect("base id")
+                .spread_pips,
+            4.0
+        );
     }
 }
