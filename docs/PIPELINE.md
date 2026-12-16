@@ -67,6 +67,22 @@ static site; the server image is only rebuilt when `server/**` changes.
 
 ## Rules for steps
 
+- **Net lines are part of every report (70.2.1).** Each step reports its line
+  change with production and tests counted apart, and the reviewer answers in
+  writing, per step: "could this be done with less code or by reusing something
+  that already exists, and what did you check". A step that grows production
+  lines without growing behaviour is a finding, not a style question.
+- **Look before you write (70.2.2).** Before a new helper, type or component, the
+  step greps for the existing one and names it in the report: what it searched
+  for, what it found, why the found thing did not serve. The most common slop is
+  a second copy of something four files away.
+- **A step that adds more than 400 production lines without adding a feature
+  says why (70.2.3)** in the commit message, in one sentence a reader can check.
+  A refactor above that size is split before it is written, not after.
+- **A deletion that follows from a step belongs to that step (70.2.4).** The old
+  path a change replaces is removed in the same commit, not "later": later never
+  comes, and the next agent writes new code beside the dead one because the dead
+  one still compiles.
 - Behaviour is stated as observable outcomes, not implementation wishes.
 - Sized for a flash model: one concern, few files, the test named. When in
   doubt, split before the agent sees it, not after it fails.
