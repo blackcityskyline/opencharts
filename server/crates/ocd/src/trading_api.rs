@@ -244,6 +244,11 @@ pub(crate) fn broker_error(error: BrokerError) -> ApiError {
         BrokerError::TooLarge => bad("the close is larger than the position"),
         BrokerError::NotSupported => bad("the broker does not support this action"),
         BrokerError::Rejected(reason) => bad(reason),
+        BrokerError::UnknownOutcome(reason) => ApiError::new(
+            StatusCode::CONFLICT,
+            "unknown_outcome",
+            format!("{reason}; check the account before retrying"),
+        ),
     }
 }
 

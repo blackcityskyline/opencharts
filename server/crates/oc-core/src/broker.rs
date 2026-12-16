@@ -357,6 +357,10 @@ pub enum BrokerError {
     NotSupported,
     /// The platform (or the paper broker's own rules) refused the order.
     Rejected(String),
+    /// The write went out and no answer came back. The order may be live: the
+    /// trader looks at the account before trying again, and the adapter keeps
+    /// the key, so a retry of the same key cannot send a second order.
+    UnknownOutcome(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

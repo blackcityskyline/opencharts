@@ -18,6 +18,7 @@ pub mod captures;
 pub mod config;
 pub mod costs;
 pub mod ctrader;
+pub mod ctrader_broker;
 pub mod db;
 pub mod experiments;
 pub mod fixture;

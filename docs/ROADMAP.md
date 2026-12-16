@@ -2422,10 +2422,13 @@ honestly; every run is a reproducible record. Indicators and strategies are writ
 
 ## 57. Trading core on real accounts (after milestone M1, on top of the working core)
 
-- [ ] **57.1** cTrader order adapter on the demo account (the `BrokerAdapter` of 36.1):
+- [x] **57.1** cTrader order adapter on the demo account (the `BrokerAdapter` of 36.1):
   place, modify, close, partial close; capabilities declared; order and execution events;
   idempotency by client order id. No live account until 57.7. Tests with a fake cTrader server
-  and a smoke on the demo; NOT MEASURED without credentials.
+  and a smoke on the demo; NOT MEASURED without credentials. — `feat(ocd): ctrader orders`
+  Source: `crates/ocd/src/ctrader_broker.rs` over one connection per operation; the feed's
+  `Connection::request_execution` reads the pushed `2126`/`2132`. The order routes still serve
+  paper accounts only; the reconciler of 57.2 is what holds this adapter open for the ledger.
 - [ ] **57.2** Reconciliation: at start, after every reconnect and every N minutes compare broker
   positions and orders with the ledger; differences are shown and resolved by explicit choice;
   manual changes made in cTrader are adopted, never duplicated; stuck orders are listed.

@@ -58,6 +58,21 @@ pub mod payload {
     pub const ACCOUNT_AUTH_RES: u16 = 2103;
     pub const ERROR_PLATFORM: u16 = 2142;
     pub const ACCOUNT_LIST: u16 = 2149;
+    pub const TRADER: u16 = 2121;
+    pub const TRADER_RES: u16 = 2122;
+    pub const ASSET_LIST: u16 = 2112;
+    pub const ASSET_LIST_RES: u16 = 2113;
+    pub const RECONCILE: u16 = 2124;
+    pub const RECONCILE_RES: u16 = 2125;
+    // 57.1: the execution messages. The feed never sends these; the order
+    // adapter does.
+    pub const NEW_ORDER: u16 = 2106;
+    pub const CANCEL_ORDER: u16 = 2108;
+    pub const AMEND_ORDER: u16 = 2109;
+    pub const AMEND_POSITION_SLTP: u16 = 2110;
+    pub const CLOSE_POSITION: u16 = 2111;
+    pub const EXECUTION_EVENT: u16 = 2126;
+    pub const ORDER_ERROR: u16 = 2132;
     pub const ACCOUNT_LIST_RES: u16 = 2150;
     pub const REFRESH_TOKEN: u16 = 2173;
     pub const REFRESH_TOKEN_RES: u16 = 2174;
@@ -65,6 +80,94 @@ pub mod payload {
 
 /// No reply in this long is a dead connection, not a slow market.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// `ProtoOAExecutionType.ORDER_ACCEPTED`: the venue took the request, the
+/// outcome follows as its own event.
+pub const EXECUTION_ACCEPTED: i64 = 2;
+
+/// True for the execution types that are an order's own life. `SWAP` (9), a
+/// deposit or withdrawal (10) and a bonus (12) are pushed on the same account
+/// and answer nothing.
+pub fn is_order_event(execution: i64) -> bool {
+    matches!(execution, 2..=8 | 11)
+}
+
+/// What a pushed execution frame has to name to be *this* request's answer.
+#[derive(Clone, Copy, Default)]
+pub struct Expect<'a> {
+    client_order_id: Option<&'a str>,
+    order_id: Option<i64>,
+    position_id: Option<i64>,
+    /// A pending order's outcome is `ORDER_ACCEPTED`: it rests at the venue
+    /// until it triggers, so waiting for a fill would always time out. A market
+    /// order reads on to its fill.
+    accepted_is_final: bool,
+}
+
+impl<'a> Expect<'a> {
+    /// A new market order: matched by the key it was sent with, and answered
+    /// by the fill, not by the acceptance.
+    pub fn client(key: &'a str) -> Self {
+        Self {
+            client_order_id: Some(key),
+            ..Self::default()
+        }
+    }
+
+    /// A new pending order: accepted is as far as it gets today.
+    pub fn resting(key: &'a str) -> Self {
+        Self {
+            accepted_is_final: true,
+            ..Self::client(key)
+        }
+    }
+
+    pub fn order(id: i64) -> Self {
+        Self {
+            order_id: Some(id),
+            ..Self::default()
+        }
+    }
+
+    pub fn position(id: i64) -> Self {
+        Self {
+            position_id: Some(id),
+            ..Self::default()
+        }
+    }
+
+    /// `accepted` is the order id of the `ORDER_ACCEPTED` frame for this
+    /// request, when one came first: a terminal frame that leaves the key off
+    /// must then carry that id, or it is another order's outcome.
+    fn matches(&self, answer: &Value, accepted: Option<i64>) -> bool {
+        // A stop-out or any other server-side action is not an answer.
+        if answer.get("isServerEvent").and_then(Value::as_bool) == Some(true) {
+            return false;
+        }
+        let order = answer.get("order").unwrap_or(&Value::Null);
+        let position = answer.get("position").unwrap_or(&Value::Null);
+        let deal = answer.get("deal").unwrap_or(&Value::Null);
+        let number = |value: Option<&Value>| value.and_then(Value::as_i64);
+        let order_id = number(order.get("orderId")).or_else(|| number(deal.get("orderId")));
+        let position_id =
+            number(position.get("positionId")).or_else(|| number(deal.get("positionId")));
+        if let Some(key) = self.client_order_id {
+            return match order.get("clientOrderId").and_then(Value::as_str) {
+                Some(carried) => carried == key,
+                // The event may leave the key off; the id the venue accepted
+                // is what is left to correlate on.
+                None => accepted.is_none_or(|id| order_id == Some(id)),
+            };
+        }
+        if let Some(id) = self.order_id {
+            return order_id == Some(id);
+        }
+        if let Some(id) = self.position_id {
+            return position_id == Some(id);
+        }
+        true
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Env {
@@ -469,6 +572,102 @@ impl Connection {
             }
             return Ok(message.get("payload").cloned().unwrap_or(json!({})));
         }
+    }
+
+    /// One execution message (`2106`/`2108`/`2109`/`2110`/`2111`). The venue
+    /// answers with an execution event (`2126`) or an order error (`2132`)
+    /// instead of a `_RES`, and not necessarily under our `clientMsgId`, so the
+    /// answer is read by [`Connection::next_execution`].
+    pub async fn send_execution(&mut self, payload_type: u16, body: Value) -> Result<(), Error> {
+        self.send(payload_type, body).await.map(|_| ())
+    }
+
+    /// The next execution frame that answers *this* request. The venue pushes
+    /// events nobody asked for (a swap, a deposit, a stop-out, another order on
+    /// the same account), so a frame is taken only when it names the id we just
+    /// sent; an accepted order is a step on the way to the event that matters.
+    ///
+    /// The timeout covers the whole wait, not one frame: a venue that only
+    /// sends heartbeats must not pin the caller forever.
+    pub async fn next_execution(&mut self, expect: Expect<'_>) -> Result<Value, Error> {
+        tokio::time::timeout(REQUEST_TIMEOUT, async {
+            // The order id the venue accepted on this connection: a terminal
+            // frame that leaves `clientOrderId` off must name it.
+            let mut accepted: Option<i64> = None;
+            loop {
+                let message = self.next_message().await?;
+                let kind = message
+                    .get("payloadType")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as u16;
+                let answer = message.get("payload").cloned().unwrap_or(json!({}));
+                match kind {
+                    payload::EXECUTION_EVENT => {
+                        let execution = answer
+                            .get("executionType")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0);
+                        if !is_order_event(execution) {
+                            continue;
+                        }
+                        if execution == EXECUTION_ACCEPTED {
+                            if !expect.matches(&answer, accepted) {
+                                continue;
+                            }
+                            if expect.accepted_is_final {
+                                return Ok(answer);
+                            }
+                            accepted = accepted.or_else(|| {
+                                answer
+                                    .get("order")
+                                    .and_then(|order| order.get("orderId"))
+                                    .and_then(Value::as_i64)
+                            });
+                            continue;
+                        }
+                        if !expect.matches(&answer, accepted) {
+                            continue;
+                        }
+                        return Ok(answer);
+                    }
+                    // `2132` is sent for the request on this connection, and
+                    // this connection carries exactly one.
+                    payload::ORDER_ERROR => {
+                        return Err(Error::Refused {
+                            code: answer
+                                .get("errorCode")
+                                .and_then(Value::as_str)
+                                .unwrap_or("UNKNOWN_ERROR")
+                                .to_owned(),
+                            description: answer
+                                .get("description")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_owned(),
+                        })
+                    }
+                    payload::ERROR | payload::ERROR_PLATFORM => {
+                        return Err(Error::Refused {
+                            code: answer
+                                .get("errorCode")
+                                .and_then(Value::as_str)
+                                .unwrap_or("UNKNOWN_ERROR")
+                                .to_owned(),
+                            description: answer
+                                .get("description")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_owned(),
+                        })
+                    }
+                    // A heartbeat or an event of another subscription is not
+                    // the answer to an order.
+                    _ => continue,
+                }
+            }
+        })
+        .await
+        .map_err(|_| Error::Timeout("the venue did not answer the order"))?
     }
 
     /// `51 ProtoHeartbeatEvent`, empty payload: keeps the proxy from dropping
