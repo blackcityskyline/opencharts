@@ -149,6 +149,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     ocd::archive::spawn(state.clone());
     ocd::backtest::spawn(state.clone());
     ocd::paper::spawn(state.clone());
+    ocd::reconcile::spawn(state.clone());
     ocd::costs::spawn(state.clone());
     if config.calendar {
         tokio::spawn(ocd::calendar::supervise(

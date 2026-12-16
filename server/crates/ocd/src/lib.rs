@@ -44,6 +44,7 @@ pub mod openapi;
 pub mod paper;
 pub mod pricing;
 pub mod proxies;
+pub mod reconcile;
 pub mod robustness;
 pub mod secrets;
 pub mod sessions;

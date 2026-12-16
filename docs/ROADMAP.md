@@ -2429,9 +2429,15 @@ honestly; every run is a reproducible record. Indicators and strategies are writ
   Source: `crates/ocd/src/ctrader_broker.rs` over one connection per operation; the feed's
   `Connection::request_execution` reads the pushed `2126`/`2132`. The order routes still serve
   paper accounts only; the reconciler of 57.2 is what holds this adapter open for the ledger.
-- [ ] **57.2** Reconciliation: at start, after every reconnect and every N minutes compare broker
+- [x] **57.2** Reconciliation: at start, after every reconnect and every N minutes compare broker
   positions and orders with the ledger; differences are shown and resolved by explicit choice;
   manual changes made in cTrader are adopted, never duplicated; stuck orders are listed.
+  — `feat(ocd): reconcile the venue with the ledger`
+  `crates/ocd/src/reconcile.rs` with `0045_reconciliations.sql`; scan at start and every
+  `OCD_RECONCILE_SECS`, `GET /api/trading/reconciliation`, `POST …/{id}` with `adopt`/`ignore`/
+  `cancel`. The broker side is the paper brokers the trading routes serve; a real account's
+  snapshot arrives with the held order session (57.1's adapter), and the "after every reconnect"
+  trigger belongs to that supervisor.
 - [ ] **57.3** Symbol specifications per broker (contract size, tick, lot step and limits, min stop
   distance, trading hours and holidays, swap rollover) fetched from the broker and used by sizing.
 - [ ] **57.4** Rejections and slippage shown with the broker's reason; partial fills handled;

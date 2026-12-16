@@ -293,6 +293,8 @@ being read at every start.
 | `OCD_SYMBOLS` | symbols to stream 24/7 (OANDA form, `EUR_USD,XAU_USD,…`) |
 | `OCD_CTRADER_CLIENT_ID`, `OCD_CTRADER_SECRET`, `OCD_CTRADER_ACCESS_TOKEN`, `OCD_CTRADER_REFRESH_TOKEN`, `OCD_CTRADER_ACCOUNT_LOGIN`, `OCD_CTRADER_ENV` | cTrader seed: the first start turns them into a `ctrader` source row, then the settings screen owns them (31.2, 50.4) |
 | `OCD_CRYPTO_SYMBOLS` | crypto always-on set, terminal ids (`binance:BTCUSDT,bybit:BTCUSDT.P`); defaults to BTC, ETH and SOL on Binance and Bybit spot and perp (12 ids) |
+| `OCD_RECONCILE_SECS` | how often the venue is compared with the ledger; default 900, 0 turns it off (57.2) |
+| `OCD_STUCK_ORDER_SECS` | how long a working order may sit before it is listed as stuck; default 3600 (57.2) |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | notifier; absent = notifier off |
 | `OCD_PUBLIC_URL` | base URL put in notification links |
 | `VAPID_PRIVATE_KEY`, `VAPID_PUBLIC_KEY` | Web Push signing (PEM or base64url); absent = push off |
@@ -1259,6 +1261,36 @@ account: a bot button cannot type the PIN a live account needs, so a live draft
 is sent as text ("confirm in the terminal") with no buttons, and the callback
 refuses anyway. The button's answer is a fixed string; the detail goes to the
 log. A lost prompt is not retried; the draft is still in the list.
+
+### Reconciliation (57.2)
+
+`crates/ocd/src/reconcile.rs`. The ledger is written from the events the
+terminal saw; a position opened or closed by hand at the venue never passes
+through that path, and a ledger row can outlive the position it describes. The
+scan compares the two sides and keeps every difference until it is chosen.
+
+- `GET /api/trading/reconciliation` — the open differences of the account in
+  `x-ocd-account`, through the same authorisation as the other trading routes.
+  `kind` is `position_not_in_ledger` (the venue holds it, the ledger does
+  not), `ledger_not_at_broker` (the ledger holds it, the venue does not) or
+  `stuck_order` (a working order open longer than `OCD_STUCK_ORDER_SECS`,
+  default 3600).
+- `POST /api/trading/reconciliation/{id} {choice}` — a token's agent mode gates
+  it like a placement, and the choice is audited as `reconciliation`.
+  `adopt` applies to a `position_not_in_ledger` only: the position becomes a
+  journaled trade at its own entry, never a duplicate, and an entry the journal
+  already holds is refused with `nothing_to_adopt`. `ignore` keeps the ledger.
+  `cancel` applies to a `stuck_order` only and runs the cancel route's own
+  path: the broker's state is saved and its events join the journal. A
+  resolved difference is not listed again.
+- The scan runs once at start and then every `OCD_RECONCILE_SECS` (default
+  900; 0 turns it off). Only paper accounts are read: a real account has no
+  readable snapshot until its order session is held open (57.4), and it is
+  excluded by the query rather than guessed at.
+- The venue side is the account's broker, the ledger side is `trades` where
+  `source = 'broker'` and `status = 'open'`. `entry_avg` is stored in ticks and
+  is multiplied by `tick_size` for the comparison, so both sides are prices. A
+  manual trade has no `external_ref` and is never a difference.
 
 ### The connection page and the conformance run (51.8)
 
