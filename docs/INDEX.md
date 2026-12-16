@@ -43,6 +43,7 @@ Updated 2026-12-11. Read this first; everything else is linked from here.
 | design | `docs/design/STRATEGY_API.md`: binding design of the strategy API (56.5) | written 2026-12-13 |
 | design | `docs/design/WORKSPACE.md`: modes (Trading, Lab, Journal, Settings), linkable objects, Journal vision (not binding) | written 2026-12-14 |
 | design | `docs/design/ACCOUNTS.md`: accounts and synced settings, binding for 69.x | written 2026-12-14 |
+| handoff | `docs/PLANNER_HANDOFF.md`: how a fresh planner session continues | written 2026-12-16 |
 | 67 | crate boundaries: guard, inventory, batches of moves into `oc-core` | written, after 56.12, before section 57+ |
 | 68 | repository hygiene: remove infrastructure identifiers from the tree, CI guard | written, do right after 67.1 |
 | 69 | accounts and synced settings: users, scoping, settings store, sync, account screen | written, after 61.8 (69.10 blocked on owner) |
