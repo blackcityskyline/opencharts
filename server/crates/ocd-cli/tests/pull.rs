@@ -5,6 +5,7 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard},
 };
 
 use ocd_cli::{
@@ -12,6 +13,16 @@ use ocd_cli::{
     key,
 };
 use sha2::{Digest, Sha256};
+
+/// The tests share one process, so they share its fd table: a `fork` on
+/// another thread inherits a script's write descriptor, and Linux answers
+/// `ETXTBSY` to the `exec` of that same file. One test at a time removes the
+/// race, and these tests take milliseconds.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn serial() -> MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(|error| error.into_inner())
+}
 
 fn temp(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("ocd-cli-{name}-{}", std::process::id()));
@@ -96,6 +107,7 @@ fn prepare(root: &Path, with_wrong_hash: bool) -> PathBuf {
 /// A full pull, then a second one that has nothing left to transfer.
 #[test]
 fn a_pull_copies_verifies_and_resumes() {
+    let _serial = serial();
     let root = temp("pull");
     let boxed = prepare(&root, false);
     let (ssh, ocd) = fake(&boxed, "2026-12-11T00-00-00Z");
@@ -148,6 +160,7 @@ fn a_pull_copies_verifies_and_resumes() {
 /// A hash that does not match is refused, and the partial file goes away.
 #[test]
 fn a_hash_mismatch_is_refused_and_leaves_nothing() {
+    let _serial = serial();
     let root = temp("mismatch");
     let boxed = prepare(&root, true);
     let (ssh, ocd) = fake(&boxed, "2026-12-11T00-00-00Z");
@@ -178,6 +191,7 @@ fn a_hash_mismatch_is_refused_and_leaves_nothing() {
 /// An unreachable box is one clear line and no local change.
 #[test]
 fn an_unreachable_box_changes_nothing() {
+    let _serial = serial();
     let root = temp("unreachable");
     let failing = root.join("ssh");
     script(
@@ -207,6 +221,7 @@ fn an_unreachable_box_changes_nothing() {
 /// last snapshot survives the daily window.
 #[test]
 fn retention_keeps_fourteen_days_and_eight_weeks() {
+    let _serial = serial();
     let root = temp("retention");
     let days: Vec<String> = (0..250)
         .map(|day| {
@@ -274,6 +289,7 @@ fn retention_keeps_fourteen_days_and_eight_weeks() {
 /// path on the laptop.
 #[test]
 fn a_manifest_that_points_outside_the_backup_dir_is_refused() {
+    let _serial = serial();
     for (name, sha) in [
         ("../../.ssh/authorized_keys", "0".repeat(64)),
         ("/etc/passwd", "0".repeat(64)),
