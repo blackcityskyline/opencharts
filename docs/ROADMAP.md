@@ -2467,6 +2467,13 @@ honestly; every run is a reproducible record. Indicators and strategies are writ
   compared with the broker's history, differences listed. Clock check (NTP drift) and a measured
   round trip to the broker shown in the status line.
 
+- [ ] **57.8** Symbol names between configuration and venue (found when the agent deployed 57.3). `OCD_SYMBOLS` holds `NAS100_USD`
+  while the venue lists `NAS100USD`; the archive then logs "is not listed" about every 20 seconds and the M1 archive for that symbol
+  is not written, although candles flow. A symbol alias table (configured name, venue name, per source) resolves every name once
+  at the edge; the archive, candles and orders use the resolved name; an unknown name is one named startup error and one status
+  line, never a log line every 20 seconds (rate-limit repeated errors per symbol). Tests: the alias resolves both ways, an unknown
+  name is reported once and the archive of the others continues, the archive of a symbol written under an alias reads back under
+  the configured name. — `fix(ocd): resolve symbol names once between config and venue`
 ## 58. Candle anatomy and news statistics (owner's long-term statistics idea)
 
 A big sample of volatility and candle **shape** per day, hour and news event, with special
