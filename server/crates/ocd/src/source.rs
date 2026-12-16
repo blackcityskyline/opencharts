@@ -87,6 +87,23 @@ impl VenueSymbol {
         Ok(Self { source, symbol })
     }
 
+    /// 57.8: the terminal's own id for this symbol, whatever spelling the
+    /// configuration used. OANDA lists `NAS100_USD` and the terminal calls it
+    /// `NAS100USD`; every other venue's id is its own name. Applied where a
+    /// name enters — a configured list, a route, a job — so nothing downstream
+    /// compares two spellings. Idempotent: an id that is already terminal is
+    /// unchanged.
+    pub fn canonical(&self) -> Self {
+        let symbol = match self.source {
+            SourceId::Oanda => crate::oanda::from_instrument(&self.symbol),
+            _ => self.symbol.clone(),
+        };
+        Self {
+            source: self.source,
+            symbol,
+        }
+    }
+
     pub fn format(&self) -> String {
         match self.source {
             SourceId::Oanda => self.symbol.clone(),
@@ -215,6 +232,21 @@ mod tests {
             assert_eq!(parsed.format(), formatted, "{raw}");
             assert_eq!(VenueSymbol::parse(&parsed.format()).unwrap(), parsed);
         }
+    }
+
+    /// 57.8: the configuration and the archive meet at one rule. OANDA lists
+    /// `NAS100_USD` and the terminal calls it `NAS100USD`.
+    #[test]
+    fn a_configured_name_resolves_to_the_terminal_id() {
+        let id = |text: &str| VenueSymbol::parse(text).expect(text).canonical().format();
+        assert_eq!(id("EUR_USD"), "EURUSD");
+        assert_eq!(id("NAS100_USD"), "NAS100USD");
+        // A name that arrived already resolved is unchanged, so every route may
+        // resolve its input whatever spelling the caller used.
+        assert_eq!(id("EURUSD"), "EURUSD");
+        assert_eq!(id("NAS100USD"), "NAS100USD");
+        assert_eq!(id("binance:BTCUSDT"), "binance:BTCUSDT");
+        assert_eq!(id("binance:BTCUSDT.P"), "binance:BTCUSDT.P");
     }
 
     #[test]

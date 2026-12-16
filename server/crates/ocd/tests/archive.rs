@@ -306,6 +306,51 @@ async fn the_endpoints_require_a_session_and_serve_the_archive() {
     assert_eq!(json(gaps).await, json!([{ "from": from, "to": to }]));
 }
 
+/// 57.8: the rows are written under the terminal id (`NAS100USD`) and the
+/// chart asks with the configured spelling (`NAS100_USD`); the read edge
+/// resolves it, so the archive answers the name the configuration uses.
+#[tokio::test]
+async fn an_aliased_symbol_reads_back_under_its_configured_name() {
+    let pool = db::open_memory().await.expect("db");
+    let state = AppState::new(pool.clone(), "secret");
+    let m1 = fixture(M1);
+    let tick = tick_size(M1);
+    Archive::new(pool)
+        .write_m1("oanda", "NAS100USD", &tick, &m1)
+        .await
+        .expect("write");
+    let from = m1[0].time;
+    let to = m1[59].time + 60;
+    let token = login(&state).await;
+
+    let response = call(
+        &state,
+        request(
+            Method::GET,
+            &format!("/api/archive/candles?symbol=NAS100_USD&from={from}&to={to}&tf=M5"),
+            None,
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bars = json(response).await;
+    assert_eq!(bars.as_array().expect("bars").len(), 12);
+    assert_eq!(bars[0]["time"], from);
+
+    let gaps = call(
+        &state,
+        request(
+            Method::GET,
+            &format!("/api/archive/gaps?symbol=NAS100_USD&from={from}&to={to}"),
+            None,
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(gaps.status(), StatusCode::OK);
+}
+
 #[tokio::test]
 async fn status_reports_coverage_rows_and_database_size() {
     let pool = db::open_memory().await.expect("db");

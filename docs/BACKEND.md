@@ -901,6 +901,16 @@ this browser, not the account.
   and the terminal's default (`0.01`/`0.01`/`100`) stands in. The paper
   routes and the manager size with those numbers, so a lot the venue would
   refuse is refused before the wire.
+- A symbol name has two spellings and one rule between them (57.8): the venue
+  writes `EUR_USD`/`NAS100_USD`, the terminal's id drops the underscore
+  (`EURUSD`/`NAS100USD`), and every other venue's id is its own name. A
+  configured name is resolved to the terminal id where it enters — the archive
+  set, a manual backfill, the archive's read routes — by
+  `VenueSymbol::canonical`, so the archive keys rows by the id and answers a
+  query made with either spelling. A name the venue does not list is one
+  warning and a recorded check: it is not retried every worker tick, and the
+  archive of the other symbols continues. `/api/archive/status` keeps it, with
+  zero rows, as the status line.
 - The M1 cache stores only closed OANDA bars and answers only when it covers
   the whole requested window; otherwise the request goes upstream. A stream
   reconnect backfills the missed minutes from OANDA.

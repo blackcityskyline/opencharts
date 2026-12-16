@@ -157,8 +157,36 @@ impl TickedCandle {
     }
 }
 
+/// 57.8: a configured name as the terminal id the archive keys rows by. An
+/// unparsable name is kept as written, so the error names what the operator
+/// typed instead of the wrapped form.
+fn canonical_id(id: &str) -> String {
+    VenueSymbol::parse(id)
+        .map(|symbol| symbol.canonical().format())
+        .unwrap_or_else(|_| id.trim().to_ascii_uppercase())
+}
+
+/// 57.8: a name the venue does not list cannot start working by itself, so its
+/// check is recorded once and retried on the normal interval instead of once
+/// per worker tick (the log said "is not listed" every 20 seconds). A venue
+/// that is merely down keeps retrying.
+fn after_failed_check(service: &ArchiveService, id: &str, error: &str, now: i64) -> bool {
+    if !error.ends_with("is not listed") {
+        return false;
+    }
+    service.record_check(
+        id,
+        Check {
+            checked: 0,
+            mismatches: 0,
+            last_check: Some(now),
+        },
+    );
+    true
+}
+
 /// `binance:BTCUSDT` → ("binance", "BTCUSDT"); a bare id is its own symbol.
-pub fn split_id(id: &str) -> (&str, &str) {
+pub(crate) fn split_id(id: &str) -> (&str, &str) {
     match id.split_once(':') {
         Some((source, symbol)) => (source, symbol),
         // A bare id is OANDA, exactly as `VenueSymbol::parse` reads it.
@@ -595,7 +623,8 @@ pub async fn candles(
     if query.to - query.from > MAX_RANGE_SECONDS {
         return Err(bad("at most 31 days per request"));
     }
-    let (source, symbol) = split_id(&query.symbol);
+    let id = canonical_id(&query.symbol);
+    let (source, symbol) = split_id(&id);
     let bars = Archive::new(state.reader().clone())
         .read(source, symbol, query.from, query.to, timeframe)
         .await
@@ -612,7 +641,8 @@ pub async fn gaps(
             return Err(bad("`to` must be after `from`"));
         }
     }
-    let (source, symbol) = split_id(&query.symbol);
+    let id = canonical_id(&query.symbol);
+    let (source, symbol) = split_id(&id);
     let gaps = Archive::new(state.reader().clone())
         .gaps(source, symbol, query.from, query.to)
         .await
@@ -702,11 +732,11 @@ impl BackfillConfig {
                 .split(',')
                 .map(str::trim)
                 .filter(|id| !id.is_empty())
-                .map(str::to_owned)
+                .map(canonical_id)
                 .collect(),
             _ => {
                 let mut symbols = config.crypto_symbols.clone();
-                for id in ["EURUSD", "GBPUSD", "XAUUSD", "NAS100_USD"] {
+                for id in ["EURUSD", "GBPUSD", "XAUUSD", "NAS100USD"] {
                     if !symbols.iter().any(|known| known == id) {
                         symbols.push(id.to_owned());
                     }
@@ -989,7 +1019,7 @@ async fn resolve_instrument(
         .source(source)
         .ok_or_else(|| format!("{} is not configured", source.venue()))?;
     let instruments = market.instruments().await?;
-    let wanted = VenueSymbol::parse(id)?.format();
+    let wanted = VenueSymbol::parse(id)?.canonical().format();
     // `symbols()` may reorder: Binance sorts by name, so a position in that
     // list is not a position in `instruments`. Map one instrument at a time
     // and keep the instrument whose derived id matches.
@@ -1267,6 +1297,10 @@ impl ArchiveService {
         purge: bool,
         now: i64,
     ) -> Result<(), String> {
+        let entries: Vec<(String, i64)> = entries
+            .into_iter()
+            .map(|(id, days)| (canonical_id(&id), days))
+            .collect();
         for (id, days) in &entries {
             VenueSymbol::parse(id)?;
             if *days <= 0 {
@@ -1352,11 +1386,12 @@ impl ArchiveService {
         from: Option<i64>,
         now: i64,
     ) -> Result<(), String> {
-        VenueSymbol::parse(symbol)?;
+        let symbol = canonical_id(symbol);
+        VenueSymbol::parse(&symbol)?;
         let days = self
             .symbols()
             .into_iter()
-            .find(|(id, _)| id == symbol)
+            .find(|(id, _)| *id == symbol)
             .map(|(_, days)| days)
             .ok_or_else(|| {
                 format!("{symbol} is not in the archive set; add it with PUT /api/archive/symbols")
@@ -1366,7 +1401,7 @@ impl ArchiveService {
         if start >= end {
             return Err("`from` must be before the last closed minute".to_owned());
         }
-        self.enqueue_gaps(pool, symbol, start, end, Reason::Manual)
+        self.enqueue_gaps(pool, &symbol, start, end, Reason::Manual)
             .await;
         Ok(())
     }
@@ -1462,7 +1497,14 @@ pub fn spawn(state: AppState) {
                         mismatches = check.mismatches,
                         "archive integrity check"
                     ),
-                    Err(error) => tracing::warn!(%error, symbol = %id, "archive check"),
+                    Err(error) => match after_failed_check(&service, &id, &error, now) {
+                        true => tracing::warn!(
+                            %error,
+                            symbol = %id,
+                            "archive check: the venue does not list this symbol; \not retried until the set changes"
+                        ),
+                        false => tracing::warn!(%error, symbol = %id, "archive check"),
+                    },
                 }
             }
             match service.next_job() {
@@ -1891,6 +1933,115 @@ mod backfill_tests {
         assert_eq!(native, "BTCUSDT");
         assert_eq!(tick_size, "1e-2");
     }
+    /// 57.8: `OCD_SYMBOLS` spelled `NAS100_USD`; the venue lists it under that
+    /// name and the terminal calls it `NAS100USD`. The archive edge resolves the
+    /// configured spelling once, so the job finds the instrument.
+    #[tokio::test]
+    async fn a_configured_alias_resolves_at_the_venue_edge() {
+        use crate::{
+            oanda::{Candle, CandleRequest, Instrument, Symbol},
+            pricing::{BoxFuture, LineFeed},
+            source::{MarketSource, SourceId},
+        };
+
+        struct Oanda {
+            instruments: Vec<Instrument>,
+        }
+
+        impl MarketSource for Oanda {
+            fn id(&self) -> SourceId {
+                SourceId::Oanda
+            }
+            fn instruments(&self) -> BoxFuture<Result<Vec<Instrument>, String>> {
+                let instruments = self.instruments.clone();
+                Box::pin(async move { Ok(instruments) })
+            }
+            fn symbols(&self, instruments: &[Instrument]) -> Vec<Symbol> {
+                instruments.iter().map(crate::oanda::symbol).collect()
+            }
+            fn candles(&self, _: CandleRequest) -> BoxFuture<Result<Vec<Candle>, String>> {
+                Box::pin(async { Err("unused".to_owned()) })
+            }
+            fn stream(&self, _: Vec<String>) -> BoxFuture<Result<LineFeed, String>> {
+                Box::pin(async { Err("unused".to_owned()) })
+            }
+        }
+
+        let state = crate::AppState::new(crate::db::open_memory().await.expect("db"), "secret");
+        state.add_source(Arc::new(Oanda {
+            instruments: vec![
+                Instrument {
+                    name: "EUR_USD".to_owned(),
+                    kind: "CURRENCY".to_owned(),
+                    display_name: "EUR/USD".to_owned(),
+                    display_precision: 5,
+                    margin_rate: 0.05,
+                },
+                Instrument {
+                    name: "NAS100_USD".to_owned(),
+                    kind: "CFD".to_owned(),
+                    display_name: "US NAS 100".to_owned(),
+                    display_precision: 1,
+                    margin_rate: 0.05,
+                },
+            ],
+        }));
+
+        let (native, tick_size) = resolve_instrument(&state, SourceId::Oanda, "NAS100_USD")
+            .await
+            .expect("the configured spelling resolves");
+        assert_eq!(native, "NAS100_USD");
+        assert_eq!(tick_size, "1e-1");
+        // The id the terminal uses resolves to the same instrument.
+        assert_eq!(
+            resolve_instrument(&state, SourceId::Oanda, "NAS100USD")
+                .await
+                .expect("the terminal id resolves"),
+            (native, tick_size)
+        );
+    }
+
+    /// 57.8: the set is keyed by the terminal id, whatever spelling the
+    /// operator wrote, so the job and the rows agree.
+    #[tokio::test]
+    async fn the_archive_set_is_keyed_by_the_terminal_id() {
+        let pool = crate::db::open_memory().await.expect("db");
+        let service = ArchiveService::new(BackfillConfig::default());
+        service
+            .set_symbols(
+                &pool,
+                vec![("NAS100_USD".to_owned(), 1), ("EUR_USD".to_owned(), 1)],
+                false,
+                20_000 * 60,
+            )
+            .await
+            .expect("set");
+        let ids: Vec<String> = service.symbols().into_iter().map(|(id, _)| id).collect();
+        assert_eq!(ids, vec!["EURUSD".to_owned(), "NAS100USD".to_owned()]);
+    }
+
+    /// 57.8: an unlisted symbol is not retried every tick; a venue that is
+    /// merely down is.
+    #[tokio::test]
+    async fn an_unlisted_symbol_is_checked_once_and_a_network_error_is_not() {
+        let service = ArchiveService::new(BackfillConfig::default());
+        let now = 1_000_000;
+        assert!(after_failed_check(
+            &service,
+            "NAS100USD",
+            "NAS100USD is not listed",
+            now
+        ));
+        assert_eq!(service.check_state("NAS100USD").last_check, Some(now));
+        assert!(!after_failed_check(
+            &service,
+            "EURUSD",
+            "the venue is down",
+            now
+        ));
+        assert_eq!(service.check_state("EURUSD").last_check, None);
+    }
+
     /// 38.5 trigger 2: one new symbol is exactly one job, and the job fills
     /// the window the set asked for.
     #[tokio::test]
