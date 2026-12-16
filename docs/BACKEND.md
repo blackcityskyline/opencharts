@@ -293,6 +293,8 @@ being read at every start.
 | `OCD_SYMBOLS` | symbols to stream 24/7 (OANDA form, `EUR_USD,XAU_USD,…`) |
 | `OCD_CTRADER_CLIENT_ID`, `OCD_CTRADER_SECRET`, `OCD_CTRADER_ACCESS_TOKEN`, `OCD_CTRADER_REFRESH_TOKEN`, `OCD_CTRADER_ACCOUNT_LOGIN`, `OCD_CTRADER_ENV` | cTrader seed: the first start turns them into a `ctrader` source row, then the settings screen owns them (31.2, 50.4) |
 | `OCD_CRYPTO_SYMBOLS` | crypto always-on set, terminal ids (`binance:BTCUSDT,bybit:BTCUSDT.P`); defaults to BTC, ETH and SOL on Binance and Bybit spot and perp (12 ids) |
+| `OCD_RECONCILE_SECS` | how often the venue is compared with the ledger; default 900, 0 turns it off (57.2) |
+| `OCD_STUCK_ORDER_SECS` | how long a working order may sit before it is listed as stuck; default 3600 (57.2) |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | notifier; absent = notifier off |
 | `OCD_PUBLIC_URL` | base URL put in notification links |
 | `VAPID_PRIVATE_KEY`, `VAPID_PUBLIC_KEY` | Web Push signing (PEM or base64url); absent = push off |
@@ -365,6 +367,29 @@ token, account auth — returns the trader accounts the token can see
 restart therefore starts from the refreshed pair. `PATCH {"login": "…"}` sets
 the pick without touching the pair. Balance is not read: it needs a trader
 request that 50.1 does not make.
+
+#### Keys are per user (69.7)
+
+A stored credential is encrypted with a key derived from the master key file
+and the row's `user_id` (`sha256("ocd-secret-user-v1" ‖ master ‖ user_id)`), so
+a ciphertext moved to another user's row fails authentication instead of
+decrypting — the `WHERE user_id` filter is not the only barrier (design test 5,
+`tests/secrets.rs`). `secrets.key_version` says which key a row takes: `0` is
+the master key directly (every row written before 69.7), `1` is the user's key.
+At startup, after `ensure_owner` assigns the unowned rows to the owner, the
+server re-encrypts his rows to the user key once and logs the count; the same
+function run the other way (`rekey(owner, false)`) restores the previous deploy
+exactly, row for row, and both directions are idempotent, so a half-finished
+run resumes at the next start. A row that cannot be decrypted is counted,
+left as it is and logged, never fatal. `OCD_SECRET_KEY_MODE=master` runs the
+move backwards for every user, which is the supported rollback to a build that
+knows only master-key rows (`docs/OPERATIONS.md`). Backups carry both the
+database and the key file, so a restore needs no re-key; `tests/secrets.rs`
+runs the whole move on a copy of a populated database and checks the row count
+before and after.
+
+A source label is unique per user, not globally (`sources_user_kind_label`), so
+two accounts may both call their feed "Binance".
 
 ### The lab equity record (52.2)
 
@@ -868,7 +893,14 @@ this browser, not the account.
   the lists the server refreshes every 10 minutes and never from a request
   that fetches them; a venue whose first list has not landed is absent and
   named in `X-Ocd-Pending: binance:spot,…`, and a failed refresh keeps the
-  last good list.
+  last good list. Each row also carries the venue's own lot grid and stop
+  distance — `lotStep`, `minLot`, `maxLot`, `minStop` (57.3). cTrader fills
+  them from `2117` (`stepVolume`/`minVolume`/`maxVolume` over `lotSize`, and
+  `slDistance`/`tpDistance` in points, the wider of the two); a venue that says
+  nothing, or a percentage distance that needs the price, leaves the field 0
+  and the terminal's default (`0.01`/`0.01`/`100`) stands in. The paper
+  routes and the manager size with those numbers, so a lot the venue would
+  refuse is refused before the wire.
 - The M1 cache stores only closed OANDA bars and answers only when it covers
   the whole requested window; otherwise the request goes upstream. A stream
   reconnect backfills the missed minutes from OANDA.
@@ -1236,6 +1268,36 @@ account: a bot button cannot type the PIN a live account needs, so a live draft
 is sent as text ("confirm in the terminal") with no buttons, and the callback
 refuses anyway. The button's answer is a fixed string; the detail goes to the
 log. A lost prompt is not retried; the draft is still in the list.
+
+### Reconciliation (57.2)
+
+`crates/ocd/src/reconcile.rs`. The ledger is written from the events the
+terminal saw; a position opened or closed by hand at the venue never passes
+through that path, and a ledger row can outlive the position it describes. The
+scan compares the two sides and keeps every difference until it is chosen.
+
+- `GET /api/trading/reconciliation` — the open differences of the account in
+  `x-ocd-account`, through the same authorisation as the other trading routes.
+  `kind` is `position_not_in_ledger` (the venue holds it, the ledger does
+  not), `ledger_not_at_broker` (the ledger holds it, the venue does not) or
+  `stuck_order` (a working order open longer than `OCD_STUCK_ORDER_SECS`,
+  default 3600).
+- `POST /api/trading/reconciliation/{id} {choice}` — a token's agent mode gates
+  it like a placement, and the choice is audited as `reconciliation`.
+  `adopt` applies to a `position_not_in_ledger` only: the position becomes a
+  journaled trade at its own entry, never a duplicate, and an entry the journal
+  already holds is refused with `nothing_to_adopt`. `ignore` keeps the ledger.
+  `cancel` applies to a `stuck_order` only and runs the cancel route's own
+  path: the broker's state is saved and its events join the journal. A
+  resolved difference is not listed again.
+- The scan runs once at start and then every `OCD_RECONCILE_SECS` (default
+  900; 0 turns it off). Only paper accounts are read: a real account has no
+  readable snapshot until its order session is held open (57.4), and it is
+  excluded by the query rather than guessed at.
+- The venue side is the account's broker, the ledger side is `trades` where
+  `source = 'broker'` and `status = 'open'`. `entry_avg` is stored in ticks and
+  is multiplied by `tick_size` for the comparison, so both sides are prices. A
+  manual trade has no `external_ref` and is never a difference.
 
 ### The connection page and the conformance run (51.8)
 

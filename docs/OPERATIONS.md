@@ -393,6 +393,24 @@ Settings → Data shows the newest snapshot's age from
 for N days"). If it is red, the timer did not run: check `pull.log` and
 `systemctl --user status ocd-backup.timer`.
 
+### Rolling back the per-user secret keys (69.7)
+
+From 69.7 on, a credential is encrypted with a key derived from `master.key`
+and the row's owner. A build from before 69.7 reads only master-key rows, so
+swapping the image back after the new one has started would make every feed
+credential fail authentication. Undo the deploy in this order:
+
+1. Run the **new** image once with `OCD_SECRET_KEY_MODE=master`; it moves every
+   user-keyed row back to the master key at startup and logs
+   `moved N secrets (master key), 0 left`.
+2. Swap in the older image.
+
+The same variable is the only switch there is: with it unset (or any other
+value) the new image moves the owner's rows forward. Both directions are
+idempotent, a row that does not decrypt is left in place and counted instead
+of stopping the run, and a snapshot taken before step 1 restores the pre-69.7
+state as well.
+
 ### When the master key is lost
 
 The box's `master.key` is the only key to the `secrets` table (every feed

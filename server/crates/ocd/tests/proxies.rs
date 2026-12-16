@@ -394,17 +394,18 @@ async fn the_password_never_leaves_the_store() {
         .await
         .expect("secrets");
     assert_eq!(secret_count, 1);
-    let stored: String = sqlx::query_scalar("SELECT password_ref FROM proxies WHERE id = ?")
-        .bind(&id)
-        .fetch_one(&state.pool)
-        .await
-        .expect("row");
+    let (stored, user_id): (String, Option<i64>) =
+        sqlx::query_as("SELECT password_ref, user_id FROM proxies WHERE id = ?")
+            .bind(&id)
+            .fetch_one(&state.pool)
+            .await
+            .expect("row");
     // The pointer is the secret id, and the store round-trips it.
     assert_ne!(stored, password);
     let round_trip = state
         .secrets()
         .expect("store")
-        .get(None, &stored)
+        .get(user_id, &stored)
         .await
         .expect("secret");
     assert_eq!(round_trip.as_deref(), Some(password));
@@ -503,15 +504,16 @@ async fn a_replaced_password_leaves_one_secret_and_an_empty_one_deletes_it() {
         secrets, 1,
         "the old secret row is removed with the replacement"
     );
-    let pointer: String = sqlx::query_scalar("SELECT password_ref FROM proxies WHERE id = ?")
-        .bind(&id)
-        .fetch_one(&state.pool)
-        .await
-        .expect("row");
+    let (pointer, user_id): (String, Option<i64>) =
+        sqlx::query_as("SELECT password_ref, user_id FROM proxies WHERE id = ?")
+            .bind(&id)
+            .fetch_one(&state.pool)
+            .await
+            .expect("row");
     let value = state
         .secrets()
         .expect("store")
-        .get(None, &pointer)
+        .get(user_id, &pointer)
         .await
         .expect("secret");
     assert_eq!(value.as_deref(), Some("second"));

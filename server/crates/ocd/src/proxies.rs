@@ -369,7 +369,8 @@ pub async fn create(
     };
 
     let id = new_id();
-    // Both keys land together (69.3); `owner` TEXT retires in 69.7.
+    // Both keys land together (69.3); the `owner` TEXT is a leftover that
+    // nothing reads, kept because dropping it is a table rewrite.
     let owner_name = crate::users::name_of(&state.pool, user_id)
         .await
         .map_err(ApiError::internal)?

@@ -295,15 +295,17 @@ async fn no_response_log_or_audit_line_contains_a_field_value() {
     assert_eq!(status, StatusCode::OK, "{pepperstone}");
     let pepperstone = pepperstone["id"].as_str().expect("id").to_owned();
     // The credential really is stored, encrypted.
-    let secret_id: Option<(String,)> = sqlx::query_as("SELECT secret_id FROM sources WHERE id = ?")
-        .bind(&id)
-        .fetch_optional(&state.pool)
-        .await
-        .expect("row");
-    let secret_id = secret_id.expect("secret id").0;
+    let row: Option<(String, Option<i64>)> =
+        sqlx::query_as("SELECT secret_id, user_id FROM sources WHERE id = ?")
+            .bind(&id)
+            .fetch_optional(&state.pool)
+            .await
+            .expect("row");
+    let (secret_id, user_id) = row.expect("secret id");
+    // 69.7: the ciphertext takes its owner's key.
     assert_eq!(
         store
-            .get(None, &secret_id)
+            .get(user_id, &secret_id)
             .await
             .expect("get")
             .expect("stored"),
@@ -584,6 +586,71 @@ async fn instruments(AxumState(mock): AxumState<MockOanda>, headers: HeaderMap) 
 async fn candles(AxumState(mock): AxumState<MockOanda>, headers: HeaderMap) -> Response {
     mock.tokens.lock().expect("tokens").push(bearer(&headers));
     Json(json!({ "candles": [] })).into_response()
+}
+
+/// 69.7: a source belongs to its user, so two users may use the same label;
+/// the unique index is per user, not global.
+#[tokio::test]
+async fn two_users_may_label_a_source_the_same() {
+    let (state, _store) = state().await;
+    let owner = login(&state).await;
+    ocd::users::create_user(&state.pool, "second", "pw2")
+        .await
+        .expect("second user");
+    let response = call(
+        &state,
+        request(
+            Method::POST,
+            "/api/login",
+            Some(json!({ "name": "second", "password": "pw2" })),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let second = response
+        .headers()
+        .get(header::SET_COOKIE)
+        .expect("set-cookie")
+        .to_str()
+        .expect("ascii")
+        .split(';')
+        .next()
+        .expect("pair")
+        .strip_prefix("ocd_session=")
+        .expect("cookie")
+        .to_owned();
+
+    let (status, _) = create(
+        &state,
+        &owner,
+        json!({ "kind": "binance", "label": "Binance" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, refused) = create(
+        &state,
+        &second,
+        json!({ "kind": "binance", "label": "Binance" }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the second user was refused his own label: {refused}"
+    );
+
+    // Each user lists his own row and only it.
+    for token in [&owner, &second] {
+        let response = call(
+            &state,
+            request(Method::GET, "/api/sources", None, Some(token)),
+        )
+        .await;
+        let rows: Value = serde_json::from_str(&text(response).await).expect("rows");
+        let rows = rows.as_array().expect("rows");
+        assert_eq!(rows.len(), 1, "{rows:?}");
+    }
 }
 
 /// The registry row's token reaches the next request, and a replaced token

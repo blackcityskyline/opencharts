@@ -23,6 +23,82 @@ use tower::ServiceExt;
 
 const PLAINTEXT: &str = "sk-live-SUPER-SECRET-9f3a";
 
+/// 69.7: the keys move from the master to the owner's on a **copy** of the
+/// database. The copy is the one that is rekeyed; the source keeps its rows
+/// on the master key, so a deploy can be undone by running the other way.
+#[tokio::test]
+async fn the_owner_rekey_counts_every_row_on_a_copy_and_reverses() {
+    let dir = std::env::temp_dir().join(format!("ocd-rekey-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let live = dir.join("live.db");
+    let copy = dir.join("copy.db");
+    let key = [11_u8; 32];
+
+    // A database as it is before this step: rows under the master key, the
+    // owner already assigned (`ensure_owner` runs inside `db::open`).
+    let pools = db::open(&live).await.expect("live db");
+    let store = SecretStore::for_tests(key, pools.write.clone());
+    let mut ids = Vec::new();
+    for index in 0..5 {
+        ids.push(
+            store
+                .put(None, &format!("credential-{index}"))
+                .await
+                .expect("put"),
+        );
+    }
+    let owner: i64 = sqlx::query_scalar("SELECT id FROM users ORDER BY id LIMIT 1")
+        .fetch_one(&pools.write)
+        .await
+        .expect("owner");
+    sqlx::query("UPDATE secrets SET user_id = ? WHERE user_id IS NULL")
+        .bind(owner)
+        .execute(&pools.write)
+        .await
+        .expect("assign");
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&pools.write)
+        .await
+        .expect("checkpoint");
+    std::fs::copy(&live, &copy).expect("copy");
+    pools.write.close().await;
+
+    let count = |pool: &sqlx::SqlitePool| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM secrets")
+                .fetch_one(&pool)
+                .await
+                .expect("count")
+        }
+    };
+
+    // The copy: rekey to the owner's key, and every row decrypts.
+    let copied = db::open(&copy).await.expect("copy db");
+    assert_eq!(count(&copied.write).await, 5);
+    let store = SecretStore::for_tests(key, copied.write.clone());
+    assert_eq!(store.rekey(owner, true).await.expect("rekey"), (5, 0));
+    assert_eq!(count(&copied.write).await, 5, "the row count changed");
+    for (index, id) in ids.iter().enumerate() {
+        assert_eq!(
+            store.get(Some(owner), id).await.expect("get").as_deref(),
+            Some(format!("credential-{index}").as_str())
+        );
+    }
+    // Undo the deploy: the same rows, back on the master key, still decrypt.
+    assert_eq!(store.rekey(owner, false).await.expect("reverse"), (5, 0));
+    for id in &ids {
+        assert!(store.get(Some(owner), id).await.expect("get").is_some());
+    }
+
+    // The source was never touched: its rows are still master-key rows.
+    let untouched = SecretStore::for_tests(key, db::open(&live).await.expect("live").write);
+    for id in &ids {
+        assert!(untouched.get(None, id).await.expect("get").is_some());
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[derive(Clone, Default)]
 struct Logs(Arc<Mutex<Vec<u8>>>);
 

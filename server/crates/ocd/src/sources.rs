@@ -945,8 +945,8 @@ pub async fn create(
 
     let id = new_id();
     let now = now_seconds();
-    // Both keys land together (69.3): `owner` TEXT is read nowhere new after
-    // this step and is dropped by 69.7, but existing readers still see it.
+    // Both keys land together (69.3): `owner` TEXT is a leftover that nothing
+    // reads; the user id is the key, and the unique label is per user.
     let owner_name = crate::users::name_of(&state.pool, user_id)
         .await
         .map_err(ApiError::internal)?
@@ -1389,8 +1389,17 @@ pub async fn import_env(
         return Ok(0);
     }
 
-    // The import writes the owner's rows (69.3).
-    let owner_id = crate::users::resolve_owner_id(&state.pool).await;
+    // The import writes the owner's rows (69.3). No owner means no import:
+    // the label is unique per user, and NULL rows are not deduplicated by the
+    // index, so a missing id would add a duplicate row on every start.
+    let owner_id = match crate::users::resolve_owner_id(&state.pool).await {
+        Some(id) => id,
+        // No owner row yet (a bare test, or a start that has not bound him):
+        // make him the way startup does, so the rows are never unowned.
+        None => crate::users::ensure_owner(&state.pool, &crate::sources::owner())
+            .await
+            .map_err(ApiError::internal)?,
+    };
     let mut imported = 0;
     for (kind_id, label, environment, fields, symbols) in wanted {
         let kind = kind(kind_id).expect("declared kind");
@@ -1404,7 +1413,7 @@ pub async fn import_env(
                 let store = state.secrets().expect("checked above");
                 Some(
                     store
-                        .put(owner_id, &Value::Object(fields).to_string())
+                        .put(Some(owner_id), &Value::Object(fields).to_string())
                         .await
                         .map_err(ApiError::internal)?,
                 )

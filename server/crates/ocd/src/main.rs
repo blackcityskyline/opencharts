@@ -87,6 +87,25 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // failure is fatal: half-bound credentials must not serve logins.
     let owner_id =
         ocd::users::bind_owner_password(&pool, &ocd::sources::owner(), &config.password).await?;
+    // 69.7: rows written before the per-user keys move to the owner's key
+    // here, once. `OCD_SECRET_KEY_MODE=master` runs the move backwards, which
+    // is how a deploy is undone: the previous image reads version-0 rows
+    // only, so the new one must put them back before it is swapped out
+    // (docs/OPERATIONS.md → secrets).
+    let to_user_key = !matches!(
+        std::env::var("OCD_SECRET_KEY_MODE").as_deref(),
+        Ok("master")
+    );
+    if let Some(store) = secrets.as_deref() {
+        match store.rekey(owner_id, to_user_key).await {
+            Ok((0, 0)) => {}
+            Ok((moved, failed)) => tracing::info!(
+                "69.7: moved {moved} secrets ({} key), {failed} left",
+                if to_user_key { "user" } else { "master" }
+            ),
+            Err(error) => tracing::warn!("69.7: re-keying the secrets failed: {error}"),
+        }
+    }
     let state = AppState::new(pool.clone(), config.password.clone())
         .with_owner(owner_id)
         .with_reader(pools.read)
@@ -130,6 +149,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     ocd::archive::spawn(state.clone());
     ocd::backtest::spawn(state.clone());
     ocd::paper::spawn(state.clone());
+    ocd::reconcile::spawn(state.clone());
     ocd::costs::spawn(state.clone());
     if config.calendar {
         tokio::spawn(ocd::calendar::supervise(

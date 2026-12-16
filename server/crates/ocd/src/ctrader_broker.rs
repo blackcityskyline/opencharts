@@ -1,0 +1,1332 @@
+//! cTrader orders (docs/ROADMAP.md → 57.1): the `BrokerAdapter` of 36.1 on the
+//! demo venue.
+//!
+//! The feed of 31.x only reads prices and never sends an execution message.
+//! This is the half that trades. An order is a request whose answer is an
+//! execution *event* (`2126`) or an order error (`2132`); the venue pushes
+//! those instead of answering with a `_RES`, and it also pushes events nobody
+//! asked for on the same account, so a frame is taken only when it names the id
+//! just sent (`ctrader::Expect`). Each operation runs on its own connection,
+//! which keeps the correlation to one request. The 36.1 trait is synchronous
+//! while the venue is not: `open` is async and does the handshake once, to learn
+//! the account, its balance and one reconcile snapshot for the reads, and every
+//! write blocks on the app's runtime (`block_in_place`, so the routes can call
+//! it from `spawn_blocking` and from a worker alike).
+//!
+//! Idempotency is the venue's own `clientOrderId`: the same key with the same
+//! intent is sent once and a repeat answers from the table here; the same key
+//! with a different order is `IdempotencyReuseMismatch`. The table lives in this
+//! adapter, so it dies with it. A **live** account is refused outright — 57.7 is
+//! what opens that door.
+
+use std::collections::HashMap;
+use std::future::Future;
+
+use oc_core::broker::{
+    Account, AccountingMode, Balance, BrokerAdapter, BrokerError, BrokerEvent, Capabilities,
+    CloseReason, Delivery, Order, OrderIntent, OrderPatch, OrderStatus, OrderType, PartClose,
+    PlaceAck, Position, RateLimits, Side,
+};
+use serde_json::{json, Value};
+
+use crate::ctrader::{self, payload, Credentials, Error, Expect, SaveTokens, Session, SymbolInfo};
+use crate::net::Route;
+
+/// The proto's own enum values, by name. Never derived from a neighbour; the
+/// numbers are from `openapi-proto-model`.
+pub mod proto {
+    /// `ProtoOAExecutionType`.
+    pub const ACCEPTED: i64 = crate::ctrader::EXECUTION_ACCEPTED;
+    pub const FILLED: i64 = 3;
+    pub const REPLACED: i64 = 4;
+    pub const CANCELLED: i64 = 5;
+    pub const EXPIRED: i64 = 6;
+    pub const REJECTED: i64 = 7;
+    pub const CANCEL_REJECTED: i64 = 8;
+    pub const PARTIAL_FILL: i64 = 11;
+
+    /// `ProtoOAOrderStatus`.
+    pub const STATUS_ACCEPTED: i64 = 1;
+    pub const STATUS_FILLED: i64 = 2;
+    pub const STATUS_REJECTED: i64 = 3;
+    pub const STATUS_EXPIRED: i64 = 4;
+    pub const STATUS_CANCELLED: i64 = 5;
+
+    /// `ProtoOAOrderType`.
+    pub const MARKET: i64 = 1;
+    pub const LIMIT: i64 = 2;
+    pub const STOP: i64 = 3;
+
+    /// `ProtoOATradeSide`.
+    pub const BUY: i64 = 1;
+    pub const SELL: i64 = 2;
+
+    /// `ProtoOAAccountType.NETTED`; `HEDGED` is the proto's default (0).
+    pub const NETTED: i64 = 1;
+}
+
+/// One row of `2125`: what the venue said it held at the handshake.
+#[derive(Clone, Default)]
+pub struct Snapshot {
+    pub positions: Vec<Position>,
+    pub orders: Vec<Order>,
+    /// The positions' own `usedMargin`, summed in the deposit currency.
+    pub margin_used: f64,
+}
+
+/// What one idempotency key produced, and for which order.
+#[derive(Clone)]
+struct Seen {
+    ack: PlaceAck,
+    intent: OrderIntent,
+}
+
+/// The order connection of one `ctrader` account.
+pub struct CtraderBroker {
+    url: String,
+    credentials: Credentials,
+    /// Called with a refreshed token pair; `None` when the caller keeps no
+    /// store, and then a refresh is only for this process.
+    save: Option<SaveTokens>,
+    route: Route,
+    /// The runtime the writes block on: the venue is async, the trait is not.
+    handle: tokio::runtime::Handle,
+    account: Account,
+    accounts: Vec<Account>,
+    /// `EURUSD` → the venue's row, for the volume's cents and the id.
+    symbols: HashMap<String, SymbolInfo>,
+    snapshot: Snapshot,
+    balance: Option<Balance>,
+    /// Events the venue reported since the last `events()`.
+    events: Vec<BrokerEvent>,
+    /// Idempotency key → the ack it produced.
+    seen: HashMap<String, Seen>,
+    /// A key whose write went out and whose answer never came: the order may be
+    /// live, so a retry is refused until the trader looks at the account.
+    unknown: HashMap<String, OrderIntent>,
+    /// A live account is read-only until 57.7.
+    live: bool,
+}
+
+impl CtraderBroker {
+    /// The handshake the trait's reads need: the account row, its mode, its
+    /// balance, every account the token sees, and one reconcile.
+    ///
+    /// `save` is the account store's token saver: the venue kills the old pair
+    /// the moment it refreshes, and this adapter shares the credential with the
+    /// feed, so a refresh that is not written back stops the feed.
+    pub async fn open(
+        url: &str,
+        credentials: &Credentials,
+        prefix: &str,
+        route: &Route,
+        save: Option<SaveTokens>,
+    ) -> Result<Self, String> {
+        let handle = tokio::runtime::Handle::try_current()
+            .map_err(|_| "the cTrader order adapter needs a runtime".to_owned())?;
+        let mut session = ctrader::authorize(url, credentials, save.clone(), route)
+            .await
+            .map_err(|error| message(&error))?;
+        session
+            .load_symbols()
+            .await
+            .map_err(|error| message(&error))?;
+        let trader = trader_of(&mut session)
+            .await
+            .ok_or_else(|| "the venue did not answer 2121 for this account".to_owned())?;
+        let currency = currency_of(&mut session, &trader)
+            .await
+            .ok_or_else(|| "the venue did not name the deposit currency".to_owned())?;
+        // `accountType` defaults to HEDGED in the proto, so only NETTED changes
+        // the answer: a netting account has one position per symbol.
+        let mode = match trader.get("accountType").and_then(Value::as_i64) {
+            Some(proto::NETTED) => AccountingMode::Netting,
+            _ => AccountingMode::Hedging,
+        };
+        let body = reconcile(&mut session).await?;
+        let snapshot = snapshot_of(&body, &session.names, prefix);
+        let balance = balance_of(&trader, snapshot.margin_used);
+        let account = Account {
+            id: session.account.ctid_trader_account_id.to_string(),
+            label: session.account.broker_title_short.clone(),
+            currency,
+            mode,
+        };
+        let accounts = session
+            .accounts
+            .iter()
+            .map(|row| Account {
+                id: row.ctid_trader_account_id.to_string(),
+                label: row.broker_title_short.clone(),
+                currency: account.currency.clone(),
+                mode,
+            })
+            .collect();
+        let live = session.account.is_live;
+        Ok(Self {
+            url: url.to_owned(),
+            credentials: credentials.clone(),
+            save,
+            route: route.clone(),
+            handle,
+            account,
+            accounts,
+            symbols: session.names,
+            snapshot,
+            balance,
+            events: Vec::new(),
+            seen: HashMap::new(),
+            unknown: HashMap::new(),
+            live,
+        })
+    }
+
+    /// `ctrader:EURUSD` / `ctrader.darwinex:XAUUSD` / `EUR/USD` → `EURUSD`.
+    pub fn venue_symbol(symbol: &str) -> String {
+        symbol
+            .rsplit_once(':')
+            .map(|(_, name)| name)
+            .unwrap_or(symbol)
+            .replace(['/', ' '], "")
+            .to_ascii_uppercase()
+    }
+
+    /// A live account never reaches the wire until 57.7.
+    fn writable(&self) -> Result<(), BrokerError> {
+        if self.live {
+            return Err(BrokerError::Rejected(
+                "a live cTrader account stays read-only until 57.7".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn own(&self, account: &str) -> Result<(), BrokerError> {
+        if account == self.account.id {
+            Ok(())
+        } else {
+            Err(BrokerError::UnknownAccount)
+        }
+    }
+
+    fn ctid(&self) -> i64 {
+        self.account.id.parse::<i64>().unwrap_or_default()
+    }
+
+    /// A fresh connection, authorised the way the feed does it. One operation
+    /// per connection: see the module comment. The symbol universe is not
+    /// reloaded — `place` reads the handshake's copy.
+    async fn connect(&self) -> Result<Session, BrokerError> {
+        ctrader::authorize(&self.url, &self.credentials, self.save.clone(), &self.route)
+            .await
+            .map_err(refusal)
+    }
+
+    /// Run the venue's I/O on the app's runtime. The trait is synchronous, so a
+    /// caller on a runtime worker hands it back first; `spawn_blocking` (the
+    /// routes' path) is already outside the reactor and needs nothing.
+    fn run<T>(
+        &self,
+        future: impl Future<Output = Result<T, BrokerError>>,
+    ) -> Result<T, BrokerError> {
+        if tokio::runtime::Handle::try_current().is_ok() {
+            tokio::task::block_in_place(|| self.handle.block_on(future))
+        } else {
+            self.handle.block_on(future)
+        }
+    }
+
+    /// Send one execution message and wait for the frame that answers it.
+    fn write_request(
+        &self,
+        kind: u16,
+        body: Value,
+        expect: Expect<'_>,
+    ) -> Result<Value, BrokerError> {
+        self.run(async {
+            let mut session = self.connect().await?;
+            session
+                .connection
+                .send_execution(kind, body)
+                .await
+                .map_err(refusal)?;
+            session
+                .connection
+                .next_execution(expect)
+                .await
+                .map_err(lost)
+        })
+    }
+
+    /// The venue's answer as the ack, pushing the fill's event and returning the
+    /// position the fill opened, when it opened one.
+    fn ack_of(
+        &mut self,
+        body: &Value,
+        intent: &OrderIntent,
+        info: &SymbolInfo,
+    ) -> Result<(PlaceAck, Option<Position>), BrokerError> {
+        if let Some(code) = body.get("errorCode").and_then(Value::as_str) {
+            let description = body
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            return Err(BrokerError::Rejected(format!("{code}: {description}")));
+        }
+        let execution = body
+            .get("executionType")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        if matches!(execution, proto::REJECTED | proto::CANCEL_REJECTED) {
+            return Err(BrokerError::Rejected(format!(
+                "the venue rejected the order (execution {execution})"
+            )));
+        }
+        let order = body.get("order").unwrap_or(&Value::Null);
+        let position = body.get("position").unwrap_or(&Value::Null);
+        let deal = body.get("deal").unwrap_or(&Value::Null);
+        let position_id = position
+            .get("positionId")
+            .and_then(Value::as_i64)
+            .or_else(|| deal.get("positionId").and_then(Value::as_i64));
+        let order_id = order
+            .get("orderId")
+            .and_then(Value::as_i64)
+            .or(position_id)
+            .ok_or_else(|| {
+                BrokerError::Rejected("the venue answered without an order id".to_owned())
+            })?;
+        let filled = matches!(execution, proto::FILLED | proto::PARTIAL_FILL);
+        // A deal is the fill's own price; the order carries it when the venue
+        // folded the deal into the order.
+        let price = deal
+            .get("executionPrice")
+            .and_then(Value::as_f64)
+            .or_else(|| order.get("executionPrice").and_then(Value::as_f64))
+            .or_else(|| position.get("price").and_then(Value::as_f64));
+        let ts = {
+            let deal_ts = seconds(deal.get("executionTimestamp"));
+            if deal_ts > 0 {
+                deal_ts
+            } else {
+                seconds(order.get("utcLastUpdateTimestamp"))
+            }
+        };
+        let lots = match deal.get("filledVolume").and_then(Value::as_i64) {
+            Some(volume) => lots_of(volume, info.lot_size)?,
+            None => intent.lots,
+        };
+        let opened = if filled {
+            self.events.push(BrokerEvent::Filled {
+                order_id: order_id.to_string(),
+                position_id: position_id.map(|id| id.to_string()),
+                symbol: intent.symbol.clone(),
+                side: intent.side,
+                price: priced(price, "a fill"),
+                lots,
+                commission: commission_of(deal),
+                ts,
+            });
+            position_id.map(|id| Position {
+                id: id.to_string(),
+                symbol: intent.symbol.clone(),
+                side: intent.side,
+                lots,
+                entry: priced(price, "a fill"),
+                stop: intent.stop,
+                take: intent.take,
+                opened_at: ts.max(1),
+            })
+        } else {
+            None
+        };
+        let status = match execution {
+            proto::FILLED => OrderStatus::Filled,
+            proto::CANCELLED | proto::EXPIRED => OrderStatus::Cancelled,
+            // A partial fill leaves the rest of the order working.
+            _ => OrderStatus::Working,
+        };
+        Ok((
+            PlaceAck {
+                order_id: order_id.to_string(),
+                status,
+                // Only a full fill has a price the whole order traded at.
+                filled_price: (execution == proto::FILLED).then(|| priced(price, "a fill")),
+            },
+            opened,
+        ))
+    }
+
+    /// Remember an ack and put its row in the reads, so an id the adapter just
+    /// returned can be amended, cancelled or closed.
+    fn absorb(
+        &mut self,
+        key: &str,
+        ack: Option<PlaceAck>,
+        opened: Option<Position>,
+        protected: bool,
+    ) {
+        let Some(ack) = ack else { return };
+        let seen = self.seen.get(key).cloned();
+        let Some(Seen { intent, .. }) = seen else {
+            return;
+        };
+        match opened {
+            Some(mut position) => {
+                // A refused protection amend leaves the position naked; the
+                // book must not claim a stop it does not have.
+                if !protected {
+                    position.stop = None;
+                    position.take = None;
+                }
+                self.snapshot.positions.push(position);
+            }
+            // A filled or refused order rests nowhere.
+            None if ack.status != OrderStatus::Working => {}
+            None => self.snapshot.orders.push(Order {
+                id: ack.order_id.clone(),
+                symbol: intent.symbol.clone(),
+                side: intent.side,
+                kind: intent.kind,
+                lots: intent.lots,
+                price: intent.price,
+                stop: intent.stop,
+                take: intent.take,
+                status: ack.status,
+                created_at: crate::now_seconds(),
+                filled_at: None,
+                idempotency_key: key.to_owned(),
+            }),
+        }
+    }
+}
+
+impl BrokerAdapter for CtraderBroker {
+    fn test_connection(&mut self) -> Result<(), String> {
+        // `open` made the handshake: an adapter that exists has a live session.
+        Ok(())
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            mode: self.account.mode,
+            partial_close: true,
+            modify_sl_tp: true,
+            delivery: Delivery::Stream,
+            // The venue serves years of bars; the feed pages them.
+            history_depth_days: 3650,
+            rate_limits: RateLimits {
+                per_second: 50,
+                per_minute: 0,
+            },
+            // Margin comes from the positions the venue reported; equity is the
+            // balance, which is the deposit currency's own number.
+            account_metrics: true,
+        }
+    }
+
+    fn accounts(&self) -> Vec<Account> {
+        self.accounts.clone()
+    }
+
+    fn balance(&self, account: &str) -> Option<Balance> {
+        if account == self.account.id {
+            self.balance.clone()
+        } else {
+            None
+        }
+    }
+
+    fn positions(&self, account: &str) -> Vec<Position> {
+        if account == self.account.id {
+            self.snapshot.positions.clone()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn orders(&self, account: &str) -> Vec<Order> {
+        if account == self.account.id {
+            self.snapshot.orders.clone()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn place(
+        &mut self,
+        account: &str,
+        intent: &OrderIntent,
+        idempotency_key: &str,
+    ) -> Result<PlaceAck, BrokerError> {
+        self.writable()?;
+        self.own(account)?;
+        let key = idempotency_key.trim();
+        if key.is_empty() {
+            return Err(BrokerError::Rejected(
+                "an order needs an idempotency key".to_owned(),
+            ));
+        }
+        // `clientOrderId` MaxLength is 50; a longer key is refused here rather
+        // than after the handshake.
+        if key.len() > 50 {
+            return Err(BrokerError::Rejected(
+                "an idempotency key is at most 50 characters".to_owned(),
+            ));
+        }
+        if let Some(seen) = self.seen.get(key) {
+            if seen.intent != *intent {
+                return Err(BrokerError::IdempotencyReuseMismatch);
+            }
+            return Ok(seen.ack.clone());
+        }
+        if let Some(pending) = self.unknown.get(key) {
+            if *pending != *intent {
+                return Err(BrokerError::IdempotencyReuseMismatch);
+            }
+            return Err(BrokerError::UnknownOutcome(
+                "an earlier attempt with this key was not answered".to_owned(),
+            ));
+        }
+        let name = Self::venue_symbol(&intent.symbol);
+        let info = self
+            .symbols
+            .get(&name)
+            .ok_or_else(|| BrokerError::Rejected(format!("the venue does not list {name}")))?
+            .clone();
+        let body = order_payload(self.ctid(), &info, intent, key)?;
+        // A market order cannot carry its protection (the proto refuses SL/TP on
+        // one); it is set on the position the fill creates, in the same
+        // connection.
+        let protect =
+            intent.kind == OrderType::Market && (intent.stop.is_some() || intent.take.is_some());
+        // A pending order rests at the venue: its answer is the acceptance, not
+        // a fill that may be hours away.
+        let expect = match intent.kind {
+            OrderType::Market => Expect::client(key),
+            _ => Expect::resting(key),
+        };
+        // From here on the order may be on the venue: a lost answer keeps the
+        // key, so a retry cannot send a second one.
+        self.unknown.insert(key.to_owned(), intent.clone());
+        let outcome = self.run(async {
+            let mut session = self.connect().await?;
+            session
+                .connection
+                .send_execution(payload::NEW_ORDER, body.clone())
+                .await
+                .map_err(refusal)?;
+            let answer = session
+                .connection
+                .next_execution(expect)
+                .await
+                .map_err(lost)?;
+            if !protect {
+                return Ok((answer, None));
+            }
+            let Some(position) = position_id_of(&answer) else {
+                // A rejected order is `ack_of`'s to report; anything else left
+                // the position unprotected.
+                let rejected = matches!(
+                    execution_of(&answer),
+                    proto::REJECTED | proto::CANCEL_REJECTED
+                );
+                return Ok((
+                    answer,
+                    (!rejected).then(|| {
+                        BrokerError::Rejected(
+                            "the venue took the order without naming a position, so its stop \
+                             and take were not set"
+                                .to_owned(),
+                        )
+                    }),
+                ));
+            };
+            let body = protection_payload(self.ctid(), position, intent);
+            session
+                .connection
+                .send_execution(payload::AMEND_POSITION_SLTP, body)
+                .await
+                .map_err(refusal)?;
+            let unprotected = match session
+                .connection
+                .next_execution(Expect::position(position))
+                .await
+            {
+                Ok(answer) => ensure_ok(&answer).err(),
+                Err(error) => Some(lost(error)),
+            };
+            Ok((answer, unprotected))
+        });
+        let (answer, unprotected) = match outcome {
+            Ok(value) => value,
+            Err(error) => {
+                // A refusal is the venue's answer; a lost one is not, and its
+                // key stays in flight.
+                if !matches!(error, BrokerError::UnknownOutcome(_)) {
+                    self.unknown.remove(key);
+                }
+                return Err(error);
+            }
+        };
+        self.unknown.remove(key);
+        let (ack, opened) = self.ack_of(&answer, intent, &info)?;
+        // Remember before the protection error is reported: a retry of the same
+        // key must answer this order, not place a second one.
+        self.seen.insert(
+            key.to_owned(),
+            Seen {
+                ack: ack.clone(),
+                intent: intent.clone(),
+            },
+        );
+        self.absorb(key, Some(ack.clone()), opened, unprotected.is_none());
+        if let Some(error) = unprotected {
+            return Err(error);
+        }
+        Ok(ack)
+    }
+
+    fn modify(&mut self, account: &str, id: &str, patch: &OrderPatch) -> Result<(), BrokerError> {
+        self.writable()?;
+        self.own(account)?;
+        let numeric = id.parse::<i64>().map_err(|_| BrokerError::UnknownOrder)?;
+        let ctid = self.ctid();
+        if self.snapshot.positions.iter().any(|row| row.id == id) {
+            if patch.price.is_some() || patch.lots.is_some() {
+                return Err(BrokerError::Rejected(
+                    "a position is amended at its stop and take only".to_owned(),
+                ));
+            }
+            if patch.stop.is_none() && patch.take.is_none() {
+                return Err(BrokerError::Rejected(
+                    "the amend names no stop and no take".to_owned(),
+                ));
+            }
+            let mut body = json!({ "ctidTraderAccountId": ctid, "positionId": numeric });
+            let object = body.as_object_mut().expect("object");
+            if let Some(stop) = patch.stop {
+                object.insert("stopLoss".to_owned(), json!(stop));
+            }
+            if let Some(take) = patch.take {
+                object.insert("takeProfit".to_owned(), json!(take));
+            }
+            let answer = self.write_request(
+                payload::AMEND_POSITION_SLTP,
+                body,
+                Expect::position(numeric),
+            )?;
+            ensure_ok(&answer)?;
+            if let Some(row) = self.snapshot.positions.iter_mut().find(|row| row.id == id) {
+                row.stop = patch.stop.or(row.stop);
+                row.take = patch.take.or(row.take);
+            }
+            return Ok(());
+        }
+        let order = self
+            .snapshot
+            .orders
+            .iter()
+            .find(|row| row.id == id)
+            .cloned()
+            .ok_or(BrokerError::UnknownOrder)?;
+        if patch.price.is_none()
+            && patch.stop.is_none()
+            && patch.take.is_none()
+            && patch.lots.is_none()
+        {
+            return Err(BrokerError::Rejected(
+                "the amend changes nothing".to_owned(),
+            ));
+        }
+        let info = self
+            .symbols
+            .get(&Self::venue_symbol(&order.symbol))
+            .cloned()
+            .ok_or_else(|| {
+                BrokerError::Rejected(format!(
+                    "the venue does not list {}",
+                    Self::venue_symbol(&order.symbol)
+                ))
+            })?;
+        let mut body = json!({ "ctidTraderAccountId": ctid, "orderId": numeric });
+        let object = body.as_object_mut().expect("object");
+        if let Some(lots) = patch.lots {
+            object.insert("volume".to_owned(), json!(volume_of(lots, info.lot_size)?));
+        }
+        if let Some(price) = patch.price {
+            // A stop order moves on `stopPrice`, a limit on `limitPrice`.
+            let field = match order.kind {
+                OrderType::Stop => "stopPrice",
+                _ => "limitPrice",
+            };
+            object.insert(field.to_owned(), json!(price));
+        }
+        if let Some(stop) = patch.stop {
+            object.insert("stopLoss".to_owned(), json!(stop));
+        }
+        if let Some(take) = patch.take {
+            object.insert("takeProfit".to_owned(), json!(take));
+        }
+        let answer = self.write_request(payload::AMEND_ORDER, body, Expect::order(numeric))?;
+        ensure_ok(&answer)?;
+        if let Some(row) = self.snapshot.orders.iter_mut().find(|row| row.id == id) {
+            row.price = patch.price.or(row.price);
+            row.stop = patch.stop.or(row.stop);
+            row.take = patch.take.or(row.take);
+            if let Some(lots) = patch.lots {
+                row.lots = lots;
+            }
+        }
+        Ok(())
+    }
+
+    fn cancel(&mut self, account: &str, id: &str) -> Result<(), BrokerError> {
+        self.writable()?;
+        self.own(account)?;
+        let numeric = id.parse::<i64>().map_err(|_| BrokerError::UnknownOrder)?;
+        let row = self
+            .snapshot
+            .orders
+            .iter()
+            .find(|row| row.id == id)
+            .cloned()
+            .ok_or(BrokerError::UnknownOrder)?;
+        if row.status != OrderStatus::Working {
+            return Err(BrokerError::Rejected(format!("order {id} is not working")));
+        }
+        let body = json!({ "ctidTraderAccountId": self.ctid(), "orderId": numeric });
+        let answer = self.write_request(payload::CANCEL_ORDER, body, Expect::order(numeric))?;
+        ensure_ok(&answer)?;
+        let order = answer.get("order").unwrap_or(&Value::Null);
+        let ts = {
+            let at = seconds(order.get("utcLastUpdateTimestamp"));
+            if at > 0 {
+                at
+            } else {
+                crate::now_seconds()
+            }
+        };
+        if let Some(row) = self.snapshot.orders.iter_mut().find(|row| row.id == id) {
+            row.status = OrderStatus::Cancelled;
+        }
+        self.events.push(BrokerEvent::Cancelled {
+            order_id: id.to_owned(),
+            ts,
+        });
+        Ok(())
+    }
+
+    fn close(&mut self, account: &str, part: &PartClose) -> Result<(), BrokerError> {
+        self.writable()?;
+        self.own(account)?;
+        let numeric = part
+            .position_id
+            .parse::<i64>()
+            .map_err(|_| BrokerError::UnknownOrder)?;
+        let open = self
+            .snapshot
+            .positions
+            .iter()
+            .find(|row| row.id == part.position_id)
+            .cloned()
+            .ok_or(BrokerError::UnknownOrder)?;
+        if part.lots > open.lots + 1e-9 {
+            return Err(BrokerError::TooLarge);
+        }
+        let info = self
+            .symbols
+            .get(&Self::venue_symbol(&open.symbol))
+            .cloned()
+            .ok_or_else(|| {
+                BrokerError::Rejected(format!(
+                    "the venue does not list {}",
+                    Self::venue_symbol(&open.symbol)
+                ))
+            })?;
+        let body = json!({
+            "ctidTraderAccountId": self.ctid(),
+            "positionId": numeric,
+            "volume": volume_of(part.lots, info.lot_size)?,
+        });
+        let answer =
+            self.write_request(payload::CLOSE_POSITION, body, Expect::position(numeric))?;
+        ensure_ok(&answer)?;
+        let deal = answer.get("deal").unwrap_or(&Value::Null);
+        let filled = match deal.get("filledVolume").and_then(Value::as_i64) {
+            Some(volume) => lots_of(volume, info.lot_size)?.min(open.lots),
+            None => part.lots,
+        };
+        let fully = (open.lots - filled).abs() < 1e-9;
+        let price = deal
+            .get("executionPrice")
+            .and_then(Value::as_f64)
+            .or_else(|| {
+                answer
+                    .get("position")
+                    .and_then(|row| row.get("price"))
+                    .and_then(Value::as_f64)
+            });
+        let ts = {
+            let at = seconds(deal.get("executionTimestamp"));
+            if at > 0 {
+                at
+            } else {
+                crate::now_seconds()
+            }
+        };
+        if let Some(index) = self
+            .snapshot
+            .positions
+            .iter()
+            .position(|row| row.id == part.position_id)
+        {
+            if fully {
+                self.snapshot.positions.remove(index);
+            } else if let Some(row) = self.snapshot.positions.get_mut(index) {
+                row.lots = (row.lots - filled).max(0.0);
+            }
+        }
+        self.events.push(BrokerEvent::Closed {
+            position_id: part.position_id.clone(),
+            price: priced(price, "a close"),
+            lots: filled,
+            reason: if fully {
+                CloseReason::Full
+            } else {
+                CloseReason::Partial
+            },
+            commission: commission_of(deal),
+            ts,
+        });
+        Ok(())
+    }
+
+    fn events(&mut self) -> Vec<BrokerEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    fn on_tick(&mut self, _symbol: &str, _bid: f64, _ask: f64) {
+        // The venue prices its own orders: nothing fills here.
+    }
+}
+
+/// The `2106` body. Order prices go over as absolute doubles, as the proto
+/// declares them (`limitPrice`/`stopPrice`/`stopLoss`/`takeProfit` — unlike
+/// spot and trendbar prices, which are fixed-point); the volume is the
+/// symbol's own cents, one lot to `lotSize`.
+///
+/// Protection is never in this body: `ProtoOANewOrderReq.stopLoss` is not
+/// supported on a market order, so [`protection_payload`] sets it on the
+/// position instead, and a pending order takes it because it has a price.
+pub fn order_payload(
+    account: i64,
+    info: &SymbolInfo,
+    intent: &OrderIntent,
+    key: &str,
+) -> Result<Value, BrokerError> {
+    let mut body = json!({
+        "ctidTraderAccountId": account,
+        "symbolId": info.symbol_id,
+        "orderType": match intent.kind {
+            OrderType::Market => proto::MARKET,
+            OrderType::Limit => proto::LIMIT,
+            OrderType::Stop => proto::STOP,
+        },
+        "tradeSide": match intent.side {
+            Side::Buy => proto::BUY,
+            Side::Sell => proto::SELL,
+        },
+        "volume": volume_of(intent.lots, info.lot_size)?,
+        "clientOrderId": key,
+    });
+    let object = body.as_object_mut().expect("object");
+    match intent.kind {
+        OrderType::Market => {}
+        OrderType::Limit => {
+            let price = intent
+                .price
+                .ok_or_else(|| BrokerError::Rejected("a limit order needs a price".to_owned()))?;
+            object.insert("limitPrice".to_owned(), json!(price));
+            if let Some(stop) = intent.stop {
+                object.insert("stopLoss".to_owned(), json!(stop));
+            }
+            if let Some(take) = intent.take {
+                object.insert("takeProfit".to_owned(), json!(take));
+            }
+        }
+        OrderType::Stop => {
+            let price = intent
+                .price
+                .ok_or_else(|| BrokerError::Rejected("a stop order needs a price".to_owned()))?;
+            object.insert("stopPrice".to_owned(), json!(price));
+            if let Some(stop) = intent.stop {
+                object.insert("stopLoss".to_owned(), json!(stop));
+            }
+            if let Some(take) = intent.take {
+                object.insert("takeProfit".to_owned(), json!(take));
+            }
+        }
+    }
+    Ok(body)
+}
+
+/// The `2110` body: a filled market order's stop and take, set on the position
+/// it opened.
+pub fn protection_payload(account: i64, position: i64, intent: &OrderIntent) -> Value {
+    let mut body = json!({ "ctidTraderAccountId": account, "positionId": position });
+    let object = body.as_object_mut().expect("object");
+    if let Some(stop) = intent.stop {
+        object.insert("stopLoss".to_owned(), json!(stop));
+    }
+    if let Some(take) = intent.take {
+        object.insert("takeProfit".to_owned(), json!(take));
+    }
+    body
+}
+
+/// Lots → the venue's cents: one lot is `lotSize` cents.
+pub fn volume_of(lots: f64, lot_size: i64) -> Result<i64, BrokerError> {
+    if !lots.is_finite() || lots <= 0.0 {
+        return Err(BrokerError::Rejected("`lots` must be positive".to_owned()));
+    }
+    if lot_size <= 0 {
+        return Err(BrokerError::Rejected(
+            "the venue did not send a lot size for this symbol".to_owned(),
+        ));
+    }
+    let volume = (lots * lot_size as f64).round();
+    if volume < 1.0 || volume > i64::MAX as f64 {
+        return Err(BrokerError::Rejected(
+            "the volume is outside what the venue takes".to_owned(),
+        ));
+    }
+    Ok(volume as i64)
+}
+
+fn lots_of(volume: i64, lot_size: i64) -> Result<f64, BrokerError> {
+    if lot_size <= 0 {
+        return Err(BrokerError::Rejected(
+            "the venue did not send a lot size for this symbol".to_owned(),
+        ));
+    }
+    Ok(volume as f64 / lot_size as f64)
+}
+
+/// `2121` → `2122`: the trader row, for the balance and the account type.
+async fn trader_of(session: &mut Session) -> Option<Value> {
+    let account = session.account.ctid_trader_account_id;
+    session
+        .connection
+        .request(
+            payload::TRADER,
+            payload::TRADER_RES,
+            json!({ "ctidTraderAccountId": account }),
+        )
+        .await
+        .ok()
+        .and_then(|body| body.get("trader").cloned())
+}
+
+/// `2112` → `2113`: the deposit currency's name, by the trader's asset id.
+async fn currency_of(session: &mut Session, trader: &Value) -> Option<String> {
+    let deposit = trader.get("depositAssetId")?.as_i64()?;
+    let account = session.account.ctid_trader_account_id;
+    let body = session
+        .connection
+        .request(
+            payload::ASSET_LIST,
+            payload::ASSET_LIST_RES,
+            json!({ "ctidTraderAccountId": account }),
+        )
+        .await
+        .ok()?;
+    body.get("asset")?
+        .as_array()?
+        .iter()
+        .find(|asset| asset.get("assetId").and_then(Value::as_i64) == Some(deposit))
+        .and_then(|asset| asset.get("name"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+/// The trader row's balance. `moneyDigits` is the scale of every money field on
+/// it. There is no `usedMargin` on `ProtoOATrader`: the positions carry it, and
+/// [`snapshot_of`] says what they total.
+fn balance_of(trader: &Value, margin_used: f64) -> Option<Balance> {
+    let balance = money(trader.get("balance"), digits(trader))?;
+    Some(Balance {
+        balance,
+        // Floating profit is the feed's, not this message's: equity is the
+        // deposit balance here.
+        equity: balance,
+        margin_used,
+        free_margin: balance - margin_used,
+    })
+}
+
+/// `2124` → `2125`: the venue's own positions and working orders.
+async fn reconcile(session: &mut Session) -> Result<Value, String> {
+    let account = session.account.ctid_trader_account_id;
+    session
+        .connection
+        .request(
+            payload::RECONCILE,
+            payload::RECONCILE_RES,
+            json!({ "ctidTraderAccountId": account }),
+        )
+        .await
+        .map_err(|error| message(&error))
+}
+
+/// One `2125` answer as the trait's rows. Pure, so the mapping is tested
+/// without a socket.
+fn snapshot_of(body: &Value, symbols: &HashMap<String, SymbolInfo>, prefix: &str) -> Snapshot {
+    let by_id: HashMap<i64, &SymbolInfo> = symbols
+        .values()
+        .map(|info| (info.symbol_id, info))
+        .collect();
+    let mut margin_used = 0.0;
+    let positions = body
+        .get("position")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|row| {
+                    let trade = row.get("tradeData")?;
+                    let info = by_id.get(&trade.get("symbolId")?.as_i64()?)?;
+                    margin_used += money(row.get("usedMargin"), digits(row)).unwrap_or(0.0);
+                    Some(Position {
+                        id: row.get("positionId")?.as_i64()?.to_string(),
+                        // The terminal's own id, so the ledger and the order
+                        // event name one instrument.
+                        symbol: format!("{prefix}{}", info.native()),
+                        side: side_of(trade.get("tradeSide")?.as_i64()?)?,
+                        lots: lots_of(trade.get("volume")?.as_i64()?, info.lot_size).ok()?,
+                        entry: row.get("price").and_then(Value::as_f64).unwrap_or_default(),
+                        stop: row.get("stopLoss").and_then(Value::as_f64),
+                        take: row.get("takeProfit").and_then(Value::as_f64),
+                        opened_at: seconds(trade.get("openTimestamp")),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let orders = body
+        .get("order")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|row| {
+                    let trade = row.get("tradeData")?;
+                    let info = by_id.get(&trade.get("symbolId")?.as_i64()?)?;
+                    let state = row.get("orderStatus").and_then(Value::as_i64)?;
+                    // What is left to fill, not what was asked for.
+                    let volume = trade.get("volume")?.as_i64()?
+                        - row
+                            .get("executedVolume")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0);
+                    Some(Order {
+                        id: row.get("orderId")?.as_i64()?.to_string(),
+                        symbol: format!("{prefix}{}", info.native()),
+                        side: side_of(trade.get("tradeSide")?.as_i64()?)?,
+                        kind: match row.get("orderType").and_then(Value::as_i64)? {
+                            proto::LIMIT => OrderType::Limit,
+                            proto::STOP => OrderType::Stop,
+                            _ => OrderType::Market,
+                        },
+                        lots: lots_of(volume, info.lot_size).ok()?,
+                        price: row.get("limitPrice").and_then(Value::as_f64),
+                        stop: row.get("stopLoss").and_then(Value::as_f64),
+                        take: row.get("takeProfit").and_then(Value::as_f64),
+                        status: match state {
+                            proto::STATUS_FILLED => OrderStatus::Filled,
+                            proto::STATUS_REJECTED => OrderStatus::Rejected,
+                            proto::STATUS_EXPIRED | proto::STATUS_CANCELLED => {
+                                OrderStatus::Cancelled
+                            }
+                            _ => OrderStatus::Working,
+                        },
+                        created_at: seconds(trade.get("openTimestamp")),
+                        filled_at: (state == proto::STATUS_FILLED)
+                            .then(|| seconds(row.get("utcLastUpdateTimestamp"))),
+                        idempotency_key: row
+                            .get("clientOrderId")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Snapshot {
+        positions,
+        orders,
+        margin_used,
+    }
+}
+
+/// An execution event with an error code, or an amend/cancel the venue
+/// refused.
+fn ensure_ok(answer: &Value) -> Result<(), BrokerError> {
+    if let Some(code) = answer.get("errorCode").and_then(Value::as_str) {
+        let description = answer
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        return Err(BrokerError::Rejected(format!("{code}: {description}")));
+    }
+    match answer.get("executionType").and_then(Value::as_i64) {
+        Some(proto::REJECTED | proto::CANCEL_REJECTED) => Err(BrokerError::Rejected(
+            "the venue rejected the request".to_owned(),
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn execution_of(answer: &Value) -> i64 {
+    answer
+        .get("executionType")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+}
+
+/// The position an execution event touched: the one it opened, or the deal's.
+fn position_id_of(answer: &Value) -> Option<i64> {
+    answer
+        .get("position")
+        .and_then(|row| row.get("positionId"))
+        .and_then(Value::as_i64)
+        .or_else(|| {
+            answer
+                .get("deal")
+                .and_then(|row| row.get("positionId"))
+                .and_then(Value::as_i64)
+        })
+}
+
+fn side_of(value: i64) -> Option<Side> {
+    match value {
+        proto::BUY => Some(Side::Buy),
+        proto::SELL => Some(Side::Sell),
+        _ => None,
+    }
+}
+
+/// Milliseconds on the wire, seconds in the terminal.
+fn seconds(value: Option<&Value>) -> i64 {
+    value
+        .and_then(Value::as_i64)
+        .map_or(0, |millis| millis / 1000)
+}
+
+/// `moneyDigits` on a message: the scale of its money fields.
+fn digits(value: &Value) -> u64 {
+    value
+        .get("moneyDigits")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+}
+
+/// An integer money field, scaled by the message's own `moneyDigits`.
+fn money(value: Option<&Value>, digits: u64) -> Option<f64> {
+    let raw = value.and_then(Value::as_i64)?;
+    Some(raw as f64 / 10_f64.powi(digits as i32))
+}
+
+/// A commission is a cost: the venue sends it negative. A closing deal carries
+/// its own in `closePositionDetail`, with that message's `moneyDigits`.
+fn commission_of(deal: &Value) -> f64 {
+    let close = deal.get("closePositionDetail");
+    let scale = close.map_or_else(|| digits(deal), digits);
+    let raw = close
+        .and_then(|detail| detail.get("commission"))
+        .or_else(|| deal.get("commission"));
+    money(raw, scale).unwrap_or(0.0).abs()
+}
+
+/// A price the venue should have sent. A fill without one is not a price of
+/// zero: it is logged and left at zero only so the event's shape holds.
+fn priced(price: Option<f64>, what: &str) -> f64 {
+    match price {
+        Some(price) => price,
+        None => {
+            tracing::warn!(%what, "the venue reported an execution without a price");
+            0.0
+        }
+    }
+}
+
+/// A refusal on the wire as the trait's error. The text is the venue's own
+/// code and description, never a credential.
+fn refusal(error: Error) -> BrokerError {
+    BrokerError::Rejected(message(&error))
+}
+
+/// The request went out and its answer did not come back. Only the venue's own
+/// error is a refusal; a timeout, a reset socket or a garbled frame leave the
+/// order's fate unknown, so the caller must look before retrying.
+fn lost(error: Error) -> BrokerError {
+    match error {
+        Error::Refused { .. } => BrokerError::Rejected(message(&error)),
+        other => BrokerError::UnknownOutcome(message(&other)),
+    }
+}
+
+fn message(error: &Error) -> String {
+    match error {
+        Error::Refused { code, description } => format!("{code}: {description}"),
+        other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info() -> SymbolInfo {
+        SymbolInfo {
+            symbol_id: 1,
+            name: "EUR/USD".to_owned(),
+            digits: 5,
+            lot_size: 10_000_000,
+            ..SymbolInfo::default()
+        }
+    }
+
+    fn intent(kind: OrderType) -> OrderIntent {
+        OrderIntent {
+            symbol: "ctrader:EURUSD".to_owned(),
+            side: Side::Buy,
+            kind,
+            lots: 0.5,
+            price: Some(1.0955),
+            stop: Some(1.09),
+            take: Some(1.10),
+        }
+    }
+
+    /// 57.1: lots become the venue's cents, one lot to `lotSize`.
+    #[test]
+    fn volume_is_the_symbols_own_cents() {
+        assert_eq!(volume_of(1.0, 10_000_000).expect("volume"), 10_000_000);
+        assert_eq!(volume_of(0.01, 10_000_000).expect("volume"), 100_000);
+        assert_eq!(volume_of(0.37, 100_000).expect("volume"), 37_000);
+        assert!(volume_of(0.0, 10_000_000).is_err());
+        assert!(volume_of(f64::NAN, 10_000_000).is_err());
+        assert!(volume_of(1.0, 0).is_err());
+    }
+
+    /// The request carries the key, the side, the volume and only the price
+    /// its own kind takes. A market order carries no protection — the proto
+    /// refuses it there.
+    #[test]
+    fn a_market_order_carries_no_price_and_no_protection() {
+        let body = order_payload(4242, &info(), &intent(OrderType::Market), "key-1").expect("body");
+        assert_eq!(body["ctidTraderAccountId"], json!(4242));
+        assert_eq!(body["symbolId"], json!(1));
+        assert_eq!(body["orderType"], json!(1));
+        assert_eq!(body["tradeSide"], json!(1));
+        assert_eq!(body["volume"], json!(5_000_000));
+        assert_eq!(body["clientOrderId"], json!("key-1"));
+        assert!(body.get("limitPrice").is_none());
+        assert!(body.get("stopPrice").is_none());
+        assert!(body.get("stopLoss").is_none());
+        assert!(body.get("takeProfit").is_none());
+
+        let limit = order_payload(4242, &info(), &intent(OrderType::Limit), "key-2").expect("body");
+        assert_eq!(limit["limitPrice"], json!(1.0955));
+        assert_eq!(limit["stopLoss"], json!(1.09));
+        assert_eq!(limit["takeProfit"], json!(1.10));
+        let stop = order_payload(4242, &info(), &intent(OrderType::Stop), "key-3").expect("body");
+        assert_eq!(stop["stopPrice"], json!(1.0955));
+
+        let mut without = intent(OrderType::Limit);
+        without.price = None;
+        assert!(order_payload(4242, &info(), &without, "key").is_err());
+
+        // The protection follows the fill on the position it opened.
+        let fix = protection_payload(4242, 9100, &intent(OrderType::Market));
+        assert_eq!(fix["ctidTraderAccountId"], json!(4242));
+        assert_eq!(fix["positionId"], json!(9100));
+        assert_eq!(fix["stopLoss"], json!(1.09));
+        assert_eq!(fix["takeProfit"], json!(1.10));
+        assert!(fix.get("volume").is_none());
+    }
+
+    /// The `2125` answer maps to the trait's rows: the terminal symbol, the
+    /// lots out of the symbol's cents, the status, the key it was sent with,
+    /// and the margin the positions report.
+    #[test]
+    fn the_reconcile_answer_maps_to_positions_and_orders() {
+        let mut symbols = HashMap::new();
+        symbols.insert("EURUSD".to_owned(), info());
+        let body = json!({
+            "position": [{
+                "positionId": 9001,
+                "tradeData": { "symbolId": 1, "volume": 5_000_000, "tradeSide": 1, "openTimestamp": 1_700_000_000_000i64 },
+                "positionStatus": 1,
+                "price": 1.09,
+                "stopLoss": 1.08,
+                "takeProfit": 1.11,
+                "usedMargin": 1250,
+                "moneyDigits": 2
+            }],
+            "order": [{
+                "orderId": 7001,
+                "tradeData": { "symbolId": 1, "volume": 1_000_000, "tradeSide": 2 },
+                "orderType": 2,
+                "orderStatus": 1,
+                "limitPrice": 1.12,
+                "clientOrderId": "key-9"
+            }]
+        });
+        let snapshot = snapshot_of(&body, &symbols, "ctrader:");
+        assert_eq!(snapshot.positions.len(), 1);
+        let position = &snapshot.positions[0];
+        assert_eq!(position.id, "9001");
+        assert_eq!(position.symbol, "ctrader:EURUSD");
+        assert_eq!(position.side, Side::Buy);
+        assert_eq!(position.lots, 0.5);
+        assert_eq!(position.opened_at, 1_700_000_000);
+        assert_eq!(snapshot.margin_used, 12.5);
+        assert_eq!(snapshot.orders[0].lots, 0.1);
+        assert_eq!(snapshot.orders[0].symbol, "ctrader:EURUSD");
+        assert_eq!(snapshot.orders[0].side, Side::Sell);
+        assert_eq!(snapshot.orders[0].status, OrderStatus::Working);
+        assert_eq!(snapshot.orders[0].idempotency_key, "key-9");
+    }
+
+    /// A refusal keeps the venue's code and description, and no fill is
+    /// invented.
+    #[test]
+    fn a_refusal_is_an_error_that_names_the_venues_code() {
+        // `errorCode` is the proto's string enum, not a number.
+        let body = json!({
+            "errorCode": "MARKET_CLOSED",
+            "description": "the market is closed"
+        });
+        assert_eq!(
+            ensure_ok(&body),
+            Err(BrokerError::Rejected(
+                "MARKET_CLOSED: the market is closed".to_owned()
+            ))
+        );
+        let rejected = json!({ "executionType": proto::REJECTED });
+        assert!(ensure_ok(&rejected).is_err());
+        assert!(ensure_ok(&json!({ "executionType": proto::FILLED })).is_ok());
+    }
+
+    /// The terminal's symbol, whatever prefix the row carries.
+    #[test]
+    fn the_terminal_symbol_maps_to_the_venues_name() {
+        assert_eq!(CtraderBroker::venue_symbol("ctrader:EURUSD"), "EURUSD");
+        assert_eq!(
+            CtraderBroker::venue_symbol("ctrader.darwinex:XAUUSD"),
+            "XAUUSD"
+        );
+        assert_eq!(CtraderBroker::venue_symbol("EUR/USD"), "EURUSD");
+    }
+}

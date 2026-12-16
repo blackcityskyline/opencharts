@@ -53,8 +53,11 @@ pub const OWNED_TABLES: &[&str] = &[
     "cost_rules",
 ];
 
-/// Tables that hold the feed's data or the server's own markers, never a
-/// user's: candles and their archive, the economic calendar, venue spreads.
+/// Tables that hold the feed's data, the server's own markers, or rows owned
+/// through an account rather than a user: candles and their archive, the
+/// economic calendar, venue spreads, and a reconciliation row, whose
+/// `account_id` is an owned `accounts` row and whose every route authorises
+/// through it.
 pub const SYSTEM_TABLES: &[&str] = &[
     "candles",
     "archive_candles",
@@ -64,6 +67,7 @@ pub const SYSTEM_TABLES: &[&str] = &[
     "calendar_events",
     "calendar_months",
     "spread_m1",
+    "reconciliations",
 ];
 
 /// The owner row for `name`, created on first start, with every pre-account
@@ -308,8 +312,9 @@ async fn rebuild_kv_inner(pool: &SqlitePool, columns: &[(String, i64)]) -> Resul
     Ok(())
 }
 
-/// A user's name by id (the TEXT `owner` columns written alongside `user_id`
-/// until 69.7 drops them).
+/// A user's name by id: the TEXT `owner` columns on `sources`, `proxies` and
+/// `cost_profiles` are written alongside `user_id` and read by nothing new;
+/// 69.7 left them in place (a table rewrite for no behaviour).
 pub async fn name_of(pool: &SqlitePool, id: i64) -> Result<Option<String>, sqlx::Error> {
     let row: Option<(String,)> = sqlx::query_as("SELECT name FROM users WHERE id = ?")
         .bind(id)

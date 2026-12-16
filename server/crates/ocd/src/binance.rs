@@ -205,6 +205,12 @@ pub fn symbols(instruments: &[Instrument], market: BinanceMarket) -> Vec<Symbol>
                 is_active: true,
                 source: market.source_id().venue().to_owned(),
                 market: market.source_id().market().to_owned(),
+                // ponytail: the LOT_SIZE filter is not parsed yet; the
+                // terminal default stands in (57.3 fills cTrader's own grid).
+                lot_step: 0.0,
+                min_lot: 0.0,
+                max_lot: 0.0,
+                min_stop: 0.0,
             }
         })
         .collect();

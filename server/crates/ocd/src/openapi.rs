@@ -27,8 +27,8 @@ use utoipa::ToSchema;
 use crate::{
     accounts, alerts, api_tokens, archive, audit, auth, backtest, backup, calendar, capabilities,
     costs, experiments, journal_api, journal_attachments, journal_export, journal_import, kv,
-    lab_api, market, mcp, notifier, oauth, proxies, robustness, settings, sources, stats, trading,
-    trading_api, ui_bridge, webpush, ws, AppState,
+    lab_api, market, mcp, notifier, oauth, proxies, reconcile, robustness, settings, sources,
+    stats, trading, trading_api, ui_bridge, webpush, ws, AppState,
 };
 
 /// How a route is gated (docs/ROADMAP.md → 51.12).
@@ -753,6 +753,26 @@ pub fn protected_routes() -> Vec<ApiRoute> {
             access: Access::Admitted,
             mount: || post(trading_api::place),
             summary: "Place an order",
+            query: &[],
+            body: true,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::GET,
+            path: "/trading/reconciliation",
+            access: Access::Admitted,
+            mount: || get(reconcile::list),
+            summary: "Venue against ledger: unresolved differences",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
+            method: Method::POST,
+            path: "/trading/reconciliation/{id}",
+            access: Access::Admitted,
+            mount: || post(reconcile::resolve),
+            summary: "Resolve one difference: adopt, ignore or cancel",
             query: &[],
             body: true,
             public: false,

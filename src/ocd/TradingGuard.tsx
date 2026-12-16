@@ -337,6 +337,8 @@ export function AccountTab({
   }, [baseUrl]);
 
   useEffect(() => {
+    // `load` sets state after its own await, never inside this effect.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     void load();
   }, [load]);
 

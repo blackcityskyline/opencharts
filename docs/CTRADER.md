@@ -229,14 +229,70 @@ and `retryAfter` in seconds; 31.4 backs off that payload type for exactly that
 long instead of retrying into the block. History paging is sequential for the
 same reason — no parallel `2137` bursts at startup.
 
-## Never sent
+## Orders (57.1)
 
-Read-only feed: `2106` new order, `2108` cancel, `2109` amend, `2111` close
-position and every other execution message are out of scope and must not be
-constructed by the client. Authorise the app with the `accounts` (view-only)
-scope; `2150.permissionScope` is `SCOPE_VIEW` or `SCOPE_TRADE` and the client
-logs which one it got. Nothing in section 31 may call a trading message even if
-the account permits it.
+The feed of section 31 never sends an execution message. Orders are a separate
+connection, built on the same handshake:
+
+| payloadType | Name | Fields we send |
+|---|---|---|
+| 2106 | `ProtoOANewOrderReq` | `ctidTraderAccountId`, `symbolId`, `orderType`, `tradeSide`, `volume`, `limitPrice`/`stopPrice`, `clientOrderId`; `stopLoss`/`takeProfit` on a pending order only |
+| 2108 | `ProtoOACancelOrderReq` | `ctidTraderAccountId`, `orderId` |
+| 2109 | `ProtoOAAmendOrderReq` | `ctidTraderAccountId`, `orderId`, `volume`, `limitPrice`/`stopPrice`, `stopLoss`, `takeProfit` |
+| 2110 | `ProtoOAAmendPositionSLTPReq` | `ctidTraderAccountId`, `positionId`, `stopLoss`, `takeProfit` |
+| 2111 | `ProtoOAClosePositionReq` | `ctidTraderAccountId`, `positionId`, `volume` |
+| 2126 | `ProtoOAExecutionEvent` | receive: `executionType`, `order`, `position`, `deal`, `isServerEvent`, `errorCode`, `depositWithdraw` |
+| 2132 | `ProtoOAOrderErrorEvent` | receive: `errorCode`, `description`, `orderId`, `positionId` |
+
+Differences from everything above:
+
+- An order is **not** answered with a `_RES`. The venue pushes an execution
+  event (`2126`) or an order error (`2132`), and the event does not have to
+  carry our `clientMsgId`. The order adapter therefore puts one operation on
+  one connection and takes a frame only when it names the id it just sent
+  (`order.clientOrderId`, `order.orderId`, `position.positionId`); a frame that
+  names another order, a `SWAP` (9), a deposit or withdrawal (10), a bonus (12)
+  or a server event (`isServerEvent`) is skipped. `ORDER_ACCEPTED` (2) is a
+  step for a **market** order — the adapter reads on to the fill — and the
+  outcome for a **pending** one: a limit or a stop rests at the venue until it
+  triggers, so waiting for a fill would always time out. When the fill arrives
+  without our key, the order id the acceptance carried is what correlates it;
+  another order's fill on the same account is skipped.
+- `volume` is the symbol's **cents**, as everywhere in the proto: one lot is
+  `2117.lotSize`, so `volume = round(lots * lotSize)`. `2109.volume` is the new
+  total, not a delta.
+- Order and execution **prices are doubles** in price units (`limitPrice`,
+  `stopPrice`, `stopLoss`, `takeProfit`, `deal.executionPrice`). The
+  `1/100000` fixed point above is for spot and trendbar prices only.
+- `executionType` says what happened: 2 accepted, 3 filled, 4 replaced,
+  5 cancelled, 6 expired, 7 rejected, 8 cancel rejected, 11 partial fill;
+  9 swap, 10 deposit/withdrawal and 12 bonus are not orders at all.
+- `2106.stopLoss` and `2106.takeProfit` are **not supported on a market
+  order**. A market order with protection is sent bare, and `2110` sets the
+  stop and take on the position the fill opened, on the same connection. If
+  that amend is refused the order stays filled, the caller is told, the
+  position is shown without a stop and a take, and the key is remembered: a
+  retry answers the first ack instead of sending a second order.
+- Idempotency is `clientOrderId` (MaxLength 50). The adapter remembers the
+  intent with the key: the same order answers the first ack, a different order
+  under the same key is refused as a reuse mismatch. Nothing in the proto says
+  the venue dedupes on `clientOrderId`, so the table is the adapter's own and
+  it dies with the process.
+- The token needs the **trade** permission scope: a view-only token gets
+  `2150.permissionScope = SCOPE_VIEW` and every order is refused. The feed and
+  the order adapter share **one** token, so the trade scope cannot be confined
+  to the order connection: a credential that may trade is a credential the feed
+  also carries. A live account (`ctidTraderAccount.isLive`) is refused by the
+  adapter until 57.7. The feed's `2150` scope is not parsed yet; nothing is
+  logged about it.
+- A write whose answer never comes back (a timeout, a reset socket, a garbled
+  frame) is **not** a refusal: the order may be live. The adapter reports
+  `unknown_outcome`, keeps the key, and answers a retry of that key with the
+  same error instead of placing a second order; only the venue's own `2132` is
+  a refusal, and only that clears the key.
+- The order connection must not lose a refreshed token. The venue kills the
+  old pair when it refreshes, and the feed shares the credential, so the
+  adapter writes the fresh pair through the account store's own saver.
 
 ## Open questions for 31.2 / 31.3 (capture, do not guess)
 

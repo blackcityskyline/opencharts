@@ -2422,15 +2422,31 @@ honestly; every run is a reproducible record. Indicators and strategies are writ
 
 ## 57. Trading core on real accounts (after milestone M1, on top of the working core)
 
-- [ ] **57.1** cTrader order adapter on the demo account (the `BrokerAdapter` of 36.1):
+- [x] **57.1** cTrader order adapter on the demo account (the `BrokerAdapter` of 36.1):
   place, modify, close, partial close; capabilities declared; order and execution events;
   idempotency by client order id. No live account until 57.7. Tests with a fake cTrader server
-  and a smoke on the demo; NOT MEASURED without credentials.
-- [ ] **57.2** Reconciliation: at start, after every reconnect and every N minutes compare broker
+  and a smoke on the demo; NOT MEASURED without credentials. — `feat(ocd): ctrader orders`
+  Source: `crates/ocd/src/ctrader_broker.rs` over one connection per operation; the feed's
+  `Connection::request_execution` reads the pushed `2126`/`2132`. The order routes still serve
+  paper accounts only; the reconciler of 57.2 is what holds this adapter open for the ledger.
+- [x] **57.2** Reconciliation: at start, after every reconnect and every N minutes compare broker
   positions and orders with the ledger; differences are shown and resolved by explicit choice;
   manual changes made in cTrader are adopted, never duplicated; stuck orders are listed.
-- [ ] **57.3** Symbol specifications per broker (contract size, tick, lot step and limits, min stop
+  — `feat(ocd): reconcile the venue with the ledger`
+  `crates/ocd/src/reconcile.rs` with `0045_reconciliations.sql`; scan at start and every
+  `OCD_RECONCILE_SECS`, `GET /api/trading/reconciliation`, `POST …/{id}` with `adopt`/`ignore`/
+  `cancel`. The broker side is the paper brokers the trading routes serve; a real account's
+  snapshot arrives with the held order session (57.1's adapter), and the "after every reconnect"
+  trigger belongs to that supervisor.
+- [x] **57.3** Symbol specifications per broker (contract size, tick, lot step and limits, min stop
   distance, trading hours and holidays, swap rollover) fetched from the broker and used by sizing.
+  — `feat(ocd): the venue's lot grid and stop distance`
+  `crates/oc-core/src/sizing.rs` (`LotRules`), `crates/ocd/src/ctrader.rs` (`2117` → `SymbolInfo`,
+  `lot_rules`, `price_distance`), and `Symbol.lot_step`/`min_lot`/`max_lot`/`min_stop` in
+  `crates/ocd/src/oanda.rs`. The manager sizes with the venue's grid (`manager::sizing_spec`), a
+  silent venue keeps the terminal default, and a percentage stop distance is left unknown rather
+  than guessed. The schedule, holidays, swaps and rollover day are parsed and carried on
+  `SymbolInfo`; wiring them into the calendar and the swap profile belongs to their own steps.
 - [ ] **57.4** Rejections and slippage shown with the broker's reason; partial fills handled;
   fat-finger protection: confirm above a risk threshold, double-click guard, order round-trip time
   displayed.
@@ -3265,7 +3281,7 @@ the current `main` for what already exists and does only the missing part.
 - [x] **69.6** Drawings, drawing templates and alert definitions per user and synced the same way (check what is already
   server-side and do only the rest). Test: a drawing made on one client appears on another after the event. — `feat: drawings
   and templates follow the account`
-- [ ] **69.7** Data providers and broker accounts per user with the encrypted store keyed per user (design test 5); the UI of
+- [x] **69.7** Data providers and broker accounts per user with the encrypted store keyed per user (design test 5); the UI of
   63.x writes through it. A broker password or token is never in a settings document. — `feat(ocd): providers and broker
   accounts belong to a user`
 - [x] **69.8** Live sync: `settings.changed {ns, rev}` on `/ws`, a device fetches the document on the event and on start.

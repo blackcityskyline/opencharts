@@ -11,7 +11,7 @@
 use oc_core::{
     broker::{BrokerAdapter, BrokerError, OrderPatch, PartClose},
     manage::{self, Action, ManagerState, Tick},
-    sizing::InstrumentSpec,
+    sizing::{InstrumentSpec, LotRules},
     tradeplan::{PlanInput, PlanSide, TradePlan},
 };
 use serde_json::Value;
@@ -20,17 +20,17 @@ use sqlx::SqlitePool;
 use crate::{broker::BrokerStore, now_seconds, paper, AppState};
 use oc_core::journal::SymbolSpec;
 
-/// The paper account's lot rules. `/api/symbols` has the three price numbers
-/// but not the lot step, so the fixture defaults stand in for now.
-/// ponytail: one lot rule for every symbol; per-symbol specs if a venue
-/// actually disagrees.
-fn sizing_spec(spec: SymbolSpec) -> InstrumentSpec {
+/// The lot rules the venue named for this symbol (57.3), already resolved to
+/// the terminal defaults where it named none.
+pub(crate) fn sizing_spec(spec: SymbolSpec, rules: LotRules) -> InstrumentSpec {
+    // A venue that named nothing keeps the terminal's grid.
+    let rules = rules.resolved();
     InstrumentSpec {
         tick_size: spec.tick_size,
         tick_value: spec.tick_value,
-        lot_step: 0.01,
-        min_lot: 0.01,
-        max_lot: 100.0,
+        lot_step: rules.lot_step,
+        min_lot: rules.min_lot,
+        max_lot: rules.max_lot,
     }
 }
 
@@ -76,13 +76,13 @@ pub async fn attach(
     Ok(())
 }
 
-fn plan_input(side: PlanSide, entry: f64, stop: f64, lots: f64, spec: SymbolSpec) -> PlanInput {
+fn plan_input(side: PlanSide, entry: f64, stop: f64, lots: f64, spec: InstrumentSpec) -> PlanInput {
     PlanInput {
         side,
         entry,
         stop,
         lots,
-        spec: sizing_spec(spec),
+        spec,
     }
 }
 
@@ -95,7 +95,7 @@ pub fn start(
     entry: f64,
     stop: f64,
     lots: f64,
-    spec: SymbolSpec,
+    spec: InstrumentSpec,
 ) -> ManagerState {
     ManagerState::start(trade_id, plan, &plan_input(side, entry, stop, lots, spec))
 }
@@ -291,9 +291,29 @@ mod tests {
             contract_size: 100_000.0,
             swap: None,
         };
-        let sizing = sizing_spec(spec);
+        let sizing = sizing_spec(spec, LotRules::default());
         assert_eq!(sizing.tick_size, spec.tick_size);
         assert_eq!(sizing.tick_value, spec.tick_value);
         assert_eq!(sizing.min_lot, 0.01);
+    }
+
+    #[test]
+    fn the_venues_lot_grid_reaches_the_sizing_spec() {
+        let spec = SymbolSpec {
+            tick_size: 0.0001,
+            tick_value: 10.0,
+            contract_size: 100_000.0,
+            swap: None,
+        };
+        let rules = LotRules {
+            lot_step: 0.1,
+            min_lot: 0.1,
+            max_lot: 50.0,
+            min_stop: 0.001,
+        };
+        let sizing = sizing_spec(spec, rules.resolved());
+        assert_eq!(sizing.lot_step, 0.1);
+        assert_eq!(sizing.min_lot, 0.1);
+        assert_eq!(sizing.max_lot, 50.0);
     }
 }

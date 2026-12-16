@@ -140,6 +140,20 @@ struct Fake {
     /// Every `2127`/`2129` payload, in order: what the feed subscribed and
     /// unsubscribed (50.9).
     spots: Arc<Mutex<Vec<(u16, Value)>>>,
+    /// Every trading payload (`2106`–`2111`), in order (57.1).
+    orders: Arc<Mutex<Vec<(u16, Value)>>>,
+    /// Answer `2106` with an order error instead of a fill.
+    refuse: Arc<Mutex<bool>>,
+    /// Push frames nobody asked for (a deposit, a stop-out) before the answer.
+    noise: Arc<Mutex<bool>>,
+    /// Answer `2106` with `ORDER_ACCEPTED` and then the fill, as the venue does.
+    accepted: Arc<Mutex<bool>>,
+    /// Take the order and drop the connection: its answer is lost.
+    drop_order: Arc<Mutex<bool>>,
+    /// Refuse `2110`, so a filled position keeps no stop and no take.
+    refuse_protection: Arc<Mutex<bool>>,
+    /// Fill a stranger's order first, and leave the key off our fill.
+    stranger: Arc<Mutex<bool>>,
 }
 
 impl Fake {
@@ -152,6 +166,13 @@ impl Fake {
             invalidate_on_subscribe: Arc::default(),
             trendbars: Arc::default(),
             spots: Arc::default(),
+            orders: Arc::default(),
+            refuse: Arc::default(),
+            noise: Arc::default(),
+            accepted: Arc::default(),
+            drop_order: Arc::default(),
+            refuse_protection: Arc::default(),
+            stranger: Arc::default(),
         }
     }
 
@@ -173,6 +194,47 @@ impl Fake {
 
     fn spot_frames(&self) -> Vec<(u16, Value)> {
         self.spots.lock().expect("spots").clone()
+    }
+
+    /// Every recorded payload of one trading message, oldest first.
+    fn order_bodies(&self, kind: u16) -> Vec<Value> {
+        self.orders
+            .lock()
+            .expect("orders")
+            .iter()
+            .filter(|(sent, _)| *sent == kind)
+            .map(|(_, body)| body.clone())
+            .collect()
+    }
+
+    /// 57.1: the venue refuses the next order.
+    fn refuse_orders(&self) {
+        *self.refuse.lock().expect("refuse") = true;
+    }
+
+    /// 57.1: a deposit and a stop-out land on the account before the answer.
+    fn with_noise(&self) {
+        *self.noise.lock().expect("noise") = true;
+    }
+
+    /// 57.1: the order is accepted first and filled in a second frame.
+    fn with_acceptance(&self) {
+        *self.accepted.lock().expect("accepted") = true;
+    }
+
+    /// 57.1: the venue takes the order and dies before answering it.
+    fn drop_next_order(&self) {
+        *self.drop_order.lock().expect("drop") = true;
+    }
+
+    /// 57.1: the venue refuses to set a stop and a take on the position.
+    fn refuse_protection(&self) {
+        *self.refuse_protection.lock().expect("protection") = true;
+    }
+
+    /// 57.1: another order of the same account fills first, without a key.
+    fn with_stranger(&self) {
+        *self.stranger.lock().expect("stranger") = true;
     }
 
     fn trendbar_request(&self) -> Value {
@@ -348,6 +410,272 @@ async fn converse(mut socket: WebSocket, fake: Fake) {
                 }),
             ),
             2102 => (2103, json!({})),
+            2121 => (
+                2122,
+                json!({
+                    "trader": {
+                        "balance": 100000,
+                        "moneyDigits": 2,
+                        "depositAssetId": 1,
+                        "accountType": 1
+                    }
+                }),
+            ),
+            2112 => (2113, json!({ "asset": [{ "assetId": 1, "name": "USD" }] })),
+            2124 => (
+                2125,
+                json!({
+                    "position": [{
+                        "positionId": 9001,
+                        "tradeData": {
+                            "symbolId": 1,
+                            "volume": 5000000,
+                            "tradeSide": 1,
+                            "openTimestamp": 1_700_000_000_000i64
+                        },
+                        "positionStatus": 1,
+                        "price": 1.0955,
+                        "stopLoss": 1.09,
+                        "takeProfit": 1.10,
+                        "usedMargin": 1250,
+                        "moneyDigits": 2
+                    }],
+                    "order": [{
+                        "orderId": 7001,
+                        "tradeData": {
+                            "symbolId": 1,
+                            "volume": 1000000,
+                            "tradeSide": 2,
+                            "openTimestamp": 1_700_000_000_000i64
+                        },
+                        "orderType": 2,
+                        "orderStatus": 1,
+                        "limitPrice": 1.2,
+                        "clientOrderId": "seed-1"
+                    }]
+                }),
+            ),
+            kind @ 2106..=2111 => {
+                fake.orders
+                    .lock()
+                    .expect("orders")
+                    .push((kind, payload.clone()));
+                if kind == 2106 && *fake.drop_order.lock().expect("drop") {
+                    // The venue died holding the order: no answer at all.
+                    return;
+                }
+                if kind == 2106 {
+                    // 57.1: the venue pushes a deposit and a stop-out on the
+                    // same account; neither is the answer to our order.
+                    if *fake.noise.lock().expect("noise") {
+                        for event in [
+                            json!({
+                                "ctidTraderAccountId": 4242,
+                                "executionType": 10,
+                                "depositWithdraw": { "operationType": 1, "balance": 0 }
+                            }),
+                            json!({
+                                "ctidTraderAccountId": 4242,
+                                "executionType": 3,
+                                "isServerEvent": true,
+                                "order": { "orderId": 5555, "tradeData": { "symbolId": 1, "volume": 5000000, "tradeSide": 1 }, "orderType": 1, "orderStatus": 2 },
+                                "deal": { "dealId": 1, "orderId": 5555, "positionId": 9999, "executionPrice": 1.0 }
+                            }),
+                        ] {
+                            let frame = json!({ "payloadType": 2126, "payload": event });
+                            if socket
+                                .send(Message::Text(frame.to_string().into()))
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                    }
+                    // And it accepts an order before the fill arrives.
+                    if *fake.accepted.lock().expect("accepted") {
+                        let frame = json!({
+                            "payloadType": 2126,
+                            "payload": {
+                                "ctidTraderAccountId": payload["ctidTraderAccountId"],
+                                "executionType": 2,
+                                "order": {
+                                    "orderId": 7100,
+                                    "tradeData": { "symbolId": payload["symbolId"], "volume": payload["volume"], "tradeSide": payload["tradeSide"] },
+                                    "orderType": payload["orderType"],
+                                    "orderStatus": 1,
+                                    "clientOrderId": payload["clientOrderId"]
+                                }
+                            }
+                        });
+                        if socket
+                            .send(Message::Text(frame.to_string().into()))
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                        if *fake.stranger.lock().expect("stranger") {
+                            let frame = json!({
+                                "payloadType": 2126,
+                                "payload": {
+                                    "ctidTraderAccountId": payload["ctidTraderAccountId"],
+                                    "executionType": 3,
+                                    "order": {
+                                        "orderId": 7200,
+                                        "tradeData": { "symbolId": payload["symbolId"], "volume": payload["volume"], "tradeSide": payload["tradeSide"] },
+                                        "orderType": 1,
+                                        "orderStatus": 2
+                                    },
+                                    "position": {
+                                        "positionId": 9200,
+                                        "tradeData": { "symbolId": payload["symbolId"], "volume": payload["volume"], "tradeSide": payload["tradeSide"] },
+                                        "positionStatus": 1,
+                                        "price": 1.2
+                                    },
+                                    "deal": {
+                                        "executionPrice": 1.2,
+                                        "filledVolume": payload["volume"],
+                                        "executionTimestamp": 1_700_000_000_500i64,
+                                        "commission": 0,
+                                        "moneyDigits": 2
+                                    }
+                                }
+                            });
+                            if socket
+                                .send(Message::Text(frame.to_string().into()))
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                    }
+                }
+                let refused = *fake.refuse.lock().expect("refuse");
+                let protection_refused =
+                    kind == 2110 && *fake.refuse_protection.lock().expect("protection");
+                let account = payload["ctidTraderAccountId"].clone();
+                if kind == 2106 && refused {
+                    (
+                        2132,
+                        json!({
+                            "ctidTraderAccountId": account,
+                            "errorCode": "TRADING_DISABLED",
+                            "description": "the market is closed"
+                        }),
+                    )
+                } else if protection_refused {
+                    (
+                        2132,
+                        json!({
+                            "ctidTraderAccountId": account,
+                            "errorCode": "INVALID_STOP_LOSS",
+                            "description": "the stop loss is too close to the market price"
+                        }),
+                    )
+                } else {
+                    let reply = match kind {
+                        // A pending order rests: the acceptance is its answer.
+                        2106 if payload["orderType"].as_i64() != Some(1) => json!({
+                            "ctidTraderAccountId": account,
+                            "executionType": 2,
+                            "order": {
+                                "orderId": 7100,
+                                "tradeData": { "symbolId": payload["symbolId"], "volume": payload["volume"], "tradeSide": payload["tradeSide"] },
+                                "orderType": payload["orderType"],
+                                "orderStatus": 1,
+                                "clientOrderId": payload["clientOrderId"]
+                            }
+                        }),
+                        2106 => {
+                            let mut order = json!({
+                                "orderId": 7100,
+                                "tradeData": { "symbolId": payload["symbolId"], "volume": payload["volume"], "tradeSide": payload["tradeSide"] },
+                                "orderType": payload["orderType"],
+                                "orderStatus": 2
+                            });
+                            if !*fake.stranger.lock().expect("stranger") {
+                                order["clientOrderId"] = payload["clientOrderId"].clone();
+                            }
+                            json!({
+                                "ctidTraderAccountId": account,
+                                "executionType": 3,
+                                "order": order,
+                            "position": {
+                                "positionId": 9100,
+                                "tradeData": { "symbolId": payload["symbolId"], "volume": payload["volume"], "tradeSide": payload["tradeSide"] },
+                                "positionStatus": 1,
+                                "price": 1.1001
+                            },
+                            "deal": {
+                                "executionPrice": 1.1001,
+                                "filledVolume": payload["volume"],
+                                "executionTimestamp": 1_700_000_001_000i64,
+                                "commission": -350,
+                                "moneyDigits": 2
+                            }
+                            })
+                        }
+                        2108 => json!({
+                            "ctidTraderAccountId": account,
+                            "executionType": 5,
+                            "order": {
+                                "orderId": payload["orderId"],
+                                "tradeData": { "symbolId": 1, "volume": 1000000, "tradeSide": 2 },
+                                "orderType": 2,
+                                "orderStatus": 5
+                            }
+                        }),
+                        2109 => json!({
+                            "ctidTraderAccountId": account,
+                            "executionType": 4,
+                            "order": {
+                                "orderId": payload["orderId"],
+                                "tradeData": { "symbolId": 1, "volume": 1000000, "tradeSide": 2 },
+                                "orderType": 2,
+                                "orderStatus": 1,
+                                "limitPrice": payload["limitPrice"]
+                            }
+                        }),
+                        2110 => json!({
+                            "ctidTraderAccountId": account,
+                            "executionType": 4,
+                            "position": {
+                                "positionId": payload["positionId"],
+                                "tradeData": { "symbolId": 1, "volume": 5000000, "tradeSide": 1 },
+                                "positionStatus": 1,
+                                "stopLoss": payload["stopLoss"],
+                                "takeProfit": payload["takeProfit"]
+                            }
+                        }),
+                        _ => json!({
+                            "ctidTraderAccountId": account,
+                            "executionType": 3,
+                            "position": {
+                                "positionId": payload["positionId"],
+                                "tradeData": { "symbolId": 1, "volume": 5000000, "tradeSide": 1 },
+                                "positionStatus": 1,
+                                "price": 1.11
+                            },
+                            "deal": {
+                                "executionPrice": 1.11,
+                                "filledVolume": payload["volume"],
+                                "executionTimestamp": 1_700_000_002_000i64,
+                                "closePositionDetail": {
+                                    "entryPrice": 1.0955,
+                                    "grossProfit": 290,
+                                    "swap": 0,
+                                    "commission": -200,
+                                    "balance": 100000,
+                                    "moneyDigits": 2
+                                }
+                            }
+                        }),
+                    };
+                    (2126, reply)
+                }
+            }
             2127 => {
                 fake.spots
                     .lock()
@@ -555,14 +883,14 @@ async fn a_refreshed_pair_is_persisted_and_used_on_the_next_start() {
     assert_eq!(fake.tokens(), [ACCESS, FRESH_ACCESS]);
 
     // The new pair is in the encrypted store, with the expiry from `expiresIn`.
-    let (secret_id,): (Option<String>,) =
-        sqlx::query_as("SELECT secret_id FROM accounts WHERE id = ?")
+    let (secret_id, user_id): (Option<String>, Option<i64>) =
+        sqlx::query_as("SELECT secret_id, user_id FROM accounts WHERE id = ?")
             .bind(&id)
             .fetch_one(&state.pool)
             .await
             .expect("row");
     let stored = store
-        .get(None, &secret_id.expect("secret"))
+        .get(user_id, &secret_id.expect("secret"))
         .await
         .expect("get")
         .expect("stored");
@@ -772,14 +1100,14 @@ async fn the_connection_heartbeats_and_the_source_test_lists_the_accounts() {
 
     // The fresh pair lives in the row's encrypted secret, with the fields the
     // form wrote untouched.
-    let (secret_id,): (Option<String>,) =
-        sqlx::query_as("SELECT secret_id FROM sources WHERE id = ?")
+    let (secret_id, user_id): (Option<String>, Option<i64>) =
+        sqlx::query_as("SELECT secret_id, user_id FROM sources WHERE id = ?")
             .bind(&id)
             .fetch_one(&state.pool)
             .await
             .expect("row");
     let stored = store
-        .get(None, &secret_id.clone().expect("secret"))
+        .get(user_id, &secret_id.clone().expect("secret"))
         .await
         .expect("get")
         .expect("stored");
@@ -1262,14 +1590,14 @@ async fn a_restart_after_the_refresh_starts_the_feed_with_the_stored_pair() {
         "{body}"
     );
     assert_eq!(fake.frames(), [2100, 2149, 2173, 2149, 2102]);
-    let (secret_id,): (Option<String>,) =
-        sqlx::query_as("SELECT secret_id FROM sources WHERE id = ?")
+    let (secret_id, user_id): (Option<String>, Option<i64>) =
+        sqlx::query_as("SELECT secret_id, user_id FROM sources WHERE id = ?")
             .bind(&id)
             .fetch_one(&state.pool)
             .await
             .expect("row");
     let stored = store
-        .get(None, secret_id.as_deref().expect("secret"))
+        .get(user_id, secret_id.as_deref().expect("secret"))
         .await
         .expect("get")
         .expect("stored");
@@ -1518,4 +1846,796 @@ async fn a_second_users_ctrader_account_does_not_feed_the_box() {
         "the shared feed took a second user's credentials: {}",
         found.len()
     );
+}
+
+// 57.1 — cTrader orders against the same fake venue.
+//
+// The real `BrokerAdapter` runs the whole handshake: app auth, account list,
+// account auth, symbols, the trader row, the assets, one reconcile, then
+// `2106`/`2108`/`2109`/`2110`/`2111`. Claims: the same client order id is sent
+// once, a fill becomes an event with the terminal's symbol, an amend picks the
+// order or the position namespace, a partial close carries the volume, a
+// refusal is an error with the venue's code, and a live account never reaches
+// the wire.
+
+use oc_core::broker::{
+    BrokerAdapter, BrokerError, BrokerEvent, CloseReason, OrderIntent, OrderPatch, OrderStatus,
+    OrderType, PartClose, Side,
+};
+use ocd::ctrader_broker::CtraderBroker;
+
+fn order_intent(kind: OrderType, price: Option<f64>) -> OrderIntent {
+    OrderIntent {
+        symbol: "ctrader:EURUSD".to_owned(),
+        side: Side::Buy,
+        kind,
+        lots: 0.5,
+        price,
+        stop: Some(1.09),
+        take: Some(1.10),
+    }
+}
+
+async fn adapter(url: &str, access: &str, live: bool) -> Arc<Mutex<CtraderBroker>> {
+    let mut fields = credential(access);
+    if live {
+        fields["environment"] = json!("live");
+    }
+    let credentials = ocd::ctrader::Credentials::from_fields(fields.as_object().expect("object"))
+        .expect("parses");
+    let broker = CtraderBroker::open(
+        url,
+        &credentials,
+        "ctrader:",
+        &ocd::net::Route::direct(),
+        None,
+    )
+    .await
+    .expect("the order session opens");
+    Arc::new(Mutex::new(broker))
+}
+
+/// The 36.1 trait is synchronous, the venue is not: a write runs on
+/// `spawn_blocking`, exactly as the routes call it.
+async fn on_wire<T: Send + 'static>(
+    broker: &Arc<Mutex<CtraderBroker>>,
+    call: impl FnOnce(&mut CtraderBroker) -> T + Send + 'static,
+) -> T {
+    let broker = broker.clone();
+    tokio::task::spawn_blocking(move || call(&mut broker.lock().expect("broker")))
+        .await
+        .expect("the blocking call finished")
+}
+
+/// The handshake the trait's reads need: the account, its balance, one
+/// position and one working order.
+#[tokio::test]
+async fn the_order_session_opens_with_the_account_its_balance_and_one_reconcile() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    let broker = adapter(&url, ACCESS, false).await;
+    let adapter = broker.lock().expect("broker");
+
+    assert_eq!(adapter.accounts().len(), 2, "every account the token sees");
+    assert_eq!(adapter.accounts()[0].id, "4242");
+    assert_eq!(adapter.accounts()[0].currency, "USD");
+    assert_eq!(adapter.accounts()[0].label, "Pepperstone");
+    let balance = adapter.balance("4242").expect("balance");
+    assert_eq!(balance.balance, 1000.0);
+    assert_eq!(balance.margin_used, 12.5);
+    assert_eq!(balance.free_margin, 987.5);
+    assert_eq!(
+        adapter.capabilities().mode,
+        oc_core::broker::AccountingMode::Netting
+    );
+    assert!(adapter.capabilities().partial_close);
+    assert!(adapter.capabilities().modify_sl_tp);
+    assert!(!adapter.simulated());
+
+    let positions = adapter.positions("4242");
+    assert_eq!(positions.len(), 1);
+    assert_eq!(positions[0].id, "9001");
+    // The terminal's own id, the same one an order event carries.
+    assert_eq!(positions[0].symbol, "ctrader:EURUSD");
+    assert_eq!(positions[0].lots, 0.5);
+    assert_eq!(positions[0].side, Side::Buy);
+    assert_eq!(positions[0].entry, 1.0955);
+    assert_eq!(positions[0].stop, Some(1.09));
+    assert_eq!(positions[0].opened_at, 1_700_000_000);
+    let orders = adapter.orders("4242");
+    assert_eq!(orders[0].id, "7001");
+    assert_eq!(orders[0].kind, OrderType::Limit);
+    assert_eq!(orders[0].lots, 0.1);
+    assert_eq!(orders[0].price, Some(1.2));
+    assert_eq!(orders[0].idempotency_key, "seed-1");
+    // Another account is not this adapter's: no rows, no balance.
+    assert!(adapter.positions("4343").is_empty());
+    assert!(adapter.balance("4343").is_none());
+    drop(adapter);
+    // The handshake asked for the trader row, the assets and one reconcile.
+    for kind in [2121u16, 2112, 2124] {
+        assert!(fake.frames().contains(&kind), "{kind} was never sent");
+    }
+}
+
+/// 57.1: the same client order id is sent once; a repeat answers from the
+/// adapter instead of the venue, and the fill is one event.
+#[tokio::test]
+async fn an_order_is_sent_once_per_client_order_id() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    let broker = adapter(&url, ACCESS, false).await;
+
+    let first = on_wire(&broker, |adapter| {
+        adapter.place("4242", &order_intent(OrderType::Market, None), "key-a")
+    })
+    .await
+    .expect("placed");
+    assert_eq!(first.order_id, "7100");
+    assert_eq!(first.status, OrderStatus::Filled);
+    assert_eq!(first.filled_price, Some(1.1001));
+
+    let again = on_wire(&broker, |adapter| {
+        adapter.place("4242", &order_intent(OrderType::Market, None), "key-a")
+    })
+    .await
+    .expect("repeat");
+    assert_eq!(again, first, "a repeat must answer the first ack");
+    assert_eq!(
+        fake.order_bodies(2106).len(),
+        1,
+        "the venue saw the same key twice"
+    );
+
+    let events = broker.lock().expect("broker").events();
+    assert_eq!(events.len(), 1);
+    match &events[0] {
+        BrokerEvent::Filled {
+            order_id,
+            position_id,
+            symbol,
+            side,
+            price,
+            lots,
+            commission,
+            ts,
+        } => {
+            assert_eq!(order_id, "7100");
+            assert_eq!(position_id.as_deref(), Some("9100"));
+            assert_eq!(symbol, "ctrader:EURUSD");
+            assert_eq!(*side, Side::Buy);
+            assert_eq!(*price, 1.1001);
+            assert_eq!(*lots, 0.5);
+            assert_eq!(*commission, 3.5);
+            assert_eq!(*ts, 1_700_000_001);
+        }
+        other => panic!("{other:?}"),
+    }
+    // The request carried the key and the volume; a market order cannot carry
+    // its protection, so that went on the position the fill opened.
+    let sent = &fake.order_bodies(2106)[0];
+    assert_eq!(sent["clientOrderId"], json!("key-a"));
+    assert_eq!(sent["volume"], json!(5_000_000));
+    assert_eq!(sent["symbolId"], json!(1));
+    assert_eq!(sent["ctidTraderAccountId"], json!(4242));
+    assert_eq!(sent["orderType"], json!(1));
+    assert_eq!(sent["tradeSide"], json!(1));
+    assert!(sent.get("limitPrice").is_none());
+    assert!(sent.get("stopLoss").is_none(), "a market order takes no SL");
+    assert!(sent.get("takeProfit").is_none());
+    let fix = &fake.order_bodies(2110)[0];
+    assert_eq!(fix["positionId"], json!(9100));
+    assert_eq!(fix["stopLoss"], json!(1.09));
+    assert_eq!(fix["takeProfit"], json!(1.10));
+    assert_eq!(
+        broker.lock().expect("broker").events().len(),
+        0,
+        "a drained event must not repeat"
+    );
+}
+
+/// A request the venue cannot take never reaches the wire.
+#[tokio::test]
+async fn a_bad_order_is_refused_before_the_wire() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    let broker = adapter(&url, ACCESS, false).await;
+
+    let mut limit = order_intent(OrderType::Limit, None);
+    limit.price = None;
+    assert!(on_wire(&broker, move |adapter| adapter
+        .place("4242", &limit, "key-l"))
+    .await
+    .is_err());
+    assert!(on_wire(&broker, |adapter| {
+        let mut zero = order_intent(OrderType::Market, None);
+        zero.lots = 0.0;
+        adapter.place("4242", &zero, "key-z")
+    })
+    .await
+    .is_err());
+    // XAU/USD is listed with lotSize 100: 0.5 lots is 50 of its cents.
+    assert!(on_wire(&broker, |adapter| {
+        let mut gold = order_intent(OrderType::Market, None);
+        gold.symbol = "ctrader:XAUUSD".to_owned();
+        adapter.place("4242", &gold, "key-x")
+    })
+    .await
+    .is_ok());
+    let missing = on_wire(&broker, |adapter| {
+        let mut order = order_intent(OrderType::Market, None);
+        order.symbol = "ctrader:XYZUSD".to_owned();
+        adapter.place("4242", &order, "key-m")
+    })
+    .await;
+    match missing {
+        Err(BrokerError::Rejected(reason)) => assert!(reason.contains("XYZUSD"), "{reason}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        on_wire(&broker, |adapter| adapter.place(
+            "4343",
+            &order_intent(OrderType::Market, None),
+            "key-o"
+        ))
+        .await,
+        Err(BrokerError::UnknownAccount)
+    );
+    assert_eq!(fake.order_bodies(2106).len(), 1, "only the listed symbol");
+}
+
+/// The amend namespace: by order id it is `2109`, by position id `2110`.
+#[tokio::test]
+async fn an_amend_picks_the_order_or_the_position_message() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    let broker = adapter(&url, ACCESS, false).await;
+
+    on_wire(&broker, |adapter| {
+        adapter
+            .modify(
+                "4242",
+                "7001",
+                &OrderPatch {
+                    price: Some(1.19),
+                    stop: None,
+                    take: None,
+                    lots: None,
+                },
+            )
+            .expect("amend the order");
+        adapter
+            .modify(
+                "4242",
+                "9001",
+                &OrderPatch {
+                    price: None,
+                    stop: Some(1.08),
+                    take: Some(1.12),
+                    lots: None,
+                },
+            )
+            .expect("amend the position");
+    })
+    .await;
+
+    let orders = fake.order_bodies(2109);
+    assert_eq!(orders.len(), 1);
+    assert_eq!(orders[0]["orderId"], json!(7001));
+    assert_eq!(orders[0]["limitPrice"], json!(1.19));
+    let positions = fake.order_bodies(2110);
+    assert_eq!(positions.len(), 1);
+    assert_eq!(positions[0]["positionId"], json!(9001));
+    assert_eq!(positions[0]["stopLoss"], json!(1.08));
+    assert_eq!(positions[0]["takeProfit"], json!(1.12));
+    // An id the venue never showed is not amended on a guess.
+    assert_eq!(
+        on_wire(&broker, |adapter| adapter.modify(
+            "4242",
+            "1234",
+            &OrderPatch {
+                price: None,
+                stop: Some(1.0),
+                take: None,
+                lots: None,
+            }
+        ))
+        .await,
+        Err(BrokerError::UnknownOrder)
+    );
+    assert_eq!(fake.order_bodies(2109).len(), 1);
+    assert_eq!(fake.order_bodies(2110).len(), 1);
+}
+
+/// A cancel reaches `2108` with the order id and becomes one event.
+#[tokio::test]
+async fn a_cancel_names_the_order() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    let broker = adapter(&url, ACCESS, false).await;
+    on_wire(&broker, |adapter| adapter.cancel("4242", "7001"))
+        .await
+        .expect("cancel");
+    assert_eq!(fake.order_bodies(2108)[0]["orderId"], json!(7001));
+    let events = broker.lock().expect("broker").events();
+    match events.as_slice() {
+        [BrokerEvent::Cancelled { order_id, .. }] => assert_eq!(order_id, "7001"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A partial close carries the volume it closes, and the event says partial.
+#[tokio::test]
+async fn a_partial_close_carries_its_volume() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    let broker = adapter(&url, ACCESS, false).await;
+    on_wire(&broker, |adapter| {
+        adapter.close(
+            "4242",
+            &PartClose {
+                position_id: "9001".to_owned(),
+                lots: 0.2,
+            },
+        )
+    })
+    .await
+    .expect("close");
+    let sent = &fake.order_bodies(2111)[0];
+    assert_eq!(sent["positionId"], json!(9001));
+    assert_eq!(sent["volume"], json!(2_000_000));
+    let events = broker.lock().expect("broker").events();
+    match events.as_slice() {
+        [BrokerEvent::Closed {
+            position_id,
+            lots,
+            reason,
+            price,
+            ..
+        }] => {
+            assert_eq!(position_id, "9001");
+            assert_eq!(*lots, 0.2);
+            assert_eq!(*reason, CloseReason::Partial);
+            assert_eq!(*price, 1.11);
+        }
+        other => panic!("{other:?}"),
+    }
+    // Closing more than the position holds is refused before the wire.
+    assert_eq!(
+        on_wire(&broker, |adapter| adapter.close(
+            "4242",
+            &PartClose {
+                position_id: "9001".to_owned(),
+                lots: 5.0
+            }
+        ))
+        .await,
+        Err(BrokerError::TooLarge)
+    );
+    assert_eq!(fake.order_bodies(2111).len(), 1);
+}
+
+/// The venue's refusal is an error carrying its code, and no event.
+#[tokio::test]
+async fn a_refused_order_is_an_error_with_the_venues_code() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    fake.refuse_orders();
+    let broker = adapter(&url, ACCESS, false).await;
+    let error = on_wire(&broker, |adapter| {
+        adapter.place("4242", &order_intent(OrderType::Market, None), "key-b")
+    })
+    .await
+    .expect_err("refused");
+    match error {
+        BrokerError::Rejected(reason) => {
+            assert!(reason.contains("TRADING_DISABLED"), "{reason}");
+            assert!(reason.contains("the market is closed"), "{reason}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(broker.lock().expect("broker").events().is_empty());
+    // A refused key is not remembered: the retry really asks again.
+    let _ = on_wire(&broker, |adapter| {
+        adapter.place("4242", &order_intent(OrderType::Market, None), "key-b")
+    })
+    .await;
+    assert_eq!(fake.order_bodies(2106).len(), 2);
+}
+
+/// 57.1: a live account is read-only until 57.7 — refused before the wire.
+#[tokio::test]
+async fn a_live_account_never_reaches_the_wire() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    let broker = adapter(&url, ACCESS, true).await;
+    // The live row of the account list is the one that was picked.
+    assert!(broker.lock().expect("broker").balance("4343").is_some());
+    for result in [
+        on_wire(&broker, |adapter| {
+            adapter
+                .place("4343", &order_intent(OrderType::Market, None), "key-c")
+                .map(|_| ())
+        })
+        .await,
+        on_wire(&broker, |adapter| {
+            adapter.modify(
+                "4343",
+                "7001",
+                &OrderPatch {
+                    price: None,
+                    stop: Some(1.0),
+                    take: None,
+                    lots: None,
+                },
+            )
+        })
+        .await,
+        on_wire(&broker, |adapter| adapter.cancel("4343", "7001")).await,
+        on_wire(&broker, |adapter| {
+            adapter.close(
+                "4343",
+                &PartClose {
+                    position_id: "9001".to_owned(),
+                    lots: 0.1,
+                },
+            )
+        })
+        .await,
+    ] {
+        match result {
+            Err(BrokerError::Rejected(reason)) => assert!(reason.contains("57.7"), "{reason}"),
+            other => panic!("{other:?}"),
+        }
+    }
+    for kind in [2106u16, 2108, 2109, 2110, 2111] {
+        assert!(fake.order_bodies(kind).is_empty(), "{kind} was sent");
+    }
+}
+
+/// 57.1: the account pushes a deposit and a stop-out while our order is in
+/// flight. Neither names our order, so neither is its answer and neither
+/// becomes an event.
+#[tokio::test]
+async fn an_unrelated_execution_event_is_not_the_answer() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    fake.with_noise();
+    let broker = adapter(&url, ACCESS, false).await;
+    let ack = on_wire(&broker, |adapter| {
+        adapter.place("4242", &order_intent(OrderType::Market, None), "key-n")
+    })
+    .await
+    .expect("placed despite the noise");
+    assert_eq!(ack.order_id, "7100");
+    assert_eq!(ack.status, OrderStatus::Filled);
+    assert_eq!(ack.filled_price, Some(1.1001));
+
+    let events = broker.lock().expect("broker").events();
+    assert_eq!(events.len(), 1, "{events:?}");
+    match &events[0] {
+        BrokerEvent::Filled {
+            order_id, price, ..
+        } => {
+            assert_eq!(order_id, "7100");
+            assert_eq!(*price, 1.1001, "the deposit's price is not the fill's");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// 57.1: the venue accepts an order first and fills it in a second frame. The
+/// ack must describe the fill, and the accepted step is not a second event.
+#[tokio::test]
+async fn an_accepted_order_is_read_through_to_the_fill() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    fake.with_acceptance();
+    let broker = adapter(&url, ACCESS, false).await;
+    let ack = on_wire(&broker, |adapter| {
+        adapter.place("4242", &order_intent(OrderType::Market, None), "key-acc")
+    })
+    .await
+    .expect("filled");
+    assert_eq!(ack.status, OrderStatus::Filled);
+    assert_eq!(ack.filled_price, Some(1.1001));
+    let events = broker.lock().expect("broker").events();
+    assert_eq!(events.len(), 1, "{events:?}");
+    match &events[0] {
+        BrokerEvent::Filled {
+            lots, commission, ..
+        } => {
+            assert_eq!(*lots, 0.5);
+            assert_eq!(*commission, 3.5);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// 57.1: the ids an order returns can be amended and closed at once — the
+/// snapshot is not the handshake's stale copy. A closing deal's commission is
+/// the one in `closePositionDetail`.
+#[tokio::test]
+async fn an_order_the_adapter_returned_can_be_amended_and_closed() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    let broker = adapter(&url, ACCESS, false).await;
+    on_wire(&broker, |adapter| {
+        adapter.place("4242", &order_intent(OrderType::Market, None), "key-a")
+    })
+    .await
+    .expect("placed");
+
+    on_wire(&broker, |adapter| {
+        adapter.modify(
+            "4242",
+            "9100",
+            &OrderPatch {
+                price: None,
+                stop: Some(1.08),
+                take: None,
+                lots: None,
+            },
+        )
+    })
+    .await
+    .expect("the position the fill opened is amendable");
+    let amend = &fake.order_bodies(2110);
+    assert_eq!(amend.last().expect("amend")["positionId"], json!(9100));
+    assert_eq!(amend.last().expect("amend")["stopLoss"], json!(1.08));
+
+    on_wire(&broker, |adapter| {
+        adapter.close(
+            "4242",
+            &PartClose {
+                position_id: "9100".to_owned(),
+                lots: 0.2,
+            },
+        )
+    })
+    .await
+    .expect("closable");
+    assert_eq!(
+        fake.order_bodies(2111).last().expect("close")["volume"],
+        json!(2_000_000)
+    );
+
+    let events = broker.lock().expect("broker").events();
+    assert_eq!(events.len(), 2, "{events:?}");
+    match &events[1] {
+        BrokerEvent::Closed {
+            position_id,
+            lots,
+            reason,
+            price,
+            commission,
+            ..
+        } => {
+            assert_eq!(position_id, "9100");
+            assert_eq!(*lots, 0.2);
+            assert_eq!(*reason, CloseReason::Partial);
+            assert_eq!(*price, 1.11);
+            assert_eq!(*commission, 2.0, "the closing deal's own commission");
+        }
+        other => panic!("{other:?}"),
+    }
+    // What is left is what a second close is measured against.
+    assert_eq!(
+        on_wire(&broker, |adapter| adapter.close(
+            "4242",
+            &PartClose {
+                position_id: "9100".to_owned(),
+                lots: 0.5
+            }
+        ))
+        .await,
+        Err(BrokerError::TooLarge)
+    );
+}
+
+/// 57.1: a key remembers its intent, so reusing it for another order is named
+/// instead of answering the first ack.
+#[tokio::test]
+async fn the_same_key_with_another_order_is_a_reuse_mismatch() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    let broker = adapter(&url, ACCESS, false).await;
+    let first = on_wire(&broker, |adapter| {
+        adapter.place("4242", &order_intent(OrderType::Market, None), "key-r")
+    })
+    .await
+    .expect("placed");
+    assert_eq!(
+        on_wire(&broker, |adapter| adapter.place(
+            "4242",
+            &order_intent(OrderType::Market, None),
+            "key-r"
+        ))
+        .await,
+        Ok(first.clone()),
+        "the same order answers the first ack"
+    );
+    let mut other = order_intent(OrderType::Market, None);
+    other.lots = 0.4;
+    assert_eq!(
+        on_wire(&broker, move |adapter| adapter
+            .place("4242", &other, "key-r"))
+        .await,
+        Err(BrokerError::IdempotencyReuseMismatch)
+    );
+    assert_eq!(
+        fake.order_bodies(2106).len(),
+        1,
+        "the venue saw a second order"
+    );
+}
+
+/// 57.1: an amend can carry a new volume, and an amend that changes nothing —
+/// or a price on a position — is refused before the wire.
+#[tokio::test]
+async fn an_amend_carries_the_volume_and_nothing_sends_nothing() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    let broker = adapter(&url, ACCESS, false).await;
+    on_wire(&broker, |adapter| {
+        adapter.modify(
+            "4242",
+            "7001",
+            &OrderPatch {
+                price: Some(1.19),
+                stop: None,
+                take: None,
+                lots: Some(0.2),
+            },
+        )
+    })
+    .await
+    .expect("amend");
+    let sent = &fake.order_bodies(2109)[0];
+    assert_eq!(sent["limitPrice"], json!(1.19));
+    assert_eq!(
+        sent["volume"],
+        json!(2_000_000),
+        "lots are the symbols cents"
+    );
+
+    for patch in [
+        OrderPatch::default(),
+        OrderPatch {
+            price: Some(1.0),
+            ..OrderPatch::default()
+        },
+    ] {
+        assert!(on_wire(&broker, move |adapter| {
+            adapter.modify("4242", "9001", &patch)
+        })
+        .await
+        .is_err());
+    }
+    assert!(on_wire(&broker, |adapter| adapter.modify(
+        "4242",
+        "7001",
+        &OrderPatch::default()
+    ))
+    .await
+    .is_err());
+    assert_eq!(fake.order_bodies(2109).len(), 1, "an empty amend went out");
+    assert!(fake.order_bodies(2110).is_empty(), "a price went to 2110");
+}
+
+/// 57.1: a pending order rests at the venue, so its answer is the acceptance
+/// and the ack says Working — not a twenty-second wait for a fill.
+#[tokio::test]
+async fn a_pending_order_is_answered_by_its_acceptance() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    let broker = adapter(&url, ACCESS, false).await;
+    let ack = on_wire(&broker, |adapter| {
+        adapter.place("4242", &order_intent(OrderType::Limit, Some(1.05)), "key-l")
+    })
+    .await
+    .expect("accepted");
+    assert_eq!(ack.order_id, "7100");
+    assert_eq!(ack.status, OrderStatus::Working);
+    assert!(ack.filled_price.is_none(), "a resting order has no fill");
+    // A limit order carries its protection in the request itself.
+    let sent = &fake.order_bodies(2106)[0];
+    assert_eq!(sent["limitPrice"], json!(1.05));
+    assert_eq!(sent["stopLoss"], json!(1.09));
+    assert!(fake.order_bodies(2110).is_empty(), "no position was opened");
+    let mut adapter = broker.lock().expect("broker");
+    let placed = adapter
+        .orders("4242")
+        .into_iter()
+        .find(|row| row.id == "7100")
+        .expect("the resting order is in the book");
+    assert_eq!(placed.status, OrderStatus::Working);
+    assert!(adapter.events().is_empty());
+}
+
+/// 57.1: the fill happened but the venue refused its stop and take. The order
+/// stays filled, the caller is told, and the book does not invent protection.
+#[tokio::test]
+async fn a_refused_protection_leaves_a_naked_position_and_a_known_key() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    fake.refuse_protection();
+    let broker = adapter(&url, ACCESS, false).await;
+    let error = on_wire(&broker, |adapter| {
+        adapter.place("4242", &order_intent(OrderType::Market, None), "key-p")
+    })
+    .await
+    .expect_err("the amend was refused");
+    match error {
+        BrokerError::Rejected(reason) => assert!(reason.contains("INVALID_STOP_LOSS"), "{reason}"),
+        other => panic!("{other:?}"),
+    }
+    {
+        let adapter = broker.lock().expect("broker");
+        let positions = adapter.positions("4242");
+        let opened = positions
+            .iter()
+            .find(|row| row.id == "9100")
+            .expect("the fill still opened the position");
+        assert_eq!(opened.stop, None, "the book claims a stop it has not");
+        assert_eq!(opened.take, None);
+    }
+    // The key remembers the order, so a retry cannot send a second one.
+    let again = on_wire(&broker, |adapter| {
+        adapter.place("4242", &order_intent(OrderType::Market, None), "key-p")
+    })
+    .await;
+    assert_eq!(again.map(|ack| ack.status), Ok(OrderStatus::Filled));
+    assert_eq!(
+        fake.order_bodies(2106).len(),
+        1,
+        "the retry reached the venue"
+    );
+}
+
+/// 57.1: the venue took the order and died before answering. The outcome is
+/// unknown, the API says so, and the key is kept: a retry is refused instead
+/// of placing a second order.
+#[tokio::test]
+async fn a_lost_answer_is_not_a_refusal_and_keeps_the_key() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    fake.drop_next_order();
+    let broker = adapter(&url, ACCESS, false).await;
+    let error = on_wire(&broker, |adapter| {
+        adapter.place("4242", &order_intent(OrderType::Market, None), "key-x")
+    })
+    .await
+    .expect_err("no answer");
+    assert!(
+        matches!(error, BrokerError::UnknownOutcome(_)),
+        "a lost answer was reported as a refusal: {error:?}"
+    );
+    let again = on_wire(&broker, |adapter| {
+        adapter.place("4242", &order_intent(OrderType::Market, None), "key-x")
+    })
+    .await;
+    assert!(
+        matches!(again, Err(BrokerError::UnknownOutcome(_))),
+        "the retry answered {again:?}"
+    );
+    assert_eq!(fake.order_bodies(2106).len(), 1, "a second order was sent");
+}
+
+/// 57.1: our order is accepted, another order on the account fills, and our
+/// fill arrives without the key. The accepted id is what tells them apart.
+#[tokio::test]
+async fn a_fill_without_the_key_is_matched_by_the_accepted_id() {
+    let (_fake, url) = Fake::start(ACCESS).await;
+    _fake.with_acceptance();
+    _fake.with_stranger();
+    let broker = adapter(&url, ACCESS, false).await;
+    let ack = on_wire(&broker, |adapter| {
+        adapter.place("4242", &order_intent(OrderType::Market, None), "key-s")
+    })
+    .await
+    .expect("filled");
+    assert_eq!(ack.order_id, "7100", "the stranger's fill was taken");
+    assert_eq!(ack.filled_price, Some(1.1001));
+    let mut adapter = broker.lock().expect("broker");
+    let events = adapter.events();
+    assert_eq!(events.len(), 1, "{events:?}");
+    match &events[0] {
+        BrokerEvent::Filled {
+            order_id,
+            position_id,
+            price,
+            ..
+        } => {
+            assert_eq!(order_id, "7100");
+            assert_eq!(position_id.as_deref(), Some("9100"));
+            assert_eq!(*price, 1.1001, "the stranger's price is not ours");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(adapter.positions("4242").iter().all(|row| row.id != "9200"));
 }

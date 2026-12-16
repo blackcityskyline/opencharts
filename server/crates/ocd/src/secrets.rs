@@ -28,6 +28,9 @@ const MASTER_KEY_ENV: &str = "OCD_MASTER_KEY_FILE";
 const KEY_BYTES: usize = 32;
 const NONCE_BYTES: usize = 24;
 
+/// One row as `rekey` reads it: id, owner, nonce, ciphertext.
+type SealedRow = (String, Option<i64>, Vec<u8>, Vec<u8>);
+
 #[derive(Debug)]
 pub enum SecretError {
     /// The key file cannot be read, or a secret has no row.
@@ -93,8 +96,26 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 pub struct SecretStore {
-    cipher: XChaCha20Poly1305,
+    /// The operator's key file. Rows with `key_version = 0` use it directly.
+    master: [u8; KEY_BYTES],
     pool: SqlitePool,
+}
+
+/// The key for one user's rows (69.7): derived from the master and the user
+/// id, so a ciphertext moved to another user's row fails authentication. A
+/// plain hash of a secret prefix is enough here — the input is 32 random
+/// bytes, not a password.
+fn user_key(master: &[u8; KEY_BYTES], user_id: i64) -> [u8; KEY_BYTES] {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    digest.update(b"ocd-secret-user-v1");
+    digest.update(master);
+    digest.update(user_id.to_be_bytes());
+    digest.finalize().into()
+}
+
+fn cipher(key: &[u8; KEY_BYTES]) -> XChaCha20Poly1305 {
+    XChaCha20Poly1305::new(key.into())
 }
 
 impl SecretStore {
@@ -120,10 +141,7 @@ impl SecretStore {
 
     /// A store for tests: key bytes and an open pool.
     pub fn for_tests(key: [u8; KEY_BYTES], pool: SqlitePool) -> Self {
-        SecretStore {
-            cipher: XChaCha20Poly1305::new((&key).into()),
-            pool,
-        }
+        SecretStore { master: key, pool }
     }
 
     /// Encrypt and store for one user (69.3); returns the random row id.
@@ -132,8 +150,8 @@ impl SecretStore {
     pub async fn put(&self, user_id: Option<i64>, plain: &str) -> Result<String, SecretError> {
         let id = hex(&random::<16>()?);
         let nonce = random::<NONCE_BYTES>()?;
-        let ciphertext = self
-            .cipher
+        let key = self.key_for(user_id);
+        let ciphertext = cipher(&key)
             .encrypt(
                 XNonce::from_slice(&nonce),
                 Payload {
@@ -143,15 +161,17 @@ impl SecretStore {
             )
             .map_err(|_| SecretError::Tampered)?;
         sqlx::query(
-            "INSERT INTO secrets (id, nonce, ciphertext, created_at, user_id) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO secrets (id, nonce, ciphertext, created_at, user_id, key_version) \
+             VALUES (?, ?, ?, ?, ?, ?)",
         )
         .bind(&id)
         .bind(nonce.to_vec())
         .bind(ciphertext)
         .bind(crate::now_seconds())
         .bind(user_id)
-            .execute(&self.pool)
-            .await?;
+        .bind(if user_id.is_some() { 1 } else { 0 })
+        .execute(&self.pool)
+        .await?;
         Ok(id)
     }
 
@@ -179,29 +199,40 @@ impl SecretStore {
     /// Decrypt one row. `None` means "no such id"; a bad tag is an error, not
     /// an empty secret.
     pub async fn get(&self, user_id: Option<i64>, id: &str) -> Result<Option<String>, SecretError> {
-        let row: Option<(Vec<u8>, Vec<u8>)> = match user_id {
-            Some(user_id) => {
-                sqlx::query_as("SELECT nonce, ciphertext FROM secrets WHERE id = ? AND user_id = ?")
-                    .bind(id)
-                    .bind(user_id)
-                    .fetch_optional(&self.pool)
-                    .await?
-            }
+        let row: Option<(Vec<u8>, Vec<u8>, i64)> = match user_id {
+            Some(user_id) => sqlx::query_as(
+                "SELECT nonce, ciphertext, key_version FROM secrets WHERE id = ? AND user_id = ?",
+            )
+            .bind(id)
+            .bind(user_id)
+            .fetch_optional(&self.pool)
+            .await?,
             None => {
-                sqlx::query_as("SELECT nonce, ciphertext FROM secrets WHERE id = ?")
+                sqlx::query_as("SELECT nonce, ciphertext, key_version FROM secrets WHERE id = ?")
                     .bind(id)
                     .fetch_optional(&self.pool)
                     .await?
             }
         };
-        let Some((nonce, ciphertext)) = row else {
+        let Some((nonce, ciphertext, key_version)) = row else {
             return Ok(None);
         };
         if nonce.len() != NONCE_BYTES {
             return Err(SecretError::Tampered);
         }
-        let plain = self
-            .cipher
+        let key = match key_version {
+            0 => self.master,
+            1 => {
+                let Some(user_id) = user_id else {
+                    // A user-keyed row read without a user cannot be decrypted.
+                    return Err(SecretError::Tampered);
+                };
+                user_key(&self.master, user_id)
+            }
+            // A version this build does not know: refuse instead of guessing.
+            _ => return Err(SecretError::Tampered),
+        };
+        let plain = cipher(&key)
             .decrypt(
                 XNonce::from_slice(&nonce),
                 Payload {
@@ -213,6 +244,108 @@ impl SecretStore {
         String::from_utf8(plain)
             .map(Some)
             .map_err(|_| SecretError::NotText)
+    }
+
+    /// The key a row of this user is written with (69.7).
+    fn key_for(&self, user_id: Option<i64>) -> [u8; KEY_BYTES] {
+        user_id.map_or(self.master, |user_id| user_key(&self.master, user_id))
+    }
+
+    /// 69.7: re-encrypt the rows of one user from the master key to the
+    /// user's derived key (`to_user_key`), or every user-keyed row back to the
+    /// master key. Each row is updated on its own after a successful decrypt
+    /// *and* encrypt, and the `key_version` column says which key it takes, so
+    /// a half-finished run resumes at the next start and the reverse run
+    /// restores the previous deploy exactly. A row that cannot be decrypted is
+    /// left as it is and counted, never fatal: a lost master key leaves such
+    /// rows behind (docs/OPERATIONS.md) and one of them must not block the
+    /// rest. Returns `(moved, failed)`.
+    pub async fn rekey(&self, user_id: i64, to_user_key: bool) -> Result<(u64, u64), SecretError> {
+        let (from, to) = if to_user_key { (0, 1) } else { (1, 0) };
+        // Forward: one user's rows. Reverse: every user's, so the previous
+        // deploy is restored even after a second user has written a row.
+        let rows: Vec<SealedRow> = if to_user_key {
+            sqlx::query_as(
+                "SELECT id, user_id, nonce, ciphertext FROM secrets \
+                 WHERE user_id = ? AND key_version = ?",
+            )
+            .bind(user_id)
+            .bind(from)
+            .fetch_all(&self.pool)
+            .await?
+        } else {
+            sqlx::query_as(
+                "SELECT id, user_id, nonce, ciphertext FROM secrets WHERE key_version = ?",
+            )
+            .bind(from)
+            .fetch_all(&self.pool)
+            .await?
+        };
+        let mut moved = 0;
+        let mut failed = 0;
+        for (id, owner, nonce, ciphertext) in rows {
+            let from_key = if from == 0 {
+                Some(self.master)
+            } else {
+                owner.map(|owner| user_key(&self.master, owner))
+            };
+            // A version-1 row with no owner takes no key: leave it.
+            let Some(from_key) = from_key else {
+                tracing::warn!(secret = %id, "a user-keyed secret has no owner; left in place");
+                failed += 1;
+                continue;
+            };
+            let to_key = if to == 0 {
+                self.master
+            } else {
+                user_key(&self.master, user_id)
+            };
+            if nonce.len() != NONCE_BYTES {
+                failed += 1;
+                continue;
+            }
+            let plain = match cipher(&from_key).decrypt(
+                XNonce::from_slice(&nonce),
+                Payload {
+                    msg: &ciphertext,
+                    aad: id.as_bytes(),
+                },
+            ) {
+                Ok(plain) => plain,
+                Err(_) => {
+                    tracing::warn!(secret = %id, "a secret could not be decrypted; left in place");
+                    failed += 1;
+                    continue;
+                }
+            };
+            let fresh_nonce = random::<NONCE_BYTES>()?;
+            let sealed = cipher(&to_key)
+                .encrypt(
+                    XNonce::from_slice(&fresh_nonce),
+                    Payload {
+                        msg: &plain,
+                        aad: id.as_bytes(),
+                    },
+                )
+                .map_err(|_| SecretError::Tampered)?;
+            let updated = sqlx::query(
+                "UPDATE secrets SET nonce = ?, ciphertext = ?, key_version = ? \
+                 WHERE id = ? AND key_version = ?",
+            )
+            .bind(fresh_nonce.to_vec())
+            .bind(sealed)
+            .bind(to)
+            .bind(&id)
+            .bind(from)
+            .execute(&self.pool)
+            .await?;
+            // A concurrent run may have moved it first: only a real update
+            // counts.
+            if updated.rows_affected() > 0 {
+                moved += 1;
+            }
+        }
+        Ok((moved, failed))
     }
 }
 
@@ -255,6 +388,143 @@ mod tests {
             store.get(None, &id).await,
             Err(SecretError::Tampered)
         ));
+    }
+
+    /// 69.7, design test 5: the row is bound to its user's key, not only to
+    /// the `WHERE user_id` filter. Moving the ciphertext to another user makes
+    /// it fail authentication instead of decrypting.
+    /// `secrets.user_id` references `users`, so the test makes the two rows.
+    async fn seeded_users() -> SecretStore {
+        let pool = db::open_memory().await.expect("db");
+        for (id, name) in [(1, "owner"), (2, "other")] {
+            sqlx::query(
+                "INSERT INTO users (id, name, password_hash, created_at, disabled) \
+                 VALUES (?, ?, '', 1, 0)",
+            )
+            .bind(id)
+            .bind(name)
+            .execute(&pool)
+            .await
+            .expect("user");
+        }
+        SecretStore::for_tests([7_u8; KEY_BYTES], pool)
+    }
+
+    #[tokio::test]
+    async fn a_secret_of_one_user_does_not_decrypt_with_anothers_key() {
+        let store = seeded_users().await;
+        let owner = 1;
+        let other = 2;
+        let id = store.put(Some(owner), "sk-live-owner").await.expect("put");
+        assert_eq!(
+            store.get(Some(owner), &id).await.expect("get").as_deref(),
+            Some("sk-live-owner")
+        );
+
+        // The filter alone already hides it.
+        assert_eq!(store.get(Some(other), &id).await.expect("get"), None);
+
+        // A row rewritten to belong to the other user still fails: the key is
+        // derived from the user, and the ciphertext was made with the owner's.
+        sqlx::query("UPDATE secrets SET user_id = ? WHERE id = ?")
+            .bind(other)
+            .bind(&id)
+            .execute(&store.pool)
+            .await
+            .expect("update");
+        assert!(matches!(
+            store.get(Some(other), &id).await,
+            Err(SecretError::Tampered)
+        ));
+        // And the owner can no longer read his moved row either.
+        assert_eq!(store.get(Some(owner), &id).await.expect("get"), None);
+    }
+
+    /// 69.7: the rekey to the owner's key and back is a lossless pair of
+    /// operations over the whole table, so a deploy can be undone.
+    #[tokio::test]
+    async fn the_rekey_moves_every_row_and_reverses() {
+        let store = seeded_users().await;
+        let owner = 1;
+        // Rows as a database of 69.6 has them: the master key, no owner yet.
+        // `users::ensure_owner` assigns them to the owner before the rekey.
+        let mut ids = Vec::new();
+        for index in 0..3 {
+            ids.push(
+                store
+                    .put(None, &format!("credential-{index}"))
+                    .await
+                    .expect("put"),
+            );
+        }
+        ids.push(store.put(None, "legacy-credential").await.expect("put"));
+        for id in &ids {
+            sqlx::query("UPDATE secrets SET user_id = ? WHERE id = ?")
+                .bind(owner)
+                .bind(id)
+                .execute(&store.pool)
+                .await
+                .expect("assign");
+        }
+
+        assert_eq!(store.rekey(owner, true).await.expect("rekey"), (4, 0));
+        for (index, id) in ids.iter().enumerate() {
+            let expected = if index == 3 {
+                "legacy-credential".to_owned()
+            } else {
+                format!("credential-{index}")
+            };
+            assert_eq!(
+                store.get(Some(owner), id).await.expect("get").as_deref(),
+                Some(expected.as_str())
+            );
+        }
+        // Idempotent: a second run has nothing left to move.
+        assert_eq!(store.rekey(owner, true).await.expect("rekey"), (0, 0));
+
+        // Reverse restores the master-key rows and they still decrypt.
+        assert_eq!(store.rekey(owner, false).await.expect("rekey"), (4, 0));
+        for id in &ids {
+            assert!(store.get(Some(owner), id).await.expect("get").is_some());
+        }
+    }
+
+    /// 69.7: a row the master key cannot open is left where it is and
+    /// counted, so a lost key does not stop the rows around it from moving.
+    #[tokio::test]
+    async fn a_row_that_does_not_decrypt_does_not_stop_the_rekey() {
+        let store = seeded_users().await;
+        let owner = 1;
+        // Two master-key rows of the owner, the shape before this step.
+        let good = store.put(None, "good").await.expect("put");
+        let broken = store.put(None, "broken").await.expect("put");
+        for id in [&good, &broken] {
+            sqlx::query("UPDATE secrets SET user_id = ? WHERE id = ?")
+                .bind(owner)
+                .bind(id)
+                .execute(&store.pool)
+                .await
+                .expect("assign");
+        }
+        // One of them is what a lost key file leaves behind.
+        sqlx::query("UPDATE secrets SET ciphertext = x'00' WHERE id = ?")
+            .bind(&broken)
+            .execute(&store.pool)
+            .await
+            .expect("corrupt");
+
+        assert_eq!(store.rekey(owner, true).await.expect("rekey"), (1, 1));
+        // The good row moved and still reads; the corrupt one did not move.
+        assert_eq!(
+            store.get(Some(owner), &good).await.expect("get").as_deref(),
+            Some("good")
+        );
+        let (version,): (i64,) = sqlx::query_as("SELECT key_version FROM secrets WHERE id = ?")
+            .bind(&broken)
+            .fetch_one(&store.pool)
+            .await
+            .expect("row");
+        assert_eq!(version, 0, "the row that failed was rewritten anyway");
     }
 
     #[test]

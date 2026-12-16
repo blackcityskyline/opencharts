@@ -44,7 +44,7 @@ fn forbidden(code: &'static str, message: &'static str) -> ApiError {
 }
 
 /// One audit row per action; a failed write never undoes the action.
-async fn log(
+pub(crate) async fn log(
     state: &AppState,
     auth: Option<&AuthInfo>,
     action: &str,
@@ -93,7 +93,7 @@ async fn log_as(
     }
 }
 
-fn header_account(headers: &HeaderMap) -> Result<String, ApiError> {
+pub(crate) fn header_account(headers: &HeaderMap) -> Result<String, ApiError> {
     headers
         .get("x-ocd-account")
         .and_then(|value| value.to_str().ok())
@@ -103,7 +103,7 @@ fn header_account(headers: &HeaderMap) -> Result<String, ApiError> {
 
 /// The five conditions, in the order the UI explains them. `path` is set for
 /// the `/accounts/:id/...` reads and must agree with the header.
-async fn authorize(
+pub(crate) async fn authorize(
     state: &AppState,
     auth: Option<&AuthInfo>,
     headers: &HeaderMap,
@@ -181,8 +181,19 @@ pub(crate) async fn simulated(
     let (Some(secret_id), Some(store)) = (secret_id, state.secrets()) else {
         return Ok(false);
     };
+    // 69.7: the credential takes its owner's key; an account with no user is
+    // treated as real, so the guard asks for the PIN.
+    let owner: Option<i64> = sqlx::query_scalar("SELECT user_id FROM accounts WHERE id = ?")
+        .bind(account)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(ApiError::internal)?
+        .flatten();
+    let Some(owner) = owner else {
+        return Ok(false);
+    };
     let Some(credential) = store
-        .get(None, secret_id)
+        .get(Some(owner), secret_id)
         .await
         .map_err(ApiError::internal)?
     else {
@@ -233,6 +244,11 @@ pub(crate) fn broker_error(error: BrokerError) -> ApiError {
         BrokerError::TooLarge => bad("the close is larger than the position"),
         BrokerError::NotSupported => bad("the broker does not support this action"),
         BrokerError::Rejected(reason) => bad(reason),
+        BrokerError::UnknownOutcome(reason) => ApiError::new(
+            StatusCode::CONFLICT,
+            "unknown_outcome",
+            format!("{reason}; check the account before retrying"),
+        ),
     }
 }
 
@@ -323,7 +339,7 @@ pub async fn place(
 
 /// 51.6: an API token may modify, cancel or close over /api only in `auto`
 /// mode on that account. Drafts and the caps live on the MCP surface.
-async fn agent_api_gate(
+pub(crate) async fn agent_api_gate(
     state: &AppState,
     auth: Option<&AuthInfo>,
     account: &str,
@@ -551,7 +567,7 @@ pub(crate) async fn submit(
                     price,
                     body.stop.expect("validated above"),
                     body.lots,
-                    spec,
+                    crate::manager::sizing_spec(spec, crate::paper::lot_rules(state, &symbol)),
                 );
                 crate::manager::attach(
                     state,
