@@ -53,8 +53,11 @@ pub const OWNED_TABLES: &[&str] = &[
     "cost_rules",
 ];
 
-/// Tables that hold the feed's data or the server's own markers, never a
-/// user's: candles and their archive, the economic calendar, venue spreads.
+/// Tables that hold the feed's data, the server's own markers, or rows owned
+/// through an account rather than a user: candles and their archive, the
+/// economic calendar, venue spreads, and a reconciliation row, whose
+/// `account_id` is an owned `accounts` row and whose every route authorises
+/// through it.
 pub const SYSTEM_TABLES: &[&str] = &[
     "candles",
     "archive_candles",
@@ -64,6 +67,7 @@ pub const SYSTEM_TABLES: &[&str] = &[
     "calendar_events",
     "calendar_months",
     "spread_m1",
+    "reconciliations",
 ];
 
 /// The owner row for `name`, created on first start, with every pre-account
