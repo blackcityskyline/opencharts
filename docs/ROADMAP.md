@@ -3336,9 +3336,9 @@ This section measures it, changes the rules, then reviews the written code modul
   removed, and the commit says which; (d) every real bug found gets its own failing test first and its own commit
   (`fix: ...`), never hidden in the cleanup; (e) the report gives, per batch: lines before and after, findings by kind, bugs found,
   anything deliberately kept and why. Batches stay under 1 500 production lines. — `refactor: sweep <batch>`
-- [ ] **70.4** Sweep batch A, the money core: `oc-core` `broker.rs`, `costs.rs`, `lab.rs`, `journal.rs`, `sizing`, `stepper`, and in
+- [x] **70.4** Sweep batch A, the money core: `oc-core` `broker.rs`, `costs.rs`, `lab.rs`, `journal.rs`, `sizing`, `stepper`, and in
   `ocd` `paper.rs`, `trading.rs`, `trading_api.rs`, `agent_trade.rs`, `manager.rs`, `lab.rs`, `costs.rs`. Money bugs first. By 70.3.
-- [ ] **70.5** Sweep batch B, identity and secrets: `auth.rs`, `users.rs`, `sessions.rs`, `api_tokens.rs`, `secrets.rs`, `kv.rs`,
+- [x] **70.5** Sweep batch B, identity and secrets: `auth.rs`, `users.rs`, `sessions.rs`, `api_tokens.rs`, `secrets.rs`, `kv.rs`,
   `settings`, `agents.rs`, `oauth.rs`, `capabilities.rs`. Security bugs first. By 70.3.
 - [ ] **70.6** Sweep batch C, data feeds: `oanda.rs`, `binance.rs`, `bybit.rs`, `ctrader.rs`, `market.rs`, `candles.rs`, `source.rs`,
   `sources.rs`, `net.rs`, `proxies.rs`, `liveness.rs`, `calendar.rs`, `archive.rs`. By 70.3.
