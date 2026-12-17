@@ -3828,6 +3828,81 @@ mod tests {
         );
     }
 
+    /// Reviewer finding on 70.20: moving an order's price must not strand its
+    /// existing stop on the wrong side or inside the venue minimum distance.
+    #[test]
+    fn modify_refuses_a_price_move_that_strands_the_existing_stop() {
+        let mut broker = PaperBroker::hedging("demo", "Demo", 10_000.0);
+        let spec: ExecutionSpec = serde_json::from_value(serde_json::json!({
+            "tickSize": 0.0001,
+            "tickValue": 10.0,
+            "contractSize": 100_000.0,
+            "lotStep": 0.01,
+            "minLot": 0.01,
+            "maxLot": 10.0,
+            "minStop": 0.005
+        }))
+        .expect("an execution spec with the venue minimum stop");
+        broker.set_execution_spec("EURUSD", spec);
+        broker.on_tick("EURUSD", 1.1, 1.1002);
+        let ack = broker
+            .place(
+                "demo",
+                &OrderIntent {
+                    symbol: "EURUSD".into(),
+                    side: Side::Buy,
+                    kind: OrderType::Limit,
+                    lots: 1.0,
+                    price: Some(1.09),
+                    stop: None,
+                    take: None,
+                },
+                "limit",
+            )
+            .expect("working order");
+        broker
+            .modify(
+                "demo",
+                &ack.order_id,
+                &OrderPatch {
+                    stop: Some(1.08),
+                    ..OrderPatch::default()
+                },
+            )
+            .expect("a stop 100 pips below is accepted");
+        let rejected = |result: Result<(), BrokerError>, needle: &str| {
+            let error = result.expect_err("refused");
+            assert!(
+                matches!(error, BrokerError::Rejected(ref reason) if reason.contains(needle)),
+                "{error:?}"
+            );
+        };
+        // 1.082 leaves the stop only 20 pips away, inside the 50-pip minimum.
+        rejected(
+            broker.modify(
+                "demo",
+                &ack.order_id,
+                &OrderPatch {
+                    price: Some(1.082),
+                    ..OrderPatch::default()
+                },
+            ),
+            "minimum stop",
+        );
+        // 1.07 puts the existing stop above a buy order's price.
+        rejected(
+            broker.modify(
+                "demo",
+                &ack.order_id,
+                &OrderPatch {
+                    price: Some(1.07),
+                    ..OrderPatch::default()
+                },
+            ),
+            "stop",
+        );
+    }
+
     /// 70.20: a stop or take inside the venue's minimum stop distance from
     /// the order's price (or a position's entry) is refused by that rule.
     #[test]
