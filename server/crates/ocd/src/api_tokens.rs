@@ -672,11 +672,16 @@ pub(crate) async fn bearer_token(
 }
 
 async fn lookup(pool: &SqlitePool, hash: &str) -> Result<Option<TokenRow>, sqlx::Error> {
-    let row: Option<Row> =
-        sqlx::query_as(&format!("SELECT {COLUMNS} FROM api_tokens WHERE hash = ?"))
-            .bind(hash)
-            .fetch_optional(pool)
-            .await?;
+    // A disabled user's tokens end with the account, as `auth::session_valid`
+    // already does for cookies (70.3). A token with no user row stays valid
+    // the same way a legacy session does.
+    let row: Option<Row> = sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM api_tokens WHERE hash = ? \
+         AND COALESCE((SELECT disabled FROM users WHERE id = api_tokens.user_id), 0) <> 1"
+    ))
+    .bind(hash)
+    .fetch_optional(pool)
+    .await?;
     Ok(row.map(row_of))
 }
 

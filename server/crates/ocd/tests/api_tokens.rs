@@ -172,6 +172,51 @@ async fn enable_account(state: &AppState, session: &str) -> String {
     id
 }
 
+/// 70.3: a disabled account ends its cookies because `auth::session_valid`
+/// joins `users`; the bearer lookup did not, so the account's API tokens kept
+/// working after it was disabled.
+#[tokio::test]
+async fn a_disabled_users_token_is_refused() {
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    let session = login(&state).await;
+    assert_eq!(
+        call(
+            &state,
+            session_request(
+                Method::POST,
+                "/api/trading/pin",
+                Some(json!({"pin": "123456"})),
+                &session
+            )
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let trading = unlock(&state, &session).await;
+    let (status, created) = mint(&state, &session, &trading, json!({"label": "AI"})).await;
+    assert_eq!(status, StatusCode::OK);
+    let token = created["token"].as_str().expect("token").to_owned();
+
+    let live = call(
+        &state,
+        request(Method::GET, "/api/me", None, None, None, Some(&token), None),
+    )
+    .await;
+    assert_eq!(live.status(), StatusCode::OK);
+
+    sqlx::query("UPDATE users SET disabled = 1")
+        .execute(&state.pool)
+        .await
+        .expect("disable");
+    let after = call(
+        &state,
+        request(Method::GET, "/api/me", None, None, None, Some(&token), None),
+    )
+    .await;
+    assert_eq!(after.status(), StatusCode::UNAUTHORIZED);
+}
+
 #[tokio::test]
 async fn tokens_are_minted_only_unlocked_hashed_at_rest_and_scoped_per_route() {
     let state = AppState::new(db::open_memory().await.expect("db"), "secret");
