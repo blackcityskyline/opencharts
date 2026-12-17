@@ -79,10 +79,6 @@ impl UiHub {
             .retain(|client| client.id != id);
     }
 
-    pub fn connected(&self) -> usize {
-        self.clients.lock().expect("ui clients").len()
-    }
-
     /// Ask the newest tab to do one thing and wait for its reply.
     pub async fn request(
         &self,

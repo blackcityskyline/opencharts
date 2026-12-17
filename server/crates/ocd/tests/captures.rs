@@ -305,7 +305,6 @@ async fn a_request_waits_for_a_client_and_expires_after_48_hours() {
     }
 
     // An old request is expired, never served.
-    let old = "2020-01-01";
     sqlx::query("UPDATE capture_requests SET status = 'pending', created_at = 1")
         .execute(&state.pool)
         .await
@@ -320,7 +319,6 @@ async fn a_request_waits_for_a_client_and_expires_after_48_hours() {
         .await
         .iter()
         .all(|(_, status)| status == "expired"));
-    let _ = old;
 }
 
 #[tokio::test]

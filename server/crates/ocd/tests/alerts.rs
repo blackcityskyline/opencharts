@@ -135,7 +135,8 @@ async fn a_crossing_is_stored_announced_and_cooled_down() {
             assert_eq!(kind, "horizontal");
             assert_eq!(price, 1.2);
             assert_eq!(ts, 1_001);
-            assert_eq!(message, "EURUSD crossed horizontal at 1.2");
+            // 70.3 batch D: the log uses the instrument decimals, like Telegram.
+            assert_eq!(message, "EURUSD crossed horizontal at 1.20000");
         }
         other => panic!("expected alert, got {other:?}"),
     }

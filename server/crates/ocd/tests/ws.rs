@@ -262,7 +262,10 @@ async fn a_dropped_registry_ends_the_socket_instead_of_spinning() {
             break;
         }
     }
-    assert!(dropped, "the queue never filled; the test cannot reach the drop");
+    assert!(
+        dropped,
+        "the queue never filled; the test cannot reach the drop"
+    );
     // Read the queued frames out; after the drain the socket sees `None`.
     assert!(
         timeout(Duration::from_secs(10), client.wait_for_close())

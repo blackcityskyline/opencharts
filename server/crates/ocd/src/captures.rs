@@ -116,7 +116,8 @@ impl CaptureService {
             return Ok(0);
         }
         let row = sqlx::query(
-            "SELECT symbol, opened_at, closed_at, COALESCE(view_state, '{}'), user_id              FROM trades WHERE id = ?",
+            "SELECT symbol, opened_at, closed_at, COALESCE(view_state, '{}'), user_id \
+             FROM trades WHERE id = ?",
         )
         .bind(trade_id)
         .fetch_optional(&self.pool)
@@ -275,31 +276,6 @@ impl CaptureService {
                 "riskMoney": risk,
                 "rewardMoney": reward,
                 "status": row.get::<String, _>("status"),
-            })
-        }))
-    }
-
-    pub async fn request(&self, id: &str) -> Result<Option<Value>, String> {
-        let row = sqlx::query(
-            "SELECT id, symbol, tf, event, event_at, view_state, status, reason, attempts \
-             FROM capture_requests WHERE id = ?",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|error| error.to_string())?;
-        Ok(row.map(|row| {
-            json!({
-                "id": row.get::<String, _>("id"),
-                "symbol": row.get::<String, _>("symbol"),
-                "tf": row.get::<String, _>("tf"),
-                "event": row.get::<String, _>("event"),
-                "eventAt": row.get::<i64, _>("event_at"),
-                "viewState": serde_json::from_str::<Value>(&row.get::<String, _>("view_state"))
-                    .unwrap_or_else(|_| json!({})),
-                "status": row.get::<String, _>("status"),
-                "reason": row.get::<Option<String>, _>("reason"),
-                "attempts": row.get::<i64, _>("attempts"),
             })
         }))
     }

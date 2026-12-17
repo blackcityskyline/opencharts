@@ -280,10 +280,13 @@ impl Engine {
 
     async fn record(&self, drawing: &DrawingLine, instrument: &str, price: f64, ts: i64, up: bool) {
         let symbol = instrument.to_owned();
+        // The same precision as the Telegram body, so the log does not print
+        // `1.0845199999999998` for a computed trendline level (70.3 batch D).
+        let decimals = self.state.interest().decimals(&symbol).unwrap_or(2) as usize;
         let message = drawing
             .alert_message
             .clone()
-            .unwrap_or_else(|| format!("{symbol} crossed {} at {price}", drawing.kind));
+            .unwrap_or_else(|| format!("{symbol} crossed {} at {price:.decimals$}", drawing.kind));
 
         let inserted = match sqlx::query(
             "INSERT INTO alert_events (drawing_id, symbol, kind, price, ts, message, user_id)

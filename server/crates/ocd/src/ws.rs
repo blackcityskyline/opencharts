@@ -336,7 +336,8 @@ fn tick_message(tick: &Tick) -> serde_json::Value {
 #[derive(Debug)]
 enum Outgoing {
     Send(serde_json::Value),
-    /// Unreachable today, kept so the match stays exhaustive.
+    /// An event this socket must not see: another user's, or a tick that only
+    /// the followed-symbol flush carries.
     Skip,
     /// The socket fell behind the ordered channel. The browser reconnects and
     /// resyncs instead of silently missing kv.
