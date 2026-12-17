@@ -435,10 +435,115 @@ mod tests {
         ];
         let built = build_trade(&fills, &spec, None).expect("trade");
         // 0.5 lots from 1.1000 to 1.1100: 100 ticks * 10 * 0.5 = 500.
-        // 1.5 lots from the average (1.1 + 1.2) / 2 = 1.1500 to 1.1200:
-        // -300 ticks * 10 * 1.5 = -4500. Total -4000.
-        // Valuing the first exit at 1.1500 too gave -6500.
-        assert!((built.gross + 4000.0).abs() < 1e-6, "{}", built.gross);
+        // The exit comes after an add, so its basis is the average of the lots
+        // still open: 0.5 at 1.1000 plus 1.0 at 1.2000 = 1.75 / 1.5 = 1.1667.
+        // 1.5 lots from 1.1667 to 1.1200: -466.67 ticks * 10 * 1.5 = -7000.
+        // Total -6500, the same as FIFO and the cost-basis identity.
+        assert!((built.gross + 6500.0).abs() < 1e-6, "{}", built.gross);
+    }
+
+    /// 70.19: a trade that ends flat books the exit notional minus the entry
+    /// notional, in ticks, whatever order the partials and adds came in. The
+    /// walk got this wrong after an exit that was not matched by an add: the
+    /// open lots and notional never shrank.
+    #[test]
+    fn a_flat_trade_gross_is_exit_minus_entry_notional() {
+        let spec = SymbolSpec {
+            tick_size: 0.0001,
+            tick_value: 10.0,
+            contract_size: 100_000.0,
+            swap: None,
+        };
+        let fill = |ts: i64, kind: FillKind, side: Side, ticks: i64, lots: f64| Fill {
+            ts,
+            kind,
+            side,
+            price: 1.1000 + ticks as f64 * 0.0001,
+            lots,
+            gross: None,
+            commission: 0.0,
+            swap: 0.0,
+            costs_unknown: false,
+        };
+        let mut checked = 0;
+        for side in [Side::Buy, Side::Sell] {
+            let closing = match side {
+                Side::Buy => Side::Sell,
+                Side::Sell => Side::Buy,
+            };
+            for entry_ticks in [-5, 0, 7] {
+                for partial_ticks in [-3, 4] {
+                    for add_ticks in [-6, 3] {
+                        for exit_ticks in [-2, 5] {
+                            for (partial, add) in [
+                                (None, None),
+                                (Some(0.4), None),
+                                (None, Some(0.5)),
+                                (Some(0.4), Some(0.5)),
+                                (Some(0.4), Some(1.0)),
+                            ] {
+                                let mut fills =
+                                    vec![fill(1, FillKind::Entry, side, entry_ticks, 1.0)];
+                                if let Some(lots) = partial {
+                                    fills.push(fill(
+                                        2,
+                                        FillKind::Partial,
+                                        closing,
+                                        partial_ticks,
+                                        lots,
+                                    ));
+                                }
+                                if let Some(lots) = add {
+                                    fills.push(fill(3, FillKind::Add, side, add_ticks, lots));
+                                }
+                                let total = 1.0 + add.unwrap_or(0.0);
+                                fills.push(fill(
+                                    4,
+                                    FillKind::Exit,
+                                    closing,
+                                    exit_ticks,
+                                    total - partial.unwrap_or(0.0),
+                                ));
+                                let built = build_trade(&fills, &spec, None).expect("trade");
+                                assert_eq!(built.status, TradeStatus::Closed);
+
+                                let entry_notional: f64 = fills
+                                    .iter()
+                                    .filter(|fill| {
+                                        matches!(fill.kind, FillKind::Entry | FillKind::Add)
+                                    })
+                                    .map(|fill| fill.price * fill.lots)
+                                    .sum();
+                                let exit_notional: f64 = fills
+                                    .iter()
+                                    .filter(|fill| {
+                                        matches!(
+                                            fill.kind,
+                                            FillKind::Partial | FillKind::Exit
+                                        )
+                                    })
+                                    .map(|fill| fill.price * fill.lots)
+                                    .sum();
+                                let expected = match side {
+                                    Side::Buy => exit_notional - entry_notional,
+                                    Side::Sell => entry_notional - exit_notional,
+                                } / spec.tick_size
+                                    * spec.tick_value;
+                                assert!(
+                                    (built.gross - expected).abs()
+                                        < 1e-6 * expected.abs().max(1.0),
+                                    "{side:?} entry {entry_ticks} partial {partial:?} add \
+                                     {add:?} exit {exit_ticks}: gross {} expected {expected}",
+                                    built.gross
+                                );
+                                checked += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 240);
     }
 
     #[test]
