@@ -3359,4 +3359,28 @@ This section measures it, changes the rules, then reviews the written code modul
   sweep, never raised without a line in the commit that says why. — `ci: shrink ratchet`
 - [ ] **70.15** Repeat 70.1 after the last batch and write the delta (lines, duplicates, dead exports, bugs found by the sweep) in
   `docs/spikes/shrink-result.md`. The planner reads it against the baseline. — `docs(spikes): shrink result`
+- [ ] **70.16** Wire the execution model into production (open blocker items 1, 4 and 6 of `docs/reviews/batch-a-money.md`; the model of 56.6
+  exists in `oc-core` and its fixtures pass, but nothing in production sets conversion, leverage or the execution spec, so the
+  results of a cross pair on a USD account and every margin check are wrong or absent). (1) **Conversion:** a quote-to-account
+  currency rate per fill and per mark, taken from the live feed of the pair that converts (GBPUSD for EURGBP on a USD account;
+  inverse pairs handled), with the account currency a setting of the account; when the converting pair has no quote, the order or
+  the mark is refused or flagged by name, never booked at 1.0. (2) **Leverage:** a per-account setting (paper: owner enters it;
+  cTrader: read from the account), the margin check of 56.6/56.14 active whenever leverage is set, and a paper account with no
+  leverage shows "margin not modelled" on the account card. (3) **`modify`** gets the same lot-grid, margin and spec gate as `place`
+  and returns an error for a field it does not support instead of ignoring it. (4) Every paper and lab account shows one line of
+  which cost features are active (spread, commission, slippage, swap, conversion, margin) so P&L is never trusted for a feature
+  that is off. (5) Minor open items 12 to 14 and 16 of the same file (rollover cost condition uses UTC while nights use New York,
+  a take gapped through fills at market not at the limit, `FixedLots` floors silently, a netting flip books commission on the
+  old position id). Tests: EURGBP on a USD account end to end through the paper broker with a live converting quote and with none;
+  leverage unset, set, and refused order; `modify` off grid refused; the account card line. Existing assertions are not weakened.
+  — `fix: wire conversion, leverage and the spec into the paper broker`
+- [ ] **70.17** cTrader swap and commission in the journal (batch A, report row "swap cTrader = 0.0"): read commission and swap from
+  the venue's deals into the closed-trade events and the journal; a deal without them is marked `costs_unknown`, not zero, and the
+  statistics say how many trades are unknown. Fake-server tests for a deal with swap and commission, with commission only, and
+  with neither. — `fix(ocd): cTrader costs reach the journal`
+- [ ] **70.18** One bearer parser (batch B finding 3): one function parses `Authorization`, an empty or malformed bearer is a 401,
+  never a fall-through to another auth path; both current parsers (`auth.rs`, `api_tokens.rs`) call it. Extend the route-table test
+  of 51.12 with empty, malformed, duplicated and mixed-case headers on every admitted route; `settings.rs` 409 winner row that
+  vanished returns an internal error (fault-injection test); `user_id IS NULL` in `trading.rs` token matching is removed. Review by
+  a read-only reviewer is required. — `fix(ocd): one bearer parser, no fall-through`
 
