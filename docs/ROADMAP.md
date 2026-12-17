@@ -3340,9 +3340,11 @@ This section measures it, changes the rules, then reviews the written code modul
   `ocd` `paper.rs`, `trading.rs`, `trading_api.rs`, `agent_trade.rs`, `manager.rs`, `lab.rs`, `costs.rs`. Money bugs first. By 70.3.
 - [x] **70.5** Sweep batch B, identity and secrets: `auth.rs`, `users.rs`, `sessions.rs`, `api_tokens.rs`, `secrets.rs`, `kv.rs`,
   `settings`, `agents.rs`, `oauth.rs`, `capabilities.rs`. Security bugs first. By 70.3.
-- [ ] **70.6** Sweep batch C, data feeds: `oanda.rs`, `binance.rs`, `bybit.rs`, `ctrader.rs`, `market.rs`, `candles.rs`, `source.rs`,
+- [x] **70.6** Sweep batch C, data feeds: `oanda.rs`, `binance.rs`, `bybit.rs`, `ctrader.rs`, `market.rs`, `candles.rs`, `source.rs`,
   `sources.rs`, `net.rs`, `proxies.rs`, `liveness.rs`, `calendar.rs`, `archive.rs`. By 70.3.
-- [ ] **70.7** Sweep batch D, alerts and delivery: `alerts.rs`, `notifier.rs`, `webpush.rs`, `ws.rs`, `ui_bridge.rs`, `captures.rs`. By 70.3.
+  — `refactor: sweep batch C`
+- [x] **70.7** Sweep batch D, alerts and delivery: `alerts.rs`, `notifier.rs`, `webpush.rs`, `ws.rs`, `ui_bridge.rs`, `captures.rs`. By 70.3.
+  — `refactor: sweep batch D`
 - [ ] **70.8** Sweep batch E, backtest and research: `backtest.rs`, `experiments.rs`, `robustness.rs`, `stats.rs`, `stats_registry.rs`,
   `pricing.rs`, `oc-core` `stats`, `indicators`, `strategy` parts. By 70.3.
 - [ ] **70.9** Sweep batch F, agent surface: `mcp.rs`, `mcp_prompts.rs`, `mcp_resources.rs`, `openapi.rs`, `ocd-cli`, `journal*.rs`,
@@ -3359,7 +3361,7 @@ This section measures it, changes the rules, then reviews the written code modul
   sweep, never raised without a line in the commit that says why. — `ci: shrink ratchet`
 - [ ] **70.15** Repeat 70.1 after the last batch and write the delta (lines, duplicates, dead exports, bugs found by the sweep) in
   `docs/spikes/shrink-result.md`. The planner reads it against the baseline. — `docs(spikes): shrink result`
-- [ ] **70.16** Wire the execution model into production (open blocker items 1, 4 and 6 of `docs/reviews/batch-a-money.md`; the model of 56.6
+- [x] **70.16** Wire the execution model into production (open blocker items 1, 4 and 6 of `docs/reviews/batch-a-money.md`; the model of 56.6
   exists in `oc-core` and its fixtures pass, but nothing in production sets conversion, leverage or the execution spec, so the
   results of a cross pair on a USD account and every margin check are wrong or absent). (1) **Conversion:** a quote-to-account
   currency rate per fill and per mark, taken from the live feed of the pair that converts (GBPUSD for EURGBP on a USD account;
@@ -3374,11 +3376,11 @@ This section measures it, changes the rules, then reviews the written code modul
   old position id). Tests: EURGBP on a USD account end to end through the paper broker with a live converting quote and with none;
   leverage unset, set, and refused order; `modify` off grid refused; the account card line. Existing assertions are not weakened.
   — `fix: wire conversion, leverage and the spec into the paper broker`
-- [ ] **70.17** cTrader swap and commission in the journal (batch A, report row "swap cTrader = 0.0"): read commission and swap from
+- [x] **70.17** cTrader swap and commission in the journal (batch A, report row "swap cTrader = 0.0"): read commission and swap from
   the venue's deals into the closed-trade events and the journal; a deal without them is marked `costs_unknown`, not zero, and the
   statistics say how many trades are unknown. Fake-server tests for a deal with swap and commission, with commission only, and
   with neither. — `fix(ocd): cTrader costs reach the journal`
-- [ ] **70.18** One bearer parser (batch B finding 3): one function parses `Authorization`, an empty or malformed bearer is a 401,
+- [x] **70.18** One bearer parser (batch B finding 3): one function parses `Authorization`, an empty or malformed bearer is a 401,
   never a fall-through to another auth path; both current parsers (`auth.rs`, `api_tokens.rs`) call it. Extend the route-table test
   of 51.12 with empty, malformed, duplicated and mixed-case headers on every admitted route; `settings.rs` 409 winner row that
   vanished returns an internal error (fault-injection test); `user_id IS NULL` in `trading.rs` token matching is removed. Review by
