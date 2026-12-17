@@ -1758,9 +1758,19 @@ impl BrokerAdapter for PaperBroker {
                 let position = &self.positions[index];
                 (position.symbol.clone(), position.side, position.entry)
             };
+            // A long's stop may trail above its entry once the trade is in
+            // profit, so a position's levels are judged against the close-side
+            // market quote, not the entry (70.20).
+            let reference = self
+                .costed_quote(&symbol)
+                .map(|(bid, ask)| match side {
+                    Side::Buy => bid,
+                    Side::Sell => ask,
+                })
+                .unwrap_or(entry);
             for (label, level) in [("stop", patch.stop), ("take", patch.take)] {
                 if let Some(level) = level {
-                    if let Err(reason) = self.check_level(&symbol, side, entry, label, level) {
+                    if let Err(reason) = self.check_level(&symbol, side, reference, label, level) {
                         return Err(self.reject(id, reason));
                     }
                 }
