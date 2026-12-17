@@ -237,6 +237,41 @@ async fn start_with(idle: Option<Duration>) -> (SocketAddr, AppState, String) {
     (addr, state, token)
 }
 
+/// 70.3 batch D: when the hub gives up on a tab (`try_send` fails on a full
+/// queue) it drops the sender. The socket must end, not re-poll a ready
+/// `None` arm forever and pin a worker.
+#[tokio::test]
+async fn a_dropped_registry_ends_the_socket_instead_of_spinning() {
+    let (addr, state, token) = start().await;
+    let (status, client) = Client::connect(addr, Some(&token)).await;
+    assert_eq!(status, 101);
+    let mut client = client.expect("upgraded");
+    // The first frame is the state snapshot: the tab is registered.
+    let _ = client.next_text().await;
+    let owner: i64 = sqlx::query_scalar("SELECT id FROM users ORDER BY id LIMIT 1")
+        .fetch_one(&state.pool)
+        .await
+        .expect("owner");
+    // The socket is not read, so its writer blocks after a frame or two and
+    // the queue fills; the hub drops the tab on the first failed send.
+    let big = "x".repeat(512 * 1024);
+    let mut dropped = false;
+    for _ in 0..200 {
+        if !state.captures().send(&big, Some(owner)) {
+            dropped = true;
+            break;
+        }
+    }
+    assert!(dropped, "the queue never filled; the test cannot reach the drop");
+    // Read the queued frames out; after the drain the socket sees `None`.
+    assert!(
+        timeout(Duration::from_secs(10), client.wait_for_close())
+            .await
+            .expect("the socket neither ended nor answered"),
+        "a dropped registry must end the socket"
+    );
+}
+
 #[tokio::test]
 async fn a_write_reaches_every_other_client() {
     let (addr, state, token) = start().await;

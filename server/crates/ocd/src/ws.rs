@@ -246,18 +246,19 @@ async fn run(
                     }
                 }
             },
+            // `None` means the registry dropped this socket's sender (it gave
+            // up on a full queue). Ending beats re-polling a ready `None` arm
+            // forever (70.3 batch D).
             requested = sockets.ui.recv() => {
-                if let Some(message) = requested {
-                    if socket.send(Message::Text(message.into())).await.is_err() {
-                        break;
-                    }
+                let Some(message) = requested else { break };
+                if socket.send(Message::Text(message.into())).await.is_err() {
+                    break;
                 }
             }
             captured = sockets.captures.recv() => {
-                if let Some(message) = captured {
-                    if socket.send(Message::Text(message.into())).await.is_err() {
-                        break;
-                    }
+                let Some(message) = captured else { break };
+                if socket.send(Message::Text(message.into())).await.is_err() {
+                    break;
                 }
             }
             _ = flush.tick() => {
