@@ -3317,18 +3317,18 @@ duplicates (the risk formula twice) and weak tests. Agents add code beside old c
 This section measures it, changes the rules, then reviews the written code module by module. **It goes first in the queue, before
 69.7 and 57.x.** Behaviour never changes in a shrink commit: the tests that were green stay green and are not weakened.
 
-- [ ] **70.1** Baseline, report only, nothing committed except `docs/spikes/shrink-baseline.md`. Measure and write the numbers:
+- [x] **70.1** Baseline, report only, nothing committed except `docs/spikes/shrink-baseline.md`. Measure and write the numbers:
   lines per crate and per `src/` directory (production and tests apart); duplicate blocks (`jscpd` for TS and Rust, minimum 8
   lines or 80 tokens, tests excluded and included as two figures); unused exports and files (`knip`); unused Rust dependencies
   (`cargo machete` or `cargo udeps`); the 30 largest files and the 30 longest functions; modules with the fewest tests per line.
   The tools run from `npx` or `cargo install` and are **not** added to any manifest in this step. A tool that cannot run is NOT
   MEASURED with the reason. The file ends with a ranked list of the 15 biggest findings. — `docs(spikes): shrink baseline`
-- [ ] **70.2** Rules, in `docs/PIPELINE.md`: (1) every step report states the **net line change** (production and tests apart)
+- [x] **70.2** Rules, in `docs/PIPELINE.md`: (1) every step report states the **net line change** (production and tests apart)
   and the reviewer answers in writing: "could this be done with less code or by reusing something that exists, and what did you
   check"; (2) **look before you write**: before a new helper, type or component the step greps for an existing one and names it in
   the report; (3) a step that adds more than 400 production lines without adding a feature says why; (4) a deletion that follows
   from a step (the old path it replaces) is part of that step, not a later one. — `docs: pipeline rules against growth`
-- [ ] **70.3** Sweep protocol, applied by every batch below. For one batch: (a) a read-only reviewer that did not write the code
+- [x] **70.3** Sweep protocol, applied by every batch below. For one batch: (a) a read-only reviewer that did not write the code
   reads it module by module with one question per module: what is dead, what is duplicated, what is defensive code for an input
   that cannot occur, what is a test that cannot fail, what is a money or security bug; (b) findings go to
   `docs/reviews/<batch>.md` as a table (file, line range, kind, severity, action); (c) one commit removes or merges what the
