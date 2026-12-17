@@ -443,13 +443,24 @@ export function LabPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }) {
               <p className="text-[10px] text-muted-foreground">{detail.account.goal}</p>
             )}
             {cost && (
-              <p className="text-[10px] text-muted-foreground">
+              <p data-cost-features className="text-[10px] text-muted-foreground">
                 spread {cost.spread === "archive" ? "from the archive" : `${cost.spreadPips} pips`}
-                {" · "}${cost.commissionPerLot.toFixed(2)}/lot
+                {" · "}commission ${cost.commissionPerLot.toFixed(2)}/lot
                 {" · "}slippage {cost.slippagePips} pips
                 {/* 52.7: nobody should read a lab result as swap-inclusive. */}
                 {" · "}
-                <span data-swap-note>{cost.swap ? "swap: not charged" : "swap off"}</span>
+                <span data-swap-note>
+                  {!cost.swap
+                    ? "swap off"
+                    : (cost.swapLong ?? 0) !== 0 || (cost.swapShort ?? 0) !== 0
+                      ? "swap charged"
+                      : "swap: not charged"}
+                </span>
+                {" · "}conversion: live cross
+                {" · "}
+                {detail.account.leverage > 0
+                  ? `margin: ${detail.account.leverage}x`
+                  : "margin not modelled"}
               </p>
             )}
 

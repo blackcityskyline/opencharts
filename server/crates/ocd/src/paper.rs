@@ -51,15 +51,16 @@ impl PaperDesk {
                     "no paper broker for this account",
                 )
             })?;
-        // The cost model is an account setting (52.1), so the row is the
-        // source of truth and the snapshot only carries the last copy.
-        let costs: Option<String> =
-            sqlx::query_scalar("SELECT cost_model FROM accounts WHERE id = ?")
+        // The cost model and leverage are account settings (52.1), so the row
+        // is the source of truth and the snapshot only carries the last copy.
+        let settings: Option<(String, f64)> =
+            sqlx::query_as("SELECT cost_model, leverage FROM accounts WHERE id = ?")
                 .bind(id)
                 .fetch_optional(&store.pool)
                 .await
                 .map_err(ApiError::internal)?;
-        if let Some(costs) = costs {
+        if let Some((costs, leverage)) = settings {
+            broker.set_leverage(leverage);
             match serde_json::from_str(&costs) {
                 Ok(costs) => broker.set_costs(costs),
                 // A broken cost model must be loud: defaulting it is a money
@@ -163,6 +164,34 @@ fn symbols_of(broker: &PaperBroker, account: &str) -> Vec<String> {
     symbols.sort();
     symbols.dedup();
     symbols
+}
+
+/// Feed the broker the live quotes of the pairs that convert its book into the
+/// account currency. The tick loop only visits symbols the book holds, so a
+/// GBPUSD quote would otherwise never reach a USD account holding EURGBP.
+/// `extra` is the symbol an order is about before it is placed.
+pub(crate) fn feed_conversions(
+    state: &AppState,
+    broker: &mut PaperBroker,
+    account: &str,
+    extra: &[String],
+) {
+    let mut wanted: HashSet<String> = HashSet::new();
+    for symbol in symbols_of(broker, account).iter().chain(extra.iter()) {
+        wanted.extend(broker.conversion_pairs(symbol));
+    }
+    if wanted.is_empty() {
+        return;
+    }
+    for key in state.ticks().symbols() {
+        let canonical = oc_core::costs::base_id(&key).replace('_', "");
+        if !wanted.contains(&canonical) {
+            continue;
+        }
+        if let Some(quote) = state.ticks().latest(&key) {
+            broker.on_tick(&key, quote.bid, quote.ask);
+        }
+    }
 }
 
 /// Journal every event and announce it on the `trade` channel. A journal
@@ -329,6 +358,7 @@ pub async fn tick(state: &AppState, symbol: &str, bid: f64, ask: f64, ts: i64) {
             if let Some(spec) = symbol_spec(state, symbol) {
                 broker.set_symbol_spec(symbol, spec);
             }
+            feed_conversions(state, &mut broker, &id, &[]);
             broker.set_time(ts);
             broker.on_tick(symbol, bid, ask);
             (broker.events(), broker.clone())

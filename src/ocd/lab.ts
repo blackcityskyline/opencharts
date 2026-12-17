@@ -15,6 +15,9 @@ export interface LabCostModel {
   spreadPips: number;
   commissionPerLot: number;
   swap: boolean;
+  /** Per-side overnight rates; absent on an older row or a profile. */
+  swapLong?: number;
+  swapShort?: number;
   slippagePips: number;
 }
 

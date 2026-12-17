@@ -203,6 +203,10 @@ it("shows the account, its curve, drawdown, stats and the swap note", async () =
   expect(await screen.findByText("EURUSD")).toBeTruthy();
   // 52.7: a result must never read as swap-inclusive.
   expect(screen.getByText("swap: not charged")).toBeTruthy();
+  // 70.16: the card names every cost feature that is on.
+  const features = container.querySelector("[data-cost-features]")!;
+  expect(features.textContent).toContain("conversion: live cross");
+  expect(features.textContent).toContain("margin: 30x");
   expect(container.querySelectorAll("polyline").length).toBeGreaterThan(0);
   await waitFor(() => expect(screen.getByText("66.7%")).toBeTruthy());
 });

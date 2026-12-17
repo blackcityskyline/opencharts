@@ -7,10 +7,10 @@
 //! symbol's `normal` row and the caller says so. The database, the recorded
 //! spread and the HTTP surface stay in `ocd::costs`.
 
+use chrono::{TimeZone, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::sessions::Sessions;
-
 /// The built-in profile's id on the wire. An account stores `""` instead.
 pub const DEFAULT_PROFILE: &str = "default";
 
@@ -207,10 +207,10 @@ fn default_news_after() -> i64 {
     900
 }
 fn default_rollover_from() -> String {
-    "20:55".to_owned()
+    "16:55".to_owned()
 }
 fn default_rollover_to() -> String {
-    "21:05".to_owned()
+    "17:05".to_owned()
 }
 fn default_session_open() -> i64 {
     15
@@ -316,7 +316,14 @@ pub fn condition_at(
     {
         return "news";
     }
-    let minute = ts.rem_euclid(86_400) / 60;
+    // The rollover window is written in the market's own clock: 17:00 New
+    // York, DST aware, the same anchor the swap charges by (70.16, finding 12).
+    let minute = Utc
+        .timestamp_opt(ts, 0)
+        .single()
+        .map(|utc| utc.with_timezone(&chrono_tz::America::New_York))
+        .map(|local| i64::from(local.hour()) * 60 + i64::from(local.minute()))
+        .unwrap_or_else(|| ts.rem_euclid(86_400) / 60);
     if let (Some(from), Some(to)) = (
         minute_of_day(&settings.rollover_from),
         minute_of_day(&settings.rollover_to),
@@ -336,28 +343,44 @@ pub fn condition_at(
     "normal"
 }
 
+/// The currency a symbol is quoted in, when its id says so: `EUR_USD`,
+/// `NAS100_USD` and `EURUSD` all end with it. A digit-only id (`US30`,
+/// `GER40`) needs the table. ponytail: a fixed table; a full mapping would
+/// come from the venue's instrument spec when one is loaded.
+pub fn quoted_in(symbol: &str) -> Option<String> {
+    let id: String = base_id(symbol)
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect();
+    if id.len() >= 6 {
+        if id.ends_with("USDT") || id.ends_with("USDC") {
+            return Some(id[id.len() - 4..].to_owned());
+        }
+        let quote = &id[id.len() - 3..];
+        if quote.chars().all(|c| c.is_ascii_alphabetic()) {
+            return Some(quote.to_owned());
+        }
+    }
+    let mapped = match id.as_str() {
+        "US30" | "NAS100" | "SPX500" | "US500" => "USD",
+        "GER40" | "DE30" => "EUR",
+        "UK100" => "GBP",
+        "JP225" => "JPY",
+        _ => return None,
+    };
+    Some(mapped.to_owned())
+}
+
 /// Whether a calendar event's currency is one the symbol is exposed to. A
 /// six-letter pair names both; a digit id (`NAS100`, `GER40`) names neither,
-/// so the common indices are mapped. ponytail: a fixed table; a full mapping
-/// would come from the venue's instrument spec when one is loaded.
+/// so the common indices are mapped.
 fn currency_matches(symbol: &str, currency: &str) -> bool {
     let id = base_id(symbol);
     let currency = currency.trim().to_ascii_uppercase();
     if currency.is_empty() {
         return false;
     }
-    id.contains(&currency)
-        || matches!(
-            (id.as_str(), currency.as_str()),
-            ("US30", "USD")
-                | ("NAS100", "USD")
-                | ("SPX500", "USD")
-                | ("US500", "USD")
-                | ("GER40", "EUR")
-                | ("DE30", "EUR")
-                | ("UK100", "GBP")
-                | ("JP225", "JPY")
-        )
+    id.contains(&currency) || quoted_in(symbol).is_some_and(|quote| quote == currency)
 }
 
 /// The symbol without its venue or perpetual suffix, uppercased: the form a
@@ -457,8 +480,9 @@ mod tests {
     #[test]
     fn the_condition_precedence_is_high_then_news_then_rollover() {
         let sessions = Sessions::defaults();
-        // 2024-03-08 21:00 UTC: the default rollover window (20:55–21:05).
-        let ts = 1_709_931_600;
+        // 2024-03-08 22:00 UTC: 17:00 in New York, the default rollover
+        // window (16:55–17:05 local).
+        let ts = 1_709_935_200;
         let rollover = condition_at(&settings(), &[], &sessions, "EURUSD", ts);
         assert_eq!(rollover, "rollover");
         let high = MarketEvent {

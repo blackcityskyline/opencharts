@@ -119,10 +119,17 @@ export function sizePosition(input: SizingInput): SizingResult {
   let riskAmount: number;
   if (risk.kind === "fixedLots") {
     // The trader picked the size; the preview reports what it really risks.
+    // An off-grid size is refused rather than silently floored (70.16).
     if (!(risk.value > 0) || !Number.isFinite(risk.value)) {
       return { ok: false, error: "invalid_spec" };
     }
-    lots = toStep(Math.floor(risk.value / spec.lotStep + 1e-9) * spec.lotStep);
+    if (risk.value + 1e-12 < spec.minLot) return { ok: false, error: "below_min_lot" };
+    if (risk.value > spec.maxLot + 1e-12) return { ok: false, error: "above_max_lot" };
+    const steps = risk.value / spec.lotStep;
+    if (Math.abs(steps - Math.round(steps)) > 1e-6) {
+      return { ok: false, error: "invalid_spec" };
+    }
+    lots = toStep(Math.round(steps) * spec.lotStep);
     riskAmount = lots * riskPerLot;
   } else {
     riskAmount =

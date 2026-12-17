@@ -169,7 +169,7 @@
     },
     {
       "name": "a symbol with no profile falls back to the forex default and says so",
-      "symbol": "XTEST",
+      "symbol": "EURUSD",
       "class": "fx_major",
       "anchor": "calendar_day",
       "tripleDay": "wednesday",

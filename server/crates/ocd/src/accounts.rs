@@ -868,6 +868,7 @@ pub async fn create(
         .transpose()?;
     if let Some(broker) = broker.as_mut() {
         broker.set_costs(cost_model.clone());
+        broker.set_leverage(body.leverage);
     }
 
     let tags = serde_json::to_string(&body.tags).expect("tags serialise");
@@ -1091,7 +1092,9 @@ pub async fn patch(
     if platform == "paper" {
         let store = BrokerStore::new(state.pool.clone());
         if let Ok(cell) = state.paper().broker(&store, &id).await {
-            cell.lock().await.set_costs(cost_model.clone());
+            let mut broker = cell.lock().await;
+            broker.set_costs(cost_model.clone());
+            broker.set_leverage(leverage);
         }
     }
 

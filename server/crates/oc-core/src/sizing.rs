@@ -215,10 +215,23 @@ pub fn size_position(input: &SizingInput) -> SizingResult {
     let (lots, risk_amount) = match input.risk.kind {
         RiskKind::FixedLots => {
             // The trader picked the size; the preview reports what it risks.
+            // An off-grid size is refused, not silently floored (70.16,
+            // finding 14): a venue would reject it, and the preview must say
+            // so before the order goes out.
             if !input.risk.value.is_finite() || input.risk.value <= 0.0 {
                 return SizingResult::Err(SizingError::InvalidSpec);
             }
-            let lots = to_step((input.risk.value / spec.lot_step + 1e-9).floor() * spec.lot_step);
+            if input.risk.value + 1e-12 < spec.min_lot {
+                return SizingResult::Err(SizingError::BelowMinLot);
+            }
+            if input.risk.value > spec.max_lot + 1e-12 {
+                return SizingResult::Err(SizingError::AboveMaxLot);
+            }
+            let steps = input.risk.value / spec.lot_step;
+            if (steps - steps.round()).abs() > 1e-6 {
+                return SizingResult::Err(SizingError::InvalidSpec);
+            }
+            let lots = to_step(steps.round() * spec.lot_step);
             (lots, lots * risk_per_lot)
         }
         RiskKind::Percent | RiskKind::Amount => {

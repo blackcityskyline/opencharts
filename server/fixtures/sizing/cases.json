@@ -491,6 +491,32 @@
       "expect": {
         "error": "below_min_lot"
       }
+    },
+    {
+      "name": "fixed lots off the venue grid are refused, not floored",
+      "note": "1.005 / 0.01 = 100.5 steps: a venue would reject the size, so the preview must not silently book 1.00 lots.",
+      "input": {
+        "risk": {
+          "kind": "fixedLots",
+          "value": 1.005,
+          "base": "balance"
+        },
+        "balance": 10000,
+        "equity": 10000,
+        "accountCurrency": "USD",
+        "entry": 1.1,
+        "stop": 1.095,
+        "spec": {
+          "tickSize": 0.0001,
+          "tickValue": 10,
+          "lotStep": 0.01,
+          "minLot": 0.01,
+          "maxLot": 100
+        }
+      },
+      "expect": {
+        "error": "invalid_spec"
+      }
     }
   ]
 }

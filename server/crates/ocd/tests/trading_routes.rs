@@ -68,6 +68,7 @@ async fn state() -> AppState {
         .with_trading_idle(60)
         .with_symbol_spec("EURUSD", SPEC)
         .with_symbol_spec("GBPUSD", SPEC)
+        .with_symbol_spec("EURGBP", SPEC)
 }
 
 async fn login(state: &AppState) -> String {
@@ -616,4 +617,153 @@ async fn the_exemption_follows_the_adapter_not_the_label() {
     quote(&state, "EURUSD", 1.1000, 1.1002);
     let response = call(&state, order(Some(&session), "p1", &paper, "EURUSD", 0.1)).await;
     assert_eq!(response.status(), StatusCode::OK);
+}
+
+/// 70.16: a cross pair on a USD account is valued through the live converting
+/// pair, and a missing converter is a named refusal, never a 1.0 rate.
+#[tokio::test]
+async fn a_cross_pair_is_refused_without_its_converter_and_valued_with_it() {
+    let state = state().await;
+    let session = login(&state).await;
+    let paper = create_paper(&state, &session).await;
+    quote(&state, "EURGBP", 0.8600, 0.8602);
+
+    let refused = call(
+        &state,
+        order(Some(&session), "cross-1", &paper, "EURGBP", 0.1),
+    )
+    .await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let payload = body(refused).await;
+    let message = payload["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("GBPUSD"), "{message}");
+
+    quote(&state, "GBPUSD", 1.25, 1.2502);
+    let placed = call(
+        &state,
+        order(Some(&session), "cross-2", &paper, "EURGBP", 0.1),
+    )
+    .await;
+    let status = placed.status();
+    let payload = body(placed).await;
+    assert_eq!(status, StatusCode::OK, "{payload}");
+
+    let balance = call(&state, {
+        let mut req = request(
+            Method::GET,
+            &format!("/api/trading/accounts/{paper}/balance"),
+            None,
+            Some(&session),
+        );
+        req.headers_mut()
+            .insert("x-ocd-account", paper.parse().expect("header"));
+        req
+    })
+    .await;
+    let equity = body(balance).await["balance"]["equity"]
+        .as_f64()
+        .expect("equity");
+    // 2 ticks x $10 x 0.1 lot = GBP 2; at 1.2501 that is USD 2.5002.
+    assert!((equity - 9_997.4998).abs() < 1e-6, "{equity}");
+}
+
+/// 70.16: leverage is an account setting. Unset means margin is not modelled;
+/// set, the free-margin check refuses an order the balance cannot carry.
+#[tokio::test]
+async fn leverage_is_per_account_and_gates_the_margin_check() {
+    let state = state().await;
+    let session = login(&state).await;
+    let unlevered = create_paper(&state, &session).await;
+    let (status, created) = create_account(
+        &state,
+        &session,
+        "paper",
+        "demo",
+        json!({"startingBalance": 10_000.0, "currency": "USD", "leverage": 10.0}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let levered = created["id"].as_str().expect("id").to_owned();
+    quote(&state, "EURUSD", 1.1000, 1.1002);
+
+    // 10 lots at 1.1 with 10x is $110,000 of margin on a $10,000 balance.
+    let refused = call(
+        &state,
+        order(Some(&session), "lev-1", &levered, "EURUSD", 10.0),
+    )
+    .await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let payload = body(refused).await;
+    let message = payload["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("margin"), "{message}");
+
+    // The same size on an account with no leverage: margin is not modelled.
+    let accepted = call(
+        &state,
+        order(Some(&session), "lev-2", &unlevered, "EURUSD", 10.0),
+    )
+    .await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+
+    // 0.5 lot needs $5,500 and fits.
+    let fits = call(
+        &state,
+        order(Some(&session), "lev-3", &levered, "EURUSD", 0.5),
+    )
+    .await;
+    assert_eq!(fits.status(), StatusCode::OK);
+}
+
+/// 70.16: `modify` runs the same lot grid as `place`, so an off-grid size is
+/// refused on the route, not only in the broker.
+#[tokio::test]
+async fn an_off_grid_modify_is_refused() {
+    let state = state().await;
+    let session = login(&state).await;
+    let paper = create_paper(&state, &session).await;
+    quote(&state, "EURUSD", 1.1000, 1.1002);
+    let placed = call(&state, {
+        let mut req = request(
+            Method::POST,
+            "/api/trading/orders",
+            Some(json!({
+                "idempotencyKey": "modify-1",
+                "symbol": "EURUSD",
+                "side": "buy",
+                "kind": "limit",
+                "lots": 0.1,
+                "price": 1.09,
+            })),
+            Some(&session),
+        );
+        req.headers_mut()
+            .insert("x-ocd-account", paper.parse().expect("header"));
+        req
+    })
+    .await;
+    assert_eq!(placed.status(), StatusCode::OK);
+    let order_id = body(placed).await["order"]["order_id"]
+        .as_str()
+        .expect("order")
+        .to_owned();
+
+    let patched = call(&state, {
+        let mut req = request(
+            Method::PATCH,
+            &format!("/api/trading/orders/{order_id}"),
+            Some(json!({"lots": 0.105})),
+            Some(&session),
+        );
+        req.headers_mut()
+            .insert("x-ocd-account", paper.parse().expect("header"));
+        req
+    })
+    .await;
+    assert_eq!(patched.status(), StatusCode::BAD_REQUEST);
+    let payload = body(patched).await;
+    let message = payload["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("multiple") || message.contains("0.01"),
+        "{message}"
+    );
 }
