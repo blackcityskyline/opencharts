@@ -167,11 +167,7 @@ pub async fn start(
     let fields = accounts::credential_fields(&state, &account)
         .await
         .ok_or_else(|| bad("this account has no stored cTrader client id"))?;
-    let client_id = fields
-        .get("client_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
+    let client_id = field(&fields, "client_id")
         .ok_or_else(|| bad("this account has no stored cTrader client id"))?;
 
     let redirect_uri = redirect_uri(&headers);
@@ -179,7 +175,7 @@ pub async fn start(
         .oauth_states()
         .insert(&account.id, now_seconds() + STATE_TTL)?;
     Ok(Json(json!({
-        "url": authorization_url(client_id, &redirect_uri, &state_token),
+        "url": authorization_url(&client_id, &redirect_uri, &state_token),
         "redirectUri": redirect_uri,
         "scope": SCOPE,
     })))
