@@ -86,23 +86,24 @@ struct Pending {
 }
 
 impl States {
-    /// A fresh random state, valid until `expires_at`.
-    pub fn insert(&self, account: &str, expires_at: i64) -> String {
-        let state = random_hex();
-        self.0.lock().expect("oauth states").insert(
+    /// A fresh random state, valid until `expires_at`. A state that cannot be
+    /// drawn from the system entropy pool is an error, never a timestamp a
+    /// stranger could guess (70.3).
+    pub fn insert(&self, account: &str, expires_at: i64) -> Result<String, ApiError> {
+        let state = crate::api_tokens::random_hex::<16>().map_err(ApiError::internal)?;
+        let mut map = self.0.lock().expect("oauth states");
+        // A map that only grows is a leak; a handshake a minute is not a
+        // workload worth a sweeper.
+        let now = now_seconds();
+        map.retain(|_, pending| pending.expires_at > now);
+        map.insert(
             state.clone(),
             Pending {
                 account: account.to_owned(),
                 expires_at,
             },
         );
-        // A map that only grows is a leak; a handshake a minute is not a
-        // workload worth a sweeper.
-        self.0
-            .lock()
-            .expect("oauth states")
-            .retain(|_, pending| pending.expires_at > now_seconds());
-        state
+        Ok(state)
     }
 
     /// Consume a state: the right one once, never twice and never past its
@@ -117,22 +118,6 @@ impl States {
 /// holds the client secret and the code.
 fn token_error(error: reqwest::Error) -> String {
     error.without_url().to_string()
-}
-
-fn random_hex() -> String {
-    use std::io::Read;
-    let mut bytes = [0_u8; 16];
-    if std::fs::File::open("/dev/urandom")
-        .and_then(|mut file| file.read_exact(&mut bytes))
-        .is_ok()
-    {
-        return bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_nanos())
-        .unwrap_or(0);
-    format!("state-{nanos}-{}", std::process::id())
 }
 
 /// `OCD_PUBLIC_URL` when set; otherwise the request's own origin. nginx sends
@@ -192,7 +177,7 @@ pub async fn start(
     let redirect_uri = redirect_uri(&headers);
     let state_token = state
         .oauth_states()
-        .insert(&account.id, now_seconds() + STATE_TTL);
+        .insert(&account.id, now_seconds() + STATE_TTL)?;
     Ok(Json(json!({
         "url": authorization_url(client_id, &redirect_uri, &state_token),
         "redirectUri": redirect_uri,
@@ -391,6 +376,20 @@ async fn exchange(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 70.3: a state is 128 random bits as hex; the old fallback was
+    /// `state-{nanos}-{pid}`, guessable from the clock.
+    #[test]
+    fn a_state_is_random_hex_and_never_a_timestamp() {
+        let states = States::default();
+        let first = states.insert("acct", now_seconds() + 60).expect("state");
+        let second = states.insert("acct", now_seconds() + 60).expect("state");
+        assert_ne!(first, second);
+        assert_eq!(first.len(), 32);
+        assert!(first.chars().all(|c| c.is_ascii_hexdigit()), "{first}");
+        assert_eq!(states.take(&first, now_seconds()), Some("acct".to_owned()));
+        assert_eq!(states.take(&first, now_seconds()), None);
+    }
 
     /// 70.3: reqwest's own `Display` prints the URL, query included, and the
     /// token exchange puts `client_secret` and the code in that query. The
