@@ -1,0 +1,11 @@
+# Synced to the repository by .github/workflows/labels.yml on a push to main.
+- bug
+- money
+- security
+- ui
+- data
+- needs-triage
+- accepted
+- cannot-reproduce
+- duplicate
+- redact-me

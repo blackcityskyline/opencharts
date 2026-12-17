@@ -1,0 +1,28 @@
+name: labels
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/labels.yml
+      - .github/workflows/labels.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sync labels from .github/labels.yml
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          grep -E '^- ' .github/labels.yml | sed -E 's/^- +//' | while read -r name; do
+            gh label create "$name" --color ededed --repo "$GITHUB_REPOSITORY" 2>/dev/null ||
+              gh label edit "$name" --color ededed --repo "$GITHUB_REPOSITORY"
+          done

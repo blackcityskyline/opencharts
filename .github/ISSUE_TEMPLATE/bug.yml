@@ -1,0 +1,74 @@
+name: Bug report
+description: Something in the terminal behaves incorrectly
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. If this is a security issue, please use a
+        [security advisory](https://github.com/dylanpersonguy/OpenCharts/security/advisories/new)
+        instead of a public issue. Never paste secrets, addresses, logins or
+        account ids here.
+
+  - type: textarea
+    id: what-i-did
+    attributes:
+      label: What did you do?
+      description: The steps or the action that led to the problem.
+      placeholder: |
+        1. Open the terminal on BTCUSD, 15m
+        2. Switch the ticket to LIMIT
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+      placeholder: The order rests as pending and fills at the limit.
+    validations:
+      required: true
+
+  - type: textarea
+    id: got
+    attributes:
+      label: What did you get instead?
+      placeholder: It filled immediately at the market price.
+      render: shell
+    validations:
+      required: true
+
+  - type: input
+    id: build
+    attributes:
+      label: Build hash
+      description: The version or commit shown in the About dialog.
+      placeholder: abc1234
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which part of the terminal?
+      options:
+        - Charting
+        - Drawing tools
+        - Indicators
+        - Paper trading / money
+        - Account / settings / sync
+        - Alerts and delivery
+        - Data feeds / broker connections
+        - Backtest / lab
+        - Other
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: redaction
+    attributes:
+      label: Redaction
+      options:
+        - label: No secrets, addresses, logins or account ids are in this issue
+          required: true
