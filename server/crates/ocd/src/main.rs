@@ -97,7 +97,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         Ok("master")
     );
     if let Some(store) = secrets.as_deref() {
-        match store.rekey(owner_id, to_user_key).await {
+        match store.rekey(to_user_key).await {
             Ok((0, 0)) => {}
             Ok((moved, failed)) => tracing::info!(
                 "69.7: moved {moved} secrets ({} key), {failed} left",

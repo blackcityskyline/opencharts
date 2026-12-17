@@ -251,36 +251,25 @@ impl SecretStore {
         user_id.map_or(self.master, |user_id| user_key(&self.master, user_id))
     }
 
-    /// 69.7: re-encrypt the rows of one user from the master key to the
-    /// user's derived key (`to_user_key`), or every user-keyed row back to the
-    /// master key. Each row is updated on its own after a successful decrypt
-    /// *and* encrypt, and the `key_version` column says which key it takes, so
-    /// a half-finished run resumes at the next start and the reverse run
-    /// restores the previous deploy exactly. A row that cannot be decrypted is
-    /// left as it is and counted, never fatal: a lost master key leaves such
-    /// rows behind (docs/OPERATIONS.md) and one of them must not block the
-    /// rest. Returns `(moved, failed)`.
-    pub async fn rekey(&self, user_id: i64, to_user_key: bool) -> Result<(u64, u64), SecretError> {
+    /// 69.7: re-encrypt every master-keyed row to its owner's derived key
+    /// (`to_user_key`), or every user-keyed row back to the master key. Each
+    /// row is updated on its own after a successful decrypt *and* encrypt, and
+    /// the `key_version` column says which key it takes, so a half-finished run
+    /// resumes at the next start and the reverse run restores the previous
+    /// deploy exactly. Both directions cover every user, each row by its own
+    /// owner: moving only one user's rows on the way forward would leave a
+    /// second user's rows master-keyed after one reverse run. A row that
+    /// cannot be decrypted is left as it is and counted, never fatal: a lost
+    /// master key leaves such rows behind (docs/OPERATIONS.md) and one of them
+    /// must not block the rest. Returns `(moved, failed)`.
+    pub async fn rekey(&self, to_user_key: bool) -> Result<(u64, u64), SecretError> {
         let (from, to) = if to_user_key { (0, 1) } else { (1, 0) };
-        // Forward: one user's rows. Reverse: every user's, so the previous
-        // deploy is restored even after a second user has written a row.
-        let rows: Vec<SealedRow> = if to_user_key {
-            sqlx::query_as(
-                "SELECT id, user_id, nonce, ciphertext FROM secrets \
-                 WHERE user_id = ? AND key_version = ?",
-            )
-            .bind(user_id)
-            .bind(from)
-            .fetch_all(&self.pool)
-            .await?
-        } else {
-            sqlx::query_as(
-                "SELECT id, user_id, nonce, ciphertext FROM secrets WHERE key_version = ?",
-            )
-            .bind(from)
-            .fetch_all(&self.pool)
-            .await?
-        };
+        let rows: Vec<SealedRow> = sqlx::query_as(
+            "SELECT id, user_id, nonce, ciphertext FROM secrets WHERE key_version = ?",
+        )
+        .bind(from)
+        .fetch_all(&self.pool)
+        .await?;
         let mut moved = 0;
         let mut failed = 0;
         for (id, owner, nonce, ciphertext) in rows {
@@ -298,7 +287,14 @@ impl SecretStore {
             let to_key = if to == 0 {
                 self.master
             } else {
-                user_key(&self.master, user_id)
+                // Every row is keyed to its own owner, so a forward run
+                // before a user has an owner leaves that row counted.
+                let Some(owner) = owner else {
+                    tracing::warn!(secret = %id, "a secret with no owner cannot take a user key; left in place");
+                    failed += 1;
+                    continue;
+                };
+                user_key(&self.master, owner)
             };
             if nonce.len() != NONCE_BYTES {
                 failed += 1;
@@ -467,7 +463,7 @@ mod tests {
                 .expect("assign");
         }
 
-        assert_eq!(store.rekey(owner, true).await.expect("rekey"), (4, 0));
+        assert_eq!(store.rekey(true).await.expect("rekey"), (4, 0));
         for (index, id) in ids.iter().enumerate() {
             let expected = if index == 3 {
                 "legacy-credential".to_owned()
@@ -480,13 +476,71 @@ mod tests {
             );
         }
         // Idempotent: a second run has nothing left to move.
-        assert_eq!(store.rekey(owner, true).await.expect("rekey"), (0, 0));
+        assert_eq!(store.rekey(true).await.expect("rekey"), (0, 0));
 
         // Reverse restores the master-key rows and they still decrypt.
-        assert_eq!(store.rekey(owner, false).await.expect("rekey"), (4, 0));
+        assert_eq!(store.rekey(false).await.expect("rekey"), (4, 0));
         for id in &ids {
             assert!(store.get(Some(owner), id).await.expect("get").is_some());
         }
+    }
+
+    /// 70.3: the forward rekey moves every user's row to that user's key,
+    /// not only the owner's. The reverse already restored everyone; the
+    /// forward pass was given the owner's id and filtered by it, so after one
+    /// reverse a second user's row stayed version 0 and master-keyed forever.
+    #[tokio::test]
+    async fn the_forward_rekey_keys_each_row_to_its_own_user() {
+        let store = seeded_users().await;
+        let owner_row = store.put(None, "owner-credential").await.expect("put");
+        let other_row = store.put(None, "other-credential").await.expect("put");
+        for (user, id) in [(1, &owner_row), (2, &other_row)] {
+            sqlx::query("UPDATE secrets SET user_id = ? WHERE id = ?")
+                .bind(user)
+                .bind(id)
+                .execute(&store.pool)
+                .await
+                .expect("assign");
+        }
+        assert_eq!(store.rekey(true).await.expect("rekey"), (2, 0));
+        assert_eq!(
+            store
+                .get(Some(1), &owner_row)
+                .await
+                .expect("owner")
+                .as_deref(),
+            Some("owner-credential")
+        );
+        assert_eq!(
+            store
+                .get(Some(2), &other_row)
+                .await
+                .expect("other")
+                .as_deref(),
+            Some("other-credential")
+        );
+        // A version-1 row of the second user is not the owner's to decrypt.
+        assert_eq!(store.get(Some(1), &other_row).await.expect("hide"), None);
+        let versions: Vec<(String, i64)> =
+            sqlx::query_as("SELECT id, key_version FROM secrets ORDER BY id")
+                .fetch_all(&store.pool)
+                .await
+                .expect("versions");
+        assert!(
+            versions.iter().all(|(_, version)| *version == 1),
+            "{versions:?}"
+        );
+
+        // And the reverse puts both back on the master key.
+        assert_eq!(store.rekey(false).await.expect("rekey"), (2, 0));
+        assert_eq!(
+            store
+                .get(Some(2), &other_row)
+                .await
+                .expect("other")
+                .as_deref(),
+            Some("other-credential")
+        );
     }
 
     /// 69.7: a row the master key cannot open is left where it is and
@@ -513,7 +567,7 @@ mod tests {
             .await
             .expect("corrupt");
 
-        assert_eq!(store.rekey(owner, true).await.expect("rekey"), (1, 1));
+        assert_eq!(store.rekey(true).await.expect("rekey"), (1, 1));
         // The good row moved and still reads; the corrupt one did not move.
         assert_eq!(
             store.get(Some(owner), &good).await.expect("get").as_deref(),
