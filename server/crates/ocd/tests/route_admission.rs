@@ -379,6 +379,79 @@ async fn an_encoded_key_cannot_smuggle_an_admin_write_past_the_table() {
 }
 
 #[tokio::test]
+async fn a_bad_authorization_header_is_refused_on_every_admitted_route() {
+    let (state, token, _) =
+        state_with_token(json!(["read", "journal", "trade", "admin", "ui"]), 0).await;
+    let session = login(&state).await;
+    let mut checked = 0;
+    for route in openapi::protected_routes() {
+        if route.access != Access::Admitted {
+            continue;
+        }
+        checked += 1;
+        let uri = format!("/api{}", concrete(route.path));
+        let mut bad = vec![
+            vec!["Bearer ".to_owned()],
+            vec!["Bearer".to_owned()],
+            vec!["Basic dXNlcjpwYXNz".to_owned()],
+            vec!["Bearer x".to_owned()],
+            vec![format!("Bearer  {token}")],
+            vec![format!("Bearer {token}"), format!("Bearer {token}")],
+        ];
+        // Mixed-case scheme with a valid token is the same call as canonical.
+        let canonical = call(
+            &state,
+            raw(&route.method, &uri, &[format!("Bearer {token}")], None),
+        )
+        .await
+        .status();
+        let mixed = call(
+            &state,
+            raw(&route.method, &uri, &[format!("bEaReR {token}")], None),
+        )
+        .await
+        .status();
+        assert_eq!(mixed, canonical, "{} {uri}", route.method);
+        assert_ne!(mixed, StatusCode::UNAUTHORIZED, "{} {uri}", route.method);
+        bad.push(vec![format!("bEaReR {token}"), format!("bearer {token}")]);
+
+        // A valid session cookie must not rescue a malformed bearer header:
+        // that would be a fall-through into another auth path.
+        for headers in &bad {
+            let values: Vec<&str> = headers.iter().map(String::as_str).collect();
+            let response = call(&state, raw(&route.method, &uri, &values, Some(&session))).await;
+            assert_eq!(
+                response.status(),
+                StatusCode::UNAUTHORIZED,
+                "{} {uri} accepted {headers:?}",
+                route.method
+            );
+        }
+    }
+    assert!(checked > 10, "only {checked} admitted routes were walked");
+}
+
+fn raw(
+    method: &Method,
+    uri: &str,
+    authorization: &[impl AsRef<str>],
+    session: Option<&str>,
+) -> Request<Body> {
+    let mut builder = Request::builder().method(method.clone()).uri(uri);
+    if let Some(session) = session {
+        builder = builder.header(header::COOKIE, format!("ocd_session={session}"));
+    }
+    for value in authorization {
+        builder = builder.header(header::AUTHORIZATION, value.as_ref());
+    }
+    let mut request = builder.body(Body::empty()).expect("request");
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
+    request
+}
+
+#[tokio::test]
 async fn a_policy_refusal_after_admit_leaves_a_row() {
     // The quota slot is taken before the account header is read, so the
     // refusal must be visible: otherwise a spent week of quota has no trace.

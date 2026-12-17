@@ -173,15 +173,12 @@ async fn token_seen(
     user_id: Option<i64>,
     token: &str,
 ) -> Result<Option<i64>, ApiError> {
-    sqlx::query_scalar(
-        "SELECT seen_at FROM unlock_tokens WHERE token = ? AND (? IS NULL OR user_id = ?)",
-    )
-    .bind(token)
-    .bind(user_id)
-    .bind(user_id)
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(ApiError::internal)
+    sqlx::query_scalar("SELECT seen_at FROM unlock_tokens WHERE token = ? AND user_id = ?")
+        .bind(token)
+        .bind(user_id)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(ApiError::internal)
 }
 
 pub(crate) async fn account_enabled(state: &AppState, id: &str) -> Result<bool, ApiError> {
@@ -373,9 +370,8 @@ pub async fn lock(
         .await
         .ok();
     if let Some(token) = trading_cookie(&headers) {
-        sqlx::query("DELETE FROM unlock_tokens WHERE token = ? AND (? IS NULL OR user_id = ?)")
+        sqlx::query("DELETE FROM unlock_tokens WHERE token = ? AND user_id = ?")
             .bind(token)
-            .bind(user_id)
             .bind(user_id)
             .execute(&state.pool)
             .await
@@ -493,15 +489,13 @@ pub async fn require_trading(
         }
         Err(error) => return error.into_response(),
     }
-    if let Err(error) = sqlx::query(
-        "UPDATE unlock_tokens SET seen_at = ? WHERE token = ? AND (? IS NULL OR user_id = ?)",
-    )
-    .bind(now)
-    .bind(&token)
-    .bind(auth.user_id())
-    .bind(auth.user_id())
-    .execute(&state.pool)
-    .await
+    if let Err(error) =
+        sqlx::query("UPDATE unlock_tokens SET seen_at = ? WHERE token = ? AND user_id = ?")
+            .bind(now)
+            .bind(&token)
+            .bind(auth.user_id())
+            .execute(&state.pool)
+            .await
     {
         return ApiError::internal(error).into_response();
     }

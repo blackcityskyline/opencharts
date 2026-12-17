@@ -15,7 +15,7 @@
 
 use axum::{
     extract::{MatchedPath, Path, Request, State},
-    http::{header, HeaderMap, Method, StatusCode},
+    http::{HeaderMap, Method, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
     Extension, Json,
@@ -83,13 +83,6 @@ fn unauthorized() -> ApiError {
 pub(crate) fn hash_of(token: &str) -> String {
     let digest = Sha256::digest(token.as_bytes());
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-/// `Bearer ocd_...` from the authorization header.
-fn bearer(headers: &HeaderMap) -> Option<String> {
-    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    let token = value.strip_prefix("Bearer ")?;
-    (!token.is_empty()).then(|| token.to_owned())
 }
 
 pub(crate) fn random_hex<const N: usize>() -> std::io::Result<String> {
@@ -654,7 +647,7 @@ pub(crate) async fn bearer_token(
     pool: &SqlitePool,
     headers: &HeaderMap,
 ) -> Result<Option<TokenRow>, ApiError> {
-    let Some(plaintext) = bearer(headers) else {
+    let Some(plaintext) = crate::auth::authorization_bearer(headers)? else {
         return Ok(None);
     };
     let token = lookup(pool, &hash_of(&plaintext))
@@ -690,8 +683,10 @@ async fn lookup(pool: &SqlitePool, hash: &str) -> Result<Option<TokenRow>, sqlx:
 /// route; a `trade` token additionally needs the kill switch off and a
 /// trading-enabled account in `X-OCD-Account`.
 pub async fn require(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
-    let Some(plaintext) = bearer(request.headers()) else {
-        return next.run(request).await;
+    let plaintext = match crate::auth::authorization_bearer(request.headers()) {
+        Ok(Some(plaintext)) => plaintext,
+        Ok(None) => return next.run(request).await,
+        Err(error) => return error.into_response(),
     };
     let token = match lookup(&state.pool, &hash_of(&plaintext)).await {
         Ok(Some(token)) => token,

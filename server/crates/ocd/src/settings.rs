@@ -104,6 +104,19 @@ fn conflict(ns: &str, rev: i64, doc: Option<Value>) -> Response {
         .into_response()
 }
 
+/// 70.18: the doc the 409 reports after a first-writer race. The winner row
+/// was selected right after the failed insert; if it has vanished since, that
+/// is an internal error, never a made-up rev-1 copy of the caller's document.
+fn conflict_winner(ns: &str, winner: Option<(i64, String)>) -> Result<Response, ApiError> {
+    let Some((rev, winner_doc)) = winner else {
+        return Err(ApiError::internal(
+            "the conflicting settings row vanished after the insert",
+        ));
+    };
+    let winner_doc: Value = serde_json::from_str(&winner_doc).unwrap_or(Value::Null);
+    Ok(conflict(ns, rev, Some(winner_doc)))
+}
+
 /// `GET /api/settings`: the caller's namespaces with their revisions.
 pub async fn list(
     State(state): State<AppState>,
@@ -240,10 +253,7 @@ pub async fn put(
                         .fetch_optional(&state.pool)
                         .await
                         .map_err(ApiError::internal)?;
-                        let (rev, winner_doc) = winner.unwrap_or((1, doc.clone()));
-                        let winner_doc: Value =
-                            serde_json::from_str(&winner_doc).unwrap_or(Value::Null);
-                        return Ok(conflict(&ns, rev, Some(winner_doc)));
+                        return conflict_winner(&ns, winner);
                     }
                     announce(&state, user_id, &ns, 1);
                     Ok(Json(json!({ "ns": ns, "rev": 1 })).into_response())
@@ -316,4 +326,24 @@ pub async fn delete(
     let rev = new_rev.unwrap();
     announce(&state, user_id, &ns, rev);
     Ok(Json(json!({ "ns": ns, "rev": rev, "deleted": true })).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_conflict_winner_that_vanished_is_an_internal_error() {
+        let error = conflict_winner("layout", None).expect_err("must not invent a winner");
+        let (code, _, status) = error.parts();
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(code, "internal");
+    }
+
+    #[test]
+    fn a_conflict_winner_is_reported_with_its_revision() {
+        let response = conflict_winner("layout", Some((4, "{\"a\":1}".to_owned())))
+            .expect("conflict response");
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+    }
 }

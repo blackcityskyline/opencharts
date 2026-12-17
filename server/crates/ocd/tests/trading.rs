@@ -474,3 +474,63 @@ async fn nothing_works_before_a_pin_exists() {
     assert_eq!(current["pinSet"], false);
     assert_eq!(current["unlocked"], false);
 }
+
+#[tokio::test]
+async fn a_token_with_no_owner_does_not_borrow_an_unlock_cookie() {
+    let state = state().await;
+    let session = login(&state).await;
+    assert_eq!(
+        set_pin(&state, &session, "123456").await.status(),
+        StatusCode::OK
+    );
+    let unlocked = unlock(&state, &session, "123456").await;
+    assert_eq!(unlocked.status(), StatusCode::OK);
+    let trading = cookie(&unlocked, "ocd_trading").expect("trading cookie");
+    let account = tradable_account(&state, &session).await;
+
+    let mut mint = request(
+        Method::POST,
+        "/api/api-tokens",
+        Some(json!({
+            "label": "legacy",
+            "scopes": ["read", "trade"],
+            "maxLots": 1.0,
+            "symbols": ["EURUSD"],
+            "dailyQuota": 0,
+        })),
+        Some(&session),
+    );
+    mint.headers_mut().append(
+        header::COOKIE,
+        header::HeaderValue::from_str(&format!("{COOKIE}={trading}")).expect("cookie"),
+    );
+    let minted = call(&state, mint).await;
+    let minted_status = minted.status();
+    let created = body(minted).await;
+    assert_eq!(minted_status, StatusCode::OK, "{created}");
+    let token = created["token"].as_str().expect("token").to_owned();
+    sqlx::query("UPDATE api_tokens SET user_id = NULL WHERE label = 'legacy'")
+        .execute(&state.pool)
+        .await
+        .expect("clear owner");
+
+    let mut probe = request(Method::GET, "/api/trading/state", None, None);
+    probe.headers_mut().insert(
+        header::AUTHORIZATION,
+        format!("Bearer {token}").parse().expect("header"),
+    );
+    probe.headers_mut().insert(
+        header::COOKIE,
+        format!("{COOKIE}={trading}").parse().expect("cookie"),
+    );
+    probe
+        .headers_mut()
+        .insert("x-ocd-account", account.parse().expect("account"));
+    let response = call(&state, probe).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let state_json = body(response).await;
+    assert_eq!(
+        state_json["unlocked"], false,
+        "an ownerless token borrowed another user's unlock"
+    );
+}
