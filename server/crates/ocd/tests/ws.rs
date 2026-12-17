@@ -186,6 +186,7 @@ async fn start_with(idle: Option<Duration>) -> (SocketAddr, AppState, String) {
             kind: "CURRENCY".to_owned(),
             display_name: "EUR/USD".to_owned(),
             display_precision: 5,
+            quote_currency: String::new(),
             margin_rate: 0.05,
         },
         Instrument {
@@ -193,6 +194,7 @@ async fn start_with(idle: Option<Duration>) -> (SocketAddr, AppState, String) {
             kind: "CFD".to_owned(),
             display_name: "Germany 40".to_owned(),
             display_precision: 1,
+            quote_currency: String::new(),
             margin_rate: 0.05,
         },
     ]);

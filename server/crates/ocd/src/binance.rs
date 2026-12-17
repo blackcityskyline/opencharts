@@ -176,6 +176,7 @@ fn parse_instruments(body: &str, market: BinanceMarket) -> Result<Vec<Instrument
                 .find(|filter| filter.filter_type == "PRICE_FILTER")
                 .map(|filter| decimals(&filter.tick_size))
                 .unwrap_or(8),
+            quote_currency: symbol.quote_asset,
             margin_rate: 1.0,
         })
         .collect())

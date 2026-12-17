@@ -167,6 +167,22 @@ impl Interest {
         self.bump();
     }
 
+    /// Add only what the base set lacks, and tell the stream only when
+    /// something was new. The paper desk asks on every tick for a converter
+    /// (70.16), so a repeat must not restart every subscription.
+    pub fn ensure_base(&self, instruments: impl IntoIterator<Item = String>) {
+        let mut added = false;
+        {
+            let mut inner = self.inner.lock().expect("interest lock");
+            for symbol in instruments {
+                added |= inner.base.insert(symbol.to_uppercase());
+            }
+        }
+        if added {
+            self.bump();
+        }
+    }
+
     /// Teach the set an OANDA universe. Called once at startup, so a symbol
     /// such as `DE30EUR` maps to `DE30_EUR` instead of passing through and
     /// making OANDA reject the whole stream request.
@@ -1068,6 +1084,7 @@ mod tests {
             kind: "CURRENCY".to_owned(),
             display_name: display_name.to_owned(),
             display_precision: 5,
+            quote_currency: String::new(),
             margin_rate: 0.05,
         }
     }

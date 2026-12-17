@@ -121,17 +121,18 @@ pub async fn get(
     }
     let store = BrokerStore::new(state.pool.clone());
     let cell = state.paper().broker(&store, &id).await?;
-    let (balance, equity, initial, positions): (f64, f64, f64, Vec<Position>) = {
+    let (balance, equity, initial, positions, unpriced) = {
         let broker = cell.lock().await;
-        let (balance, equity) = broker
+        let (balance, equity, unpriced) = broker
             .balance(&id)
-            .map(|reading| (reading.balance, reading.equity))
+            .map(|reading| (reading.balance, reading.equity, reading.unpriced))
             .unwrap_or_default();
         (
             balance,
             equity,
             broker.initial_balance(),
             broker.positions(&id),
+            unpriced,
         )
     };
 
@@ -156,6 +157,9 @@ pub async fn get(
         "drawdown": initial - equity,
         "positions": positions,
         "curve": curve,
+        // 70.16: a book the mark could not convert, named so the card is not
+        // read as fully priced.
+        "unpriced": unpriced,
     })))
 }
 

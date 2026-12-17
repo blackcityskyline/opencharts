@@ -19,8 +19,8 @@ use oc_core::{
 use tokio::sync::Mutex;
 
 use crate::{
-    auth::ApiError, broker::BrokerStore, journal::JournalService, now_seconds, AppState,
-    ServerEvent,
+    auth::ApiError, broker::BrokerStore, journal::JournalService, now_seconds, source::SourceId,
+    AppState, ServerEvent,
 };
 
 /// Loaded brokers, one async lock per account so two tabs cannot race a fill.
@@ -166,6 +166,20 @@ fn symbols_of(broker: &PaperBroker, account: &str) -> Vec<String> {
     symbols
 }
 
+/// Teach the broker the venue's own quote currency for every fetched OANDA
+/// instrument (70.16). The ticker suffix is a guess; `USOIL` has none.
+pub(crate) fn learn_quotes(state: &AppState, broker: &mut PaperBroker) {
+    let Some(instruments) = state.interest().cached_instruments(SourceId::Oanda) else {
+        return;
+    };
+    for instrument in instruments {
+        broker.set_quote_currency(
+            &crate::oanda::from_instrument(&instrument.name),
+            &instrument.quote_currency,
+        );
+    }
+}
+
 /// Feed the broker the live quotes of the pairs that convert its book into the
 /// account currency. The tick loop only visits symbols the book holds, so a
 /// GBPUSD quote would otherwise never reach a USD account holding EURGBP.
@@ -176,6 +190,7 @@ pub(crate) fn feed_conversions(
     account: &str,
     extra: &[String],
 ) {
+    learn_quotes(state, broker);
     let mut wanted: HashSet<String> = HashSet::new();
     for symbol in symbols_of(broker, account).iter().chain(extra.iter()) {
         wanted.extend(broker.conversion_pairs(symbol));
@@ -183,6 +198,9 @@ pub(crate) fn feed_conversions(
     if wanted.is_empty() {
         return;
     }
+    // The stream subscribes to the base set, not to the book: without this a
+    // converter no tab watches is never quoted (70.16).
+    state.interest().ensure_base(wanted.iter().cloned());
     for key in state.ticks().symbols() {
         let canonical = oc_core::costs::base_id(&key).replace('_', "");
         if !wanted.contains(&canonical) {

@@ -172,6 +172,10 @@ pub struct Instrument {
     pub display_name: String,
     #[serde(rename = "displayPrecision")]
     pub display_precision: u32,
+    /// The currency the instrument is quoted in. OANDA sends it; a symbol like
+    /// `USOIL` does not spell it (70.16).
+    #[serde(rename = "quoteCurrency", default)]
+    pub quote_currency: String,
     #[serde(
         rename = "marginRate",
         default,

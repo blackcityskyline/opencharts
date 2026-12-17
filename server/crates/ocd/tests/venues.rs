@@ -192,6 +192,7 @@ fn instrument(name: &str) -> Instrument {
         kind: "CRYPTO".to_owned(),
         display_name: name.replace("USDT", "/USDT"),
         display_precision: 2,
+        quote_currency: String::new(),
         margin_rate: 1.0,
     }
 }
@@ -290,6 +291,7 @@ async fn a_tab_on_eurusd_gets_fx_ticks_through_the_oanda_source() {
         kind: "CURRENCY".to_owned(),
         display_name: "EUR/USD".to_owned(),
         display_precision: 5,
+        quote_currency: String::new(),
         margin_rate: 0.05,
     }]);
     state.interest().set_base(["EURUSD".to_owned()]);

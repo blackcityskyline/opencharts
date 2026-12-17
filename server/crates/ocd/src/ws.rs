@@ -531,6 +531,7 @@ mod tests {
             kind: "CFD".to_owned(),
             display_name: display_name.to_owned(),
             display_precision: 1,
+            quote_currency: String::new(),
             margin_rate: 0.05,
         }
     }

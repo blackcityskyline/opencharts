@@ -199,6 +199,7 @@ async fn seeded() -> (AppState, Vec<Candle>) {
             kind: "CURRENCY".to_owned(),
             display_name: "EUR/USD".to_owned(),
             display_precision: 5,
+            quote_currency: String::new(),
             margin_rate: 0.02,
         }],
     );
@@ -283,6 +284,7 @@ async fn missing_data_is_excluded_and_counted() {
             kind: "CURRENCY".to_owned(),
             display_name: "EUR/USD".to_owned(),
             display_precision: 5,
+            quote_currency: String::new(),
             margin_rate: 0.02,
         }],
     );

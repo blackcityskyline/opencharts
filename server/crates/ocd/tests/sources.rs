@@ -972,6 +972,7 @@ async fn a_symbol_list_is_stored_and_an_unknown_name_is_refused_with_its_nearest
         kind: "FOREX".to_owned(),
         display_name: name.to_owned(),
         display_precision: 5,
+        quote_currency: String::new(),
         margin_rate: 0.0,
     };
     state.interest().set_source_instruments(

@@ -124,6 +124,7 @@ fn resolver(names: impl IntoIterator<Item = String>) -> Interest {
             display_name: from_instrument(&name),
             kind: "CURRENCY".to_owned(),
             display_precision: 5,
+            quote_currency: String::new(),
             margin_rate: 0.0,
             name,
         })

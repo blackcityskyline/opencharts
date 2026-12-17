@@ -969,6 +969,9 @@ fn balance_of(trader: &Value, margin_used: f64) -> Option<Balance> {
         equity: balance,
         margin_used,
         free_margin: balance - margin_used,
+        // The venue's book is not in the paper broker's map: every position
+        // here is valued in the account's own currency.
+        unpriced: Vec::new(),
     })
 }
 

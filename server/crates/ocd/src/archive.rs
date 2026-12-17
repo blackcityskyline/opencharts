@@ -1912,6 +1912,7 @@ mod backfill_tests {
                 kind: "CRYPTO".to_owned(),
                 display_name: name.to_owned(),
                 display_precision: precision,
+                quote_currency: String::new(),
                 margin_rate: 1.0,
             }
         }
@@ -1975,6 +1976,7 @@ mod backfill_tests {
                     kind: "CURRENCY".to_owned(),
                     display_name: "EUR/USD".to_owned(),
                     display_precision: 5,
+                    quote_currency: String::new(),
                     margin_rate: 0.05,
                 },
                 Instrument {
@@ -1982,6 +1984,7 @@ mod backfill_tests {
                     kind: "CFD".to_owned(),
                     display_name: "US NAS 100".to_owned(),
                     display_precision: 1,
+                    quote_currency: String::new(),
                     margin_rate: 0.05,
                 },
             ],
@@ -2284,6 +2287,7 @@ mod backfill_tests {
                 kind: "CRYPTO".to_owned(),
                 display_name: name.to_owned(),
                 display_precision: 2,
+                quote_currency: String::new(),
                 margin_rate: 1.0,
             }
         }

@@ -747,6 +747,26 @@ async fn an_off_grid_modify_is_refused() {
         .expect("order")
         .to_owned();
 
+    // Drop the grid the place route persisted, and the live cell with it: only
+    // the modify route can supply the spec now, so a missing gate is visible.
+    state.paper().forget(&paper).await;
+    let stored: String = sqlx::query_scalar("SELECT state FROM paper_broker WHERE id = ?")
+        .bind(&paper)
+        .fetch_one(&state.pool)
+        .await
+        .expect("stored broker");
+    let mut stored: Value = serde_json::from_str(&stored).expect("broker json");
+    stored
+        .as_object_mut()
+        .expect("broker object")
+        .remove("exec_specs");
+    sqlx::query("UPDATE paper_broker SET state = ? WHERE id = ?")
+        .bind(stored.to_string())
+        .bind(&paper)
+        .execute(&state.pool)
+        .await
+        .expect("store the broker without a spec");
+
     let patched = call(&state, {
         let mut req = request(
             Method::PATCH,

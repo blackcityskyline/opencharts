@@ -522,6 +522,7 @@ mod tests {
             kind: "CURRENCY".to_owned(),
             display_name: name.replace('_', "/"),
             display_precision: 5,
+            quote_currency: String::new(),
             margin_rate: 0.05,
         }
     }

@@ -289,6 +289,7 @@ async fn fixture() -> (AppState, PathBuf) {
             kind: "CURRENCY".to_owned(),
             display_name: "EUR/USD".to_owned(),
             display_precision: 5,
+            quote_currency: "USD".to_owned(),
             margin_rate: 0.02,
         }],
     );

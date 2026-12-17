@@ -457,6 +457,11 @@ export function LabPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }) {
                       : "swap: not charged"}
                 </span>
                 {" · "}conversion: live cross
+                {detail.unpriced && detail.unpriced.length > 0 ? (
+                  <span data-unpriced className="text-amber-500">
+                    {" · "}unpriced: {detail.unpriced.join(", ")}
+                  </span>
+                ) : null}
                 {" · "}
                 {detail.account.leverage > 0
                   ? `margin: ${detail.account.leverage}x`

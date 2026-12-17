@@ -94,6 +94,7 @@ interface Row {
   openPositions?: number;
   positions?: unknown[];
   curve?: unknown[];
+  unpriced?: string[];
 }
 
 interface Recorded {
@@ -148,6 +149,7 @@ function install(current: { rows: Row[] }): Recorded[] {
           initialBalance: 10_000,
           drawdown: 10_000 - (row?.equity ?? 10_000),
           positions: row?.positions ?? [],
+          unpriced: row?.unpriced ?? [],
           curve: row?.curve ?? [
             { ts: 1, period: 0, kind: "deposit", balance: 10_000, equity: 10_000 },
           ],
@@ -187,8 +189,10 @@ it("shows the account, its curve, drawdown, stats and the swap note", async () =
   install({
     rows: [
       {
+        account: account("a1", "London breakout"),
         equity: 10_090,
         positions: [{ id: "p1", symbol: "EURUSD", side: "buy", lots: 1, entry: 1.101 }],
+        unpriced: ["EURGBP"],
         curve: [
           { ts: 1, period: 0, kind: "fill", balance: 10_000, equity: 10_000 },
           { ts: 2, period: 0, kind: "sample", balance: 10_000, equity: 10_090 },
@@ -200,13 +204,14 @@ it("shows the account, its curve, drawdown, stats and the swap note", async () =
 
   expect((await screen.findAllByText("London breakout")).length).toBeGreaterThan(0);
   expect(screen.getAllByText(/DD/).length).toBeGreaterThan(0);
-  expect(await screen.findByText("EURUSD")).toBeTruthy();
+  expect((await screen.findAllByText("EURUSD")).length).toBeGreaterThan(0);
   // 52.7: a result must never read as swap-inclusive.
   expect(screen.getByText("swap: not charged")).toBeTruthy();
   // 70.16: the card names every cost feature that is on.
   const features = container.querySelector("[data-cost-features]")!;
   expect(features.textContent).toContain("conversion: live cross");
   expect(features.textContent).toContain("margin: 30x");
+  expect(features.textContent).toContain("unpriced: EURGBP");
   expect(container.querySelectorAll("polyline").length).toBeGreaterThan(0);
   await waitFor(() => expect(screen.getByText("66.7%")).toBeTruthy());
 });

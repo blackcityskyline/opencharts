@@ -32,6 +32,7 @@ fn instruments() -> Vec<Instrument> {
             kind: "CURRENCY".to_owned(),
             display_name: (*display).to_owned(),
             display_precision: *precision,
+            quote_currency: String::new(),
             margin_rate: 0.02,
         })
         .collect()

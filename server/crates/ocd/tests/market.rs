@@ -105,6 +105,7 @@ fn learn(state: &AppState) {
         kind: "CURRENCY".to_owned(),
         display_name: "EUR/USD".to_owned(),
         display_precision: 5,
+        quote_currency: String::new(),
         margin_rate: 0.05,
     }]);
 }
@@ -115,6 +116,7 @@ fn crypto(name: &str) -> Instrument {
         kind: "CRYPTO".to_owned(),
         display_name: name.to_owned(),
         display_precision: 2,
+        quote_currency: String::new(),
         margin_rate: 1.0,
     }
 }
@@ -267,6 +269,7 @@ async fn a_tracked_symbol_is_resolved_through_the_instrument_list() {
         kind: "CFD".to_owned(),
         display_name: "West Texas Oil".to_owned(),
         display_precision: 2,
+        quote_currency: String::new(),
         margin_rate: 0.1,
     }]);
     state.interest().set_base(["WTICOUSD".to_owned()]);

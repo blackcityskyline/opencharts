@@ -295,6 +295,11 @@ pub struct Balance {
     pub equity: f64,
     pub margin_used: f64,
     pub free_margin: f64,
+    /// Positions the last mark could not convert into the account currency,
+    /// so the equity above is missing their P&L (70.16). Named, not silently
+    /// flat.
+    #[serde(default)]
+    pub unpriced: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -524,6 +529,10 @@ pub struct PaperBroker {
     /// symbol → units of the account's currency per quote unit (56.6).
     #[serde(default)]
     conversions: HashMap<String, f64>,
+    /// symbol → the currency the venue quotes it in, learned from the
+    /// instrument list (70.16). Empty falls back to the ticker's suffix.
+    #[serde(default)]
+    quote_currencies: HashMap<String, String>,
     /// Account leverage; zero means margin is not checked.
     #[serde(default)]
     leverage: f64,
@@ -563,6 +572,7 @@ impl PaperBroker {
                 equity: balance,
                 margin_used: 0.0,
                 free_margin: balance,
+                unpriced: Vec::new(),
             },
             initial_balance: balance,
             orders: Vec::new(),
@@ -574,6 +584,7 @@ impl PaperBroker {
             specs: HashMap::new(),
             exec_specs: HashMap::new(),
             conversions: HashMap::new(),
+            quote_currencies: HashMap::new(),
             leverage: 0.0,
             deals: Vec::new(),
             now: 0,
@@ -671,10 +682,26 @@ impl PaperBroker {
         &self.account.currency
     }
 
+    /// The venue's own quote currency for `symbol` (70.16). The symbol's
+    /// ticker is only the fallback: `USOIL` and `NATGAS` do not spell theirs.
+    pub fn set_quote_currency(&mut self, symbol: &str, currency: &str) {
+        if !currency.is_empty() {
+            self.quote_currencies
+                .insert(symbol.to_owned(), currency.to_ascii_uppercase());
+        }
+    }
+
+    fn quote_of(&self, symbol: &str) -> Option<String> {
+        self.quote_currencies
+            .get(symbol)
+            .cloned()
+            .or_else(|| crate::costs::quoted_in(symbol))
+    }
+
     /// The canonical pairs that convert `symbol`'s quote into the account's
     /// currency, direct first. Empty when the quote already is the account's.
     pub fn conversion_pairs(&self, symbol: &str) -> Vec<String> {
-        let Some(quote) = crate::costs::quoted_in(symbol) else {
+        let Some(quote) = self.quote_of(symbol) else {
             return Vec::new();
         };
         let account = self.account.currency.as_str();
@@ -691,7 +718,7 @@ impl PaperBroker {
         if let Some(rate) = self.conversions.get(symbol) {
             return Ok(*rate);
         }
-        let Some(quote) = crate::costs::quoted_in(symbol) else {
+        let Some(quote) = self.quote_of(symbol) else {
             return Err(format!("conversion: {symbol} has no quote currency"));
         };
         let account = self.account.currency.as_str();
@@ -700,7 +727,10 @@ impl PaperBroker {
         }
         let direct = format!("{quote}{account}");
         if let Some(rate) = self.mid_of(&direct) {
-            return Ok(rate);
+            // A zero or crossed converter is missing data, not a free rate.
+            if rate > 0.0 {
+                return Ok(rate);
+            }
         }
         let inverse = format!("{account}{quote}");
         if let Some(rate) = self.mid_of(&inverse) {
@@ -725,6 +755,21 @@ impl PaperBroker {
         };
     }
 
+    /// The symbols whose mark has no converting rate, so `equity` skips their
+    /// P&L. `balance` names them to the card and the margin check refuses a new
+    /// order while they exist (70.16).
+    pub fn unpriced(&self) -> Vec<String> {
+        let mut missing: Vec<String> = self
+            .positions
+            .iter()
+            .filter(|position| self.conversion(&position.symbol).is_err())
+            .map(|position| position.symbol.clone())
+            .collect();
+        missing.sort();
+        missing.dedup();
+        missing
+    }
+
     /// The rate, or zero when the converting pair has no quote: a mark that
     /// cannot be valued stays flat rather than inventing a 1.0 rate. Order,
     /// modify and close refuse by name before they reach this.
@@ -740,19 +785,32 @@ impl PaperBroker {
             .unwrap_or(1.0)
     }
 
-    /// Margin the open book occupies at its entries; zero without leverage.
+    /// Margin the book occupies: open positions at their entries plus working
+    /// orders at their own price, so a ladder cannot all fill on one tick with
+    /// each rung passing the check alone (70.16). Zero without leverage.
     fn margin_used_now(&self) -> f64 {
         if self.leverage <= 0.0 {
             return 0.0;
         }
-        self.positions
+        let held = self.positions.iter().map(|position| {
+            position.lots * self.contract_size(&position.symbol) * position.entry / self.leverage
+                * self.conversion_of(&position.symbol)
+        });
+        let reserved = self
+            .orders
             .iter()
-            .map(|position| {
-                position.lots * self.contract_size(&position.symbol) * position.entry
-                    / self.leverage
-                    * self.conversion_of(&position.symbol)
-            })
-            .sum()
+            .filter(|order| order.status == OrderStatus::Working)
+            .filter_map(|order| {
+                let price = order.price.or_else(|| {
+                    self.quote(&order.symbol)
+                        .map(|(bid, ask)| match order.side {
+                            Side::Buy => ask,
+                            Side::Sell => bid,
+                        })
+                })?;
+                Some(self.margin_for(&order.symbol, order.lots, price))
+            });
+        held.chain(reserved).sum()
     }
 
     /// Free margin a new order needs, checked at placement, not at fill: a
@@ -937,6 +995,12 @@ impl PaperBroker {
             .iter()
             .enumerate()
             .filter_map(|(index, position)| {
+                // A stop the book cannot value stays open and is named in
+                // `Balance.unpriced`; closing it would book a zero P&L and
+                // still charge the costs (70.16).
+                if self.conversion(&position.symbol).is_err() {
+                    return None;
+                }
                 // The same costed quote as the working-order path, so the two
                 // stop paths cannot disagree about the level that was reached.
                 let (bid, ask) = self.costed_quote(&position.symbol)?;
@@ -1032,6 +1096,11 @@ impl PaperBroker {
             (OrderType::Stop, Side::Sell) => bid <= wanted,
             _ => false,
         };
+        if reached && self.conversion(&order.symbol).is_err() {
+            // The converter vanished while the order rested: leave it working
+            // rather than fill at an unvalued rate.
+            return None;
+        }
         // A stop is a market order once reached, so it slips; a limit fills at
         // its price or better and never slips.
         reached.then(|| match order.kind {
@@ -1287,9 +1356,27 @@ impl PaperBroker {
         if self.leverage <= 0.0 {
             return Ok(());
         }
+        if let Some(missing) = self.unpriced().first() {
+            return Err(format!(
+                "margin: the book cannot convert {missing}, free margin is unknown"
+            ));
+        }
         if !self.exec_specs.contains_key(symbol) {
             return Err(format!("margin: no execution spec for {symbol}"));
         }
+        // Netting a position releases its margin; charging the closing order
+        // as if it opened a new one would lock the trader in.
+        let lots = if self.account.mode == AccountingMode::Netting {
+            let held: f64 = self
+                .positions
+                .iter()
+                .filter(|position| position.symbol == symbol && position.side != side)
+                .map(|position| position.lots)
+                .sum();
+            (lots - held).max(0.0)
+        } else {
+            lots
+        };
         let price = price.or_else(|| {
             self.costed_quote(symbol).map(|(bid, ask)| match side {
                 Side::Buy => ask,
@@ -1336,6 +1423,7 @@ impl BrokerAdapter for PaperBroker {
             balance.equity = equity;
             balance.margin_used = self.margin_used_now();
             balance.free_margin = equity - balance.margin_used;
+            balance.unpriced = self.unpriced();
             balance
         })
     }
@@ -2452,6 +2540,215 @@ mod tests {
         inverse.on_tick("GBPUSD", 1.25, 1.2502);
         // EURUSD's quote is USD; for a GBP account one USD is 1/1.2501 GBP.
         assert!((inverse.conversion("EURUSD").expect("inverse") - 1.0 / 1.2501).abs() < 1e-9);
+    }
+
+    /// 70.16: the venue's quote currency beats the ticker suffix, so `USOIL`
+    /// and `NATGAS` quote in USD without inventing a pair.
+    #[test]
+    fn the_venues_quote_currency_is_used_before_the_suffix() {
+        let mut broker = PaperBroker::hedging("demo", "Demo", 10_000.0);
+        broker.set_quote_currency("USOIL", "USD");
+        assert!(broker.conversion_pairs("USOIL").is_empty());
+        assert_eq!(broker.conversion("USOIL").expect("account currency"), 1.0);
+        // Without the venue's field the ticker cannot tell.
+        assert!(broker.conversion("NATGAS").is_err());
+        // A zero converter is missing data, not a free rate.
+        broker.on_tick("GBPUSD", 0.0, 0.0);
+        assert!(broker.conversion("EURGBP").is_err());
+    }
+
+    /// 70.16: a working order reserves margin, so a ladder cannot all fill on
+    /// one tick with each rung passing the check alone.
+    #[test]
+    fn a_working_order_reserves_margin() {
+        let mut broker = PaperBroker::hedging("demo", "Demo", 10_000.0);
+        broker.set_leverage(10.0);
+        broker.set_execution_spec(
+            "EURUSD",
+            ExecutionSpec {
+                tick_size: 0.0001,
+                tick_value: 10.0,
+                contract_size: 100_000.0,
+                lot_step: 0.01,
+                min_lot: 0.01,
+                max_lot: 100.0,
+            },
+        );
+        broker.on_tick("EURUSD", 1.1, 1.1002);
+        let rung = |lots: f64| OrderIntent {
+            symbol: "EURUSD".into(),
+            side: Side::Buy,
+            kind: OrderType::Limit,
+            lots,
+            price: Some(1.09),
+            stop: None,
+            take: None,
+        };
+        broker
+            .place("demo", &rung(0.5), "rung-1")
+            .expect("first rung");
+        // 0.5 lots at 1.09 is $5,450 of the $10,000; a second rung does not fit.
+        let error = broker
+            .place("demo", &rung(0.5), "rung-2")
+            .expect_err("the first rung reserved the margin");
+        assert!(
+            matches!(error, BrokerError::Rejected(ref reason) if reason.contains("margin")),
+            "{error:?}"
+        );
+    }
+
+    /// 70.16: closing a netting position releases its margin instead of being
+    /// charged as a new one, which would lock the trader in.
+    #[test]
+    fn netting_a_position_releases_its_margin() {
+        let mut broker = PaperBroker::netting("demo", "Demo", 12_000.0);
+        broker.set_leverage(10.0);
+        broker.set_symbol_spec(
+            "EURUSD",
+            SymbolSpec {
+                tick_size: 0.0001,
+                tick_value: 10.0,
+                contract_size: 100_000.0,
+                swap: None,
+            },
+        );
+        broker.set_execution_spec(
+            "EURUSD",
+            ExecutionSpec {
+                tick_size: 0.0001,
+                tick_value: 10.0,
+                contract_size: 100_000.0,
+                lot_step: 0.01,
+                min_lot: 0.01,
+                max_lot: 100.0,
+            },
+        );
+        broker.on_tick("EURUSD", 1.1, 1.1002);
+        buy(&mut broker, "EURUSD", 1.0, None, "open");
+        // 1 lot uses $11,000 of $12,000; the closing sell must not need more.
+        sell(&mut broker, "EURUSD", 1.0, "close");
+        assert!(broker.positions("demo").is_empty());
+    }
+
+    /// 70.16: a position the mark cannot convert is named on the balance and
+    /// blocks new risk; it is never booked flat as if the rate were 1.0.
+    #[test]
+    fn a_book_the_mark_cannot_convert_is_named() {
+        let mut broker = PaperBroker::hedging("demo", "Demo", 20_000.0);
+        broker.set_leverage(10.0);
+        broker.set_symbol_spec(
+            "EURGBP",
+            SymbolSpec {
+                tick_size: 0.0001,
+                tick_value: 10.0,
+                contract_size: 100_000.0,
+                swap: None,
+            },
+        );
+        broker.set_execution_spec(
+            "EURUSD",
+            ExecutionSpec {
+                tick_size: 0.0001,
+                tick_value: 10.0,
+                contract_size: 100_000.0,
+                lot_step: 0.01,
+                min_lot: 0.01,
+                max_lot: 100.0,
+            },
+        );
+        broker.set_execution_spec(
+            "EURGBP",
+            ExecutionSpec {
+                tick_size: 0.0001,
+                tick_value: 10.0,
+                contract_size: 100_000.0,
+                lot_step: 0.01,
+                min_lot: 0.01,
+                max_lot: 100.0,
+            },
+        );
+        broker.set_conversion("EURGBP", 1.25);
+        broker.on_tick("EURGBP", 0.85, 0.8502);
+        buy(&mut broker, "EURGBP", 1.0, None, "gbp");
+        broker.on_tick("EURUSD", 1.1, 1.1002);
+        // The test's own override was the only rate; the live pair is gone.
+        broker.conversions.clear();
+        let balance = broker.balance("demo").expect("balance");
+        assert_eq!(balance.unpriced, vec!["EURGBP".to_owned()]);
+        let error = broker
+            .place("demo", &market(Side::Buy, 0.1), "new-risk")
+            .expect_err("the book is not priced");
+        assert!(
+            matches!(error, BrokerError::Rejected(ref reason)
+                if reason.contains("cannot convert EURGBP")),
+            "{error:?}"
+        );
+    }
+
+    /// 70.16: a stop the book cannot value stays open instead of closing at a
+    /// zero P&L and still charging the costs.
+    #[test]
+    fn a_stop_waits_while_the_book_cannot_convert() {
+        let mut broker = PaperBroker::hedging("demo", "Demo", 10_000.0);
+        broker.set_symbol_spec(
+            "EURGBP",
+            SymbolSpec {
+                tick_size: 0.0001,
+                tick_value: 10.0,
+                contract_size: 100_000.0,
+                swap: None,
+            },
+        );
+        broker.set_conversion("EURGBP", 1.25);
+        broker.on_tick("EURGBP", 0.85, 0.8502);
+        buy(&mut broker, "EURGBP", 1.0, Some(0.849), "stop");
+        broker.conversions.clear();
+        broker.on_tick("EURGBP", 0.84, 0.8402);
+        assert_eq!(broker.positions("demo").len(), 1);
+        assert!(
+            !broker
+                .events()
+                .iter()
+                .any(|event| matches!(event, BrokerEvent::Closed { .. })),
+            "a stop with no conversion must not book a close"
+        );
+    }
+
+    /// 70.16: a working order whose converter vanished stays working instead
+    /// of filling at an unvalued rate.
+    #[test]
+    fn a_working_order_waits_for_its_converter() {
+        let mut broker = PaperBroker::hedging("demo", "Demo", 10_000.0);
+        broker.set_symbol_spec(
+            "EURGBP",
+            SymbolSpec {
+                tick_size: 0.0001,
+                tick_value: 10.0,
+                contract_size: 100_000.0,
+                swap: None,
+            },
+        );
+        broker.set_conversion("EURGBP", 1.25);
+        broker.on_tick("EURGBP", 0.85, 0.8502);
+        broker
+            .place(
+                "demo",
+                &OrderIntent {
+                    symbol: "EURGBP".into(),
+                    side: Side::Buy,
+                    kind: OrderType::Limit,
+                    lots: 1.0,
+                    price: Some(0.84),
+                    stop: None,
+                    take: None,
+                },
+                "resting",
+            )
+            .expect("order");
+        broker.conversions.clear();
+        broker.on_tick("EURGBP", 0.835, 0.8352);
+        assert!(broker.positions("demo").is_empty());
+        assert_eq!(broker.orders("demo")[0].status, OrderStatus::Working);
     }
 
     /// 70.16 (finding 13): a take gapped through fills at its own limit, not

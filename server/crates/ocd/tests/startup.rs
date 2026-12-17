@@ -46,6 +46,7 @@ fn instrument(name: &str, kind: &str) -> Instrument {
         kind: kind.to_owned(),
         display_name: name.replace('_', "/"),
         display_precision: 5,
+        quote_currency: String::new(),
         margin_rate: 0.05,
     }
 }

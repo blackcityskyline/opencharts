@@ -186,6 +186,7 @@ fn parse_page(body: &str, market: BybitMarket) -> Result<(Vec<Instrument>, Strin
             kind: "CRYPTO".to_owned(),
             display_name: format!("{}/{}", instrument.base_coin, instrument.quote_coin),
             display_precision: decimals(&instrument.price_filter.tick_size),
+            quote_currency: instrument.quote_coin,
             margin_rate: 1.0,
         })
         .collect();

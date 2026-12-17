@@ -254,6 +254,7 @@ async fn a_crossing_notifies_with_the_built_rounded_text() {
         kind: "CURRENCY".to_owned(),
         display_name: "EUR/USD".to_owned(),
         display_precision: 5,
+        quote_currency: "USD".to_owned(),
         margin_rate: 0.05,
     }]);
     // A drawing with no `alertMessage`: the notifier must build the text.

@@ -298,6 +298,7 @@ async fn bybit_state(names: &[&str], base: &str) -> AppState {
             kind: "CRYPTO".to_owned(),
             display_name: (*name).to_owned(),
             display_precision: 2,
+            quote_currency: String::new(),
             margin_rate: 1.0,
         })
         .collect();

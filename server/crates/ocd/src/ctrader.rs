@@ -996,6 +996,7 @@ pub fn instrument_of(info: &SymbolInfo) -> Instrument {
         kind: category_of(&info.native()).to_owned(),
         display_name: info.name.clone(),
         display_precision: info.digits,
+        quote_currency: String::new(),
         margin_rate: 0.0,
     }
 }

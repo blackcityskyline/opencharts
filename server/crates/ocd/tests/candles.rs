@@ -56,6 +56,7 @@ async fn the_backfill_waits_for_the_instrument_list() {
         kind: "CFD".to_owned(),
         display_name: "West Texas Oil".to_owned(),
         display_precision: 2,
+        quote_currency: String::new(),
         margin_rate: 0.1,
     }]);
 

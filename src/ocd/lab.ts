@@ -85,6 +85,8 @@ export interface LabDetail {
   drawdown: number;
   positions: LabPosition[];
   curve: LabEquityPoint[];
+  /** Symbols the mark could not convert (70.16); empty when the book is priced. */
+  unpriced?: string[];
 }
 
 async function get<T>(path: string, baseUrl: string): Promise<T> {
