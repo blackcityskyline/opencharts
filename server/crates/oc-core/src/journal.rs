@@ -536,10 +536,7 @@ mod tests {
                                 let exit_notional: f64 = fills
                                     .iter()
                                     .filter(|fill| {
-                                        matches!(
-                                            fill.kind,
-                                            FillKind::Partial | FillKind::Exit
-                                        )
+                                        matches!(fill.kind, FillKind::Partial | FillKind::Exit)
                                     })
                                     .map(|fill| fill.price * fill.lots)
                                     .sum();
@@ -549,8 +546,7 @@ mod tests {
                                 } / spec.tick_size
                                     * spec.tick_value;
                                 assert!(
-                                    (built.gross - expected).abs()
-                                        < 1e-6 * expected.abs().max(1.0),
+                                    (built.gross - expected).abs() < 1e-6 * expected.abs().max(1.0),
                                     "{side:?} entry {entry_ticks} partial {partial:?} add \
                                      {add:?} exit {exit_ticks}: gross {} expected {expected}",
                                     built.gross
