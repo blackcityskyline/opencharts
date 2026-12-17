@@ -652,7 +652,7 @@ async fn the_exemption_follows_the_adapter_not_the_label() {
 /// pair, and a missing converter is a named refusal, never a 1.0 rate.
 #[tokio::test]
 async fn a_cross_pair_is_refused_without_its_converter_and_valued_with_it() {
-    let state = state().await;
+    let state = state().await.with_clock(1_000);
     let session = login(&state).await;
     let paper = create_paper(&state, &session).await;
     quote(&state, "EURGBP", 0.8600, 0.8602);
@@ -877,7 +877,7 @@ async fn position_id(state: &AppState, token: &str, account: &str) -> String {
 /// fresh tick restores the rate and the close books it.
 #[tokio::test]
 async fn a_stale_converter_refuses_the_close_and_a_fresh_one_values_it() {
-    let state = state().await;
+    let state = state().await.with_clock(1_000);
     let session = login(&state).await;
     let paper = create_paper(&state, &session).await;
     quote_at(&state, "EURGBP", 0.8600, 0.8602, 1_000);
@@ -894,6 +894,7 @@ async fn a_stale_converter_refuses_the_close_and_a_fresh_one_values_it() {
     // the converter is older than 120 s and the close must be refused.
     quote_at(&state, "EURGBP", 0.8650, 0.8652, 2_000);
     ocd::paper::tick(&state, "EURGBP", 0.8650, 0.8652, 2_000).await;
+    state.set_clock(2_000);
     let refused = close_position(&state, &session, &paper, &position).await;
     assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
     let payload = body(refused).await;
@@ -985,7 +986,7 @@ async fn a_dead_converter_feed_goes_stale_without_a_tick() {
 #[tokio::test]
 async fn a_closed_cross_trade_net_uses_the_converter_at_close() {
     for close_rate in [1.25_f64, 1.31_f64] {
-        let state = state().await;
+        let state = state().await.with_clock(1_000);
         let session = login(&state).await;
         let paper = create_paper(&state, &session).await;
         quote_at(&state, "EURGBP", 0.8600, 0.8602, 1_000);
@@ -1001,6 +1002,7 @@ async fn a_closed_cross_trade_net_uses_the_converter_at_close() {
         quote_at(&state, "EURGBP", 0.8650, 0.8652, 2_000);
         quote_at(&state, "GBPUSD", close_rate, close_rate + 0.0002, 2_000);
         ocd::paper::tick(&state, "EURGBP", 0.8650, 0.8652, 2_000).await;
+        state.set_clock(2_000);
         let closed = close_position(&state, &session, &paper, &position).await;
         assert_eq!(closed.status(), StatusCode::OK);
 
