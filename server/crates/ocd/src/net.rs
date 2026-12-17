@@ -619,6 +619,14 @@ pub fn reason(failure: Failure) -> String {
     failure.message
 }
 
+/// The factory's client for a unit test that needs a failed request without a
+/// configured route; kept here because 66.2 allows `reqwest::Client` only in
+/// this file.
+#[cfg(test)]
+pub(crate) fn test_client() -> reqwest::Client {
+    reqwest::Client::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

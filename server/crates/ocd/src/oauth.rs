@@ -393,7 +393,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_token_request_logs_no_secret() {
         let url = "http://127.0.0.1:1/token?client_secret=super-secret-value&code=abc";
-        let error = reqwest::Client::new()
+        let error = crate::net::test_client()
             .get(url)
             .send()
             .await
