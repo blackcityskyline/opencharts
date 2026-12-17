@@ -801,6 +801,7 @@ impl BrokerAdapter for CtraderBroker {
             } else {
                 CloseReason::Partial
             },
+            gross: None,
             commission,
             swap,
             costs_unknown,

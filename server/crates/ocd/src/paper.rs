@@ -207,7 +207,7 @@ pub(crate) fn feed_conversions(
             continue;
         }
         if let Some(quote) = state.ticks().latest(&key) {
-            broker.on_tick(&key, quote.bid, quote.ask);
+            broker.on_tick_at(&key, quote.bid, quote.ask, quote.ts);
         }
     }
 }

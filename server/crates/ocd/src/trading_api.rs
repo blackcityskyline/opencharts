@@ -441,6 +441,7 @@ pub(crate) async fn submit(
                 lot_step: rules.lot_step,
                 min_lot: rules.min_lot,
                 max_lot: rules.max_lot,
+                min_stop: rules.min_stop,
             },
         );
         // 70.16: the converter may not be in this book, so its live quote is
@@ -681,22 +682,24 @@ pub async fn modify(
             enforce(policy, symbol, body.lots.unwrap_or(0.0))?;
             // 70.16: `modify` gets the same spec, grid and margin gate as
             // `place`, so a size or price the venue would refuse is refused
-            // here too.
-            if let Some(spec) = crate::paper::symbol_spec(&state, symbol) {
-                let rules = crate::paper::lot_rules(&state, symbol);
-                broker.set_symbol_spec(symbol, spec);
-                broker.set_execution_spec(
-                    symbol,
-                    oc_core::broker::ExecutionSpec {
-                        tick_size: spec.tick_size,
-                        tick_value: spec.tick_value,
-                        contract_size: spec.contract_size,
-                        lot_step: rules.lot_step,
-                        min_lot: rules.min_lot,
-                        max_lot: rules.max_lot,
-                    },
-                );
-            }
+            // here too. 70.20: a missing spec is the same named refusal as
+            // `place`, never a skipped gate.
+            let spec = crate::paper::symbol_spec(&state, symbol)
+                .ok_or_else(|| bad(format!("no contract spec for {symbol}")))?;
+            let rules = crate::paper::lot_rules(&state, symbol);
+            broker.set_symbol_spec(symbol, spec);
+            broker.set_execution_spec(
+                symbol,
+                oc_core::broker::ExecutionSpec {
+                    tick_size: spec.tick_size,
+                    tick_value: spec.tick_value,
+                    contract_size: spec.contract_size,
+                    lot_step: rules.lot_step,
+                    min_lot: rules.min_lot,
+                    max_lot: rules.max_lot,
+                    min_stop: rules.min_stop,
+                },
+            );
             broker.set_leverage(lab.leverage);
             crate::paper::feed_conversions(&state, &mut broker, &account, &[symbol.clone()]);
         }

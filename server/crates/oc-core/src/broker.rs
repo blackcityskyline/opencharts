@@ -213,6 +213,8 @@ pub struct ExecutionSpec {
     pub lot_step: f64,
     pub min_lot: f64,
     pub max_lot: f64,
+    /// The closest a stop or take may sit to the order price or entry.
+    pub min_stop: f64,
 }
 
 impl Default for ExecutionSpec {
@@ -224,6 +226,7 @@ impl Default for ExecutionSpec {
             lot_step: 0.0,
             min_lot: 0.0,
             max_lot: f64::MAX,
+            min_stop: 0.0,
         }
     }
 }
@@ -438,6 +441,10 @@ pub enum BrokerEvent {
         price: f64,
         lots: f64,
         reason: CloseReason,
+        /// The venue's own gross for this close, in the account's currency
+        /// (70.20). `None` lets the journal derive it from the fills.
+        #[serde(default)]
+        gross: Option<f64>,
         /// The cost of this execution: positive, as `Deal.commission`.
         #[serde(default)]
         commission: f64,
@@ -503,6 +510,10 @@ pub trait BrokerAdapter {
     fn on_tick(&mut self, symbol: &str, bid: f64, ask: f64);
 }
 
+fn default_conversion_ttl() -> i64 {
+    120
+}
+
 /// In-memory broker that fills on the tick bus. State serialises to JSON, so
 /// `ocd` can keep it in sqlite and survive a restart.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -517,6 +528,13 @@ pub struct PaperBroker {
     seen: HashMap<String, String>,
     /// symbol → (bid, ask).
     quotes: HashMap<String, (f64, f64)>,
+    /// symbol → the timestamp the quote arrived at (70.20).
+    #[serde(default)]
+    quote_times: HashMap<String, i64>,
+    /// How old a converter quote may be before a cross pair is unpriced
+    /// (70.20); a weekend close is never stale.
+    #[serde(default = "default_conversion_ttl")]
+    conversion_ttl: i64,
     /// What a fill costs (52.3); the default is a free, frictionless fill.
     #[serde(default)]
     costs: CostModel,
@@ -580,6 +598,8 @@ impl PaperBroker {
             events: Vec::new(),
             seen: HashMap::new(),
             quotes: HashMap::new(),
+            quote_times: HashMap::new(),
+            conversion_ttl: 120,
             costs: CostModel::default(),
             specs: HashMap::new(),
             exec_specs: HashMap::new(),
@@ -711,6 +731,27 @@ impl PaperBroker {
         vec![format!("{quote}{account}"), format!("{account}{quote}")]
     }
 
+    /// How long a converter quote stays fresh while the market is open.
+    pub fn set_conversion_ttl(&mut self, seconds: i64) {
+        self.conversion_ttl = seconds.max(0);
+    }
+
+    /// Whether the quote of `symbol` may still value a cross pair. A weekend
+    /// close is held, so an old quote is not stale then; an untimed quote
+    /// written by an older state is stale.
+    fn quote_is_fresh(&self, symbol: &str) -> bool {
+        let weekend = Utc
+            .timestamp_opt(self.now, 0)
+            .single()
+            .is_some_and(|at| matches!(at.weekday(), Weekday::Sat | Weekday::Sun));
+        if weekend {
+            return true;
+        }
+        self.quote_times
+            .get(symbol)
+            .is_some_and(|ts| self.now.saturating_sub(*ts) <= self.conversion_ttl)
+    }
+
     /// The rate that turns `symbol`'s quote-currency P&L into the account's
     /// currency. `set_conversion` wins; otherwise the live quote of the
     /// converting pair does. A missing pair is a named refusal, never 1.0.
@@ -738,12 +779,13 @@ impl PaperBroker {
                 return Ok(1.0 / rate);
             }
         }
-        Err(format!("conversion: no quote for {direct}"))
+        Err(format!("conversion: no fresh quote for {direct}"))
     }
 
     fn mid_of(&self, pair: &str) -> Option<f64> {
         self.quotes.iter().find_map(|(symbol, quote)| {
-            (canonical_pair(symbol) == pair).then(|| (quote.0 + quote.1) / 2.0)
+            (canonical_pair(symbol) == pair && self.quote_is_fresh(symbol))
+                .then(|| (quote.0 + quote.1) / 2.0)
         })
     }
 
@@ -977,6 +1019,7 @@ impl PaperBroker {
             price,
             lots: position.lots,
             reason: CloseReason::Full,
+            gross,
             commission: self.costs.commission(position.lots),
             swap,
             costs_unknown: false,
@@ -1259,6 +1302,7 @@ impl PaperBroker {
             price,
             lots: closed,
             reason,
+            gross,
             commission: self.costs.commission(closed),
             swap,
             costs_unknown: false,
@@ -1390,6 +1434,65 @@ impl PaperBroker {
         let free = self.equity() - self.margin_used_now();
         if required > free + 1e-9 {
             return Err(format!("margin: {required} needed, {free} free"));
+        }
+        Ok(())
+    }
+}
+
+impl PaperBroker {
+    /// A price, stop or take on a symbol's tick grid (70.20).
+    fn check_tick(&self, symbol: &str, label: &str, value: f64) -> Result<(), String> {
+        if !value.is_finite() {
+            return Err(format!("modify: {label} must be finite"));
+        }
+        let Some(spec) = self.exec_specs.get(symbol) else {
+            return Ok(());
+        };
+        if spec.tick_size > 0.0 {
+            let steps = value / spec.tick_size;
+            if (steps - steps.round()).abs() > 1e-6 {
+                return Err(format!(
+                    "modify: {label} {value} is off the tick grid {}",
+                    spec.tick_size
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// A stop or take on the correct side of `reference` and outside the
+    /// venue's minimum stop distance, naming the venue's own rule (70.20).
+    fn check_level(
+        &self,
+        symbol: &str,
+        side: Side,
+        reference: f64,
+        label: &str,
+        level: f64,
+    ) -> Result<(), String> {
+        self.check_tick(symbol, label, level)?;
+        let is_stop = label == "stop";
+        let right_side = match (side, is_stop) {
+            (Side::Buy, true) | (Side::Sell, false) => level < reference,
+            (Side::Sell, true) | (Side::Buy, false) => level > reference,
+        };
+        if !right_side {
+            return Err(format!(
+                "modify: a {} {label} would sit on the wrong side of {reference}",
+                match side {
+                    Side::Buy => "buy",
+                    Side::Sell => "sell",
+                }
+            ));
+        }
+        if let Some(spec) = self.exec_specs.get(symbol) {
+            let distance = (reference - level).abs();
+            if spec.min_stop > 0.0 && distance + 1e-12 < spec.min_stop {
+                return Err(format!(
+                    "modify: {label} is {distance} from {reference}, inside the venue minimum stop distance {}",
+                    spec.min_stop
+                ));
+            }
         }
         Ok(())
     }
@@ -1566,6 +1669,22 @@ impl BrokerAdapter for PaperBroker {
                 }
             }
             if let Some(price) = patch.price {
+                if let Err(reason) = self.check_tick(&symbol, "price", price) {
+                    return Err(self.reject(id, reason));
+                }
+            }
+            let reference = patch.price.or(old_price);
+            for (label, level) in [("stop", patch.stop), ("take", patch.take)] {
+                if let Some(level) = level {
+                    let Some(reference) = reference else {
+                        return Err(self.reject(id, "a working order has no price"));
+                    };
+                    if let Err(reason) = self.check_level(&symbol, side, reference, label, level) {
+                        return Err(self.reject(id, reason));
+                    }
+                }
+            }
+            if let Some(price) = patch.price {
                 if let Err(reason) =
                     self.check_margin(&symbol, patch.lots.unwrap_or(old_lots), side, Some(price))
                 {
@@ -1593,13 +1712,25 @@ impl BrokerAdapter for PaperBroker {
             }
             return Ok(());
         }
-        if let Some(position) = self.positions.iter_mut().find(|position| position.id == id) {
+        if let Some(index) = self.positions.iter().position(|position| position.id == id) {
             if patch.price.is_some() || patch.lots.is_some() {
                 return Err(self.reject(
                     id,
                     "a position cannot change its price or lots; only its stop and take",
                 ));
             }
+            let (symbol, side, entry) = {
+                let position = &self.positions[index];
+                (position.symbol.clone(), position.side, position.entry)
+            };
+            for (label, level) in [("stop", patch.stop), ("take", patch.take)] {
+                if let Some(level) = level {
+                    if let Err(reason) = self.check_level(&symbol, side, entry, label, level) {
+                        return Err(self.reject(id, reason));
+                    }
+                }
+            }
+            let position = &mut self.positions[index];
             if patch.stop.is_some() {
                 position.stop = patch.stop;
             }
@@ -1709,6 +1840,7 @@ impl BrokerAdapter for PaperBroker {
             price,
             lots,
             reason,
+            gross,
             commission: self.costs.commission(lots),
             swap,
             costs_unknown: false,
@@ -1733,7 +1865,17 @@ impl BrokerAdapter for PaperBroker {
     }
 
     fn on_tick(&mut self, symbol: &str, bid: f64, ask: f64) {
+        self.on_tick_at(symbol, bid, ask, self.now);
+    }
+}
+
+impl PaperBroker {
+    /// A quote at its own timestamp (70.20). `on_tick` stamps the broker's
+    /// clock; the converter feed passes the tick's own time, which can be
+    /// older than the broker's.
+    pub fn on_tick_at(&mut self, symbol: &str, bid: f64, ask: f64, ts: i64) {
         self.quotes.insert(symbol.to_owned(), (bid, ask));
+        self.quote_times.insert(symbol.to_owned(), ts);
         let ready: Vec<(String, f64)> = self
             .orders
             .iter()
@@ -2201,6 +2343,7 @@ mod tests {
                 lot_step: case.spec.lot_step,
                 min_lot: case.spec.min_lot,
                 max_lot: case.spec.max_lot,
+                min_stop: 0.0,
             },
         );
         broker.on_tick(&case.symbol, case.bid, case.ask);
@@ -2572,6 +2715,7 @@ mod tests {
                 lot_step: 0.01,
                 min_lot: 0.01,
                 max_lot: 100.0,
+                min_stop: 0.0,
             },
         );
         broker.on_tick("EURUSD", 1.1, 1.1002);
@@ -2621,6 +2765,7 @@ mod tests {
                 lot_step: 0.01,
                 min_lot: 0.01,
                 max_lot: 100.0,
+                min_stop: 0.0,
             },
         );
         broker.on_tick("EURUSD", 1.1, 1.1002);
@@ -2654,6 +2799,7 @@ mod tests {
                 lot_step: 0.01,
                 min_lot: 0.01,
                 max_lot: 100.0,
+                min_stop: 0.0,
             },
         );
         broker.set_execution_spec(
@@ -2665,6 +2811,7 @@ mod tests {
                 lot_step: 0.01,
                 min_lot: 0.01,
                 max_lot: 100.0,
+                min_stop: 0.0,
             },
         );
         broker.set_conversion("EURGBP", 1.25);
@@ -2801,6 +2948,7 @@ mod tests {
                 lot_step: 0.01,
                 min_lot: 0.01,
                 max_lot: 10.0,
+                min_stop: 0.0,
             },
         );
         broker.on_tick("EURUSD", 1.1, 1.1002);
@@ -2877,6 +3025,7 @@ mod tests {
                 lot_step: 0.01,
                 min_lot: 0.01,
                 max_lot: 10.0,
+                min_stop: 0.0,
             },
         );
         broker.on_tick("EURUSD", 1.1, 1.1002);
@@ -3581,6 +3730,7 @@ mod tests {
                 lot_step: 0.01,
                 min_lot: 0.01,
                 max_lot: 10.0,
+                min_stop: 0.0,
             },
         );
         broker.on_tick("EURUSD", 1.1, 1.1002);
