@@ -1996,8 +1996,10 @@ async fn an_order_is_sent_once_per_client_order_id() {
             price,
             lots,
             commission,
+            swap,
             ts,
         } => {
+            assert_eq!(*swap, 0.0);
             assert_eq!(order_id, "7100");
             assert_eq!(position_id.as_deref(), Some("9100"));
             assert_eq!(symbol, "ctrader:EURUSD");
