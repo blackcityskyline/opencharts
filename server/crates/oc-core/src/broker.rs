@@ -127,6 +127,11 @@ impl CostModel {
     /// charged per rollover of the symbol's own profile (56.15) and never for
     /// a trade held inside one day. A partial close pays its share.
     fn swap(&self, profile: SwapProfile, side: Side, opened_at: i64, now: i64, lots: f64) -> f64 {
+        // The model's own switch: a false here charges no overnight at all,
+        // whatever the account's rates (70.3). The flag used to be ignored.
+        if !self.swap {
+            return 0.0;
+        }
         let rate = match side {
             Side::Buy => self.swap_long,
             Side::Sell => self.swap_short,
@@ -2144,6 +2149,29 @@ mod tests {
         }
         .check()
         .is_err());
+    }
+
+    /// 70.3: `CostModel.swap` is the switch that turns overnight financing
+    /// off; the charge ignored it and applied `swap_long`/`swap_short` even
+    /// when the model said no swap.
+    #[test]
+    fn the_swap_switch_turns_the_charge_off() {
+        let opened = 1_717_000_000;
+        let closed = opened + 3 * 86_400;
+        let on = CostModel {
+            swap: true,
+            swap_long: 5.0,
+            ..CostModel::default()
+        };
+        let off = CostModel {
+            swap: false,
+            ..on.clone()
+        };
+        assert!(on.swap(SwapProfile::FOREX, Side::Buy, opened, closed, 1.0) > 0.0);
+        assert_eq!(
+            off.swap(SwapProfile::FOREX, Side::Buy, opened, closed, 1.0),
+            0.0
+        );
     }
 
     /// A weekend gap fills a stop at the gap price, not at the stop level.
