@@ -16,17 +16,28 @@ use web_push::{
 };
 
 use crate::{
-    notifier::{Notification, Notifier, NotifierError, RateLimiter, SendFuture},
+    notifier::{format_message, Notification, Notifier, NotifierError, RateLimiter, SendFuture},
     now_seconds,
 };
 
 /// The message the service worker shows; kept tiny, the body is the alert.
 #[derive(Serialize)]
-struct Payload<'a> {
+struct Payload {
     title: String,
-    body: &'a str,
-    tag: &'a str,
+    body: String,
+    tag: String,
     url: String,
+}
+
+/// The alert as the phone reads it. A drawing without its own message gets the
+/// one the Telegram channel builds, never an empty body (70.3 batch D).
+fn payload(notification: &Notification) -> Payload {
+    Payload {
+        title: format!("{} alert", notification.symbol),
+        body: format_message(notification, ""),
+        tag: notification.symbol.clone(),
+        url: format!("/?symbol={}", notification.symbol),
+    }
 }
 
 /// One push service endpoint as the browser registered it.
@@ -197,13 +208,8 @@ impl Notifier for WebPush {
                 return Ok(());
             }
 
-            let body = serde_json::to_vec(&Payload {
-                title: format!("{} alert", notification.symbol),
-                body: &notification.message,
-                tag: &notification.symbol,
-                url: format!("/?symbol={}", notification.symbol),
-            })
-            .map_err(|error| NotifierError(error.to_string()))?;
+            let body = serde_json::to_vec(&payload(notification))
+                .map_err(|error| NotifierError(error.to_string()))?;
 
             let subscriptions = self.subscriptions().await?;
             let mut delivered = 0;
@@ -212,7 +218,9 @@ impl Notifier for WebPush {
                 match self.post(subscription, &body).await {
                     Ok(()) => delivered += 1,
                     Err(error) => {
-                        tracing::warn!(%error, endpoint = %subscription.endpoint, "push not delivered");
+                        // The endpoint is the device's capability URL: it never
+                        // goes into a log (70.3 batch D).
+                        tracing::warn!(%error, "push not delivered");
                         last_error = Some(error);
                     }
                 }
@@ -336,5 +344,34 @@ mod tests {
         .expect("configured");
         assert_eq!(push.private_key, "line1\nline2");
         assert_eq!(push.public_key(), "public");
+    }
+
+    fn notification(message: &str) -> Notification {
+        Notification {
+            symbol: "EURUSD".to_owned(),
+            kind: "horizontal".to_owned(),
+            price: 1.085_019_1,
+            ts: 1_700_000_000,
+            message: message.to_owned(),
+            up: true,
+            decimals: 5,
+        }
+    }
+
+    /// 70.3 batch D: a drawing with no custom message must still say what
+    /// moved; the body used to be the empty string.
+    #[test]
+    fn a_message_less_alert_still_carries_its_text() {
+        let built = payload(&notification(""));
+        assert!(!built.body.is_empty());
+        assert!(built.body.contains("EURUSD"), "{}", built.body);
+        assert!(built.body.contains("1.08502"), "{}", built.body);
+        assert_eq!(built.title, "EURUSD alert");
+    }
+
+    /// A drawing's own message wins, so the trader's wording is what is sent.
+    #[test]
+    fn a_custom_message_is_sent_verbatim() {
+        assert_eq!(payload(&notification("Buy the dip")).body, "Buy the dip");
     }
 }
