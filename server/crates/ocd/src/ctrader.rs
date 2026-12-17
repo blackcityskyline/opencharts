@@ -1725,12 +1725,14 @@ fn pick_account(
     credentials: &Credentials,
 ) -> Result<TraderAccount, Error> {
     if let Some(id) = credentials.account_id {
-        if let Some(found) = accounts
+        // A configured account that is not in the list is a stale secret, not
+        // an invitation to pick another one: orders would land on the wrong
+        // book (70.3 batch C).
+        return accounts
             .iter()
             .find(|account| account.ctid_trader_account_id == id)
-        {
-            return Ok(found.clone());
-        }
+            .cloned()
+            .ok_or_else(|| Error::NoAccount(id.to_string()));
     }
     if let Some(login) = &credentials.login {
         if let Some(found) = accounts
@@ -1857,6 +1859,34 @@ mod tests {
         let back = credentials.to_fields(Some(11));
         assert_eq!(back["client_secret"], json!("THE-SECRET"));
         assert_eq!(back["last_ok"], json!(11));
+    }
+
+    /// 70.3 batch C: an explicitly configured account the token cannot see is
+    /// a configuration error, never a silent trade on another account.
+    #[test]
+    fn a_configured_account_the_token_cannot_see_is_refused() {
+        let fields = json!({
+            "client_id": "app-1",
+            "client_secret": "secret",
+            "access_token": "token",
+            "environment": "demo",
+            "account_id": "42"
+        });
+        let credentials =
+            Credentials::from_fields(fields.as_object().expect("object")).expect("parses");
+        let accounts = vec![TraderAccount {
+            ctid_trader_account_id: 7,
+            is_live: false,
+            trader_login: 1001,
+            broker_title_short: "Demo".to_owned(),
+        }];
+        assert!(
+            matches!(
+                pick_account(&accounts, &credentials),
+                Err(Error::NoAccount(_))
+            ),
+            "a missing configured account must not fall through to another one"
+        );
     }
 
     #[test]
