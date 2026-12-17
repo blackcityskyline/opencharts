@@ -3507,4 +3507,247 @@ mod tests {
         let balance = broker.balance("demo").expect("balance").balance;
         assert!((balance - 993.0).abs() < 1e-9, "{balance}");
     }
+
+    /// 70.20: a converter quote older than the limit makes a cross pair
+    /// unpriced by name; a fresh tick restores the rate, and a weekend close
+    /// does not count as stale.
+    #[test]
+    fn a_stale_converter_leaves_a_cross_book_unpriced() {
+        let mut broker = PaperBroker::hedging("demo", "Demo", 10_000.0);
+        broker.set_symbol_spec(
+            "EURGBP",
+            SymbolSpec {
+                tick_size: 1e-4,
+                tick_value: 10.0,
+                contract_size: 100_000.0,
+                swap: None,
+            },
+        );
+        broker.set_time(1_000);
+        broker.on_tick("EURGBP", 0.86, 0.8602);
+        broker.on_tick("GBPUSD", 1.25, 1.2502);
+        buy(&mut broker, "EURGBP", 0.1, None, "cross");
+        assert!((broker.conversion("EURGBP").expect("fresh") - 1.2501).abs() < 1e-9);
+
+        broker.set_time(1_121);
+        assert!(
+            broker.conversion("EURGBP").is_err(),
+            "a converter quote older than 120 s must be stale"
+        );
+        let balance = broker.balance("demo").expect("balance");
+        assert_eq!(balance.unpriced, vec!["EURGBP".to_owned()]);
+        let position = broker.positions("demo")[0].id.clone();
+        let error = broker
+            .close(
+                "demo",
+                &PartClose {
+                    position_id: position,
+                    lots: 0.1,
+                },
+            )
+            .expect_err("a stale converter refuses the close");
+        assert!(
+            matches!(error, BrokerError::Rejected(ref reason) if reason.contains("GBPUSD")),
+            "{error:?}"
+        );
+
+        // A fresh converter tick restores the rate.
+        broker.on_tick("GBPUSD", 1.26, 1.2602);
+        assert!((broker.conversion("EURGBP").expect("fresh") - 1.2601).abs() < 1e-9);
+
+        // Saturday 2024-01-06 00:00 UTC: a quote held over the limit is not
+        // stale while the market is closed.
+        let saturday = 1_704_499_200;
+        broker.set_time(saturday);
+        broker.on_tick("GBPUSD", 1.27, 1.2702);
+        broker.set_time(saturday + 3_600);
+        assert!(
+            (broker.conversion("EURGBP").expect("weekend") - 1.2701).abs() < 1e-9,
+            "a weekend close is not stale"
+        );
+    }
+
+    /// 70.20: modify refuses a stop or take on the wrong side of the order's
+    /// price, and a price or stop off the tick grid.
+    #[test]
+    fn modify_refuses_a_wrong_side_or_off_grid_stop_and_price() {
+        let mut broker = PaperBroker::hedging("demo", "Demo", 10_000.0);
+        broker.set_execution_spec(
+            "EURUSD",
+            ExecutionSpec {
+                tick_size: 1e-4,
+                tick_value: 10.0,
+                contract_size: 100_000.0,
+                lot_step: 0.01,
+                min_lot: 0.01,
+                max_lot: 10.0,
+            },
+        );
+        broker.on_tick("EURUSD", 1.1, 1.1002);
+        let ack = broker
+            .place(
+                "demo",
+                &OrderIntent {
+                    symbol: "EURUSD".into(),
+                    side: Side::Buy,
+                    kind: OrderType::Limit,
+                    lots: 1.0,
+                    price: Some(1.09),
+                    stop: None,
+                    take: None,
+                },
+                "limit",
+            )
+            .expect("working order");
+        let rejected = |result: Result<(), BrokerError>, needle: &str| {
+            let error = result.expect_err("refused");
+            assert!(
+                matches!(error, BrokerError::Rejected(ref reason) if reason.contains(needle)),
+                "{error:?}"
+            );
+        };
+        rejected(
+            broker.modify(
+                "demo",
+                &ack.order_id,
+                &OrderPatch {
+                    stop: Some(1.10),
+                    ..OrderPatch::default()
+                },
+            ),
+            "stop",
+        );
+        rejected(
+            broker.modify(
+                "demo",
+                &ack.order_id,
+                &OrderPatch {
+                    take: Some(1.08),
+                    ..OrderPatch::default()
+                },
+            ),
+            "take",
+        );
+        rejected(
+            broker.modify(
+                "demo",
+                &ack.order_id,
+                &OrderPatch {
+                    price: Some(1.09005),
+                    ..OrderPatch::default()
+                },
+            ),
+            "tick",
+        );
+        rejected(
+            broker.modify(
+                "demo",
+                &ack.order_id,
+                &OrderPatch {
+                    stop: Some(1.08005),
+                    ..OrderPatch::default()
+                },
+            ),
+            "tick",
+        );
+        broker
+            .modify(
+                "demo",
+                &ack.order_id,
+                &OrderPatch {
+                    stop: Some(1.08),
+                    ..OrderPatch::default()
+                },
+            )
+            .expect("a stop on the right side and grid is accepted");
+
+        // A position's stop is checked against its entry too.
+        broker.on_tick("EURUSD", 1.1, 1.1002);
+        buy(&mut broker, "EURUSD", 1.0, None, "market");
+        let position = broker.positions("demo")[0].id.clone();
+        rejected(
+            broker.modify(
+                "demo",
+                &position,
+                &OrderPatch {
+                    stop: Some(1.11),
+                    ..OrderPatch::default()
+                },
+            ),
+            "stop",
+        );
+    }
+
+    /// 70.20: a stop or take inside the venue's minimum stop distance from
+    /// the order's price (or a position's entry) is refused by that rule.
+    #[test]
+    fn modify_refuses_a_stop_inside_the_venue_min_stop() {
+        let mut broker = PaperBroker::hedging("demo", "Demo", 10_000.0);
+        let spec: ExecutionSpec = serde_json::from_value(serde_json::json!({
+            "tickSize": 0.0001,
+            "tickValue": 10.0,
+            "contractSize": 100_000.0,
+            "lotStep": 0.01,
+            "minLot": 0.01,
+            "maxLot": 10.0,
+            "minStop": 0.005
+        }))
+        .expect("an execution spec with the venue minimum stop");
+        broker.set_execution_spec("EURUSD", spec);
+        broker.on_tick("EURUSD", 1.1, 1.1002);
+        let ack = broker
+            .place(
+                "demo",
+                &OrderIntent {
+                    symbol: "EURUSD".into(),
+                    side: Side::Buy,
+                    kind: OrderType::Limit,
+                    lots: 1.0,
+                    price: Some(1.09),
+                    stop: None,
+                    take: None,
+                },
+                "limit",
+            )
+            .expect("working order");
+        // 1.0855 is 45 pips from 1.09, inside the 50-pip minimum.
+        let error = broker
+            .modify(
+                "demo",
+                &ack.order_id,
+                &OrderPatch {
+                    stop: Some(1.0855),
+                    ..OrderPatch::default()
+                },
+            )
+            .expect_err("inside the venue minimum stop");
+        assert!(
+            matches!(error, BrokerError::Rejected(ref reason) if reason.contains("minimum stop")),
+            "{error:?}"
+        );
+        let error = broker
+            .modify(
+                "demo",
+                &ack.order_id,
+                &OrderPatch {
+                    take: Some(1.0945),
+                    ..OrderPatch::default()
+                },
+            )
+            .expect_err("take inside the venue minimum stop");
+        assert!(
+            matches!(error, BrokerError::Rejected(ref reason) if reason.contains("minimum stop")),
+            "{error:?}"
+        );
+        broker
+            .modify(
+                "demo",
+                &ack.order_id,
+                &OrderPatch {
+                    stop: Some(1.085),
+                    ..OrderPatch::default()
+                },
+            )
+            .expect("a stop exactly at the minimum distance is accepted");
+    }
 }
