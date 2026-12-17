@@ -113,6 +113,12 @@ impl States {
     }
 }
 
+/// The message of a failed token request, with the URL stripped: its query
+/// holds the client secret and the code.
+fn token_error(error: reqwest::Error) -> String {
+    error.without_url().to_string()
+}
+
 fn random_hex() -> String {
     use std::io::Read;
     let mut bytes = [0_u8; 16];
@@ -311,7 +317,13 @@ async fn exchange(
         .send()
         .await
         .map_err(|error| {
-            tracing::warn!(%error, "the cTrader token endpoint is unreachable");
+            // `reqwest::Error`'s `Display` embeds the request URL, and this
+            // URL's query carries `client_secret` and the authorisation code;
+            // log the failure without it (70.3).
+            tracing::warn!(
+                error = %token_error(error),
+                "the cTrader token endpoint is unreachable"
+            );
             ApiError::new(
                 StatusCode::BAD_GATEWAY,
                 "token_endpoint_unreachable",
@@ -374,4 +386,29 @@ async fn exchange(
         refresh_token,
         expires_at,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 70.3: reqwest's own `Display` prints the URL, query included, and the
+    /// token exchange puts `client_secret` and the code in that query. The
+    /// logged message must be the URL-less one.
+    #[tokio::test]
+    async fn a_failed_token_request_logs_no_secret() {
+        let url = "http://127.0.0.1:1/token?client_secret=super-secret-value&code=abc";
+        let error = reqwest::Client::new()
+            .get(url)
+            .send()
+            .await
+            .expect_err("nothing listens on port 1");
+        assert!(
+            error.to_string().contains("super-secret-value"),
+            "the raw error embeds the URL: {error}"
+        );
+        let logged = token_error(error);
+        assert!(!logged.contains("super-secret-value"), "{logged}");
+        assert!(!logged.contains("client_secret"), "{logged}");
+    }
 }
