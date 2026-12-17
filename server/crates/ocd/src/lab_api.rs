@@ -10,7 +10,7 @@ use axum::{
     http::StatusCode,
     Extension, Json,
 };
-use oc_core::broker::{AccountingMode, BrokerAdapter, Position};
+use oc_core::broker::{AccountingMode, BrokerAdapter};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 

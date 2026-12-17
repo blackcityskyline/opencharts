@@ -316,10 +316,6 @@ impl BinanceClient {
         parse_instruments(&body, self.market)
     }
 
-    pub async fn symbols(&self) -> Result<Vec<Symbol>, String> {
-        Ok(symbols(&self.instruments().await?, self.market))
-    }
-
     pub async fn candles(&self, request: &CandleRequest) -> Result<Vec<Candle>, String> {
         let interval = interval(&request.timeframe)
             .ok_or_else(|| format!("binance: unsupported timeframe {}", request.timeframe))?;

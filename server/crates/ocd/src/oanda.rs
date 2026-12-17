@@ -44,10 +44,6 @@ pub fn timeframe_ids() -> Vec<&'static str> {
     TIMEFRAMES.iter().map(|(id, _)| *id).collect()
 }
 
-pub fn accepted_timeframes() -> String {
-    timeframe_ids().join(", ")
-}
-
 pub fn from_instrument(instrument: &str) -> String {
     instrument.replace('_', "").to_uppercase()
 }
@@ -611,10 +607,6 @@ impl OandaClient {
             .get(&format!("/v3/accounts/{}/instruments", self.account))
             .await?;
         Ok(reply.instruments)
-    }
-
-    pub async fn symbols(&self) -> Result<Vec<Symbol>, OandaError> {
-        Ok(symbols(&self.instruments().await?))
     }
 
     pub async fn candles(&self, request: &CandleRequest) -> Result<Vec<Candle>, OandaError> {

@@ -667,9 +667,6 @@ fn new_id() -> String {
     format!("src-{nanos}-{}", std::process::id())
 }
 
-/// The field object a row may store: known keys only, no empty values, every
-/// required key present. An unknown key is refused by name so the form and the
-/// declaration cannot drift.
 /// The feed ids one kind can serve: a single row may cover two markets
 /// (`binance` is spot and perp), and its symbol list may name either.
 fn source_ids(kind: &str) -> &'static [SourceId] {
@@ -812,13 +809,16 @@ fn check_symbols(
     Ok(cleaned)
 }
 
+/// The field object a row may store: known keys only, no empty values, every
+/// required key present. An unknown key is refused by name so the form and the
+/// declaration cannot drift.
 fn check_fields(
     kind: &Kind,
     fields: Option<&Map<String, Value>>,
 ) -> Result<Map<String, Value>, ApiError> {
     let mut cleaned = Map::new();
     for (key, value) in fields.into_iter().flatten() {
-        let Some(declared) = kind.fields.iter().find(|field| field.key == key) else {
+        if !kind.fields.iter().any(|field| field.key == key) {
             return Err(bad(format!(
                 "{:?} is not a field of {}, use one of {}",
                 key,
@@ -829,10 +829,9 @@ fn check_fields(
                     .collect::<Vec<_>>()
                     .join(", ")
             )));
-        };
+        }
         let text = value.as_str().map(str::trim).unwrap_or_default();
         if !text.is_empty() {
-            let _ = declared;
             cleaned.insert(key.clone(), Value::String(text.to_owned()));
         }
     }
@@ -1232,8 +1231,11 @@ async fn ctrader_probe(state: &AppState, row: &SourceRow, fields: &Map<String, V
         Ok(credentials) => credentials,
         Err(error) => return Probe::failed(error),
     };
+    let Some(user_id) = row.user_id else {
+        return Probe::failed("the source has no owner".to_owned());
+    };
     let url = state.ctrader_url(credentials.environment);
-    let save = token_saver(state.clone(), row.user_id.unwrap_or(0), row.id.clone());
+    let save = token_saver(state.clone(), user_id, row.id.clone());
     let route = crate::net::route(state, Some(&row.id)).await;
     match crate::ctrader::authorize(&url, &credentials, Some(save), &route).await {
         Ok(session) => Probe::passed(format!(

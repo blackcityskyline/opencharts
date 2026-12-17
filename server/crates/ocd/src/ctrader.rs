@@ -345,25 +345,6 @@ impl Credentials {
         Self::from_fields(&fields).ok()
     }
 
-    /// The environment is refreshed from `OCD_CTRADER_*` only when no stored
-    /// account exists, which is the caller's decision.
-    pub fn symbols_from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Vec<String> {
-        let raw = lookup("OCD_CTRADER_SYMBOLS").unwrap_or_default();
-        let list: Vec<String> = raw
-            .split(',')
-            .map(|entry| entry.trim().to_ascii_uppercase())
-            .filter(|entry| !entry.is_empty())
-            .collect();
-        if list.is_empty() {
-            DEFAULT_SYMBOLS
-                .iter()
-                .map(|name| (*name).to_owned())
-                .collect()
-        } else {
-            list
-        }
-    }
-
     /// The oldest instant a proactive refresh starts: 80 % of the token's life
     /// (docs/CTRADER.md → token refresh).
     pub fn refresh_due(&self, now: i64) -> bool {
@@ -1534,10 +1515,6 @@ impl Session {
     pub fn symbol(&self, native: &str) -> Option<SymbolInfo> {
         let key = native.replace(['/', ' '], "").to_ascii_uppercase();
         self.names.get(&key).cloned()
-    }
-
-    pub fn symbol_by_id(&self, symbol_id: i64) -> Option<SymbolInfo> {
-        self.symbols.get(&symbol_id).cloned()
     }
 
     /// `2137` for one symbol, paging backwards from `to` until `from` is

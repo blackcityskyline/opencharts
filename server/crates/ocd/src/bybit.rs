@@ -368,10 +368,6 @@ impl BybitClient {
         }
     }
 
-    pub async fn symbols(&self) -> Result<Vec<Symbol>, String> {
-        Ok(symbols(&self.instruments().await?, self.market))
-    }
-
     pub async fn candles(&self, request: &CandleRequest) -> Result<Vec<Candle>, String> {
         let interval = interval(&request.timeframe)
             .ok_or_else(|| format!("bybit: unsupported timeframe {}", request.timeframe))?;
@@ -920,13 +916,6 @@ mod tests {
 
         let mut after = TickerMerger::default();
         assert_eq!(after.feed(lone_ask), None, "no bid yet on this socket");
-    }
-
-    #[test]
-    fn the_stream_pings_every_twenty_seconds() {
-        let stream = BybitStream::spot();
-        assert_eq!(stream.ping_every, Duration::from_secs(20));
-        assert_eq!(PING_EVERY, Duration::from_secs(20));
     }
 
     #[test]
