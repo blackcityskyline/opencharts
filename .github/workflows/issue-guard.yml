@@ -8,40 +8,62 @@ permissions:
   contents: read
   issues: write
 
+concurrency:
+  group: issue-guard-${{ github.event.issue.number }}
+  cancel-in-progress: true
+
 jobs:
   guard:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Add needs-triage
+      - name: Add needs-triage until a state label is set
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ISSUE: ${{ github.event.issue.number }}
         run: |
-          gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --add-label needs-triage
+          labels=$(gh issue view "$ISSUE" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name')
+          if ! grep -qE '^(accepted|cannot-reproduce|duplicate)$' <<<"$labels"; then
+            gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --add-label needs-triage
+          fi
 
-      - name: Scan the issue for identifiers
+      - name: Fetch issue text
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ISSUE: ${{ github.event.issue.number }}
         run: |
           gh issue view "$ISSUE" --repo "$GITHUB_REPOSITORY" --json title,body \
             --jq '.title + "\n" + (.body // "")' > issue.txt
-          set +e
-          node scripts/check-identifiers.mjs --stdin < issue.txt > names.txt
-          status=$?
-          set -e
+
+      - name: Scan the issue for identifiers
+        run: |
+          status=0
+          node scripts/check-identifiers.mjs --stdin < issue.txt > names.txt || status=$?
           cat names.txt
-          if [ "$status" -ne 0 ]; then
-            gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --add-label redact-me
-            {
-              echo "This issue matches repository hygiene pattern(s):"
-              echo
-              sed 's/^/- /' names.txt
-              echo
-              echo "Please edit the issue and replace the matched values with placeholders."
-            } > comment.md
-            gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body-file comment.md
+          if [ "$status" -ne 0 ] && [ ! -s names.txt ]; then
+            echo "::error::the identifier scanner failed"
             exit 1
+          fi
+
+      - name: Flag with redact-me or clear it after a clean edit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: |
+          labels=$(gh issue view "$ISSUE" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name')
+          if [ -s names.txt ]; then
+            gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --add-label redact-me
+            if ! grep -qx redact-me <<<"$labels"; then
+              {
+                echo "This issue matches repository hygiene pattern(s):"
+                echo
+                sed 's/^/- /' names.txt
+                echo
+                echo "Please edit the issue and replace the matched values with placeholders."
+              } > comment.md
+              gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body-file comment.md
+            fi
+          elif grep -qx redact-me <<<"$labels"; then
+            gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --remove-label redact-me
           fi
