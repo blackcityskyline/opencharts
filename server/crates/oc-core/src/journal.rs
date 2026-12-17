@@ -259,7 +259,26 @@ pub fn build_trade(
                 entry_at_exit = open_notional / open_lots;
                 continue;
             }
-            FillKind::Partial | FillKind::Exit => {}
+            FillKind::Partial | FillKind::Exit => {
+                // The exit closes lots at the average they had, so the
+                // average of the lots still open does not move: shrink both
+                // the lots and the notional by the average (70.19). Folding
+                // exits into nothing valued a later exit at the average of
+                // entries that were already closed.
+                let average = if open_lots > 0.0 {
+                    open_notional / open_lots
+                } else {
+                    entry_at_exit
+                };
+                open_lots -= fill.lots;
+                if open_lots <= 1e-12 {
+                    open_lots = 0.0;
+                    open_notional = 0.0;
+                } else {
+                    open_notional -= average * fill.lots;
+                    entry_at_exit = open_notional / open_lots;
+                }
+            }
         }
         lots_out += fill.lots;
         notional_out += fill.price * fill.lots;
