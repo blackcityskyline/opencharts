@@ -225,6 +225,8 @@ pub struct PinBody {
 pub async fn set_pin(
     State(state): State<AppState>,
     auth: Option<Extension<AuthInfo>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(body): Json<PinBody>,
 ) -> Result<Json<Value>, ApiError> {
     if !auth
@@ -241,19 +243,16 @@ pub async fn set_pin(
         crate::auth::acting_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
     let existing = pin_hash(&state, Some(user_id)).await?;
     let current_pin_was_set = existing.is_some();
-    if let Some(existing) = existing {
+    if existing.is_some() {
         let Some(current) = body.current_pin else {
             return Err(bad(
                 "the PIN is already set; send `currentPin` to change it",
             ));
         };
-        if !verify(current, existing).await? {
-            return Err(ApiError::new(
-                StatusCode::UNAUTHORIZED,
-                "unauthorized",
-                "wrong current PIN",
-            ));
-        }
+        // The same budget as `unlock`: a wrong current PIN counts against
+        // the address, so the change route cannot be used to guess one.
+        let ip = auth::request_ip(addr.ip(), &headers, &state.trusted_proxies);
+        check_pin(&state, ip, user_id, current).await?;
     }
     let hashed = hash(body.pin).await?;
     sqlx::query(

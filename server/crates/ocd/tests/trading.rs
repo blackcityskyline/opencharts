@@ -369,6 +369,44 @@ async fn five_wrong_pins_lock_the_address() {
     );
 }
 
+/// 70.3: changing the PIN proves the current one, so a wrong guess there
+/// must count against the same five-in-ten-minutes budget as `unlock`.
+/// Otherwise a session could guess an existing PIN without limit through the
+/// change route and then unlock with it.
+#[tokio::test]
+async fn wrong_current_pins_lock_the_change_as_unlock_does() {
+    let state = state().await;
+    let session = login(&state).await;
+    assert_eq!(
+        set_pin(&state, &session, "123456").await.status(),
+        StatusCode::OK
+    );
+    for _ in 0..5 {
+        let wrong = call(
+            &state,
+            request(
+                Method::POST,
+                "/api/trading/pin",
+                Some(json!({"pin": "777777", "currentPin": "000000"})),
+                Some(&session),
+            ),
+        )
+        .await;
+        assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+    }
+    let locked = call(
+        &state,
+        request(
+            Method::POST,
+            "/api/trading/pin",
+            Some(json!({"pin": "777777", "currentPin": "123456"})),
+            Some(&session),
+        ),
+    )
+    .await;
+    assert_eq!(locked.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
 #[tokio::test]
 async fn the_pin_can_change_and_a_network_may_kill_but_not_set_it() {
     let state = state().await.with_open_nets("198.51.100.0/24");
