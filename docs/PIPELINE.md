@@ -83,6 +83,11 @@ static site; the server image is only rebuilt when `server/**` changes.
   path a change replaces is removed in the same commit, not "later": later never
   comes, and the next agent writes new code beside the dead one because the dead
   one still compiles.
+- **Report and commit hygiene (70.22).** Every bug found in a sweep gets its red
+  test in a commit of its own before the fix. Every step has a line in the
+  report, 71.x included, with the reviewer line for 71.2. The report carries
+  before and after lines for every step, production and tests counted apart, not
+  deltas only. Every commit has a body that says what was wrong and what changed.
 - Behaviour is stated as observable outcomes, not implementation wishes.
 - Sized for a flash model: one concern, few files, the test named. When in
   doubt, split before the agent sees it, not after it fails.
