@@ -1105,7 +1105,10 @@ mod tests {
         assert_eq!(no_charge, 0.0);
         assert!(swap > 0.0, "the broker charged {swap}");
         // The journal's `net` loses exactly the money the balance paid.
-        assert!((free - charged - swap).abs() < 1e-9, "{free} {charged} {swap}");
+        assert!(
+            (free - charged - swap).abs() < 1e-9,
+            "{free} {charged} {swap}"
+        );
     }
 
     #[tokio::test]
