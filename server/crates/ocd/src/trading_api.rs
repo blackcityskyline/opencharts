@@ -425,6 +425,21 @@ pub(crate) async fn submit(
         let lab = crate::lab::account(&state.pool, user_id, account).await?;
         crate::lab::status(&lab).map_err(|breach| crate::lab::api(&breach))?;
         broker.set_symbol_spec(&symbol, spec);
+        // 57.3/70.3: the same venue grid the manager sizes with is the grid
+        // the broker refuses an order by, so a size the venue would refuse
+        // never fills on paper either.
+        let rules = crate::paper::lot_rules(state, &symbol);
+        broker.set_execution_spec(
+            &symbol,
+            oc_core::broker::ExecutionSpec {
+                tick_size: spec.tick_size,
+                tick_value: spec.tick_value,
+                contract_size: spec.contract_size,
+                lot_step: rules.lot_step,
+                min_lot: rules.min_lot,
+                max_lot: rules.max_lot,
+            },
+        );
         // 56.2: an account on a cost profile pays that profile's numbers for
         // this order. A profile that cannot be resolved refuses the order: a
         // silent fall back to a free default is a wrong number in a fill.

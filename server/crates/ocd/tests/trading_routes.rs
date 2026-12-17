@@ -290,6 +290,35 @@ async fn paper_is_exempt_from_the_unlock_and_a_repeat_key_never_doubles() {
     );
 }
 
+/// 70.3: the venue's lot grid is part of the order check. The paper route
+/// never loaded an `ExecutionSpec` into the broker, so a size off the 0.01
+/// grid (0.005) was accepted and filled although every venue on that grid
+/// refuses it.
+#[tokio::test]
+async fn an_order_off_the_lot_grid_is_refused() {
+    let state = state().await;
+    let session = login(&state).await;
+    let paper = create_paper(&state, &session).await;
+    quote(&state, "EURUSD", 1.1000, 1.1002);
+
+    let off_grid = call(
+        &state,
+        order(Some(&session), "grid-1", &paper, "EURUSD", 0.005),
+    )
+    .await;
+    assert_eq!(off_grid.status(), StatusCode::BAD_REQUEST);
+    let payload = body(off_grid).await;
+    let message = payload["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("0.01"), "{message}");
+
+    let on_grid = call(
+        &state,
+        order(Some(&session), "grid-2", &paper, "EURUSD", 0.01),
+    )
+    .await;
+    assert_eq!(on_grid.status(), StatusCode::OK);
+}
+
 #[tokio::test]
 async fn a_restart_restores_positions_and_the_idempotency_table() {
     let state = state().await;
