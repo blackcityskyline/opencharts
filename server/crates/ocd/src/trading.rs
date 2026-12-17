@@ -173,7 +173,9 @@ async fn token_seen(
     user_id: Option<i64>,
     token: &str,
 ) -> Result<Option<i64>, ApiError> {
-    sqlx::query_scalar("SELECT seen_at FROM unlock_tokens WHERE token = ? AND user_id IS ?")
+    // A token belongs to exactly one user (70.18, batch B finding 5): `=` never
+    // matches another user's row, and no row is written without an owner.
+    sqlx::query_scalar("SELECT seen_at FROM unlock_tokens WHERE token = ? AND user_id = ?")
         .bind(token)
         .bind(user_id)
         .fetch_optional(&state.pool)
@@ -370,7 +372,7 @@ pub async fn lock(
         .await
         .ok();
     if let Some(token) = trading_cookie(&headers) {
-        sqlx::query("DELETE FROM unlock_tokens WHERE token = ? AND user_id IS ?")
+        sqlx::query("DELETE FROM unlock_tokens WHERE token = ? AND user_id = ?")
             .bind(token)
             .bind(user_id)
             .execute(&state.pool)
@@ -490,7 +492,7 @@ pub async fn require_trading(
         Err(error) => return error.into_response(),
     }
     if let Err(error) =
-        sqlx::query("UPDATE unlock_tokens SET seen_at = ? WHERE token = ? AND user_id IS ?")
+        sqlx::query("UPDATE unlock_tokens SET seen_at = ? WHERE token = ? AND user_id = ?")
             .bind(now)
             .bind(&token)
             .bind(auth.user_id())

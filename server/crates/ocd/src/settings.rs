@@ -340,10 +340,16 @@ mod tests {
         assert_eq!(code, "internal");
     }
 
-    #[test]
-    fn a_conflict_winner_is_reported_with_its_revision() {
+    #[tokio::test]
+    async fn a_conflict_winner_is_reported_with_its_revision() {
         let response = conflict_winner("layout", Some((4, "{\"a\":1}".to_owned())))
             .expect("conflict response");
         assert_eq!(response.status(), StatusCode::CONFLICT);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        let body: Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(body["rev"], 4, "{body}");
+        assert_eq!(body["doc"], json!({ "a": 1 }), "{body}");
     }
 }

@@ -427,6 +427,18 @@ async fn a_bad_authorization_header_is_refused_on_every_admitted_route() {
                 route.method
             );
         }
+        // The open-network path is checked after the bearer for a reason: a
+        // junk `Authorization` must not fall through and gain owner rights.
+        let open = state.clone().with_open_nets("127.0.0.0/8");
+        for headers in &bad {
+            let values: Vec<&str> = headers.iter().map(String::as_str).collect();
+            let response = call(&open, raw(&route.method, &uri, &values, None)).await;
+            assert_eq!(
+                response.status(),
+                StatusCode::UNAUTHORIZED,
+                "an open network accepted {headers:?} on {uri}"
+            );
+        }
     }
     assert!(checked > 10, "only {checked} admitted routes were walked");
 }
