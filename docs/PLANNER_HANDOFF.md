@@ -60,15 +60,22 @@ step and do only what is missing; the list of steps in order; an explicit list o
 `git push origin main` and `git log origin/main --oneline -8` at the end. Backup before any deploy that carries a migration is the
 owner's step.
 
-## State at handoff
+## State at handoff (updated 2026-12-17)
 
-- Agent finished through 69.11, 69.6, 69.8, 69.9 (account screen, live settings sync). Migrations 0040 to 0042 have not been
-  confirmed on the production database: the owner must take a backup, then run the deploy script, then check login and the PIN.
-- The agent was working on 57.1 and 57.2 (cTrader demo adapter, reconciliation) when this was written. Section 70 was not started.
-- Open next, in order: 70.1, 70.2, 70.4 (money batch), 70.5 (identity batch), then 69.7, 57.3, the rest of 70, then M1 test round.
-- Owner decisions still open: trusted TLS (a domain or an own CA), the final 15 themes, the Databento key and card, the archive
-  depth, the six Journal questions in `WORKSPACE.md`, whether to open multi-user (69.10).
-- Known weak spots to read first in the sweep: `oc-core/src/broker.rs` and its fixtures, `agent_trade.rs`, `trading_api.rs`,
-  `auth.rs`, `users.rs`, `secrets.rs`, the route admission table, the strategy host parity.
+- Agent finished through 69.7, 69.11, 57.1 to 57.3, 57.8, 70.1 to 70.5 (sweep of the money and identity batches; reports in
+  `docs/reviews/`, baseline in `docs/spikes/shrink-baseline.md`). The production database was backed up, the migrations to 0043
+  ran, the 69.7 rekey moved 2 secrets with 0 failures, and the backup passed `integrity_check`. `main` was at 5fe6a6a.
+- The sweep showed that the execution model of 56.6 is **not wired into production** (conversion always 1.0, no leverage, no
+  spec in `modify`). Steps 70.16 to 70.18 hold the fixes. Until 70.16 is done, P&L of non-USD-quote pairs is not trusted.
+- Section 71 (bug intake through GitHub issues) is written. The agent works only on issues the planner or owner labelled
+  `accepted`; it never writes to issues.
+- **The next prompt for the agent was written but may not have been delivered**: 71.1 to 71.3, then 70.18, 70.16, 70.17, then the
+  sweep batches 70.6 and 70.7, then stop and report. Ask the owner whether it was sent. If not, rebuild it from section 70 and 71.
+- Open next after that: 70.8 to 70.15, 57.4 onward, the test round, 69.12 and later. Owner decisions still open: trusted TLS,
+  the final 15 themes (61.9), the Databento key and card, archive depth, the six Journal questions in `WORKSPACE.md`,
+  multi-user (69.10), the `admin` token scope, whether tests should be written by a separate subagent for money steps.
+- Model of the agent: Muse Ember 1.1 (two blocks so far, good quality, one skipped reviewer). DeepSeek V4.1 Flash was used before.
+- Known weak spots to read first in the sweep: see the "open" rows of `docs/reviews/*.md`.
 - Test round (owner's manual check, the planner writes the checklist): layouts and drawings across cells, settings across devices,
-  login and PIN after the migration, a paper account from open to archive, one demo order from the terminal to cTrader.
+  login and the PIN, a paper account from open to archive, one demo order from the terminal to cTrader, one issue through the
+  bug form once 71.1 is on `main`.
