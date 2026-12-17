@@ -1659,9 +1659,16 @@ impl BrokerAdapter for PaperBroker {
             .iter()
             .position(|order| order.id == id && order.status == OrderStatus::Working);
         if let Some(index) = order_index {
-            let (symbol, side, old_lots, old_price) = {
+            let (symbol, side, old_lots, old_price, old_stop, old_take) = {
                 let order = &self.orders[index];
-                (order.symbol.clone(), order.side, order.lots, order.price)
+                (
+                    order.symbol.clone(),
+                    order.side,
+                    order.lots,
+                    order.price,
+                    order.stop,
+                    order.take,
+                )
             };
             if let Some(lots) = patch.lots {
                 if let Err(reason) = self.check_spec(&symbol, lots) {
@@ -1674,7 +1681,17 @@ impl BrokerAdapter for PaperBroker {
                 }
             }
             let reference = patch.price.or(old_price);
-            for (label, level) in [("stop", patch.stop), ("take", patch.take)] {
+            // A price move must re-check the levels already on the order, not
+            // only the ones in this patch (reviewer finding on 70.20).
+            let levels = if patch.price.is_some() {
+                [
+                    ("stop", patch.stop.or(old_stop)),
+                    ("take", patch.take.or(old_take)),
+                ]
+            } else {
+                [("stop", patch.stop), ("take", patch.take)]
+            };
+            for (label, level) in levels {
                 if let Some(level) = level {
                     let Some(reference) = reference else {
                         return Err(self.reject(id, "a working order has no price"));
