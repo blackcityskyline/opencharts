@@ -1,0 +1,4 @@
+Title: Cannot connect from 10.20.30.40
+
+My box is 10.20.30.40 and I use password authentication.
+Account login: 12345678

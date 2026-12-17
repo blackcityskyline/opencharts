@@ -1,0 +1,9 @@
+Title: Limit order fills immediately
+
+What I did:
+1. Open BTCUSD 15m
+2. Place a limit buy below the market
+
+What I expected: the order rests until price reaches it.
+What I got: it filled at the market price.
+Build: abc1234

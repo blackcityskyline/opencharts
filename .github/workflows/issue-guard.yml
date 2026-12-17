@@ -1,0 +1,47 @@
+name: issue-guard
+
+on:
+  issues:
+    types: [opened, edited]
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Add needs-triage
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: |
+          gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --add-label needs-triage
+
+      - name: Scan the issue for identifiers
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: |
+          gh issue view "$ISSUE" --repo "$GITHUB_REPOSITORY" --json title,body \
+            --jq '.title + "\n" + (.body // "")' > issue.txt
+          set +e
+          node scripts/check-identifiers.mjs --stdin < issue.txt > names.txt
+          status=$?
+          set -e
+          cat names.txt
+          if [ "$status" -ne 0 ]; then
+            gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --add-label redact-me
+            {
+              echo "This issue matches repository hygiene pattern(s):"
+              echo
+              sed 's/^/- /' names.txt
+              echo
+              echo "Please edit the issue and replace the matched values with placeholders."
+            } > comment.md
+            gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body-file comment.md
+            exit 1
+          fi

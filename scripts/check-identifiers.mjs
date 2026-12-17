@@ -67,6 +67,22 @@ export function scanText(text, path, allowed = new Set()) {
   return problems;
 }
 
+/** Distinct pattern names hit by an issue's title and body, in pattern order. */
+export function scanIssue(text) {
+  const names = [];
+  for (const problem of scanText(text, "issue")) {
+    const name = problem.replace(/^\d+ matches /, "");
+    if (!names.includes(name)) names.push(name);
+  }
+  return names;
+}
+
+/** Stdin mode (71.2): one pattern name per line, never the matched text. */
+export function stdinReport(text) {
+  const names = scanIssue(text);
+  return names.length > 0 ? `${names.join("\n")}\n` : "";
+}
+
 /** One bad sample by file name, read from `scripts/fixtures/identifiers`. */
 export function scanFixture(name) {
   const path = `scripts/fixtures/identifiers/${name}`;
@@ -103,6 +119,14 @@ export function scanTree(root = ROOT, allowed = allowList()) {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
+  if (process.argv.includes("--stdin")) {
+    const report = stdinReport(readFileSync(0, "utf8"));
+    if (report) {
+      process.stdout.write(report);
+      process.exit(1);
+    }
+    process.exit(0);
+  }
   const problems = scanTree(ROOT);
   if (problems.length > 0) {
     console.error("Infrastructure identifiers in the tree:");
