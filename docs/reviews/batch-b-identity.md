@@ -32,7 +32,7 @@ Commits: `aaf914b refactor: sweep batch B` (70.3(c)); fixes below.
 |---|---|---|---|---|---|
 | 1 | `oauth.rs:308-320` | security-bug | blocker | Token URL with `client_secret` in the logged reqwest error. | **fixed** `9f7b149` |
 | 2 | `api_tokens.rs:674-681` | security-bug | major | Lookup ignored a disabled user. | **fixed** `af7d647` |
-| 3 | `auth.rs:687-696` + `api_tokens.rs:687-690` | security-bug | major | Two `Authorization: Bearer` parsers; an empty bearer falls through. | **open** — needs one parser and a 401 on unparsable headers; touches every route's auth, not a sweep edit. |
+| 3 | `auth.rs:687-696` + `api_tokens.rs:687-690` | security-bug | major | Two `Authorization: Bearer` parsers; an empty bearer falls through. | **fixed** `e1a8180`; open-network leg `d3990f3` |
 | 4 | `secrets.rs:263-283` + `main.rs:96-108` | other | major | Forward rekey only moved the owner's rows; reverse moved all. | **fixed** `c9cdf9f` |
 | 5 | `settings.rs:243` | defensive | major | 409 winner `unwrap_or` reports the caller's doc if the row vanished. | **open** — race-only, not reachable without deleting the conflicting row between INSERT and SELECT; fix is an internal error, needs fault injection to test. |
 | 6 | `auth.rs:709` | defensive | minor | `resolve_owner(..).unwrap_or(None)` turns a DB error into "no user". | **open** |
@@ -78,3 +78,27 @@ weak-test 5 (32 findings). By severity: blocker 1, major 6, minor 19, nit 6.
 ## Gate
 
 Full gate output is in the step report; targeted tests run per commit.
+
+## 70.18 review round (2026-12-17)
+
+Reviewer: a read-only subagent that did not write the code, given `e1a8180`
+and `7e1cab6` and the step's four claims; it did not see the author's notes.
+It could not build in its own scratch copy (cold build over the limit), so the
+findings are from reading plus two scratch checks (`sqlite3` for `IS ?`,
+`http`-crate header duplication); every one was reproduced before the fix.
+
+| # | file:line | kind | severity | finding | action |
+|---|---|---|---|---|---|
+| 1 | `tests/route_admission.rs:382-432` | weak-test | major | The loop never reaches the open-network branch: no `open_nets`, probe IP loopback. Reverting the bearer-before-network order kept the test green. | **fixed** `d3990f3`: the same junk headers are walked against a state with `127.0.0.0/8` open, all 401. |
+| 2 | `trading.rs:176,373,493` | defensive | minor | `IS ?` is correct SQLite but cannot differ from `=` in production; the NULL branch is unreachable and unexpressible. | **fixed** `d3990f3`: back to `=`, which matches exactly one user and never another's NULL row. |
+| 3 | `settings.rs:331-348` | weak-test | minor | The 409 test never asserts the revision or the document, so the name overclaims. | **fixed** `d3990f3`: asserts `rev` 4 and the winner's doc. |
+| 4 | `settings.rs:107-118` | defensive | nit | The vanished-winner branch cannot occur (`delete` tombstones, no `DELETE`). | **kept** — the step asked for the guard; the unit test is its only expression. |
+| 5 | `auth.rs:699` + `api_tokens.rs:686` | duplicated | nit | The header is parsed twice per request. | **kept** — two small allocations beat a new extension type. |
+| 6 | `tests/route_admission.rs:434-452` vs `:26-44` | duplicated | nit | `raw()` rebuilds `request()`. | **kept** — the raw form is what multiple headers need. |
+| 7 | `tests/trading.rs:487-545` | weak-test | nit | Cannot distinguish `=` from `IS ?`, and would pass if `token_seen` always returned `None`. | **kept** — the positive own-token case is pinned by the unlock test. |
+| 8 | `ui_bridge.rs:334` and 13 other sites | other | minor | Fourteen `(? IS NULL OR user_id = ?)` predicates remain and match every user's row with a NULL principal. | **open** — a follow-up step; unreachable today because `ensure_owner` backfills, and not part of this diff. |
+| 9 | `auth.rs:659-686` | other | nit | Any non-Bearer scheme now 401s instead of falling through. | **kept** — intended; no `auth_basic` in `deploy/`. |
+| 10 | `tests/trading.rs:181-184` | other | nit | The helper resolves an owner for a token principal too, which production does not. | **kept** — no test constructs a token through `guarded`. |
+
+Counts by kind: weak-test 2, defensive 1, duplicated 1, other 2 (plus the fixed weak-test 1).
+By severity: major 1, minor 3, nit 3.

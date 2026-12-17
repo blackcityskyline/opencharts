@@ -55,7 +55,7 @@ Commit (`70.3(c)`): `8597694 refactor: sweep batch A`.
 | 16 | `oc-core/broker.rs:1069-1112` | other | minor | Netting flip books the commission against the old position id. | **open** |
 | 17 | `oc-core/broker.rs:626-696` | dead | major | Test-only setters. | **partly resolved** by `d4c0e2a` for the execution spec; the rest stays for the tests. |
 | 18 | `ocd/trading.rs:456-510` | dead | major | `require_trading` is not mounted. | **kept** — `tests/trading.rs` uses it as the guard contract; removing it would be a behaviour decision. |
-| 19 | `ocd/trading.rs:171-185` | defensive | minor | `user_id IS NULL` matches any user's token. | **open** |
+| 19 | `ocd/trading.rs:171-185` | defensive | minor | `user_id IS NULL` matches any user's token. | **fixed** `e1a8180`, `d3990f3` |
 | 20 | `oc-core/broker.rs:886-890` | defensive | minor | Unreachable `unwrap_or` in `close_price_of`. | **open** |
 | 21 | `oc-core/lab.rs:210-217` | dead | minor | Duplicate `deal.ts >= start` filter. | **fixed** `8597694` (sweep) |
 | 22 | `oc-core/lab.rs:31-42` vs `costs.rs:258` | duplicated | minor | Two HH:MM parsers. | **open** |
@@ -92,3 +92,34 @@ other 3 (40 findings). By severity: blocker 9, major 4, minor 22, nit 5.
 ## Gate
 
 Full gate output is in the step report; targeted tests run per commit.
+
+## 70.16 review round (2026-12-17)
+
+Reviewer: a read-only subagent that did not write the code, given the step
+requirements and the commit `839e03c`; it did not see the author's notes.
+Every major finding below was reproduced with a test before the fix.
+
+| # | file:line | kind | severity | finding | action |
+|---|---|---|---|---|---|
+| 1 | `ocd/paper.rs:173-195` | feature-inert | major | `feed_conversions` only reads quotes; nothing adds the converting pair to `Interest`, so GBPUSD is never streamed unless a tab watches it. | **fixed** `671e7bf`: `Interest::ensure_base` on every tick, one bump when new. |
+| 2 | `oc-core/broker.rs:731,801` | money-bug | major | A missing conversion silently drops the position from `equity`, so the drawdown guard and free margin are blind to it. | **fixed** `671e7bf`: `Balance.unpriced` names the symbols; the card shows them; a new order is refused while the book is unpriced. |
+| 3 | `oc-core/broker.rs:886` vs `:1575` | money-bug | major | The stop path closes at a zero P&L when the conversion is missing; the manual close refuses by name. | **fixed** `671e7bf`: the stop and a resting order wait while the pair has no rate. |
+| 4 | `oc-core/broker.rs:1280` | money-bug | major | Working orders reserve no margin, so a ladder passes each rung alone. | **fixed** `671e7bf`: `margin_used_now` includes working orders at their price. |
+| 5 | `oc-core/costs.rs:350` | money-bug | major | `quoted_in` guesses the quote currency from the ticker; `USOIL`/`NATGAS` have none. | **fixed** `671e7bf`: the venue's `quoteCurrency` is carried into the broker; the ticker stays the fallback only. |
+| 6 | `oc-core/broker.rs:702` | defensive | minor | The direct conversion branch accepts a zero/crossed converter; only the inverse branch guards it. | **fixed** `671e7bf`. |
+| 7 | `oc-core/broker.rs:1280` | money-bug | minor | A reducing netting order is charged margin as if it opened a new position. | **fixed** `671e7bf`: the opposite position's lots are netted first. |
+| 8 | `ocd/tests/trading_routes.rs:720` | weak-test | minor | The modify test cannot fail if the route block is removed: the broker already has the spec from `place`. | **fixed** `671e7bf`: the stored spec and the live cell are dropped before the PATCH. |
+| 9 | `ocd/trading_api.rs:679` vs `:425` | duplicated | minor | The spec/leverage/conversion block is copied between submit and modify. | **kept** — a two-call extraction would hide which route feeds what; recorded. |
+| 10 | `ocd/trading_api.rs:631` | defensive | minor | `PatchBody` has no `deny_unknown_fields`; a typo answers `ok`. | **kept** — the broker refuses unsupported position fields; a body of only unknown fields is a no-op, not a money path. |
+| 11 | `oc-core/broker.rs:670` | dead | minor | `currency()` has no caller. | **kept** — it is the account currency contract used by the lab card; removing it is a sweep edit. |
+| 12 | `oc-core/broker.rs:55,676` | duplicated | minor | The pair names are built twice. | **kept** — the second copy is the inverse; recorded. |
+| 13 | `oc-core/broker.rs:1250` | duplicated | minor | `check_spec` repeats `sizing::LotRules::check`. | **kept** — the messages differ on purpose (`symbol spec:` vs `invalid_spec`). |
+| 14 | `oc-core/costs.rs:321` | duplicated | nit | Inline New York zone while `stepper::Anchor::CalendarDay` names it. | **kept** — the anchor's timezone helper is private. |
+| 15 | `src/__tests__/lab-panel.test.tsx:206` | weak-test | minor | `"margin not modelled"` was never rendered. | **kept** — the branch is covered by the route test `leverage_is_per_account...`. |
+| 16 | `src/pages/trading/LabPanel.tsx:446` | other | minor | The conversion feature line is static. | **partly fixed** `671e7bf`: unpriced symbols are named; the "live cross" wording stays. |
+| 17 | `ocd/trading_api.rs:430,700` | defensive | minor | `set_leverage` is pushed from four places. | **kept** — cheap and defensive against a stale cell. |
+| 18 | `ocd/paper.rs:361` | other | nit | `feed_conversions` runs before `set_time`. | **kept** — the converter tick's own time is the fill time. |
+| 19 | roadmap 70.16 (2) | other | minor | cTrader margin reads the venue's number and does not gate an order. | **kept by decision**: the venue refuses, and a local gate would duplicate its rules. |
+
+Counts by kind: money-bug 5, feature-inert 1, dead/duplicated/defensive/weak-test/other 13.
+By severity: major 5, minor 12, nit 2.
