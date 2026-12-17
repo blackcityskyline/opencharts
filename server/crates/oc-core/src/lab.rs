@@ -209,10 +209,10 @@ pub fn check(
     }
     if let Some(max) = limits.max_daily_loss {
         let start = now - now.rem_euclid(86_400);
+        // `broker.deals` already takes the window from `start`.
         let realized: f64 = broker
             .deals(account.id, start)
             .iter()
-            .filter(|deal| deal.ts >= start)
             .map(|deal| deal.gross.unwrap_or_default() - deal.commission - deal.swap)
             .sum();
         if realized < 0.0 && -realized > max {
