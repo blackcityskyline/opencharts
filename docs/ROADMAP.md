@@ -3385,7 +3385,7 @@ This section measures it, changes the rules, then reviews the written code modul
   of 51.12 with empty, malformed, duplicated and mixed-case headers on every admitted route; `settings.rs` 409 winner row that
   vanished returns an internal error (fault-injection test); `user_id IS NULL` in `trading.rs` token matching is removed. Review by
   a read-only reviewer is required. — `fix(ocd): one bearer parser, no fall-through`
-- [ ] **70.19** Partial exit before an add is valued wrong (planner review of `e060380`, 2026-12-17): `build_trade` in
+- [x] **70.19** Partial exit before an add is valued wrong (planner review of `e060380`, 2026-12-17): `build_trade` in
   `oc-core/src/journal.rs` keeps a running entry average over every Entry and Add seen so far but never reduces it when a partial
   or full exit closes lots, so an exit after an add is valued against the average of all entries instead of the average of the
   lots still open. Case: buy 1.0 at 1.1000, partial sell 0.5 at 1.1100, add 1.0 at 1.2000, sell 1.5 at 1.1200, tick value 10 per
@@ -3397,7 +3397,7 @@ This section measures it, changes the rules, then reviews the written code modul
   the running average, so the average of what is left is unchanged by an exit and moves only on an Entry or Add. The wrong
   assertion is replaced, not weakened. Reviewer: read-only, required; the reviewer is asked to recompute the case above by hand.
   — `fix(journal): value an exit at the average of the lots still open`
-- [ ] **70.20** Execution model leftovers from the 70.16 review (planner, 2026-12-17). (1) **Converter freshness:** the broker keeps
+- [x] **70.20** Execution model leftovers from the 70.16 review (planner, 2026-12-17). (1) **Converter freshness:** the broker keeps
   `(bid, ask)` per symbol with no time, and `paper::feed_conversions` drops `Tick.time`, so a dead GBPUSD feed values EURGBP at the
   last rate forever. A converter quote older than a limit (a setting, default 120 s on a market that is open) makes the symbol
   `unpriced` by name, the same refusal as a missing quote; a weekend close is not stale. (2) **End to end through the public
@@ -3408,13 +3408,13 @@ This section measures it, changes the rules, then reviews the written code modul
   route no longer skips the gate when `symbol_spec` is missing (it answers an error naming the symbol, as `place` does; check
   what `place` does first and keep the two the same). Tests: stale converter, fresh converter, the closed-trade net, each modify
   refusal. Reviewer: read-only, required. — `fix: converter freshness, a closed cross trade end to end, modify checks`
-- [ ] **70.21** `ctrader::pick_account` still falls back across environments (planner review of `2dc7f90`): after `account_id` and
+- [x] **70.21** `ctrader::pick_account` still falls back across environments (planner review of `2dc7f90`): after `account_id` and
   `login` the function ends with `find(is_live == env).or_else(first)`, so a demo credential whose token sees only live accounts
   gets the first live one. No account of the configured environment is a `NoAccount` error naming the environment, never the first
   account. Red test first in its own commit: a demo credential with only a live account in the list is refused, and a live
   credential with only demo accounts is refused. Also check that the handshake host and the picked account agree and add the
   check if they do not. — `fix(ocd): never pick an account of another environment`
-- [ ] **70.22** Report and commit hygiene for 70.x (owner's rule, 2026-12-17): every bug found in a sweep gets its red test in a
+- [x] **70.22** Report and commit hygiene for 70.x (owner's rule, 2026-12-17): every bug found in a sweep gets its red test in a
   commit of its own before the fix (not a fix and its test in one commit); every step has a line in the report, 71.x included,
   with the reviewer line for 71.2; the report carries before and after lines for every step, production and tests apart, not
   deltas only; each commit has a body that says what was wrong and what changed. Added to `docs/PIPELINE.md` as one short list;
@@ -3427,17 +3427,17 @@ generate work for another unattended: every issue passes a human triage (`accept
 repository is public: no secret, address, login or private screenshot goes into an issue. The coding agent reads public issues
 without a token and **never writes to issues** (no new secret is needed); the planner or the owner comments and labels.
 
-- [ ] **71.1** Issue form and labels. `.github/ISSUE_TEMPLATE/bug.yml` (a form: what I did, what I expected, what I got, the build
+- [x] **71.1** Issue form and labels. `.github/ISSUE_TEMPLATE/bug.yml` (a form: what I did, what I expected, what I got, the build
   hash, area; a required checkbox "no secrets, addresses, logins or account ids are in this issue"), `config.yml` with blank issues
   off, `.github/labels.yml` (`bug`, `money`, `security`, `ui`, `data`, `needs-triage`, `accepted`, `cannot-reproduce`, `duplicate`,
   `redact-me`) and a workflow `labels.yml` that syncs them from the file on a push to `main`, using only the built-in
   `GITHUB_TOKEN`. Test: a unit test over the form file (required fields present, the checkbox is required) and over the labels
   file (no duplicate names). — `ci: bug issue form and labels`
-- [ ] **71.2** Intake guard. A workflow on `issues` opened and edited, built-in token only: adds `needs-triage`; runs the patterns of
+- [x] **71.2** Intake guard. A workflow on `issues` opened and edited, built-in token only: adds `needs-triage`; runs the patterns of
   `scripts/check-identifiers.mjs` over the issue body and title (the script gains a stdin mode with tests and synthetic fixtures);
   on a hit adds `redact-me` and comments with the pattern **name** only, never the matched text. Test: the stdin mode on clean and
   hit fixtures prints only pattern names. — `ci: bug intake guard`
-- [ ] **71.3** Rules in `docs/PIPELINE.md`, section "Issues": the agent works only on issues labelled `accepted`, named by number in
+- [x] **71.3** Rules in `docs/PIPELINE.md`, section "Issues": the agent works only on issues labelled `accepted`, named by number in
   the prompt, one at a time, `money` and `security` first; the first commit is a failing test that reproduces the bug, the fix is a
   second commit whose message ends with `fixes #N`; the report names the issue number, the test and the commit; the agent does
   not close or label issues, it cannot reproduce it writes that in its report and stops on that issue; an issue whose text
