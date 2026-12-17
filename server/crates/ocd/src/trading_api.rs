@@ -418,7 +418,7 @@ pub(crate) async fn submit(
         let mut broker = cell.lock().await;
         // 70.20: a dead feed must not look fresh because no tick moved the
         // broker's clock; requests measure quote age against wall time.
-        broker.set_time(state.clock_now());
+        broker.set_freshness_time(state.clock_now());
         // 52.1: the lab model's limits are checked once, here, in front of the
         // broker, so every order path (and the web UI) sees the same refusal.
         // The row is read after the lock (52.5), so a finish that holds it
@@ -487,6 +487,8 @@ pub(crate) async fn submit(
         // The newest quote is what a market order fills at; the tick bus may
         // have moved on since this broker last saw it.
         if let Some(tick) = state.ticks().latest(&symbol) {
+            broker.set_time(tick.ts);
+            broker.set_freshness_time(state.clock_now());
             broker.on_tick_at(&symbol, tick.bid, tick.ask, tick.ts);
         }
         match crate::lab::check(&lab, &broker, &intent, state.clock_now()) {
@@ -661,7 +663,7 @@ pub async fn modify(
     let (store, cell) = cell(&state, &account).await?;
     let (result, events, snapshot) = {
         let mut broker = cell.lock().await;
-        broker.set_time(state.clock_now());
+        broker.set_freshness_time(state.clock_now());
         // Read under the lock for the same reason as `place` (52.5).
         let lab = crate::lab::account(
             &state.pool,
@@ -824,7 +826,7 @@ pub async fn close(
     let (store, cell) = cell(&state, &account).await?;
     let (result, events, snapshot, lots, fallback) = {
         let mut broker = cell.lock().await;
-        broker.set_time(state.clock_now());
+        broker.set_freshness_time(state.clock_now());
         let position = broker
             .positions(&account)
             .into_iter()
@@ -1050,6 +1052,6 @@ pub async fn balance(
     authorize(&state, auth, &headers, Some(&id)).await?;
     let (_store, cell) = cell(&state, &id).await?;
     let mut broker = cell.lock().await;
-    broker.set_time(state.clock_now());
+    broker.set_freshness_time(state.clock_now());
     Ok(Json(json!({ "balance": broker.balance(&id) })))
 }

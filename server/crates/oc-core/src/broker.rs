@@ -535,6 +535,10 @@ pub struct PaperBroker {
     /// (70.20); a weekend close is never stale.
     #[serde(default = "default_conversion_ttl")]
     conversion_ttl: i64,
+    /// The clock quote freshness is measured against (70.20). Zero falls back
+    /// to `now`; requests set it to wall time without moving event timestamps.
+    #[serde(default)]
+    fresh_at: i64,
     /// What a fill costs (52.3); the default is a free, frictionless fill.
     #[serde(default)]
     costs: CostModel,
@@ -600,6 +604,7 @@ impl PaperBroker {
             quotes: HashMap::new(),
             quote_times: HashMap::new(),
             conversion_ttl: 120,
+            fresh_at: 0,
             costs: CostModel::default(),
             specs: HashMap::new(),
             exec_specs: HashMap::new(),
@@ -740,8 +745,13 @@ impl PaperBroker {
     /// close is held, so an old quote is not stale then; an untimed quote
     /// written by an older state is stale.
     fn quote_is_fresh(&self, symbol: &str) -> bool {
+        let now = if self.fresh_at > 0 {
+            self.fresh_at
+        } else {
+            self.now
+        };
         let weekend = Utc
-            .timestamp_opt(self.now, 0)
+            .timestamp_opt(now, 0)
             .single()
             .is_some_and(|at| matches!(at.weekday(), Weekday::Sat | Weekday::Sun));
         if weekend {
@@ -749,7 +759,7 @@ impl PaperBroker {
         }
         self.quote_times
             .get(symbol)
-            .is_some_and(|ts| self.now.saturating_sub(*ts) <= self.conversion_ttl)
+            .is_some_and(|ts| now.saturating_sub(*ts) <= self.conversion_ttl)
     }
 
     /// The rate that turns `symbol`'s quote-currency P&L into the account's
@@ -889,9 +899,17 @@ impl PaperBroker {
         Self::new(AccountingMode::Netting, id, label, balance)
     }
 
-    /// The clock the events carry. Tests and the server set it from the tick.
+    /// The clock the events carry. Tests and the server set it from the tick;
+    /// quote freshness follows it unless a request sets a fresher wall time.
     pub fn set_time(&mut self, ts: i64) {
         self.now = ts;
+        self.fresh_at = ts;
+    }
+
+    /// The clock quote freshness is measured against, without moving the
+    /// event clock (70.20).
+    pub fn set_freshness_time(&mut self, ts: i64) {
+        self.fresh_at = ts;
     }
 
     /// The paper broker starts in USD; a paper account created with another

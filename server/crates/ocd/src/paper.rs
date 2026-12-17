@@ -354,7 +354,7 @@ pub async fn sample_at(state: &AppState, now: i64) {
             continue;
         };
         let mut broker = cell.lock().await;
-        broker.set_time(now);
+        broker.set_freshness_time(now);
         // ponytail: a flat account writes no sample; the record of a closed
         // position is its own close row.
         if broker.positions(&id).is_empty() {
