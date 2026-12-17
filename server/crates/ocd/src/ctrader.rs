@@ -1838,6 +1838,58 @@ mod tests {
         assert_eq!(back["last_ok"], json!(11));
     }
 
+    fn demo(live: bool) -> TraderAccount {
+        TraderAccount {
+            ctid_trader_account_id: if live { 2 } else { 1 },
+            is_live: live,
+            trader_login: if live { 2002 } else { 1001 },
+            broker_title_short: "Broker".to_owned(),
+        }
+    }
+
+    fn credentials(environment: &str, extra: &str) -> Credentials {
+        let fields = json!({
+            "client_id": "app-1",
+            "client_secret": "secret",
+            "access_token": "token",
+            "environment": environment,
+        });
+        let mut fields = fields.as_object().expect("object").clone();
+        if !extra.is_empty() {
+            fields.insert(
+                extra.split('=').next().expect("key").to_owned(),
+                json!(extra.split('=').nth(1).expect("value")),
+            );
+        }
+        Credentials::from_fields(&fields).expect("parses")
+    }
+
+    /// 70.21: the environment names the handshake host, so the account must be
+    /// of that environment; the first account of the list is never a fallback.
+    #[test]
+    fn a_demo_credential_never_picks_a_live_account() {
+        let accounts = vec![demo(true)];
+        let error = pick_account(&accounts, &credentials("demo", ""))
+            .expect_err("a demo credential cannot trade a live account");
+        assert!(
+            matches!(error, Error::NoAccount(ref name) if name.contains("demo")),
+            "{error:?}"
+        );
+    }
+
+    /// The same the other way: a live credential with only demo accounts is a
+    /// configuration error, not a demo trade on the live host.
+    #[test]
+    fn a_live_credential_never_picks_a_demo_account() {
+        let accounts = vec![demo(false)];
+        let error = pick_account(&accounts, &credentials("live", ""))
+            .expect_err("a live credential cannot trade a demo account");
+        assert!(
+            matches!(error, Error::NoAccount(ref name) if name.contains("live")),
+            "{error:?}"
+        );
+    }
+
     /// 70.3 batch C: an explicitly configured account the token cannot see is
     /// a configuration error, never a silent trade on another account.
     #[test]
