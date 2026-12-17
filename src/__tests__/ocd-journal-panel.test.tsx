@@ -186,6 +186,13 @@ it("switches grouping and shows the per-group summary", async () => {
   expect(await screen.findByText(/A\+:/)).toBeTruthy();
 });
 
+it("names the trades whose costs the venue never stated", async () => {
+  install({ stats: { stats: { ...STATS, costsUnknown: 1 } } });
+  render(<OcdJournalPanel baseUrl="http://ocd.test" />);
+
+  expect(await screen.findByText(/Costs unknown/)).toHaveTextContent("1");
+});
+
 it("shows an empty state", async () => {
   install({ trades: [], total: 0 });
   render(<OcdJournalPanel baseUrl="http://ocd.test" />);

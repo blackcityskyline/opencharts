@@ -89,6 +89,8 @@ export interface JournalStats {
   maxDrawdown: number;
   best: number | null;
   worst: number | null;
+  /** Closed trades the venue never priced, so their net is a guess (70.17). */
+  costsUnknown?: number;
   equity: EquityPoint[];
 }
 

@@ -39,7 +39,8 @@ fn conflict(message: &'static str) -> ApiError {
 const TRADE_COLUMNS: &str = "id, account_id, symbol, side, opened_at, closed_at, status, \
      tick_size, lots_total, entry_avg, exit_avg, initial_stop, initial_take, risk_amount, \
      gross, commission, swap, net, r_multiple, mae, mfe, pending_context, session, weekday, \
-     setup, rating, starred, source, run_id, close_time_unknown, created_at, updated_at";
+     setup, rating, starred, source, run_id, close_time_unknown, costs_unknown, \
+     created_at, updated_at";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -78,6 +79,8 @@ pub struct TradeView {
     /// The recorded run a `source=backtest` trade came from (56.8).
     pub run_id: Option<String>,
     pub close_time_unknown: bool,
+    /// The venue never said what this trade cost (70.17).
+    pub costs_unknown: bool,
     pub created_at: i64,
     pub updated_at: i64,
     pub tags: Vec<TagView>,
@@ -197,6 +200,7 @@ fn trade_view(row: &sqlx::sqlite::SqliteRow, tick: f64) -> TradeView {
         source: row.get("source"),
         run_id: row.get("run_id"),
         close_time_unknown: row.get::<i64, _>("close_time_unknown") != 0,
+        costs_unknown: row.get::<i64, _>("costs_unknown") != 0,
         created_at: row.get("created_at"),
         updated_at: row.get("updated_at"),
         tags: Vec::new(),
@@ -594,7 +598,8 @@ pub async fn stats(
     let (where_sql, binds) = where_of(&query)?;
     let rows_sql = format!(
         "SELECT id, account_id, opened_at, closed_at, gross, net, r_multiple, session, \
-         weekday, setup, symbol, close_time_unknown FROM trades WHERE {where_sql} \
+         weekday, setup, symbol, close_time_unknown, costs_unknown FROM trades \
+         WHERE {where_sql} \
          ORDER BY opened_at, id"
     );
     let mut select = sqlx::query(&rows_sql);
@@ -649,6 +654,7 @@ pub async fn stats(
             opened_at,
             closed_at: row.get("closed_at"),
             close_time_unknown: row.get::<i64, _>("close_time_unknown") != 0,
+            costs_unknown: row.get::<i64, _>("costs_unknown") != 0,
             gross: row.get("gross"),
             net: row.get("net"),
             r_multiple: row.get("r_multiple"),

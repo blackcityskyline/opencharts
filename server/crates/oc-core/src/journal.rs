@@ -45,6 +45,10 @@ pub struct Fill {
     pub commission: f64,
     #[serde(default)]
     pub swap: f64,
+    /// The venue did not state this fill's costs: the numbers above are 0
+    /// because nothing was said, not because the fill was free (70.17).
+    #[serde(default)]
+    pub costs_unknown: bool,
 }
 
 /// Which weekday carries the weekend's financing (ROADMAP 56.15). Forex and
@@ -193,6 +197,8 @@ pub struct BuiltTrade {
     pub net: f64,
     pub risk_amount: Option<f64>,
     pub r_multiple: Option<f64>,
+    /// Any fill whose costs the venue left unsaid (70.17).
+    pub costs_unknown: bool,
 }
 
 /// Fold fills into one trade. Fills may arrive out of order; the first by time
@@ -280,6 +286,7 @@ pub fn build_trade(
     let hold_seconds = closed_at.map(|closed_at| closed_at - opened_at);
     let exit_avg = (lots_out > 0.0).then(|| notional_out / lots_out);
     let net = gross + commission + swap;
+    let costs_unknown = ordered.iter().any(|fill| fill.costs_unknown);
 
     let (risk_amount, r_multiple) = match initial_stop {
         Some(stop) => {
@@ -305,6 +312,7 @@ pub fn build_trade(
         net,
         risk_amount,
         r_multiple,
+        costs_unknown,
     })
 }
 
@@ -417,6 +425,7 @@ mod tests {
             gross: None,
             commission: 0.0,
             swap: 0.0,
+            costs_unknown: false,
         };
         let fills = vec![
             fill(1, FillKind::Entry, Side::Buy, 1.1000, 1.0),
@@ -450,6 +459,7 @@ mod tests {
             gross: None,
             commission: 0.0,
             swap: 0.0,
+            costs_unknown: false,
         };
         assert!(build_trade(&[exit_only], &spec, None).is_err());
     }

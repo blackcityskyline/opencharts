@@ -154,6 +154,9 @@ struct Fake {
     refuse_protection: Arc<Mutex<bool>>,
     /// Fill a stranger's order first, and leave the key off our fill.
     stranger: Arc<Mutex<bool>>,
+    /// The closing deal's `(commission, swap)`; `None` means the venue left
+    /// the field out (70.17).
+    close_costs: Arc<Mutex<(Option<i64>, Option<i64>)>>,
 }
 
 impl Fake {
@@ -173,6 +176,7 @@ impl Fake {
             drop_order: Arc::default(),
             refuse_protection: Arc::default(),
             stranger: Arc::default(),
+            close_costs: Arc::new(Mutex::new((Some(-200), Some(0)))),
         }
     }
 
@@ -649,29 +653,37 @@ async fn converse(mut socket: WebSocket, fake: Fake) {
                                 "takeProfit": payload["takeProfit"]
                             }
                         }),
-                        _ => json!({
-                            "ctidTraderAccountId": account,
-                            "executionType": 3,
-                            "position": {
-                                "positionId": payload["positionId"],
-                                "tradeData": { "symbolId": 1, "volume": 5000000, "tradeSide": 1 },
-                                "positionStatus": 1,
-                                "price": 1.11
-                            },
-                            "deal": {
-                                "executionPrice": 1.11,
-                                "filledVolume": payload["volume"],
-                                "executionTimestamp": 1_700_000_002_000i64,
-                                "closePositionDetail": {
-                                    "entryPrice": 1.0955,
-                                    "grossProfit": 290,
-                                    "swap": 0,
-                                    "commission": -200,
-                                    "balance": 100000,
-                                    "moneyDigits": 2
-                                }
+                        _ => {
+                            let (commission, swap) = *fake.close_costs.lock().expect("close costs");
+                            let mut detail = json!({
+                                "entryPrice": 1.0955,
+                                "grossProfit": 290,
+                                "balance": 100000,
+                                "moneyDigits": 2
+                            });
+                            if let Some(commission) = commission {
+                                detail["commission"] = json!(commission);
                             }
-                        }),
+                            if let Some(swap) = swap {
+                                detail["swap"] = json!(swap);
+                            }
+                            json!({
+                                "ctidTraderAccountId": account,
+                                "executionType": 3,
+                                "position": {
+                                    "positionId": payload["positionId"],
+                                    "tradeData": { "symbolId": 1, "volume": 5000000, "tradeSide": 1 },
+                                    "positionStatus": 1,
+                                    "price": 1.11
+                                },
+                                "deal": {
+                                    "executionPrice": 1.11,
+                                    "filledVolume": payload["volume"],
+                                    "executionTimestamp": 1_700_000_002_000i64,
+                                    "closePositionDetail": detail
+                                }
+                            })
+                        }
                     };
                     (2126, reply)
                 }
@@ -1997,9 +2009,11 @@ async fn an_order_is_sent_once_per_client_order_id() {
             lots,
             commission,
             swap,
+            costs_unknown,
             ts,
         } => {
             assert_eq!(*swap, 0.0);
+            assert!(!costs_unknown, "the entry deal states its commission");
             assert_eq!(order_id, "7100");
             assert_eq!(position_id.as_deref(), Some("9100"));
             assert_eq!(symbol, "ctrader:EURUSD");
@@ -2208,6 +2222,106 @@ async fn a_partial_close_carries_its_volume() {
         .await,
         Err(BrokerError::TooLarge)
     );
+}
+
+/// 70.17: the closing deal's own swap and commission reach the event.
+#[tokio::test]
+async fn a_close_reads_the_venues_swap_and_commission() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    *fake.close_costs.lock().expect("close costs") = (Some(-200), Some(-300));
+    let broker = adapter(&url, ACCESS, false).await;
+    on_wire(&broker, |adapter| {
+        adapter.close(
+            "4242",
+            &PartClose {
+                position_id: "9001".to_owned(),
+                lots: 0.2,
+            },
+        )
+    })
+    .await
+    .expect("close");
+    let events = broker.lock().expect("broker").events();
+    match events.as_slice() {
+        [BrokerEvent::Closed {
+            commission,
+            swap,
+            costs_unknown,
+            ..
+        }] => {
+            assert_eq!(*commission, 2.0);
+            assert_eq!(*swap, 3.0, "a negative swap is a charge");
+            assert!(!costs_unknown);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// 70.17: a deal with a commission and no swap leaves the swap unknown, never
+/// a free overnight.
+#[tokio::test]
+async fn a_close_with_only_a_commission_is_flagged_unknown() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    *fake.close_costs.lock().expect("close costs") = (Some(-200), None);
+    let broker = adapter(&url, ACCESS, false).await;
+    on_wire(&broker, |adapter| {
+        adapter.close(
+            "4242",
+            &PartClose {
+                position_id: "9001".to_owned(),
+                lots: 0.2,
+            },
+        )
+    })
+    .await
+    .expect("close");
+    let events = broker.lock().expect("broker").events();
+    match events.as_slice() {
+        [BrokerEvent::Closed {
+            commission,
+            swap,
+            costs_unknown,
+            ..
+        }] => {
+            assert_eq!(*commission, 2.0);
+            assert_eq!(*swap, 0.0);
+            assert!(costs_unknown, "a missing swap is unknown, not zero");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// 70.17: a deal that states neither cost is unknown, not a free close.
+#[tokio::test]
+async fn a_close_without_costs_is_flagged_unknown() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    *fake.close_costs.lock().expect("close costs") = (None, None);
+    let broker = adapter(&url, ACCESS, false).await;
+    on_wire(&broker, |adapter| {
+        adapter.close(
+            "4242",
+            &PartClose {
+                position_id: "9001".to_owned(),
+                lots: 0.2,
+            },
+        )
+    })
+    .await
+    .expect("close");
+    let events = broker.lock().expect("broker").events();
+    match events.as_slice() {
+        [BrokerEvent::Closed {
+            commission,
+            swap,
+            costs_unknown,
+            ..
+        }] => {
+            assert_eq!(*commission, 0.0);
+            assert_eq!(*swap, 0.0);
+            assert!(costs_unknown, "no stated costs is unknown");
+        }
+        other => panic!("{other:?}"),
+    }
     assert_eq!(fake.order_bodies(2111).len(), 1);
 }
 

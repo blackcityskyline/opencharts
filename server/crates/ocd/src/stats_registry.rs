@@ -178,7 +178,7 @@ const PRICE_AGGREGATES: [(&str, &str); 10] = [
     ("stddev", "population standard deviation"),
 ];
 
-const JOURNAL_MEASURES: [&str; 14] = [
+const JOURNAL_MEASURES: [&str; 15] = [
     "count",
     "wins",
     "losses",
@@ -193,6 +193,7 @@ const JOURNAL_MEASURES: [&str; 14] = [
     "maxDrawdown",
     "best",
     "worst",
+    "costsUnknown",
 ];
 
 /// `stats_describe`: the dimensions, measures and filters both statistics

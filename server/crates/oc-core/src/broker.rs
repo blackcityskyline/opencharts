@@ -422,6 +422,10 @@ pub enum BrokerEvent {
         /// an event written before the field existed.
         #[serde(default)]
         swap: f64,
+        /// The venue did not say what this execution cost, so the numbers
+        /// above are missing rather than zero (70.17).
+        #[serde(default)]
+        costs_unknown: bool,
         ts: i64,
     },
     Closed {
@@ -436,6 +440,10 @@ pub enum BrokerEvent {
         /// negative as a credit (70.3).
         #[serde(default)]
         swap: f64,
+        /// The venue did not say what this close cost, so the numbers above
+        /// are missing rather than zero (70.17).
+        #[serde(default)]
+        costs_unknown: bool,
         ts: i64,
     },
     Cancelled {
@@ -913,6 +921,7 @@ impl PaperBroker {
             reason: CloseReason::Full,
             commission: self.costs.commission(position.lots),
             swap,
+            costs_unknown: false,
             ts: self.now,
         };
         self.events.push(event.clone());
@@ -1183,6 +1192,7 @@ impl PaperBroker {
             reason,
             commission: self.costs.commission(closed),
             swap,
+            costs_unknown: false,
             ts: self.now,
         });
         if empty {
@@ -1226,6 +1236,7 @@ impl PaperBroker {
             lots,
             commission,
             swap: 0.0,
+            costs_unknown: false,
             ts: self.now,
         });
     }
@@ -1612,6 +1623,7 @@ impl BrokerAdapter for PaperBroker {
             reason,
             commission: self.costs.commission(lots),
             swap,
+            costs_unknown: false,
             ts: self.now,
         });
         Ok(())

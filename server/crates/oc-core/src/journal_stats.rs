@@ -15,6 +15,10 @@ pub struct TradeResult {
     /// placed in a hold-time statistic.
     #[serde(default)]
     pub close_time_unknown: bool,
+    /// The venue never said what the trade cost, so its net is a guess
+    /// (70.17). Counted, never folded into a statistic as a zero.
+    #[serde(default)]
+    pub costs_unknown: bool,
     pub gross: f64,
     pub net: f64,
     pub r_multiple: Option<f64>,
@@ -46,6 +50,8 @@ pub struct Stats {
     pub max_drawdown: f64,
     pub best: Option<f64>,
     pub worst: Option<f64>,
+    /// Closed trades whose costs the venue left unsaid (70.17).
+    pub costs_unknown: usize,
     pub equity: Vec<EquityPoint>,
 }
 
@@ -66,6 +72,7 @@ impl Stats {
             max_drawdown: 0.0,
             best: None,
             worst: None,
+            costs_unknown: 0,
             equity: Vec::new(),
         }
     }
@@ -143,6 +150,7 @@ pub fn summarize(trades: &[TradeResult]) -> Stats {
             .fold(None, |worst: Option<f64>, net| {
                 Some(worst.map_or(net, |worst| worst.min(net)))
             }),
+        costs_unknown: closed.iter().filter(|trade| trade.costs_unknown).count(),
         equity,
     }
 }
@@ -156,10 +164,23 @@ mod tests {
             opened_at: closed_at - 60,
             closed_at: Some(closed_at),
             close_time_unknown: false,
+            costs_unknown: false,
             gross: net,
             net,
             r_multiple: r,
         }
+    }
+
+    /// 70.17: a trade whose costs the venue never stated is counted, not
+    /// silently folded in as a zero.
+    #[test]
+    fn unknown_costs_are_counted() {
+        let mut unknown = trade(20, 5.0, None);
+        unknown.costs_unknown = true;
+        let stats = summarize(&[trade(10, 1.0, None), unknown]);
+        assert_eq!(stats.count, 2);
+        assert_eq!(stats.costs_unknown, 1);
+        assert_eq!(stats.net, 6.0);
     }
 
     /// A second, deliberately naive implementation to agree with.

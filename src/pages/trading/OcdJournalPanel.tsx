@@ -124,6 +124,11 @@ function StatsStrip({ stats }: { stats: JournalStats | null }) {
       <span className="text-muted-foreground">
         Max DD <span className="tabular-nums text-foreground">{money(stats.maxDrawdown)}</span>
       </span>
+      {stats.costsUnknown ? (
+        <span className="text-amber-500" title="The venue did not state what these trades cost">
+          Costs unknown <span className="tabular-nums">{stats.costsUnknown}</span>
+        </span>
+      ) : null}
       <Sparkline equity={stats.equity} />
     </div>
   );

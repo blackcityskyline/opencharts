@@ -168,6 +168,7 @@ impl JournalService {
                     lots,
                     commission,
                     swap,
+                    costs_unknown,
                     ts,
                     ..
                 } => {
@@ -214,6 +215,7 @@ impl JournalService {
                                 // `net`.
                                 commission: -commission,
                                 swap: -swap,
+                                costs_unknown: *costs_unknown,
                             },
                             &trade.symbol,
                         )
@@ -226,6 +228,7 @@ impl JournalService {
                     reason,
                     commission,
                     swap,
+                    costs_unknown,
                     ts,
                 } => {
                     let Some(trade) = self.trade(account, position_id).await? else {
@@ -248,6 +251,7 @@ impl JournalService {
                                 gross: None,
                                 commission: -commission,
                                 swap: -swap,
+                                costs_unknown: *costs_unknown,
                             },
                             &trade.symbol,
                         )
@@ -285,6 +289,7 @@ impl JournalService {
                         // `Fill` states them as negative money in `net`.
                         commission: -deal.commission,
                         swap: -deal.swap,
+                        costs_unknown: false,
                     },
                     &trade.symbol,
                 )
@@ -405,8 +410,8 @@ impl JournalService {
         let user_id = self.trade_user(trade_id).await;
         let inserted = sqlx::query(
             "INSERT INTO trade_fills (trade_id, ts, kind, side, price, lots, gross, \
-             commission, swap, user_id) \
-             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? \
+             commission, swap, costs_unknown, user_id) \
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? \
              WHERE NOT EXISTS (SELECT 1 FROM trade_fills WHERE trade_id = ? AND ts = ? \
              AND kind = ?)",
         )
@@ -422,6 +427,7 @@ impl JournalService {
         .bind(fill.gross.unwrap_or(0.0))
         .bind(fill.commission)
         .bind(fill.swap)
+        .bind(i64::from(fill.costs_unknown))
         .bind(user_id)
         .bind(trade_id)
         .bind(fill.ts)
@@ -455,7 +461,7 @@ impl JournalService {
     async fn rebuild(&self, trade_id: &str, symbol: &str) -> Result<(), String> {
         let spec = self.spec(symbol)?;
         let rows = sqlx::query(
-            "SELECT ts, kind, side, price, lots, gross, commission, swap \
+            "SELECT ts, kind, side, price, lots, gross, commission, swap, costs_unknown \
              FROM trade_fills WHERE trade_id = ? ORDER BY ts, id",
         )
         .bind(trade_id)
@@ -486,6 +492,7 @@ impl JournalService {
                 gross: (gross != 0.0).then_some(gross),
                 commission: row.get(6),
                 swap: row.get(7),
+                costs_unknown: row.get::<i64, _>(8) != 0,
             });
         }
         let stop: Option<i64> = sqlx::query_scalar("SELECT initial_stop FROM trades WHERE id = ?")
@@ -501,7 +508,7 @@ impl JournalService {
         sqlx::query(
             "UPDATE trades SET opened_at = ?, closed_at = ?, status = ?, lots_total = ?, \
              entry_avg = ?, exit_avg = ?, gross = ?, commission = ?, swap = ?, net = ?, \
-             risk_amount = ?, r_multiple = ?, updated_at = ? WHERE id = ?",
+             risk_amount = ?, r_multiple = ?, costs_unknown = ?, updated_at = ? WHERE id = ?",
         )
         .bind(built.opened_at)
         .bind(built.closed_at)
@@ -522,6 +529,7 @@ impl JournalService {
         .bind(built.net)
         .bind(built.risk_amount)
         .bind(built.r_multiple)
+        .bind(i64::from(built.costs_unknown))
         .bind(now_seconds())
         .bind(trade_id)
         .execute(&self.pool)
@@ -1008,6 +1016,43 @@ mod tests {
             .fetch_one(&service.pool)
             .await
             .expect("count")
+    }
+
+    /// 70.17: a fill whose costs the venue never stated marks the trade, and
+    /// the wrong number is not passed off as a free execution.
+    #[tokio::test]
+    async fn unknown_costs_are_stored_on_the_trade() {
+        let service = service().await;
+        let events = [
+            BrokerEvent::Filled {
+                order_id: "u-1".to_owned(),
+                position_id: Some("p-1".to_owned()),
+                symbol: "EURUSD".to_owned(),
+                side: Side::Buy,
+                price: 1.1000,
+                lots: 1.0,
+                commission: 0.0,
+                swap: 0.0,
+                costs_unknown: false,
+                ts: 1_000,
+            },
+            BrokerEvent::Closed {
+                position_id: "p-1".to_owned(),
+                price: 1.1100,
+                lots: 1.0,
+                reason: CloseReason::Full,
+                commission: 0.0,
+                swap: 0.0,
+                costs_unknown: true,
+                ts: 1_100,
+            },
+        ];
+        assert_eq!(service.ingest_events("demo", &events).await.unwrap(), 2);
+        let flag: i64 = sqlx::query_scalar("SELECT costs_unknown FROM trades")
+            .fetch_one(&service.pool)
+            .await
+            .expect("flag");
+        assert_eq!(flag, 1);
     }
 
     /// The broker books the commission against the balance, so the trade's

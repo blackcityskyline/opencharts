@@ -316,6 +316,7 @@ impl CtraderBroker {
             Some(volume) => lots_of(volume, info.lot_size)?,
             None => intent.lots,
         };
+        let (commission, costs_unknown) = fill_commission(deal);
         let opened = if filled {
             self.events.push(BrokerEvent::Filled {
                 order_id: order_id.to_string(),
@@ -324,11 +325,10 @@ impl CtraderBroker {
                 side: intent.side,
                 price: priced(price, "a fill"),
                 lots,
-                commission: commission_of(deal),
-                // ponytail: the venue's own swap is not parsed here yet; the
-                // paper desk and `Deal` remain the source of an overnight
-                // charge, so a cTrader close books none.
+                commission,
+                // An entry pays no financing; a close carries it (70.17).
                 swap: 0.0,
+                costs_unknown: costs_unknown,
                 ts,
             });
             position_id.map(|id| Position {
@@ -791,6 +791,7 @@ impl BrokerAdapter for CtraderBroker {
                 row.lots = (row.lots - filled).max(0.0);
             }
         }
+        let (commission, swap, costs_unknown) = close_costs(deal);
         self.events.push(BrokerEvent::Closed {
             position_id: part.position_id.clone(),
             price: priced(price, "a close"),
@@ -800,8 +801,9 @@ impl BrokerAdapter for CtraderBroker {
             } else {
                 CloseReason::Partial
             },
-            commission: commission_of(deal),
-            swap: 0.0,
+            commission,
+            swap,
+            costs_unknown,
             ts,
         });
         Ok(())
@@ -1141,15 +1143,32 @@ fn money(value: Option<&Value>, digits: u64) -> Option<f64> {
     Some(raw as f64 / 10_f64.powi(digits as i32))
 }
 
-/// A commission is a cost: the venue sends it negative. A closing deal carries
-/// its own in `closePositionDetail`, with that message's `moneyDigits`.
-fn commission_of(deal: &Value) -> f64 {
-    let close = deal.get("closePositionDetail");
-    let scale = close.map_or_else(|| digits(deal), digits);
-    let raw = close
+/// An entry's commission: positive money out. The venue sends it negative, and
+/// a deal that does not carry the field is unknown, never a free fill (70.17).
+fn fill_commission(deal: &Value) -> (f64, bool) {
+    let raw = money(deal.get("commission"), digits(deal));
+    (raw.unwrap_or(0.0).abs(), raw.is_none())
+}
+
+/// A closing deal's costs as `(commission, swap, unknown)`, positive being a
+/// cost. Both live in `closePositionDetail` with that message's `moneyDigits`;
+/// they are signed balance deltas there, so a negative swap is a charge. A
+/// field the venue left out makes the trade's costs unknown (70.17).
+fn close_costs(deal: &Value) -> (f64, f64, bool) {
+    let detail = deal.get("closePositionDetail");
+    let scale = detail.map_or_else(|| digits(deal), digits);
+    let commission = detail
         .and_then(|detail| detail.get("commission"))
-        .or_else(|| deal.get("commission"));
-    money(raw, scale).unwrap_or(0.0).abs()
+        .or_else(|| deal.get("commission"))
+        .and_then(|raw| money(Some(raw), scale));
+    let swap = detail
+        .and_then(|detail| detail.get("swap"))
+        .and_then(|raw| money(Some(raw), scale));
+    (
+        commission.unwrap_or(0.0).abs(),
+        -swap.unwrap_or(0.0),
+        commission.is_none() || swap.is_none(),
+    )
 }
 
 /// A price the venue should have sent. A fill without one is not a price of
