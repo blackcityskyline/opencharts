@@ -48,6 +48,7 @@ Updated 2026-12-11. Read this first; everything else is linked from here.
 | 68 | repository hygiene: remove infrastructure identifiers from the tree, CI guard | written, do right after 67.1 |
 | 69 | accounts and synced settings: users, scoping, settings store, sync, account screen | written, after 61.8 (69.10 blocked on owner) |
 | 70 | shrink and sweep: baseline, rules against growth, module-by-module review of written code, CI ratchet | written, **first in the queue** |
+| 71 | bug intake through GitHub issues: form, labels, intake guard, agent rules | written, small, can go early |
 
 ## Milestone M1 ("Lab")
 
