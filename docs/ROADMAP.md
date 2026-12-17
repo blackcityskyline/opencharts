@@ -3385,6 +3385,40 @@ This section measures it, changes the rules, then reviews the written code modul
   of 51.12 with empty, malformed, duplicated and mixed-case headers on every admitted route; `settings.rs` 409 winner row that
   vanished returns an internal error (fault-injection test); `user_id IS NULL` in `trading.rs` token matching is removed. Review by
   a read-only reviewer is required. — `fix(ocd): one bearer parser, no fall-through`
+- [ ] **70.19** Partial exit before an add is valued wrong (planner review of `e060380`, 2026-12-17): `build_trade` in
+  `oc-core/src/journal.rs` keeps a running entry average over every Entry and Add seen so far but never reduces it when a partial
+  or full exit closes lots, so an exit after an add is valued against the average of all entries instead of the average of the
+  lots still open. Case: buy 1.0 at 1.1000, partial sell 0.5 at 1.1100, add 1.0 at 1.2000, sell 1.5 at 1.1200, tick value 10 per
+  tick, tick size 0.0001. The true gross is -6500 (exit notional 2.235 minus entry notional 2.3, divided by the tick size, times 10;
+  FIFO gives the same). The code gives -4000 and the test `a_partial_exit_uses_the_average_entry_at_its_own_time` asserts -4000.
+  The red test comes first and in its own commit: it asserts -6500 for that case, plus an invariant test over generated fill
+  sequences (every trade that ends flat has gross equal to (exit notional minus entry notional) / tick size * tick value, for
+  buys and sells, with and without adds and partials). Then the fix: after each exit the open lots and the open notional shrink at
+  the running average, so the average of what is left is unchanged by an exit and moves only on an Entry or Add. The wrong
+  assertion is replaced, not weakened. Reviewer: read-only, required; the reviewer is asked to recompute the case above by hand.
+  — `fix(journal): value an exit at the average of the lots still open`
+- [ ] **70.20** Execution model leftovers from the 70.16 review (planner, 2026-12-17). (1) **Converter freshness:** the broker keeps
+  `(bid, ask)` per symbol with no time, and `paper::feed_conversions` drops `Tick.time`, so a dead GBPUSD feed values EURGBP at the
+  last rate forever. A converter quote older than a limit (a setting, default 120 s on a market that is open) makes the symbol
+  `unpriced` by name, the same refusal as a missing quote; a weekend close is not stale. (2) **End to end through the public
+  route:** extend the EURGBP test of 70.16 to the end: open on the HTTP route, move GBPUSD, close on the HTTP route, read the trade
+  from the journal route, and assert its `net` equals the quote-currency P&L times the converter at the close; run it twice with
+  GBPUSD at two different rates so a 1.0 or an entry-time rate fails it. (3) **`modify`:** a new stop or take on the wrong side of
+  the order's price is refused; a price or stop off the tick grid and inside `min_stop` is refused with the venue's own rule; the
+  route no longer skips the gate when `symbol_spec` is missing (it answers an error naming the symbol, as `place` does; check
+  what `place` does first and keep the two the same). Tests: stale converter, fresh converter, the closed-trade net, each modify
+  refusal. Reviewer: read-only, required. — `fix: converter freshness, a closed cross trade end to end, modify checks`
+- [ ] **70.21** `ctrader::pick_account` still falls back across environments (planner review of `2dc7f90`): after `account_id` and
+  `login` the function ends with `find(is_live == env).or_else(first)`, so a demo credential whose token sees only live accounts
+  gets the first live one. No account of the configured environment is a `NoAccount` error naming the environment, never the first
+  account. Red test first in its own commit: a demo credential with only a live account in the list is refused, and a live
+  credential with only demo accounts is refused. Also check that the handshake host and the picked account agree and add the
+  check if they do not. — `fix(ocd): never pick an account of another environment`
+- [ ] **70.22** Report and commit hygiene for 70.x (owner's rule, 2026-12-17): every bug found in a sweep gets its red test in a
+  commit of its own before the fix (not a fix and its test in one commit); every step has a line in the report, 71.x included,
+  with the reviewer line for 71.2; the report carries before and after lines for every step, production and tests apart, not
+  deltas only; each commit has a body that says what was wrong and what changed. Added to `docs/PIPELINE.md` as one short list;
+  no code. — `docs(pipeline): red test in its own commit, report lines for every step`
 
 ## 71. Bug intake through GitHub issues (owner's decision, 2026-12-17)
 
