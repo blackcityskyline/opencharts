@@ -2452,7 +2452,14 @@ honestly; every run is a reproducible record. Indicators and strategies are writ
   displayed.
 - [ ] **57.5** Copy to several accounts: lot scaled by balance or risk, per-account result shown,
   failure on one account never blocks the others and is reported; warnings only, never blocking
-  (owner decision).
+  (owner decision). Binding design: `docs/design/COPY_TRADING.md` (copy groups, the intent not the lots, idempotency key per source
+  deal and target, a persisted source-to-target map, sizing rounded down to the target's grid, actions checked against the
+  target's `Capabilities`, partial close, hedging and netting targets, per-target results). Built on `BrokerAdapter`, so a target is
+  a paper account, a cTrader account or a gateway account alike; it runs on the server with every tab closed. Needs 72.1 for real
+  targets. Tests: a retry after a crash never doubles an order on a target; one target refusing leaves the others filled and the
+  refusal is in the result; a target without partial close gets a named warning and the owner's choice, not a silent full close;
+  a lot below the target's minimum is skipped with a warning, never rounded up; a netting target reduces instead of opening a
+  second position; a restart adopts the existing target positions without opening new ones. — `feat(ocd): copy groups over broker adapters`
 - [ ] **57.6** Exposure panel for every asset class, not only forex. Universal columns for
   any symbol: notional in the account currency and **risk to stop in money**, per account and
   summed over the selected accounts, with a limit and a warning. On top, **risk factors** from an
@@ -3446,4 +3453,43 @@ without a token and **never writes to issues** (no new secret is needed); the pl
   — `docs: pipeline rules for issues`
 - [ ] **71.4** After the test round exists and the agent has a working browser: a tester agent may open issues. Blocked until the
   planner decides; the template and the triage gate stay. — `> blocked: planner decision`
+
+## 72. Broker gateway and cTrader first (owner's decision, 2026-12-18; design: `docs/design/BROKER_GATEWAY.md`)
+
+Order of work: cTrader first, then the others; MT5 is prepared in the architecture and built later. The backend must work with
+MT5 whatever way the terminal host is solved: one gateway protocol, the host is a setting. After section 70 and milestone M1.
+Each step greps current `main` first and does only what is missing. Reviewer (read-only, did not write the code) required on every
+step here: they all touch money.
+
+- [ ] **72.1** The trading routes serve any adapter, cTrader first (found by the planner: `CtraderBroker` is used only in its own
+  file and in `tests/ctrader.rs`; the order, modify, close and balance routes read `state.paper()` only, so a cTrader demo account
+  cannot trade from the product). Through the adapter factory the routes build the adapter of the account's platform; every
+  money command goes through the same gate as paper (scope, mode, per-account switch, PIN, kill switch, audit), a real account is
+  never exempt from the unlock, and a route answers a named error when the adapter lacks a capability. Journal and reconciliation
+  (57.2) receive the adapter's events. Demo only; no live account before 57.7. Tests with the fake cTrader server through HTTP:
+  place, modify, partial close, close, a rejection with the broker's reason, a disconnect mid-order; a route never reaches paper
+  state for a cTrader account id. NOT MEASURED against the real demo without credentials. — `feat(ocd): trade routes for broker adapters`
+- [ ] **72.2** Unknown outcome and one contract suite for all adapters. (1) `place` whose answer never arrives is an `unknown`
+  order, not rejected and not accepted; the adapter never retries it itself; reconciliation (57.2) finds it by client order id and
+  adopts it or closes it as not delivered; until then a new order on the same symbol needs an explicit confirmation. (2) The
+  shared suite of 36.1 (grep what exists) runs against `PaperBroker`, the cTrader adapter over its fake server, and later the
+  gateway adapter: idempotent replay, key reuse with another intent refused, a rejection is an event, hedging and netting, partial
+  close present and absent per `Capabilities`, a disconnect, `unknown`. Red tests first, in their own commit. —
+  `feat: unknown order outcome and one adapter contract suite`
+- [ ] **72.3** Gateway protocol v1 and `GatewayBroker`, no MT5 and no Windows needed. The protocol and rules of
+  `docs/design/BROKER_GATEWAY.md` section 2 as a versioned JSON schema in `docs/` and a Rust type set; `GatewayBroker` implements
+  `BrokerAdapter` over a WebSocket; a `FakeGateway` test server in the repo plays the other side (hello with accounts and modes,
+  snapshot, place with `client_id`, events, drops, timeouts, a wrong protocol version). Tests: the shared suite of 72.2 passes;
+  the protocol version mismatch is one named error; a gateway answer with a non-finite or off-grid number is refused; no
+  credential of a terminal appears in any message, log line or error (a grep test over the traffic of a full session);
+  `costs_unknown` is set when the gateway omits commission or swap. Platform label `mt5` selects it. —
+  `feat(ocd): broker gateway protocol and adapter`
+- [ ] **72.4** MT5 host spike, owner-gated. Needs a demo MT5 account (`OCD_SPIKE_MT5_*`) and the owner's go; blocked until then
+  (`> blocked: owner`). Wine on the server: install, run one terminal without a display for 24 hours, memory per terminal, restart
+  after a crash, the official `MetaTrader5` Python package over a bridge; report in `docs/spikes/mt5-host.md` with the numbers
+  and the same questions for a rented Windows host (price and round trip measured over ZeroTier). Decision for the owner at the
+  end, no code in `ocd`. Also decide which terminal field carries `client_id` and survives a restart. — `docs(spikes): mt5 host`
+- [ ] **72.5** MT5 gateway service implementing protocol v1 on the host chosen after 72.4, using only the documented
+  `MetaTrader5` Python package, in its own folder, with the shared suite of 72.2 run against it on the demo account (NOT MEASURED
+  without credentials). Not started before 72.4 is decided. — `feat(gateway): mt5 gateway service`
 

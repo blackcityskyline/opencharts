@@ -43,6 +43,8 @@ Updated 2026-12-11. Read this first; everything else is linked from here.
 | design | `docs/design/STRATEGY_API.md`: binding design of the strategy API (56.5) | written 2026-12-13 |
 | design | `docs/design/WORKSPACE.md`: modes (Trading, Lab, Journal, Settings), linkable objects, Journal vision (not binding) | written 2026-12-14 |
 | design | `docs/design/ACCOUNTS.md`: accounts and synced settings, binding for 69.x | written 2026-12-14 |
+| design | `docs/design/BROKER_GATEWAY.md`: one gateway protocol so the backend is ready for MT5 whatever hosts the terminal, binding for 72.x | written 2026-12-18 |
+| design | `docs/design/COPY_TRADING.md`: copy groups over broker adapters, binding for 57.5 | written 2026-12-18 |
 | handoff | `docs/PLANNER_HANDOFF.md`: how a fresh planner session continues | written 2026-12-16 |
 | 67 | crate boundaries: guard, inventory, batches of moves into `oc-core` | written, after 56.12, before section 57+ |
 | 68 | repository hygiene: remove infrastructure identifiers from the tree, CI guard | written, do right after 67.1 |
