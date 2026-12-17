@@ -273,7 +273,7 @@ async fn a_wrong_expired_or_reused_state_is_refused() {
     assert_eq!(wrong.status(), StatusCode::BAD_REQUEST);
 
     // Expired: inserted ten minutes ago.
-    let expired = state.oauth_states().insert(&id, now() - 1);
+    let expired = state.oauth_states().insert(&id, now() - 1).expect("state");
     let response = call(
         &state,
         request(
@@ -287,7 +287,10 @@ async fn a_wrong_expired_or_reused_state_is_refused() {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 
     // The callback without a session is refused before the state is even read.
-    let anonymous = state.oauth_states().insert(&id, now() + 600);
+    let anonymous = state
+        .oauth_states()
+        .insert(&id, now() + 600)
+        .expect("state");
     let refused = call(
         &state,
         request(

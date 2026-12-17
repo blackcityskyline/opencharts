@@ -77,7 +77,7 @@ async fn the_owner_rekey_counts_every_row_on_a_copy_and_reverses() {
     let copied = db::open(&copy).await.expect("copy db");
     assert_eq!(count(&copied.write).await, 5);
     let store = SecretStore::for_tests(key, copied.write.clone());
-    assert_eq!(store.rekey(owner, true).await.expect("rekey"), (5, 0));
+    assert_eq!(store.rekey(true).await.expect("rekey"), (5, 0));
     assert_eq!(count(&copied.write).await, 5, "the row count changed");
     for (index, id) in ids.iter().enumerate() {
         assert_eq!(
@@ -86,7 +86,7 @@ async fn the_owner_rekey_counts_every_row_on_a_copy_and_reverses() {
         );
     }
     // Undo the deploy: the same rows, back on the master key, still decrypt.
-    assert_eq!(store.rekey(owner, false).await.expect("reverse"), (5, 0));
+    assert_eq!(store.rekey(false).await.expect("reverse"), (5, 0));
     for id in &ids {
         assert!(store.get(Some(owner), id).await.expect("get").is_some());
     }
