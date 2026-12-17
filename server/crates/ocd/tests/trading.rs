@@ -163,6 +163,7 @@ async fn disabled_account(state: &AppState, session: &str) -> String {
 
 /// The guard on a dummy route, with a fixed authentication kind injected.
 fn guarded(state: AppState, info: AuthInfo) -> Router {
+    let resolver = state.clone();
     Router::new()
         .route("/guarded", post(|| async { "traded" }))
         .route_layer(middleware::from_fn_with_state(
@@ -172,7 +173,15 @@ fn guarded(state: AppState, info: AuthInfo) -> Router {
         .layer(middleware::from_fn(
             move |mut request: Request<Body>, next: Next| {
                 let info = info.clone();
+                let state = resolver.clone();
                 async move {
+                    // A real session (and an open-network client) resolves to
+                    // the owner in `auth.rs`; the fake here must too, or an
+                    // unlock token stored against the owner never matches.
+                    let info = match info.user_id() {
+                        Some(_) => info,
+                        None => info.with_user_id(ocd::users::resolve_owner_id(&state.pool).await),
+                    };
                     request.extensions_mut().insert(info);
                     next.run(request).await
                 }
