@@ -167,6 +167,7 @@ impl JournalService {
                     price,
                     lots,
                     commission,
+                    swap,
                     ts,
                     ..
                 } => {
@@ -212,7 +213,7 @@ impl JournalService {
                                 // stores a cost as a negative contribution to
                                 // `net`.
                                 commission: -commission,
-                                swap: 0.0,
+                                swap: -swap,
                             },
                             &trade.symbol,
                         )
@@ -224,6 +225,7 @@ impl JournalService {
                     lots,
                     reason,
                     commission,
+                    swap,
                     ts,
                 } => {
                     let Some(trade) = self.trade(account, position_id).await? else {
@@ -245,7 +247,7 @@ impl JournalService {
                                 lots: *lots,
                                 gross: None,
                                 commission: -commission,
-                                swap: 0.0,
+                                swap: -swap,
                             },
                             &trade.symbol,
                         )
@@ -1049,6 +1051,61 @@ mod tests {
         // A round turn: the commission is charged on the entry and on the
         // exit, so `net` falls by twice the per-lot rate.
         assert!((free - costed - 14.0).abs() < 1e-9, "{free} vs {costed}");
+    }
+
+    /// 70.3: the broker charges financing on a close, so the trade's `net`
+    /// must carry it. The event used to carry the commission and not the
+    /// swap, and the journal wrote a zero, so every overnight charge vanished
+    /// from the trade and from the daily-loss cap that sums `net`.
+    #[tokio::test]
+    async fn a_paper_swap_lands_in_the_trade_net() {
+        /// The `net` of one round turn held for three nights, and the swap the
+        /// broker charged on the closing deal.
+        async fn net_of(swap_long: f64) -> (f64, f64) {
+            let service = service().await;
+            let mut broker = PaperBroker::hedging("demo", "Demo", 10_000.0);
+            broker.set_symbol_spec("EURUSD", EURUSD);
+            broker.set_costs(oc_core::broker::CostModel {
+                swap_long,
+                ..Default::default()
+            });
+            broker.set_time(1_717_000_000);
+            broker.on_tick("EURUSD", 1.1000, 1.1000);
+            broker.place("demo", &intent(Side::Buy, 1.0), "c").unwrap();
+            let position = broker.positions("demo")[0].id.clone();
+            broker.set_time(1_717_000_000 + 3 * 86_400);
+            broker.on_tick("EURUSD", 1.1000, 1.1000);
+            broker
+                .close(
+                    "demo",
+                    &PartClose {
+                        position_id: position,
+                        lots: 1.0,
+                    },
+                )
+                .unwrap();
+            let charged = broker
+                .deals("demo", 0)
+                .iter()
+                .map(|deal| deal.swap)
+                .sum::<f64>();
+            service
+                .ingest_events("demo", &broker.events())
+                .await
+                .unwrap();
+            let net = sqlx::query_scalar("SELECT net FROM trades")
+                .fetch_one(&service.pool)
+                .await
+                .expect("one trade");
+            (net, charged)
+        }
+
+        let (free, no_charge) = net_of(0.0).await;
+        let (charged, swap) = net_of(5.0).await;
+        assert_eq!(no_charge, 0.0);
+        assert!(swap > 0.0, "the broker charged {swap}");
+        // The journal's `net` loses exactly the money the balance paid.
+        assert!((free - charged - swap).abs() < 1e-9, "{free} {charged} {swap}");
     }
 
     #[tokio::test]

@@ -325,6 +325,10 @@ impl CtraderBroker {
                 price: priced(price, "a fill"),
                 lots,
                 commission: commission_of(deal),
+                // ponytail: the venue's own swap is not parsed here yet; the
+                // paper desk and `Deal` remain the source of an overnight
+                // charge, so a cTrader close books none.
+                swap: 0.0,
                 ts,
             });
             position_id.map(|id| Position {
@@ -797,6 +801,7 @@ impl BrokerAdapter for CtraderBroker {
                 CloseReason::Partial
             },
             commission: commission_of(deal),
+            swap: 0.0,
             ts,
         });
         Ok(())

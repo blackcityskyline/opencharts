@@ -493,6 +493,7 @@ async fn adopt(state: &AppState, account: &str, row: &Row) -> Result<(), ApiErro
                 price: position.entry,
                 lots: position.lots,
                 commission: 0.0,
+                swap: 0.0,
                 ts: position.opened_at.max(1),
             }],
         )
