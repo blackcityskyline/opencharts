@@ -1711,21 +1711,36 @@ fn pick_account(
             .cloned()
             .ok_or_else(|| Error::NoAccount(id.to_string()));
     }
+    let env = credentials.environment;
+    let want_live = env == Env::Live;
     if let Some(login) = &credentials.login {
-        if let Some(found) = accounts
+        // The login is paired with the host too: a login the token sees in
+        // the other environment cannot authorize on this handshake.
+        return accounts
             .iter()
-            .find(|account| account.trader_login.to_string() == login.trim())
-        {
-            return Ok(found.clone());
-        }
-        return Err(Error::NoAccount(login.clone()));
+            .find(|account| {
+                account.trader_login.to_string() == login.trim() && account.is_live == want_live
+            })
+            .cloned()
+            .ok_or_else(|| Error::NoAccount(login.clone()));
     }
+    // The handshake host is the environment's, so only an account of that
+    // environment may answer it. Falling back to the first account would trade
+    // the wrong book on the wrong host (70.21); the account check and the host
+    // selection now agree by construction.
     accounts
         .iter()
-        .find(|account| account.is_live == (credentials.environment == Env::Live))
-        .or_else(|| accounts.first())
+        .find(|account| account.is_live == want_live)
         .cloned()
-        .ok_or_else(|| Error::NoAccount("any: the token has no accounts".to_owned()))
+        .ok_or_else(|| {
+            Error::NoAccount(format!(
+                "{}: the token sees no account of this environment",
+                match env {
+                    Env::Demo => "demo",
+                    Env::Live => "live",
+                }
+            ))
+        })
 }
 
 async fn account_auth(
