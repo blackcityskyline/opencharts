@@ -238,11 +238,22 @@ pub fn build_trade(
         notional_in / lots_in
     };
 
+    // The average entry the exiting fill saw: entries and adds only count
+    // from their own time on, so an add after a partial does not revalue it.
+    let mut open_lots = 0.0;
+    let mut open_notional = 0.0;
+    let mut entry_at_exit = entry_avg;
     for fill in &ordered {
         commission += fill.commission;
         swap += fill.swap;
-        if !matches!(fill.kind, FillKind::Partial | FillKind::Exit) {
-            continue;
+        match fill.kind {
+            FillKind::Entry | FillKind::Add => {
+                open_lots += fill.lots;
+                open_notional += fill.price * fill.lots;
+                entry_at_exit = open_notional / open_lots;
+                continue;
+            }
+            FillKind::Partial | FillKind::Exit => {}
         }
         lots_out += fill.lots;
         notional_out += fill.price * fill.lots;
@@ -251,8 +262,8 @@ pub fn build_trade(
             Some(gross) => gross,
             None => {
                 let ticks = match side {
-                    Side::Buy => (fill.price - entry_avg) / spec.tick_size,
-                    Side::Sell => (entry_avg - fill.price) / spec.tick_size,
+                    Side::Buy => (fill.price - entry_at_exit) / spec.tick_size,
+                    Side::Sell => (entry_at_exit - fill.price) / spec.tick_size,
                 };
                 ticks * spec.tick_value * fill.lots
             }
@@ -384,6 +395,41 @@ mod tests {
             );
             close_opt(built.r_multiple, want.r_multiple, &case.name, "r_multiple");
         }
+    }
+
+    /// 70.3: the average entry of an earlier exit is the average at that
+    /// exit, not the one after a later add. Folding every Entry/Add first
+    /// valued the first partial at a price it never had.
+    #[test]
+    fn a_partial_exit_uses_the_average_entry_at_its_own_time() {
+        let spec = SymbolSpec {
+            tick_size: 0.0001,
+            tick_value: 10.0,
+            contract_size: 100_000.0,
+            swap: None,
+        };
+        let fill = |ts: i64, kind: FillKind, side: Side, price: f64, lots: f64| Fill {
+            ts,
+            kind,
+            side,
+            price,
+            lots,
+            gross: None,
+            commission: 0.0,
+            swap: 0.0,
+        };
+        let fills = vec![
+            fill(1, FillKind::Entry, Side::Buy, 1.1000, 1.0),
+            fill(2, FillKind::Partial, Side::Sell, 1.1100, 0.5),
+            fill(3, FillKind::Add, Side::Buy, 1.2000, 1.0),
+            fill(4, FillKind::Exit, Side::Sell, 1.1200, 1.5),
+        ];
+        let built = build_trade(&fills, &spec, None).expect("trade");
+        // 0.5 lots from 1.1000 to 1.1100: 100 ticks * 10 * 0.5 = 500.
+        // 1.5 lots from the average (1.1 + 1.2) / 2 = 1.1500 to 1.1200:
+        // -300 ticks * 10 * 1.5 = -4500. Total -4000.
+        // Valuing the first exit at 1.1500 too gave -6500.
+        assert!((built.gross + 4000.0).abs() < 1e-6, "{}", built.gross);
     }
 
     #[test]
