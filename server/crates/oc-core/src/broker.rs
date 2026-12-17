@@ -1216,6 +1216,18 @@ impl BrokerAdapter for PaperBroker {
                 .iter()
                 .find(|order| &order.id == order_id)
                 .ok_or(BrokerError::UnknownOrder)?;
+            // The key names one intent: a retry of the same order replays the
+            // acknowledgment, anything else is a different order reusing it.
+            let same = order.symbol == intent.symbol
+                && order.side == intent.side
+                && order.kind == intent.kind
+                && order.lots == intent.lots
+                && order.price == intent.price
+                && order.stop == intent.stop
+                && order.take == intent.take;
+            if !same {
+                return Err(BrokerError::IdempotencyReuseMismatch);
+            }
             return Ok(PlaceAck {
                 order_id: order.id.clone(),
                 status: order.status,
@@ -2315,6 +2327,46 @@ mod tests {
             )
             .unwrap();
         assert_eq!(sell.filled_price, Some(1.1000));
+    }
+
+    /// 70.3: a reused idempotency key must name the same intent. The paper
+    /// broker returned the first order's acknowledgment for any key it had
+    /// seen, so a retry with another side or size reported success for an
+    /// order that was never placed.
+    #[test]
+    fn a_reused_key_with_a_different_intent_is_refused() {
+        let mut broker = PaperBroker::hedging("demo", "Demo", 10_000.0);
+        broker.on_tick("EURUSD", 1.1000, 1.1002);
+        let intent = |side: Side, lots: f64, price: Option<f64>| OrderIntent {
+            symbol: "EURUSD".into(),
+            side,
+            kind: if price.is_some() {
+                OrderType::Limit
+            } else {
+                OrderType::Market
+            },
+            lots,
+            price,
+            stop: None,
+            take: None,
+        };
+        let first = broker
+            .place("demo", &intent(Side::Buy, 1.0, None), "same")
+            .expect("first");
+        // The same intent again is the same order, not a second one.
+        let again = broker
+            .place("demo", &intent(Side::Buy, 1.0, None), "same")
+            .expect("replay");
+        assert_eq!(again.order_id, first.order_id);
+        // Another side, size, kind or price on the same key is refused.
+        for (case, other) in [
+            ("side", intent(Side::Sell, 1.0, None)),
+            ("size", intent(Side::Buy, 2.0, None)),
+            ("price", intent(Side::Buy, 1.0, Some(1.2))),
+        ] {
+            let error = broker.place("demo", &other, "same").expect_err(case);
+            assert_eq!(error, BrokerError::IdempotencyReuseMismatch, "{case}");
+        }
     }
 
     #[test]
