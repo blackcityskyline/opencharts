@@ -939,6 +939,46 @@ async fn a_stale_converter_refuses_the_close_and_a_fresh_one_values_it() {
     assert!((net - 62.4048).abs() < 1e-6, "{net}");
 }
 
+/// Reviewer finding on 70.20: a dead converter feed must go stale when wall
+/// time passes, even when no new tick arrives to move the broker's clock.
+#[tokio::test]
+async fn a_dead_converter_feed_goes_stale_without_a_tick() {
+    let state = state().await.with_clock(1_000);
+    let session = login(&state).await;
+    let paper = create_paper(&state, &session).await;
+    quote_at(&state, "EURGBP", 0.8600, 0.8602, 1_000);
+    quote_at(&state, "GBPUSD", 1.25, 1.2502, 1_000);
+    let placed = call(
+        &state,
+        cross_order(Some(&session), "dead-feed", &paper, "EURGBP", 0.1),
+    )
+    .await;
+    assert_eq!(placed.status(), StatusCode::OK);
+    let position = position_id(&state, &session, &paper).await;
+
+    // No tick arrives anywhere; only wall time passes past the 120 s limit.
+    state.set_clock(1_121);
+    let refused = close_position(&state, &session, &paper, &position).await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let payload = body(refused).await;
+    let message = payload["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("GBPUSD"), "{message}");
+    let balance = body(
+        call(
+            &state,
+            account_get(
+                &session,
+                &paper,
+                &format!("/api/trading/accounts/{paper}/balance"),
+            ),
+        )
+        .await,
+    )
+    .await;
+    let unpriced = balance["balance"]["unpriced"].as_array().expect("unpriced");
+    assert_eq!(unpriced, &vec![Value::from("EURGBP")], "{balance}");
+}
+
 /// 70.20: a closed cross trade through the HTTP routes values its net at the
 /// converter rate of the close, twice at two different rates so a 1.0 or an
 /// entry-time rate fails it.

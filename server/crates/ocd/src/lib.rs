@@ -86,7 +86,10 @@ pub fn log_filter() -> tracing_subscriber::EnvFilter {
 use std::{
     collections::HashMap,
     net::IpAddr,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicI64, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -200,6 +203,10 @@ pub struct AppState {
     pub(crate) pin_failures: Arc<Mutex<HashMap<IpAddr, auth::FailureWindow>>>,
     /// `OCD_TRADING_IDLE_SECS`, default 900.
     trading_idle: i64,
+    /// The wall clock trading routes measure converter freshness against.
+    /// Zero reads the system clock; tests pin it so time can pass without
+    /// sleeping.
+    clock: Arc<AtomicI64>,
     /// Connected tabs for the automatic trade screenshots (42.9).
     captures: Arc<captures::CaptureHub>,
     /// Connected tabs that can run UI commands over MCP (51.9).
@@ -347,6 +354,7 @@ impl AppState {
             adapters: None,
             pin_failures: Arc::new(Mutex::new(HashMap::new())),
             trading_idle: 900,
+            clock: Arc::new(AtomicI64::new(0)),
             captures: Arc::new(captures::CaptureHub::new()),
             ui: Arc::new(ui_bridge::UiHub::new()),
             proxy_health: Arc::new(net::ProxyHealth::default()),
@@ -490,6 +498,28 @@ impl AppState {
     pub fn with_trading_idle(mut self, seconds: i64) -> Self {
         self.trading_idle = seconds.max(1);
         self
+    }
+
+    /// Test seam: pin the wall clock trading routes measure quote freshness
+    /// against, so a test can let time pass without sleeping.
+    pub fn with_clock(mut self, seconds: i64) -> Self {
+        self.clock = Arc::new(AtomicI64::new(seconds.max(0)));
+        self
+    }
+
+    /// Move the pinned test clock forward.
+    pub fn set_clock(&self, seconds: i64) {
+        self.clock.store(seconds.max(0), Ordering::Relaxed);
+    }
+
+    /// The wall clock trading routes measure converter freshness against.
+    pub(crate) fn clock_now(&self) -> i64 {
+        let pinned = self.clock.load(Ordering::Relaxed);
+        if pinned > 0 {
+            pinned
+        } else {
+            now_seconds()
+        }
     }
 
     /// `OCD_DATA_DIR`, where attachments live; `/data` matches the image.
