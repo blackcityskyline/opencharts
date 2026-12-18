@@ -68,6 +68,7 @@ async fn state() -> AppState {
         .with_trading_idle(60)
         .with_symbol_spec("EURUSD", SPEC)
         .with_symbol_spec("GBPUSD", SPEC)
+        .with_symbol_spec("EURGBP", SPEC)
 }
 
 async fn login(state: &AppState) -> String {
@@ -334,6 +335,36 @@ async fn an_expired_draft_never_executes_and_a_scope_is_not_a_mode() {
     .await
     .expect("audit rows");
     assert!(rows >= 1, "the placement is audited against the agent");
+}
+
+#[tokio::test]
+async fn draft_risk_is_converted_into_the_account_currency() {
+    let state = state().await.with_clock(1_000);
+    let session = login(&state).await;
+    let unlock = pin_and_unlock(&state, &session).await;
+    let account = paper(&state, &session).await;
+    quote(&state, "EURGBP", 0.8600, 0.8602);
+    let propose = agent(&state, &session, &unlock, &account, "propose", json!({})).await;
+    let mut cross = order(&account, 0.1);
+    cross["symbol"] = json!("EURGBP");
+    cross["stop"] = json!(0.8500);
+    let draft = tool(&state, &propose, "order_propose", cross).await;
+    assert!(!failed(&draft), "{draft}");
+
+    // Without a GBPUSD converter the risk is absent, never the GBP amount.
+    let listed = drags(&state, &session).await;
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert!(listed[0]["riskMoney"].is_null(), "{listed:?}");
+    assert!(listed[0]["riskPercent"].is_null(), "{listed:?}");
+
+    quote(&state, "GBPUSD", 1.25, 1.2502);
+    let listed = drags(&state, &session).await;
+    // 0.1 lot over 101 ticks (0.8601 to 0.8500) x $10 = GBP 101; at the 1.2501
+    // midpoint that is USD 126.2601, or 1.262601% of the $10,000 equity.
+    let money = listed[0]["riskMoney"].as_f64().expect("risk money");
+    assert!((money - 126.2601).abs() < 1e-4, "{listed:?}");
+    let percent = listed[0]["riskPercent"].as_f64().expect("risk percent");
+    assert!((percent - 1.262601).abs() < 1e-5, "{listed:?}");
 }
 
 #[tokio::test]
