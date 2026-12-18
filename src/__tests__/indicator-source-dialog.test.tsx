@@ -83,7 +83,7 @@ describe("indicator source dialog", () => {
     await waitFor(() => expect(screen.getByText(/Ran on 0 bars/)).toBeInTheDocument());
   });
 
-  it("saves a built-in edit as an SDK script version", () => {
+  it("saves a built-in edit as a draft version and applies it on Apply", () => {
     const instance = createInstance("SMA")!;
     const updates: Array<Record<string, unknown>> = [];
     render(
@@ -99,11 +99,15 @@ describe("indicator source dialog", () => {
 
     fireEvent.change(area, { target: { value: edited } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(updates).toEqual([]);
 
     const stored = readScripts().find((item) => item.id === builtinScriptId("SMA"));
     expect(stored?.source).toBe(edited);
     expect(stored?.versions?.map((version) => version.number)).toEqual([1]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     expect(updates.at(-1)?.source).toBe(edited);
+    expect(readScripts().find((item) => item.id === builtinScriptId("SMA"))?.appliedVersion).toBe(1);
   });
 
   it("imports saved source revisions into the version history once", () => {

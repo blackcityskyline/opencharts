@@ -292,6 +292,31 @@ describe("sdk scripts as indicators", () => {
     expect(broken.error).toMatchObject({ kind: "runtime", message: "late", bar: 2 });
   });
 
+
+  it("runs the applied version even when a stored draft is broken", async () => {
+    const working = `${emaCrossSource}\n// applied`;
+    const broken = 'indicator({ id: "bad", name: "Bad", plots: {}, bar(c) { throw new Error("draft broken"); } });';
+    localStorage.setItem(
+      "oc_scripts",
+      JSON.stringify([
+        {
+          id: "applied-script",
+          name: "Applied",
+          source: broken,
+          appliedVersion: 1,
+          versions: [
+            { number: 1, source: working, author: "owner", at: 1, parent: null },
+            { number: 2, source: broken, author: "owner", at: 2, message: "broken draft", parent: 1 },
+          ],
+        },
+      ]),
+    );
+    const { created } = mount([scriptInstance("applied-script", broken)]);
+    await waitFor(() => expect(created).toHaveLength(2));
+    expect(created.every((series) => (series.setData.mock.calls.at(-1)?.[0] as unknown[]).length > 0)).toBe(true);
+    expect(scriptError("applied-script")).toBeNull();
+  });
+
   it("registers the script plugin so it reaches the indicator menu", () => {
     const plugin = findIndicator(SDK_SCRIPT_ID);
     expect(plugin?.label).toBe("Script");
