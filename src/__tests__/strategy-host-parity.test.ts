@@ -1,3 +1,4 @@
+import { runInThisContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import parity from "../../server/fixtures/strategy-parity.json";
 import bundle from "../../server/assets/strategy-host.js?raw";
@@ -18,7 +19,7 @@ type Host = {
 /** The bundle is an IIFE that installs itself on `globalThis`, like in QuickJS. */
 function serverHost(): Host {
   const scope = globalThis as unknown as { __strategyHost?: Host };
-  if (!scope.__strategyHost) new Function(bundle)();
+  if (!scope.__strategyHost) runInThisContext(bundle);
   const host = scope.__strategyHost;
   if (!host) throw new Error("the bundle did not install __strategyHost");
   return host;
