@@ -4220,4 +4220,46 @@ mod tests {
             )
             .expect("a stop exactly at the minimum distance is accepted");
     }
+
+    /// 70.23 review: a stale inverse-only converter and a newer inverse quote
+    /// must still name the age and limit, not claim there is no quote.
+    #[test]
+    fn converter_refusal_reports_the_newest_quote_of_either_pair() {
+        let mut broker = PaperBroker::hedging("demo", "Demo", 10_000.0);
+        broker.set_currency("GBP");
+
+        // Account GBP, EURUSD quotes USD: the converter is the inverse GBPUSD.
+        broker.set_time(1_000);
+        broker.on_tick("GBPUSD", 1.25, 1.2502);
+        broker.set_time(1_200);
+        let error = broker.conversion("EURUSD").expect_err("stale inverse");
+        assert!(error.contains("GBPUSD"), "{error}");
+        assert!(error.contains("200"), "{error}");
+        assert!(error.contains("120"), "{error}");
+
+        // Both spellings have stale quotes; the refusal reports the newer age.
+        let mut both = PaperBroker::hedging("demo", "Demo", 10_000.0);
+        both.set_currency("GBP");
+        both.set_time(1_000);
+        both.on_tick("USDGBP", 0.80, 0.8002);
+        both.set_time(1_050);
+        both.on_tick("GBPUSD", 1.25, 1.2502);
+        both.set_time(1_400);
+        let error = both.conversion("EURUSD").expect_err("stale both");
+        assert!(error.contains("350"), "{error}");
+        assert!(error.contains("GBPUSD"), "{error}");
+        assert!(error.contains("120"), "{error}");
+
+        // Two venue spellings of the same pair: the newest age wins, not
+        // whichever key the map happens to visit first.
+        let mut aliases = PaperBroker::hedging("demo", "Demo", 10_000.0);
+        aliases.set_time(1_000);
+        aliases.on_tick("GBPUSD", 1.25, 1.2502);
+        aliases.set_time(1_050);
+        aliases.on_tick("GBP_USD", 1.25, 1.2502);
+        aliases.set_time(1_400);
+        let error = aliases.conversion("EURGBP").expect_err("stale alias");
+        assert!(error.contains("350"), "{error}");
+        assert!(error.contains("120"), "{error}");
+    }
 }
