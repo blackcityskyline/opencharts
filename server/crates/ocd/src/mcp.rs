@@ -704,6 +704,10 @@ async fn order_body(
             stop: args.get("stop").and_then(Value::as_f64),
             take: args.get("take").and_then(Value::as_f64),
             plan: None,
+            confirm_unknown: args
+                .get("confirmUnknown")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         },
     ))
 }

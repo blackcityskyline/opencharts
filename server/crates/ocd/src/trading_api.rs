@@ -19,8 +19,8 @@ use axum::{
 };
 use oc_core::{
     broker::{
-        Balance, BrokerAdapter, BrokerError, BrokerEvent, OrderIntent, OrderPatch, OrderType,
-        PaperBroker, PartClose, Side,
+        Balance, BrokerAdapter, BrokerError, BrokerEvent, OrderIntent, OrderPatch, OrderStatus,
+        OrderType, PaperBroker, PartClose, Side,
     },
     journal::SymbolSpec,
     tradeplan::{PlanSide, TradePlan},
@@ -585,6 +585,10 @@ pub struct PlaceBody {
     /// A `TradePlan` to manage the trade after the fill (44.3).
     #[serde(default)]
     pub plan: Option<Value>,
+    /// 72.2: acknowledge that an earlier order on this symbol has an unknown
+    /// outcome and the trader still wants to place another one.
+    #[serde(default)]
+    pub confirm_unknown: bool,
 }
 
 /// `POST /api/trading/orders`. The key is required, so a retried request is
@@ -737,6 +741,39 @@ async fn submit_adapter(
     let key = body.idempotency_key.trim().to_owned();
     let entry = ensure_adapter(state, account).await?;
     ensure_writable(&entry).await?;
+    if !body.confirm_unknown {
+        let wanted = oc_core::broker::canonical_pair(&symbol);
+        let check_key = key.clone();
+        let pending = adapter_call(&entry, move |entry| {
+            let venue = entry.venue_account.clone();
+            entry.adapter.orders(&venue).into_iter().find(|order| {
+                order.status == OrderStatus::Unknown
+                    && order.idempotency_key != check_key
+                    && oc_core::broker::canonical_pair(&order.symbol) == wanted
+            })
+        })
+        .await?;
+        if let Some(order) = pending {
+            log_as(
+                state,
+                user_id,
+                actor,
+                "trade.place",
+                account,
+                json!({ "symbol": symbol, "lots": body.lots, "key": body.idempotency_key, "unknown": order.idempotency_key }),
+                "refused",
+            )
+            .await;
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "unknown_order_pending",
+                format!(
+                    "an earlier order for {} has an unknown outcome; confirm before placing another",
+                    symbol
+                ),
+            ));
+        }
+    }
     let call_intent = intent.clone();
     let call_key = key.clone();
     let (result, events, balance) = adapter_call(&entry, move |entry| {
@@ -832,6 +869,36 @@ async fn submit_paper(
         take: body.take,
     };
     let (store, cell) = cell(state, account).await?;
+    if !body.confirm_unknown {
+        let wanted = oc_core::broker::canonical_pair(&symbol);
+        let pending = {
+            let broker = cell.lock().await;
+            broker.orders(account).into_iter().find(|order| {
+                order.status == OrderStatus::Unknown
+                    && order.idempotency_key != body.idempotency_key.trim()
+                    && oc_core::broker::canonical_pair(&order.symbol) == wanted
+            })
+        };
+        if let Some(order) = pending {
+            log_as(
+                state,
+                user_id,
+                actor,
+                "trade.place",
+                account,
+                json!({ "symbol": symbol, "lots": body.lots, "key": body.idempotency_key, "unknown": order.idempotency_key }),
+                "refused",
+            )
+            .await;
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "unknown_order_pending",
+                format!(
+                    "an earlier order for {symbol} has an unknown outcome; confirm before placing another"
+                ),
+            ));
+        }
+    }
     let conversion_ttl = crate::liveness::conversion_ttl(&state).await;
     let (result, events, snapshot, breach, cost_used) = {
         let mut broker = cell.lock().await;
@@ -969,6 +1036,13 @@ async fn submit_paper(
     let ack = match result {
         Ok(ack) => ack,
         Err(error) => {
+            // 72.2: an unknown outcome is durable, not lost with the error; a
+            // rejection event is journaled too.
+            store
+                .save(account, &snapshot)
+                .await
+                .map_err(ApiError::internal)?;
+            paper::deliver(state, account, &snapshot, &events).await;
             log_as(
                 state,
                 user_id,

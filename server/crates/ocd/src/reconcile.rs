@@ -24,7 +24,9 @@ use axum::{
     response::Json,
     Extension,
 };
-use oc_core::broker::{BrokerAdapter, BrokerEvent, Order, OrderStatus, Position, Side};
+use oc_core::broker::{
+    BrokerAdapter, BrokerEvent, Order, OrderStatus, Position, Side, UnknownResolution,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
@@ -38,6 +40,8 @@ use crate::{
 pub const POSITION_NOT_IN_LEDGER: &str = "position_not_in_ledger";
 pub const LEDGER_NOT_AT_BROKER: &str = "ledger_not_at_broker";
 pub const STUCK_ORDER: &str = "stuck_order";
+/// 72.2: a `place` whose answer never came. Resolved by client order id.
+pub const UNKNOWN_ORDER: &str = "unknown_order";
 
 /// How long a working order may sit before it is listed. `OCD_STUCK_ORDER_SECS`.
 const STUCK_ORDER_DEFAULT: i64 = 60 * 60;
@@ -128,6 +132,30 @@ pub fn diff(
         });
     }
     for order in orders {
+        if order.status == OrderStatus::Unknown {
+            let key = if order.idempotency_key.is_empty() {
+                order.id.clone()
+            } else {
+                order.idempotency_key.clone()
+            };
+            diffs.push(Difference {
+                kind: UNKNOWN_ORDER,
+                subject: key.clone(),
+                symbol: order.symbol.clone(),
+                side: side_text(order.side).to_owned(),
+                lots: order.lots,
+                entry: order.price,
+                opened_at: order.created_at,
+                detail: format!(
+                    "the {} order for {} lots of {} has an unknown outcome; client id {}",
+                    side_text(order.side),
+                    order.lots,
+                    order.symbol,
+                    key
+                ),
+            });
+            continue;
+        }
         if order.status != OrderStatus::Working || order.created_at <= 0 {
             continue;
         }
@@ -467,6 +495,12 @@ async fn resolve_inner(
     match choice.as_str() {
         "ignore" => {}
         "adopt" if row.kind == POSITION_NOT_IN_LEDGER => adopt(state, account, &row).await?,
+        "adopt" if row.kind == UNKNOWN_ORDER => {
+            resolve_unknown(state, account, &row, UnknownResolution::Adopted).await?
+        }
+        "not_delivered" if row.kind == UNKNOWN_ORDER => {
+            resolve_unknown(state, account, &row, UnknownResolution::NotDelivered).await?
+        }
         "cancel" if row.kind == STUCK_ORDER => {
             if platform_of(&state.pool, account).await? == "paper" {
                 let store = crate::broker::BrokerStore::new(state.pool.clone());
@@ -500,7 +534,7 @@ async fn resolve_inner(
                 result.map_err(crate::trading_api::broker_error)?;
             }
         }
-        "adopt" | "cancel" => {
+        "adopt" | "cancel" | "not_delivered" => {
             return Err(ApiError::new(
                 axum::http::StatusCode::BAD_REQUEST,
                 "bad_choice",
@@ -536,6 +570,44 @@ async fn resolve_inner(
     )
     .await;
     Ok(Json(json!({ "ok": true, "choice": choice })))
+}
+
+/// 72.2: settle an unknown order by its client order id through the account's
+/// adapter; the paper broker and a venue adapter both own the resolution.
+async fn resolve_unknown(
+    state: &AppState,
+    account: &str,
+    row: &Row,
+    resolution: UnknownResolution,
+) -> Result<(), ApiError> {
+    if platform_of(&state.pool, account).await? == "paper" {
+        let store = crate::broker::BrokerStore::new(state.pool.clone());
+        let cell = state.paper().broker(&store, account).await?;
+        let (result, events, snapshot) = {
+            let mut broker = cell.lock().await;
+            let result = broker.resolve_unknown(account, &row.subject, resolution);
+            (result, broker.events(), broker.clone())
+        };
+        result.map_err(crate::trading_api::broker_error)?;
+        store
+            .save(account, &snapshot)
+            .await
+            .map_err(ApiError::internal)?;
+        crate::paper::deliver(state, account, &snapshot, &events).await;
+        return Ok(());
+    }
+    let entry = crate::trading_api::ensure_adapter(state, account).await?;
+    let subject = row.subject.clone();
+    let (result, events, balance) = crate::trading_api::adapter_call(&entry, move |entry| {
+        let venue = entry.venue_account.clone();
+        let result = entry.adapter.resolve_unknown(&venue, &subject, resolution);
+        let events = entry.adapter.events();
+        let balance = entry.adapter.balance(&venue);
+        (result, events, balance)
+    })
+    .await?;
+    crate::trading_api::deliver_adapter(state, account, &entry, &events, balance).await;
+    result.map_err(crate::trading_api::broker_error)
 }
 
 /// Take the venue's side: a position that the ledger lost becomes a trade,

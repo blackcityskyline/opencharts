@@ -175,13 +175,6 @@ impl Book {
         }
     }
 
-    fn lot_size(symbol_id: i64) -> i64 {
-        match symbol_id {
-            2 => 100,
-            _ => 10_000_000,
-        }
-    }
-
     fn snapshot(&self) -> Value {
         let positions: Vec<Value> = self
             .positions
@@ -238,10 +231,6 @@ impl Book {
             })
             .collect();
         json!({ "position": positions, "order": orders })
-    }
-
-    fn find_position(&self, id: i64) -> Option<&BookPosition> {
-        self.positions.iter().find(|row| row.id == id)
     }
 
     fn position_json(position: &BookPosition) -> Value {
@@ -510,7 +499,9 @@ impl Fake {
             stranger: Arc::default(),
             close_costs: Arc::new(Mutex::new((Some(-200), Some(0)))),
             stateful: false,
-            book: Arc::new(Mutex::new(Book::new(1))),
+            // The legacy fake keeps a seed position and adds each fill as a
+            // separate one, which is hedged accounting.
+            book: Arc::new(Mutex::new(Book::new(0))),
         }
     }
 
@@ -1028,8 +1019,6 @@ async fn converse(mut socket: WebSocket, fake: Fake) {
                                 let mut remaining = json!({});
                                 if let Some(index) = book.positions.iter().position(|row| row.id == position_id) {
                                     let closed = book.positions[index].volume.min(volume);
-                                    let symbol_id = book.positions[index].symbol_id;
-                                    let side = book.positions[index].side;
                                     if book.positions[index].volume > closed {
                                         book.positions[index].volume -= closed;
                                         remaining = Book::position_json(&book.positions[index]);
@@ -2459,7 +2448,7 @@ async fn the_order_session_opens_with_the_account_its_balance_and_one_reconcile(
     assert_eq!(balance.free_margin, 987.5);
     assert_eq!(
         adapter.capabilities().mode,
-        oc_core::broker::AccountingMode::Netting
+        oc_core::broker::AccountingMode::Hedging
     );
     assert!(adapter.capabilities().partial_close);
     assert!(adapter.capabilities().modify_sl_tp);
@@ -3975,6 +3964,15 @@ async fn the_shared_contract_suite_runs_against_ctrader_hedging_and_netting() {
     for account_type in [0_i64, 1] {
         let (fake, url) = Fake::start_stateful(ACCESS, account_type).await;
         let broker = adapter(&url, ACCESS, false).await;
+        {
+            let adapter = broker.lock().expect("broker");
+            let expected = if account_type == 0 {
+                oc_core::broker::AccountingMode::Hedging
+            } else {
+                oc_core::broker::AccountingMode::Netting
+            };
+            assert_eq!(adapter.capabilities().mode, expected);
+        }
         let arming = fake.clone();
         tokio::task::spawn_blocking(move || {
             let mut guard = broker.lock().expect("broker");
@@ -4046,6 +4044,17 @@ async fn an_unknown_order_blocks_a_new_order_until_it_is_closed_as_not_delivered
     .await;
     assert_eq!(status, StatusCode::OK, "{positions}");
     assert!(positions["positions"].as_array().expect("positions").is_empty());
+    let rejected_events: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM broker_events WHERE account_id = ? AND kind IN ('rejected', 'filled')",
+    )
+    .bind(&account)
+    .fetch_one(&state.pool)
+    .await
+    .expect("broker events");
+    assert_eq!(
+        rejected_events, 0,
+        "an unknown outcome is neither accepted nor rejected"
+    );
 
     // The same key is not sent again; another intent on it is a mismatch.
     let (status, body) = trading_json(

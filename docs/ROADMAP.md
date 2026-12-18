@@ -3484,7 +3484,7 @@ step here: they all touch money.
   (57.2) receive the adapter's events. Demo only; no live account before 57.7. Tests with the fake cTrader server through HTTP:
   place, modify, partial close, close, a rejection with the broker's reason, a disconnect mid-order; a route never reaches paper
   state for a cTrader account id. NOT MEASURED against the real demo without credentials. — `feat(ocd): trade routes for broker adapters`
-- [ ] **72.2** Unknown outcome and one contract suite for all adapters. (1) `place` whose answer never arrives is an `unknown`
+- [x] **72.2** Unknown outcome and one contract suite for all adapters. (1) `place` whose answer never arrives is an `unknown`
   order, not rejected and not accepted; the adapter never retries it itself; reconciliation (57.2) finds it by client order id and
   adopts it or closes it as not delivered; until then a new order on the same symbol needs an explicit confirmation. (2) The
   shared suite of 36.1 (grep what exists) runs against `PaperBroker`, the cTrader adapter over its fake server, and later the

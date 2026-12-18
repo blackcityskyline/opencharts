@@ -252,6 +252,19 @@ pub enum OrderStatus {
     Filled,
     Cancelled,
     Rejected,
+    /// The request went out and no answer came back: the order may be live.
+    /// The adapter never retries it; reconciliation resolves it by client id.
+    Unknown,
+}
+
+/// How reconciliation closes an unknown order (docs/design/BROKER_GATEWAY.md §4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnknownResolution {
+    /// The venue holds the order or position: take its side into the book.
+    Adopted,
+    /// The venue has nothing for the client id: free the key and drop the row.
+    NotDelivered,
 }
 
 /// Whether quotes arrive by themselves or the server has to poll.
@@ -506,6 +519,17 @@ pub trait BrokerAdapter: Send {
     fn close(&mut self, account: &str, part: &PartClose) -> Result<(), BrokerError>;
     /// Everything that happened since the last call, oldest first.
     fn events(&mut self) -> Vec<BrokerEvent>;
+    /// 72.2: close an unanswered `place` by its client order id. Reconciliation
+    /// calls this only after checking the venue; adapters that never send a
+    /// live order leave it unsupported.
+    fn resolve_unknown(
+        &mut self,
+        _account: &str,
+        _client_order_id: &str,
+        _resolution: UnknownResolution,
+    ) -> Result<(), BrokerError> {
+        Err(BrokerError::NotSupported)
+    }
     /// Executions since `since`, for backfill and reconciliation. The journal
     /// stores them idempotently, so a wider window is safe.
     fn deals(&self, _account: &str, _since: i64) -> Vec<Deal> {
@@ -622,6 +646,12 @@ pub struct PaperBroker {
     events: Vec<BrokerEvent>,
     /// idempotency key → order id.
     seen: HashMap<String, String>,
+    /// 72.2: keys whose place answer never came; the order may be live.
+    #[serde(default)]
+    unknown: HashMap<String, OrderIntent>,
+    /// Test seam: the next place loses its answer before execution.
+    #[serde(default)]
+    force_unknown_next: bool,
     /// symbol → (bid, ask).
     quotes: HashMap<String, (f64, f64)>,
     /// symbol → the timestamp the quote arrived at (70.20).
@@ -701,6 +731,8 @@ impl PaperBroker {
             positions: Vec::new(),
             events: Vec::new(),
             seen: HashMap::new(),
+            unknown: HashMap::new(),
+            force_unknown_next: false,
             quotes: HashMap::new(),
             quote_times: HashMap::new(),
             conversion_ttl: 120,
@@ -1251,6 +1283,11 @@ impl PaperBroker {
         )
     }
 
+    /// 72.2: the next `place` loses its answer, as a remote adapter would.
+    pub fn simulate_unknown_next(&mut self) {
+        self.force_unknown_next = true;
+    }
+
     /// A dropped connection: report it, keep the book.
     pub fn simulate_disconnect(&mut self, reason: &str) {
         self.events.push(BrokerEvent::Disconnected {
@@ -1741,6 +1778,14 @@ impl BrokerAdapter for PaperBroker {
                 filled_price: None,
             });
         }
+        if let Some(pending) = self.unknown.get(idempotency_key) {
+            if pending != intent {
+                return Err(BrokerError::IdempotencyReuseMismatch);
+            }
+            return Err(BrokerError::UnknownOutcome(
+                "an earlier attempt with this key was not answered".to_owned(),
+            ));
+        }
         if !intent.lots.is_finite() || intent.lots <= 0.0 {
             return Err(self.reject(idempotency_key, "lots must be positive"));
         }
@@ -1766,6 +1811,27 @@ impl BrokerAdapter for PaperBroker {
         }
 
         let order_id = self.id("o");
+        if std::mem::take(&mut self.force_unknown_next) {
+            self.orders.push(Order {
+                id: order_id,
+                symbol: intent.symbol.clone(),
+                side: intent.side,
+                kind: intent.kind,
+                lots: intent.lots,
+                price: intent.price,
+                stop: intent.stop,
+                take: intent.take,
+                status: OrderStatus::Unknown,
+                created_at: self.now,
+                filled_at: None,
+                idempotency_key: idempotency_key.to_owned(),
+            });
+            self.unknown
+                .insert(idempotency_key.to_owned(), intent.clone());
+            return Err(BrokerError::UnknownOutcome(
+                "the place request was sent and no answer arrived".to_owned(),
+            ));
+        }
         let order = Order {
             id: order_id.clone(),
             symbol: intent.symbol.clone(),
@@ -2058,6 +2124,49 @@ impl BrokerAdapter for PaperBroker {
             .filter(|deal| deal.ts >= since)
             .cloned()
             .collect()
+    }
+
+    fn resolve_unknown(
+        &mut self,
+        account: &str,
+        client_order_id: &str,
+        resolution: UnknownResolution,
+    ) -> Result<(), BrokerError> {
+        if !self.account_ok(account) {
+            return Err(BrokerError::UnknownAccount);
+        }
+        let key = client_order_id.trim();
+        let Some(_intent) = self.unknown.get(key).cloned() else {
+            return Err(BrokerError::Rejected(format!(
+                "no unknown order with client id {key}"
+            )));
+        };
+        let Some(index) = self
+            .orders
+            .iter()
+            .position(|order| order.idempotency_key == key && order.status == OrderStatus::Unknown)
+        else {
+            return Err(BrokerError::UnknownOrder);
+        };
+        match resolution {
+            UnknownResolution::NotDelivered => {
+                self.unknown.remove(key);
+                self.orders.remove(index);
+                Ok(())
+            }
+            UnknownResolution::Adopted => {
+                let order = self.orders[index].clone();
+                self.orders[index].status = OrderStatus::Working;
+                self.unknown.remove(key);
+                self.seen.insert(key.to_owned(), order.id.clone());
+                if let Some(price) = self.market_price(order.side, &order.symbol) {
+                    if order.kind == OrderType::Market {
+                        self.fill(&order.id, price);
+                    }
+                }
+                Ok(())
+            }
+        }
     }
 
     fn on_tick(&mut self, symbol: &str, bid: f64, ask: f64) {

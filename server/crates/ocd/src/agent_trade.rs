@@ -521,6 +521,7 @@ pub(crate) async fn confirm(
         stop,
         take,
         plan: None,
+        confirm_unknown: false,
     };
     // A human confirmation is 51.7's job: an agent may only place a draft
     // itself in `auto` mode, so `confirm` cannot be self-approved.
@@ -886,6 +887,7 @@ pub(crate) async fn owner_confirm(
         stop: draft.stop,
         take: draft.take,
         plan: None,
+        confirm_unknown: false,
     };
     let _slot = ORDERS.lock().await;
     guard_owner(state, &token, &draft.account, &policy, &body).await?;

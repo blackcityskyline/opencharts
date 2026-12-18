@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use oc_core::broker::{
     Account, AccountingMode, Balance, BrokerAdapter, BrokerError, BrokerEvent, Capabilities,
     CloseReason, Delivery, Order, OrderIntent, OrderPatch, OrderStatus, OrderType, PartClose,
-    PlaceAck, Position, RateLimits, Side,
+    PlaceAck, Position, RateLimits, Side, UnknownResolution,
 };
 use serde_json::{json, Value};
 
@@ -446,7 +446,38 @@ impl CtraderBroker {
                     position.stop = None;
                     position.take = None;
                 }
-                self.snapshot.positions.push(position);
+                if self.account.mode == AccountingMode::Netting {
+                    if let Some(index) = self
+                        .snapshot
+                        .positions
+                        .iter()
+                        .position(|row| row.symbol == position.symbol)
+                    {
+                        let existing = &mut self.snapshot.positions[index];
+                        if existing.side == position.side {
+                            let total = existing.lots + position.lots;
+                            existing.entry = (existing.entry * existing.lots
+                                + position.entry * position.lots)
+                                / total;
+                            existing.lots = total;
+                            existing.stop = position.stop.or(existing.stop);
+                            existing.take = position.take.or(existing.take);
+                        } else if existing.lots > position.lots + 1e-9 {
+                            existing.lots -= position.lots;
+                        } else if (existing.lots - position.lots).abs() <= 1e-9 {
+                            self.snapshot.positions.remove(index);
+                        } else {
+                            let remaining = position.lots - existing.lots;
+                            self.snapshot.positions.remove(index);
+                            position.lots = remaining;
+                            self.snapshot.positions.push(position);
+                        }
+                    } else {
+                        self.snapshot.positions.push(position);
+                    }
+                } else {
+                    self.snapshot.positions.push(position);
+                }
             }
             // A filled or refused order rests nowhere.
             None if ack.status != OrderStatus::Working => {}
@@ -469,6 +500,14 @@ impl CtraderBroker {
 }
 
 impl CtraderBroker {
+    /// 72.2 test seam: report a dropped stream without changing the book.
+    pub fn simulate_disconnect(&mut self, reason: &str) {
+        self.events.push(BrokerEvent::Disconnected {
+            reason: reason.to_owned(),
+            ts: crate::now_seconds(),
+        });
+    }
+
     /// The venue's own account id, the argument the trait methods take.
     pub(crate) fn venue_account_id(&self) -> String {
         self.account.id.clone()
@@ -564,15 +603,17 @@ impl BrokerAdapter for CtraderBroker {
         self.own(account)?;
         let key = idempotency_key.trim();
         if key.is_empty() {
-            return Err(BrokerError::Rejected(
-                "an order needs an idempotency key".to_owned(),
+            return Err(self.noted(
+                key,
+                BrokerError::Rejected("an order needs an idempotency key".to_owned()),
             ));
         }
         // `clientOrderId` MaxLength is 50; a longer key is refused here rather
         // than after the handshake.
         if key.len() > 50 {
-            return Err(BrokerError::Rejected(
-                "an idempotency key is at most 50 characters".to_owned(),
+            return Err(self.noted(
+                key,
+                BrokerError::Rejected("an idempotency key is at most 50 characters".to_owned()),
             ));
         }
         if let Some(seen) = self.seen.get(key) {
@@ -590,12 +631,16 @@ impl BrokerAdapter for CtraderBroker {
             ));
         }
         let name = Self::venue_symbol(&intent.symbol);
-        let info = self
-            .symbols
-            .get(&name)
-            .ok_or_else(|| BrokerError::Rejected(format!("the venue does not list {name}")))?
-            .clone();
-        let body = order_payload(self.ctid(), &info, intent, key)?;
+        let Some(info) = self.symbols.get(&name).cloned() else {
+            return Err(self.noted(
+                key,
+                BrokerError::Rejected(format!("the venue does not list {name}")),
+            ));
+        };
+        let body = match order_payload(self.ctid(), &info, intent, key) {
+            Ok(body) => body,
+            Err(error) => return Err(self.noted(key, error)),
+        };
         // A market order cannot carry its protection (the proto refuses SL/TP on
         // one); it is set on the position the fill creates, in the same
         // connection.
@@ -663,8 +708,31 @@ impl BrokerAdapter for CtraderBroker {
             Ok(value) => value,
             Err(error) => {
                 // A refusal is the venue's answer; a lost one is not, and its
-                // key stays in flight.
-                if !matches!(error, BrokerError::UnknownOutcome(_)) {
+                // key stays in flight. The unknown order is listed by name so
+                // the owner and reconciliation can see it.
+                if matches!(error, BrokerError::UnknownOutcome(_)) {
+                    if !self
+                        .snapshot
+                        .orders
+                        .iter()
+                        .any(|row| row.idempotency_key == key && row.status == OrderStatus::Unknown)
+                    {
+                        self.snapshot.orders.push(Order {
+                            id: format!("unknown:{key}"),
+                            symbol: intent.symbol.clone(),
+                            side: intent.side,
+                            kind: intent.kind,
+                            lots: intent.lots,
+                            price: intent.price,
+                            stop: intent.stop,
+                            take: intent.take,
+                            status: OrderStatus::Unknown,
+                            created_at: crate::now_seconds(),
+                            filled_at: None,
+                            idempotency_key: key.to_owned(),
+                        });
+                    }
+                } else {
                     self.unknown.remove(key);
                 }
                 return Err(self.noted(key, error));
@@ -976,11 +1044,170 @@ impl BrokerAdapter for CtraderBroker {
             Ok((body, trader))
         });
         let (body, trader) = outcome?;
+        let pending: Vec<Order> = self
+            .snapshot
+            .orders
+            .iter()
+            .filter(|row| row.status == OrderStatus::Unknown)
+            .cloned()
+            .collect();
         self.snapshot = snapshot_of(&body, &self.symbols, "ctrader:");
+        for row in pending {
+            if !self.snapshot.orders.iter().any(|existing| {
+                existing.idempotency_key == row.idempotency_key
+                    && existing.status == OrderStatus::Unknown
+            }) {
+                self.snapshot.orders.push(row);
+            }
+        }
         if let Some(trader) = trader {
             self.balance = balance_of(&trader, self.snapshot.margin_used);
         }
         Ok(())
+    }
+
+    fn resolve_unknown(
+        &mut self,
+        account: &str,
+        client_order_id: &str,
+        resolution: UnknownResolution,
+    ) -> Result<(), BrokerError> {
+        self.own(account)?;
+        let key = client_order_id.trim().to_owned();
+        let intent = self
+            .unknown
+            .get(&key)
+            .cloned()
+            .ok_or_else(|| BrokerError::Rejected(format!("no unknown order with client id {key}")))?;
+        let outcome = self.run(async {
+            let mut session = self.connect().await?;
+            let body = reconcile(&mut session)
+                .await
+                .map_err(|error| BrokerError::Rejected(error))?;
+            let trader = trader_of(&mut session).await;
+            Ok((body, trader))
+        });
+        let (body, trader) = outcome?;
+        let order_match = body
+            .get("order")
+            .and_then(Value::as_array)
+            .and_then(|rows| {
+                rows.iter().find(|row| {
+                    row.get("clientOrderId").and_then(Value::as_str) == Some(key.as_str())
+                })
+            })
+            .cloned();
+        let position_match = body
+            .get("position")
+            .and_then(Value::as_array)
+            .and_then(|rows| {
+                rows.iter().find(|row| {
+                    row.get("tradeData")
+                        .and_then(|trade| trade.get("clientOrderId"))
+                        .and_then(Value::as_str)
+                        == Some(key.as_str())
+                })
+            })
+            .cloned();
+        match resolution {
+            UnknownResolution::Adopted => {
+                if order_match.is_none() && position_match.is_none() {
+                    return Err(BrokerError::Rejected(format!(
+                        "the venue has no order or position with client id {key}"
+                    )));
+                }
+                let pending: Vec<Order> = self
+                    .snapshot
+                    .orders
+                    .iter()
+                    .filter(|row| {
+                        row.status == OrderStatus::Unknown && row.idempotency_key != key
+                    })
+                    .cloned()
+                    .collect();
+                let fresh = snapshot_of(&body, &self.symbols, "ctrader:");
+                let position_id = position_match
+                    .as_ref()
+                    .and_then(|row| row.get("positionId"))
+                    .and_then(Value::as_i64)
+                    .map(|id| id.to_string());
+                let order_id = order_match
+                    .as_ref()
+                    .and_then(|row| row.get("orderId"))
+                    .and_then(Value::as_i64)
+                    .map(|id| id.to_string())
+                    .or_else(|| position_id.clone())
+                    .unwrap_or_else(|| key.clone());
+                let order_status = order_match
+                    .as_ref()
+                    .and_then(|row| row.get("orderStatus"))
+                    .and_then(Value::as_i64);
+                let status = if position_id.is_some() || order_status == Some(proto::STATUS_FILLED)
+                {
+                    OrderStatus::Filled
+                } else if order_status == Some(proto::STATUS_CANCELLED) {
+                    OrderStatus::Cancelled
+                } else if order_status == Some(proto::STATUS_REJECTED) {
+                    OrderStatus::Rejected
+                } else {
+                    OrderStatus::Working
+                };
+                let adopted_position = position_id.as_ref().and_then(|id| {
+                    fresh
+                        .positions
+                        .iter()
+                        .find(|position| &position.id == id)
+                        .cloned()
+                });
+                self.snapshot = fresh;
+                for row in pending {
+                    if !self.snapshot.orders.iter().any(|existing| {
+                        existing.idempotency_key == row.idempotency_key
+                            && existing.status == OrderStatus::Unknown
+                    }) {
+                        self.snapshot.orders.push(row);
+                    }
+                }
+                if let Some(trader) = trader {
+                    self.balance = balance_of(&trader, self.snapshot.margin_used);
+                }
+                self.unknown.remove(&key);
+                let filled_price = adopted_position.as_ref().map(|position| position.entry);
+                if let Some(position) = adopted_position.clone() {
+                    self.events.push(BrokerEvent::Filled {
+                        order_id: order_id.clone(),
+                        position_id: Some(position.id.clone()),
+                        symbol: position.symbol.clone(),
+                        side: position.side,
+                        price: position.entry,
+                        lots: position.lots,
+                        commission: 0.0,
+                        swap: 0.0,
+                        costs_unknown: true,
+                        ts: position.opened_at.max(1),
+                    });
+                }
+                let ack = PlaceAck {
+                    order_id,
+                    status,
+                    filled_price,
+                };
+                self.seen.insert(key, Seen { ack, intent });
+                Ok(())
+            }
+            UnknownResolution::NotDelivered => {
+                if order_match.is_some() || position_match.is_some() {
+                    return Err(BrokerError::Rejected(format!(
+                        "the venue holds client id {key}; adopt it instead"
+                    )));
+                }
+                self.unknown.remove(&key);
+                self.snapshot
+                    .orders
+                    .retain(|row| !(row.idempotency_key == key && row.status == OrderStatus::Unknown));
+                Ok(())
+            }
+        }
     }
 
     fn on_tick(&mut self, _symbol: &str, _bid: f64, _ask: f64) {
