@@ -633,6 +633,13 @@ pub fn required_scope(method: &Method, path: &str) -> &'static str {
         } else {
             "journal"
         }
+    } else if path.starts_with("/scripts") {
+        // 73.1: same split as settings — reading needs `read`, writes `journal`.
+        if *method == Method::GET || *method == Method::HEAD {
+            "read"
+        } else {
+            "journal"
+        }
     } else if path.starts_with("/kv") {
         "journal"
     } else {

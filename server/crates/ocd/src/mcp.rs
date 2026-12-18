@@ -529,6 +529,96 @@ async fn execute(
                 .0,
         ),
         "experiments_compare" => Reply::Data(experiments_compare(state, args).await?),
+        "script_list" => {
+            let actor = crate::scripts::Actor::token(token)?;
+            Reply::Data(crate::scripts::list_for(state, actor.user_id).await?)
+        }
+        "script_get" => {
+            let id = required(args, "id")?;
+            let actor = crate::scripts::Actor::token(token)?;
+            Reply::Data(crate::scripts::get_for(state, actor.user_id, id).await?)
+        }
+        "script_create" => {
+            let name = required(args, "name")?;
+            let source = required(args, "source")?;
+            let actor = crate::scripts::Actor::token(token)?;
+            Reply::Data(
+                crate::scripts::create_for(
+                    state,
+                    &actor,
+                    name,
+                    args.get("kind").and_then(Value::as_str),
+                    source,
+                    args.get("message").and_then(Value::as_str),
+                )
+                .await?,
+            )
+        }
+        "script_save_version" => {
+            let id = required(args, "id")?;
+            let source = required(args, "source")?;
+            let parent = args.get("parent").and_then(Value::as_i64);
+            let actor = crate::scripts::Actor::token(token)?;
+            let outcome = crate::scripts::save_version_for(
+                state,
+                &actor,
+                id,
+                source,
+                args.get("message").and_then(Value::as_str),
+                parent,
+            )
+            .await?;
+            if outcome.conflict {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "stale_version",
+                    format!(
+                        "stale save; current version is {}",
+                        outcome.body["currentVersion"]
+                    ),
+                ));
+            }
+            Reply::Data(outcome.body)
+        }
+        "script_restore" => {
+            let id = required(args, "id")?;
+            let number = epoch(args, "number")?;
+            let parent = args.get("parent").and_then(Value::as_i64);
+            let actor = crate::scripts::Actor::token(token)?;
+            let outcome = crate::scripts::restore_for(
+                state,
+                &actor,
+                id,
+                number,
+                args.get("message").and_then(Value::as_str),
+                parent,
+            )
+            .await?;
+            if outcome.conflict {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "stale_version",
+                    format!(
+                        "stale restore; current version is {}",
+                        outcome.body["currentVersion"]
+                    ),
+                ));
+            }
+            Reply::Data(outcome.body)
+        }
+        "script_rename" => {
+            let id = required(args, "id")?;
+            let name = required(args, "name")?;
+            let actor = crate::scripts::Actor::token(token)?;
+            Reply::Data(
+                crate::scripts::patch_for(state, actor.user_id, id, Some(name), None).await?,
+            )
+        }
+        "script_delete" => {
+            let id = required(args, "id")?;
+            let actor = crate::scripts::Actor::token(token)?;
+            Reply::Data(crate::scripts::delete_for(state, actor.user_id, id).await?)
+        }
         "ui_state" => Reply::Data(crate::ui_bridge::state(state, token).await?),
         "ui_command" => Reply::Data(crate::ui_bridge::command(state, token, args).await?),
         "ui_screenshot" => {
@@ -1288,6 +1378,59 @@ pub(crate) fn id_schema() -> Value {
     )
 }
 
+pub(crate) fn script_create_schema() -> Value {
+    object(
+        json!({
+            "name": { "type": "string", "description": "Script name" },
+            "kind": { "type": "string", "description": "Script kind, default indicator" },
+            "source": { "type": "string", "description": "Script source text" },
+            "message": { "type": "string", "description": "Version message" }
+        }),
+        json!(["name", "source"]),
+    )
+}
+
+pub(crate) fn script_id_schema() -> Value {
+    object(
+        json!({ "id": { "type": "string", "description": "Script id" } }),
+        json!(["id"]),
+    )
+}
+
+pub(crate) fn script_save_version_schema() -> Value {
+    object(
+        json!({
+            "id": { "type": "string", "description": "Script id" },
+            "source": { "type": "string", "description": "New source text" },
+            "parent": { "type": "integer", "description": "Version number the save was made from" },
+            "message": { "type": "string", "description": "Version message" }
+        }),
+        json!(["id", "source", "parent"]),
+    )
+}
+
+pub(crate) fn script_restore_schema() -> Value {
+    object(
+        json!({
+            "id": { "type": "string", "description": "Script id" },
+            "number": { "type": "integer", "description": "Version number to restore" },
+            "parent": { "type": "integer", "description": "Current version the restore was made from" },
+            "message": { "type": "string", "description": "Version message" }
+        }),
+        json!(["id", "number"]),
+    )
+}
+
+pub(crate) fn script_rename_schema() -> Value {
+    object(
+        json!({
+            "id": { "type": "string", "description": "Script id" },
+            "name": { "type": "string", "description": "New script name" }
+        }),
+        json!(["id", "name"]),
+    )
+}
+
 /// The lab tools take an account id, not a trade id.
 pub(crate) fn lab_id_schema() -> Value {
     object(
@@ -1801,7 +1944,7 @@ mod tests {
         // 51.1: the list lives in `capabilities.rs`; this only pins what
         // `tools/list` shows on top of it.
         let tools = capabilities::all();
-        assert_eq!(tools.len(), 35, "30 + the five backtest tools of 56.11");
+        assert_eq!(tools.len(), 42, "30 + five backtest + seven script tools");
         for tool in &tools {
             let schema = (tool.input_schema)();
             assert_eq!(schema["type"], "object", "{}", tool.name);

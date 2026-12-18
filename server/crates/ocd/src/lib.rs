@@ -46,6 +46,7 @@ pub mod pricing;
 pub mod proxies;
 pub mod reconcile;
 pub mod robustness;
+pub mod scripts;
 pub mod secrets;
 pub mod sessions;
 pub mod settings;

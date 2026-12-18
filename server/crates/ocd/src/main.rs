@@ -138,6 +138,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         Ok(_) => {}
         Err(error) => tracing::warn!("the environment import failed: {error}"),
     }
+    match ocd::scripts::import_legacy(&state).await {
+        Ok(0) => {}
+        Ok(imported) => tracing::info!(scripts = imported, "oc_scripts imported"),
+        Err(error) => tracing::warn!("the oc_scripts import failed: {error}"),
+    }
 
     // One list decides both what the router can serve and what the supervisors
     // stream, and it is re-read every few seconds (26.1, 50.4). With no rows at

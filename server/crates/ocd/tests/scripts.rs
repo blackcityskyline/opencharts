@@ -55,11 +55,7 @@ async fn login(state: &AppState, name: &str, password: &str) -> String {
         ),
     )
     .await;
-    assert_eq!(
-        response.status(),
-        StatusCode::OK,
-        "login as {name}"
-    );
+    assert_eq!(response.status(), StatusCode::OK, "login as {name}");
     response
         .headers()
         .get(header::SET_COOKIE)
@@ -154,7 +150,14 @@ async fn versions_ignore_identical_saves_and_refuse_a_stale_parent() {
     assert_eq!(stale.1["error"]["code"], "stale_version");
     assert_eq!(stale.1["currentVersion"], 2);
 
-    let got = script_call(&state, &token, Method::GET, &format!("/api/scripts/{id}"), None).await;
+    let got = script_call(
+        &state,
+        &token,
+        Method::GET,
+        &format!("/api/scripts/{id}"),
+        None,
+    )
+    .await;
     assert_eq!(got.0, StatusCode::OK);
     let versions = got.1["versions"].as_array().expect("versions");
     assert_eq!(versions.len(), 2);
@@ -192,7 +195,14 @@ async fn restore_adds_a_version_and_rename_and_delete_work() {
     assert_eq!(restored.1["version"]["source"], "v1");
     assert_eq!(restored.1["version"]["parent"], 2);
 
-    let got = script_call(&state, &token, Method::GET, &format!("/api/scripts/{id}"), None).await;
+    let got = script_call(
+        &state,
+        &token,
+        Method::GET,
+        &format!("/api/scripts/{id}"),
+        None,
+    )
+    .await;
     assert_eq!(got.1["versions"].as_array().expect("versions").len(), 3);
     assert_eq!(got.1["appliedVersion"], 1);
 
@@ -212,9 +222,23 @@ async fn restore_adds_a_version_and_rename_and_delete_work() {
     assert_eq!(list.1.as_array().expect("scripts").len(), 1);
     assert_eq!(list.1[0]["name"], "Renamed");
 
-    let deleted = script_call(&state, &token, Method::DELETE, &format!("/api/scripts/{id}"), None).await;
+    let deleted = script_call(
+        &state,
+        &token,
+        Method::DELETE,
+        &format!("/api/scripts/{id}"),
+        None,
+    )
+    .await;
     assert_eq!(deleted.0, StatusCode::OK, "{}", deleted.1);
-    let missing = script_call(&state, &token, Method::GET, &format!("/api/scripts/{id}"), None).await;
+    let missing = script_call(
+        &state,
+        &token,
+        Method::GET,
+        &format!("/api/scripts/{id}"),
+        None,
+    )
+    .await;
     assert_eq!(missing.0, StatusCode::NOT_FOUND);
 }
 
@@ -261,9 +285,19 @@ async fn user_b_cannot_read_or_write_user_a_script() {
             response.1
         );
     }
-    let owner_view = script_call(&state, &owner, Method::GET, &format!("/api/scripts/{id}"), None).await;
+    let owner_view = script_call(
+        &state,
+        &owner,
+        Method::GET,
+        &format!("/api/scripts/{id}"),
+        None,
+    )
+    .await;
     assert_eq!(owner_view.1["name"], "Private");
-    assert_eq!(owner_view.1["versions"].as_array().expect("versions").len(), 1);
+    assert_eq!(
+        owner_view.1["versions"].as_array().expect("versions").len(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -291,7 +325,14 @@ async fn oc_scripts_is_imported_once_as_version_one() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["id"], "ema-cross");
     let id = rows[0]["id"].as_str().expect("id").to_owned();
-    let detail = script_call(&state, &token, Method::GET, &format!("/api/scripts/{id}"), None).await;
+    let detail = script_call(
+        &state,
+        &token,
+        Method::GET,
+        &format!("/api/scripts/{id}"),
+        None,
+    )
+    .await;
     let versions = detail.1["versions"].as_array().expect("versions");
     assert_eq!(versions.len(), 1);
     assert_eq!(versions[0]["number"], 1);
@@ -312,7 +353,14 @@ async fn oc_scripts_is_imported_once_as_version_one() {
     assert_eq!(put.0, StatusCode::OK);
     let again = script_call(&state, &token, Method::GET, "/api/scripts", None).await;
     assert_eq!(again.1.as_array().expect("scripts").len(), 1);
-    let detail = script_call(&state, &token, Method::GET, &format!("/api/scripts/{id}"), None).await;
+    let detail = script_call(
+        &state,
+        &token,
+        Method::GET,
+        &format!("/api/scripts/{id}"),
+        None,
+    )
+    .await;
     assert_eq!(detail.1["versions"].as_array().expect("versions").len(), 1);
 }
 
@@ -339,7 +387,9 @@ async fn the_size_cap_comes_from_settings_and_pruning_keeps_named_and_applied() 
         &token,
         Method::PUT,
         "/api/kv/oc_watch",
-        Some(json!({ "value": json!({ "scriptMaxBytes": 8, "scriptMaxVersions": 3 }).to_string() })),
+        Some(
+            json!({ "value": json!({ "scriptMaxBytes": 8, "scriptMaxVersions": 3 }).to_string() }),
+        ),
     )
     .await;
     assert_eq!(settings.0, StatusCode::OK, "{}", settings.1);
@@ -403,7 +453,14 @@ async fn the_size_cap_comes_from_settings_and_pruning_keeps_named_and_applied() 
     .await;
     assert_eq!(saved.0, StatusCode::OK, "{}", saved.1);
 
-    let got = script_call(&state, &token, Method::GET, &format!("/api/scripts/{id}"), None).await;
+    let got = script_call(
+        &state,
+        &token,
+        Method::GET,
+        &format!("/api/scripts/{id}"),
+        None,
+    )
+    .await;
     let numbers: Vec<i64> = got.1["versions"]
         .as_array()
         .expect("versions")

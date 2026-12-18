@@ -434,6 +434,7 @@ struct Ids {
     job: String,
     run_a: String,
     run_b: String,
+    script: String,
 }
 
 /// The same mapping `mcp::listed` builds, so a drift in either is a failure.
@@ -537,6 +538,28 @@ fn args_for(name: &str, ids: &Ids) -> Value {
         "lab_create" => json!({ "label": "Conformance run", "startingBalance": 10_000.0 }),
         "lab_get" | "lab_stats" | "lab_equity" | "lab_clone" => json!({ "id": ids.lab }),
         "lab_finish" => json!({ "id": ids.lab, "note": "conformance run over" }),
+        "script_list" => json!({}),
+        "script_create" => json!({
+            "name": "conformance script",
+            "kind": "indicator",
+            "source": "indicator({});",
+            "message": "conformance"
+        }),
+        "script_get" => json!({ "id": ids.script }),
+        "script_save_version" => json!({
+            "id": ids.script,
+            "source": "indicator({ name: 'changed' });",
+            "parent": 1,
+            "message": "conformance change"
+        }),
+        "script_restore" => json!({
+            "id": ids.script,
+            "number": 1,
+            "parent": 2,
+            "message": "conformance restore"
+        }),
+        "script_rename" => json!({ "id": ids.script, "name": "conformance renamed" }),
+        "script_delete" => json!({ "id": ids.script }),
         other => panic!("no scripted arguments for {other}"),
     }
 }
@@ -739,6 +762,7 @@ async fn every_capability_resource_and_prompt_answers_over_the_real_transport() 
             "alerts_create" => ids.alert = id_of(&response, "alerts_create"),
             "lab_create" => ids.lab = id_of(&response, "lab_create"),
             "backtest_run" => ids.job = id_of(&response, "backtest_run"),
+            "script_create" => ids.script = id_of(&response, "script_create"),
             _ => {}
         }
     }

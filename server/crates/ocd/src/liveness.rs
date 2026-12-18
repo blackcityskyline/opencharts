@@ -28,6 +28,10 @@ use crate::{notifier::Notification, AppState};
 /// "sourceTimeoutSeconds": 120, "conversionTtlSeconds": 120}`.
 pub const SETTINGS_KEY: &str = "oc_watch";
 pub const DEFAULT_TIMEOUT_SECONDS: i64 = 120;
+/// Default cap for one script source (ROADMAP 73.1): 200 KB.
+pub const DEFAULT_SCRIPT_MAX_BYTES: usize = 200 * 1024;
+/// How many newest versions a script keeps unless named or applied.
+pub const DEFAULT_SCRIPT_MAX_VERSIONS: usize = 50;
 pub const HEARTBEAT_SECONDS: u64 = 60;
 const POLL_SECONDS: u64 = 5;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -45,6 +49,13 @@ pub struct Settings {
     /// default (70.23).
     #[serde(default)]
     pub conversion_ttl_seconds: Option<i64>,
+    /// Per-source script size cap in bytes (73.1); default 200 KB.
+    #[serde(default)]
+    pub script_max_bytes: Option<i64>,
+    /// Newest versions kept per script (73.1); default 50. Named and applied
+    /// versions survive pruning regardless.
+    #[serde(default)]
+    pub script_max_versions: Option<i64>,
 }
 
 impl Settings {
@@ -61,6 +72,20 @@ impl Settings {
             _ => default,
         }
     }
+
+    pub fn script_max_bytes(&self) -> usize {
+        match self.script_max_bytes {
+            Some(bytes) if bytes > 0 => bytes as usize,
+            _ => DEFAULT_SCRIPT_MAX_BYTES,
+        }
+    }
+
+    pub fn script_max_versions(&self) -> usize {
+        match self.script_max_versions {
+            Some(versions) if versions > 0 => versions as usize,
+            _ => DEFAULT_SCRIPT_MAX_VERSIONS,
+        }
+    }
 }
 
 /// The live converter quote limit: the settings row wins over the process
@@ -68,6 +93,16 @@ impl Settings {
 pub async fn conversion_ttl(state: &AppState) -> i64 {
     let default = state.conversion_ttl();
     settings(state).await.conversion_ttl_seconds(default)
+}
+
+/// The script source size cap from the settings row, default 200 KB (73.1).
+pub async fn script_max_bytes(state: &AppState) -> usize {
+    settings(state).await.script_max_bytes()
+}
+
+/// The per-script version retention limit (73.1).
+pub async fn script_max_versions(state: &AppState) -> usize {
+    settings(state).await.script_max_versions()
 }
 
 /// Warn once about a row that does not parse: falling back to the default
@@ -277,7 +312,7 @@ mod tests {
             Settings {
                 heartbeat_url: String::new(),
                 source_timeout_seconds: Some(0),
-                conversion_ttl_seconds: None,
+                ..Settings::default()
             }
             .timeout_seconds(),
             DEFAULT_TIMEOUT_SECONDS
@@ -286,7 +321,7 @@ mod tests {
             Settings {
                 heartbeat_url: String::new(),
                 source_timeout_seconds: Some(45),
-                conversion_ttl_seconds: None,
+                ..Settings::default()
             }
             .timeout_seconds(),
             45
