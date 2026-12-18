@@ -514,6 +514,27 @@ fn default_conversion_ttl() -> i64 {
     120
 }
 
+/// Trading hours of one symbol (70.23): intervals in seconds from Sunday 00:00
+/// in `timezone`, plus the venue's holiday closures. A symbol without hours is
+/// always open.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MarketHours {
+    pub schedule: Vec<(i64, i64)>,
+    pub timezone: String,
+    #[serde(default)]
+    pub holidays: Vec<MarketHoliday>,
+}
+
+/// One holiday closure: days since 1970-01-01, an optional window inside that
+/// day, and whether it repeats every year on the same month and day.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarketHoliday {
+    pub day: i64,
+    pub start_second: Option<i64>,
+    pub end_second: Option<i64>,
+    pub recurring: bool,
+}
+
 /// In-memory broker that fills on the tick bus. State serialises to JSON, so
 /// `ocd` can keep it in sqlite and survive a restart.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -555,6 +576,9 @@ pub struct PaperBroker {
     /// instrument list (70.16). Empty falls back to the ticker's suffix.
     #[serde(default)]
     quote_currencies: HashMap<String, String>,
+    /// canonical pair → its trading hours (70.23). Absent is always open.
+    #[serde(default)]
+    market_hours: HashMap<String, MarketHours>,
     /// Account leverage; zero means margin is not checked.
     #[serde(default)]
     leverage: f64,
@@ -610,6 +634,7 @@ impl PaperBroker {
             exec_specs: HashMap::new(),
             conversions: HashMap::new(),
             quote_currencies: HashMap::new(),
+            market_hours: HashMap::new(),
             leverage: 0.0,
             deals: Vec::new(),
             now: 0,
@@ -739,6 +764,12 @@ impl PaperBroker {
     /// How long a converter quote stays fresh while the market is open.
     pub fn set_conversion_ttl(&mut self, seconds: i64) {
         self.conversion_ttl = seconds.max(0);
+    }
+
+    /// Teach the broker a symbol's trading hours (70.23). The key is the
+    /// canonical pair, so the venue's spelling does not matter.
+    pub fn set_market_hours(&mut self, symbol: &str, hours: MarketHours) {
+        self.market_hours.insert(canonical_pair(symbol), hours);
     }
 
     /// Whether the quote of `symbol` may still value a cross pair. A weekend
@@ -3758,6 +3789,64 @@ mod tests {
         assert!(
             (broker.conversion("EURGBP").expect("weekend") - 1.2701).abs() < 1e-9,
             "a weekend close is not stale"
+        );
+    }
+
+    /// 70.23: freshness follows the converter's trading hours, not the UTC
+    /// weekday. Sunday 22:30 UTC is open (a 150 s old quote is stale), Friday
+    /// 22:30 UTC and Saturday 12:00 UTC are closed (the last quote is held),
+    /// and a symbol without hours is always open (its Saturday quote is stale).
+    #[test]
+    fn converter_freshness_follows_the_symbol_trading_hours() {
+        let fx = MarketHours {
+            // Sunday 22:00 UTC to Friday 22:00 UTC.
+            schedule: vec![(22 * 3_600, 5 * 86_400 + 22 * 3_600)],
+            timezone: "UTC".to_owned(),
+            holidays: Vec::new(),
+        };
+        let mut broker = PaperBroker::hedging("demo", "Demo", 10_000.0);
+        broker.set_market_hours("GBPUSD", fx);
+
+        // Sunday 2024-01-07 22:30 UTC: market open, so a 150 s old quote is stale.
+        let sunday = 1_704_666_600;
+        broker.set_time(sunday - 150);
+        broker.on_tick("GBPUSD", 1.25, 1.2502);
+        broker.set_time(sunday);
+        assert!(
+            broker.conversion("EURGBP").is_err(),
+            "Sunday 22:30 is open and a 150 s old quote is stale"
+        );
+
+        // Friday 2024-01-05 22:30 UTC: market closed, so the closing quote is held.
+        let friday = 1_704_493_800;
+        broker.set_time(friday - 150);
+        broker.on_tick("GBPUSD", 1.25, 1.2502);
+        broker.set_time(friday);
+        assert!(
+            (broker.conversion("EURGBP").expect("closed market keeps the quote") - 1.2501).abs()
+                < 1e-9,
+            "Friday 22:30 is closed and the closing quote is not stale"
+        );
+
+        // Saturday 2024-01-06 12:00 UTC: closed, so the quote is held past the limit.
+        let saturday = 1_704_542_400;
+        broker.set_time(saturday - 150);
+        broker.on_tick("GBPUSD", 1.25, 1.2502);
+        broker.set_time(saturday);
+        assert!(
+            (broker.conversion("EURGBP").expect("closed market keeps the quote") - 1.2501).abs()
+                < 1e-9,
+            "Saturday 12:00 is closed and the quote is not stale"
+        );
+
+        // No trading hours means always open: Saturday 12:00 goes stale.
+        let mut always_open = PaperBroker::hedging("demo", "Demo", 10_000.0);
+        always_open.set_time(saturday - 150);
+        always_open.on_tick("GBPUSD", 1.25, 1.2502);
+        always_open.set_time(saturday);
+        assert!(
+            always_open.conversion("EURGBP").is_err(),
+            "a symbol without hours is always open, so its Saturday quote is stale"
         );
     }
 
