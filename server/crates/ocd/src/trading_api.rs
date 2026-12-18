@@ -9,7 +9,8 @@
 //! A trade token's `maxLots` and symbol list are enforced here, because the
 //! route-wide middleware (`api_tokens::require`) cannot see the order body.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex as StdMutex};
 
 use axum::{
     extract::{Path, State},
@@ -18,9 +19,10 @@ use axum::{
 };
 use oc_core::{
     broker::{
-        BrokerAdapter, BrokerError, OrderIntent, OrderPatch, OrderType, PaperBroker, PartClose,
-        Side,
+        Balance, BrokerAdapter, BrokerError, BrokerEvent, OrderIntent, OrderPatch, OrderType,
+        PaperBroker, PartClose, Side,
     },
+    journal::SymbolSpec,
     tradeplan::{PlanSide, TradePlan},
 };
 use serde::Deserialize;
@@ -28,10 +30,12 @@ use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
 use crate::{
+    accounts::{self, StoredAccount},
     api_tokens::TokenPolicy,
     audit,
     auth::{ApiError, AuthInfo},
     broker::BrokerStore,
+    ctrader,
     paper, trading, AppState,
 };
 
@@ -151,9 +155,9 @@ pub(crate) async fn authorize(
     }
     // Nothing is at stake on a simulator: no PIN, no idle timeout. The
     // exemption comes from the adapter, not from the account label: a `paper`
-    // label over a real adapter still needs the unlock.
-    if auth.is_session()
-        && !simulated(state, &platform, &account, secret_id.as_deref()).await?
+    // label over a real adapter still needs the unlock, and a bearer token is
+    // not exempt either (72.1).
+    if !simulated(state, &platform, &account, secret_id.as_deref()).await?
         && !trading::is_unlocked(state, auth.user_id(), headers).await?
     {
         return Err(forbidden("locked", "trading is locked"));
@@ -174,6 +178,11 @@ pub(crate) async fn simulated(
         let store = crate::broker::BrokerStore::new(state.pool.clone());
         let cell = state.paper().broker(&store, account).await?;
         return Ok(cell.lock().await.simulated());
+    }
+    // 72.1: the built-in cTrader adapter is a real venue adapter, never a
+    // simulator, whatever factory a test installed.
+    if platform == "ctrader" {
+        return Ok(false);
     }
     let Some(factory) = state.adapters() else {
         return Ok(false);
@@ -242,13 +251,225 @@ pub(crate) fn broker_error(error: BrokerError) -> ApiError {
             "this idempotency key belongs to a different order",
         ),
         BrokerError::TooLarge => bad("the close is larger than the position"),
-        BrokerError::NotSupported => bad("the broker does not support this action"),
+        BrokerError::NotSupported => ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "capability_not_supported",
+            "the broker does not support this action",
+        ),
         BrokerError::Rejected(reason) => bad(reason),
         BrokerError::UnknownOutcome(reason) => ApiError::new(
             StatusCode::CONFLICT,
             "unknown_outcome",
             format!("{reason}; check the account before retrying"),
         ),
+    }
+}
+
+/// One venue adapter and what the routes need to call it: the venue's own
+/// account id (the stored row is a UUID) and the contract specs the venue
+/// reported (72.1).
+pub(crate) struct AdapterEntry {
+    pub(crate) adapter: Box<dyn BrokerAdapter>,
+    pub(crate) venue_account: String,
+    pub(crate) specs: HashMap<String, SymbolSpec>,
+}
+
+/// The live adapters of the trade routes, one per stored account id. Keeping
+/// the adapter alive is what preserves its snapshot and idempotency table
+/// between HTTP calls.
+#[derive(Clone, Default)]
+pub(crate) struct AdapterDesk {
+    inner: Arc<StdMutex<HashMap<String, Arc<StdMutex<AdapterEntry>>>>>,
+}
+
+impl AdapterDesk {
+    fn get(&self, id: &str) -> Option<Arc<StdMutex<AdapterEntry>>> {
+        self.inner
+            .lock()
+            .expect("adapter desk lock")
+            .get(id)
+            .cloned()
+    }
+
+    fn put_if_absent(&self, id: &str, entry: AdapterEntry) -> Arc<StdMutex<AdapterEntry>> {
+        let mut map = self.inner.lock().expect("adapter desk lock");
+        if let Some(existing) = map.get(id) {
+            return existing.clone();
+        }
+        let cell = Arc::new(StdMutex::new(entry));
+        map.insert(id.to_owned(), cell.clone());
+        cell
+    }
+}
+
+async fn account_platform(state: &AppState, account: &str) -> Result<String, ApiError> {
+    let row: Option<(String,)> = sqlx::query_as("SELECT platform FROM accounts WHERE id = ?")
+        .bind(account)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    row.map(|(platform,)| platform).ok_or_else(|| {
+        ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such account")
+    })
+}
+
+fn capability_not_supported(message: &'static str) -> ApiError {
+    ApiError::new(StatusCode::BAD_REQUEST, "capability_not_supported", message)
+}
+
+/// The account's adapter, built once and kept for the life of the process. A
+/// cTrader account uses the built-in adapter; anything else asks the test
+/// factory seam (39.2).
+pub(crate) async fn ensure_adapter(
+    state: &AppState,
+    account_id: &str,
+) -> Result<Arc<StdMutex<AdapterEntry>>, ApiError> {
+    if let Some(cell) = state.broker_adapters().get(account_id) {
+        return Ok(cell);
+    }
+    let account = accounts::require(&state.pool, None, account_id).await?;
+    let entry = if account.platform == "ctrader" {
+        open_ctrader(state, &account).await?
+    } else {
+        open_factory(state, &account).await?
+    };
+    Ok(state.broker_adapters().put_if_absent(account_id, entry))
+}
+
+async fn open_ctrader(state: &AppState, account: &StoredAccount) -> Result<AdapterEntry, ApiError> {
+    let fields = accounts::credential_fields(state, account)
+        .await
+        .ok_or_else(|| bad("this account has no usable cTrader credential"))?;
+    let credentials = ctrader::Credentials::from_fields(&fields).map_err(bad)?;
+    let url = state.ctrader_url(credentials.environment);
+
+    let saving_state = state.clone();
+    let saving_id = account.id.clone();
+    let save: ctrader::SaveTokens = Arc::new(move |tokens, expires_at| {
+        let state = saving_state.clone();
+        let account_id = saving_id.clone();
+        Box::pin(async move {
+            let current = accounts::require(&state.pool, None, &account_id)
+                .await
+                .map_err(|error| error.to_string())?;
+            let mut fields = accounts::credential_fields(&state, &current)
+                .await
+                .ok_or_else(|| "the cTrader credential is gone".to_owned())?;
+            fields.insert("access_token".to_owned(), json!(tokens.access_token));
+            fields.insert("refresh_token".to_owned(), json!(tokens.refresh_token));
+            if let Some(expires_at) = expires_at {
+                fields.insert("expires_at".to_owned(), json!(expires_at));
+            }
+            accounts::store_fields(&state, current.user_id, &account_id, fields)
+                .await
+                .map_err(|error| error.to_string())
+        })
+    });
+
+    let route = crate::net::route(state, Some(&account.id)).await;
+    let broker = crate::ctrader_broker::CtraderBroker::open(
+        &url,
+        &credentials,
+        "ctrader:",
+        &route,
+        Some(save),
+    )
+    .await
+    .map_err(bad)?;
+    let venue_account = broker.venue_account_id();
+    let specs = broker.symbol_specs();
+    Ok(AdapterEntry {
+        adapter: Box::new(broker),
+        venue_account,
+        specs,
+    })
+}
+
+async fn open_factory(state: &AppState, account: &StoredAccount) -> Result<AdapterEntry, ApiError> {
+    let secret_id = account.secret_id.clone().ok_or_else(|| {
+        bad(format!(
+            "no adapter for platform {:?} yet",
+            account.platform
+        ))
+    })?;
+    let store = state
+        .secrets()
+        .ok_or_else(|| bad("the secret store is not configured (OCD_MASTER_KEY_FILE)"))?;
+    let credential = store
+        .get(account.user_id, &secret_id)
+        .await
+        .map_err(ApiError::internal)?
+        .ok_or_else(|| bad("the stored credential is gone"))?;
+    let factory = state.adapters().ok_or_else(|| {
+        bad(format!(
+            "no adapter for platform {:?} yet",
+            account.platform
+        ))
+    })?;
+    let adapter = factory(&account.platform, &credential).map_err(bad)?;
+    let venue_account = adapter
+        .accounts()
+        .first()
+        .map(|row| row.id.clone())
+        .unwrap_or_else(|| account.id.clone());
+    Ok(AdapterEntry {
+        adapter,
+        venue_account,
+        specs: HashMap::new(),
+    })
+}
+
+/// Run one synchronous trait call on the blocking pool, never on the async
+/// reactor: the cTrader adapter blocks on its own runtime.
+pub(crate) async fn adapter_call<T: Send + 'static>(
+    entry: &Arc<StdMutex<AdapterEntry>>,
+    call: impl FnOnce(&mut AdapterEntry) -> T + Send + 'static,
+) -> Result<T, ApiError> {
+    let entry = entry.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut guard = entry.lock().expect("adapter lock");
+        call(&mut guard)
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("adapter task failed: {error}")))
+}
+
+/// Journal and announce an adapter call's events; the specs come from the
+/// venue's own symbol list, never the paper broker.
+pub(crate) async fn deliver_adapter(
+    state: &AppState,
+    account: &str,
+    entry: &Arc<StdMutex<AdapterEntry>>,
+    events: &[BrokerEvent],
+    balance: Option<Balance>,
+) {
+    if events.is_empty() {
+        return;
+    }
+    let mut specs = adapter_call(entry, |entry| entry.specs.clone())
+        .await
+        .unwrap_or_default();
+    for event in events {
+        if let BrokerEvent::Filled { symbol, .. } = event {
+            if !specs.contains_key(symbol) {
+                if let Some(spec) = paper::symbol_spec(state, symbol) {
+                    specs.insert(symbol.clone(), spec);
+                }
+            }
+        }
+    }
+    paper::deliver_specs(state, account, &specs, balance, events, "adapter").await;
+}
+
+fn canonical_symbol(platform: &str, raw: &str) -> String {
+    let raw = raw.trim();
+    if platform == "ctrader" {
+        format!(
+            "ctrader:{}",
+            crate::ctrader_broker::CtraderBroker::venue_symbol(raw)
+        )
+    } else {
+        raw.to_uppercase()
     }
 }
 
@@ -368,6 +589,116 @@ pub(crate) async fn agent_api_gate(
 /// `order_execute`/`order_confirm` (51.6). `actor` is the audit actor, so the
 /// row names the agent when an agent placed it.
 pub(crate) async fn submit(
+    state: &AppState,
+    user_id: Option<i64>,
+    account: &str,
+    body: PlaceBody,
+    actor: &str,
+    policy: Option<&TokenPolicy>,
+    client: &str,
+) -> Result<Value, ApiError> {
+    let platform = account_platform(state, account).await?;
+    if platform == "paper" {
+        return submit_paper(state, user_id, account, body, actor, policy, client).await;
+    }
+    submit_adapter(
+        state, user_id, account, &platform, body, actor, policy, client,
+    )
+    .await
+}
+
+/// 72.1: a venue adapter order goes through the same scope, mode, account
+/// switch, PIN, kill switch and audit gates as paper; only the broker differs.
+#[allow(clippy::too_many_arguments)]
+async fn submit_adapter(
+    state: &AppState,
+    user_id: Option<i64>,
+    account: &str,
+    platform: &str,
+    body: PlaceBody,
+    actor: &str,
+    policy: Option<&TokenPolicy>,
+    client: &str,
+) -> Result<Value, ApiError> {
+    let symbol = canonical_symbol(platform, &body.symbol);
+    if symbol.is_empty() || symbol == "ctrader:" {
+        return Err(bad("`symbol` is required"));
+    }
+    if body.idempotency_key.trim().is_empty() {
+        return Err(bad("`idempotencyKey` is required"));
+    }
+    if !body.lots.is_finite() || body.lots <= 0.0 {
+        return Err(bad("`lots` must be positive"));
+    }
+    if body.plan.is_some() {
+        return Err(bad("a managed plan needs the paper broker"));
+    }
+    enforce(policy, &symbol, body.lots)?;
+    let lab = crate::lab::account(&state.pool, user_id, account).await?;
+    crate::lab::status(&lab).map_err(|breach| crate::lab::api(&breach))?;
+    crate::lab::check_intent(&lab, &symbol, body.lots, state.clock_now())
+        .map_err(|breach| crate::lab::api(&breach))?;
+
+    let intent = OrderIntent {
+        symbol: symbol.clone(),
+        side: body.side,
+        kind: body.kind,
+        lots: body.lots,
+        price: body.price,
+        stop: body.stop,
+        take: body.take,
+    };
+    let key = body.idempotency_key.trim().to_owned();
+    let entry = ensure_adapter(state, account).await?;
+    let call_intent = intent.clone();
+    let call_key = key.clone();
+    let (result, events, balance) = adapter_call(&entry, move |entry| {
+        let venue = entry.venue_account.clone();
+        let result = entry.adapter.place(&venue, &call_intent, &call_key);
+        let events = entry.adapter.events();
+        let balance = entry.adapter.balance(&venue);
+        (result, events, balance)
+    })
+    .await?;
+    let ack = match result {
+        Ok(ack) => ack,
+        Err(error) => {
+            deliver_adapter(state, account, &entry, &events, balance).await;
+            log_as(
+                state,
+                user_id,
+                actor,
+                "trade.place",
+                account,
+                json!({ "symbol": symbol, "lots": body.lots, "key": body.idempotency_key }),
+                "refused",
+            )
+            .await;
+            return Err(broker_error(error));
+        }
+    };
+    deliver_adapter(state, account, &entry, &events, balance).await;
+    log_as(
+        state,
+        user_id,
+        actor,
+        "trade.place",
+        account,
+        json!({
+            "symbol": symbol,
+            "lots": body.lots,
+            "key": body.idempotency_key,
+            "order": ack.order_id,
+            "client": client,
+            "cost": Value::Null,
+        }),
+        "ok",
+    )
+    .await;
+    Ok(json!({ "order": ack, "cost": Value::Null }))
+}
+
+async fn submit_paper(
     state: &AppState,
     user_id: Option<i64>,
     account: &str,
@@ -666,6 +997,9 @@ pub async fn modify(
     authorize(&state, auth, &headers, None).await?;
     let account = header_account(&headers)?;
     agent_api_gate(&state, auth, &account).await?;
+    if account_platform(&state, &account).await? != "paper" {
+        return modify_adapter(&state, auth, policy, &account, id, body).await;
+    }
 
     let (store, cell) = cell(&state, &account).await?;
     let conversion_ttl = crate::liveness::conversion_ttl(&state).await;
@@ -778,6 +1112,9 @@ pub async fn cancel(
     authorize(&state, auth, &headers, None).await?;
     let account = header_account(&headers)?;
     agent_api_gate(&state, auth, &account).await?;
+    if account_platform(&state, &account).await? != "paper" {
+        return cancel_adapter(&state, auth, &account, id).await;
+    }
 
     let (store, cell) = cell(&state, &account).await?;
     let (result, events, snapshot) = {
@@ -836,6 +1173,9 @@ pub async fn close(
     authorize(&state, auth, &headers, None).await?;
     let account = header_account(&headers)?;
     agent_api_gate(&state, auth, &account).await?;
+    if account_platform(&state, &account).await? != "paper" {
+        return close_adapter(&state, auth, policy, &account, id, body).await;
+    }
 
     let (store, cell) = cell(&state, &account).await?;
     let conversion_ttl = crate::liveness::conversion_ttl(&state).await;
@@ -922,6 +1262,228 @@ pub async fn close(
     Ok(Json(body))
 }
 
+/// 72.1: modify through a venue adapter, with the same token and capability
+/// gates as paper and the events delivered to the journal. The snapshot is the
+/// adapter's own, never a paper book.
+async fn modify_adapter(
+    state: &AppState,
+    auth: Option<&AuthInfo>,
+    policy: Option<&TokenPolicy>,
+    account: &str,
+    id: String,
+    body: PatchBody,
+) -> Result<Json<Value>, ApiError> {
+    let entry = ensure_adapter(state, account).await?;
+    let lookup_id = id.clone();
+    let (caps, symbol) = adapter_call(&entry, move |entry| {
+        let venue = entry.venue_account.clone();
+        let caps = entry.adapter.capabilities();
+        let symbol = entry
+            .adapter
+            .orders(&venue)
+            .into_iter()
+            .find(|order| order.id == lookup_id)
+            .map(|order| order.symbol)
+            .or_else(|| {
+                entry
+                    .adapter
+                    .positions(&venue)
+                    .into_iter()
+                    .find(|position| position.id == lookup_id)
+                    .map(|position| position.symbol)
+            });
+        (caps, symbol)
+    })
+    .await?;
+    if !caps.modify_sl_tp {
+        log(
+            state,
+            auth,
+            "trade.modify",
+            account,
+            json!({ "id": id }),
+            "refused",
+        )
+        .await;
+        return Err(capability_not_supported(
+            "the broker cannot modify stops or takes",
+        ));
+    }
+    if let Some(symbol) = &symbol {
+        enforce(policy, symbol, body.lots.unwrap_or(0.0))?;
+    }
+    let user_id = crate::auth::acting_user(state, auth).await?;
+    let lab = crate::lab::account(&state.pool, Some(user_id), account).await?;
+    crate::lab::status(&lab).map_err(|breach| crate::lab::api(&breach))?;
+    if let (Some(symbol), Some(lots)) = (&symbol, body.lots) {
+        crate::lab::check_intent(&lab, symbol, lots, state.clock_now())
+            .map_err(|breach| crate::lab::api(&breach))?;
+    }
+    let patch = OrderPatch {
+        price: body.price,
+        stop: body.stop,
+        take: body.take,
+        lots: body.lots,
+    };
+    let call_id = id.clone();
+    let (result, events, balance) = adapter_call(&entry, move |entry| {
+        let venue = entry.venue_account.clone();
+        let result = entry.adapter.modify(&venue, &call_id, &patch);
+        let events = entry.adapter.events();
+        let balance = entry.adapter.balance(&venue);
+        (result, events, balance)
+    })
+    .await?;
+    deliver_adapter(state, account, &entry, &events, balance).await;
+    if let Err(error) = result {
+        log(
+            state,
+            auth,
+            "trade.modify",
+            account,
+            json!({ "id": id }),
+            "refused",
+        )
+        .await;
+        return Err(broker_error(error));
+    }
+    log(
+        state,
+        auth,
+        "trade.modify",
+        account,
+        json!({ "id": id, "stop": body.stop, "take": body.take, "lots": body.lots }),
+        "ok",
+    )
+    .await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// 72.1: cancel a working order on a venue adapter.
+async fn cancel_adapter(
+    state: &AppState,
+    auth: Option<&AuthInfo>,
+    account: &str,
+    id: String,
+) -> Result<Json<Value>, ApiError> {
+    let entry = ensure_adapter(state, account).await?;
+    let call_id = id.clone();
+    let (result, events, balance) = adapter_call(&entry, move |entry| {
+        let venue = entry.venue_account.clone();
+        let result = entry.adapter.cancel(&venue, &call_id);
+        let events = entry.adapter.events();
+        let balance = entry.adapter.balance(&venue);
+        (result, events, balance)
+    })
+    .await?;
+    deliver_adapter(state, account, &entry, &events, balance).await;
+    if let Err(error) = result {
+        log(
+            state,
+            auth,
+            "trade.cancel",
+            account,
+            json!({ "id": id }),
+            "refused",
+        )
+        .await;
+        return Err(broker_error(error));
+    }
+    log(
+        state,
+        auth,
+        "trade.cancel",
+        account,
+        json!({ "id": id }),
+        "ok",
+    )
+    .await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// 72.1: close (or partially close) a position on a venue adapter. A partial
+/// close needs the capability; without it the route refuses before the wire.
+async fn close_adapter(
+    state: &AppState,
+    auth: Option<&AuthInfo>,
+    policy: Option<&TokenPolicy>,
+    account: &str,
+    id: String,
+    body: CloseBody,
+) -> Result<Json<Value>, ApiError> {
+    let entry = ensure_adapter(state, account).await?;
+    let lookup_id = id.clone();
+    let (caps, position) = adapter_call(&entry, move |entry| {
+        let venue = entry.venue_account.clone();
+        let caps = entry.adapter.capabilities();
+        let position = entry
+            .adapter
+            .positions(&venue)
+            .into_iter()
+            .find(|position| position.id == lookup_id);
+        (caps, position)
+    })
+    .await?;
+    let Some(position) = position else {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "no such position",
+        ));
+    };
+    let lots = body.lots.unwrap_or(position.lots);
+    enforce(policy, &position.symbol, lots)?;
+    if lots < position.lots - 1e-9 && !caps.partial_close {
+        log(
+            state,
+            auth,
+            "trade.close",
+            account,
+            json!({ "id": id, "lots": lots }),
+            "refused",
+        )
+        .await;
+        return Err(capability_not_supported(
+            "the broker cannot close a part of a position",
+        ));
+    }
+    let part = PartClose {
+        position_id: id.clone(),
+        lots,
+    };
+    let (result, events, balance) = adapter_call(&entry, move |entry| {
+        let venue = entry.venue_account.clone();
+        let result = entry.adapter.close(&venue, &part);
+        let events = entry.adapter.events();
+        let balance = entry.adapter.balance(&venue);
+        (result, events, balance)
+    })
+    .await?;
+    deliver_adapter(state, account, &entry, &events, balance).await;
+    if let Err(error) = result {
+        log(
+            state,
+            auth,
+            "trade.close",
+            account,
+            json!({ "id": id, "lots": lots }),
+            "refused",
+        )
+        .await;
+        return Err(broker_error(error));
+    }
+    log(
+        state,
+        auth,
+        "trade.close",
+        account,
+        json!({ "id": id, "lots": lots }),
+        "ok",
+    )
+    .await;
+    Ok(Json(json!({ "ok": true, "lots": lots })))
+}
+
 /// `GET /api/trading/manager`: the active managed trades.
 pub async fn manager(
     State(state): State<AppState>,
@@ -957,6 +1519,15 @@ pub async fn positions(
 ) -> Result<Json<Value>, ApiError> {
     let auth = auth.as_ref().map(|Extension(info)| info);
     authorize(&state, auth, &headers, Some(&id)).await?;
+    if account_platform(&state, &id).await? != "paper" {
+        let entry = ensure_adapter(&state, &id).await?;
+        let positions = adapter_call(&entry, |entry| {
+            let venue = entry.venue_account.clone();
+            entry.adapter.positions(&venue)
+        })
+        .await?;
+        return Ok(Json(json!({ "positions": positions })));
+    }
     let (_store, cell) = cell(&state, &id).await?;
     let broker = cell.lock().await;
     Ok(Json(json!({ "positions": broker.positions(&id) })))
@@ -1058,6 +1629,15 @@ pub async fn orders(
 ) -> Result<Json<Value>, ApiError> {
     let auth = auth.as_ref().map(|Extension(info)| info);
     authorize(&state, auth, &headers, Some(&id)).await?;
+    if account_platform(&state, &id).await? != "paper" {
+        let entry = ensure_adapter(&state, &id).await?;
+        let orders = adapter_call(&entry, |entry| {
+            let venue = entry.venue_account.clone();
+            entry.adapter.orders(&venue)
+        })
+        .await?;
+        return Ok(Json(json!({ "orders": orders })));
+    }
     let (_store, cell) = cell(&state, &id).await?;
     let broker = cell.lock().await;
     Ok(Json(json!({ "orders": broker.orders(&id) })))
@@ -1071,6 +1651,15 @@ pub async fn balance(
 ) -> Result<Json<Value>, ApiError> {
     let auth = auth.as_ref().map(|Extension(info)| info);
     authorize(&state, auth, &headers, Some(&id)).await?;
+    if account_platform(&state, &id).await? != "paper" {
+        let entry = ensure_adapter(&state, &id).await?;
+        let balance = adapter_call(&entry, |entry| {
+            let venue = entry.venue_account.clone();
+            entry.adapter.balance(&venue)
+        })
+        .await?;
+        return Ok(Json(json!({ "balance": balance })));
+    }
     let (_store, cell) = cell(&state, &id).await?;
     let conversion_ttl = crate::liveness::conversion_ttl(&state).await;
     let mut broker = cell.lock().await;

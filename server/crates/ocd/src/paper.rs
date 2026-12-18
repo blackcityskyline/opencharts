@@ -233,16 +233,37 @@ pub async fn deliver(
     if events.is_empty() {
         return 0;
     }
-    let mut journal = JournalService::new(state.pool.clone());
+    let mut specs = HashMap::new();
     for symbol in symbols_of(broker, account) {
         if let Some(spec) = symbol_spec(state, &symbol) {
-            journal.set_spec(&symbol, spec);
+            specs.insert(symbol, spec);
         }
+    }
+    deliver_specs(state, account, &specs, broker.balance(account), events, "paper").await
+}
+
+/// The same delivery for any adapter (72.1): the caller brings the contract
+/// specs its venue supplied and the book's balance; no paper state is read or
+/// written.
+pub async fn deliver_specs(
+    state: &AppState,
+    account: &str,
+    specs: &HashMap<String, SymbolSpec>,
+    balance: Option<oc_core::broker::Balance>,
+    events: &[BrokerEvent],
+    source: &str,
+) -> usize {
+    if events.is_empty() {
+        return 0;
+    }
+    let mut journal = JournalService::new(state.pool.clone());
+    for (symbol, spec) in specs {
+        journal.set_spec(symbol, *spec);
     }
     let written = match journal.ingest_events(account, events).await {
         Ok(written) => written,
         Err(error) => {
-            tracing::warn!(%account, %error, "paper events could not join the journal");
+            tracing::warn!(%account, %error, source, "broker events could not join the journal");
             0
         }
     };
@@ -256,7 +277,7 @@ pub async fn deliver(
         .iter()
         .any(|event| matches!(event, BrokerEvent::Closed { .. }));
     if let Some(ts) = at {
-        if let Some(balance) = broker.balance(account) {
+        if let Some(balance) = balance {
             record(
                 state,
                 account,

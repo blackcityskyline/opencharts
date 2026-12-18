@@ -474,7 +474,7 @@ pub enum BrokerEvent {
     },
 }
 
-pub trait BrokerAdapter {
+pub trait BrokerAdapter: Send {
     /// True only for an in-memory simulator. The PIN exemption follows this,
     /// never the account's `platform` or `label` string.
     fn simulated(&self) -> bool {

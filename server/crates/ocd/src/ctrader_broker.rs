@@ -258,10 +258,24 @@ impl CtraderBroker {
         })
     }
 
+    /// Record a refusal as the broker event the routes and the journal
+    /// understand, then hand the error back unchanged.
+    fn noted(&mut self, key: &str, error: BrokerError) -> BrokerError {
+        if let BrokerError::Rejected(reason) = &error {
+            self.events.push(BrokerEvent::Rejected {
+                idempotency_key: key.to_owned(),
+                reason: reason.clone(),
+                ts: crate::now_seconds(),
+            });
+        }
+        error
+    }
+
     /// The venue's answer as the ack, pushing the fill's event and returning the
     /// position the fill opened, when it opened one.
     fn ack_of(
         &mut self,
+        key: &str,
         body: &Value,
         intent: &OrderIntent,
         info: &SymbolInfo,
@@ -271,16 +285,26 @@ impl CtraderBroker {
                 .get("description")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            return Err(BrokerError::Rejected(format!("{code}: {description}")));
+            let reason = format!("{code}: {description}");
+            self.events.push(BrokerEvent::Rejected {
+                idempotency_key: key.to_owned(),
+                reason: reason.clone(),
+                ts: crate::now_seconds(),
+            });
+            return Err(BrokerError::Rejected(reason));
         }
         let execution = body
             .get("executionType")
             .and_then(Value::as_i64)
             .unwrap_or(0);
         if matches!(execution, proto::REJECTED | proto::CANCEL_REJECTED) {
-            return Err(BrokerError::Rejected(format!(
-                "the venue rejected the order (execution {execution})"
-            )));
+            let reason = format!("the venue rejected the order (execution {execution})");
+            self.events.push(BrokerEvent::Rejected {
+                idempotency_key: key.to_owned(),
+                reason: reason.clone(),
+                ts: crate::now_seconds(),
+            });
+            return Err(BrokerError::Rejected(reason));
         }
         let order = body.get("order").unwrap_or(&Value::Null);
         let position = body.get("position").unwrap_or(&Value::Null);
@@ -402,6 +426,39 @@ impl CtraderBroker {
                 idempotency_key: key.to_owned(),
             }),
         }
+    }
+}
+
+impl CtraderBroker {
+    /// The venue's own account id, the argument the trait methods take.
+    pub(crate) fn venue_account_id(&self) -> String {
+        self.account.id.clone()
+    }
+
+    /// The contract specs of every symbol the handshake loaded, keyed by the
+    /// terminal id. 72.1: journal valuation and reconciliation use the venue's
+    /// own digits and lot size rather than a guess from the ticker.
+    pub(crate) fn symbol_specs(&self) -> HashMap<String, oc_core::journal::SymbolSpec> {
+        self.symbols
+            .values()
+            .map(|info| {
+                let symbol = ctrader::symbol_of(info);
+                let swap = oc_core::journal::SwapProfile::for_symbol(
+                    &symbol.category,
+                    Some(&symbol.source),
+                    Some(oc_core::costs::class_of(&symbol.name)),
+                );
+                (
+                    symbol.id,
+                    oc_core::journal::SymbolSpec {
+                        tick_size: symbol.tick_size,
+                        tick_value: symbol.tick_value,
+                        contract_size: symbol.contract_size,
+                        swap: Some(swap),
+                    },
+                )
+            })
+            .collect()
     }
 }
 
@@ -570,11 +627,11 @@ impl BrokerAdapter for CtraderBroker {
                 if !matches!(error, BrokerError::UnknownOutcome(_)) {
                     self.unknown.remove(key);
                 }
-                return Err(error);
+                return Err(self.noted(key, error));
             }
         };
         self.unknown.remove(key);
-        let (ack, opened) = self.ack_of(&answer, intent, &info)?;
+        let (ack, opened) = self.ack_of(key, &answer, intent, &info)?;
         // Remember before the protection error is reported: a retry of the same
         // key must answer this order, not place a second one.
         self.seen.insert(
@@ -615,12 +672,17 @@ impl BrokerAdapter for CtraderBroker {
             if let Some(take) = patch.take {
                 object.insert("takeProfit".to_owned(), json!(take));
             }
-            let answer = self.write_request(
+            let answer = match self.write_request(
                 payload::AMEND_POSITION_SLTP,
                 body,
                 Expect::position(numeric),
-            )?;
-            ensure_ok(&answer)?;
+            ) {
+                Ok(answer) => answer,
+                Err(error) => return Err(self.noted(id, error)),
+            };
+            if let Err(error) = ensure_ok(&answer) {
+                return Err(self.noted(id, error));
+            }
             if let Some(row) = self.snapshot.positions.iter_mut().find(|row| row.id == id) {
                 row.stop = patch.stop.or(row.stop);
                 row.take = patch.take.or(row.take);
@@ -672,8 +734,13 @@ impl BrokerAdapter for CtraderBroker {
         if let Some(take) = patch.take {
             object.insert("takeProfit".to_owned(), json!(take));
         }
-        let answer = self.write_request(payload::AMEND_ORDER, body, Expect::order(numeric))?;
-        ensure_ok(&answer)?;
+        let answer = match self.write_request(payload::AMEND_ORDER, body, Expect::order(numeric)) {
+            Ok(answer) => answer,
+            Err(error) => return Err(self.noted(id, error)),
+        };
+        if let Err(error) = ensure_ok(&answer) {
+            return Err(self.noted(id, error));
+        }
         if let Some(row) = self.snapshot.orders.iter_mut().find(|row| row.id == id) {
             row.price = patch.price.or(row.price);
             row.stop = patch.stop.or(row.stop);
@@ -700,8 +767,13 @@ impl BrokerAdapter for CtraderBroker {
             return Err(BrokerError::Rejected(format!("order {id} is not working")));
         }
         let body = json!({ "ctidTraderAccountId": self.ctid(), "orderId": numeric });
-        let answer = self.write_request(payload::CANCEL_ORDER, body, Expect::order(numeric))?;
-        ensure_ok(&answer)?;
+        let answer = match self.write_request(payload::CANCEL_ORDER, body, Expect::order(numeric)) {
+            Ok(answer) => answer,
+            Err(error) => return Err(self.noted(id, error)),
+        };
+        if let Err(error) = ensure_ok(&answer) {
+            return Err(self.noted(id, error));
+        }
         let order = answer.get("order").unwrap_or(&Value::Null);
         let ts = {
             let at = seconds(order.get("utcLastUpdateTimestamp"));
@@ -753,9 +825,17 @@ impl BrokerAdapter for CtraderBroker {
             "positionId": numeric,
             "volume": volume_of(part.lots, info.lot_size)?,
         });
-        let answer =
-            self.write_request(payload::CLOSE_POSITION, body, Expect::position(numeric))?;
-        ensure_ok(&answer)?;
+        let answer = match self.write_request(
+            payload::CLOSE_POSITION,
+            body,
+            Expect::position(numeric),
+        ) {
+            Ok(answer) => answer,
+            Err(error) => return Err(self.noted(&part.position_id, error)),
+        };
+        if let Err(error) = ensure_ok(&answer) {
+            return Err(self.noted(&part.position_id, error));
+        }
         let deal = answer.get("deal").unwrap_or(&Value::Null);
         let filled = match deal.get("filledVolume").and_then(Value::as_i64) {
             Some(volume) => lots_of(volume, info.lot_size)?.min(open.lots),

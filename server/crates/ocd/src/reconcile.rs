@@ -12,8 +12,8 @@
 //! the ledger, `cancel` drops a stuck order. Everything else waits.
 //!
 //! The broker side is read from the accounts the trading routes serve: the
-//! paper brokers. A real account arrives here once its order session is held
-//! open (57.1's adapter, wired by 57.4); until then it has no readable
+//! paper brokers and, since 72.1, the venue adapters the routes hold open
+//! (cTrader first). An account whose adapter cannot be opened has no readable
 //! snapshot, so it is skipped rather than guessed at.
 
 use std::collections::HashSet;
@@ -170,31 +170,66 @@ fn stuck_after() -> i64 {
         .max(1)
 }
 
+async fn platform_of(pool: &SqlitePool, account: &str) -> Result<String, ApiError> {
+    let row: Option<(String,)> = sqlx::query_as("SELECT platform FROM accounts WHERE id = ?")
+        .bind(account)
+        .fetch_optional(pool)
+        .await
+        .map_err(ApiError::internal)?;
+    row.map(|(platform,)| platform).ok_or_else(|| {
+        ApiError::new(
+            axum::http::StatusCode::NOT_FOUND,
+            "not_found",
+            "no such account",
+        )
+    })
+}
+
 /// Compare every account the trading routes serve and store what disagrees.
 /// Returns the number of open differences.
 pub async fn scan(state: &AppState) -> Result<usize, ApiError> {
     let store = crate::broker::BrokerStore::new(state.pool.clone());
-    let accounts: Vec<(String,)> =
-        sqlx::query_as("SELECT id FROM accounts WHERE platform = 'paper' ORDER BY id")
+    let accounts: Vec<(String, String)> =
+        sqlx::query_as("SELECT id, platform FROM accounts ORDER BY id")
             .fetch_all(&state.pool)
             .await
             .map_err(ApiError::internal)?;
     let stuck_after = stuck_after();
     let mut open = 0;
-    for (account,) in accounts {
-        let cell = match state.paper().broker(&store, &account).await {
-            Ok(cell) => cell,
-            // An account that holds no broker is not a difference; anything
-            // else is a real failure and says so.
-            Err(error) if error.parts().2 == axum::http::StatusCode::NOT_FOUND => continue,
-            Err(error) => {
-                tracing::warn!(?error, account = %account, "57.2: no readable broker");
-                continue;
-            }
-        };
-        let (positions, orders) = {
+    for (account, platform) in accounts {
+        let (positions, orders) = if platform == "paper" {
+            let cell = match state.paper().broker(&store, &account).await {
+                Ok(cell) => cell,
+                // An account that holds no broker is not a difference; anything
+                // else is a real failure and says so.
+                Err(error) if error.parts().2 == axum::http::StatusCode::NOT_FOUND => continue,
+                Err(error) => {
+                    tracing::warn!(?error, account = %account, "57.2: no readable broker");
+                    continue;
+                }
+            };
             let broker = cell.lock().await;
             (broker.positions(&account), broker.orders(&account))
+        } else {
+            let entry = match crate::trading_api::ensure_adapter(state, &account).await {
+                Ok(entry) => entry,
+                Err(error) => {
+                    tracing::warn!(?error, account = %account, "57.2: no readable adapter");
+                    continue;
+                }
+            };
+            match crate::trading_api::adapter_call(&entry, |entry| {
+                let venue = entry.venue_account.clone();
+                (entry.adapter.positions(&venue), entry.adapter.orders(&venue))
+            })
+            .await
+            {
+                Ok(read) => read,
+                Err(error) => {
+                    tracing::warn!(?error, account = %account, "57.2: no readable adapter");
+                    continue;
+                }
+            }
         };
         let ledger: Vec<LedgerTrade> = sqlx::query_as(
             // `entry_avg` is stored in ticks: the comparison is in prices. A
@@ -398,21 +433,37 @@ pub async fn resolve(
         "ignore" => {}
         "adopt" if row.kind == POSITION_NOT_IN_LEDGER => adopt(&state, &account, &row).await?,
         "cancel" if row.kind == STUCK_ORDER => {
-            let store = crate::broker::BrokerStore::new(state.pool.clone());
-            let cell = state.paper().broker(&store, &account).await?;
-            // The same bookkeeping the cancel route does: the broker's state
-            // is saved and its events join the journal.
-            let (result, events, snapshot) = {
-                let mut broker = cell.lock().await;
-                let result = broker.cancel(&account, &row.subject);
-                (result, broker.events(), broker.clone())
-            };
-            result.map_err(crate::trading_api::broker_error)?;
-            store
-                .save(&account, &snapshot)
-                .await
-                .map_err(ApiError::internal)?;
-            crate::paper::deliver(&state, &account, &snapshot, &events).await;
+            if platform_of(&state.pool, &account).await? == "paper" {
+                let store = crate::broker::BrokerStore::new(state.pool.clone());
+                let cell = state.paper().broker(&store, &account).await?;
+                // The same bookkeeping the cancel route does: the broker's state
+                // is saved and its events join the journal.
+                let (result, events, snapshot) = {
+                    let mut broker = cell.lock().await;
+                    let result = broker.cancel(&account, &row.subject);
+                    (result, broker.events(), broker.clone())
+                };
+                result.map_err(crate::trading_api::broker_error)?;
+                store
+                    .save(&account, &snapshot)
+                    .await
+                    .map_err(ApiError::internal)?;
+                crate::paper::deliver(&state, &account, &snapshot, &events).await;
+            } else {
+                let entry = crate::trading_api::ensure_adapter(&state, &account).await?;
+                let subject = row.subject.clone();
+                let (result, events, balance) = crate::trading_api::adapter_call(&entry, move |entry| {
+                    let venue = entry.venue_account.clone();
+                    let result = entry.adapter.cancel(&venue, &subject);
+                    let events = entry.adapter.events();
+                    let balance = entry.adapter.balance(&venue);
+                    (result, events, balance)
+                })
+                .await?;
+                crate::trading_api::deliver_adapter(&state, &account, &entry, &events, balance)
+                    .await;
+                result.map_err(crate::trading_api::broker_error)?;
+            }
         }
         "adopt" | "cancel" => {
             return Err(ApiError::new(
@@ -455,14 +506,35 @@ pub async fn resolve(
 /// Take the venue's side: a position that the ledger lost becomes a trade,
 /// journaled from a fill at the position's own entry, never a duplicate.
 async fn adopt(state: &AppState, account: &str, row: &Row) -> Result<(), ApiError> {
-    let store = crate::broker::BrokerStore::new(state.pool.clone());
-    let cell = state.paper().broker(&store, account).await?;
-    let position = {
+    let platform = platform_of(&state.pool, account).await?;
+    let (position, synthetic_spec) = if platform == "paper" {
+        let store = crate::broker::BrokerStore::new(state.pool.clone());
+        let cell = state.paper().broker(&store, account).await?;
         let broker = cell.lock().await;
-        broker
-            .positions(account)
-            .into_iter()
-            .find(|position| position.id == row.subject)
+        (
+            broker
+                .positions(account)
+                .into_iter()
+                .find(|position| position.id == row.subject),
+            None,
+        )
+    } else {
+        let entry = crate::trading_api::ensure_adapter(state, account).await?;
+        let subject = row.subject.clone();
+        let (position, specs) = crate::trading_api::adapter_call(&entry, move |entry| {
+            let venue = entry.venue_account.clone();
+            let position = entry
+                .adapter
+                .positions(&venue)
+                .into_iter()
+                .find(|position| position.id == subject);
+            (position, entry.specs.clone())
+        })
+        .await?;
+        let spec = position
+            .as_ref()
+            .and_then(|position| specs.get(&position.symbol).copied());
+        (position, spec)
     };
     let position = position.ok_or_else(|| {
         ApiError::new(
@@ -474,7 +546,8 @@ async fn adopt(state: &AppState, account: &str, row: &Row) -> Result<(), ApiErro
     let mut journal = crate::journal::JournalService::new(state.pool.clone());
     // Without the contract spec the trade cannot be valued, so this is a
     // refusal with a reason, not a 500 on a button that never succeeds.
-    let Some(spec) = crate::paper::symbol_spec(state, &position.symbol) else {
+    let spec = synthetic_spec.or_else(|| crate::paper::symbol_spec(state, &position.symbol));
+    let Some(spec) = spec else {
         return Err(ApiError::new(
             axum::http::StatusCode::CONFLICT,
             "no_symbol_spec",

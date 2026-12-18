@@ -218,6 +218,8 @@ pub struct AppState {
     proxy_health: Arc<net::ProxyHealth>,
     /// The live paper brokers; sqlite holds the truth (44.2).
     paper: paper::PaperDesk,
+    /// The live venue adapters for the trade routes, one per account (72.1).
+    broker_adapters: trading_api::AdapterDesk,
     /// Contract specs the server trades with, when no venue list is at hand
     /// (tests, and symbols a paper account already holds).
     trading_specs: Arc<Mutex<HashMap<String, oc_core::journal::SymbolSpec>>>,
@@ -363,6 +365,7 @@ impl AppState {
             ui: Arc::new(ui_bridge::UiHub::new()),
             proxy_health: Arc::new(net::ProxyHealth::default()),
             paper: paper::PaperDesk::default(),
+            broker_adapters: trading_api::AdapterDesk::default(),
             trading_specs: Arc::new(Mutex::new(HashMap::new())),
             query_timeout: Duration::from_secs(30),
             #[cfg(test)]
@@ -382,6 +385,10 @@ impl AppState {
 
     pub fn paper(&self) -> paper::PaperDesk {
         self.paper.clone()
+    }
+
+    pub(crate) fn broker_adapters(&self) -> &trading_api::AdapterDesk {
+        &self.broker_adapters
     }
 
     /// The read pool for heavy reads (49.1). Never used for a write: the pool
