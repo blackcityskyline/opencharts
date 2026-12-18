@@ -3493,3 +3493,61 @@ step here: they all touch money.
   `MetaTrader5` Python package, in its own folder, with the shared suite of 72.2 run against it on the demo account (NOT MEASURED
   without credentials). Not started before 72.4 is decided. — `feat(gateway): mt5 gateway service`
 
+
+## 73. Indicator studio: write, store, version, apply, configure, with AI over API and MCP (owner's request, 2026-12-18)
+
+Owner: user-written indicators are part of the core chart tools: a system to write, store, apply and configure indicators and their
+objects on the chart, an internal code editor with version control, and AI-written indicators as part of the API and MCP. Planner
+review of `main` 376edc9 found two script paths side by side and neither is enough:
+- **SDK scripts** (30.x): a sandboxed worker, scripts in one kv key `oc_scripts` (`sdk-scripts.ts:378`), a textarea editor, and
+  `saveScript` overwrites with no history.
+- **Edited built-in source** (`custom-source.ts:42`): the text is compiled with `new Function` **inside the page**, with the page's
+  privileges (its comment says there is no sandbox), and keeps 20 local revisions per plugin type in `oc_indicator_source_revisions`.
+That second path must never receive text from an agent, an import or another user, so 73.5 retires it before 73.6 exists.
+After section 70 and before the milestone M1 is called done. Reviewer (read-only, did not write the code) required on 73.1, 73.5
+and 73.6. Each step greps current `main` first and does only what is missing.
+
+- [ ] **73.1** One script model on the server. Tables `scripts` (id, user_id, name, kind, created_at) and `script_versions` (id,
+  script_id, number, source, message, author `owner` or `agent:<token id>` or `import`, parent, sha256, created_at); a new version
+  is made only when the text differs from the latest; a size cap per source (set in the settings, default 200 KB); pruning
+  never removes a named or applied version. Routes and capability rows (51.1) for list, get, create, save version, restore, rename,
+  delete; every query filtered by `user_id` (69.x). A save carries the version number it was made from: a stale save answers 409
+  with the current version and never overwrites (as 37). `oc_scripts` is imported once as version 1 of each script. Tests: an
+  identical save makes no version; two saves from the same parent give one 409; user B cannot read or write user A's script; the
+  import is idempotent. — `feat(ocd): scripts with versions`
+- [ ] **73.2** Version history in the editor. List of versions (number, author, time, message), a text diff between any two, restore
+  (restoring makes a **new** version, history is never rewritten), name or tag a version, and an **applied** pointer: charts and
+  alerts run the applied version, a newer draft never changes a live chart until the owner presses Apply. Tests on the real
+  components: a broken draft does not break the chart that runs the applied version; restore adds a version and keeps the old
+  ones; the diff of two fixture versions marks the changed lines. — `feat(ui): script history, diff and apply`
+- [ ] **73.3** A real code editor, replacing the textarea of 30.9. CodeMirror 6 as a **lazy chunk** (the only new dependency of this
+  step, named here: `@codemirror/*`, MIT, added to `docs/THIRD_PARTY.md`); JavaScript highlighting, completion from the SDK surface
+  (`ta.*`, `c.plot`, `draw.*`, `input.*`), errors inline with the bar number from the runtime (30.3), Run on the open chart and on
+  a replay slice, an output panel for `console` lines, keyboard first (a vim keymap stays an option for the end of the roadmap).
+  The initial bundle does not grow; the chunk size is recorded. Tests: completion lists `ta.sma`; an error marks its line; Run
+  draws the example on the real chart; `check:size` unchanged for the main bundle. — `feat(ui): code editor for scripts`
+- [ ] **73.4** Inputs, style and objects. A script declares its inputs (`input.int|float|bool|color|string|source|timeframe` with
+  title, bounds, group); the indicator settings form is rendered from the declaration and values are stored per instance; every
+  plot has style overrides (colour, width, visibility); every box, line and label a script draws carries a stable id so a hand
+  change (hide, recolour) survives the next run. Tests: a declared input appears in the form and changes the result; a style
+  override survives a rerun and a reload; a removed output drops its override. — `feat: script inputs, style and stable objects`
+- [ ] **73.5** One safe path. Remove the in-page `new Function` of `custom-source.ts`: editing a built-in's compute becomes a script
+  of the SDK (sandbox) seeded from the built-in's source, the saved edits of `oc_indicator_source_revisions` are imported into 73.1
+  as versions, and `src/` outside the sandbox host contains no `new Function` and no `eval` (a test greps for it). Text that arrives
+  from an agent, an import or a share only ever runs in the sandbox. Tests: a script that reads `document.cookie`, calls `fetch` or
+  touches `parent` fails closed (the pattern of 30.12); the grep test; the migrated revisions appear in the history. —
+  `refactor(ui): scripts run only in the sandbox`
+- [ ] **73.6** AI authoring over API and MCP (needs 64.2, the playbook; check what exists). Tools `script_list`, `script_get`,
+  `script_save_draft` (a version authored by the agent's token, **never applied**), `script_test` (runs in the sandbox on a given
+  symbol, interval and range; returns errors with bar numbers, a summary of plots and alerts, and a chart capture when the capture
+  tool exists), and `script_apply`, which needs the owner's confirmation showing the diff (as the drafts of 51.6). An agent cannot
+  delete a script or a version, cannot apply, and is limited by size and rate; every call is in the audit. Tests: a fixture client
+  writes a working indicator using only the playbook and the tool list; its version shows as `agent:<token>` in the history; the
+  chart still runs the applied version until the owner confirms; a hostile source cannot reach the page or the network. —
+  `feat(ocd): script tools for agents`
+- [ ] **73.7** Import and export. A script with its versions as one file; import shows the source and asks before saving, and an
+  imported script is a draft authored `import`. No fetching from a URL, no registry of other people's scripts (later, with the
+  plugin architecture and its strict sandbox). Tests: a round trip keeps versions and hashes; a malformed file is refused with a
+  reason; import never applies. — `feat: script export and import`
+- [ ] **73.8** Decision after the spike of 30.11 (`docs/spikes/quickjs.md`): scripts that arm alerts run on the server so they work
+  with every tab closed. Planner reads the spike, writes the go or no-go and the step in this section; the agent does not start it.
