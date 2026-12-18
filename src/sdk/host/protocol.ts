@@ -88,11 +88,39 @@ function objects(value: unknown, limit: number): boolean {
   return Array.isArray(value) && value.length <= limit && value.every(isRecord);
 }
 
+function isPlotDeclaration(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  if (value.title !== undefined && typeof value.title !== "string") return false;
+  if (
+    value.kind !== undefined &&
+    !["line", "histogram", "columns"].includes(String(value.kind))
+  ) {
+    return false;
+  }
+  if (value.color !== undefined && typeof value.color !== "string") return false;
+  if (
+    value.width !== undefined &&
+    (typeof value.width !== "number" || !Number.isFinite(value.width))
+  ) {
+    return false;
+  }
+  if (value.lineStyle !== undefined && typeof value.lineStyle !== "string") return false;
+  return true;
+}
+
 /** The result the parent accepts from the sandbox, capped to the same limits. */
 export function isScriptResult(value: unknown): value is ScriptResult {
   if (!isRecord(value)) return false;
   if (typeof value.ok !== "boolean") return false;
   if (!isRecord(value.plots)) return false;
+  if (value.plotDeclarations !== undefined) {
+    if (
+      !isRecord(value.plotDeclarations) ||
+      !Object.values(value.plotDeclarations).every(isPlotDeclaration)
+    ) {
+      return false;
+    }
+  }
   for (const list of Object.values(value.plots)) {
     if (!points(list, MAX_CANDLES)) return false;
   }

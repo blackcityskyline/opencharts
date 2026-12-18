@@ -98,6 +98,8 @@ export interface ScriptError {
 export interface ScriptResult {
   ok: boolean;
   plots: Record<string, PlotPoint[]>;
+  /** Declared plot metadata (`kind`, `color`, `width`, `lineStyle`). */
+  plotDeclarations?: Record<string, PlotDeclaration>;
   hlines: HLine[];
   markers: Marker[];
   bg: Array<[number, string]>;
@@ -231,7 +233,7 @@ export interface ScriptContext {
   alert(key: string, message?: string, opts?: { freq?: AlertFrequency }): void;
   hline(price: number, opts?: Omit<HLine, "price">): void;
   bg(color: string): void;
-  mark(opts: Omit<Marker, "time">): void;
+  mark(opts: Omit<Marker, "time"> & { time?: number }): void;
   draw: {
     box(opts: Box): DrawingHandle<Box>;
     line(opts: LineShape): DrawingHandle<LineShape>;
@@ -859,9 +861,13 @@ export class Runner {
         this.check(1);
         this.backgrounds.set(this.currentTime, String(color));
       },
-      mark: (opts: Omit<Marker, "time">): void => {
+      mark: (opts: Omit<Marker, "time"> & { time?: number }): void => {
         this.check(1);
-        this.cap(this.markers, { ...opts, time: this.currentTime }, 2000, "markers");
+        const time =
+          typeof opts.time === "number" && Number.isFinite(opts.time)
+            ? opts.time
+            : this.currentTime;
+        this.cap(this.markers, { ...opts, time }, 2000, "markers");
       },
       draw: {
         box: (opts: Box): DrawingHandle<Box> => {
@@ -924,6 +930,25 @@ export class Runner {
     this.failed = true;
   }
 
+  private plotDeclarations(): Record<string, PlotDeclaration> {
+    const out: Record<string, PlotDeclaration> = {};
+    for (const [key, plot] of Object.entries(this.script.plots ?? {})) {
+      if (!isRecord(plot)) continue;
+      const declaration: PlotDeclaration = {};
+      if (typeof plot.title === "string") declaration.title = plot.title;
+      if (plot.kind === "line" || plot.kind === "histogram" || plot.kind === "columns") {
+        declaration.kind = plot.kind;
+      }
+      if (typeof plot.color === "string") declaration.color = plot.color;
+      if (typeof plot.width === "number" && Number.isFinite(plot.width)) {
+        declaration.width = plot.width;
+      }
+      if (typeof plot.lineStyle === "string") declaration.lineStyle = plot.lineStyle;
+      out[key] = declaration;
+    }
+    return out;
+  }
+
   private snapshot(): ScriptResult {
     const plots: Record<string, PlotPoint[]> = {};
     for (const key of Object.keys(this.script.plots ?? {})) {
@@ -935,6 +960,7 @@ export class Runner {
     return {
       ok: this.error === undefined,
       plots,
+      plotDeclarations: this.plotDeclarations(),
       hlines: [...this.hlines],
       markers: [...this.markers],
       bg: [...this.backgrounds.entries()],

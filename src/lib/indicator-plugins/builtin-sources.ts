@@ -230,13 +230,18 @@ export function builtinSeedSource(plugin: IndicatorPlugin): string {
     };
     return {
       add,
+      times: c.var([]),
       stHigh: c.var([]), stLow: c.var([]),
       itHigh: c.var([]), itLow: c.var([]),
       ltHigh: c.var([]), ltLow: c.var([]),
     };`,
         `    const dp = Math.max(2, Math.floor(c.inputs.periods));
     const span = c.inputs.bars === 5 ? dp : dp - 1;
+    const times = [...s.times.value, c.time];
+    while (times.length > span + 1) times.shift();
+    s.times.value = times;
     if (c.i < 2 * span) return;
+    const pivotTime = times[times.length - 1 - span];
     const centerHigh = c.high.at(span);
     const centerLow = c.low.at(span);
     let isHigh = true;
@@ -259,6 +264,7 @@ export function builtinSeedSource(plugin: IndicatorPlugin): string {
         if (item.tier === "lt" && c.inputs.showLongTerm) { color = "#008000"; size = 1.5; }
         if (!color) continue;
         c.mark({
+          time: pivot.time,
           position: pivot.isHigh ? "aboveBar" : "belowBar",
           shape: pivot.isHigh ? "arrowDown" : "arrowUp",
           color,
@@ -268,7 +274,7 @@ export function builtinSeedSource(plugin: IndicatorPlugin): string {
     };
     if (isHigh) {
       const result = s.add(s.stHigh.value, s.itHigh.value, s.ltHigh.value, {
-        time: c.time, price: centerHigh, isHigh: true,
+        time: pivotTime, price: centerHigh, isHigh: true,
       });
       s.stHigh.value = result.st;
       s.itHigh.value = result.it;
@@ -277,7 +283,7 @@ export function builtinSeedSource(plugin: IndicatorPlugin): string {
     }
     if (isLow) {
       const result = s.add(s.stLow.value, s.itLow.value, s.ltLow.value, {
-        time: c.time, price: centerLow, isHigh: false,
+        time: pivotTime, price: centerLow, isHigh: false,
       });
       s.stLow.value = result.st;
       s.itLow.value = result.it;
@@ -323,6 +329,7 @@ export function builtinSeedSource(plugin: IndicatorPlugin): string {
     };`,
         `    const value = s.rsi.at(0);
     const history = [...s.history.value, {
+      time: c.time,
       rsi: Number.isFinite(value) ? value : null,
       low: c.low.at(0),
       high: c.high.at(0),
@@ -358,9 +365,10 @@ export function builtinSeedSource(plugin: IndicatorPlugin): string {
     if (isPivot("low")) {
       const current = {
         index: center,
+        time: history[center].time,
         rsi: history[center].rsi,
         price: history[center].low,
-        at,
+        at: c.i,
       };
       const previous = s.lastLow.value;
       s.lastLow.value = current;
@@ -370,19 +378,20 @@ export function builtinSeedSource(plugin: IndicatorPlugin): string {
         const oscHL = current.rsi > previous.rsi;
         const oscLL = current.rsi < previous.rsi;
         if (c.inputs.showRegular && priceLL && oscHL) {
-          c.mark({ position: "belowBar", shape: "arrowUp", color: "#4caf50", text: "Bull" });
+          c.mark({ time: current.time, position: "belowBar", shape: "arrowUp", color: "#4caf50", text: "Bull" });
         }
         if (c.inputs.showHidden && priceHL && oscLL) {
-          c.mark({ position: "belowBar", shape: "arrowUp", color: "#4caf5080", text: "H Bull" });
+          c.mark({ time: current.time, position: "belowBar", shape: "arrowUp", color: "#4caf5080", text: "H Bull" });
         }
       }
     }
     if (isPivot("high")) {
       const current = {
         index: center,
+        time: history[center].time,
         rsi: history[center].rsi,
         price: history[center].high,
-        at,
+        at: c.i,
       };
       const previous = s.lastHigh.value;
       s.lastHigh.value = current;
@@ -392,10 +401,10 @@ export function builtinSeedSource(plugin: IndicatorPlugin): string {
         const oscLH = current.rsi < previous.rsi;
         const oscHH = current.rsi > previous.rsi;
         if (c.inputs.showRegular && priceHH && oscLH) {
-          c.mark({ position: "aboveBar", shape: "arrowDown", color: "#f44336", text: "Bear" });
+          c.mark({ time: current.time, position: "aboveBar", shape: "arrowDown", color: "#f44336", text: "Bear" });
         }
         if (c.inputs.showHidden && priceLH && oscHH) {
-          c.mark({ position: "aboveBar", shape: "arrowDown", color: "#f4433680", text: "H Bear" });
+          c.mark({ time: current.time, position: "aboveBar", shape: "arrowDown", color: "#f4433680", text: "H Bear" });
         }
       }
     }`,

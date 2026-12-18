@@ -78,7 +78,7 @@ through `c.*`; a script has **no other globals** (no `window`, `fetch`, `Date`,
 | `c.plot(key, value, opts?)` | value for a declared plot at this bar; `opts.color` overrides |
 | `c.hline(price, opts?)` | horizontal level (`color`, `title`, `lineStyle`) |
 | `c.bg(color)` | background colour of this bar |
-| `c.mark(opts)` | marker: `shape`, `position`, `color`, `text`, `size` |
+| `c.mark(opts)` | marker: `shape`, `position`, `color`, `text`, `size`, optional `time` (defaults to the current bar; use it to mark a confirmed pivot bar) |
 | `c.draw.box/line/label(opts)` | drawing object; returns a handle with `.set(opts)` and `.remove()` |
 | `c.alert(key, message?, opts?)` | fire a declared alert; `opts.freq`: `"oncePerBar"` (default), `"onBarClose"`, `"everyTick"` |
 | `c.log(...)` | bounded debug log (kept in the result, never printed) |

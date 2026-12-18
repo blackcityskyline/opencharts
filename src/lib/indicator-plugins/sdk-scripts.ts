@@ -1,6 +1,6 @@
 import type { ScriptHost } from "../../sdk/host/client";
 import type { RunOptions } from "../../sdk/host/protocol";
-import type { Candle, ScriptError, ScriptResult } from "../../sdk/runtime";
+import type { Candle, PlotDeclaration, ScriptError, ScriptResult } from "../../sdk/runtime";
 import { userData } from "../user-data.ts";
 import type {
   DrawingsSpec,
@@ -298,14 +298,30 @@ export function toDrawings(result: ScriptResult): DrawingsSpec {
 function toOutput(result: ScriptResult | undefined): IndicatorOutput {
   if (!result?.ok) return { series: [] };
 
+  const declarations: Record<string, PlotDeclaration> = result.plotDeclarations ?? {};
   const series: SeriesSpec[] = Object.entries(result.plots).map(([key, points], index) => {
-    const color = points.find((point) => point.color)?.color ?? PALETTE[index % PALETTE.length]!;
+    const declaration = declarations[key] ?? {};
+    const pointColor = points.find((point) => point.color)?.color;
+    const color = declaration.color ?? pointColor ?? PALETTE[index % PALETTE.length]!;
+    const kind =
+      declaration.kind === "histogram" || declaration.kind === "columns" ? "histogram" : "line";
+    const width =
+      typeof declaration.width === "number" && Number.isFinite(declaration.width)
+        ? Math.min(4, Math.max(1, Math.round(declaration.width)))
+        : undefined;
+    const style = lineStyle(declaration.lineStyle);
     return {
       key,
-      kind: "line",
+      kind,
       scale: "right",
       color,
-      points: points.map((point) => ({ time: point.time, value: point.value })),
+      ...(width === undefined ? {} : { lineWidth: width }),
+      ...(style === undefined ? {} : { lineStyle: style }),
+      points: points.map((point) => ({
+        time: point.time,
+        value: point.value,
+        ...(point.color ? { color: point.color } : {}),
+      })),
     };
   });
 
@@ -476,6 +492,37 @@ function isLegacyRevision(value: unknown): value is LegacyRevision {
   return typeof record.at === "number" && typeof record.text === "string";
 }
 
+const legacyChecks = new Set<string>();
+
+/**
+ * A migrated legacy edit becomes live only when the sandbox compiles it.
+ * Otherwise the applied pointer stays absent (native/seed keeps drawing) and
+ * the imported text stays an unapplied version.
+ */
+function applyLegacyIfCompiles(id: string, version: number, source: string): void {
+  const checkKey = `${id}:${version}`;
+  if (legacyChecks.has(checkKey)) return;
+  legacyChecks.add(checkKey);
+  void runScript(source, [])
+    .then((result) => {
+      legacyChecks.delete(checkKey);
+      if (!result.ok) return;
+      const scripts = readRawScripts();
+      const index = scripts.findIndex((item) => item.id === id);
+      if (index < 0) return;
+      const script = scripts[index]!;
+      if (script.appliedVersion !== undefined) return;
+      const latest = script.versions?.at(-1);
+      if (!latest || latest.number !== version || latest.source !== source) return;
+      scripts[index] = { ...script, appliedVersion: version };
+      writeRawScripts(scripts);
+      notify();
+    })
+    .catch(() => {
+      legacyChecks.delete(checkKey);
+    });
+}
+
 /**
  * Import the old per-type function-expression revisions once, as history
  * versions authored `import`. The legacy key is removed afterward.
@@ -490,6 +537,7 @@ export function importLegacyRevisions(): void {
     parsed = null;
   }
   const scripts = readRawScripts();
+  const pending: Array<{ id: string; version: number; source: string }> = [];
   if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
     for (const [type, list] of Object.entries(parsed as Record<string, unknown>)) {
       if (!Array.isArray(list)) continue;
@@ -499,6 +547,7 @@ export function importLegacyRevisions(): void {
       const index = scripts.findIndex((item) => item.id === id);
       const existing = index >= 0 ? scripts[index]! : undefined;
       const versions = [...(existing?.versions ?? [])];
+      let imported = false;
       for (const revision of revisions) {
         const latest = versions.at(-1);
         if (latest?.source === revision.text) continue;
@@ -509,6 +558,7 @@ export function importLegacyRevisions(): void {
           at: revision.at,
           parent: latest?.number ?? null,
         });
+        imported = true;
       }
       const latest = versions.at(-1);
       const record: StoredScript = {
@@ -516,13 +566,25 @@ export function importLegacyRevisions(): void {
         name: existing?.name ?? type,
         source: latest?.source ?? existing?.source ?? "",
         versions,
+        ...(existing?.appliedVersion !== undefined
+          ? { appliedVersion: existing.appliedVersion }
+          : {}),
       };
       if (index >= 0) scripts[index] = record;
       else scripts.push(record);
+      if (
+        imported &&
+        record.appliedVersion === undefined &&
+        latest &&
+        record.source === latest.source
+      ) {
+        pending.push({ id, version: latest.number, source: latest.source });
+      }
     }
   }
   writeRawScripts(scripts);
   userData.remove(LEGACY_REVISIONS_KEY);
+  for (const item of pending) applyLegacyIfCompiles(item.id, item.version, item.source);
 }
 
 export function readScripts(): StoredScript[] {
@@ -645,6 +707,11 @@ export function labelScriptVersion(id: string, number: number, label: string): v
 export function scriptAppliedVersion(id: string): number | null {
   const script = readScripts().find((item) => item.id === id);
   return script?.appliedVersion ?? null;
+}
+
+/** Whether a stored script record exists for this id, applied or draft. */
+export function scriptExists(id: string): boolean {
+  return readScripts().some((item) => item.id === id);
 }
 
 /** Source of the version charts and alerts run, if one is applied. */

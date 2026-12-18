@@ -27,6 +27,7 @@ import {
   SDK_SCRIPT_PLUGIN,
   builtinScriptId,
   scriptAppliedSource,
+  scriptExists,
   scriptSignature,
   subscribeScripts,
 } from "../../lib/indicator-plugins/sdk-scripts.ts";
@@ -117,7 +118,11 @@ function scriptIdFor(
   return plugin ? builtinScriptId(plugin.id) : undefined;
 }
 
-/** Charts and alerts run the applied version; older instances fall back to source. */
+/**
+ * Charts and alerts run the applied version. A built-in with a stored record
+ * but no applied pointer keeps its native seed; legacy `(candles) => ...`
+ * instance sources from old templates are never sent to the SDK sandbox.
+ */
 function sourceFor(
   instance: IndicatorInstance,
   plugin: IndicatorPlugin | undefined,
@@ -126,6 +131,12 @@ function sourceFor(
   if (id) {
     const applied = scriptAppliedSource(id);
     if (applied !== undefined) return applied;
+    if (instance.type !== SDK_SCRIPT_ID) {
+      if (scriptExists(id)) return undefined;
+      if (instance.source !== undefined && !/\bindicator\s*\(/.test(instance.source)) {
+        return undefined;
+      }
+    }
   }
   return instance.source;
 }
@@ -210,7 +221,7 @@ function addSpecSeries(
       spec.points.map((p) => ({
         time: p.time as Time,
         value: p.value,
-        color: look.color ?? spec.colorFor?.(p.value) ?? spec.color,
+        color: look.color ?? p.color ?? spec.colorFor?.(p.value) ?? spec.color,
       })),
     );
     return series;
@@ -260,7 +271,7 @@ function setSeriesData(api: AnySeries, spec: SeriesSpec, look: SeriesLook): void
       spec.points.map((p) => ({
         time: p.time as Time,
         value: p.value,
-        color: look.color ?? spec.colorFor?.(p.value) ?? spec.color,
+        color: look.color ?? p.color ?? spec.colorFor?.(p.value) ?? spec.color,
       })),
     );
     return;
@@ -272,7 +283,7 @@ function setSeriesData(api: AnySeries, spec: SeriesSpec, look: SeriesLook): void
 
 /** A script, or a built-in with an edited source, runs only in the sandbox. */
 function computeFor(instance: IndicatorInstance, plugin: IndicatorPlugin, source?: string) {
-  if (instance.type === SDK_SCRIPT_ID || source) return SDK_SCRIPT_PLUGIN.compute;
+  if (instance.type === SDK_SCRIPT_ID || source !== undefined) return SDK_SCRIPT_PLUGIN.compute;
   return plugin.compute;
 }
 

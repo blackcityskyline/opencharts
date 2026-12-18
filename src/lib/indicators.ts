@@ -15,6 +15,8 @@ export interface CandleData {
 export interface IndicatorPoint {
   time: number;
   value: number;
+  /** Optional per-point colour, preserved from an SDK script's `c.plot`. */
+  color?: string;
 }
 
 /**
