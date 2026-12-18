@@ -367,6 +367,59 @@ describe("sdk scripts as indicators", () => {
     await waitFor(() => expect(created.at(-1)?.options.color).toBe("#123456"));
   });
 
+  it("keeps running the applied built-in version after reload when a newer draft is broken", async () => {
+    const applied =
+      'indicator({ id: "SMA", name: "SMA applied", overlay: true, plots: { sma: { kind: "line", color: "#123456" } }, setup(c) { return { line: c.ta.sma(c.close, 5) }; }, bar(c, s) { c.plot("sma", s.line.at(0)); } });';
+    const broken = 'indicator({ id: "SMA",';
+    localStorage.setItem(
+      "oc_scripts",
+      JSON.stringify([
+        {
+          id: builtinScriptId("SMA"),
+          name: "SMA",
+          source: broken,
+          appliedVersion: 1,
+          versions: [
+            { number: 1, source: applied, author: "owner", at: 1, parent: null },
+            { number: 2, source: broken, author: "owner", at: 2, message: "broken draft", parent: 1 },
+          ],
+        },
+      ]),
+    );
+
+    const firstInstance = createInstance("SMA")!;
+    const first = mount([firstInstance]);
+    await waitFor(() => expect(first.created.at(-1)?.options.color).toBe("#123456"));
+    expect(scriptError(firstInstance.uid)).toBeNull();
+    first.unmount();
+
+    const reloadedInstance = createInstance("SMA")!;
+    const reloaded = mount([reloadedInstance]);
+    await waitFor(() => expect(reloaded.created.at(-1)?.options.color).toBe("#123456"));
+    expect(scriptError(reloadedInstance.uid)).toBeNull();
+    reloaded.unmount();
+  });
+
+  it("fails closed when the applied pointer names a missing version", async () => {
+    localStorage.setItem(
+      "oc_scripts",
+      JSON.stringify([
+        {
+          id: "dangling",
+          name: "Dangling",
+          source: emaCrossSource,
+          appliedVersion: 99,
+          versions: [
+            { number: 1, source: emaCrossSource, author: "owner", at: 1, parent: null },
+          ],
+        },
+      ]),
+    );
+    const { created } = mount([scriptInstance("dangling", emaCrossSource)]);
+    await waitFor(() => expect(created).toHaveLength(0));
+    expect(scriptError("dangling")).toBeNull();
+  });
+
   it("keeps declared plot kinds and seed colours for an edited built-in", async () => {
     const plugin = findIndicator("MACD")!;
     const seed = builtinSeedSource(plugin);

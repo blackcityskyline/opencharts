@@ -93,6 +93,27 @@ describe("script version history and apply", () => {
     expect(document.querySelectorAll("[data-script-version]")).toHaveLength(3);
   });
 
+  it("restore keeps the applied pointer and does not touch the live instance", () => {
+    const instance = createInstance(SDK_SCRIPT_ID)!;
+    const { updates } = renderDialog(instance);
+    const area = screen.getByLabelText("Indicator source");
+    const applied = validScript("applied");
+    const broken = "indicator({ id: 'broken',";
+
+    fireEvent.change(area, { target: { value: applied } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(updates).toHaveLength(1);
+
+    fireEvent.change(area, { target: { value: broken } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    fireEvent.click(screen.getByTitle("Restore version 1"));
+
+    expect(updates).toHaveLength(1);
+    expect(readScripts().find((item) => item.id === instance.uid)?.appliedVersion).toBe(1);
+    expect(scriptVersions(instance.uid).map((version) => version.number)).toEqual([1, 2, 3]);
+  });
+
   it("shows a text diff marking changed lines between two versions", () => {
     const instance = createInstance(SDK_SCRIPT_ID)!;
     const { view } = renderDialog(instance);
