@@ -2325,7 +2325,7 @@ async fn a_close_without_costs_is_flagged_unknown() {
     assert_eq!(fake.order_bodies(2111).len(), 1);
 }
 
-/// The venue's refusal is an error carrying its code, and no event.
+/// The venue's refusal is an error carrying its code and a broker event.
 #[tokio::test]
 async fn a_refused_order_is_an_error_with_the_venues_code() {
     let (fake, url) = Fake::start(ACCESS).await;
@@ -2343,7 +2343,17 @@ async fn a_refused_order_is_an_error_with_the_venues_code() {
         }
         other => panic!("{other:?}"),
     }
-    assert!(broker.lock().expect("broker").events().is_empty());
+    let events = broker.lock().expect("broker").events();
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            BrokerEvent::Rejected { idempotency_key, reason, .. }
+                if idempotency_key == "key-b"
+                    && reason.contains("TRADING_DISABLED")
+                    && reason.contains("the market is closed")
+        )),
+        "{events:?}"
+    );
     // A refused key is not remembered: the retry really asks again.
     let _ = on_wire(&broker, |adapter| {
         adapter.place("4242", &order_intent(OrderType::Market, None), "key-b")
@@ -2754,4 +2764,632 @@ async fn a_fill_without_the_key_is_matched_by_the_accepted_id() {
         other => panic!("{other:?}"),
     }
     assert!(adapter.positions("4242").iter().all(|row| row.id != "9200"));
+}
+
+// ── 72.1: the trading routes serve the cTrader adapter over HTTP ──────────
+
+fn cookie_value(response: &Response, name: &str) -> Option<String> {
+    response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find_map(|value| {
+            let pair = value.split(';').next()?;
+            let (key, value) = pair.split_once('=')?;
+            (key == name && !value.is_empty()).then(|| value.to_owned())
+        })
+}
+
+async fn unlock_trading(state: &AppState, session: &str) -> String {
+    let set = call(
+        state,
+        request(
+            Method::POST,
+            "/api/trading/pin",
+            Some(json!({ "pin": "123456" })),
+            Some(session),
+        ),
+    )
+    .await;
+    assert_eq!(set.status(), StatusCode::OK, "{}", text(set).await);
+    let opened = call(
+        state,
+        request(
+            Method::POST,
+            "/api/trading/unlock",
+            Some(json!({ "pin": "123456" })),
+            Some(session),
+        ),
+    )
+    .await;
+    assert_eq!(opened.status(), StatusCode::OK, "{}", text(opened).await);
+    cookie_value(&opened, "ocd_trading").expect("unlock cookie")
+}
+
+async fn create_trading(
+    state: &AppState,
+    session: &str,
+    credential: Value,
+    mode: &str,
+) -> String {
+    let mut payload = json!({
+        "label": "Pepperstone",
+        "platform": "ctrader",
+        "mode": mode,
+        "tradingEnabled": true,
+        "credential": credential
+    });
+    if mode == "live" {
+        payload["confirmLive"] = json!(true);
+    }
+    let response = call(
+        state,
+        request(
+            Method::POST,
+            "/api/accounts",
+            Some(payload),
+            Some(session),
+        ),
+    )
+    .await;
+    let status = response.status();
+    let body = text(response).await;
+    let created: Value = serde_json::from_str(&body).expect("created account");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    created["id"].as_str().expect("account id").to_owned()
+}
+
+fn trading_request(
+    method: Method,
+    uri: &str,
+    body: Option<Value>,
+    session: &str,
+    unlock: &str,
+    account: &str,
+) -> Request<Body> {
+    let mut req = request(method, uri, body, Some(session));
+    req.headers_mut().append(
+        header::COOKIE,
+        format!("ocd_trading={unlock}").parse().expect("cookie"),
+    );
+    req.headers_mut()
+        .insert("x-ocd-account", account.parse().expect("account header"));
+    req
+}
+
+async fn trading_json(
+    state: &AppState,
+    method: Method,
+    uri: &str,
+    body: Option<Value>,
+    session: &str,
+    unlock: &str,
+    account: &str,
+) -> (StatusCode, Value) {
+    let response = call(
+        state,
+        trading_request(method, uri, body, session, unlock, account),
+    )
+    .await;
+    let status = response.status();
+    let raw = text(response).await;
+    (status, serde_json::from_str(&raw).unwrap_or(Value::String(raw)))
+}
+
+fn trade_body(key: &str, symbol: &str, lots: f64) -> Value {
+    json!({
+        "idempotencyKey": key,
+        "symbol": symbol,
+        "side": "buy",
+        "kind": "market",
+        "lots": lots,
+        "stop": 1.09,
+        "take": 1.10
+    })
+}
+
+#[tokio::test]
+async fn a_ctrader_trade_route_places_modifies_closes_and_never_touches_paper() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    let (state, _store) = state().await;
+    state.set_ctrader_url(&url);
+    let session = login(&state).await;
+    let unlock = unlock_trading(&state, &session).await;
+    let account = create_trading(&state, &session, credential(ACCESS), "demo").await;
+    assert_ne!(account, "4242", "the route uses the stored account id");
+
+    // Place.
+    let (status, placed) = trading_json(
+        &state,
+        Method::POST,
+        "/api/trading/orders",
+        Some(trade_body("route-1", "ctrader:EURUSD", 0.5)),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{placed}");
+    assert_eq!(placed["order"]["status"], json!("filled"));
+    assert_eq!(placed["order"]["order_id"], json!("7100"));
+    let sent = fake.order_bodies(2106);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["ctidTraderAccountId"], json!(4242));
+    assert_eq!(sent[0]["volume"], json!(5_000_000));
+    assert_eq!(sent[0]["clientOrderId"], json!("route-1"));
+
+    // A cTrader account never reaches paper state.
+    let paper_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM paper_broker WHERE id = ?")
+        .bind(&account)
+        .fetch_one(&state.pool)
+        .await
+        .expect("paper rows");
+    assert_eq!(paper_rows, 0, "a cTrader route wrote paper state");
+    let store = ocd::broker::BrokerStore::new(state.pool.clone());
+    assert!(state.paper().broker(&store, &account).await.is_err());
+
+    // Reads come from the adapter: the seed position and the fill.
+    let (status, positions) = trading_json(
+        &state,
+        Method::GET,
+        &format!("/api/trading/accounts/{account}/positions"),
+        None,
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{positions}");
+    let rows = positions["positions"].as_array().expect("positions");
+    assert!(rows.iter().any(|row| row["id"] == json!("9100")
+        && row["symbol"] == json!("ctrader:EURUSD")
+        && row["lots"] == json!(0.5)),
+        "{positions}");
+    let (status, balance) = trading_json(
+        &state,
+        Method::GET,
+        &format!("/api/trading/accounts/{account}/balance"),
+        None,
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{balance}");
+    assert_eq!(balance["balance"]["balance"], json!(1000.0), "{balance}");
+
+    // Modify the opened position's stop.
+    let (status, modified) = trading_json(
+        &state,
+        Method::PATCH,
+        "/api/trading/orders/9100",
+        Some(json!({ "stop": 1.08 })),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{modified}");
+    let amend = fake.order_bodies(2110);
+    assert_eq!(amend.last().expect("amend")["positionId"], json!(9100));
+    assert_eq!(amend.last().expect("amend")["stopLoss"], json!(1.08));
+
+    // Partial close, then close the remainder.
+    let (status, partial) = trading_json(
+        &state,
+        Method::POST,
+        "/api/trading/positions/9100/close",
+        Some(json!({ "lots": 0.2 })),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{partial}");
+    assert_eq!(partial["lots"], json!(0.2));
+    assert_eq!(
+        fake.order_bodies(2111).last().expect("close")["volume"],
+        json!(2_000_000)
+    );
+    let (status, rest) = trading_json(
+        &state,
+        Method::GET,
+        &format!("/api/trading/accounts/{account}/positions"),
+        None,
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rest}");
+    let remaining = rest["positions"]
+        .as_array()
+        .expect("positions")
+        .iter()
+        .find(|row| row["id"] == json!("9100"))
+        .expect("the rest of 9100");
+    assert_eq!(remaining["lots"], json!(0.3));
+
+    let (status, closed) = trading_json(
+        &state,
+        Method::POST,
+        "/api/trading/positions/9100/close",
+        Some(json!({ "lots": 0.3 })),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{closed}");
+    assert_eq!(
+        fake.order_bodies(2111).last().expect("full close")["volume"],
+        json!(3_000_000)
+    );
+    let (status, after) = trading_json(
+        &state,
+        Method::GET,
+        &format!("/api/trading/accounts/{account}/positions"),
+        None,
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{after}");
+    assert!(after["positions"]
+        .as_array()
+        .expect("positions")
+        .iter()
+        .all(|row| row["id"] != json!("9100")));
+
+    // The fill and the closes joined the journal; every action is audited.
+    let trade: (String, String) = sqlx::query_as(
+        "SELECT symbol, status FROM trades WHERE account_id = ? AND external_ref = '9100'",
+    )
+    .bind(&account)
+    .fetch_one(&state.pool)
+    .await
+    .expect("journal trade");
+    assert_eq!(trade.0, "ctrader:EURUSD");
+    assert_eq!(trade.1, "closed");
+    let actions: Vec<String> = sqlx::query_scalar(
+        "SELECT action FROM audit WHERE account_id = ? ORDER BY id",
+    )
+    .bind(&account)
+    .fetch_all(&state.pool)
+    .await
+    .expect("audit");
+    for action in ["account.create", "trade.place", "trade.modify", "trade.close"] {
+        assert!(
+            actions.iter().any(|row| row == action),
+            "{action} missing from {actions:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_ctrader_rejection_answers_the_brokers_reason_and_emits_an_event() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    fake.refuse_orders();
+    let (state, _store) = state().await;
+    state.set_ctrader_url(&url);
+    let session = login(&state).await;
+    let unlock = unlock_trading(&state, &session).await;
+    let account = create_trading(&state, &session, credential(ACCESS), "demo").await;
+    let mut events = state.subscribe();
+
+    let (status, refused) = trading_json(
+        &state,
+        Method::POST,
+        "/api/trading/orders",
+        Some(trade_body("reject-1", "ctrader:EURUSD", 0.5)),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    let message = refused["error"]["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(message.contains("TRADING_DISABLED"), "{message}");
+    assert!(message.contains("the market is closed"), "{message}");
+
+    // The failure became a broker event, not a silent error.
+    let mut seen = false;
+    while let Ok(event) = events.try_recv() {
+        if let ocd::ServerEvent::Trade { account: owner, event, .. } = event {
+            if owner == account && event["type"] == json!("rejected") {
+                seen = true;
+                assert!(event["reason"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("TRADING_DISABLED"));
+            }
+        }
+    }
+    assert!(seen, "the rejection never reached the event stream");
+    let paper_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM paper_broker WHERE id = ?")
+        .bind(&account)
+        .fetch_one(&state.pool)
+        .await
+        .expect("paper rows");
+    assert_eq!(paper_rows, 0);
+}
+
+#[tokio::test]
+async fn a_disconnect_mid_order_is_unknown_and_does_not_reach_paper() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    fake.drop_next_order();
+    let (state, _store) = state().await;
+    state.set_ctrader_url(&url);
+    let session = login(&state).await;
+    let unlock = unlock_trading(&state, &session).await;
+    let account = create_trading(&state, &session, credential(ACCESS), "demo").await;
+
+    let (status, lost) = trading_json(
+        &state,
+        Method::POST,
+        "/api/trading/orders",
+        Some(trade_body("drop-1", "ctrader:EURUSD", 0.5)),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{lost}");
+    assert_eq!(lost["error"]["code"], json!("unknown_outcome"), "{lost}");
+    assert_eq!(fake.order_bodies(2106).len(), 1);
+
+    // Retrying the same key does not send a second order.
+    let (status, again) = trading_json(
+        &state,
+        Method::POST,
+        "/api/trading/orders",
+        Some(trade_body("drop-1", "ctrader:EURUSD", 0.5)),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{again}");
+    assert_eq!(again["error"]["code"], json!("unknown_outcome"));
+    assert_eq!(fake.order_bodies(2106).len(), 1, "the adapter retried");
+    let paper_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM paper_broker WHERE id = ?")
+        .bind(&account)
+        .fetch_one(&state.pool)
+        .await
+        .expect("paper rows");
+    assert_eq!(paper_rows, 0);
+}
+
+#[tokio::test]
+async fn a_live_ctrader_account_never_reaches_the_wire_from_the_routes() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    let (state, _store) = state().await;
+    state.set_ctrader_url(&url);
+    let session = login(&state).await;
+    let unlock = unlock_trading(&state, &session).await;
+    let mut live = credential(ACCESS);
+    live["environment"] = json!("live");
+    let account = create_trading(&state, &session, live, "live").await;
+
+    let (status, refused) = trading_json(
+        &state,
+        Method::POST,
+        "/api/trading/orders",
+        Some(trade_body("live-1", "ctrader:EURUSD", 0.5)),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert!(
+        status == StatusCode::FORBIDDEN || status == StatusCode::BAD_REQUEST,
+        "{status} {refused}"
+    );
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("57.7"),
+        "{refused}"
+    );
+    assert!(fake.order_bodies(2106).is_empty(), "a live order reached the wire");
+}
+
+#[tokio::test]
+async fn ctrader_events_reach_the_journal_and_reconciliation() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    let (state, _store) = state().await;
+    state.set_ctrader_url(&url);
+    let session = login(&state).await;
+    let unlock = unlock_trading(&state, &session).await;
+    let account = create_trading(&state, &session, credential(ACCESS), "demo").await;
+
+    // The fill opens a journal trade valued with the adapter's own symbol spec.
+    let (status, placed) = trading_json(
+        &state,
+        Method::POST,
+        "/api/trading/orders",
+        Some(trade_body("journal-1", "ctrader:EURUSD", 0.25)),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{placed}");
+    let trade: (String, String) = sqlx::query_as(
+        "SELECT symbol, status FROM trades WHERE account_id = ? AND external_ref = '9100'",
+    )
+    .bind(&account)
+    .fetch_one(&state.pool)
+    .await
+    .expect("journal trade");
+    assert_eq!(trade.0, "ctrader:EURUSD");
+    assert_eq!(trade.1, "open");
+
+    // The scan sees the adapter's snapshot: the seed position the ledger lost
+    // and the old seed order.
+    assert_eq!(ocd::reconcile::scan(&state).await.expect("scan"), 2);
+    let (status, listed) = trading_json(
+        &state,
+        Method::GET,
+        "/api/trading/reconciliation",
+        None,
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let differences = listed["differences"].as_array().expect("differences");
+    let position = differences
+        .iter()
+        .find(|row| row["kind"] == json!("position_not_in_ledger"))
+        .expect("the venue's seed position is listed");
+    assert_eq!(position["subject"], json!("9001"));
+    assert_eq!(position["symbol"], json!("ctrader:EURUSD"));
+    let position_id = position["id"].as_str().expect("difference id").to_owned();
+    let stuck = differences
+        .iter()
+        .find(|row| row["kind"] == json!("stuck_order"))
+        .expect("the old seed order is listed");
+    assert_eq!(stuck["subject"], json!("7001"));
+    let stuck_id = stuck["id"].as_str().expect("difference id").to_owned();
+
+    // Adopt the venue's position: the journal gets one trade, no paper state.
+    let (status, adopted) = trading_json(
+        &state,
+        Method::POST,
+        &format!("/api/trading/reconciliation/{position_id}"),
+        Some(json!({ "choice": "adopt" })),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{adopted}");
+    let adopted_trade: (String,) = sqlx::query_as(
+        "SELECT symbol FROM trades WHERE account_id = ? AND external_ref = '9001'",
+    )
+    .bind(&account)
+    .fetch_one(&state.pool)
+    .await
+    .expect("adopted trade");
+    assert_eq!(adopted_trade.0, "ctrader:EURUSD");
+    let paper_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM paper_broker WHERE id = ?")
+        .bind(&account)
+        .fetch_one(&state.pool)
+        .await
+        .expect("paper rows");
+    assert_eq!(paper_rows, 0);
+
+    // Cancel the stuck seed order through the adapter.
+    let (status, cancelled) = trading_json(
+        &state,
+        Method::POST,
+        &format!("/api/trading/reconciliation/{stuck_id}"),
+        Some(json!({ "choice": "cancel" })),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cancelled}");
+    assert_eq!(fake.order_bodies(2108).last().expect("cancel")["orderId"], json!(7001));
+    assert_eq!(ocd::reconcile::scan(&state).await.expect("scan"), 0);
+}
+
+
+#[tokio::test]
+async fn a_ctrader_route_needs_the_unlock_even_with_a_bearer_token() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    let (state, _store) = state().await;
+    state.set_ctrader_url(&url);
+    let session = login(&state).await;
+    let unlock = unlock_trading(&state, &session).await;
+    let account = create_trading(&state, &session, credential(ACCESS), "demo").await;
+
+    let mut create = request(
+        Method::POST,
+        "/api/api-tokens",
+        Some(json!({
+            "label": "bot",
+            "scopes": ["trade"],
+            "maxLots": 1.0,
+            "symbols": ["ctrader:EURUSD"]
+        })),
+        Some(&session),
+    );
+    create.headers_mut().append(
+        header::COOKIE,
+        format!("ocd_trading={unlock}").parse().expect("cookie"),
+    );
+    let response = call(&state, create).await;
+    let status = response.status();
+    let raw = text(response).await;
+    assert_eq!(status, StatusCode::OK, "{raw}");
+    let body: Value = serde_json::from_str(&raw).expect("token body");
+    let token = body["token"].as_str().expect("token").to_owned();
+    let token_id = body["tokenInfo"]["id"].as_str().expect("token id").to_owned();
+    sqlx::query(
+        "INSERT INTO agent_modes (token_id, account_id, mode, symbols, created_at, updated_at) \
+         VALUES (?, ?, 'auto', '[]', 0, 0)",
+    )
+    .bind(&token_id)
+    .bind(&account)
+    .execute(&state.pool)
+    .await
+    .expect("mode row");
+
+    // Bearer without the unlock cookie is refused on a real account.
+    let mut no_unlock = request(
+        Method::PATCH,
+        "/api/trading/orders/9001",
+        Some(json!({ "stop": 1.08 })),
+        None,
+    );
+    no_unlock.headers_mut().insert(
+        header::AUTHORIZATION,
+        format!("Bearer {token}").parse().expect("auth"),
+    );
+    no_unlock
+        .headers_mut()
+        .insert("x-ocd-account", account.parse().expect("account"));
+    let response = call(&state, no_unlock).await;
+    let status = response.status();
+    let body: Value = serde_json::from_str(&text(response).await).expect("error body");
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], json!("locked"), "{body}");
+    assert!(fake.order_bodies(2110).is_empty());
+
+    // With the owner's unlock cookie the same bearer modify reaches the wire.
+    let mut with_unlock = request(
+        Method::PATCH,
+        "/api/trading/orders/9001",
+        Some(json!({ "stop": 1.08 })),
+        None,
+    );
+    with_unlock.headers_mut().insert(
+        header::AUTHORIZATION,
+        format!("Bearer {token}").parse().expect("auth"),
+    );
+    with_unlock.headers_mut().append(
+        header::COOKIE,
+        format!("ocd_trading={unlock}").parse().expect("cookie"),
+    );
+    with_unlock
+        .headers_mut()
+        .insert("x-ocd-account", account.parse().expect("account"));
+    let response = call(&state, with_unlock).await;
+    let status = response.status();
+    let body = text(response).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let amend = fake.order_bodies(2110);
+    assert_eq!(amend.len(), 1);
+    assert_eq!(amend[0]["positionId"], json!(9001));
+    assert_eq!(amend[0]["stopLoss"], json!(1.08));
 }

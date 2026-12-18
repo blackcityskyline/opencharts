@@ -1200,3 +1200,149 @@ async fn modify_refuses_a_wrong_side_stop_and_an_off_grid_price() {
     let message = payload["error"]["message"].as_str().unwrap_or_default();
     assert!(message.contains("tick"), "{message}");
 }
+
+
+/// 72.1: an adapter that cannot modify protection or close a part says so by
+/// a named error; the routes never call the adapter for a capability it lacks.
+struct NoParts {
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl oc_core::broker::BrokerAdapter for NoParts {
+    fn test_connection(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn capabilities(&self) -> oc_core::broker::Capabilities {
+        oc_core::broker::Capabilities {
+            mode: oc_core::broker::AccountingMode::Hedging,
+            partial_close: false,
+            modify_sl_tp: false,
+            delivery: oc_core::broker::Delivery::Stream,
+            history_depth_days: 1,
+            rate_limits: oc_core::broker::RateLimits {
+                per_second: 0,
+                per_minute: 0,
+            },
+            account_metrics: false,
+        }
+    }
+    fn accounts(&self) -> Vec<oc_core::broker::Account> {
+        vec![oc_core::broker::Account {
+            id: "venue-1".to_owned(),
+            label: "Venue".to_owned(),
+            currency: "USD".to_owned(),
+            mode: oc_core::broker::AccountingMode::Hedging,
+        }]
+    }
+    fn balance(&self, _: &str) -> Option<oc_core::broker::Balance> {
+        None
+    }
+    fn positions(&self, _: &str) -> Vec<oc_core::broker::Position> {
+        vec![oc_core::broker::Position {
+            id: "p1".to_owned(),
+            symbol: "EURUSD".to_owned(),
+            side: oc_core::broker::Side::Buy,
+            lots: 1.0,
+            entry: 1.1,
+            stop: Some(1.09),
+            take: None,
+            opened_at: 1,
+        }]
+    }
+    fn orders(&self, _: &str) -> Vec<oc_core::broker::Order> {
+        Vec::new()
+    }
+    fn place(
+        &mut self,
+        _: &str,
+        _: &oc_core::broker::OrderIntent,
+        _: &str,
+    ) -> Result<oc_core::broker::PlaceAck, oc_core::broker::BrokerError> {
+        unimplemented!("not used")
+    }
+    fn modify(
+        &mut self,
+        _: &str,
+        _: &str,
+        _: &oc_core::broker::OrderPatch,
+    ) -> Result<(), oc_core::broker::BrokerError> {
+        self.calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(oc_core::broker::BrokerError::NotSupported)
+    }
+    fn cancel(&mut self, _: &str, _: &str) -> Result<(), oc_core::broker::BrokerError> {
+        Err(oc_core::broker::BrokerError::NotSupported)
+    }
+    fn close(
+        &mut self,
+        _: &str,
+        _: &oc_core::broker::PartClose,
+    ) -> Result<(), oc_core::broker::BrokerError> {
+        self.calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(oc_core::broker::BrokerError::NotSupported)
+    }
+    fn events(&mut self) -> Vec<oc_core::broker::BrokerEvent> {
+        Vec::new()
+    }
+    fn on_tick(&mut self, _: &str, _: f64, _: f64) {}
+}
+
+#[tokio::test]
+async fn a_missing_capability_answers_a_named_error_before_the_adapter() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    use ocd::{accounts::AdapterFactory, secrets::SecretStore};
+
+    let pool = open_memory().await.expect("db");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let factory_calls = calls.clone();
+    let factory: AdapterFactory = Arc::new(move |_, _| {
+        Ok(Box::new(NoParts {
+            calls: factory_calls.clone(),
+        }))
+    });
+    let state = AppState::new(pool.clone(), "secret")
+        .with_trading_idle(60)
+        .with_symbol_spec("EURUSD", SPEC)
+        .with_secrets(Some(Arc::new(SecretStore::for_tests([8_u8; 32], pool))))
+        .with_adapters(Some(factory));
+    let session = login(&state).await;
+    let unlock = pin_and_unlock(&state, &session).await;
+    let (status, created) = create_account(
+        &state,
+        &session,
+        "fake",
+        "demo",
+        json!({"tradingEnabled": true, "credential": "pw"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["id"].as_str().expect("id").to_owned();
+    let call_with = |method: Method, uri: &str, body: Value| {
+        let mut req = request(method, uri, Some(body), Some(&session));
+        req.headers_mut().append(
+            header::COOKIE,
+            format!("ocd_trading={unlock}").parse().expect("cookie"),
+        );
+        req.headers_mut()
+            .insert("x-ocd-account", id.parse().expect("header"));
+        req
+    };
+
+    let modify = call(&state, call_with(Method::PATCH, "/api/trading/orders/p1", json!({"stop": 1.08}))).await;
+    let status = modify.status();
+    let payload = body(modify).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}");
+    assert_eq!(payload["error"]["code"], "capability_not_supported", "{payload}");
+
+    let close = call(&state, call_with(Method::POST, "/api/trading/positions/p1/close", json!({"lots": 0.5}))).await;
+    let status = close.status();
+    let payload = body(close).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}");
+    assert_eq!(payload["error"]["code"], "capability_not_supported", "{payload}");
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "the adapter was called");
+}
