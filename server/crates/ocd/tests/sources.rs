@@ -968,6 +968,7 @@ async fn a_symbol_list_is_stored_and_an_unknown_name_is_refused_with_its_nearest
 
     let (state, _store) = state().await;
     let instrument = |name: &str| Instrument {
+        market_hours: None,
         name: name.to_owned(),
         kind: "FOREX".to_owned(),
         display_name: name.to_owned(),

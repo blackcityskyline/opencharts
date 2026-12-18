@@ -178,6 +178,10 @@ pub struct Instrument {
         deserialize_with = "decimal::deserialize"
     )]
     pub margin_rate: f64,
+    /// The venue's trading hours when it sends them (cTrader, 70.23). OANDA's
+    /// instrument rows do not, so the converter is treated as always open.
+    #[serde(default)]
+    pub market_hours: Option<oc_core::broker::MarketHours>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

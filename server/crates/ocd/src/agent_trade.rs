@@ -205,7 +205,7 @@ async fn guard_caps(
         // one left, so two parallel calls cannot both take the last slot. The
         // slot is spent on the attempt, like 51.5's quota; a failed broker call
         // still used the hour.
-        let hour = crate::now_seconds() - crate::now_seconds().rem_euclid(3_600);
+        let hour = state.clock_now() - state.clock_now().rem_euclid(3_600);
         let taken = sqlx::query(
             "UPDATE agent_modes SET \
                orders_hour_count = CASE WHEN orders_hour_start = ? THEN orders_hour_count + 1 ELSE 1 END, \
@@ -230,7 +230,7 @@ async fn guard_caps(
         }
     }
     if let Some(cap) = policy.max_loss_per_day {
-        let start = crate::now_seconds() - crate::now_seconds().rem_euclid(86_400);
+        let start = state.clock_now() - state.clock_now().rem_euclid(86_400);
         let net: f64 = sqlx::query_scalar(
             "SELECT CAST(COALESCE(SUM(net), 0) AS REAL) FROM trades \
              WHERE account_id = ? AND closed_at >= ?",
@@ -380,7 +380,7 @@ pub(crate) async fn sweep(state: &AppState) -> Result<(), ApiError> {
     sqlx::query(
         "UPDATE order_drafts SET state = 'expired' WHERE state = 'open' AND expires_at <= ?",
     )
-    .bind(crate::now_seconds())
+    .bind(state.clock_now())
     .execute(&state.pool)
     .await
     .map_err(ApiError::internal)?;
@@ -408,7 +408,7 @@ pub(crate) async fn propose(
     sweep(state).await?;
     guard(state, token, account, policy, "propose", &body).await?;
     let id = crate::api_tokens::random_hex::<16>().map_err(ApiError::internal)?;
-    let now = crate::now_seconds();
+    let now = state.clock_now();
     let expires = now + DRAFT_SECONDS;
     sqlx::query(
         "INSERT INTO order_drafts (id, token_id, account_id, symbol, side, kind, lots, price, \
@@ -507,7 +507,7 @@ pub(crate) async fn confirm(
         return Err(not_found());
     }
     sweep(state).await?;
-    if expires <= crate::now_seconds() {
+    if expires <= state.clock_now() {
         return Err(refuse("draft_expired", "the draft expired unconfirmed"));
     }
     let body = PlaceBody {
@@ -584,7 +584,7 @@ async fn execute_draft(
     )
     .bind(id)
     .bind(&token.id)
-    .bind(crate::now_seconds())
+    .bind(state.clock_now())
     .execute(&state.pool)
     .await
     .map_err(ApiError::internal)?;
@@ -751,12 +751,26 @@ async fn risk(
     let Some(spec) = crate::paper::symbol_spec(state, symbol) else {
         return (None, None);
     };
-    let money = spec.risk_amount(lots, entry, stop);
+    let raw = spec.risk_amount(lots, entry, stop);
+    let conversion_ttl = crate::liveness::conversion_ttl(state).await;
     let store = crate::broker::BrokerStore::new(state.pool.clone());
-    let equity = match state.paper().broker(&store, account).await {
-        Ok(cell) => cell.lock().await.balance(account).map(|row| row.equity),
-        Err(_) => None,
+    let Ok(cell) = state.paper().broker(&store, account).await else {
+        return (None, None);
     };
+    let mut broker = cell.lock().await;
+    broker.set_freshness_time(state.clock_now());
+    crate::paper::feed_conversions(
+        state,
+        &mut broker,
+        account,
+        &[symbol.to_owned()],
+        conversion_ttl,
+    );
+    let Ok(rate) = broker.conversion(symbol) else {
+        return (None, None);
+    };
+    let money = raw * rate;
+    let equity = broker.balance(account).map(|row| row.equity);
     let percent = equity
         .filter(|value| *value > 0.0)
         .map(|value| money / value * 100.0);
@@ -838,7 +852,7 @@ pub(crate) async fn owner_confirm(
     // The sweep above turns a stale row into `expired`, so test both: a draft
     // that died on its own says `draft_expired`, one already acted on says
     // `draft_not_open`.
-    if draft.state == "expired" || draft.expires_at <= crate::now_seconds() {
+    if draft.state == "expired" || draft.expires_at <= state.clock_now() {
         return Err(refuse("draft_expired", "the draft expired unconfirmed"));
     }
     if draft.state != "open" {

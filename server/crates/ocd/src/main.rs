@@ -112,7 +112,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .with_archive(ocd::archive::BackfillConfig::from_env(&config))
         .with_sessions(config.sessions.clone())
         .with_secrets(secrets)
-        .with_trading_idle(config.trading_idle_secs);
+        .with_trading_idle(config.trading_idle_secs)
+        .with_conversion_ttl(config.conversion_ttl_secs);
 
     // 66.2: `ALL_PROXY`/`NO_PROXY` become the global default once; after that
     // the settings screen owns it.

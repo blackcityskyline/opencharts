@@ -14,7 +14,7 @@
 
 use std::collections::HashMap;
 
-use chrono::{Datelike, TimeZone, Utc, Weekday};
+use chrono::{Datelike, Duration, NaiveDate, TimeZone, Timelike, Utc, Weekday};
 use serde::{Deserialize, Serialize};
 
 use crate::journal::{FillKind, SwapProfile, SymbolSpec, TripleDay};
@@ -535,6 +535,69 @@ pub struct MarketHoliday {
     pub recurring: bool,
 }
 
+impl MarketHoliday {
+    /// Whether this holiday closes the market at `date` and `seconds_of_day`
+    /// (seconds from local midnight). A holiday without a window closes the
+    /// whole day; a recurring one matches the same month and day every year.
+    fn covers(&self, date: NaiveDate, seconds_of_day: i64) -> bool {
+        let Some(epoch) = NaiveDate::from_ymd_opt(1970, 1, 1) else {
+            return false;
+        };
+        let Some(holiday) = epoch.checked_add_signed(Duration::days(self.day)) else {
+            return false;
+        };
+        let same_day = if self.recurring {
+            (date.month(), date.day()) == (holiday.month(), holiday.day())
+        } else {
+            date == holiday
+        };
+        if !same_day {
+            return false;
+        }
+        match (self.start_second, self.end_second) {
+            (None, None) => true,
+            (start, end) => {
+                let start = start.unwrap_or(0);
+                let end = end.unwrap_or(86_400);
+                if start <= end {
+                    seconds_of_day >= start && seconds_of_day < end
+                } else {
+                    seconds_of_day >= start || seconds_of_day < end
+                }
+            }
+        }
+    }
+}
+
+impl MarketHours {
+    /// Whether the market is open at `now` UTC. Schedule intervals are seconds
+    /// from Sunday 00:00 in the symbol's own timezone; a holiday closure wins.
+    pub fn is_open(&self, now: i64) -> bool {
+        let Some(utc) = Utc.timestamp_opt(now, 0).single() else {
+            return true;
+        };
+        let tz: chrono_tz::Tz = self.timezone.parse().unwrap_or(chrono_tz::UTC);
+        let local = utc.with_timezone(&tz);
+        let seconds_of_day = i64::from(local.num_seconds_from_midnight());
+        if self
+            .holidays
+            .iter()
+            .any(|holiday| holiday.covers(local.date_naive(), seconds_of_day))
+        {
+            return false;
+        }
+        let week = i64::from(local.weekday().num_days_from_sunday());
+        let seconds = week * 86_400 + seconds_of_day;
+        self.schedule.iter().any(|(start, end)| {
+            if start <= end {
+                seconds >= *start && seconds < *end
+            } else {
+                seconds >= *start || seconds < *end
+            }
+        })
+    }
+}
+
 /// In-memory broker that fills on the tick bus. State serialises to JSON, so
 /// `ocd` can keep it in sqlite and survive a restart.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -553,7 +616,7 @@ pub struct PaperBroker {
     #[serde(default)]
     quote_times: HashMap<String, i64>,
     /// How old a converter quote may be before a cross pair is unpriced
-    /// (70.20); a weekend close is never stale.
+    /// (70.20, 70.23); a closed market holds its last quote.
     #[serde(default = "default_conversion_ttl")]
     conversion_ttl: i64,
     /// The clock quote freshness is measured against (70.20). Zero falls back
@@ -772,25 +835,57 @@ impl PaperBroker {
         self.market_hours.insert(canonical_pair(symbol), hours);
     }
 
-    /// Whether the quote of `symbol` may still value a cross pair. A weekend
-    /// close is held, so an old quote is not stale then; an untimed quote
-    /// written by an older state is stale.
-    fn quote_is_fresh(&self, symbol: &str) -> bool {
-        let now = if self.fresh_at > 0 {
+    /// The clock quote freshness is measured against: request wall time when
+    /// older states set it, else the broker's own tick clock.
+    fn freshness_now(&self) -> i64 {
+        if self.fresh_at > 0 {
             self.fresh_at
         } else {
             self.now
-        };
-        let weekend = Utc
-            .timestamp_opt(now, 0)
-            .single()
-            .is_some_and(|at| matches!(at.weekday(), Weekday::Sat | Weekday::Sun));
-        if weekend {
+        }
+    }
+
+    /// Whether the quote of `symbol` may still value a cross pair. While the
+    /// symbol's market is closed its last quote is held; an open market (or a
+    /// symbol without hours, treated as always open) makes a quote older than
+    /// the limit stale. An untimed quote written by an older state is stale.
+    fn quote_is_fresh(&self, symbol: &str) -> bool {
+        let now = self.freshness_now();
+        if self
+            .market_hours
+            .get(&canonical_pair(symbol))
+            .is_some_and(|hours| !hours.is_open(now))
+        {
             return true;
         }
         self.quote_times
             .get(symbol)
             .is_some_and(|ts| now.saturating_sub(*ts) <= self.conversion_ttl)
+    }
+
+    /// How old the pair's newest quote is, when there is one at all.
+    fn quote_age(&self, pair: &str) -> Option<i64> {
+        let now = self.freshness_now();
+        let found = self
+            .quotes
+            .keys()
+            .find(|symbol| canonical_pair(symbol) == pair)?;
+        self.quote_times
+            .get(found)
+            .map(|ts| now.saturating_sub(*ts))
+    }
+
+    fn no_fresh_quote(&self, direct: &str) -> String {
+        match self.quote_age(direct) {
+            Some(age) => format!(
+                "conversion: no fresh quote for {direct}: quote age {age} s, limit {} s",
+                self.conversion_ttl
+            ),
+            None => format!(
+                "conversion: no fresh quote for {direct}: no quote, limit {} s",
+                self.conversion_ttl
+            ),
+        }
     }
 
     /// The rate that turns `symbol`'s quote-currency P&L into the account's
@@ -820,7 +915,7 @@ impl PaperBroker {
                 return Ok(1.0 / rate);
             }
         }
-        Err(format!("conversion: no fresh quote for {direct}"))
+        Err(self.no_fresh_quote(&direct))
     }
 
     fn mid_of(&self, pair: &str) -> Option<f64> {
@@ -3733,12 +3828,20 @@ mod tests {
         assert!((balance - 993.0).abs() < 1e-9, "{balance}");
     }
 
-    /// 70.20: a converter quote older than the limit makes a cross pair
-    /// unpriced by name; a fresh tick restores the rate, and a weekend close
-    /// does not count as stale.
+    /// 70.20/70.23: a converter quote older than the limit makes a cross pair
+    /// unpriced by name; a fresh tick restores the rate, and a closed market
+    /// holds its last quote rather than counting as stale.
     #[test]
     fn a_stale_converter_leaves_a_cross_book_unpriced() {
         let mut broker = PaperBroker::hedging("demo", "Demo", 10_000.0);
+        broker.set_market_hours(
+            "GBPUSD",
+            MarketHours {
+                schedule: vec![(22 * 3_600, 5 * 86_400 + 22 * 3_600)],
+                timezone: "UTC".to_owned(),
+                holidays: Vec::new(),
+            },
+        );
         broker.set_symbol_spec(
             "EURGBP",
             SymbolSpec {
@@ -3780,8 +3883,8 @@ mod tests {
         broker.on_tick("GBPUSD", 1.26, 1.2602);
         assert!((broker.conversion("EURGBP").expect("fresh") - 1.2601).abs() < 1e-9);
 
-        // Saturday 2024-01-06 00:00 UTC: a quote held over the limit is not
-        // stale while the market is closed.
+        // Saturday 2024-01-06 00:00 UTC with FX hours: the market is closed,
+        // so a quote held over the limit is not stale.
         let saturday = 1_704_499_200;
         broker.set_time(saturday);
         broker.on_tick("GBPUSD", 1.27, 1.2702);
@@ -3823,7 +3926,11 @@ mod tests {
         broker.on_tick("GBPUSD", 1.25, 1.2502);
         broker.set_time(friday);
         assert!(
-            (broker.conversion("EURGBP").expect("closed market keeps the quote") - 1.2501).abs()
+            (broker
+                .conversion("EURGBP")
+                .expect("closed market keeps the quote")
+                - 1.2501)
+                .abs()
                 < 1e-9,
             "Friday 22:30 is closed and the closing quote is not stale"
         );
@@ -3834,7 +3941,11 @@ mod tests {
         broker.on_tick("GBPUSD", 1.25, 1.2502);
         broker.set_time(saturday);
         assert!(
-            (broker.conversion("EURGBP").expect("closed market keeps the quote") - 1.2501).abs()
+            (broker
+                .conversion("EURGBP")
+                .expect("closed market keeps the quote")
+                - 1.2501)
+                .abs()
                 < 1e-9,
             "Saturday 12:00 is closed and the quote is not stale"
         );

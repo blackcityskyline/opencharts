@@ -414,6 +414,7 @@ pub(crate) async fn submit(
         take: body.take,
     };
     let (store, cell) = cell(state, account).await?;
+    let conversion_ttl = crate::liveness::conversion_ttl(&state).await;
     let (result, events, snapshot, breach, cost_used) = {
         let mut broker = cell.lock().await;
         // 70.20: a dead feed must not look fresh because no tick moved the
@@ -449,7 +450,13 @@ pub(crate) async fn submit(
         );
         // 70.16: the converter may not be in this book, so its live quote is
         // read from the tick bus before the fill and the mark.
-        crate::paper::feed_conversions(&state, &mut broker, account, &[symbol.clone()]);
+        crate::paper::feed_conversions(
+            &state,
+            &mut broker,
+            account,
+            &[symbol.clone()],
+            conversion_ttl,
+        );
         // 56.2: an account on a cost profile pays that profile's numbers for
         // this order. A profile that cannot be resolved refuses the order: a
         // silent fall back to a free default is a wrong number in a fill.
@@ -661,6 +668,7 @@ pub async fn modify(
     agent_api_gate(&state, auth, &account).await?;
 
     let (store, cell) = cell(&state, &account).await?;
+    let conversion_ttl = crate::liveness::conversion_ttl(&state).await;
     let (result, events, snapshot) = {
         let mut broker = cell.lock().await;
         broker.set_freshness_time(state.clock_now());
@@ -706,7 +714,13 @@ pub async fn modify(
                 },
             );
             broker.set_leverage(lab.leverage);
-            crate::paper::feed_conversions(&state, &mut broker, &account, &[symbol.clone()]);
+            crate::paper::feed_conversions(
+                &state,
+                &mut broker,
+                &account,
+                &[symbol.clone()],
+                conversion_ttl,
+            );
         }
         // A modify can raise a working order past `maxLots`; the same check
         // that guards `place` runs on the patched size (52.1).
@@ -824,6 +838,7 @@ pub async fn close(
     agent_api_gate(&state, auth, &account).await?;
 
     let (store, cell) = cell(&state, &account).await?;
+    let conversion_ttl = crate::liveness::conversion_ttl(&state).await;
     let (result, events, snapshot, lots, fallback) = {
         let mut broker = cell.lock().await;
         broker.set_freshness_time(state.clock_now());
@@ -857,7 +872,13 @@ pub async fn close(
         if let Some(spec) = known {
             broker.set_symbol_spec(&position.symbol, spec);
         }
-        crate::paper::feed_conversions(&state, &mut broker, &account, &[position.symbol.clone()]);
+        crate::paper::feed_conversions(
+            &state,
+            &mut broker,
+            &account,
+            &[position.symbol.clone()],
+            conversion_ttl,
+        );
         let result = broker.close(
             &account,
             &PartClose {
@@ -1051,7 +1072,9 @@ pub async fn balance(
     let auth = auth.as_ref().map(|Extension(info)| info);
     authorize(&state, auth, &headers, Some(&id)).await?;
     let (_store, cell) = cell(&state, &id).await?;
+    let conversion_ttl = crate::liveness::conversion_ttl(&state).await;
     let mut broker = cell.lock().await;
     broker.set_freshness_time(state.clock_now());
+    broker.set_conversion_ttl(conversion_ttl);
     Ok(Json(json!({ "balance": broker.balance(&id) })))
 }

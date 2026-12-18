@@ -293,6 +293,7 @@ being read at every start.
 | `OCD_SYMBOLS` | symbols to stream 24/7 (OANDA form, `EUR_USD,XAU_USD,…`) |
 | `OCD_CTRADER_CLIENT_ID`, `OCD_CTRADER_SECRET`, `OCD_CTRADER_ACCESS_TOKEN`, `OCD_CTRADER_REFRESH_TOKEN`, `OCD_CTRADER_ACCOUNT_LOGIN`, `OCD_CTRADER_ENV` | cTrader seed: the first start turns them into a `ctrader` source row, then the settings screen owns them (31.2, 50.4) |
 | `OCD_CRYPTO_SYMBOLS` | crypto always-on set, terminal ids (`binance:BTCUSDT,bybit:BTCUSDT.P`); defaults to BTC, ETH and SOL on Binance and Bybit spot and perp (12 ids) |
+| `OCD_CONVERSION_TTL_SECS` | quote age limit for a cross pair's converter before it is unpriced; default 120; the `oc_watch` settings row overrides it live (70.23) |
 | `OCD_RECONCILE_SECS` | how often the venue is compared with the ledger; default 900, 0 turns it off (57.2) |
 | `OCD_STUCK_ORDER_SECS` | how long a working order may sit before it is listed as stuck; default 3600 (57.2) |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | notifier; absent = notifier off |

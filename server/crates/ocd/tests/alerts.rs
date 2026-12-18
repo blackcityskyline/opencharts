@@ -24,6 +24,7 @@ const KEY: &str = "oc_drawings_EURUSD";
 /// The alert engine and the price stream share one symbol resolver.
 fn learn(state: &AppState) {
     state.interest().set_instruments(&[Instrument {
+        market_hours: None,
         name: "EUR_USD".to_owned(),
         kind: "CURRENCY".to_owned(),
         display_name: "EUR/USD".to_owned(),

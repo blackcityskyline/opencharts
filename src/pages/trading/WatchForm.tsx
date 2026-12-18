@@ -10,6 +10,7 @@ import { useEffect, useState } from "react";
 
 import { toast } from "../../services/toast.ts";
 import {
+  DEFAULT_CONVERSION_TTL_SECONDS,
   DEFAULT_TIMEOUT_SECONDS,
   fetchWatch,
   saveWatch,
@@ -19,6 +20,9 @@ import {
 export function WatchForm() {
   const [heartbeatUrl, setHeartbeatUrl] = useState("");
   const [minutes, setMinutes] = useState(String(DEFAULT_TIMEOUT_SECONDS / 60));
+  const [conversionTtl, setConversionTtl] = useState(
+    String(DEFAULT_CONVERSION_TTL_SECONDS),
+  );
   const [busy, setBusy] = useState(false);
   const [loaded, setLoaded] = useState(false);
 
@@ -27,6 +31,7 @@ export function WatchForm() {
       .then((settings) => {
         setHeartbeatUrl(settings.heartbeatUrl);
         setMinutes(String(Math.round(settings.sourceTimeoutSeconds / 60)));
+        setConversionTtl(String(settings.conversionTtlSeconds));
       })
       .catch(() => toast.error("Liveness settings", "Server unreachable"))
       .finally(() => setLoaded(true));
@@ -35,7 +40,16 @@ export function WatchForm() {
   const save = () => {
     const parsed = Number(minutes);
     const seconds = Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed * 60) : DEFAULT_TIMEOUT_SECONDS;
-    const settings: Settings = { heartbeatUrl: heartbeatUrl.trim(), sourceTimeoutSeconds: seconds };
+    const parsedTtl = Number(conversionTtl);
+    const ttl =
+      Number.isFinite(parsedTtl) && parsedTtl > 0
+        ? Math.round(parsedTtl)
+        : DEFAULT_CONVERSION_TTL_SECONDS;
+    const settings: Settings = {
+      heartbeatUrl: heartbeatUrl.trim(),
+      sourceTimeoutSeconds: seconds,
+      conversionTtlSeconds: ttl,
+    };
     setBusy(true);
     void saveWatch(settings)
       .then(() => toast.success("Liveness saved", heartbeatUrl.trim() ? "Heartbeat every minute" : "Heartbeat off"))
@@ -73,6 +87,20 @@ export function WatchForm() {
             className="w-16 rounded border border-border bg-background px-2 py-1 text-[11px] text-foreground"
           />
           <span className="text-[10px] text-muted-foreground">minutes</span>
+        </div>
+      </label>
+      <label className="mt-2 block text-[11px] font-medium text-foreground">
+        Treat a currency converter quote as fresh for
+        <div className="mt-1 flex items-center gap-1">
+          <input
+            type="number"
+            min={1}
+            value={conversionTtl}
+            disabled={!loaded || busy}
+            onChange={(event) => setConversionTtl(event.target.value)}
+            className="w-16 rounded border border-border bg-background px-2 py-1 text-[11px] text-foreground"
+          />
+          <span className="text-[10px] text-muted-foreground">seconds</span>
         </div>
       </label>
       <button

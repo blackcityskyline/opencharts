@@ -25,7 +25,7 @@ use serde::Deserialize;
 use crate::{notifier::Notification, AppState};
 
 /// The kv row the Settings screen writes: `{"heartbeatUrl": "...",
-/// "sourceTimeoutSeconds": 120}`.
+/// "sourceTimeoutSeconds": 120, "conversionTtlSeconds": 120}`.
 pub const SETTINGS_KEY: &str = "oc_watch";
 pub const DEFAULT_TIMEOUT_SECONDS: i64 = 120;
 pub const HEARTBEAT_SECONDS: u64 = 60;
@@ -41,6 +41,10 @@ pub struct Settings {
     /// `None` or non-positive means [`DEFAULT_TIMEOUT_SECONDS`].
     #[serde(default)]
     pub source_timeout_seconds: Option<i64>,
+    /// `None` or non-positive means the server's `OCD_CONVERSION_TTL_SECS`
+    /// default (70.23).
+    #[serde(default)]
+    pub conversion_ttl_seconds: Option<i64>,
 }
 
 impl Settings {
@@ -50,6 +54,20 @@ impl Settings {
             _ => DEFAULT_TIMEOUT_SECONDS,
         }
     }
+
+    pub fn conversion_ttl_seconds(&self, default: i64) -> i64 {
+        match self.conversion_ttl_seconds {
+            Some(seconds) if seconds > 0 => seconds,
+            _ => default,
+        }
+    }
+}
+
+/// The live converter quote limit: the settings row wins over the process
+/// default, so a change applies without a restart (70.23).
+pub async fn conversion_ttl(state: &AppState) -> i64 {
+    let default = state.conversion_ttl();
+    settings(state).await.conversion_ttl_seconds(default)
 }
 
 /// Warn once about a row that does not parse: falling back to the default
@@ -259,6 +277,7 @@ mod tests {
             Settings {
                 heartbeat_url: String::new(),
                 source_timeout_seconds: Some(0),
+                conversion_ttl_seconds: None,
             }
             .timeout_seconds(),
             DEFAULT_TIMEOUT_SECONDS
@@ -267,9 +286,27 @@ mod tests {
             Settings {
                 heartbeat_url: String::new(),
                 source_timeout_seconds: Some(45),
+                conversion_ttl_seconds: None,
             }
             .timeout_seconds(),
             45
+        );
+        assert_eq!(Settings::default().conversion_ttl_seconds(120), 120);
+        assert_eq!(
+            Settings {
+                conversion_ttl_seconds: Some(300),
+                ..Settings::default()
+            }
+            .conversion_ttl_seconds(120),
+            300
+        );
+        assert_eq!(
+            Settings {
+                conversion_ttl_seconds: Some(0),
+                ..Settings::default()
+            }
+            .conversion_ttl_seconds(120),
+            120
         );
     }
 }

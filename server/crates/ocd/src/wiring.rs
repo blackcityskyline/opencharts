@@ -541,6 +541,7 @@ mod tests {
             sessions: oc_core::sessions::Sessions::defaults(),
             master_key: None,
             trading_idle_secs: 900,
+            conversion_ttl_secs: 120,
             calendar: true,
             oanda,
         }

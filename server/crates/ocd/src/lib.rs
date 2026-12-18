@@ -203,6 +203,8 @@ pub struct AppState {
     pub(crate) pin_failures: Arc<Mutex<HashMap<IpAddr, auth::FailureWindow>>>,
     /// `OCD_TRADING_IDLE_SECS`, default 900.
     trading_idle: i64,
+    /// `OCD_CONVERSION_TTL_SECS`, default 120 (70.23).
+    conversion_ttl: i64,
     /// The wall clock trading routes measure converter freshness against.
     /// Zero reads the system clock; tests pin it so time can pass without
     /// sleeping.
@@ -354,6 +356,7 @@ impl AppState {
             adapters: None,
             pin_failures: Arc::new(Mutex::new(HashMap::new())),
             trading_idle: 900,
+            conversion_ttl: 120,
             clock: Arc::new(AtomicI64::new(0)),
             captures: Arc::new(captures::CaptureHub::new()),
             ui: Arc::new(ui_bridge::UiHub::new()),
@@ -498,6 +501,17 @@ impl AppState {
     pub fn with_trading_idle(mut self, seconds: i64) -> Self {
         self.trading_idle = seconds.max(1);
         self
+    }
+
+    /// `OCD_CONVERSION_TTL_SECS`: default quote age limit for converter
+    /// freshness when the settings screen has not overridden it.
+    pub fn with_conversion_ttl(mut self, seconds: i64) -> Self {
+        self.conversion_ttl = seconds.max(1);
+        self
+    }
+
+    pub fn conversion_ttl(&self) -> i64 {
+        self.conversion_ttl
     }
 
     /// Test seam: pin the wall clock trading routes measure quote freshness

@@ -294,6 +294,7 @@ async fn bybit_state(names: &[&str], base: &str) -> AppState {
     let instruments: Vec<ocd::oanda::Instrument> = names
         .iter()
         .map(|name| ocd::oanda::Instrument {
+            market_hours: None,
             name: (*name).to_owned(),
             kind: "CRYPTO".to_owned(),
             display_name: (*name).to_owned(),

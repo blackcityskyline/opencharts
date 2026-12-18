@@ -250,6 +250,7 @@ async fn a_crossing_notifies_with_the_built_rounded_text() {
     let (addr, mock) = mock_with(vec![]).await;
     let state = AppState::new(db::open_memory().await.expect("db"), "secret");
     state.interest().set_instruments(&[Instrument {
+        market_hours: None,
         name: "EUR_USD".to_owned(),
         kind: "CURRENCY".to_owned(),
         display_name: "EUR/USD".to_owned(),

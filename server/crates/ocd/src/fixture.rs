@@ -28,6 +28,7 @@ fn instruments() -> Vec<Instrument> {
     INSTRUMENTS
         .iter()
         .map(|(name, display, precision, _tick)| Instrument {
+            market_hours: None,
             name: (*name).to_owned(),
             kind: "CURRENCY".to_owned(),
             display_name: (*display).to_owned(),

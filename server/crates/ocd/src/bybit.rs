@@ -182,6 +182,7 @@ fn parse_page(body: &str, market: BybitMarket) -> Result<(Vec<Instrument>, Strin
         .into_iter()
         .filter(|instrument| tradable(instrument, market))
         .map(|instrument| Instrument {
+            market_hours: None,
             name: instrument.symbol,
             kind: "CRYPTO".to_owned(),
             display_name: format!("{}/{}", instrument.base_coin, instrument.quote_coin),

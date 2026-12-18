@@ -101,6 +101,7 @@ async fn login(state: &AppState) -> String {
 
 fn learn(state: &AppState) {
     state.interest().set_instruments(&[Instrument {
+        market_hours: None,
         name: "EUR_USD".to_owned(),
         kind: "CURRENCY".to_owned(),
         display_name: "EUR/USD".to_owned(),
@@ -112,6 +113,7 @@ fn learn(state: &AppState) {
 
 fn crypto(name: &str) -> Instrument {
     Instrument {
+        market_hours: None,
         name: name.to_owned(),
         kind: "CRYPTO".to_owned(),
         display_name: name.to_owned(),
@@ -265,6 +267,7 @@ async fn a_window_the_cache_does_not_cover_goes_upstream() {
 async fn a_tracked_symbol_is_resolved_through_the_instrument_list() {
     let state = AppState::new(db::open_memory().await.expect("db"), "secret");
     state.interest().set_instruments(&[Instrument {
+        market_hours: None,
         name: "WTICO_USD".to_owned(),
         kind: "CFD".to_owned(),
         display_name: "West Texas Oil".to_owned(),

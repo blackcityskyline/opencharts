@@ -52,6 +52,7 @@ async fn the_backfill_waits_for_the_instrument_list() {
     );
 
     state.interest().set_instruments(&[Instrument {
+        market_hours: None,
         name: "WTICO_USD".to_owned(),
         kind: "CFD".to_owned(),
         display_name: "West Texas Oil".to_owned(),

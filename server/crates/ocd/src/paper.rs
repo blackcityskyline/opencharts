@@ -166,17 +166,25 @@ fn symbols_of(broker: &PaperBroker, account: &str) -> Vec<String> {
     symbols
 }
 
-/// Teach the broker the venue's own quote currency for every fetched OANDA
-/// instrument (70.16). The ticker suffix is a guess; `USOIL` has none.
+/// Teach the broker the venue's own quote currency and trading hours for
+/// every fetched instrument (70.16, 70.23). The ticker suffix is a guess;
+/// `USOIL` has none, and a symbol without venue hours is treated as open.
 pub(crate) fn learn_quotes(state: &AppState, broker: &mut PaperBroker) {
-    let Some(instruments) = state.interest().cached_instruments(SourceId::Oanda) else {
-        return;
-    };
-    for instrument in instruments {
-        broker.set_quote_currency(
-            &crate::oanda::from_instrument(&instrument.name),
-            &instrument.quote_currency,
-        );
+    for source in [SourceId::Oanda, SourceId::Ctrader] {
+        let Some(instruments) = state.interest().cached_instruments(source) else {
+            continue;
+        };
+        for instrument in instruments {
+            let symbol = if source == SourceId::Oanda {
+                crate::oanda::from_instrument(&instrument.name)
+            } else {
+                instrument.name.replace(['/', ' '], "").to_ascii_uppercase()
+            };
+            broker.set_quote_currency(&symbol, &instrument.quote_currency);
+            if let Some(hours) = instrument.market_hours.clone() {
+                broker.set_market_hours(&symbol, hours);
+            }
+        }
     }
 }
 
@@ -189,7 +197,9 @@ pub(crate) fn feed_conversions(
     broker: &mut PaperBroker,
     account: &str,
     extra: &[String],
+    conversion_ttl: i64,
 ) {
+    broker.set_conversion_ttl(conversion_ttl);
     learn_quotes(state, broker);
     let mut wanted: HashSet<String> = HashSet::new();
     for symbol in symbols_of(broker, account).iter().chain(extra.iter()) {
@@ -338,6 +348,7 @@ pub(crate) async fn record(
 pub const SAMPLE_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
 pub async fn sample_at(state: &AppState, now: i64) {
+    let conversion_ttl = crate::liveness::conversion_ttl(state).await;
     let store = BrokerStore::new(state.pool.clone());
     let ids: Vec<String> = match sqlx::query_scalar("SELECT id FROM paper_broker")
         .fetch_all(&state.pool)
@@ -355,6 +366,7 @@ pub async fn sample_at(state: &AppState, now: i64) {
         };
         let mut broker = cell.lock().await;
         broker.set_freshness_time(now);
+        broker.set_conversion_ttl(conversion_ttl);
         // ponytail: a flat account writes no sample; the record of a closed
         // position is its own close row.
         if broker.positions(&id).is_empty() {
@@ -370,6 +382,7 @@ pub async fn sample_at(state: &AppState, now: i64) {
 /// a quote is ephemeral, and rewriting the whole book per tick would be disk
 /// churn for nothing.
 pub async fn tick(state: &AppState, symbol: &str, bid: f64, ask: f64, ts: i64) {
+    let conversion_ttl = crate::liveness::conversion_ttl(state).await;
     let store = BrokerStore::new(state.pool.clone());
     for (id, cell) in state.paper().all().await {
         let (events, snapshot) = {
@@ -377,7 +390,7 @@ pub async fn tick(state: &AppState, symbol: &str, bid: f64, ask: f64, ts: i64) {
             if let Some(spec) = symbol_spec(state, symbol) {
                 broker.set_symbol_spec(symbol, spec);
             }
-            feed_conversions(state, &mut broker, &id, &[]);
+            feed_conversions(state, &mut broker, &id, &[], conversion_ttl);
             broker.set_time(ts);
             broker.on_tick(symbol, bid, ask);
             (broker.events(), broker.clone())

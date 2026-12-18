@@ -42,6 +42,7 @@ async fn mock_oanda() -> SocketAddr {
 
 fn instrument(name: &str, kind: &str) -> Instrument {
     Instrument {
+        market_hours: None,
         name: name.to_owned(),
         kind: kind.to_owned(),
         display_name: name.replace('_', "/"),

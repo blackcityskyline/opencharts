@@ -182,6 +182,7 @@ async fn start_with(idle: Option<Duration>) -> (SocketAddr, AppState, String) {
     let mut state = AppState::new(db::open_memory().await.expect("db"), "secret");
     state.interest().set_instruments(&[
         Instrument {
+            market_hours: None,
             name: "EUR_USD".to_owned(),
             kind: "CURRENCY".to_owned(),
             display_name: "EUR/USD".to_owned(),
@@ -190,6 +191,7 @@ async fn start_with(idle: Option<Duration>) -> (SocketAddr, AppState, String) {
             margin_rate: 0.05,
         },
         Instrument {
+            market_hours: None,
             name: "DE30_EUR".to_owned(),
             kind: "CFD".to_owned(),
             display_name: "Germany 40".to_owned(),

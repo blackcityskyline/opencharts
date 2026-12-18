@@ -167,6 +167,7 @@ fn parse_instruments(body: &str, market: BinanceMarket) -> Result<Vec<Instrument
         .into_iter()
         .filter(|symbol| tradable(symbol, market))
         .map(|symbol| Instrument {
+            market_hours: None,
             name: symbol.symbol,
             kind: "CRYPTO".to_owned(),
             display_name: format!("{}/{}", symbol.base_asset, symbol.quote_asset),

@@ -521,6 +521,7 @@ mod tests {
 
     fn instrument(name: &str) -> crate::oanda::Instrument {
         crate::oanda::Instrument {
+            market_hours: None,
             name: name.to_owned(),
             kind: "CURRENCY".to_owned(),
             display_name: name.replace('_', "/"),

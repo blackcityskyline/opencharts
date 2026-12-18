@@ -23,7 +23,7 @@ use crate::{
     audit,
     auth::{ApiError, AuthInfo},
     broker::BrokerStore,
-    ctrader, now_seconds, AppState,
+    ctrader, AppState,
 };
 
 /// One audit row per change; a failed write must not undo the change the owner
@@ -787,7 +787,7 @@ pub async fn balance(
          VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
-    .bind(now_seconds())
+    .bind(state.clock_now())
     .bind(period)
     .bind(kind)
     .bind(balance.balance)
@@ -887,7 +887,7 @@ pub async fn create(
     .bind(&body.policy_note)
     .bind(&secret_id)
     .bind(i64::from(trading_enabled))
-    .bind(now_seconds())
+    .bind(state.clock_now())
     .bind(&body.description)
     .bind(&body.goal)
     .bind(&body.hypothesis)
@@ -1395,7 +1395,7 @@ async fn ctrader_test(
                 &state,
                 Some(user_id),
                 &account.id,
-                stored.to_fields(Some(now_seconds())),
+                stored.to_fields(Some(state.clock_now())),
             )
             .await?;
             TestResult {

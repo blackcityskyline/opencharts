@@ -39,7 +39,11 @@ describe("the liveness form", () => {
         return new Response(
           JSON.stringify({
             key: "oc_watch",
-            value: JSON.stringify({ heartbeatUrl: "https://hc-ping.com/x", sourceTimeoutSeconds: 60 }),
+            value: JSON.stringify({
+              heartbeatUrl: "https://hc-ping.com/x",
+              sourceTimeoutSeconds: 60,
+              conversionTtlSeconds: 300,
+            }),
             rev: 4,
             updatedAt: 5,
           }),
@@ -51,9 +55,12 @@ describe("the liveness form", () => {
     render(<WatchForm />);
     const url = await screen.findByDisplayValue("https://hc-ping.com/x");
     expect(screen.getByDisplayValue("1")).toBeTruthy();
+    const ttl = screen.getByDisplayValue("300");
 
     await userEvent.clear(url);
     await userEvent.type(url, "https://hc-ping.com/y");
+    await userEvent.clear(ttl);
+    await userEvent.type(ttl, "240");
     await userEvent.click(screen.getByRole("button", { name: "Save liveness" }));
 
     await waitFor(() => expect(puts).toHaveLength(1));
@@ -61,6 +68,7 @@ describe("the liveness form", () => {
     expect(JSON.parse(String(puts[0]?.value))).toEqual({
       heartbeatUrl: "https://hc-ping.com/y",
       sourceTimeoutSeconds: 60,
+      conversionTtlSeconds: 240,
     });
   });
 });

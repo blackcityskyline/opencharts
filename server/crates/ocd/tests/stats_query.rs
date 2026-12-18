@@ -91,6 +91,7 @@ async fn seeded() -> (AppState, Vec<Candle>) {
     state.interest().set_source_instruments(
         SourceId::Oanda,
         &[Instrument {
+            market_hours: None,
             name: "EUR_USD".to_owned(),
             kind: "CURRENCY".to_owned(),
             display_name: "EUR/USD".to_owned(),
@@ -706,6 +707,7 @@ async fn too_many_cells_are_truncated_not_served_whole() {
     state.interest().set_source_instruments(
         SourceId::Oanda,
         &[Instrument {
+            market_hours: None,
             name: "EUR_USD".to_owned(),
             kind: "CURRENCY".to_owned(),
             display_name: "EUR/USD".to_owned(),

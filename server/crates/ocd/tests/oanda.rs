@@ -121,6 +121,7 @@ fn resolver(names: impl IntoIterator<Item = String>) -> Interest {
     let instruments: Vec<Instrument> = names
         .into_iter()
         .map(|name| Instrument {
+            market_hours: None,
             display_name: from_instrument(&name),
             kind: "CURRENCY".to_owned(),
             display_precision: 5,

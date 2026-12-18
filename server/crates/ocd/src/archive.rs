@@ -1908,6 +1908,7 @@ mod backfill_tests {
 
         fn instrument(name: &str, precision: u32) -> Instrument {
             Instrument {
+                market_hours: None,
                 name: name.to_owned(),
                 kind: "CRYPTO".to_owned(),
                 display_name: name.to_owned(),
@@ -1972,6 +1973,7 @@ mod backfill_tests {
         state.add_source(Arc::new(Oanda {
             instruments: vec![
                 Instrument {
+                    market_hours: None,
                     name: "EUR_USD".to_owned(),
                     kind: "CURRENCY".to_owned(),
                     display_name: "EUR/USD".to_owned(),
@@ -1980,6 +1982,7 @@ mod backfill_tests {
                     margin_rate: 0.05,
                 },
                 Instrument {
+                    market_hours: None,
                     name: "NAS100_USD".to_owned(),
                     kind: "CFD".to_owned(),
                     display_name: "US NAS 100".to_owned(),
@@ -2283,6 +2286,7 @@ mod backfill_tests {
 
         fn instrument(name: &str) -> Instrument {
             Instrument {
+                market_hours: None,
                 name: name.to_owned(),
                 kind: "CRYPTO".to_owned(),
                 display_name: name.to_owned(),

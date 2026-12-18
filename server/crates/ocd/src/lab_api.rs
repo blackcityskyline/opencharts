@@ -18,7 +18,7 @@ use crate::{
     accounts::{self, AccountView, CreateBody},
     auth::{ApiError, AuthInfo},
     broker::BrokerStore,
-    now_seconds, paper, AppState,
+    paper, AppState,
 };
 
 /// One line of the account list: the row, the book's headline and how far it
@@ -198,7 +198,7 @@ pub async fn finish(
     let store = BrokerStore::new(state.pool.clone());
     let cell = state.paper().broker(&store, &id).await?;
     let note = body.note.trim();
-    let finished_at = now_seconds();
+    let finished_at = state.clock_now();
     // One critical section: the flat check, the cancelled orders and the
     // `status` write. `place` and `modify` read the row after taking the same
     // lock, so no order can be accepted between the check and the write, and

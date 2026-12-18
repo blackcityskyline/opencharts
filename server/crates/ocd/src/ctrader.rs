@@ -972,7 +972,22 @@ pub fn symbols_of(list: &[SymbolInfo]) -> Vec<Symbol> {
 /// The instrument one symbol serves, for `Interest` and the instrument list.
 pub fn instrument_of(info: &SymbolInfo) -> Instrument {
     let native = info.native();
+    let market_hours = (!info.schedule.is_empty()).then(|| oc_core::broker::MarketHours {
+        schedule: info.schedule.clone(),
+        timezone: info.schedule_time_zone.clone(),
+        holidays: info
+            .holidays
+            .iter()
+            .map(|holiday| oc_core::broker::MarketHoliday {
+                day: holiday.day,
+                start_second: holiday.start_second,
+                end_second: holiday.end_second,
+                recurring: holiday.recurring,
+            })
+            .collect(),
+    });
     Instrument {
+        market_hours,
         name: native,
         kind: category_of(&info.native()).to_owned(),
         display_name: info.name.clone(),
@@ -1997,6 +2012,17 @@ mod lot_rule_tests {
         assert_eq!(list[0].holidays.len(), 1);
         assert_eq!(list[0].holidays[0].name, "Christmas");
         assert!(list[0].holidays[0].recurring);
+
+        // 70.23: the venue's schedule, timezone and holidays reach the
+        // instrument the broker learns its converter hours from.
+        let hours = instrument_of(&list[0])
+            .market_hours
+            .expect("venue trading hours");
+        assert_eq!(hours.schedule, vec![(0, 604_800)]);
+        assert_eq!(hours.timezone, "Europe/London");
+        assert_eq!(hours.holidays.len(), 1);
+        assert_eq!(hours.holidays[0].day, 18_627);
+        assert!(hours.holidays[0].recurring);
     }
 
     /// A percentage distance needs a price this row does not carry, so it stays

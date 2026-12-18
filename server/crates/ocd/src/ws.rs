@@ -529,6 +529,7 @@ mod tests {
 
     fn instrument(name: &str, display_name: &str) -> oanda::Instrument {
         oanda::Instrument {
+            market_hours: None,
             name: name.to_owned(),
             kind: "CFD".to_owned(),
             display_name: display_name.to_owned(),

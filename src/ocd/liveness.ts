@@ -10,10 +10,12 @@ import { ocdBaseUrl } from "./alerts.ts";
 
 export const WATCH_KEY = "oc_watch";
 export const DEFAULT_TIMEOUT_SECONDS = 120;
+export const DEFAULT_CONVERSION_TTL_SECONDS = 120;
 
 export interface WatchSettings {
   heartbeatUrl: string;
   sourceTimeoutSeconds: number;
+  conversionTtlSeconds: number;
 }
 
 export function parseWatch(value: string | null): WatchSettings {
@@ -24,9 +26,13 @@ export function parseWatch(value: string | null): WatchSettings {
     parsed = {};
   }
   const seconds = parsed.sourceTimeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS;
+  const conversionTtl =
+    parsed.conversionTtlSeconds ?? DEFAULT_CONVERSION_TTL_SECONDS;
   return {
     heartbeatUrl: typeof parsed.heartbeatUrl === "string" ? parsed.heartbeatUrl : "",
     sourceTimeoutSeconds: seconds > 0 ? seconds : DEFAULT_TIMEOUT_SECONDS,
+    conversionTtlSeconds:
+      conversionTtl > 0 ? conversionTtl : DEFAULT_CONVERSION_TTL_SECONDS,
   };
 }
 

@@ -28,6 +28,8 @@ pub struct Config {
     pub master_key: Option<PathBuf>,
     /// `OCD_TRADING_IDLE_SECS`, default 900 (39.3).
     pub trading_idle_secs: i64,
+    /// `OCD_CONVERSION_TTL_SECS`, default 120 (70.23).
+    pub conversion_ttl_secs: i64,
     /// `OCD_CALENDAR=off` turns the economic calendar job off; on by default.
     pub calendar: bool,
 }
@@ -110,6 +112,10 @@ impl Config {
                 .and_then(|value| value.parse::<i64>().ok())
                 .filter(|seconds| *seconds > 0)
                 .unwrap_or(900),
+            conversion_ttl_secs: lookup("OCD_CONVERSION_TTL_SECS")
+                .and_then(|value| value.parse::<i64>().ok())
+                .filter(|seconds| *seconds > 0)
+                .unwrap_or(120),
             calendar: lookup("OCD_CALENDAR").as_deref() != Some("off"),
         })
     }
@@ -146,6 +152,7 @@ mod tests {
         assert!(config.symbols.is_empty());
         assert_eq!(config.master_key, None);
         assert_eq!(config.trading_idle_secs, 900);
+        assert_eq!(config.conversion_ttl_secs, 120);
         assert!(config.calendar);
         assert!(config.oanda.is_none());
         assert_eq!(
@@ -199,6 +206,17 @@ mod tests {
             _ => None,
         })
         .is_err());
+    }
+
+    #[test]
+    fn the_conversion_limit_is_read_from_the_environment() {
+        let config = Config::from_lookup(|key| match key {
+            "OCD_PASSWORD" => Some("secret".to_owned()),
+            "OCD_CONVERSION_TTL_SECS" => Some("300".to_owned()),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(config.conversion_ttl_secs, 300);
     }
 
     #[test]

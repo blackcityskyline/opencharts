@@ -188,6 +188,7 @@ impl Socket {
 
 fn instrument(name: &str) -> Instrument {
     Instrument {
+        market_hours: None,
         name: name.to_owned(),
         kind: "CRYPTO".to_owned(),
         display_name: name.replace("USDT", "/USDT"),
@@ -287,6 +288,7 @@ async fn a_tab_on_eurusd_gets_fx_ticks_through_the_oanda_source() {
     // ones, so an FX tab sees ticks and the alert engine sees crossings.
     let state = AppState::new(db::open_memory().await.expect("db"), "secret");
     state.interest().set_instruments(&[Instrument {
+        market_hours: None,
         name: "EUR_USD".to_owned(),
         kind: "CURRENCY".to_owned(),
         display_name: "EUR/USD".to_owned(),
