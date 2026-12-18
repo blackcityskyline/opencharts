@@ -477,3 +477,68 @@ async fn the_size_cap_comes_from_settings_and_pruning_keeps_named_and_applied() 
     assert_eq!(labelled["label"], "release");
     assert_eq!(got.1["appliedVersion"], 3);
 }
+
+#[tokio::test]
+async fn a_save_without_the_parent_version_is_refused() {
+    let pool = db::open_memory().await.expect("db");
+    let state = AppState::new(pool, "secret");
+    let token = login(&state, "owner", "secret").await;
+    let created = create_script(&state, &token, "Guarded", "base").await;
+    let id = created["id"].as_str().expect("id").to_owned();
+
+    let missing = script_call(
+        &state,
+        &token,
+        Method::POST,
+        &format!("/api/scripts/{id}/versions"),
+        Some(json!({ "source": "overwrite without a parent" })),
+    )
+    .await;
+    assert_eq!(missing.0, StatusCode::BAD_REQUEST, "{}", missing.1);
+
+    let got = script_call(&state, &token, Method::GET, &format!("/api/scripts/{id}"), None).await;
+    assert_eq!(got.1["versions"].as_array().expect("versions").len(), 1);
+    assert_eq!(got.1["versions"][0]["source"], "base");
+}
+
+#[tokio::test]
+async fn the_same_legacy_script_id_imports_for_two_users() {
+    let pool = db::open_memory().await.expect("db");
+    let state = AppState::new(pool.clone(), "secret");
+    let owner = login(&state, "owner", "secret").await;
+    ocd::users::create_user(&pool, "second", "pw2")
+        .await
+        .expect("second user");
+    let second = login(&state, "second", "pw2").await;
+
+    for (token, name, source) in [
+        (&owner, "Owner copy", "owner source"),
+        (&second, "Second copy", "second source"),
+    ] {
+        let legacy = json!([{ "id": "shared-id", "name": name, "source": source }]);
+        let put = script_call(
+            &state,
+            token,
+            Method::PUT,
+            "/api/kv/oc_scripts",
+            Some(json!({ "value": legacy.to_string() })),
+        )
+        .await;
+        assert_eq!(put.0, StatusCode::OK, "{}", put.1);
+    }
+
+    for (token, name, source) in [
+        (&owner, "Owner copy", "owner source"),
+        (&second, "Second copy", "second source"),
+    ] {
+        let list = script_call(&state, token, Method::GET, "/api/scripts", None).await;
+        assert_eq!(list.0, StatusCode::OK, "{}", list.1);
+        assert_eq!(list.1.as_array().expect("scripts").len(), 1);
+        assert_eq!(list.1[0]["id"], "shared-id");
+        let detail =
+            script_call(&state, token, Method::GET, "/api/scripts/shared-id", None).await;
+        assert_eq!(detail.0, StatusCode::OK, "{}", detail.1);
+        assert_eq!(detail.1["name"], name);
+        assert_eq!(detail.1["versions"][0]["source"], source);
+    }
+}
