@@ -782,10 +782,7 @@ fn stale_conflict(action: &str, body: &Value) -> ApiError {
             body["currentVersion"]
         ),
     )
-    .with_extra(json!({
-        "currentVersion": body["currentVersion"],
-        "version": body["version"],
-    }))
+    .with_extra(json!({ "currentVersion": body["currentVersion"] }))
 }
 
 /// Keep a result under `cap`. The biggest top-level array loses its tail
