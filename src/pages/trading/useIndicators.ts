@@ -25,6 +25,8 @@ import { findIndicator } from "../../lib/indicator-plugins/registry.ts";
 import {
   SDK_SCRIPT_ID,
   SDK_SCRIPT_PLUGIN,
+  builtinScriptId,
+  scriptAppliedSource,
   scriptSignature,
   subscribeScripts,
 } from "../../lib/indicator-plugins/sdk-scripts.ts";
@@ -107,6 +109,27 @@ function rootOf(instances: IndicatorInstance[], instance: IndicatorInstance): In
   return rootInstance(instances, instance);
 }
 
+function scriptIdFor(
+  instance: IndicatorInstance,
+  plugin: IndicatorPlugin | undefined,
+): string | undefined {
+  if (instance.type === SDK_SCRIPT_ID) return instance.uid;
+  return plugin ? builtinScriptId(plugin.id) : undefined;
+}
+
+/** Charts and alerts run the applied version; older instances fall back to source. */
+function sourceFor(
+  instance: IndicatorInstance,
+  plugin: IndicatorPlugin | undefined,
+): string | undefined {
+  const id = scriptIdFor(instance, plugin);
+  if (id) {
+    const applied = scriptAppliedSource(id);
+    if (applied !== undefined) return applied;
+  }
+  return instance.source;
+}
+
 /**
  * Structure signature: rebuild panes only when this changes, not per tick. A
  * script instance also brings the shape of its last run (its plot keys), so the
@@ -117,7 +140,11 @@ function structureKey(instances: IndicatorInstance[], timeframe: Timeframe): str
     timeframe +
     "|" +
     instances
-      .filter((instance) => instance.type === SDK_SCRIPT_ID || instance.source)
+      .filter(
+        (instance) =>
+          instance.type === SDK_SCRIPT_ID ||
+          sourceFor(instance, findIndicator(instance.type)),
+      )
       .map((instance) => `${instance.uid}=${scriptSignature(instance.uid)}`)
       .join(",") +
     "|" +
@@ -131,7 +158,7 @@ function structureKey(instances: IndicatorInstance[], timeframe: Timeframe): str
           i.parentUid ?? "",
           i.pinScale ?? "",
           i.intervals ? `${i.intervals.mode}@${i.intervals.base}` : "",
-          i.source ?? "",
+          sourceFor(i, findIndicator(i.type)) ?? "",
           JSON.stringify(i.params),
           JSON.stringify(i.style ?? null),
         ].join(":"),
@@ -244,8 +271,8 @@ function setSeriesData(api: AnySeries, spec: SeriesSpec, look: SeriesLook): void
 }
 
 /** A script, or a built-in with an edited source, runs only in the sandbox. */
-function computeFor(instance: IndicatorInstance, plugin: IndicatorPlugin) {
-  if (instance.type === SDK_SCRIPT_ID || instance.source) return SDK_SCRIPT_PLUGIN.compute;
+function computeFor(instance: IndicatorInstance, plugin: IndicatorPlugin, source?: string) {
+  if (instance.type === SDK_SCRIPT_ID || source) return SDK_SCRIPT_PLUGIN.compute;
   return plugin.compute;
 }
 
@@ -318,10 +345,10 @@ export function useIndicators(
 
   const colors = isDark ? CHART_COLORS.dark : CHART_COLORS.light;
   const ctx: IndicatorContext = { isDark, colors: { up: colors.up, down: colors.down } };
-  const callCtx = (instance: IndicatorInstance): IndicatorContext => ({
+  const callCtx = (instance: IndicatorInstance, plugin: IndicatorPlugin): IndicatorContext => ({
     ...ctx,
     uid: instance.uid,
-    source: instance.source,
+    source: sourceFor(instance, plugin),
   });
   const key = structureKey(instances, timeframe);
   // Every finished script run re-renders, so the data effect pushes its plots.
@@ -410,7 +437,8 @@ export function useIndicators(
       }
       const paneIndex = group.pane?.paneIndex() ?? 0;
 
-      const output = computeFor(instance, plugin)(candles, instance.params, callCtx(instance));
+      const source = sourceFor(instance, plugin);
+      const output = computeFor(instance, plugin, source)(candles, instance.params, callCtx(instance, plugin));
       const series: RenderedSeries[] = (output.series ?? []).map((spec) => {
         // A pane of its own uses that pane's right scale, so the library's
         // value-axis drag (price zoom) works there exactly as on the candles.
@@ -565,7 +593,8 @@ export function useIndicators(
       const plugin = findIndicator(instance.type);
       if (!rendered || !plugin) continue;
 
-      const output = computeFor(instance, plugin)(candles, instance.params, callCtx(instance));
+      const source = sourceFor(instance, plugin);
+      const output = computeFor(instance, plugin, source)(candles, instance.params, callCtx(instance, plugin));
       const specs = output.series ?? [];
       const anchor = rendered.series[0];
 

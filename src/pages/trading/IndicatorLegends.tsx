@@ -28,10 +28,15 @@ import {
 import type { IChartApi } from "lightweight-charts";
 import {
   SDK_SCRIPT_ID,
+  applyScriptVersion,
   builtinScriptId,
+  diffScriptLines,
+  labelScriptVersion,
   readScripts,
+  restoreScriptVersion,
   runScript,
   saveScript,
+  scriptAppliedVersion,
   scriptCandles,
   scriptError,
   scriptName,
@@ -216,15 +221,22 @@ export function SourceDialog({
   const isScript = instance.type === SDK_SCRIPT_ID;
   const scriptId = isScript ? instance.uid : plugin ? builtinScriptId(plugin.id) : instance.uid;
   const [text, setText] = useState(() => {
-    if (instance.source !== undefined) return instance.source;
     const stored = readScripts().find((item) => item.id === scriptId)?.source;
-    if (isScript) return stored ?? "";
-    return stored && stored.trim() ? stored : plugin ? builtinSeedSource(plugin) : "";
+    if (stored !== undefined) return stored;
+    if (instance.source !== undefined) return instance.source;
+    if (isScript) return "";
+    return plugin ? builtinSeedSource(plugin) : "";
   });
+  const [message, setMessage] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [versions, setVersions] = useState<ScriptVersion[]>(() => scriptVersions(scriptId));
+  const [appliedVersion, setAppliedVersion] = useState<number | null>(() =>
+    scriptAppliedVersion(scriptId),
+  );
+  const [diffBase, setDiffBase] = useState<number | null>(null);
+  const [diffCompare, setDiffCompare] = useState<number | null>(null);
   const gutterInner = useRef<HTMLDivElement>(null);
   if (!plugin) return null;
 
@@ -237,18 +249,53 @@ export function SourceDialog({
     return match[1] === "false" ? "below" : undefined;
   };
 
-  const store = () => {
-    const pane = declaredPane(text);
-    onUpdate(pane === null ? { source: text } : { source: text, pane });
-    saveScript({ id: scriptId, name: scriptName(text, plugin.label), source: text });
+  const refresh = () => {
     setVersions(scriptVersions(scriptId));
-    setError(null);
-    setSaved(true);
+    setAppliedVersion(scriptAppliedVersion(scriptId));
   };
 
   const save = () => {
-    store();
-    setNotice(null);
+    const before = scriptVersions(scriptId).at(-1)?.number ?? 0;
+    saveScript({
+      id: scriptId,
+      name: scriptName(text, plugin.label),
+      source: text,
+      message: message.trim() || undefined,
+    });
+    const next = scriptVersions(scriptId);
+    const latest = next.at(-1);
+    setVersions(next);
+    setAppliedVersion(scriptAppliedVersion(scriptId));
+    setMessage("");
+    setError(null);
+    setSaved(true);
+    setNotice(
+      latest && latest.number > before
+        ? `Saved version #${latest.number} as a draft. Apply it to run it on the chart.`
+        : "No changes to save.",
+    );
+  };
+
+  const apply = () => {
+    let latest = scriptVersions(scriptId).at(-1);
+    if (!latest || latest.source !== text) {
+      saveScript({
+        id: scriptId,
+        name: scriptName(text, plugin.label),
+        source: text,
+        message: message.trim() || undefined,
+      });
+      setMessage("");
+      latest = scriptVersions(scriptId).at(-1);
+    }
+    if (!latest) return;
+    applyScriptVersion(scriptId, latest.number);
+    refresh();
+    const pane = declaredPane(latest.source);
+    onUpdate(pane === null ? { source: latest.source } : { source: latest.source, pane });
+    setError(null);
+    setSaved(false);
+    setNotice(`Applied version #${latest.number}.`);
   };
 
   const run = () => {
@@ -273,22 +320,48 @@ export function SourceDialog({
     version.at > 0 ? new Date(version.at).toLocaleString() : "unknown time";
 
   const restore = (version: ScriptVersion) => {
+    const before = scriptVersions(scriptId).at(-1)?.number ?? 0;
+    const restored = restoreScriptVersion(scriptId, version.number);
     setText(version.source);
     setError(null);
-    setNotice(`Restored version ${version.number} from ${versionTime(version)}.`);
     setSaved(false);
+    refresh();
+    setNotice(
+      restored && restored.number > before
+        ? `Restored version #${version.number} as version #${restored.number}. Apply it to run it.`
+        : `Version #${version.number} is already the latest draft.`,
+    );
+  };
+
+  const tag = (number: number, label: string) => {
+    labelScriptVersion(scriptId, number, label);
+    setVersions(scriptVersions(scriptId));
   };
 
   const reset = () => {
     const seed = isScript ? "" : builtinSeedSource(plugin);
     setText(seed);
-    onUpdate({ source: undefined });
+    onUpdate({ source: undefined, pane: undefined });
     saveScript({ id: scriptId, name: scriptName(seed, plugin.label), source: seed });
-    setVersions(scriptVersions(scriptId));
+    applyScriptVersion(scriptId, null);
+    refresh();
     setError(null);
     setNotice(isScript ? "Cleared the script." : "Restored the built-in source.");
     setSaved(false);
   };
+
+  const baseNumber =
+    diffBase !== null && versions.some((version) => version.number === diffBase)
+      ? diffBase
+      : versions[0]?.number;
+  const compareNumber =
+    diffCompare !== null && versions.some((version) => version.number === diffCompare)
+      ? diffCompare
+      : versions.at(-1)?.number;
+  const baseVersion = versions.find((version) => version.number === baseNumber);
+  const compareVersion = versions.find((version) => version.number === compareNumber);
+  const diff =
+    baseVersion && compareVersion ? diffScriptLines(baseVersion.source, compareVersion.source) : [];
 
   return (
     <Modal title={`${plugin.label} source`} onClose={onClose} full>
@@ -304,9 +377,16 @@ export function SourceDialog({
           <button
             type="button"
             onClick={save}
-            className="rounded bg-primary px-2 py-1 text-[11px] font-medium text-primary-foreground"
+            className="rounded border border-border px-2 py-1 text-[11px]"
           >
             Save
+          </button>
+          <button
+            type="button"
+            onClick={apply}
+            className="rounded bg-primary px-2 py-1 text-[11px] font-medium text-primary-foreground"
+          >
+            Apply
           </button>
           <button
             type="button"
@@ -322,6 +402,13 @@ export function SourceDialog({
           >
             Copy
           </button>
+          <input
+            aria-label="Version message"
+            value={message}
+            onChange={(event) => setMessage(event.target.value)}
+            placeholder="Version message"
+            className="w-40 rounded border border-border bg-secondary px-1.5 py-1 text-[11px] text-foreground"
+          />
           <span className="text-[11px] text-muted-foreground">
             {saved ? "Saved." : "Tab inserts spaces, Ctrl/Cmd+S saves, Esc closes."}
           </span>
@@ -397,7 +484,7 @@ export function SourceDialog({
             )}
           </div>
 
-          <aside className="flex w-52 shrink-0 flex-col overflow-hidden rounded border border-border">
+          <aside className="flex w-60 shrink-0 flex-col overflow-hidden rounded border border-border">
             <div className="border-b border-border px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
               Versions
             </div>
@@ -408,20 +495,108 @@ export function SourceDialog({
                 </p>
               )}
               {[...versions].reverse().map((version) => (
-                <button
+                <div
                   key={version.number}
-                  type="button"
                   data-script-version={version.number}
-                  title={`Restore version ${version.number}`}
-                  onClick={() => restore(version)}
-                  className="block w-full truncate rounded px-1.5 py-1 text-left text-[11px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+                  className="rounded px-1.5 py-1 text-[11px] text-muted-foreground hover:bg-secondary"
                 >
-                  #{version.number} · {version.author} · {versionTime(version)}
-                </button>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      data-restore-version={version.number}
+                      title={`Restore version ${version.number}`}
+                      onClick={() => restore(version)}
+                      className="min-w-0 flex-1 truncate text-left hover:text-foreground"
+                    >
+                      #{version.number} · {version.author} · {versionTime(version)}
+                    </button>
+                    {appliedVersion === version.number && (
+                      <span
+                        data-applied-version={version.number}
+                        className="rounded bg-emerald-500/15 px-1 text-[9px] font-medium uppercase text-emerald-400"
+                      >
+                        applied
+                      </span>
+                    )}
+                  </div>
+                  {version.label && (
+                    <div data-version-label className="truncate text-[10px] text-primary">
+                      {version.label}
+                    </div>
+                  )}
+                  {version.message && (
+                    <div data-script-message className="truncate text-[10px] text-foreground/70">
+                      {version.message}
+                    </div>
+                  )}
+                  <input
+                    aria-label={`Tag version ${version.number}`}
+                    value={version.label ?? ""}
+                    onChange={(event) => tag(version.number, event.target.value)}
+                    placeholder="tag"
+                    className="mt-0.5 w-full rounded border border-border/60 bg-transparent px-1 py-0.5 text-[10px] text-foreground"
+                  />
+                </div>
               ))}
             </div>
           </aside>
         </div>
+
+        {versions.length > 0 && (
+          <section
+            data-script-diff
+            className="flex max-h-48 min-h-0 shrink-0 flex-col overflow-hidden rounded border border-border"
+          >
+            <div className="flex items-center gap-2 border-b border-border px-2 py-1 text-[10px] text-muted-foreground">
+              <span className="font-semibold uppercase tracking-wider">Diff</span>
+              <select
+                aria-label="Diff base version"
+                value={baseNumber ?? ""}
+                onChange={(event) => setDiffBase(Number(event.target.value))}
+                className="rounded border border-border bg-secondary px-1 py-0.5 text-[10px] text-foreground"
+              >
+                {versions.map((version) => (
+                  <option key={version.number} value={version.number}>
+                    #{version.number}
+                  </option>
+                ))}
+              </select>
+              <span>vs</span>
+              <select
+                aria-label="Diff against version"
+                value={compareNumber ?? ""}
+                onChange={(event) => setDiffCompare(Number(event.target.value))}
+                className="rounded border border-border bg-secondary px-1 py-0.5 text-[10px] text-foreground"
+              >
+                {versions.map((version) => (
+                  <option key={version.number} value={version.number}>
+                    #{version.number}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="min-h-0 flex-1 overflow-auto py-1 font-mono text-[11px] leading-5">
+              {diff.map((line, index) => (
+                <div
+                  key={index}
+                  data-diff-line={line.kind}
+                  data-diff-added={line.kind === "added" ? "" : undefined}
+                  data-diff-removed={line.kind === "removed" ? "" : undefined}
+                  className={
+                    line.kind === "added"
+                      ? "bg-emerald-500/10 px-2 text-emerald-300"
+                      : line.kind === "removed"
+                        ? "bg-red-500/10 px-2 text-red-300"
+                        : "px-2 text-muted-foreground"
+                  }
+                >
+                  {line.kind === "added" ? "+ " : line.kind === "removed" ? "- " : "  "}
+                  {line.text}
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
       </div>
     </Modal>
   );

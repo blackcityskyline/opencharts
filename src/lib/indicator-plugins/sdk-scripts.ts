@@ -386,6 +386,8 @@ export interface ScriptVersion {
   at: number;
   message?: string;
   parent?: number | null;
+  /** Optional human tag, kept by pruning on the server and shown in history. */
+  label?: string;
 }
 
 export interface StoredScript {
@@ -393,6 +395,10 @@ export interface StoredScript {
   name: string;
   source: string;
   versions?: ScriptVersion[];
+  /** Version number charts and alerts run; absent means `source` / native. */
+  appliedVersion?: number;
+  /** Optional message for the next version saved through `saveScript`. */
+  message?: string;
 }
 
 /** Stable id for the edited-source script of a built-in indicator. */
@@ -420,6 +426,7 @@ function normalizeVersions(raw: unknown): ScriptVersion[] {
     at: typeof version.at === "number" && Number.isFinite(version.at) ? version.at : 0,
     ...(typeof version.message === "string" && version.message ? { message: version.message } : {}),
     parent: typeof version.parent === "number" ? version.parent : null,
+    ...(typeof version.label === "string" && version.label ? { label: version.label } : {}),
   })) : [];
   const unique = [...new Map(parsed.map((version) => [version.number, version])).values()];
   if (unique.length > 0) return unique.sort((a, b) => a.number - b.number);
@@ -444,6 +451,11 @@ function readRawScripts(): StoredScript[] {
         name: typeof record.name === "string" && record.name ? record.name : "Untitled",
         source,
         versions,
+        ...(typeof record.appliedVersion === "number" &&
+        Number.isInteger(record.appliedVersion) &&
+        record.appliedVersion > 0
+          ? { appliedVersion: record.appliedVersion }
+          : {}),
       },
     ];
   });
@@ -535,23 +547,189 @@ export function saveScript(script: StoredScript): StoredScript[] {
   const versions = [...(existing?.versions ?? [])];
   const latest = versions.at(-1);
   if (!latest || latest.source !== script.source) {
+    const message = script.message?.trim();
     versions.push({
       number: (latest?.number ?? 0) + 1,
       source: script.source,
       author: "owner",
       at: Date.now(),
+      ...(message ? { message } : {}),
       parent: latest?.number ?? null,
     });
   }
+  const appliedVersion =
+    script.appliedVersion !== undefined ? script.appliedVersion : existing?.appliedVersion;
   const next = all.filter((item) => item.id !== script.id);
   next.push({
     id: script.id,
     name: script.name,
     source: script.source,
     versions,
+    ...(appliedVersion !== undefined ? { appliedVersion } : {}),
   });
   writeRawScripts(next);
   return next;
+}
+
+/** Append a new version from an older one; history is never rewritten. */
+export function restoreScriptVersion(
+  id: string,
+  number: number,
+  message?: string,
+): ScriptVersion | null {
+  const all = readScripts();
+  const index = all.findIndex((item) => item.id === id);
+  if (index < 0) return null;
+  const existing = all[index]!;
+  const versions = [...(existing.versions ?? [])];
+  const target = versions.find((version) => version.number === number);
+  if (!target) return null;
+  const latest = versions.at(-1);
+  let restored = latest ?? null;
+  if (!latest || latest.source !== target.source) {
+    restored = {
+      number: (latest?.number ?? 0) + 1,
+      source: target.source,
+      author: "owner",
+      at: Date.now(),
+      message: message?.trim() || `Restore version ${number}`,
+      parent: latest?.number ?? null,
+    };
+    versions.push(restored);
+  }
+  all[index] = { ...existing, source: target.source, versions };
+  writeRawScripts(all);
+  return restored;
+}
+
+/** Point the applied pointer at an existing version; null clears it. */
+export function applyScriptVersion(id: string, number: number | null): StoredScript | null {
+  const all = readScripts();
+  const index = all.findIndex((item) => item.id === id);
+  if (index < 0) return null;
+  const existing = all[index]!;
+  if (number === null) {
+    const updated = { ...existing };
+    delete updated.appliedVersion;
+    all[index] = updated;
+    writeRawScripts(all);
+    return updated;
+  }
+  if (!(existing.versions ?? []).some((version) => version.number === number)) return null;
+  const updated = { ...existing, appliedVersion: number };
+  all[index] = updated;
+  writeRawScripts(all);
+  return updated;
+}
+
+/** Name or tag one version; an empty label clears the tag. */
+export function labelScriptVersion(id: string, number: number, label: string): void {
+  const all = readScripts();
+  const index = all.findIndex((item) => item.id === id);
+  if (index < 0) return;
+  const existing = all[index]!;
+  const versions = (existing.versions ?? []).map((version) => {
+    if (version.number !== number) return version;
+    const trimmed = label.trim();
+    if (!trimmed) {
+      const rest = { ...version };
+      delete rest.label;
+      return rest;
+    }
+    return { ...version, label: trimmed };
+  });
+  all[index] = { ...existing, versions };
+  writeRawScripts(all);
+}
+
+export function scriptAppliedVersion(id: string): number | null {
+  const script = readScripts().find((item) => item.id === id);
+  return script?.appliedVersion ?? null;
+}
+
+/** Source of the version charts and alerts run, if one is applied. */
+export function scriptAppliedSource(id: string): string | undefined {
+  const script = readScripts().find((item) => item.id === id);
+  if (!script?.appliedVersion) return undefined;
+  return script.versions?.find((version) => version.number === script.appliedVersion)?.source;
+}
+
+export type DiffLineKind = "same" | "added" | "removed";
+
+export interface DiffLine {
+  kind: DiffLineKind;
+  text: string;
+}
+
+/**
+ * Line diff for the history view. Common prefix/suffix are trimmed first so
+ * editing one line of a big script stays linear; the middle uses an LCS table
+ * with a size guard.
+ */
+// ponytail: LCS over the changed middle; a huge wholly rewritten pair marks the
+// whole middle changed instead of allocating a quadratic table.
+export function diffScriptLines(before: string, after: string): DiffLine[] {
+  const a = before.split("\n");
+  const b = after.split("\n");
+  let prefix = 0;
+  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix += 1;
+  let suffix = 0;
+  while (
+    suffix < a.length - prefix &&
+    suffix < b.length - prefix &&
+    a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+  const middleA = a.slice(prefix, a.length - suffix);
+  const middleB = b.slice(prefix, b.length - suffix);
+  const result: DiffLine[] = [];
+  for (let i = 0; i < prefix; i += 1) result.push({ kind: "same", text: a[i]! });
+
+  if (middleA.length * middleB.length > 4_000_000) {
+    for (const text of middleA) result.push({ kind: "removed", text });
+    for (const text of middleB) result.push({ kind: "added", text });
+  } else {
+    const rows = middleA.length;
+    const cols = middleB.length;
+    const table: Uint32Array[] = Array.from({ length: rows + 1 }, () => new Uint32Array(cols + 1));
+    for (let i = rows - 1; i >= 0; i -= 1) {
+      for (let j = cols - 1; j >= 0; j -= 1) {
+        table[i]![j] =
+          middleA[i] === middleB[j]
+            ? table[i + 1]![j + 1]! + 1
+            : Math.max(table[i + 1]![j]!, table[i]![j + 1]!);
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < rows && j < cols) {
+      if (middleA[i] === middleB[j]) {
+        result.push({ kind: "same", text: middleA[i]! });
+        i += 1;
+        j += 1;
+      } else if (table[i + 1]![j]! >= table[i]![j + 1]!) {
+        result.push({ kind: "removed", text: middleA[i]! });
+        i += 1;
+      } else {
+        result.push({ kind: "added", text: middleB[j]! });
+        j += 1;
+      }
+    }
+    while (i < rows) {
+      result.push({ kind: "removed", text: middleA[i]! });
+      i += 1;
+    }
+    while (j < cols) {
+      result.push({ kind: "added", text: middleB[j]! });
+      j += 1;
+    }
+  }
+
+  for (let k = a.length - suffix; k < a.length; k += 1) {
+    result.push({ kind: "same", text: a[k]! });
+  }
+  return result;
 }
 
 export function deleteScript(id: string): StoredScript[] {
