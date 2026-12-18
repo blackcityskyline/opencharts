@@ -24,6 +24,9 @@ use axum::{
     routing::any,
     Router,
 };
+#[path = "../../oc-core/tests/support/broker_contract.rs"]
+mod broker_contract;
+
 use ocd::{accounts, app, db, secrets::SecretStore, AppState};
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -120,6 +123,321 @@ async fn state() -> (AppState, Arc<SecretStore>) {
     (state, store)
 }
 
+/// A small stateful venue book for the shared contract suite and unknown-order
+/// reconciliation tests. The legacy fake above keeps returning one fixed
+/// position and order so the 57.1/72.1 tests stay as they were.
+#[derive(Clone)]
+struct BookPosition {
+    id: i64,
+    symbol_id: i64,
+    side: i64,
+    volume: i64,
+    price: f64,
+    stop: Option<f64>,
+    take: Option<f64>,
+    opened_ms: i64,
+    client_order_id: Option<String>,
+}
+
+#[derive(Clone)]
+struct BookOrder {
+    id: i64,
+    symbol_id: i64,
+    side: i64,
+    order_type: i64,
+    volume: i64,
+    price: Option<f64>,
+    stop: Option<f64>,
+    take: Option<f64>,
+    status: i64,
+    created_ms: i64,
+    client_order_id: String,
+}
+
+#[derive(Clone)]
+struct Book {
+    /// `ProtoOATrader.accountType`: 0 = HEDGED, 1 = NETTED.
+    account_type: i64,
+    positions: Vec<BookPosition>,
+    orders: Vec<BookOrder>,
+    next_order: i64,
+    next_position: i64,
+}
+
+impl Book {
+    fn new(account_type: i64) -> Self {
+        Self {
+            account_type,
+            positions: Vec::new(),
+            orders: Vec::new(),
+            next_order: 7100,
+            next_position: 9100,
+        }
+    }
+
+    fn lot_size(symbol_id: i64) -> i64 {
+        match symbol_id {
+            2 => 100,
+            _ => 10_000_000,
+        }
+    }
+
+    fn snapshot(&self) -> Value {
+        let positions: Vec<Value> = self
+            .positions
+            .iter()
+            .map(|position| {
+                let mut trade = json!({
+                    "symbolId": position.symbol_id,
+                    "volume": position.volume,
+                    "tradeSide": position.side,
+                    "openTimestamp": position.opened_ms
+                });
+                if let Some(key) = &position.client_order_id {
+                    trade["clientOrderId"] = json!(key);
+                }
+                json!({
+                    "positionId": position.id,
+                    "tradeData": trade,
+                    "positionStatus": 1,
+                    "price": position.price,
+                    "stopLoss": position.stop,
+                    "takeProfit": position.take,
+                    "usedMargin": 1250,
+                    "moneyDigits": 2
+                })
+            })
+            .collect();
+        let orders: Vec<Value> = self
+            .orders
+            .iter()
+            .map(|order| {
+                let mut row = json!({
+                    "orderId": order.id,
+                    "tradeData": {
+                        "symbolId": order.symbol_id,
+                        "volume": order.volume,
+                        "tradeSide": order.side,
+                        "openTimestamp": order.created_ms
+                    },
+                    "orderType": order.order_type,
+                    "orderStatus": order.status,
+                    "clientOrderId": order.client_order_id
+                });
+                if let Some(price) = order.price {
+                    row["limitPrice"] = json!(price);
+                    row["stopPrice"] = json!(price);
+                }
+                if let Some(stop) = order.stop {
+                    row["stopLoss"] = json!(stop);
+                }
+                if let Some(take) = order.take {
+                    row["takeProfit"] = json!(take);
+                }
+                row
+            })
+            .collect();
+        json!({ "position": positions, "order": orders })
+    }
+
+    fn find_position(&self, id: i64) -> Option<&BookPosition> {
+        self.positions.iter().find(|row| row.id == id)
+    }
+
+    fn position_json(position: &BookPosition) -> Value {
+        let mut trade = json!({
+            "symbolId": position.symbol_id,
+            "volume": position.volume,
+            "tradeSide": position.side,
+            "openTimestamp": position.opened_ms
+        });
+        if let Some(key) = &position.client_order_id {
+            trade["clientOrderId"] = json!(key);
+        }
+        json!({
+            "positionId": position.id,
+            "tradeData": trade,
+            "positionStatus": 1,
+            "price": position.price,
+            "stopLoss": position.stop,
+            "takeProfit": position.take,
+            "usedMargin": 1250,
+            "moneyDigits": 2
+        })
+    }
+
+    fn order_json(order: &BookOrder) -> Value {
+        let mut row = json!({
+            "orderId": order.id,
+            "tradeData": {
+                "symbolId": order.symbol_id,
+                "volume": order.volume,
+                "tradeSide": order.side,
+                "openTimestamp": order.created_ms
+            },
+            "orderType": order.order_type,
+            "orderStatus": order.status,
+            "clientOrderId": order.client_order_id
+        });
+        if let Some(price) = order.price {
+            row["limitPrice"] = json!(price);
+            row["stopPrice"] = json!(price);
+        }
+        if let Some(stop) = order.stop {
+            row["stopLoss"] = json!(stop);
+        }
+        if let Some(take) = order.take {
+            row["takeProfit"] = json!(take);
+        }
+        row
+    }
+
+    /// Apply a `2106` and return the `2126` event body the venue would send.
+    fn place(&mut self, payload: &Value) -> Value {
+        let symbol_id = payload["symbolId"].as_i64().unwrap_or(1);
+        let side = payload["tradeSide"].as_i64().unwrap_or(1);
+        let order_type = payload["orderType"].as_i64().unwrap_or(1);
+        let volume = payload["volume"].as_i64().unwrap_or(0);
+        let key = payload["clientOrderId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let order_id = self.next_order;
+        self.next_order += 1;
+        let now_ms = 1_700_000_000_000i64;
+        if order_type != 1 {
+            let price = payload
+                .get("limitPrice")
+                .or_else(|| payload.get("stopPrice"))
+                .and_then(Value::as_f64);
+            self.orders.push(BookOrder {
+                id: order_id,
+                symbol_id,
+                side,
+                order_type,
+                volume,
+                price,
+                stop: payload.get("stopLoss").and_then(Value::as_f64),
+                take: payload.get("takeProfit").and_then(Value::as_f64),
+                status: 1,
+                created_ms: now_ms,
+                client_order_id: key.clone(),
+            });
+            let order = self.orders.last().expect("just pushed");
+            return json!({
+                "ctidTraderAccountId": payload["ctidTraderAccountId"],
+                "executionType": 2,
+                "order": Self::order_json(order)
+            });
+        }
+        let price = 1.1001;
+        let position = if self.account_type == 0 {
+            let id = self.next_position;
+            self.next_position += 1;
+            let position = BookPosition {
+                id,
+                symbol_id,
+                side,
+                volume,
+                price,
+                stop: None,
+                take: None,
+                opened_ms: now_ms,
+                client_order_id: Some(key.clone()),
+            };
+            self.positions.push(position);
+            self.positions.last().expect("just pushed").clone()
+        } else if let Some(index) = self
+            .positions
+            .iter()
+            .position(|row| row.symbol_id == symbol_id)
+        {
+            let existing_side = self.positions[index].side;
+            if existing_side == side {
+                let existing = &mut self.positions[index];
+                let total = existing.volume + volume;
+                existing.price =
+                    (existing.price * existing.volume as f64 + price * volume as f64) / total as f64;
+                existing.volume = total;
+                existing.clone()
+            } else if self.positions[index].volume > volume {
+                let existing = &mut self.positions[index];
+                existing.volume -= volume;
+                existing.clone()
+            } else if self.positions[index].volume == volume {
+                self.positions.remove(index)
+            } else {
+                let remaining = volume - self.positions[index].volume;
+                self.positions.remove(index);
+                let id = self.next_position;
+                self.next_position += 1;
+                let position = BookPosition {
+                    id,
+                    symbol_id,
+                    side,
+                    volume: remaining,
+                    price,
+                    stop: None,
+                    take: None,
+                    opened_ms: now_ms,
+                    client_order_id: Some(key.clone()),
+                };
+                self.positions.push(position);
+                self.positions.last().expect("just pushed").clone()
+            }
+        } else {
+            let id = self.next_position;
+            self.next_position += 1;
+            let position = BookPosition {
+                id,
+                symbol_id,
+                side,
+                volume,
+                price,
+                stop: None,
+                take: None,
+                opened_ms: now_ms,
+                client_order_id: Some(key.clone()),
+            };
+            self.positions.push(position);
+            self.positions.last().expect("just pushed").clone()
+        };
+        let order = BookOrder {
+            id: order_id,
+            symbol_id,
+            side,
+            order_type,
+            volume,
+            price: Some(price),
+            stop: None,
+            take: None,
+            status: 2,
+            created_ms: now_ms,
+            client_order_id: key,
+        };
+        self.orders.push(order);
+        let order = self.orders.last().expect("just pushed");
+        let mut position_json = Self::position_json(&position);
+        if position.volume == 0 {
+            position_json = json!({});
+        }
+        json!({
+            "ctidTraderAccountId": payload["ctidTraderAccountId"],
+            "executionType": 3,
+            "order": Self::order_json(order),
+            "position": position_json,
+            "deal": {
+                "executionPrice": price,
+                "filledVolume": volume,
+                "positionId": position.id,
+                "executionTimestamp": 1_700_000_001_000i64,
+                "commission": -350,
+                "moneyDigits": 2
+            }
+        })
+    }
+}
+
 /// The fake venue: records every payload type in order and every access token
 /// it is shown, and answers the four messages the handshake uses.
 #[derive(Clone)]
@@ -150,6 +468,9 @@ struct Fake {
     accepted: Arc<Mutex<bool>>,
     /// Take the order and drop the connection: its answer is lost.
     drop_order: Arc<Mutex<bool>>,
+    /// In the stateful book, apply a dropped order to the venue before dropping
+    /// the answer (the order is live but the trader never heard back).
+    deliver_dropped: Arc<Mutex<bool>>,
     /// Drop the answer to an amend/cancel/close after taking the request.
     drop_modify: Arc<Mutex<bool>>,
     drop_cancel: Arc<Mutex<bool>>,
@@ -161,6 +482,9 @@ struct Fake {
     /// The closing deal's `(commission, swap)`; `None` means the venue left
     /// the field out (70.17).
     close_costs: Arc<Mutex<(Option<i64>, Option<i64>)>>,
+    /// The stateful book, used by the shared 36.1 suite and 72.2 unknown tests.
+    stateful: bool,
+    book: Arc<Mutex<Book>>,
 }
 
 impl Fake {
@@ -178,12 +502,15 @@ impl Fake {
             noise: Arc::default(),
             accepted: Arc::default(),
             drop_order: Arc::default(),
+            deliver_dropped: Arc::default(),
             drop_modify: Arc::default(),
             drop_cancel: Arc::default(),
             drop_close: Arc::default(),
             refuse_protection: Arc::default(),
             stranger: Arc::default(),
             close_costs: Arc::new(Mutex::new((Some(-200), Some(0)))),
+            stateful: false,
+            book: Arc::new(Mutex::new(Book::new(1))),
         }
     }
 
@@ -250,6 +577,11 @@ impl Fake {
         *self.drop_close.lock().expect("drop") = true;
     }
 
+    /// 72.2: a dropped order reaches the venue before the answer is lost.
+    fn deliver_dropped(&self) {
+        *self.deliver_dropped.lock().expect("deliver") = true;
+    }
+
     /// 57.1: the venue refuses to set a stop and a take on the position.
     fn refuse_protection(&self) {
         *self.refuse_protection.lock().expect("protection") = true;
@@ -278,6 +610,13 @@ impl Fake {
 
     async fn start_refusing_refresh(accept: &str) -> (Self, String) {
         Self::serve(Fake::refusing_refresh(accept)).await
+    }
+
+    async fn start_stateful(accept: &str, account_type: i64) -> (Self, String) {
+        let mut fake = Fake::new(accept);
+        fake.stateful = true;
+        fake.book = Arc::new(Mutex::new(Book::new(account_type)));
+        Self::serve(fake).await
     }
 
     async fn serve(fake: Self) -> (Self, String) {
@@ -440,11 +779,15 @@ async fn converse(mut socket: WebSocket, fake: Fake) {
                         "balance": 100000,
                         "moneyDigits": 2,
                         "depositAssetId": 1,
-                        "accountType": 1
+                        "accountType": fake.book.lock().expect("book").account_type
                     }
                 }),
             ),
             2112 => (2113, json!({ "asset": [{ "assetId": 1, "name": "USD" }] })),
+            2124 if fake.stateful => (
+                2125,
+                fake.book.lock().expect("book").snapshot(),
+            ),
             2124 => (
                 2125,
                 json!({
@@ -483,13 +826,18 @@ async fn converse(mut socket: WebSocket, fake: Fake) {
                     .lock()
                     .expect("orders")
                     .push((kind, payload.clone()));
-                if kind == 2106 && *fake.drop_order.lock().expect("drop") {
+                if kind == 2106 && std::mem::take(&mut *fake.drop_order.lock().expect("drop")) {
                     // The venue died holding the order: no answer at all.
+                    if fake.stateful
+                        && std::mem::take(&mut *fake.deliver_dropped.lock().expect("deliver"))
+                    {
+                        let _ = fake.book.lock().expect("book").place(&payload);
+                    }
                     return;
                 }
-                if (kind == 2110 && *fake.drop_modify.lock().expect("drop"))
-                    || (kind == 2108 && *fake.drop_cancel.lock().expect("drop"))
-                    || (kind == 2111 && *fake.drop_close.lock().expect("drop"))
+                if (kind == 2110 && std::mem::take(&mut *fake.drop_modify.lock().expect("drop")))
+                    || (kind == 2108 && std::mem::take(&mut *fake.drop_cancel.lock().expect("drop")))
+                    || (kind == 2111 && std::mem::take(&mut *fake.drop_close.lock().expect("drop")))
                 {
                     return;
                 }
@@ -585,7 +933,156 @@ async fn converse(mut socket: WebSocket, fake: Fake) {
                 let protection_refused =
                     kind == 2110 && *fake.refuse_protection.lock().expect("protection");
                 let account = payload["ctidTraderAccountId"].clone();
-                if kind == 2106 && refused {
+                if fake.stateful {
+                    let reply = if kind == 2106 && refused {
+                        None
+                    } else if protection_refused {
+                        None
+                    } else {
+                        Some(match kind {
+                            2106 => {
+                                let mut book = fake.book.lock().expect("book");
+                                book.place(&payload)
+                            }
+                            2109 => {
+                                let mut book = fake.book.lock().expect("book");
+                                let order_id = payload["orderId"].as_i64().unwrap_or(0);
+                                let row = book
+                                    .orders
+                                    .iter_mut()
+                                    .find(|row| row.id == order_id);
+                                if let Some(row) = row {
+                                    if let Some(volume) = payload.get("volume").and_then(Value::as_i64) {
+                                        row.volume = volume;
+                                    }
+                                    if let Some(price) = payload
+                                        .get("limitPrice")
+                                        .or_else(|| payload.get("stopPrice"))
+                                        .and_then(Value::as_f64)
+                                    {
+                                        row.price = Some(price);
+                                    }
+                                    if let Some(stop) = payload.get("stopLoss").and_then(Value::as_f64) {
+                                        row.stop = Some(stop);
+                                    }
+                                    if let Some(take) = payload.get("takeProfit").and_then(Value::as_f64) {
+                                        row.take = Some(take);
+                                    }
+                                    let order = Book::order_json(row);
+                                    json!({
+                                        "ctidTraderAccountId": account,
+                                        "executionType": 4,
+                                        "order": order
+                                    })
+                                } else {
+                                    json!({ "ctidTraderAccountId": account })
+                                }
+                            }
+                            2108 => {
+                                let mut book = fake.book.lock().expect("book");
+                                let order_id = payload["orderId"].as_i64().unwrap_or(0);
+                                let row = book
+                                    .orders
+                                    .iter_mut()
+                                    .find(|row| row.id == order_id);
+                                if let Some(row) = row {
+                                    row.status = 5;
+                                    let order = Book::order_json(row);
+                                    json!({
+                                        "ctidTraderAccountId": account,
+                                        "executionType": 5,
+                                        "order": order
+                                    })
+                                } else {
+                                    json!({ "ctidTraderAccountId": account })
+                                }
+                            }
+                            2110 => {
+                                let mut book = fake.book.lock().expect("book");
+                                let position_id = payload["positionId"].as_i64().unwrap_or(0);
+                                let row = book
+                                    .positions
+                                    .iter_mut()
+                                    .find(|row| row.id == position_id);
+                                if let Some(row) = row {
+                                    if let Some(stop) = payload.get("stopLoss").and_then(Value::as_f64) {
+                                        row.stop = Some(stop);
+                                    }
+                                    if let Some(take) = payload.get("takeProfit").and_then(Value::as_f64) {
+                                        row.take = Some(take);
+                                    }
+                                    let position = Book::position_json(row);
+                                    json!({
+                                        "ctidTraderAccountId": account,
+                                        "executionType": 4,
+                                        "position": position
+                                    })
+                                } else {
+                                    json!({ "ctidTraderAccountId": account })
+                                }
+                            }
+                            2111 => {
+                                let mut book = fake.book.lock().expect("book");
+                                let position_id = payload["positionId"].as_i64().unwrap_or(0);
+                                let volume = payload["volume"].as_i64().unwrap_or(0);
+                                let mut remaining = json!({});
+                                if let Some(index) = book.positions.iter().position(|row| row.id == position_id) {
+                                    let closed = book.positions[index].volume.min(volume);
+                                    let symbol_id = book.positions[index].symbol_id;
+                                    let side = book.positions[index].side;
+                                    if book.positions[index].volume > closed {
+                                        book.positions[index].volume -= closed;
+                                        remaining = Book::position_json(&book.positions[index]);
+                                    } else {
+                                        book.positions.remove(index);
+                                    }
+                                    let detail = json!({
+                                        "entryPrice": 1.0955,
+                                        "grossProfit": 290,
+                                        "balance": 100000,
+                                        "commission": -200,
+                                        "swap": 0,
+                                        "moneyDigits": 2
+                                    });
+                                    json!({
+                                        "ctidTraderAccountId": account,
+                                        "executionType": 3,
+                                        "position": remaining,
+                                        "deal": {
+                                            "executionPrice": 1.11,
+                                            "filledVolume": closed,
+                                            "executionTimestamp": 1_700_000_002_000i64,
+                                            "positionId": position_id,
+                                            "closePositionDetail": detail
+                                        }
+                                    })
+                                } else {
+                                    json!({ "ctidTraderAccountId": account })
+                                }
+                            }
+                            _ => json!({}),
+                        })
+                    };
+                    match reply {
+                        Some(reply) => (2126, reply),
+                        None if protection_refused => (
+                            2132,
+                            json!({
+                                "ctidTraderAccountId": account,
+                                "errorCode": "INVALID_STOP_LOSS",
+                                "description": "the stop loss is too close to the market price"
+                            }),
+                        ),
+                        None => (
+                            2132,
+                            json!({
+                                "ctidTraderAccountId": account,
+                                "errorCode": "TRADING_DISABLED",
+                                "description": "the market is closed"
+                            }),
+                        ),
+                    }
+                } else if kind == 2106 && refused {
                     (
                         2132,
                         json!({
@@ -3468,4 +3965,316 @@ async fn a_ctrader_route_needs_the_unlock_even_with_a_bearer_token() {
     assert_eq!(amend.len(), 1);
     assert_eq!(amend[0]["positionId"], json!(9001));
     assert_eq!(amend[0]["stopLoss"], json!(1.08));
+}
+
+
+// ── 72.2: the shared 36.1 contract suite and unknown outcomes ─────────────
+
+#[tokio::test]
+async fn the_shared_contract_suite_runs_against_ctrader_hedging_and_netting() {
+    for account_type in [0_i64, 1] {
+        let (fake, url) = Fake::start_stateful(ACCESS, account_type).await;
+        let broker = adapter(&url, ACCESS, false).await;
+        let arming = fake.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut guard = broker.lock().expect("broker");
+            broker_contract::exercise(
+                &mut *guard,
+                "ctrader:EURUSD",
+                move |_| arming.drop_next_order(),
+                |adapter| adapter.simulate_disconnect("socket closed"),
+            );
+        })
+        .await
+        .expect("the shared contract suite passed");
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_order_blocks_a_new_order_until_it_is_closed_as_not_delivered() {
+    let (fake, url) = Fake::start_stateful(ACCESS, 1).await;
+    let (state, _store) = state().await;
+    state.set_ctrader_url(&url);
+    let session = login(&state).await;
+    let unlock = unlock_trading(&state, &session).await;
+    let account = create_trading(&state, &session, credential(ACCESS), "demo").await;
+
+    // The order goes out, the answer never arrives, and the venue did not
+    // apply it: it is unknown, not accepted and not rejected.
+    fake.drop_next_order();
+    let (status, body) = trading_json(
+        &state,
+        Method::POST,
+        "/api/trading/orders",
+        Some(trade_body("unknown-1", "ctrader:EURUSD", 0.2)),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("unknown_outcome"), "{body}");
+
+    let (status, orders) = trading_json(
+        &state,
+        Method::GET,
+        &format!("/api/trading/accounts/{account}/orders"),
+        None,
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{orders}");
+    assert!(
+        orders["orders"].as_array().expect("orders").iter().any(|row| {
+            row["idempotency_key"] == json!("unknown-1")
+                && row["status"] == json!("unknown")
+                && row["symbol"] == json!("ctrader:EURUSD")
+        }),
+        "the unknown order is named in the order list: {orders}"
+    );
+    let (status, positions) = trading_json(
+        &state,
+        Method::GET,
+        &format!("/api/trading/accounts/{account}/positions"),
+        None,
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{positions}");
+    assert!(positions["positions"].as_array().expect("positions").is_empty());
+
+    // The same key is not sent again; another intent on it is a mismatch.
+    let (status, body) = trading_json(
+        &state,
+        Method::POST,
+        "/api/trading/orders",
+        Some(trade_body("unknown-1", "ctrader:EURUSD", 0.2)),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("unknown_outcome"), "{body}");
+    let (status, body) = trading_json(
+        &state,
+        Method::POST,
+        "/api/trading/orders",
+        Some(trade_body("unknown-1", "ctrader:EURUSD", 0.4)),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("idempotency_mismatch"), "{body}");
+    assert_eq!(fake.order_bodies(2106).len(), 1, "the key was retried on the wire");
+
+    // A new order on the same symbol needs an explicit confirmation while the
+    // unknown order is unresolved.
+    let (status, body) = trading_json(
+        &state,
+        Method::POST,
+        "/api/trading/orders",
+        Some(trade_body("next-1", "ctrader:EURUSD", 0.1)),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("unknown_order_pending"), "{body}");
+    assert_eq!(fake.order_bodies(2106).len(), 1, "the blocked order reached the wire");
+    let mut confirmed = trade_body("next-1", "ctrader:EURUSD", 0.1);
+    confirmed["confirmUnknown"] = json!(true);
+    let (status, body) = trading_json(
+        &state,
+        Method::POST,
+        "/api/trading/orders",
+        Some(confirmed),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(fake.order_bodies(2106).len(), 2);
+
+    // Reconciliation lists the unknown order by its client order id and
+    // closes the question as "not delivered", releasing the key and symbol.
+    let open = ocd::reconcile::scan(&state).await.expect("scan");
+    assert!(open >= 1, "the unknown order is a difference");
+    let (status, listed) = trading_json(
+        &state,
+        Method::GET,
+        "/api/trading/reconciliation",
+        None,
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let row = listed["differences"]
+        .as_array()
+        .expect("differences")
+        .iter()
+        .find(|row| row["kind"] == json!("unknown_order"))
+        .unwrap_or_else(|| panic!("no unknown_order difference: {listed}"))
+        .clone();
+    assert_eq!(row["subject"], json!("unknown-1"), "{row}");
+    assert_eq!(row["symbol"], json!("ctrader:EURUSD"), "{row}");
+    let id = row["id"].as_str().expect("id").to_owned();
+    let (status, resolved) = trading_json(
+        &state,
+        Method::POST,
+        &format!("/api/trading/reconciliation/{id}"),
+        Some(json!({ "choice": "not_delivered" })),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{resolved}");
+
+    let (status, orders) = trading_json(
+        &state,
+        Method::GET,
+        &format!("/api/trading/accounts/{account}/orders"),
+        None,
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{orders}");
+    assert!(orders["orders"]
+        .as_array()
+        .expect("orders")
+        .iter()
+        .all(|row| row["idempotency_key"] != json!("unknown-1") || row["status"] != json!("unknown")));
+
+    // Without the confirmation, the same symbol is open for new orders again.
+    let (status, body) = trading_json(
+        &state,
+        Method::POST,
+        "/api/trading/orders",
+        Some(trade_body("after-1", "ctrader:EURUSD", 0.1)),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn reconciliation_adopts_an_unknown_order_the_venue_actually_holds() {
+    let (fake, url) = Fake::start_stateful(ACCESS, 1).await;
+    let (state, _store) = state().await;
+    state.set_ctrader_url(&url);
+    let session = login(&state).await;
+    let unlock = unlock_trading(&state, &session).await;
+    let account = create_trading(&state, &session, credential(ACCESS), "demo").await;
+
+    // The order reached the venue and filled; its answer was lost on the way
+    // back. Until reconciliation the trader does not know it exists.
+    fake.drop_next_order();
+    fake.deliver_dropped();
+    let (status, body) = trading_json(
+        &state,
+        Method::POST,
+        "/api/trading/orders",
+        Some(trade_body("unknown-adopt", "ctrader:EURUSD", 0.2)),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("unknown_outcome"), "{body}");
+
+    ocd::reconcile::scan(&state).await.expect("scan");
+    let (status, listed) = trading_json(
+        &state,
+        Method::GET,
+        "/api/trading/reconciliation",
+        None,
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let id = listed["differences"]
+        .as_array()
+        .expect("differences")
+        .iter()
+        .find(|row| row["kind"] == json!("unknown_order") && row["subject"] == json!("unknown-adopt"))
+        .unwrap_or_else(|| panic!("no unknown_order difference: {listed}"))["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+
+    // Closing it as not delivered would be a lie while the venue holds it.
+    let (status, refused) = trading_json(
+        &state,
+        Method::POST,
+        &format!("/api/trading/reconciliation/{id}"),
+        Some(json!({ "choice": "not_delivered" })),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+
+    let (status, adopted) = trading_json(
+        &state,
+        Method::POST,
+        &format!("/api/trading/reconciliation/{id}"),
+        Some(json!({ "choice": "adopt" })),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{adopted}");
+
+    let (status, positions) = trading_json(
+        &state,
+        Method::GET,
+        &format!("/api/trading/accounts/{account}/positions"),
+        None,
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{positions}");
+    let rows = positions["positions"].as_array().expect("positions");
+    assert_eq!(rows.len(), 1, "{positions}");
+    assert_eq!(rows[0]["symbol"], json!("ctrader:EURUSD"), "{positions}");
+    assert_eq!(rows[0]["lots"], json!(0.2), "{positions}");
+
+    let (status, orders) = trading_json(
+        &state,
+        Method::GET,
+        &format!("/api/trading/accounts/{account}/orders"),
+        None,
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{orders}");
+    assert!(orders["orders"]
+        .as_array()
+        .expect("orders")
+        .iter()
+        .all(|row| row["status"] != json!("unknown")), "{orders}");
 }
