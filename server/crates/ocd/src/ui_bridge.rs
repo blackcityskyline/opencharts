@@ -269,7 +269,8 @@ pub(crate) async fn command(
             .get("lots")
             .and_then(Value::as_f64)
             .unwrap_or_default();
-        agent_trade::guard_ui(state, token, account, symbol, lots).await?;
+        let symbol = oc_core::costs::canonical_symbol(symbol);
+        agent_trade::guard_ui(state, token, account, &symbol, lots).await?;
         params["accountId"] = json!(account);
     }
     // Drawings and alert lines made by an agent say so, so the owner can find,

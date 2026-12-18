@@ -258,10 +258,70 @@ impl JournalService {
                         )
                         .await?;
                 }
+                BrokerEvent::Cancelled { order_id, ts } => {
+                    written += self
+                        .record_broker_event(account, "cancelled", order_id, "", *ts)
+                        .await?;
+                }
+                BrokerEvent::Rejected {
+                    idempotency_key,
+                    reason,
+                    ts,
+                } => {
+                    written += self
+                        .record_broker_event(account, "rejected", idempotency_key, reason, *ts)
+                        .await?;
+                }
+                BrokerEvent::Disconnected { reason, ts, .. } => {
+                    written += self
+                        .record_broker_event(account, "disconnected", "", reason, *ts)
+                        .await?;
+                }
                 _ => {}
             }
         }
         Ok(written)
+    }
+
+    /// 72.1: persist events that are not fills. They used to vanish on the
+    /// transient stream; an idempotency key makes a replay harmless.
+    async fn record_broker_event(
+        &self,
+        account: &str,
+        kind: &str,
+        key: &str,
+        reason: &str,
+        ts: i64,
+    ) -> Result<usize, String> {
+        let exists: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM broker_events WHERE account_id = ? AND kind = ? \
+             AND idempotency_key = ? AND reason = ? AND ts = ?",
+        )
+        .bind(account)
+        .bind(kind)
+        .bind(key)
+        .bind(reason)
+        .bind(ts)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|error| error.to_string())?;
+        if exists > 0 {
+            return Ok(0);
+        }
+        sqlx::query(
+            "INSERT INTO broker_events (account_id, kind, idempotency_key, reason, ts, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(account)
+        .bind(kind)
+        .bind(key)
+        .bind(reason)
+        .bind(ts)
+        .bind(now_seconds())
+        .execute(&self.pool)
+        .await
+        .map_err(|error| error.to_string())?;
+        Ok(1)
     }
 
     /// Backfill and reconciliation. Deals come from the venue, so their gross

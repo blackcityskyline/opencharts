@@ -968,6 +968,7 @@ pub async fn patch(
     }
     let label = body.label.unwrap_or(current.label);
     let platform = current.platform;
+    let mode_changed = body.mode.as_deref().is_some_and(|mode| mode != current.mode);
     let mode = body.mode.unwrap_or(current.mode);
     let trading_enabled = body.trading_enabled.unwrap_or(current.trading_enabled);
     validate(&label, &platform, &mode)?;
@@ -1098,6 +1099,12 @@ pub async fn patch(
         }
     }
 
+    // 72.1: a replaced credential or changed login invalidates the cached
+    // adapter built from the old secret.
+    if body.credential.is_some() || body.login.is_some() || mode_changed {
+        state.broker_adapters().forget(&id);
+    }
+
     // Only after the row points at the new secret: a crash between the two
     // leaves an orphan, never a dangling pointer.
     if let (Some(old), Some(store)) = (replaced, state.secrets()) {
@@ -1178,6 +1185,7 @@ pub async fn remove(
         .execute(&state.pool)
         .await
         .map_err(ApiError::internal)?;
+    state.broker_adapters().forget(&id);
     if let (Some(secret_id), Some(store)) = (account.secret_id, state.secrets()) {
         store
             .delete(account.user_id, &secret_id)

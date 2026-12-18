@@ -230,9 +230,6 @@ pub async fn deliver(
     broker: &PaperBroker,
     events: &[BrokerEvent],
 ) -> usize {
-    if events.is_empty() {
-        return 0;
-    }
     let mut specs = HashMap::new();
     for symbol in symbols_of(broker, account) {
         if let Some(spec) = symbol_spec(state, &symbol) {
@@ -253,22 +250,25 @@ pub async fn deliver_specs(
     events: &[BrokerEvent],
     source: &str,
 ) -> usize {
-    if events.is_empty() {
-        return 0;
-    }
     let mut journal = JournalService::new(state.pool.clone());
     for (symbol, spec) in specs {
         journal.set_spec(symbol, *spec);
     }
-    let written = match journal.ingest_events(account, events).await {
-        Ok(written) => written,
-        Err(error) => {
-            tracing::warn!(%account, %error, source, "broker events could not join the journal");
-            0
+    let written = if events.is_empty() {
+        0
+    } else {
+        match journal.ingest_events(account, events).await {
+            Ok(written) => written,
+            Err(error) => {
+                tracing::warn!(%account, %error, source, "broker events could not join the journal");
+                0
+            }
         }
     };
     // 52.2: the book after this call, as a point of the curve. `close` wins
     // when one call both filled and closed, because the snapshot is the end.
+    // 72.1 review: an empty event list still carries a fresh balance, so it is
+    // recorded as a sample rather than silently skipped.
     let at = events.iter().rev().find_map(|event| match event {
         BrokerEvent::Filled { ts, .. } | BrokerEvent::Closed { ts, .. } => Some(*ts),
         _ => None,
@@ -276,8 +276,8 @@ pub async fn deliver_specs(
     let closes = events
         .iter()
         .any(|event| matches!(event, BrokerEvent::Closed { .. }));
-    if let Some(ts) = at {
-        if let Some(balance) = balance {
+    if let Some(balance) = balance {
+        if let Some(ts) = at {
             record(
                 state,
                 account,
@@ -285,6 +285,16 @@ pub async fn deliver_specs(
                 balance.balance,
                 balance.equity,
                 ts,
+            )
+            .await;
+        } else {
+            record(
+                state,
+                account,
+                "sample",
+                balance.balance,
+                balance.equity,
+                now_seconds(),
             )
             .await;
         }

@@ -51,9 +51,13 @@ impl Policy {
     /// Why the symbol list refuses `symbol`, or `None`. The caller uppercases
     /// it first; an empty symbol (a browser money command) never matches.
     pub fn symbol_breach(&self, symbol: &str) -> Option<String> {
+        let symbol = crate::costs::canonical_symbol(symbol);
         (!symbol.is_empty()
             && !self.symbols.is_empty()
-            && !self.symbols.iter().any(|held| held == symbol))
+            && !self
+                .symbols
+                .iter()
+                .any(|held| crate::costs::canonical_symbol(held) == symbol))
         .then(|| format!("the agent's list does not allow {symbol}"))
     }
 

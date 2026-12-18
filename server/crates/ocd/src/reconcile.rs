@@ -214,7 +214,11 @@ pub async fn scan(state: &AppState) -> Result<usize, ApiError> {
             let entry = match crate::trading_api::ensure_adapter(state, &account).await {
                 Ok(entry) => entry,
                 Err(error) => {
-                    tracing::warn!(?error, account = %account, "57.2: no readable adapter");
+                    // AdapterDesk already logged the open failure once; do not
+                    // repeat the same warning on every scan tick.
+                    if error.parts().0 != "adapter_unavailable" {
+                        tracing::warn!(?error, account = %account, "57.2: no readable adapter");
+                    }
                     continue;
                 }
             };
@@ -410,12 +414,40 @@ pub async fn resolve(
     Json(body): Json<ResolveBody>,
 ) -> Result<Json<Value>, ApiError> {
     let account = authorized(&state, &auth, &headers).await?;
+    // Authorise the agent before revealing whether the difference exists.
+    crate::trading_api::agent_api_gate(&state, auth.as_ref().map(|Extension(info)| info), &account)
+        .await?;
+    match resolve_inner(&state, &auth, &account, id, body).await {
+        Ok(value) => Ok(value),
+        Err(error) => {
+            let (_, _, _) = error.parts();
+            crate::trading_api::log(
+                &state,
+                auth.as_ref().map(|Extension(info)| info),
+                "reconciliation.resolve",
+                &account,
+                json!({ "result": "refused" }),
+                "refused",
+            )
+            .await;
+            Err(error)
+        }
+    }
+}
+
+async fn resolve_inner(
+    state: &AppState,
+    auth: &Option<Extension<AuthInfo>>,
+    account: &str,
+    id: String,
+    body: ResolveBody,
+) -> Result<Json<Value>, ApiError> {
     let row: Option<Row> = sqlx::query_as(
         "SELECT id, kind, subject, symbol, side, lots, entry, opened_at, detail, seen_at \
          FROM reconciliations WHERE id = ? AND account_id = ? AND choice IS NULL",
     )
     .bind(&id)
-    .bind(&account)
+    .bind(account)
     .fetch_optional(&state.pool)
     .await
     .map_err(ApiError::internal)?;
@@ -426,31 +458,34 @@ pub async fn resolve(
             "no such open difference",
         )
     })?;
-    crate::trading_api::agent_api_gate(&state, auth.as_ref().map(|Extension(info)| info), &account)
-        .await?;
+    if let Some(Extension(info)) = auth.as_ref() {
+        if info.token_id().is_some() {
+            crate::trading_api::token_caps(state, Some(info), account, &row.symbol, 0.0).await?;
+        }
+    }
     let choice = body.choice.trim().to_ascii_lowercase();
     match choice.as_str() {
         "ignore" => {}
-        "adopt" if row.kind == POSITION_NOT_IN_LEDGER => adopt(&state, &account, &row).await?,
+        "adopt" if row.kind == POSITION_NOT_IN_LEDGER => adopt(state, account, &row).await?,
         "cancel" if row.kind == STUCK_ORDER => {
-            if platform_of(&state.pool, &account).await? == "paper" {
+            if platform_of(&state.pool, account).await? == "paper" {
                 let store = crate::broker::BrokerStore::new(state.pool.clone());
-                let cell = state.paper().broker(&store, &account).await?;
+                let cell = state.paper().broker(&store, account).await?;
                 // The same bookkeeping the cancel route does: the broker's state
                 // is saved and its events join the journal.
                 let (result, events, snapshot) = {
                     let mut broker = cell.lock().await;
-                    let result = broker.cancel(&account, &row.subject);
+                    let result = broker.cancel(account, &row.subject);
                     (result, broker.events(), broker.clone())
                 };
                 result.map_err(crate::trading_api::broker_error)?;
                 store
-                    .save(&account, &snapshot)
+                    .save(account, &snapshot)
                     .await
                     .map_err(ApiError::internal)?;
-                crate::paper::deliver(&state, &account, &snapshot, &events).await;
+                crate::paper::deliver(state, account, &snapshot, &events).await;
             } else {
-                let entry = crate::trading_api::ensure_adapter(&state, &account).await?;
+                let entry = crate::trading_api::ensure_adapter(state, account).await?;
                 let subject = row.subject.clone();
                 let (result, events, balance) = crate::trading_api::adapter_call(&entry, move |entry| {
                     let venue = entry.venue_account.clone();
@@ -460,7 +495,7 @@ pub async fn resolve(
                     (result, events, balance)
                 })
                 .await?;
-                crate::trading_api::deliver_adapter(&state, &account, &entry, &events, balance)
+                crate::trading_api::deliver_adapter(state, account, &entry, &events, balance)
                     .await;
                 result.map_err(crate::trading_api::broker_error)?;
             }
@@ -487,15 +522,15 @@ pub async fn resolve(
     .bind(&choice)
     .bind(now_seconds())
     .bind(&id)
-    .bind(&account)
+    .bind(account)
     .execute(&state.pool)
     .await
     .map_err(ApiError::internal)?;
     crate::trading_api::log(
-        &state,
+        state,
         auth.as_ref().map(|Extension(info)| info),
         "reconciliation.resolve",
-        &account,
+        account,
         json!({ "choice": choice, "kind": row.kind, "subject": row.subject }),
         "ok",
     )

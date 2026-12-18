@@ -52,10 +52,8 @@ impl Side {
 pub const PIP: f64 = 1e-4;
 
 /// The canonical spelling of a symbol's pair: no venue prefix, no separator.
-fn canonical_pair(symbol: &str) -> String {
-    crate::costs::base_id(symbol)
-        .replace('_', "")
-        .replace('-', "")
+pub fn canonical_pair(symbol: &str) -> String {
+    crate::costs::canonical_symbol(symbol)
 }
 
 /// What one fill costs (docs/ROADMAP.md → 52.3). `spread` is `fixed` (the pips
@@ -282,6 +280,10 @@ pub struct Capabilities {
     pub rate_limits: RateLimits,
     /// Equity, drawdown and margin come from the platform, not from us.
     pub account_metrics: bool,
+    /// A live venue stays read-only until 57.7; the route refuses writes by
+    /// this capability, never by guessing from the account label.
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -377,6 +379,10 @@ pub enum BrokerError {
     NotSupported,
     /// The platform (or the paper broker's own rules) refused the order.
     Rejected(String),
+    /// The venue is live and stays read-only until 57.7.
+    ReadOnly(String),
+    /// Credentials or the handshake were refused by the venue.
+    Auth(String),
     /// The write went out and no answer came back. The order may be live: the
     /// trader looks at the account before trying again, and the adapter keeps
     /// the key, so a retry of the same key cannot send a second order.
@@ -504,6 +510,12 @@ pub trait BrokerAdapter: Send {
     /// stores them idempotently, so a wider window is safe.
     fn deals(&self, _account: &str, _since: i64) -> Vec<Deal> {
         Vec::new()
+    }
+    /// Refresh the snapshot and balance from the venue. Called by
+    /// reconciliation before comparing and by the routes after a write when
+    /// the adapter has no event stream.
+    fn sync(&mut self, _account: &str) -> Result<(), BrokerError> {
+        Ok(())
     }
     /// A new quote: fills working orders. Ignored by a polling adapter whose
     /// server does the polling itself.
@@ -669,6 +681,7 @@ impl PaperBroker {
                     per_minute: 0,
                 },
                 account_metrics: true,
+                read_only: false,
             },
             account: Account {
                 id: id.to_owned(),
@@ -1799,7 +1812,7 @@ impl BrokerAdapter for PaperBroker {
         }
         if let Some(lots) = patch.lots {
             if !lots.is_finite() || lots <= 0.0 {
-                return Err(self.reject(id, "lots must be positive"));
+                return Err(self.reject(&format!("modify:{id}"), "lots must be positive"));
             }
         }
         let order_index = self
@@ -1820,12 +1833,12 @@ impl BrokerAdapter for PaperBroker {
             };
             if let Some(lots) = patch.lots {
                 if let Err(reason) = self.check_spec(&symbol, lots) {
-                    return Err(self.reject(id, reason));
+                    return Err(self.reject(&format!("modify:{id}"), reason));
                 }
             }
             if let Some(price) = patch.price {
                 if let Err(reason) = self.check_tick(&symbol, "price", price) {
-                    return Err(self.reject(id, reason));
+                    return Err(self.reject(&format!("modify:{id}"), reason));
                 }
             }
             let reference = patch.price.or(old_price);
@@ -1842,10 +1855,10 @@ impl BrokerAdapter for PaperBroker {
             for (label, level) in levels {
                 if let Some(level) = level {
                     let Some(reference) = reference else {
-                        return Err(self.reject(id, "a working order has no price"));
+                        return Err(self.reject(&format!("modify:{id}"), "a working order has no price"));
                     };
                     if let Err(reason) = self.check_level(&symbol, side, reference, label, level) {
-                        return Err(self.reject(id, reason));
+                        return Err(self.reject(&format!("modify:{id}"), reason));
                     }
                 }
             }
@@ -1853,13 +1866,13 @@ impl BrokerAdapter for PaperBroker {
                 if let Err(reason) =
                     self.check_margin(&symbol, patch.lots.unwrap_or(old_lots), side, Some(price))
                 {
-                    return Err(self.reject(id, reason));
+                    return Err(self.reject(&format!("modify:{id}"), reason));
                 }
             } else if patch.lots.is_some() {
                 if let Err(reason) =
                     self.check_margin(&symbol, patch.lots.unwrap_or(old_lots), side, old_price)
                 {
-                    return Err(self.reject(id, reason));
+                    return Err(self.reject(&format!("modify:{id}"), reason));
                 }
             }
             let order = &mut self.orders[index];
@@ -1880,7 +1893,7 @@ impl BrokerAdapter for PaperBroker {
         if let Some(index) = self.positions.iter().position(|position| position.id == id) {
             if patch.price.is_some() || patch.lots.is_some() {
                 return Err(self.reject(
-                    id,
+                    &format!("modify:{id}"),
                     "a position cannot change its price or lots; only its stop and take",
                 ));
             }
@@ -1901,7 +1914,7 @@ impl BrokerAdapter for PaperBroker {
             for (label, level) in [("stop", patch.stop), ("take", patch.take)] {
                 if let Some(level) = level {
                     if let Err(reason) = self.check_level(&symbol, side, reference, label, level) {
-                        return Err(self.reject(id, reason));
+                        return Err(self.reject(&format!("modify:{id}"), reason));
                     }
                 }
             }
@@ -1926,7 +1939,7 @@ impl BrokerAdapter for PaperBroker {
             .iter_mut()
             .find(|order| order.id == id && order.status == OrderStatus::Working)
         else {
-            return Err(BrokerError::UnknownOrder);
+            return Err(self.reject(&format!("cancel:{id}"), "no working order with this id"));
         };
         order.status = OrderStatus::Cancelled;
         self.events.push(BrokerEvent::Cancelled {
@@ -1957,7 +1970,15 @@ impl BrokerAdapter for PaperBroker {
                 position.opened_at,
             )
         };
-        if part.lots <= 0.0 || part.lots > open + 1e-9 {
+        if !part.lots.is_finite() || part.lots <= 0.0 {
+            self.events.push(BrokerEvent::Rejected {
+                idempotency_key: format!("close:{}", part.position_id),
+                reason: "`lots` must be positive".to_owned(),
+                ts: self.now,
+            });
+            return Err(BrokerError::Rejected("`lots` must be positive".to_owned()));
+        }
+        if part.lots > open + 1e-9 {
             // A refusal is still an event: the UI shows it, the book is intact.
             self.events.push(BrokerEvent::Rejected {
                 idempotency_key: format!("close:{}", part.position_id),

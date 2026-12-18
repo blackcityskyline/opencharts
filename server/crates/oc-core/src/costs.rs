@@ -394,6 +394,12 @@ pub fn base_id(symbol: &str) -> String {
         .to_ascii_uppercase()
 }
 
+/// The spelling every gate compares symbols in: no venue prefix, no `_` or
+/// `-`, upper case. `EURUSD`, `EUR_USD` and `ctrader:EURUSD` are one symbol.
+pub fn canonical_symbol(symbol: &str) -> String {
+    base_id(symbol).replace(['_', '-'], "")
+}
+
 /// The rule a symbol's cost comes from: its own base id first, then its class.
 /// Both sides are reduced to the base id, because the rule is written
 /// `EURUSD` and the order arrives as `ctrader:EUR_USD` (70.3).

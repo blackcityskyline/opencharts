@@ -128,7 +128,7 @@ pub(crate) async fn guard(
 /// The caps of every mode, plus the kill switch and the account's own state.
 /// `needed = "owner"` skips the simulated-account rule: a human may confirm a
 /// live draft once the PIN has unlocked trading.
-async fn guard_caps(
+pub(crate) async fn guard_caps(
     state: &AppState,
     token: &TokenRow,
     account: &str,
@@ -164,7 +164,8 @@ async fn guard_caps(
     // 51.6: only a simulated account (paper, lab, or a demo adapter) may run
     // `auto`; the rule comes from the adapter, not from the account label.
     if needed == "auto"
-        && !crate::trading_api::simulated(state, &platform, account, secret_id.as_deref()).await?
+        && !crate::trading_api::auto_simulated(state, &platform, account, secret_id.as_deref())
+            .await?
     {
         return Err(refuse(
             "auto_not_simulated",
@@ -173,7 +174,7 @@ async fn guard_caps(
     }
     // 51.9: a browser command may have no symbol of its own; the order path
     // always sends one, so an empty symbol only skips the list here.
-    let symbol = symbol.to_uppercase();
+    let symbol = oc_core::costs::canonical_symbol(symbol);
     if let Some(reason) = policy.symbol_breach(&symbol) {
         return Err(refuse("symbol_not_allowed", reason));
     }
@@ -181,17 +182,17 @@ async fn guard_caps(
         return Err(refuse("max_lots", reason));
     }
     if let Some(cap) = policy.max_open_lots {
-        // 51.7: a live account's working orders live in the adapter, not in the
-        // paper broker, so this path cannot measure its exposure. Refuse rather
-        // than read 0 and let the owner stack past the cap.
-        if needed == "owner"
-            && !crate::trading_api::simulated(state, &platform, account, secret_id.as_deref())
-                .await?
-        {
+        // 51.7/72.1: a venue adapter's working orders live outside the paper
+        // broker, so this path cannot measure its exposure. Refuse in every
+        // mode rather than read 0 and let an agent or owner stack past the cap.
+        // This also rejects `max_open_lots` on a cTrader demo account, including
+        // `auto`: cTrader accounts are never paper, so `auto` is refused before
+        // reaching here unless caps are absent.
+        if !crate::trading_api::simulated(state, &platform, account, secret_id.as_deref()).await? {
             return Err(refuse(
                 "max_open_lots",
                 format!(
-                    "the agent's cap is {cap} lots open and a live account's exposure cannot be measured here"
+                    "the agent's cap is {cap} lots open and a venue adapter's exposure cannot be measured here"
                 ),
             ));
         }

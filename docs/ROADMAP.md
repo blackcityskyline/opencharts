@@ -3476,7 +3476,7 @@ MT5 whatever way the terminal host is solved: one gateway protocol, the host is 
 Each step greps current `main` first and does only what is missing. Reviewer (read-only, did not write the code) required on every
 step here: they all touch money.
 
-- [ ] **72.1** The trading routes serve any adapter, cTrader first (found by the planner: `CtraderBroker` is used only in its own
+- [x] **72.1** The trading routes serve any adapter, cTrader first (found by the planner: `CtraderBroker` is used only in its own
   file and in `tests/ctrader.rs`; the order, modify, close and balance routes read `state.paper()` only, so a cTrader demo account
   cannot trade from the product). Through the adapter factory the routes build the adapter of the account's platform; every
   money command goes through the same gate as paper (scope, mode, per-account switch, PIN, kill switch, audit), a real account is

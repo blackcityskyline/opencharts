@@ -679,7 +679,7 @@ async fn order_body(
     if !lots.is_finite() || lots <= 0.0 {
         return Err(bad("`lots` must be positive"));
     }
-    let symbol = required(args, "symbol")?.trim().to_uppercase();
+    let symbol = oc_core::costs::canonical_symbol(required(args, "symbol")?);
     Ok((
         account,
         crate::trading_api::PlaceBody {
@@ -1708,6 +1708,7 @@ async fn settle_quota(state: &AppState, token: &TokenRow, id: &str) -> Result<()
         .await
         .map_err(ApiError::internal)?;
     state.paper().forget(id).await;
+    state.broker_adapters().forget(id);
     Err(ApiError::new(
         StatusCode::CONFLICT,
         "lab_quota",

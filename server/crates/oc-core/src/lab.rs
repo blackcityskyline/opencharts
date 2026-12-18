@@ -150,11 +150,12 @@ pub fn check_intent(account: &LabAccount, symbol: &str, lots: f64, now: i64) -> 
             ));
         }
     }
+    let canonical = crate::costs::canonical_symbol(symbol);
     if !limits.allowed_symbols.is_empty()
         && !limits
             .allowed_symbols
             .iter()
-            .any(|allowed| allowed.eq_ignore_ascii_case(symbol))
+            .any(|allowed| crate::costs::canonical_symbol(allowed) == canonical)
     {
         return Err(Breach::refused(
             "allowedSymbols",

@@ -1224,6 +1224,7 @@ impl oc_core::broker::BrokerAdapter for NoParts {
                 per_minute: 0,
             },
             account_metrics: false,
+            read_only: false,
         }
     }
     fn accounts(&self) -> Vec<oc_core::broker::Account> {

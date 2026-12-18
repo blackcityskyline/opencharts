@@ -19,8 +19,9 @@
 //! adapter, so it dies with it. A **live** account is refused outright — 57.7 is
 //! what opens that door.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::sync::{Arc, Mutex as StdMutex};
 
 use oc_core::broker::{
     Account, AccountingMode, Balance, BrokerAdapter, BrokerError, BrokerEvent, Capabilities,
@@ -84,7 +85,9 @@ struct Seen {
 /// The order connection of one `ctrader` account.
 pub struct CtraderBroker {
     url: String,
-    credentials: Credentials,
+    /// Shared with the refresh callback path: a handshake can rotate the pair
+    /// while the adapter stays alive, and the next write must use the new one.
+    credentials: Arc<StdMutex<Credentials>>,
     /// Called with a refreshed token pair; `None` when the caller keeps no
     /// store, and then a refresh is only for this process.
     save: Option<SaveTokens>,
@@ -104,6 +107,8 @@ pub struct CtraderBroker {
     /// A key whose write went out and whose answer never came: the order may be
     /// live, so a retry is refused until the trader looks at the account.
     unknown: HashMap<String, OrderIntent>,
+    /// Operation keys (modify/cancel/close id) whose answer was lost.
+    unknown_ops: HashSet<String>,
     /// A live account is read-only until 57.7.
     live: bool,
 }
@@ -121,29 +126,29 @@ impl CtraderBroker {
         prefix: &str,
         route: &Route,
         save: Option<SaveTokens>,
-    ) -> Result<Self, String> {
-        let handle = tokio::runtime::Handle::try_current()
-            .map_err(|_| "the cTrader order adapter needs a runtime".to_owned())?;
+    ) -> Result<Self, BrokerError> {
+        let handle = tokio::runtime::Handle::try_current().map_err(|_| {
+            BrokerError::Rejected("the ctrader order adapter needs a runtime".to_owned())
+        })?;
         let mut session = ctrader::authorize(url, credentials, save.clone(), route)
             .await
-            .map_err(|error| message(&error))?;
-        session
-            .load_symbols()
-            .await
-            .map_err(|error| message(&error))?;
-        let trader = trader_of(&mut session)
-            .await
-            .ok_or_else(|| "the venue did not answer 2121 for this account".to_owned())?;
-        let currency = currency_of(&mut session, &trader)
-            .await
-            .ok_or_else(|| "the venue did not name the deposit currency".to_owned())?;
+            .map_err(open_error)?;
+        session.load_symbols().await.map_err(open_error)?;
+        let trader = trader_of(&mut session).await.ok_or_else(|| {
+            BrokerError::Auth("the venue did not answer 2121 for this account".to_owned())
+        })?;
+        let currency = currency_of(&mut session, &trader).await.ok_or_else(|| {
+            BrokerError::Auth("the venue did not name the deposit currency".to_owned())
+        })?;
         // `accountType` defaults to HEDGED in the proto, so only NETTED changes
         // the answer: a netting account has one position per symbol.
         let mode = match trader.get("accountType").and_then(Value::as_i64) {
             Some(proto::NETTED) => AccountingMode::Netting,
             _ => AccountingMode::Hedging,
         };
-        let body = reconcile(&mut session).await?;
+        let body = reconcile(&mut session)
+            .await
+            .map_err(|error| BrokerError::Rejected(error))?;
         let snapshot = snapshot_of(&body, &session.names, prefix);
         let balance = balance_of(&trader, snapshot.margin_used);
         let account = Account {
@@ -165,7 +170,11 @@ impl CtraderBroker {
         let live = session.account.is_live;
         Ok(Self {
             url: url.to_owned(),
-            credentials: credentials.clone(),
+            credentials: Arc::new(StdMutex::new(Credentials {
+                tokens: session.tokens.clone(),
+                expires_at: session.expires_at,
+                ..credentials.clone()
+            })),
             save,
             route: route.clone(),
             handle,
@@ -177,6 +186,7 @@ impl CtraderBroker {
             events: Vec::new(),
             seen: HashMap::new(),
             unknown: HashMap::new(),
+            unknown_ops: HashSet::new(),
             live,
         })
     }
@@ -187,7 +197,7 @@ impl CtraderBroker {
             .rsplit_once(':')
             .map(|(_, name)| name)
             .unwrap_or(symbol)
-            .replace(['/', ' '], "")
+            .replace(['/', ' ', '_', '-'], "")
             .to_ascii_uppercase()
     }
 
@@ -217,9 +227,20 @@ impl CtraderBroker {
     /// per connection: see the module comment. The symbol universe is not
     /// reloaded — `place` reads the handshake's copy.
     async fn connect(&self) -> Result<Session, BrokerError> {
-        ctrader::authorize(&self.url, &self.credentials, self.save.clone(), &self.route)
+        let credentials = self
+            .credentials
+            .lock()
+            .expect("credential lock")
+            .clone();
+        let session = ctrader::authorize(&self.url, &credentials, self.save.clone(), &self.route)
             .await
-            .map_err(refusal)
+            .map_err(refusal)?;
+        {
+            let mut stored = self.credentials.lock().expect("credential lock");
+            stored.tokens = session.tokens.clone();
+            stored.expires_at = session.expires_at;
+        }
+        Ok(session)
     }
 
     /// Run the venue's I/O on the app's runtime. The trait is synchronous, so a
@@ -256,6 +277,24 @@ impl CtraderBroker {
                 .await
                 .map_err(lost)
         })
+    }
+
+    /// Remember an operation whose answer was lost; a retry of the same
+    /// operation is refused until reconciliation.
+    fn begin_op(&mut self, key: &str) -> Result<(), BrokerError> {
+        if self.unknown_ops.contains(key) {
+            return Err(BrokerError::UnknownOutcome(
+                "an earlier attempt of this operation was not answered".to_owned(),
+            ));
+        }
+        self.unknown_ops.insert(key.to_owned());
+        Ok(())
+    }
+
+    fn finish_op(&mut self, key: &str, error: Option<&BrokerError>) {
+        if !matches!(error, Some(BrokerError::UnknownOutcome(_))) {
+            self.unknown_ops.remove(key);
+        }
     }
 
     /// Record a refusal as the broker event the routes and the journal
@@ -483,6 +522,7 @@ impl BrokerAdapter for CtraderBroker {
             // Margin comes from the positions the venue reported; equity is the
             // balance, which is the deposit currency's own number.
             account_metrics: true,
+            read_only: self.live,
         }
     }
 
@@ -643,7 +683,7 @@ impl BrokerAdapter for CtraderBroker {
         );
         self.absorb(key, Some(ack.clone()), opened, unprotected.is_none());
         if let Some(error) = unprotected {
-            return Err(error);
+            return Err(self.noted(key, error));
         }
         Ok(ack)
     }
@@ -664,6 +704,8 @@ impl BrokerAdapter for CtraderBroker {
                     "the amend names no stop and no take".to_owned(),
                 ));
             }
+            let op = format!("modify:{id}");
+            self.begin_op(&op)?;
             let mut body = json!({ "ctidTraderAccountId": ctid, "positionId": numeric });
             let object = body.as_object_mut().expect("object");
             if let Some(stop) = patch.stop {
@@ -678,11 +720,16 @@ impl BrokerAdapter for CtraderBroker {
                 Expect::position(numeric),
             ) {
                 Ok(answer) => answer,
-                Err(error) => return Err(self.noted(id, error)),
+                Err(error) => {
+                    self.finish_op(&op, Some(&error));
+                    return Err(self.noted(&op, error));
+                }
             };
             if let Err(error) = ensure_ok(&answer) {
-                return Err(self.noted(id, error));
+                self.finish_op(&op, Some(&error));
+                return Err(self.noted(&op, error));
             }
+            self.finish_op(&op, None);
             if let Some(row) = self.snapshot.positions.iter_mut().find(|row| row.id == id) {
                 row.stop = patch.stop.or(row.stop);
                 row.take = patch.take.or(row.take);
@@ -734,13 +781,20 @@ impl BrokerAdapter for CtraderBroker {
         if let Some(take) = patch.take {
             object.insert("takeProfit".to_owned(), json!(take));
         }
+        let op = format!("modify:{id}");
+        self.begin_op(&op)?;
         let answer = match self.write_request(payload::AMEND_ORDER, body, Expect::order(numeric)) {
             Ok(answer) => answer,
-            Err(error) => return Err(self.noted(id, error)),
+            Err(error) => {
+                self.finish_op(&op, Some(&error));
+                return Err(self.noted(&op, error));
+            }
         };
         if let Err(error) = ensure_ok(&answer) {
-            return Err(self.noted(id, error));
+            self.finish_op(&op, Some(&error));
+            return Err(self.noted(&op, error));
         }
+        self.finish_op(&op, None);
         if let Some(row) = self.snapshot.orders.iter_mut().find(|row| row.id == id) {
             row.price = patch.price.or(row.price);
             row.stop = patch.stop.or(row.stop);
@@ -766,14 +820,21 @@ impl BrokerAdapter for CtraderBroker {
         if row.status != OrderStatus::Working {
             return Err(BrokerError::Rejected(format!("order {id} is not working")));
         }
+        let op = format!("cancel:{id}");
+        self.begin_op(&op)?;
         let body = json!({ "ctidTraderAccountId": self.ctid(), "orderId": numeric });
         let answer = match self.write_request(payload::CANCEL_ORDER, body, Expect::order(numeric)) {
             Ok(answer) => answer,
-            Err(error) => return Err(self.noted(id, error)),
+            Err(error) => {
+                self.finish_op(&op, Some(&error));
+                return Err(self.noted(&op, error));
+            }
         };
         if let Err(error) = ensure_ok(&answer) {
-            return Err(self.noted(id, error));
+            self.finish_op(&op, Some(&error));
+            return Err(self.noted(&op, error));
         }
+        self.finish_op(&op, None);
         let order = answer.get("order").unwrap_or(&Value::Null);
         let ts = {
             let at = seconds(order.get("utcLastUpdateTimestamp"));
@@ -807,6 +868,9 @@ impl BrokerAdapter for CtraderBroker {
             .find(|row| row.id == part.position_id)
             .cloned()
             .ok_or(BrokerError::UnknownOrder)?;
+        if !part.lots.is_finite() || part.lots <= 0.0 {
+            return Err(BrokerError::Rejected("`lots` must be positive".to_owned()));
+        }
         if part.lots > open.lots + 1e-9 {
             return Err(BrokerError::TooLarge);
         }
@@ -820,6 +884,8 @@ impl BrokerAdapter for CtraderBroker {
                     Self::venue_symbol(&open.symbol)
                 ))
             })?;
+        let op = format!("close:{}", part.position_id);
+        self.begin_op(&op)?;
         let body = json!({
             "ctidTraderAccountId": self.ctid(),
             "positionId": numeric,
@@ -831,11 +897,16 @@ impl BrokerAdapter for CtraderBroker {
             Expect::position(numeric),
         ) {
             Ok(answer) => answer,
-            Err(error) => return Err(self.noted(&part.position_id, error)),
+            Err(error) => {
+                self.finish_op(&op, Some(&error));
+                return Err(self.noted(&op, error));
+            }
         };
         if let Err(error) = ensure_ok(&answer) {
-            return Err(self.noted(&part.position_id, error));
+            self.finish_op(&op, Some(&error));
+            return Err(self.noted(&op, error));
         }
+        self.finish_op(&op, None);
         let deal = answer.get("deal").unwrap_or(&Value::Null);
         let filled = match deal.get("filledVolume").and_then(Value::as_i64) {
             Some(volume) => lots_of(volume, info.lot_size)?.min(open.lots),
@@ -892,6 +963,24 @@ impl BrokerAdapter for CtraderBroker {
 
     fn events(&mut self) -> Vec<BrokerEvent> {
         std::mem::take(&mut self.events)
+    }
+
+    fn sync(&mut self, account: &str) -> Result<(), BrokerError> {
+        self.own(account)?;
+        let outcome = self.run(async {
+            let mut session = self.connect().await?;
+            let body = reconcile(&mut session)
+                .await
+                .map_err(|error| BrokerError::Rejected(error))?;
+            let trader = trader_of(&mut session).await;
+            Ok((body, trader))
+        });
+        let (body, trader) = outcome?;
+        self.snapshot = snapshot_of(&body, &self.symbols, "ctrader:");
+        if let Some(trader) = trader {
+            self.balance = balance_of(&trader, self.snapshot.margin_used);
+        }
+        Ok(())
     }
 
     fn on_tick(&mut self, _symbol: &str, _bid: f64, _ask: f64) {
@@ -1270,7 +1359,18 @@ fn priced(price: Option<f64>, what: &str) -> f64 {
 /// A refusal on the wire as the trait's error. The text is the venue's own
 /// code and description, never a credential.
 fn refusal(error: Error) -> BrokerError {
-    BrokerError::Rejected(message(&error))
+    match error {
+        Error::BadCredential(_) | Error::Reauthorize(_) | Error::NoAccount(_) => {
+            BrokerError::Auth(message(&error))
+        }
+        other => BrokerError::Rejected(message(&other)),
+    }
+}
+
+/// Opening the adapter is a handshake, not an order: an auth failure must map
+/// to the route's `broker_auth`, not a generic bad request.
+fn open_error(error: Error) -> BrokerError {
+    refusal(error)
 }
 
 /// The request went out and its answer did not come back. Only the venue's own
