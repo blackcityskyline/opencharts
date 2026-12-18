@@ -1,19 +1,24 @@
 import { render, renderHook, waitFor } from "@testing-library/react";
+import { HistogramSeries } from "lightweight-charts";
 import type { CandlestickData, IChartApi, ISeriesApi, Time } from "lightweight-charts";
 import { createRef } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import fixture from "../../server/fixtures/sdk/btcusdt-5m.json";
 import emaCrossSource from "../../examples/sdk/ema-cross.js?raw";
 import fvgSource from "../../examples/sdk/fvg.js?raw";
+import { builtinSeedSource } from "../lib/indicator-plugins/builtin-sources.ts";
 import { createInstance } from "../lib/indicator-plugins/instances.ts";
 import { findIndicator } from "../lib/indicator-plugins/registry.ts";
 import {
   SDK_SCRIPT_ID,
+  applyScriptVersion,
+  builtinScriptId,
   readScripts,
   runScript,
   saveScript,
   scriptError,
   scriptOutput,
+  scriptVersions,
   setScriptExecutor,
   type ScriptExecutor,
 } from "../lib/indicator-plugins/sdk-scripts.ts";
@@ -92,6 +97,7 @@ function fakeChart() {
   makePane(candles);
 
   const created: Array<{
+    definition: unknown;
     options: Record<string, unknown>;
     paneIndex: number;
     setData: ReturnType<typeof vi.fn>;
@@ -99,8 +105,9 @@ function fakeChart() {
     removePriceLine: ReturnType<typeof vi.fn>;
   }> = [];
   const chart = {
-    addSeries: vi.fn((_definition: unknown, options: unknown, paneIndex = 0) => {
+    addSeries: vi.fn((definition: unknown, options: unknown, paneIndex = 0) => {
       const api = {
+        definition,
         options: (options ?? {}) as Record<string, unknown>,
         paneIndex,
         setData: vi.fn(),
@@ -315,6 +322,68 @@ describe("sdk scripts as indicators", () => {
     await waitFor(() => expect(created).toHaveLength(2));
     expect(created.every((series) => (series.setData.mock.calls.at(-1)?.[0] as unknown[]).length > 0)).toBe(true);
     expect(scriptError("applied-script")).toBeNull();
+  });
+
+  it("does not let a broken legacy edit take over the built-in chart", async () => {
+    localStorage.setItem(
+      "oc_indicator_source_revisions",
+      JSON.stringify({
+        SMA: [{ at: 1000, text: "(candles) => ({ series: [] })" }],
+      }),
+    );
+    const instance = {
+      ...createInstance("SMA")!,
+      source: "(candles) => ({ series: [] })",
+    };
+    const { created } = mount([instance]);
+    await waitFor(() => expect(created).toHaveLength(1));
+    expect(created[0]!.options.color).toBe("#f0b90b");
+    expect(scriptError(instance.uid)).toBeNull();
+    expect(
+      readScripts().find((item) => item.id === builtinScriptId("SMA"))?.appliedVersion,
+    ).toBeUndefined();
+  });
+
+  it("applies a migrated legacy edit only after the sandbox compiles it", async () => {
+    const valid =
+      'indicator({ id: "SMA", name: "Migrated", overlay: true, plots: { sma: { kind: "line", color: "#123456" } }, setup(c) { return { line: c.ta.sma(c.close, 5) }; }, bar(c, s) { c.plot("sma", s.line.at(0)); } });';
+    localStorage.setItem(
+      "oc_indicator_source_revisions",
+      JSON.stringify({
+        SMA: [
+          { at: 1000, text: "(candles) => old" },
+          { at: 2000, text: valid },
+        ],
+      }),
+    );
+    const instance = createInstance("SMA")!;
+    const { created } = mount([instance]);
+    await waitFor(() =>
+      expect(
+        readScripts().find((item) => item.id === builtinScriptId("SMA"))?.appliedVersion,
+      ).toBe(2),
+    );
+    expect(scriptVersions(builtinScriptId("SMA")).map((v) => v.source)).toContain(valid);
+    await waitFor(() => expect(created.at(-1)?.options.color).toBe("#123456"));
+  });
+
+  it("keeps declared plot kinds and seed colours for an edited built-in", async () => {
+    const plugin = findIndicator("MACD")!;
+    const seed = builtinSeedSource(plugin);
+    saveScript({ id: builtinScriptId("MACD"), name: "MACD", source: seed });
+    applyScriptVersion(builtinScriptId("MACD"), 1);
+    const instance = createInstance("MACD")!;
+    const { created } = mount([instance]);
+    await waitFor(() => expect(created).toHaveLength(3));
+    const histogram = created.find((series) => series.definition === HistogramSeries);
+    const macdLine = created.find((series) => series.options.color === "#2196f3");
+    const signalLine = created.find((series) => series.options.color === "#ff9800");
+    expect(histogram).toBeDefined();
+    expect(macdLine).toBeDefined();
+    expect(signalLine).toBeDefined();
+    const points = histogram!.setData.mock.calls.at(-1)?.[0] as Array<{ color?: string }>;
+    expect(points.some((point) => point.color === "#26a69a99")).toBe(true);
+    expect(points.some((point) => point.color === "#ef535099")).toBe(true);
   });
 
   it("registers the script plugin so it reaches the indicator menu", () => {

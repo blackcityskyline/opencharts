@@ -70,6 +70,31 @@ describe("declaration validation", () => {
   });
 });
 
+describe("markers", () => {
+  it("lets c.mark target an explicit bar time", () => {
+    const script = loadScript(`
+      indicator({
+        id: "test.mark",
+        name: "Mark",
+        plots: {},
+        bar(c) {
+          c.mark({ shape: "circle", position: "aboveBar", color: "#fff" });
+          if (c.i === 2) {
+            c.mark({ time: c.time - 600, shape: "arrowUp", position: "belowBar", color: "#0f0" });
+          }
+        },
+      });
+    `);
+    const candles = synthetic(4);
+    const result = new Runner(script).run(candles);
+    expect(result.ok).toBe(true);
+    expect(result.markers.filter((m) => m.shape === "circle").map((m) => m.time)).toEqual(
+      candles.map((c) => c.time),
+    );
+    expect(result.markers.find((m) => m.shape === "arrowUp")?.time).toBe(candles[0]!.time);
+  });
+});
+
 describe("limits and errors are values", () => {
   it("stops a script that loops forever through the API", () => {
     const script: ScriptDeclaration = {

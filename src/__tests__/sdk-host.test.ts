@@ -59,6 +59,18 @@ describe("the wire format is validated before anything runs", () => {
 });
 
 describe("a run is one message and one result, never an exception", () => {
+  it("carries declared plot metadata back to the page", () => {
+    const reply = run(
+      `indicator({ id: "e2e", name: "E2E", plots: { hist: { kind: "histogram", color: "#26a69a", width: 2 } }, bar(c) { c.plot("hist", 1); } });`,
+    );
+    const result = reply.result as unknown as { plotDeclarations?: Record<string, unknown> };
+    expect(result.plotDeclarations).toEqual({
+      hist: { kind: "histogram", color: "#26a69a", width: 2 },
+    });
+    const bad = { ...reply.result, plotDeclarations: { hist: { kind: "candles" } } };
+    expect(isScriptResult(bad)).toBe(false);
+  });
+
   it("returns the script's plots", () => {
     const reply = run(
       script(
