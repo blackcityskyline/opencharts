@@ -60,22 +60,33 @@ step and do only what is missing; the list of steps in order; an explicit list o
 `git push origin main` and `git log origin/main --oneline -8` at the end. Backup before any deploy that carries a migration is the
 owner's step.
 
-## State at handoff (updated 2026-12-17, evening)
+## State at handoff (updated 2026-12-18, morning)
 
-- `main` at 835b366. The agent finished 70.16 to 70.18, the 70.6 and 70.7 sweeps (reports `docs/reviews/batch-c-feeds.md`,
-  `batch-d-alerts.md`) and 71.1 to 71.3. The planner checked the commits on `origin/main` and read the diffs of 70.16 to 70.18
-  and the fix of `pick_account`; the gate was not rerun by the planner.
-- Planner review found four things the agent's reviewers missed; they are steps 70.19 (journal partial exit valued wrong, -4000
-  instead of -6500, from `e060380`), 70.20 (converter freshness, closed cross trade end to end, `modify` checks), 70.21
-  (`pick_account` fallback across environments) and 70.22 (red test in its own commit, report lines for every step).
-- Not yet reviewed by the planner: `f03fcb6` (cTrader orders), `d1b5a8c` (reconcile), `47c6617` (user scoping), the secret rekey
-  and the frontend commits of 3a8fae9 to c5d0494. The first review attempt by subagents hit the usage limit.
-- Open next after 70.19 to 70.22: 70.8 to 70.15, 57.4 onward, the test round, 69.12 and later. Owner decisions still open: trusted
-  TLS, the final 15 themes (61.9), the Databento key and card, archive depth, the six Journal questions in `WORKSPACE.md`,
-  multi-user (69.10), the `admin` token scope, whether tests should be written by a separate subagent for money steps.
-- Model of the agent: DeepSeek V4.1 Flash (versions 1017 and 1214, by usage limit) for the last block; Muse Ember 1.1 before.
-  A Flash agent put the fix and its test in one commit and left 71.x out of its report: the prompt must ask for both explicitly.
-- Known weak spots to read first in the sweep: the "open" rows of `docs/reviews/*.md`.
-- Test round (owner's manual check, the planner writes the checklist): layouts and drawings across cells, settings across devices,
-  login and the PIN, a paper account from open to archive, one demo order from the terminal to cTrader (also shows whether
-  cTrader sends zero commission and swap or leaves the fields out, see 70.17), one issue through the bug form.
+- `main` at 376edc9 (plus the ticks of 0fb7e7c). The agent finished 70.16 to 70.22 and 71.1 to 71.3; the planner checked the
+  hashes on `origin/main` and read the diffs of 70.16 to 70.21. The gate was not rerun by the planner.
+- The plan branch `plan/section-70-fixes` is ahead of `main` by the planner's later work and must be merged by the agent at the
+  start of its next block: section 72 (broker gateway, cTrader first), section 73 (indicator studio), step 70.23 (leftovers of
+  70.20), `docs/design/BROKER_GATEWAY.md`, `docs/design/COPY_TRADING.md`, `docs/PROVIDERS.md` (what is built and the full planned
+  set of providers) and `docs/TEST_ROUND_DATA_SOURCES.md` (the owner's manual check of source management).
+- Found by the planner and not by the agent's reviewers: the journal partial-exit value (70.19, fixed), converter freshness
+  (70.20, fixed), the `pick_account` fallback (70.21, fixed), the draft risk currency and the freshness limit setting (70.23,
+  open), `CtraderBroker` not reachable from the trading routes (72.1, open), an in-page `new Function` for edited indicator source
+  (73.5, open).
+- Open next, in the order the planner suggests: 70.23, 73.5, 73.1, 73.2, 72.1, 72.2, then the rest of the sweep 70.8 to 70.15.
+  Not started and not to be started by the agent before the planner says so: 57.4 and later, 61.9, 67.4, 67.5, 58 to 60, 62 to
+  65.2 and later, 69.10, 71.4.
+- Planner review still owed: the last 50 commits were read only in part. Read: the small fix commits (40809a6, d4c0e2a, f5e4d00,
+  524d717, e060380, 254e80f, 2ea47e0, af7d647, 9f7b149, 7a157a5). Not read: f03fcb6 (cTrader orders), d1b5a8c (reconcile),
+  47c6617 (user scoping), faddecf and c9cdf9f (secret rekey), the frontend commits 3a8fae9 to c5d0494.
+- Owner decisions still open: trusted TLS, the final 15 themes (61.9), the Databento key and card, archive depth, the six Journal
+  questions in `WORKSPACE.md`, multi-user (69.10), the `admin` token scope, the MT5 terminal host (72.4), the Dukascopy and
+  Databento terms (`PROVIDERS.md` section 5).
+- Owner's priorities (2026-12-18): cTrader first, the other platforms after; MT5 prepared in the architecture through one gateway
+  protocol, the terminal host is a setting; the current build focus is chart tools (indicator studio included), paper trading,
+  journaling and the lab core; CME futures later.
+- Agent: DeepSeek V4.1 Flash (versions 1017 and 1214, by usage limit). It now keeps the red test in its own commit and reports every
+  step; keep asking for both in the prompt.
+- Test round (owner's manual check, the planner writes the checklist): `TEST_ROUND_DATA_SOURCES.md` is the first; next layouts and
+  drawings across cells, settings across devices, login and the PIN, a paper account from open to archive, one demo order from the
+  terminal to cTrader (after 72.1; it also shows whether cTrader sends zero commission and swap or leaves the fields out, see 70.17),
+  one issue through the bug form.
