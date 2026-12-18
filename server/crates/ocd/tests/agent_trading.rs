@@ -8,6 +8,7 @@ use axum::{
     http::{header, Method, Request, StatusCode},
     response::Response,
 };
+use oc_core::broker::{BrokerAdapter, OrderStatus};
 use oc_core::journal::SymbolSpec;
 use ocd::{db::open_memory, AppState};
 use serde_json::{json, Value};
@@ -365,6 +366,66 @@ async fn draft_risk_is_converted_into_the_account_currency() {
     assert!((money - 126.2601).abs() < 1e-4, "{listed:?}");
     let percent = listed[0]["riskPercent"].as_f64().expect("risk percent");
     assert!((percent - 1.262601).abs() < 1e-5, "{listed:?}");
+}
+
+#[tokio::test]
+async fn listing_a_draft_does_not_fill_a_resting_order() {
+    let state = state().await.with_clock(1_000);
+    let session = login(&state).await;
+    let unlock = pin_and_unlock(&state, &session).await;
+    let account = paper(&state, &session).await;
+    quote(&state, "GBPUSD", 1.25, 1.2502);
+
+    // A resting buy limit on the converter, below the market.
+    let mut place = request(
+        Method::POST,
+        "/api/trading/orders",
+        Some(json!({
+            "idempotencyKey": "resting-gbp",
+            "symbol": "GBPUSD",
+            "side": "buy",
+            "kind": "limit",
+            "lots": 0.1,
+            "price": 1.20
+        })),
+        Some(&session),
+    );
+    place
+        .headers_mut()
+        .insert("x-ocd-account", account.parse().expect("account header"));
+    let response = call(&state, place).await;
+    let status = response.status();
+    let placed = body(response).await;
+    assert_eq!(status, StatusCode::OK, "{placed}");
+
+    let propose = agent(&state, &session, &unlock, &account, "propose", json!({})).await;
+    quote(&state, "EURGBP", 0.8600, 0.8602);
+    let mut cross = order(&account, 0.1);
+    cross["symbol"] = json!("EURGBP");
+    cross["stop"] = json!(0.8500);
+    let draft = tool(&state, &propose, "order_propose", cross).await;
+    assert!(!failed(&draft), "{draft}");
+
+    // The converter tick now trades through the resting limit. Reading the
+    // draft list is a read: it must not fill or book anything.
+    quote(&state, "GBPUSD", 1.10, 1.1002);
+    let listed = drags(&state, &session).await;
+    assert_eq!(listed.len(), 1, "{listed:?}");
+
+    let store = ocd::broker::BrokerStore::new(state.pool.clone());
+    let cell = state
+        .paper()
+        .broker(&store, &account)
+        .await
+        .expect("paper broker");
+    let broker = cell.lock().await;
+    let orders = broker.orders(&account);
+    assert_eq!(orders.len(), 1, "{orders:?}");
+    assert_eq!(
+        orders[0].status,
+        OrderStatus::Working,
+        "GET /api/trading/drafts filled the resting order"
+    );
 }
 
 #[tokio::test]
