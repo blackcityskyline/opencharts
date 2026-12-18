@@ -98,9 +98,11 @@ impl BrokerAdapter for NoPartial {
 #[test]
 fn hedging_paper_broker_keeps_the_contract() {
     let mut broker = PaperBroker::hedging("demo", "Demo", 10_000.0);
+    assert!(PaperBroker::hedging("demo", "Demo", 10_000.0).capabilities().partial_close);
     broker_contract::exercise(
         &mut broker,
         "EURUSD",
+        true,
         |broker| broker.simulate_unknown_next(),
         |broker| broker.simulate_disconnect("socket closed"),
     );
@@ -109,9 +111,11 @@ fn hedging_paper_broker_keeps_the_contract() {
 #[test]
 fn netting_paper_broker_keeps_the_contract() {
     let mut broker = PaperBroker::netting("demo", "Demo", 10_000.0);
+    assert!(broker.capabilities().partial_close);
     broker_contract::exercise(
         &mut broker,
         "EURUSD",
+        true,
         |broker| broker.simulate_unknown_next(),
         |broker| broker.simulate_disconnect("socket closed"),
     );
@@ -125,6 +129,7 @@ fn a_broker_without_partial_close_keeps_the_contract() {
     broker_contract::exercise(
         &mut broker,
         "EURUSD",
+        false,
         |broker| broker.inner.simulate_unknown_next(),
         |broker| broker.inner.simulate_disconnect("socket closed"),
     );
@@ -165,6 +170,7 @@ fn intent(kind: OrderType, side: Side, lots: f64) -> OrderIntent {
 #[test]
 fn paper_broker_fills_on_the_tick_and_rests_a_limit() {
     let mut broker = PaperBroker::hedging("demo", "Demo", 10_000.0);
+    assert!(broker.capabilities().partial_close);
     assert_eq!(
         broker.balance("demo").expect("balance").balance,
         10_000.0
@@ -186,6 +192,15 @@ fn paper_broker_fills_on_the_tick_and_rests_a_limit() {
         })
         .expect("a fill event");
     assert_eq!(fill, 1.1002, "a buy pays the ask");
+    assert!(matches!(events[0], BrokerEvent::Filled { .. }), "the fill is the first event");
+
+    let replay = broker
+        .place("demo", &intent(OrderType::Market, Side::Buy, 1.0), "key-1")
+        .expect("a replay is an answer");
+    assert_eq!(replay.status, OrderStatus::Filled);
+    assert!(broker.events().is_empty(), "a replay emits nothing");
+    assert_eq!(broker.orders("demo").len(), 1);
+    assert_eq!(broker.positions("demo")[0].lots, 1.0);
 
     let limit = OrderIntent {
         price: Some(1.0990),

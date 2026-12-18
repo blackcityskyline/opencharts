@@ -731,10 +731,22 @@ async fn resolve(
     account: &str,
     unlock: Option<&str>,
 ) -> (StatusCode, Value) {
+    resolve_with_body(state, session, id, action, account, unlock, None).await
+}
+
+async fn resolve_with_body(
+    state: &AppState,
+    session: &str,
+    id: &str,
+    action: &str,
+    account: &str,
+    unlock: Option<&str>,
+    payload: Option<Value>,
+) -> (StatusCode, Value) {
     let mut req = request(
         Method::POST,
         &format!("/api/trading/drafts/{id}/{action}"),
-        None,
+        payload,
         Some(session),
     );
     req.headers_mut()
@@ -1048,4 +1060,131 @@ async fn the_kill_switch_stops_an_auto_agent() {
     .await
     .expect("audit rows");
     assert!(rows >= 1, "the refusal is audited");
+}
+
+
+/// 72.2 reviewer: only the human owner may confirm past an unknown order.
+/// An agent token on `/api` and MCP `order_execute` cannot self-confirm, the
+/// owner's unconfirmed draft stays open, and `confirmUnknown` places it.
+#[tokio::test]
+async fn an_agent_cannot_confirm_an_unknown_order_but_the_owner_can() {
+    use oc_core::broker::{OrderIntent, OrderType, Side};
+
+    let state = state().await;
+    let session = login(&state).await;
+    let unlock = pin_and_unlock(&state, &session).await;
+    let account = paper(&state, &session).await;
+    quote(&state, "EURUSD", 1.1000, 1.1002);
+    let auto = agent(&state, &session, &unlock, &account, "auto", json!({})).await;
+
+    // Seed an unknown order in the account's paper book.
+    let store = ocd::broker::BrokerStore::new(state.pool.clone());
+    let cell = state.paper().broker(&store, &account).await.expect("broker");
+    let snapshot = {
+        let mut broker = cell.lock().await;
+        broker.set_time(1_000);
+        broker.on_tick_at("EURUSD", 1.1000, 1.1002, 1_000);
+        broker.simulate_unknown_next();
+        let intent = OrderIntent {
+            symbol: "EURUSD".to_owned(),
+            side: Side::Buy,
+            kind: OrderType::Market,
+            lots: 0.1,
+            price: None,
+            stop: Some(1.09),
+            take: Some(1.11),
+        };
+        let error = broker.place(&account, &intent, "pending-1");
+        assert!(matches!(error, Err(oc_core::broker::BrokerError::UnknownOutcome(_))));
+        broker.clone()
+    };
+    store.save(&account, &snapshot).await.expect("save");
+
+    // A bearer token over /api cannot supply the confirmation.
+    let mut req = request(
+        Method::POST,
+        "/api/trading/orders",
+        Some({
+            let mut body = order(&account, 0.1);
+            body["confirmUnknown"] = json!(true);
+            body
+        }),
+        None,
+    );
+    req.headers_mut().insert(
+        header::AUTHORIZATION,
+        format!("Bearer {auto}").parse().expect("header"),
+    );
+    req.headers_mut()
+        .insert("x-ocd-account", account.parse().expect("header"));
+    let response = call(&state, req).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let refused = body(response).await;
+    assert_eq!(
+        refused["error"]["code"],
+        json!("human_confirmation_required"),
+        "{refused}"
+    );
+
+    // MCP order_execute cannot supply it either.
+    let mut execute = order(&account, 0.1);
+    execute["confirmUnknown"] = json!(true);
+    let refused = tool(&state, &auto, "order_execute", execute).await;
+    assert!(failed(&refused), "{refused}");
+    assert!(
+        reason(&refused).contains("human_confirmation_required"),
+        "{refused}"
+    );
+    assert!(
+        positions(&state, &session, &account).await.is_empty(),
+        "an agent confirmation placed an order while one was unknown"
+    );
+
+    // The owner's draft waits while unconfirmed and stays open on refusal.
+    let confirm_agent = agent(
+        &state,
+        &session,
+        &unlock,
+        &account,
+        "confirm",
+        json!({ "maxOpenLots": 1.0 }),
+    )
+    .await;
+    let draft = tool(&state, &confirm_agent, "order_propose", order(&account, 0.1)).await;
+    assert!(!failed(&draft), "{draft}");
+    let parsed: Value = serde_json::from_str(
+        draft["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text"),
+    )
+    .expect("draft json");
+    let id = parsed["id"].as_str().expect("id").to_owned();
+
+    let (status, refused) =
+        resolve(&state, &session, &id, "confirm", &account, None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"]["code"], json!("unknown_order_pending"), "{refused}");
+    let (draft_state, result): (String, Option<String>) =
+        sqlx::query_as("SELECT state, result_json FROM order_drafts WHERE id = ?")
+            .bind(&id)
+            .fetch_one(&state.pool)
+            .await
+            .expect("draft row");
+    assert_eq!(draft_state, "open", "the refused draft was spent");
+    assert_eq!(result, None, "the refused draft kept an error result");
+    assert!(positions(&state, &session, &account).await.is_empty());
+
+    let (status, confirmed) = resolve_with_body(
+        &state,
+        &session,
+        &id,
+        "confirm",
+        &account,
+        None,
+        Some(json!({ "confirmUnknown": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{confirmed}");
+    assert_eq!(confirmed["executed"], true, "{confirmed}");
+    assert_eq!(positions(&state, &session, &account).await.len(), 1);
 }

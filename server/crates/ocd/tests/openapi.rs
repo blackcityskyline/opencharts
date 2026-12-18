@@ -41,4 +41,10 @@ async fn openapi_is_served_without_a_session() {
         doc["paths"]["/api/symbols"]["get"]["x-ocd-scope"], "read",
         "read routes are tagged with the scope the middleware enforces"
     );
+    assert!(
+        doc["paths"]["/api/trading/drafts/{id}/confirm"]["post"]
+            .get("requestBody")
+            .is_some(),
+        "draft confirm accepts an optional confirmUnknown body"
+    );
 }

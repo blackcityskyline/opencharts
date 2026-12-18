@@ -54,10 +54,14 @@ fn find_position<B: BrokerAdapter>(broker: &B, account: &str, symbol: &str) -> V
 pub fn exercise<B: BrokerAdapter>(
     broker: &mut B,
     symbol: &str,
+    expect_partial_close: bool,
     mut arm_unknown: impl FnMut(&mut B),
     mut disconnect: impl FnMut(&mut B),
 ) {
     let capabilities = broker.capabilities();
+    if expect_partial_close {
+        assert!(capabilities.partial_close);
+    }
     assert!(capabilities.modify_sl_tp);
     assert!(capabilities.account_metrics);
 
@@ -370,4 +374,52 @@ pub fn exercise<B: BrokerAdapter>(
         event,
         BrokerEvent::Filled { lots, .. } if (*lots - 0.25).abs() < 1e-9
     )));
+
+    // A second unanswered place that the venue did hold is adopted by its key:
+    // the unknown row becomes a known order, the position appears, and the key
+    // replays the adopted answer instead of sending another order.
+    let lots_before: f64 = broker.positions(&account).iter().map(|row| row.lots).sum();
+    broker.events();
+    arm_unknown(broker);
+    let unknown = broker.place(
+        &account,
+        &market_intent(symbol, Side::Buy, 0.25),
+        "unknown-2",
+    );
+    assert!(matches!(unknown, Err(BrokerError::UnknownOutcome(_))), "{unknown:?}");
+    broker
+        .orders(&account)
+        .into_iter()
+        .find(|order| order.idempotency_key == "unknown-2" && order.status == OrderStatus::Unknown)
+        .expect("the second unknown order is listed");
+    broker
+        .resolve_unknown(&account, "unknown-2", UnknownResolution::Adopted)
+        .expect("adopt the unknown order");
+    assert!(
+        broker
+            .orders(&account)
+            .iter()
+            .all(|order| !(order.idempotency_key == "unknown-2" && order.status == OrderStatus::Unknown)),
+        "the adopted order is no longer unknown"
+    );
+    let lots_after: f64 = broker.positions(&account).iter().map(|row| row.lots).sum();
+    assert!(
+        (lots_after - lots_before - 0.25).abs() < 1e-9,
+        "adopting opened the missing position: before {lots_before}, after {lots_after}"
+    );
+    let events = broker.events();
+    assert!(
+        events.iter().any(|event| matches!(event, BrokerEvent::Filled { .. })),
+        "adopting a filled order emits its fill: {events:?}"
+    );
+    let replay = broker
+        .place(
+            &account,
+            &market_intent(symbol, Side::Buy, 0.25),
+            "unknown-2",
+        )
+        .expect("the adopted key replays its answer");
+    assert_eq!(replay.status, OrderStatus::Filled);
+    let lots_replayed: f64 = broker.positions(&account).iter().map(|row| row.lots).sum();
+    assert!((lots_replayed - lots_after).abs() < 1e-9, "a replay placed another order");
 }

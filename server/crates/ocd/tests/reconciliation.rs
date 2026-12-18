@@ -516,3 +516,32 @@ async fn adopting_a_position_the_ledger_already_closed_is_refused() {
         .expect("count");
     assert_eq!(trades.0, 1, "a second trade was written");
 }
+
+
+/// 72.2 reviewer: `ignore` cannot close an unknown order. The trader must
+/// adopt or close it as not delivered; the refusal leaves the row open.
+#[tokio::test]
+async fn an_unknown_order_cannot_be_ignored() {
+    let state = state().await;
+    let session = login(&state).await;
+    let account = paper_account(&state, &session).await;
+    sqlx::query(
+        "INSERT INTO reconciliations (id, account_id, kind, subject, symbol, side, lots, \
+         opened_at, detail, seen_at) VALUES ('u1', ?, 'unknown_order', 'unknown-key', \
+         'EURUSD', 'buy', 0.1, 1, 'unknown outcome', 1)",
+    )
+    .bind(&account)
+    .execute(&state.pool)
+    .await
+    .expect("difference");
+    let response = resolve(&state, &session, &account, "u1", "ignore").await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body(response).await["error"]["code"], json!("bad_choice"));
+    let row: (Option<String>,) =
+        sqlx::query_as("SELECT choice FROM reconciliations WHERE id = 'u1'")
+            .fetch_one(&state.pool)
+            .await
+            .expect("row");
+    assert_eq!(row.0, None, "the unknown order was silently ignored");
+    assert_eq!(differences(&state, &session, &account).await.len(), 1);
+}

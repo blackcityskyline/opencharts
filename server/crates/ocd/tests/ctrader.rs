@@ -462,6 +462,8 @@ struct Fake {
     deliver_dropped: Arc<Mutex<bool>>,
     /// Drop the answer to an amend/cancel/close after taking the request.
     drop_modify: Arc<Mutex<bool>>,
+    /// Answer reconcile (`2124`) with a platform error.
+    fail_reconcile: Arc<Mutex<bool>>,
     drop_cancel: Arc<Mutex<bool>>,
     drop_close: Arc<Mutex<bool>>,
     /// Refuse `2110`, so a filled position keeps no stop and no take.
@@ -493,15 +495,16 @@ impl Fake {
             drop_order: Arc::default(),
             deliver_dropped: Arc::default(),
             drop_modify: Arc::default(),
+            fail_reconcile: Arc::default(),
             drop_cancel: Arc::default(),
             drop_close: Arc::default(),
             refuse_protection: Arc::default(),
             stranger: Arc::default(),
             close_costs: Arc::new(Mutex::new((Some(-200), Some(0)))),
             stateful: false,
-            // The legacy fake keeps a seed position and adds each fill as a
-            // separate one, which is hedged accounting.
-            book: Arc::new(Mutex::new(Book::new(0))),
+            // The legacy fake reports the venue default for the fixed fixture:
+            // a netted account (ProtoOATrader.accountType = 1).
+            book: Arc::new(Mutex::new(Book::new(1))),
         }
     }
 
@@ -558,6 +561,10 @@ impl Fake {
 
     fn drop_next_modify(&self) {
         *self.drop_modify.lock().expect("drop") = true;
+    }
+
+    fn fail_reconcile(&self) {
+        *self.fail_reconcile.lock().expect("reconcile") = true;
     }
 
     fn drop_next_cancel(&self) {
@@ -775,6 +782,13 @@ async fn converse(mut socket: WebSocket, fake: Fake) {
                 }),
             ),
             2112 => (2113, json!({ "asset": [{ "assetId": 1, "name": "USD" }] })),
+            2124 if *fake.fail_reconcile.lock().expect("reconcile") => (
+                2142,
+                json!({
+                    "errorCode": "CH_ACCESS_TOKEN_INVALID",
+                    "description": "reconcile unavailable"
+                }),
+            ),
             2124 if fake.stateful => (
                 2125,
                 fake.book.lock().expect("book").snapshot(),
@@ -2448,7 +2462,7 @@ async fn the_order_session_opens_with_the_account_its_balance_and_one_reconcile(
     assert_eq!(balance.free_margin, 987.5);
     assert_eq!(
         adapter.capabilities().mode,
-        oc_core::broker::AccountingMode::Hedging
+        oc_core::broker::AccountingMode::Netting
     );
     assert!(adapter.capabilities().partial_close);
     assert!(adapter.capabilities().modify_sl_tp);
@@ -3344,6 +3358,10 @@ async fn unlock_trading(state: &AppState, session: &str) -> String {
     )
     .await;
     assert_eq!(set.status(), StatusCode::OK, "{}", text(set).await);
+    unlock_existing(state, session).await
+}
+
+async fn unlock_existing(state: &AppState, session: &str) -> String {
     let opened = call(
         state,
         request(
@@ -3976,10 +3994,18 @@ async fn the_shared_contract_suite_runs_against_ctrader_hedging_and_netting() {
         let arming = fake.clone();
         tokio::task::spawn_blocking(move || {
             let mut guard = broker.lock().expect("broker");
+            let mut armed = 0;
             broker_contract::exercise(
                 &mut *guard,
                 "ctrader:EURUSD",
-                move |_| arming.drop_next_order(),
+                true,
+                move |_| {
+                    armed += 1;
+                    arming.drop_next_order();
+                    if armed == 2 {
+                        arming.deliver_dropped();
+                    }
+                },
                 |adapter| adapter.simulate_disconnect("socket closed"),
             );
         })
@@ -4286,4 +4312,382 @@ async fn reconciliation_adopts_an_unknown_order_the_venue_actually_holds() {
         .expect("orders")
         .iter()
         .all(|row| row["status"] != json!("unknown")), "{orders}");
+}
+
+
+/// 72.2 reviewer: a lost protection amend after the venue accepted the order
+/// does not turn a known fill into an unknown order; the position is naked,
+/// the key is remembered, and a retry answers the ack without another order.
+#[tokio::test]
+async fn a_lost_protection_amend_keeps_the_order_known_and_retries_without_a_duplicate() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    fake.drop_next_modify();
+    let broker = adapter(&url, ACCESS, false).await;
+    let intent = order_intent(OrderType::Market, None);
+    let error = {
+        let intent = intent.clone();
+        on_wire(&broker, move |adapter| {
+            adapter.place("4242", &intent, "key-lost-protect")
+        })
+        .await
+    }
+    .expect_err("the protection answer was lost");
+    match error {
+        BrokerError::Rejected(reason) => {
+            assert!(reason.to_lowercase().contains("protect"), "{reason}")
+        }
+        other => panic!("known fill reported as {other:?}"),
+    }
+    assert_eq!(fake.order_bodies(2106).len(), 1, "the order was sent once");
+    assert_eq!(fake.order_bodies(2110).len(), 1, "the amend was attempted once");
+    {
+        let adapter = broker.lock().expect("broker");
+        let position = adapter
+            .positions("4242")
+            .into_iter()
+            .find(|row| row.id == "9100")
+            .expect("the fill position");
+        assert_eq!(position.stop, None, "the book claims a stop it never got");
+        assert_eq!(position.take, None);
+        assert!(
+            adapter
+                .orders("4242")
+                .iter()
+                .all(|row| row.idempotency_key != "key-lost-protect"
+                    || row.status != OrderStatus::Unknown),
+            "a known order is not listed as unknown"
+        );
+    }
+    let again = {
+        let intent = intent.clone();
+        on_wire(&broker, move |adapter| {
+            adapter.place("4242", &intent, "key-lost-protect")
+        })
+        .await
+    }
+    .expect("the known key replays its ack");
+    assert_eq!(again.status, OrderStatus::Filled);
+    assert_eq!(fake.order_bodies(2106).len(), 1, "a retry placed a second order");
+    assert_eq!(fake.order_bodies(2110).len(), 1, "a retry amended protection again");
+    let _ = intent;
+}
+
+/// 72.2 reviewer: the reconciliation scan refreshes a venue adapter before
+/// comparing, so a position added at the venue appears on the next scan.
+#[tokio::test]
+async fn reconciliation_refreshes_a_venue_adapter_before_comparing() {
+    let (fake, url) = Fake::start_stateful(ACCESS, 1).await;
+    let (state, _store) = state().await;
+    state.set_ctrader_url(&url);
+    let session = login(&state).await;
+    let unlock = unlock_trading(&state, &session).await;
+    let account = create_trading(&state, &session, credential(ACCESS), "demo").await;
+    // Open the adapter with an empty venue book.
+    let (status, _) = trading_json(
+        &state,
+        Method::GET,
+        &format!("/api/trading/accounts/{account}/orders"),
+        None,
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    // The venue gains a position behind the adapter's back.
+    fake.book.lock().expect("book").positions.push(BookPosition {
+        id: 9300,
+        symbol_id: 1,
+        side: 1,
+        volume: 2500000,
+        price: 1.1,
+        stop: None,
+        take: None,
+        opened_ms: 1_700_000_000_000,
+        client_order_id: Some("manual-9300".to_owned()),
+    });
+    assert_eq!(ocd::reconcile::scan(&state).await.expect("scan"), 1);
+    let (_, listed) = trading_json(
+        &state,
+        Method::GET,
+        "/api/trading/reconciliation",
+        None,
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    let differences = listed["differences"].as_array().expect("differences");
+    assert!(
+        differences
+            .iter()
+            .any(|row| row["kind"] == json!("position_not_in_ledger") && row["subject"] == json!("9300")),
+        "the refreshed position is listed: {listed}"
+    );
+}
+
+/// 72.2 reviewer: a failed venue refresh skips that account and keeps its
+/// unresolved unknown orders instead of deleting their rows.
+#[tokio::test]
+async fn a_failed_refresh_keeps_unresolved_unknown_rows() {
+    let (fake, url) = Fake::start_stateful(ACCESS, 1).await;
+    let (state, _store) = state().await;
+    state.set_ctrader_url(&url);
+    let session = login(&state).await;
+    let unlock = unlock_trading(&state, &session).await;
+    let account = create_trading(&state, &session, credential(ACCESS), "demo").await;
+    fake.drop_next_order();
+    let (status, body) = trading_json(
+        &state,
+        Method::POST,
+        "/api/trading/orders",
+        Some(trade_body("unknown-sync-fail", "ctrader:EURUSD", 0.2)),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("unknown_outcome"), "{body}");
+    assert!(ocd::reconcile::scan(&state).await.expect("scan") >= 1);
+    fake.fail_reconcile();
+    let _ = ocd::reconcile::scan(&state).await.expect("scan failed");
+    let (_, listed) = trading_json(
+        &state,
+        Method::GET,
+        "/api/trading/reconciliation",
+        None,
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert!(
+        listed["differences"]
+            .as_array()
+            .expect("differences")
+            .iter()
+            .any(|row| row["kind"] == json!("unknown_order") && row["subject"] == json!("unknown-sync-fail")),
+        "a failed refresh deleted the unknown row: {listed}"
+    );
+}
+
+async fn file_state(path: &std::path::Path) -> AppState {
+    let pools = db::open(path).await.expect("db");
+    let store = Arc::new(SecretStore::for_tests([9_u8; 32], pools.write.clone()));
+    AppState::new(pools.write, "secret").with_secrets(Some(store))
+}
+
+/// 72.2 reviewer: unresolved unknown orders survive an adapter restart, both a
+/// delivered order that can be adopted and one that can be closed as undelivered.
+#[tokio::test]
+async fn unresolved_unknown_orders_survive_a_restart() {
+    let (fake, url) = Fake::start_stateful(ACCESS, 1).await;
+    let path = std::env::temp_dir().join(format!(
+        "ocd-ctrader-restart-{}-{}.db",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    let state = file_state(&path).await;
+    state.set_ctrader_url(&url);
+    let session = login(&state).await;
+    let unlock = unlock_trading(&state, &session).await;
+    let account = create_trading(&state, &session, credential(ACCESS), "demo").await;
+
+    // Delivered but unanswered; restart the process (new AppState/adapter desk).
+    fake.drop_next_order();
+    fake.deliver_dropped();
+    let (status, body) = trading_json(
+        &state,
+        Method::POST,
+        "/api/trading/orders",
+        Some(trade_body("restart-delivered", "ctrader:EURUSD", 0.25)),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("unknown_outcome"), "{body}");
+    assert_eq!(fake.order_bodies(2106).len(), 1);
+    drop(state);
+
+    let state = file_state(&path).await;
+    state.set_ctrader_url(&url);
+    let session = login(&state).await;
+    let unlock = unlock_existing(&state, &session).await;
+    let (status, orders) = trading_json(
+        &state,
+        Method::GET,
+        &format!("/api/trading/accounts/{account}/orders"),
+        None,
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{orders}");
+    assert!(
+        orders["orders"].as_array().expect("orders").iter().any(|row| {
+            row["idempotency_key"] == json!("restart-delivered")
+                && row["status"] == json!("unknown")
+        }),
+        "the unknown order was lost across restart: {orders}"
+    );
+    let (status, body) = trading_json(
+        &state,
+        Method::POST,
+        "/api/trading/orders",
+        Some(trade_body("restart-delivered", "ctrader:EURUSD", 0.25)),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("unknown_outcome"), "{body}");
+    assert_eq!(fake.order_bodies(2106).len(), 1, "the restored key was retried");
+
+    assert!(ocd::reconcile::scan(&state).await.expect("scan") >= 1);
+    let (_, listed) = trading_json(
+        &state,
+        Method::GET,
+        "/api/trading/reconciliation",
+        None,
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    let row = listed["differences"]
+        .as_array()
+        .expect("differences")
+        .iter()
+        .find(|row| row["kind"] == json!("unknown_order") && row["subject"] == json!("restart-delivered"))
+        .unwrap_or_else(|| panic!("no unknown row after restart: {listed}"))
+        .clone();
+    let id = row["id"].as_str().expect("id").to_owned();
+    let (status, adopted) = trading_json(
+        &state,
+        Method::POST,
+        &format!("/api/trading/reconciliation/{id}"),
+        Some(json!({ "choice": "adopt" })),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{adopted}");
+    let (_, positions) = trading_json(
+        &state,
+        Method::GET,
+        &format!("/api/trading/accounts/{account}/positions"),
+        None,
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(positions["positions"].as_array().expect("positions").len(), 1, "{positions}");
+
+    // Undelivered and unanswered; restart again, then close as not delivered.
+    fake.drop_next_order();
+    let (status, body) = trading_json(
+        &state,
+        Method::POST,
+        "/api/trading/orders",
+        Some(trade_body("restart-undelivered", "ctrader:EURUSD", 0.15)),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("unknown_outcome"), "{body}");
+    let sent = fake.order_bodies(2106).len();
+    drop(state);
+
+    let state = file_state(&path).await;
+    state.set_ctrader_url(&url);
+    let session = login(&state).await;
+    let unlock = unlock_existing(&state, &session).await;
+    let (status, orders) = trading_json(
+        &state,
+        Method::GET,
+        &format!("/api/trading/accounts/{account}/orders"),
+        None,
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{orders}");
+    assert!(
+        orders["orders"].as_array().expect("orders").iter().any(|row| {
+            row["idempotency_key"] == json!("restart-undelivered")
+                && row["status"] == json!("unknown")
+        }),
+        "the second unknown order was lost across restart: {orders}"
+    );
+    let (status, body) = trading_json(
+        &state,
+        Method::POST,
+        "/api/trading/orders",
+        Some(trade_body("restart-undelivered", "ctrader:EURUSD", 0.15)),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("unknown_outcome"), "{body}");
+    assert_eq!(fake.order_bodies(2106).len(), sent, "the restored key was retried");
+
+    assert!(ocd::reconcile::scan(&state).await.expect("scan") >= 1);
+    let (_, listed) = trading_json(
+        &state,
+        Method::GET,
+        "/api/trading/reconciliation",
+        None,
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    let row = listed["differences"]
+        .as_array()
+        .expect("differences")
+        .iter()
+        .find(|row| row["kind"] == json!("unknown_order") && row["subject"] == json!("restart-undelivered"))
+        .unwrap_or_else(|| panic!("no unknown row after restart: {listed}"))
+        .clone();
+    let id = row["id"].as_str().expect("id").to_owned();
+    let (status, resolved) = trading_json(
+        &state,
+        Method::POST,
+        &format!("/api/trading/reconciliation/{id}"),
+        Some(json!({ "choice": "not_delivered" })),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{resolved}");
+    let (status, body) = trading_json(
+        &state,
+        Method::POST,
+        "/api/trading/orders",
+        Some(trade_body("restart-undelivered", "ctrader:EURUSD", 0.15)),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(path.with_extension("db-wal"));
+    let _ = std::fs::remove_file(path.with_extension("db-shm"));
 }
