@@ -338,7 +338,18 @@ async fn call_tool(state: &AppState, token: &TokenRow, params: &Value) -> Result
         Ok(reply) => reply,
         Err(error) => {
             let (code, message, _) = error.parts();
-            let text = json!({ "error": { "code": code, "message": message } }).to_string();
+            let code = code.to_owned();
+            let message = message.to_owned();
+            let extra = error.extra().cloned();
+            let mut payload = json!({ "error": { "code": code, "message": message } });
+            if let (Some(target), Some(extra)) = (payload.as_object_mut(), extra.as_ref()) {
+                if let Some(extra) = extra.as_object() {
+                    for (key, value) in extra {
+                        target.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+            let text = payload.to_string();
             json!({ "isError": true, "content": [{ "type": "text", "text": text }] })
         }
     };
@@ -557,7 +568,7 @@ async fn execute(
         "script_save_version" => {
             let id = required(args, "id")?;
             let source = required(args, "source")?;
-            let parent = args.get("parent").and_then(Value::as_i64);
+            let parent = required_i64(args, "parent")?;
             let actor = crate::scripts::Actor::token(token)?;
             let outcome = crate::scripts::save_version_for(
                 state,
@@ -569,20 +580,13 @@ async fn execute(
             )
             .await?;
             if outcome.conflict {
-                return Err(ApiError::new(
-                    StatusCode::CONFLICT,
-                    "stale_version",
-                    format!(
-                        "stale save; current version is {}",
-                        outcome.body["currentVersion"]
-                    ),
-                ));
+                return Err(stale_conflict("save", &outcome.body));
             }
             Reply::Data(outcome.body)
         }
         "script_restore" => {
             let id = required(args, "id")?;
-            let number = epoch(args, "number")?;
+            let number = required_i64(args, "number")?;
             let parent = args.get("parent").and_then(Value::as_i64);
             let actor = crate::scripts::Actor::token(token)?;
             let outcome = crate::scripts::restore_for(
@@ -595,14 +599,7 @@ async fn execute(
             )
             .await?;
             if outcome.conflict {
-                return Err(ApiError::new(
-                    StatusCode::CONFLICT,
-                    "stale_version",
-                    format!(
-                        "stale restore; current version is {}",
-                        outcome.body["currentVersion"]
-                    ),
-                ));
+                return Err(stale_conflict("restore", &outcome.body));
             }
             Reply::Data(outcome.body)
         }
@@ -768,6 +765,27 @@ fn epoch(args: &Value, key: &str) -> Result<i64, ApiError> {
     args.get(key)
         .and_then(Value::as_i64)
         .ok_or_else(|| bad(format!("`{key}` is required, in epoch seconds")))
+}
+
+fn required_i64(args: &Value, key: &str) -> Result<i64, ApiError> {
+    args.get(key)
+        .and_then(Value::as_i64)
+        .ok_or_else(|| bad(format!("`{key}` is required")))
+}
+
+fn stale_conflict(action: &str, body: &Value) -> ApiError {
+    ApiError::new(
+        StatusCode::CONFLICT,
+        "stale_version",
+        format!(
+            "stale {action}; current version is {}",
+            body["currentVersion"]
+        ),
+    )
+    .with_extra(json!({
+        "currentVersion": body["currentVersion"],
+        "version": body["version"],
+    }))
 }
 
 /// Keep a result under `cap`. The biggest top-level array loses its tail

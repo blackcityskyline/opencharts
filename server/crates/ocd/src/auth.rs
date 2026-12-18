@@ -220,6 +220,9 @@ pub struct ApiError {
     status: StatusCode,
     code: &'static str,
     message: String,
+    /// Extra top-level fields for a structured MCP tool error (e.g. a stale
+    /// save's `currentVersion`). HTTP handlers usually return their own body.
+    extra: Option<serde_json::Value>,
 }
 
 impl ApiError {
@@ -228,7 +231,17 @@ impl ApiError {
             status,
             code,
             message: message.into(),
+            extra: None,
         }
+    }
+
+    pub(crate) fn with_extra(mut self, extra: serde_json::Value) -> Self {
+        self.extra = Some(extra);
+        self
+    }
+
+    pub(crate) fn extra(&self) -> Option<&serde_json::Value> {
+        self.extra.as_ref()
     }
 
     pub fn unauthorized() -> Self {

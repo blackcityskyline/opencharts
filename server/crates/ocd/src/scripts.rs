@@ -7,8 +7,6 @@
 //! version. Every query is filtered by `user_id` (69.x), and the old
 //! `oc_scripts` kv entry is imported once as version 1 of each script.
 
-use std::collections::HashSet;
-
 use axum::{
     extract::{Path, State},
     http::StatusCode,
@@ -18,7 +16,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{Sqlite, Transaction};
+use sqlx::{Sqlite, SqliteConnection, Transaction};
 
 use crate::{
     auth::{ApiError, AuthInfo},
@@ -88,6 +86,7 @@ fn sha256_hex(source: &str) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+#[derive(sqlx::FromRow)]
 struct ScriptRow {
     id: String,
     name: String,
@@ -96,6 +95,7 @@ struct ScriptRow {
     created_at: i64,
 }
 
+#[derive(sqlx::FromRow)]
 struct VersionRow {
     id: String,
     number: i64,
@@ -107,6 +107,9 @@ struct VersionRow {
     label: Option<String>,
     created_at: i64,
 }
+
+const VERSION_COLUMNS: &str =
+    "id, number, source, message, author, parent, sha256, label, created_at";
 
 fn version_json(row: &VersionRow) -> Value {
     json!({
@@ -127,7 +130,7 @@ async fn script_row(
     user_id: i64,
     id: &str,
 ) -> Result<Option<ScriptRow>, ApiError> {
-    let row: Option<(String, String, String, Option<i64>, i64)> = sqlx::query_as(
+    sqlx::query_as::<_, ScriptRow>(
         "SELECT id, name, kind, applied_version, created_at \
          FROM scripts WHERE id = ? AND user_id = ?",
     )
@@ -135,76 +138,92 @@ async fn script_row(
     .bind(user_id)
     .fetch_optional(pool)
     .await
-    .map_err(ApiError::internal)?;
-    Ok(
-        row.map(|(id, name, kind, applied_version, created_at)| ScriptRow {
-            id,
-            name,
-            kind,
-            applied_version,
-            created_at,
-        }),
-    )
-}
-
-fn version_of(
-    row: (
-        String,
-        i64,
-        String,
-        String,
-        String,
-        Option<i64>,
-        String,
-        Option<String>,
-        i64,
-    ),
-) -> VersionRow {
-    VersionRow {
-        id: row.0,
-        number: row.1,
-        source: row.2,
-        message: row.3,
-        author: row.4,
-        parent: row.5,
-        sha256: row.6,
-        label: row.7,
-        created_at: row.8,
-    }
+    .map_err(ApiError::internal)
 }
 
 async fn versions_of(
-    pool: &sqlx::SqlitePool,
+    conn: &mut SqliteConnection,
     user_id: i64,
     script_id: &str,
 ) -> Result<Vec<VersionRow>, ApiError> {
-    let rows: Vec<(
-        String,
-        i64,
-        String,
-        String,
-        String,
-        Option<i64>,
-        String,
-        Option<String>,
-        i64,
-    )> = sqlx::query_as(
-        "SELECT id, number, source, message, author, parent, sha256, label, created_at \
-         FROM script_versions WHERE script_id = ? AND user_id = ? ORDER BY number",
-    )
+    sqlx::query_as::<_, VersionRow>(&format!(
+        "SELECT {VERSION_COLUMNS} FROM script_versions \
+         WHERE script_id = ? AND user_id = ? ORDER BY number"
+    ))
     .bind(script_id)
     .bind(user_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(ApiError::internal)
+}
+
+async fn latest_version(
+    conn: &mut SqliteConnection,
+    user_id: i64,
+    script_id: &str,
+) -> Result<Option<VersionRow>, ApiError> {
+    sqlx::query_as::<_, VersionRow>(&format!(
+        "SELECT {VERSION_COLUMNS} FROM script_versions \
+         WHERE script_id = ? AND user_id = ? ORDER BY number DESC LIMIT 1"
+    ))
+    .bind(script_id)
+    .bind(user_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(ApiError::internal)
+}
+
+async fn version_by_number(
+    conn: &mut SqliteConnection,
+    user_id: i64,
+    script_id: &str,
+    number: i64,
+) -> Result<Option<VersionRow>, ApiError> {
+    sqlx::query_as::<_, VersionRow>(&format!(
+        "SELECT {VERSION_COLUMNS} FROM script_versions \
+         WHERE script_id = ? AND user_id = ? AND number = ?"
+    ))
+    .bind(script_id)
+    .bind(user_id)
+    .bind(number)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(ApiError::internal)
+}
+
+async fn insert_version(
+    tx: &mut Transaction<'_, Sqlite>,
+    user_id: i64,
+    script_id: &str,
+    version: &VersionRow,
+) -> Result<(), ApiError> {
+    sqlx::query(
+        "INSERT INTO script_versions (id, user_id, script_id, number, source, message, author, \
+         parent, sha256, label, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&version.id)
+    .bind(user_id)
+    .bind(script_id)
+    .bind(version.number)
+    .bind(&version.source)
+    .bind(&version.message)
+    .bind(&version.author)
+    .bind(version.parent)
+    .bind(&version.sha256)
+    .bind(&version.label)
+    .bind(version.created_at)
+    .execute(&mut **tx)
     .await
     .map_err(ApiError::internal)?;
-    Ok(rows.into_iter().map(version_of).collect())
+    Ok(())
 }
 
 async fn detail_for(state: &AppState, user_id: i64, id: &str) -> Result<Value, ApiError> {
     let script = script_row(&state.pool, user_id, id)
         .await?
         .ok_or_else(|| not_found(id))?;
-    let versions = versions_of(&state.pool, user_id, id).await?;
+    let mut conn = state.pool.acquire().await.map_err(ApiError::internal)?;
+    let versions = versions_of(&mut conn, user_id, id).await?;
     let latest = versions.last().map_or(Value::Null, version_json);
     Ok(json!({
         "id": script.id,
@@ -231,6 +250,7 @@ async fn ensure_imported(state: &AppState, user_id: i64) -> Result<usize, ApiErr
     let raw = crate::kv::get_value(&state.pool, Some(user_id), LEGACY_KEY)
         .await
         .map_err(ApiError::internal)?;
+    let cap = crate::liveness::script_max_bytes(state).await;
     let mut imported = 0;
     if let Some(raw) = raw {
         match serde_json::from_str::<Value>(&raw) {
@@ -261,6 +281,15 @@ async fn ensure_imported(state: &AppState, user_id: i64) -> Result<usize, ApiErr
                         .get("source")
                         .and_then(Value::as_str)
                         .unwrap_or_default();
+                    if source.len() > cap {
+                        tracing::warn!(
+                            id,
+                            bytes = source.len(),
+                            cap,
+                            "legacy oc_scripts source is over the cap; skipped"
+                        );
+                        continue;
+                    }
                     let existing: Option<(String,)> =
                         sqlx::query_as("SELECT id FROM scripts WHERE id = ? AND user_id = ?")
                             .bind(id)
@@ -283,20 +312,18 @@ async fn ensure_imported(state: &AppState, user_id: i64) -> Result<usize, ApiErr
                     .execute(&mut *tx)
                     .await
                     .map_err(ApiError::internal)?;
-                    sqlx::query(
-                        "INSERT INTO script_versions (id, user_id, script_id, number, source, \
-                         message, author, parent, sha256, label, created_at) \
-                         VALUES (?, ?, ?, 1, ?, 'imported from oc_scripts', 'import', NULL, ?, NULL, ?)",
-                    )
-                    .bind(new_id())
-                    .bind(user_id)
-                    .bind(id)
-                    .bind(source)
-                    .bind(sha256_hex(source))
-                    .bind(now)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(ApiError::internal)?;
+                    let version = VersionRow {
+                        id: new_id(),
+                        number: 1,
+                        source: source.to_owned(),
+                        message: "imported from oc_scripts".to_owned(),
+                        author: "import".to_owned(),
+                        parent: None,
+                        sha256: sha256_hex(source),
+                        label: None,
+                        created_at: now,
+                    };
+                    insert_version(&mut tx, user_id, id, &version).await?;
                     imported += 1;
                 }
                 tx.commit().await.map_err(ApiError::internal)?;
@@ -404,21 +431,18 @@ pub async fn create_for(
     .execute(&mut *tx)
     .await
     .map_err(ApiError::internal)?;
-    sqlx::query(
-        "INSERT INTO script_versions (id, user_id, script_id, number, source, message, author, \
-         parent, sha256, label, created_at) VALUES (?, ?, ?, 1, ?, ?, ?, NULL, ?, NULL, ?)",
-    )
-    .bind(new_id())
-    .bind(actor.user_id)
-    .bind(&id)
-    .bind(source)
-    .bind(message.unwrap_or_default())
-    .bind(&actor.author)
-    .bind(sha256_hex(source))
-    .bind(now)
-    .execute(&mut *tx)
-    .await
-    .map_err(ApiError::internal)?;
+    let version = VersionRow {
+        id: new_id(),
+        number: 1,
+        source: source.to_owned(),
+        message: message.unwrap_or_default().to_owned(),
+        author: actor.author.clone(),
+        parent: None,
+        sha256: sha256_hex(source),
+        label: None,
+        created_at: now,
+    };
+    insert_version(&mut tx, actor.user_id, &id, &version).await?;
     tx.commit().await.map_err(ApiError::internal)?;
     detail_for(state, actor.user_id, &id).await
 }
@@ -468,16 +492,13 @@ async fn prune(
     .fetch_all(&mut **tx)
     .await
     .map_err(ApiError::internal)?;
-    let mut kept = HashSet::new();
     let mut drop_numbers = Vec::new();
     for (index, (number, label)) in rows.iter().enumerate() {
         let named = label
             .as_deref()
             .is_some_and(|label| !label.trim().is_empty());
         let applied = applied_version == Some(*number);
-        if index < limit || named || applied {
-            kept.insert(*number);
-        } else {
+        if index >= limit && !named && !applied {
             drop_numbers.push(*number);
         }
     }
@@ -501,7 +522,7 @@ pub async fn save_version_for(
     script_id: &str,
     source: &str,
     message: Option<&str>,
-    parent: Option<i64>,
+    parent: i64,
 ) -> Result<Mutation, ApiError> {
     let cap = crate::liveness::script_max_bytes(state).await;
     if source.len() > cap {
@@ -520,74 +541,31 @@ pub async fn save_version_for(
     let Some((applied_version,)) = script else {
         return Err(not_found(script_id));
     };
-    let latest = {
-        let row: Option<(
-            String,
-            i64,
-            String,
-            String,
-            String,
-            Option<i64>,
-            String,
-            Option<String>,
-            i64,
-        )> = sqlx::query_as(
-            "SELECT id, number, source, message, author, parent, sha256, label, created_at \
-             FROM script_versions WHERE script_id = ? AND user_id = ? \
-             ORDER BY number DESC LIMIT 1",
-        )
-        .bind(script_id)
-        .bind(actor.user_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(ApiError::internal)?;
-        let Some(row) = row else {
-            return Err(ApiError::internal("a script has no versions"));
-        };
-        version_of(row)
-    };
-    if let Some(parent) = parent {
-        if parent != latest.number {
-            return Ok(Mutation {
-                body: conflict_body(&latest, Some(parent)),
-                conflict: true,
-            });
-        }
+    let latest = latest_version(&mut tx, actor.user_id, script_id)
+        .await?
+        .ok_or_else(|| ApiError::internal("a script has no versions"))?;
+    if parent != latest.number {
+        return Ok(Mutation {
+            body: conflict_body(&latest, Some(parent)),
+            conflict: true,
+        });
     }
     if latest.source == source {
         return Ok(unchanged(&latest));
     }
     let now = now_seconds();
-    let number = latest.number + 1;
-    let sha256 = sha256_hex(source);
     let version = VersionRow {
         id: new_id(),
-        number,
+        number: latest.number + 1,
         source: source.to_owned(),
         message: message.unwrap_or_default().to_owned(),
         author: actor.author.clone(),
         parent: Some(latest.number),
-        sha256: sha256.clone(),
+        sha256: sha256_hex(source),
         label: None,
         created_at: now,
     };
-    sqlx::query(
-        "INSERT INTO script_versions (id, user_id, script_id, number, source, message, author, \
-         parent, sha256, label, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)",
-    )
-    .bind(&version.id)
-    .bind(actor.user_id)
-    .bind(script_id)
-    .bind(number)
-    .bind(source)
-    .bind(&version.message)
-    .bind(&version.author)
-    .bind(latest.number)
-    .bind(&sha256)
-    .bind(now)
-    .execute(&mut *tx)
-    .await
-    .map_err(ApiError::internal)?;
+    insert_version(&mut tx, actor.user_id, script_id, &version).await?;
     prune(
         &mut tx,
         actor.user_id,
@@ -611,6 +589,7 @@ pub async fn restore_for(
     message: Option<&str>,
     parent: Option<i64>,
 ) -> Result<Mutation, ApiError> {
+    let cap = crate::liveness::script_max_bytes(state).await;
     let max_versions = crate::liveness::script_max_versions(state).await;
     ensure_imported(state, actor.user_id).await?;
     let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
@@ -624,30 +603,9 @@ pub async fn restore_for(
     let Some((applied_version,)) = script else {
         return Err(not_found(script_id));
     };
-    let latest_row: Option<(
-        String,
-        i64,
-        String,
-        String,
-        String,
-        Option<i64>,
-        String,
-        Option<String>,
-        i64,
-    )> = sqlx::query_as(
-        "SELECT id, number, source, message, author, parent, sha256, label, created_at \
-         FROM script_versions WHERE script_id = ? AND user_id = ? \
-         ORDER BY number DESC LIMIT 1",
-    )
-    .bind(script_id)
-    .bind(actor.user_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(ApiError::internal)?;
-    let Some(latest_row) = latest_row else {
-        return Err(ApiError::internal("a script has no versions"));
-    };
-    let latest = version_of(latest_row);
+    let latest = latest_version(&mut tx, actor.user_id, script_id)
+        .await?
+        .ok_or_else(|| ApiError::internal("a script has no versions"))?;
     if let Some(parent) = parent {
         if parent != latest.number {
             return Ok(Mutation {
@@ -656,73 +614,38 @@ pub async fn restore_for(
             });
         }
     }
-    let target = {
-        let row: Option<(
-            String,
-            i64,
-            String,
-            String,
-            String,
-            Option<i64>,
-            String,
-            Option<String>,
-            i64,
-        )> = sqlx::query_as(
-            "SELECT id, number, source, message, author, parent, sha256, label, created_at \
-             FROM script_versions WHERE script_id = ? AND user_id = ? AND number = ?",
-        )
-        .bind(script_id)
-        .bind(actor.user_id)
-        .bind(number)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(ApiError::internal)?;
-        let Some(row) = row else {
-            return Err(ApiError::new(
+    let target = version_by_number(&mut tx, actor.user_id, script_id, number)
+        .await?
+        .ok_or_else(|| {
+            ApiError::new(
                 StatusCode::NOT_FOUND,
                 "not_found",
                 format!("no version {number}"),
-            ));
-        };
-        version_of(row)
-    };
+            )
+        })?;
+    if target.source.len() > cap {
+        return Err(too_large(target.source.len(), cap));
+    }
     if target.source == latest.source {
         return Ok(unchanged(&latest));
     }
     let now = now_seconds();
-    let new_number = latest.number + 1;
     let message = message
         .map(str::to_owned)
         .filter(|message| !message.trim().is_empty())
         .unwrap_or_else(|| format!("restore version {number}"));
     let version = VersionRow {
         id: new_id(),
-        number: new_number,
-        source: target.source.clone(),
+        number: latest.number + 1,
+        source: target.source,
         message,
         author: actor.author.clone(),
         parent: Some(latest.number),
-        sha256: target.sha256.clone(),
+        sha256: target.sha256,
         label: None,
         created_at: now,
     };
-    sqlx::query(
-        "INSERT INTO script_versions (id, user_id, script_id, number, source, message, author, \
-         parent, sha256, label, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)",
-    )
-    .bind(&version.id)
-    .bind(actor.user_id)
-    .bind(script_id)
-    .bind(new_number)
-    .bind(&version.source)
-    .bind(&version.message)
-    .bind(&version.author)
-    .bind(latest.number)
-    .bind(&version.sha256)
-    .bind(now)
-    .execute(&mut *tx)
-    .await
-    .map_err(ApiError::internal)?;
+    insert_version(&mut tx, actor.user_id, script_id, &version).await?;
     prune(
         &mut tx,
         actor.user_id,
@@ -746,45 +669,54 @@ pub async fn patch_for(
     applied_version: Option<i64>,
 ) -> Result<Value, ApiError> {
     ensure_imported(state, user_id).await?;
-    let script = script_row(&state.pool, user_id, script_id)
-        .await?
-        .ok_or_else(|| not_found(script_id))?;
-    if let Some(name) = name {
-        let name = name.trim();
-        if name.is_empty() {
-            return Err(bad("`name` cannot be empty"));
+    let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
+    let exists: Option<(i64,)> =
+        sqlx::query_as("SELECT 1 FROM scripts WHERE id = ? AND user_id = ?")
+            .bind(script_id)
+            .bind(user_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(ApiError::internal)?;
+    if exists.is_none() {
+        return Err(not_found(script_id));
+    }
+    let name = match name {
+        Some(name) => {
+            let name = name.trim();
+            if name.is_empty() {
+                return Err(bad("`name` cannot be empty"));
+            }
+            Some(name)
         }
+        None => None,
+    };
+    if let Some(applied) = applied_version {
+        if version_by_number(&mut tx, user_id, script_id, applied)
+            .await?
+            .is_none()
+        {
+            return Err(bad(format!("no version {applied}")));
+        }
+    }
+    if let Some(name) = name {
         sqlx::query("UPDATE scripts SET name = ? WHERE id = ? AND user_id = ?")
             .bind(name)
             .bind(script_id)
             .bind(user_id)
-            .execute(&state.pool)
+            .execute(&mut *tx)
             .await
             .map_err(ApiError::internal)?;
     }
     if let Some(applied) = applied_version {
-        let exists: Option<(i64,)> = sqlx::query_as(
-            "SELECT number FROM script_versions \
-             WHERE script_id = ? AND user_id = ? AND number = ?",
-        )
-        .bind(script_id)
-        .bind(user_id)
-        .bind(applied)
-        .fetch_optional(&state.pool)
-        .await
-        .map_err(ApiError::internal)?;
-        if exists.is_none() {
-            return Err(bad(format!("no version {applied}")));
-        }
         sqlx::query("UPDATE scripts SET applied_version = ? WHERE id = ? AND user_id = ?")
             .bind(applied)
             .bind(script_id)
             .bind(user_id)
-            .execute(&state.pool)
+            .execute(&mut *tx)
             .await
             .map_err(ApiError::internal)?;
     }
-    let _ = script;
+    tx.commit().await.map_err(ApiError::internal)?;
     detail_for(state, user_id, script_id).await
 }
 
@@ -818,30 +750,9 @@ pub async fn label_for(
             format!("no version {number}"),
         ));
     }
-    let rows: Vec<(
-        String,
-        i64,
-        String,
-        String,
-        String,
-        Option<i64>,
-        String,
-        Option<String>,
-        i64,
-    )> = sqlx::query_as(
-        "SELECT id, number, source, message, author, parent, sha256, label, created_at \
-         FROM script_versions WHERE script_id = ? AND user_id = ? AND number = ?",
-    )
-    .bind(script_id)
-    .bind(user_id)
-    .bind(number)
-    .fetch_all(&state.pool)
-    .await
-    .map_err(ApiError::internal)?;
-    let version = rows
-        .into_iter()
-        .next()
-        .map(version_of)
+    let mut conn = state.pool.acquire().await.map_err(ApiError::internal)?;
+    let version = version_by_number(&mut conn, user_id, script_id, number)
+        .await?
         .ok_or_else(|| ApiError::internal("the labelled version vanished"))?;
     Ok(version_json(&version))
 }
@@ -943,13 +854,14 @@ pub async fn save_version(
     Json(body): Json<SaveBody>,
 ) -> Result<Response, ApiError> {
     let actor = actor(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let parent = body.parent.ok_or_else(|| bad("`parent` is required"))?;
     let outcome = save_version_for(
         &state,
         &actor,
         &id,
         &body.source,
         body.message.as_deref(),
-        body.parent,
+        parent,
     )
     .await?;
     Ok(if outcome.conflict {
