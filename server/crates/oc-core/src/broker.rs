@@ -866,26 +866,30 @@ impl PaperBroker {
     /// How old the pair's newest quote is, when there is one at all.
     fn quote_age(&self, pair: &str) -> Option<i64> {
         let now = self.freshness_now();
-        let found = self
-            .quotes
+        self.quotes
             .keys()
-            .find(|symbol| canonical_pair(symbol) == pair)?;
-        self.quote_times
-            .get(found)
+            .filter(|symbol| canonical_pair(symbol) == pair)
+            .filter_map(|symbol| self.quote_times.get(symbol))
             .map(|ts| now.saturating_sub(*ts))
+            .min()
     }
 
-    fn no_fresh_quote(&self, direct: &str) -> String {
-        match self.quote_age(direct) {
-            Some(age) => format!(
-                "conversion: no fresh quote for {direct}: quote age {age} s, limit {} s",
-                self.conversion_ttl
-            ),
-            None => format!(
-                "conversion: no fresh quote for {direct}: no quote, limit {} s",
-                self.conversion_ttl
-            ),
-        }
+    fn no_fresh_quote(&self, direct: &str, inverse: &str) -> String {
+        let newest = match (self.quote_age(direct), self.quote_age(inverse)) {
+            (Some(age), Some(other)) if other < age => (inverse, other),
+            (Some(age), _) => (direct, age),
+            (None, Some(age)) => (inverse, age),
+            (None, None) => {
+                return format!(
+                    "conversion: no fresh quote for {direct}: no quote, limit {} s",
+                    self.conversion_ttl
+                )
+            }
+        };
+        format!(
+            "conversion: no fresh quote for {}: quote age {} s, limit {} s",
+            newest.0, newest.1, self.conversion_ttl
+        )
     }
 
     /// The rate that turns `symbol`'s quote-currency P&L into the account's
@@ -915,7 +919,7 @@ impl PaperBroker {
                 return Ok(1.0 / rate);
             }
         }
-        Err(self.no_fresh_quote(&direct))
+        Err(self.no_fresh_quote(&direct, &inverse))
     }
 
     fn mid_of(&self, pair: &str) -> Option<f64> {

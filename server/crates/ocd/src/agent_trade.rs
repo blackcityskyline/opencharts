@@ -757,7 +757,9 @@ async fn risk(
     let Ok(cell) = state.paper().broker(&store, account).await else {
         return (None, None);
     };
-    let mut broker = cell.lock().await;
+    // A draft list is a read: feed the converter quotes into a copy so a
+    // tick cannot fill a resting order or hit a stop on the live book.
+    let mut broker = cell.lock().await.clone();
     broker.set_freshness_time(state.clock_now());
     crate::paper::feed_conversions(
         state,
