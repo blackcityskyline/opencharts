@@ -1345,4 +1345,27 @@ async fn a_missing_capability_answers_a_named_error_before_the_adapter() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}");
     assert_eq!(payload["error"]["code"], "capability_not_supported", "{payload}");
     assert_eq!(calls.load(Ordering::SeqCst), 0, "the adapter was called");
+
+    // 72.1 reviewer: modify_sl_tp=false refuses only stop/take changes, not a
+    // price or lots amend; that reaches the adapter (which here says no).
+    let price_only = call(
+        &state,
+        call_with(Method::PATCH, "/api/trading/orders/p1", json!({"price": 1.11})),
+    )
+    .await;
+    let payload = body(price_only).await;
+    assert_eq!(payload["error"]["code"], "capability_not_supported", "{payload}");
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "price-only modify was blocked");
+
+    // Invalid amounts are refused before the adapter.
+    let zero_close = call(
+        &state,
+        call_with(Method::POST, "/api/trading/positions/p1/close", json!({"lots": 0.0})),
+    )
+    .await;
+    let status = zero_close.status();
+    let payload = body(zero_close).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}");
+    assert_eq!(payload["error"]["code"], "bad_request", "{payload}");
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "invalid close reached the adapter");
 }

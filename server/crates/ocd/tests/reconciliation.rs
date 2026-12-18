@@ -433,6 +433,14 @@ async fn a_choice_is_checked_against_the_kind_and_the_account() {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let response = resolve(&state, &session, &account, "d1", "sell-everything").await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    // 72.1 reviewer: refused resolutions leave an audit row too.
+    let refused: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit WHERE action = 'reconciliation.resolve' AND result = 'refused'",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("audit");
+    assert!(refused >= 2, "refused resolutions were not audited");
 
     let other = paper_account(&state, &session).await;
     let response = resolve(&state, &session, &other, "d1", "ignore").await;

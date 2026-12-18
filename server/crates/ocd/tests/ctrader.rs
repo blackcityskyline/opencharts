@@ -150,6 +150,10 @@ struct Fake {
     accepted: Arc<Mutex<bool>>,
     /// Take the order and drop the connection: its answer is lost.
     drop_order: Arc<Mutex<bool>>,
+    /// Drop the answer to an amend/cancel/close after taking the request.
+    drop_modify: Arc<Mutex<bool>>,
+    drop_cancel: Arc<Mutex<bool>>,
+    drop_close: Arc<Mutex<bool>>,
     /// Refuse `2110`, so a filled position keeps no stop and no take.
     refuse_protection: Arc<Mutex<bool>>,
     /// Fill a stranger's order first, and leave the key off our fill.
@@ -174,6 +178,9 @@ impl Fake {
             noise: Arc::default(),
             accepted: Arc::default(),
             drop_order: Arc::default(),
+            drop_modify: Arc::default(),
+            drop_cancel: Arc::default(),
+            drop_close: Arc::default(),
             refuse_protection: Arc::default(),
             stranger: Arc::default(),
             close_costs: Arc::new(Mutex::new((Some(-200), Some(0)))),
@@ -229,6 +236,18 @@ impl Fake {
     /// 57.1: the venue takes the order and dies before answering it.
     fn drop_next_order(&self) {
         *self.drop_order.lock().expect("drop") = true;
+    }
+
+    fn drop_next_modify(&self) {
+        *self.drop_modify.lock().expect("drop") = true;
+    }
+
+    fn drop_next_cancel(&self) {
+        *self.drop_cancel.lock().expect("drop") = true;
+    }
+
+    fn drop_next_close(&self) {
+        *self.drop_close.lock().expect("drop") = true;
     }
 
     /// 57.1: the venue refuses to set a stop and a take on the position.
@@ -466,6 +485,12 @@ async fn converse(mut socket: WebSocket, fake: Fake) {
                     .push((kind, payload.clone()));
                 if kind == 2106 && *fake.drop_order.lock().expect("drop") {
                     // The venue died holding the order: no answer at all.
+                    return;
+                }
+                if (kind == 2110 && *fake.drop_modify.lock().expect("drop"))
+                    || (kind == 2108 && *fake.drop_cancel.lock().expect("drop"))
+                    || (kind == 2111 && *fake.drop_close.lock().expect("drop"))
+                {
                     return;
                 }
                 if kind == 2106 {
@@ -2766,6 +2791,46 @@ async fn a_fill_without_the_key_is_matched_by_the_accepted_id() {
     assert!(adapter.positions("4242").iter().all(|row| row.id != "9200"));
 }
 
+/// 72.1 reviewer: a lost answer to modify, cancel or close leaves that
+/// operation unknown; a retry is refused until reconciliation rather than
+/// sent again.
+#[tokio::test]
+async fn a_lost_modify_cancel_or_close_answer_is_unknown_and_not_retried() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    let broker = adapter(&url, ACCESS, false).await;
+
+    fake.drop_next_modify();
+    let patch = OrderPatch {
+        stop: Some(1.08),
+        ..OrderPatch::default()
+    };
+    let (p1, p2) = (patch.clone(), patch);
+    let first = on_wire(&broker, move |a| a.modify("4242", "9001", &p1)).await;
+    assert!(matches!(first, Err(BrokerError::UnknownOutcome(_))), "{first:?}");
+    let again = on_wire(&broker, move |a| a.modify("4242", "9001", &p2)).await;
+    assert!(matches!(again, Err(BrokerError::UnknownOutcome(_))), "{again:?}");
+    assert_eq!(fake.order_bodies(2110).len(), 1, "modify was retried on the wire");
+
+    fake.drop_next_cancel();
+    let first = on_wire(&broker, |a| a.cancel("4242", "7001")).await;
+    assert!(matches!(first, Err(BrokerError::UnknownOutcome(_))), "{first:?}");
+    let again = on_wire(&broker, |a| a.cancel("4242", "7001")).await;
+    assert!(matches!(again, Err(BrokerError::UnknownOutcome(_))), "{again:?}");
+    assert_eq!(fake.order_bodies(2108).len(), 1, "cancel was retried on the wire");
+
+    fake.drop_next_close();
+    let part = PartClose {
+        position_id: "9001".to_owned(),
+        lots: 0.2,
+    };
+    let (c1, c2) = (part.clone(), part);
+    let first = on_wire(&broker, move |a| a.close("4242", &c1)).await;
+    assert!(matches!(first, Err(BrokerError::UnknownOutcome(_))), "{first:?}");
+    let again = on_wire(&broker, move |a| a.close("4242", &c2)).await;
+    assert!(matches!(again, Err(BrokerError::UnknownOutcome(_))), "{again:?}");
+    assert_eq!(fake.order_bodies(2111).len(), 1, "close was retried on the wire");
+}
+
 // ── 72.1: the trading routes serve the cTrader adapter over HTTP ──────────
 
 fn cookie_value(response: &Response, name: &str) -> Option<String> {
@@ -3117,6 +3182,17 @@ async fn a_ctrader_rejection_answers_the_brokers_reason_and_emits_an_event() {
         .await
         .expect("paper rows");
     assert_eq!(paper_rows, 0);
+
+    // 72.1 reviewer: the rejection is in the journal's durable broker events,
+    // not only on the transient event stream.
+    let recorded: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM broker_events WHERE account_id = ? AND kind = 'rejected'",
+    )
+    .bind(&account)
+    .fetch_one(&state.pool)
+    .await
+    .expect("rejected events are persisted");
+    assert!(recorded >= 1, "the rejection was not persisted");
 }
 
 #[tokio::test]
@@ -3320,7 +3396,7 @@ async fn a_ctrader_route_needs_the_unlock_even_with_a_bearer_token() {
             "label": "bot",
             "scopes": ["trade"],
             "maxLots": 1.0,
-            "symbols": ["ctrader:EURUSD"]
+            "symbols": ["EURUSD"]
         })),
         Some(&session),
     );
