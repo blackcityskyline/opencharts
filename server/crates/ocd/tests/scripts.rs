@@ -275,6 +275,11 @@ async fn user_b_cannot_read_or_write_user_a_script() {
             format!("/api/scripts/{id}"),
             Some(json!({ "name": "Stolen" })),
         ),
+        (
+            Method::PATCH,
+            format!("/api/scripts/{id}/versions/1"),
+            Some(json!({ "label": "stolen" })),
+        ),
         (Method::DELETE, format!("/api/scripts/{id}"), None),
     ] {
         let response = script_call(&state, &second, method.clone(), &uri, body).await;
@@ -496,7 +501,14 @@ async fn a_save_without_the_parent_version_is_refused() {
     .await;
     assert_eq!(missing.0, StatusCode::BAD_REQUEST, "{}", missing.1);
 
-    let got = script_call(&state, &token, Method::GET, &format!("/api/scripts/{id}"), None).await;
+    let got = script_call(
+        &state,
+        &token,
+        Method::GET,
+        &format!("/api/scripts/{id}"),
+        None,
+    )
+    .await;
     assert_eq!(got.1["versions"].as_array().expect("versions").len(), 1);
     assert_eq!(got.1["versions"][0]["source"], "base");
 }
@@ -535,10 +547,67 @@ async fn the_same_legacy_script_id_imports_for_two_users() {
         assert_eq!(list.0, StatusCode::OK, "{}", list.1);
         assert_eq!(list.1.as_array().expect("scripts").len(), 1);
         assert_eq!(list.1[0]["id"], "shared-id");
-        let detail =
-            script_call(&state, token, Method::GET, "/api/scripts/shared-id", None).await;
+        let detail = script_call(&state, token, Method::GET, "/api/scripts/shared-id", None).await;
         assert_eq!(detail.0, StatusCode::OK, "{}", detail.1);
         assert_eq!(detail.1["name"], name);
         assert_eq!(detail.1["versions"][0]["source"], source);
     }
+}
+
+#[tokio::test]
+async fn restore_respects_the_size_cap_and_patch_is_atomic() {
+    let pool = db::open_memory().await.expect("db");
+    let state = AppState::new(pool, "secret");
+    let token = login(&state, "owner", "secret").await;
+
+    let created = create_script(&state, &token, "Capped", "123456789").await;
+    let id = created["id"].as_str().expect("id").to_owned();
+    let saved = script_call(
+        &state,
+        &token,
+        Method::POST,
+        &format!("/api/scripts/{id}/versions"),
+        Some(json!({ "source": "x", "parent": 1 })),
+    )
+    .await;
+    assert_eq!(saved.0, StatusCode::OK, "{}", saved.1);
+
+    let settings = script_call(
+        &state,
+        &token,
+        Method::PUT,
+        "/api/kv/oc_watch",
+        Some(json!({ "value": json!({ "scriptMaxBytes": 5 }).to_string() })),
+    )
+    .await;
+    assert_eq!(settings.0, StatusCode::OK, "{}", settings.1);
+    let restored = script_call(
+        &state,
+        &token,
+        Method::POST,
+        &format!("/api/scripts/{id}/restore"),
+        Some(json!({ "number": 1, "parent": 2 })),
+    )
+    .await;
+    assert_eq!(restored.0, StatusCode::PAYLOAD_TOO_LARGE, "{}", restored.1);
+
+    let failed = script_call(
+        &state,
+        &token,
+        Method::PATCH,
+        &format!("/api/scripts/{id}"),
+        Some(json!({ "name": "Should not stick", "appliedVersion": 99 })),
+    )
+    .await;
+    assert_eq!(failed.0, StatusCode::BAD_REQUEST, "{}", failed.1);
+    let got = script_call(
+        &state,
+        &token,
+        Method::GET,
+        &format!("/api/scripts/{id}"),
+        None,
+    )
+    .await;
+    assert_eq!(got.1["name"], "Capped");
+    assert_eq!(got.1["appliedVersion"], 1);
 }
