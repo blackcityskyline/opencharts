@@ -873,6 +873,66 @@ async fn position_id(state: &AppState, token: &str, account: &str) -> String {
         .to_owned()
 }
 
+/// 70.23: the converter limit is a setting. A converter that ticks every 200 s
+/// is refused at the 120 s default, naming the quote age and the limit, and
+/// accepted once the owner raises the limit to 300 s.
+#[tokio::test]
+async fn the_converter_limit_is_a_setting_and_the_refusal_names_age_and_limit() {
+    let state = state().await.with_clock(1_000);
+    let session = login(&state).await;
+    let paper = create_paper(&state, &session).await;
+    quote_at(&state, "EURGBP", 0.8600, 0.8602, 1_000);
+    quote_at(&state, "GBPUSD", 1.25, 1.2502, 1_000);
+    let placed = call(
+        &state,
+        cross_order(Some(&session), "limit-feed", &paper, "EURGBP", 0.1),
+    )
+    .await;
+    assert_eq!(placed.status(), StatusCode::OK);
+    let position = position_id(&state, &session, &paper).await;
+
+    // A new EURGBP tick arrives 200 s later; the converter is still the 1000
+    // tick, so it is 200 s old at 1200.
+    quote_at(&state, "EURGBP", 0.8650, 0.8652, 1_200);
+    ocd::paper::tick(&state, "EURGBP", 0.8650, 0.8652, 1_200).await;
+    state.set_clock(1_200);
+    let refused = close_position(&state, &session, &paper, &position).await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let payload = body(refused).await;
+    let message = payload["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("GBPUSD"),
+        "the refusal names the converter: {message}"
+    );
+    assert!(
+        message.contains("200"),
+        "the refusal shows the quote age: {message}"
+    );
+    assert!(
+        message.contains("120"),
+        "the refusal shows the limit: {message}"
+    );
+
+    // The settings row owns the limit: 300 s accepts the same 200 s-old feed.
+    let saved = call(
+        &state,
+        request(
+            Method::PUT,
+            "/api/kv/oc_watch",
+            Some(json!({
+                "value": json!({ "conversionTtlSeconds": 300 }).to_string()
+            })),
+            Some(&session),
+        ),
+    )
+    .await;
+    assert_eq!(saved.status(), StatusCode::OK);
+    let accepted = close_position(&state, &session, &paper, &position).await;
+    let status = accepted.status();
+    let payload = body(accepted).await;
+    assert_eq!(status, StatusCode::OK, "{payload}");
+}
+
 /// 70.20: a stale converter refuses the close and names the book unpriced; a
 /// fresh tick restores the rate and the close books it.
 #[tokio::test]
