@@ -119,11 +119,15 @@ async fn create_paper(state: &AppState, session: &str) -> String {
 }
 
 fn quote(state: &AppState, symbol: &str, bid: f64, ask: f64) {
+    quote_at(state, symbol, bid, ask, 1_000);
+}
+
+fn quote_at(state: &AppState, symbol: &str, bid: f64, ask: f64, ts: i64) {
     state.announce(ServerEvent::Tick {
         instrument: symbol.to_owned(),
         bid,
         ask,
-        ts: 1_000,
+        ts,
     });
 }
 
@@ -138,6 +142,31 @@ fn order(token: Option<&str>, key: &str, account: &str, symbol: &str, lots: f64)
             "kind": "market",
             "lots": lots,
             "stop": 1.09
+        })),
+        token,
+    );
+    request
+        .headers_mut()
+        .insert("x-ocd-account", account.parse().expect("header"));
+    request
+}
+
+fn cross_order(
+    token: Option<&str>,
+    key: &str,
+    account: &str,
+    symbol: &str,
+    lots: f64,
+) -> Request<Body> {
+    let mut request = request(
+        Method::POST,
+        "/api/trading/orders",
+        Some(json!({
+            "idempotencyKey": key,
+            "symbol": symbol,
+            "side": "buy",
+            "kind": "market",
+            "lots": lots
         })),
         token,
     );
@@ -623,7 +652,7 @@ async fn the_exemption_follows_the_adapter_not_the_label() {
 /// pair, and a missing converter is a named refusal, never a 1.0 rate.
 #[tokio::test]
 async fn a_cross_pair_is_refused_without_its_converter_and_valued_with_it() {
-    let state = state().await;
+    let state = state().await.with_clock(1_000);
     let session = login(&state).await;
     let paper = create_paper(&state, &session).await;
     quote(&state, "EURGBP", 0.8600, 0.8602);
@@ -786,4 +815,328 @@ async fn an_off_grid_modify_is_refused() {
         message.contains("multiple") || message.contains("0.01"),
         "{message}"
     );
+}
+
+fn account_get(token: &str, account: &str, path: &str) -> Request<Body> {
+    let mut request = request(Method::GET, path, None, Some(token));
+    request
+        .headers_mut()
+        .insert("x-ocd-account", account.parse().expect("header"));
+    request
+}
+
+fn account_post(token: &str, account: &str, path: &str, body: Value) -> Request<Body> {
+    let mut request = request(Method::POST, path, Some(body), Some(token));
+    request
+        .headers_mut()
+        .insert("x-ocd-account", account.parse().expect("header"));
+    request
+}
+
+fn account_patch(token: &str, account: &str, path: &str, body: Value) -> Request<Body> {
+    let mut request = request(Method::PATCH, path, Some(body), Some(token));
+    request
+        .headers_mut()
+        .insert("x-ocd-account", account.parse().expect("header"));
+    request
+}
+
+async fn close_position(state: &AppState, token: &str, account: &str, id: &str) -> Response {
+    call(
+        state,
+        account_post(
+            token,
+            account,
+            &format!("/api/trading/positions/{id}/close"),
+            json!({}),
+        ),
+    )
+    .await
+}
+
+async fn position_id(state: &AppState, token: &str, account: &str) -> String {
+    let positions = body(
+        call(
+            state,
+            account_get(
+                token,
+                account,
+                &format!("/api/trading/accounts/{account}/positions"),
+            ),
+        )
+        .await,
+    )
+    .await;
+    positions["positions"][0]["id"]
+        .as_str()
+        .expect("position id")
+        .to_owned()
+}
+
+/// 70.20: a stale converter refuses the close and names the book unpriced; a
+/// fresh tick restores the rate and the close books it.
+#[tokio::test]
+async fn a_stale_converter_refuses_the_close_and_a_fresh_one_values_it() {
+    let state = state().await.with_clock(1_000);
+    let session = login(&state).await;
+    let paper = create_paper(&state, &session).await;
+    quote_at(&state, "EURGBP", 0.8600, 0.8602, 1_000);
+    quote_at(&state, "GBPUSD", 1.25, 1.2502, 1_000);
+    let placed = call(
+        &state,
+        cross_order(Some(&session), "stale-1", &paper, "EURGBP", 0.1),
+    )
+    .await;
+    assert_eq!(placed.status(), StatusCode::OK);
+    let position = position_id(&state, &session, &paper).await;
+
+    // Time moves to 2000 with a new EURGBP quote, but GBPUSD stays at 1000:
+    // the converter is older than 120 s and the close must be refused.
+    quote_at(&state, "EURGBP", 0.8650, 0.8652, 2_000);
+    ocd::paper::tick(&state, "EURGBP", 0.8650, 0.8652, 2_000).await;
+    state.set_clock(2_000);
+    let refused = close_position(&state, &session, &paper, &position).await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let payload = body(refused).await;
+    let message = payload["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("GBPUSD"), "{message}");
+    let balance = body(
+        call(
+            &state,
+            account_get(
+                &session,
+                &paper,
+                &format!("/api/trading/accounts/{paper}/balance"),
+            ),
+        )
+        .await,
+    )
+    .await;
+    let unpriced = balance["balance"]["unpriced"].as_array().expect("unpriced");
+    assert_eq!(unpriced, &vec![Value::from("EURGBP")], "{balance}");
+
+    // A fresh GBPUSD quote at 2000 restores the rate; the close uses it.
+    quote_at(&state, "GBPUSD", 1.30, 1.3002, 2_000);
+    ocd::paper::tick(&state, "EURGBP", 0.8650, 0.8652, 2_000).await;
+    let closed = close_position(&state, &session, &paper, &position).await;
+    assert_eq!(closed.status(), StatusCode::OK);
+    let trades = body(
+        call(
+            &state,
+            request(
+                Method::GET,
+                &format!("/api/journal/trades?accounts={paper}"),
+                None,
+                Some(&session),
+            ),
+        )
+        .await,
+    )
+    .await;
+    let trade = &trades["trades"][0];
+    assert_eq!(trade["status"], "closed", "{trades}");
+    // 48 ticks x 10 x 0.1 lot = GBP 48; at 1.3001 that is USD 62.4048.
+    let net = trade["net"].as_f64().expect("net");
+    assert!((net - 62.4048).abs() < 1e-6, "{net}");
+}
+
+/// Reviewer finding on 70.20: a dead converter feed must go stale when wall
+/// time passes, even when no new tick arrives to move the broker's clock.
+#[tokio::test]
+async fn a_dead_converter_feed_goes_stale_without_a_tick() {
+    let state = state().await.with_clock(1_000);
+    let session = login(&state).await;
+    let paper = create_paper(&state, &session).await;
+    quote_at(&state, "EURGBP", 0.8600, 0.8602, 1_000);
+    quote_at(&state, "GBPUSD", 1.25, 1.2502, 1_000);
+    let placed = call(
+        &state,
+        cross_order(Some(&session), "dead-feed", &paper, "EURGBP", 0.1),
+    )
+    .await;
+    assert_eq!(placed.status(), StatusCode::OK);
+    let position = position_id(&state, &session, &paper).await;
+
+    // No tick arrives anywhere; only wall time passes past the 120 s limit.
+    state.set_clock(1_121);
+    let refused = close_position(&state, &session, &paper, &position).await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let payload = body(refused).await;
+    let message = payload["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("GBPUSD"), "{message}");
+    let balance = body(
+        call(
+            &state,
+            account_get(
+                &session,
+                &paper,
+                &format!("/api/trading/accounts/{paper}/balance"),
+            ),
+        )
+        .await,
+    )
+    .await;
+    let unpriced = balance["balance"]["unpriced"].as_array().expect("unpriced");
+    assert_eq!(unpriced, &vec![Value::from("EURGBP")], "{balance}");
+}
+
+/// 70.20: a closed cross trade through the HTTP routes values its net at the
+/// converter rate of the close, twice at two different rates so a 1.0 or an
+/// entry-time rate fails it.
+#[tokio::test]
+async fn a_closed_cross_trade_net_uses_the_converter_at_close() {
+    for close_rate in [1.25_f64, 1.31_f64] {
+        let state = state().await.with_clock(1_000);
+        let session = login(&state).await;
+        let paper = create_paper(&state, &session).await;
+        quote_at(&state, "EURGBP", 0.8600, 0.8602, 1_000);
+        quote_at(&state, "GBPUSD", 1.20, 1.2002, 1_000);
+        let placed = call(
+            &state,
+            cross_order(Some(&session), "cross-e2e", &paper, "EURGBP", 0.1),
+        )
+        .await;
+        assert_eq!(placed.status(), StatusCode::OK);
+        let position = position_id(&state, &session, &paper).await;
+
+        quote_at(&state, "EURGBP", 0.8650, 0.8652, 2_000);
+        quote_at(&state, "GBPUSD", close_rate, close_rate + 0.0002, 2_000);
+        ocd::paper::tick(&state, "EURGBP", 0.8650, 0.8652, 2_000).await;
+        state.set_clock(2_000);
+        let closed = close_position(&state, &session, &paper, &position).await;
+        assert_eq!(closed.status(), StatusCode::OK);
+
+        let trades = body(
+            call(
+                &state,
+                request(
+                    Method::GET,
+                    &format!("/api/journal/trades?accounts={paper}"),
+                    None,
+                    Some(&session),
+                ),
+            )
+            .await,
+        )
+        .await;
+        let trade = &trades["trades"][0];
+        assert_eq!(trade["symbol"], "EURGBP", "{trades}");
+        assert_eq!(trade["status"], "closed", "{trades}");
+        // 48 ticks x 10 x 0.1 lot = GBP 48; valued at the close midpoint.
+        let expected = 48.0 * 10.0 * 0.1 * (close_rate + 0.0001);
+        let net = trade["net"].as_f64().expect("net");
+        assert!(
+            (net - expected).abs() < 1e-6,
+            "rate {close_rate}: net {net} != {expected}"
+        );
+    }
+}
+
+/// 70.20: modify refuses the same missing contract spec as place, naming the
+/// symbol instead of skipping the gate.
+#[tokio::test]
+async fn modify_without_a_contract_spec_is_refused_by_name() {
+    let state = state().await;
+    let session = login(&state).await;
+    let paper = create_paper(&state, &session).await;
+    quote(&state, "EURUSD", 1.1000, 1.1002);
+    let mut place = request(
+        Method::POST,
+        "/api/trading/orders",
+        Some(json!({
+            "idempotencyKey": "spec-missing",
+            "symbol": "EURUSD",
+            "side": "buy",
+            "kind": "limit",
+            "lots": 0.1,
+            "price": 1.09,
+        })),
+        Some(&session),
+    );
+    place
+        .headers_mut()
+        .insert("x-ocd-account", paper.parse().expect("header"));
+    let placed = call(&state, place).await;
+    assert_eq!(placed.status(), StatusCode::OK);
+    let order_id = body(placed).await["order"]["order_id"]
+        .as_str()
+        .expect("order")
+        .to_owned();
+
+    let restarted = AppState::new(state.pool.clone(), "secret").with_trading_idle(60);
+    let patched = call(
+        &restarted,
+        account_patch(
+            &session,
+            &paper,
+            &format!("/api/trading/orders/{order_id}"),
+            json!({"stop": 1.08}),
+        ),
+    )
+    .await;
+    assert_eq!(patched.status(), StatusCode::BAD_REQUEST);
+    let payload = body(patched).await;
+    let message = payload["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("no contract spec for EURUSD"), "{message}");
+}
+
+/// 70.20: the modify route refuses a wrong-side stop and an off-grid price.
+#[tokio::test]
+async fn modify_refuses_a_wrong_side_stop_and_an_off_grid_price() {
+    let state = state().await;
+    let session = login(&state).await;
+    let paper = create_paper(&state, &session).await;
+    quote(&state, "EURUSD", 1.1000, 1.1002);
+    let mut place = request(
+        Method::POST,
+        "/api/trading/orders",
+        Some(json!({
+            "idempotencyKey": "modify-sides",
+            "symbol": "EURUSD",
+            "side": "buy",
+            "kind": "limit",
+            "lots": 0.1,
+            "price": 1.09,
+        })),
+        Some(&session),
+    );
+    place
+        .headers_mut()
+        .insert("x-ocd-account", paper.parse().expect("header"));
+    let placed = call(&state, place).await;
+    assert_eq!(placed.status(), StatusCode::OK);
+    let order_id = body(placed).await["order"]["order_id"]
+        .as_str()
+        .expect("order")
+        .to_owned();
+
+    let wrong_side = call(
+        &state,
+        account_patch(
+            &session,
+            &paper,
+            &format!("/api/trading/orders/{order_id}"),
+            json!({"stop": 1.10}),
+        ),
+    )
+    .await;
+    assert_eq!(wrong_side.status(), StatusCode::BAD_REQUEST);
+    let payload = body(wrong_side).await;
+    let message = payload["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("stop"), "{message}");
+
+    let off_grid = call(
+        &state,
+        account_patch(
+            &session,
+            &paper,
+            &format!("/api/trading/orders/{order_id}"),
+            json!({"price": 1.09005}),
+        ),
+    )
+    .await;
+    assert_eq!(off_grid.status(), StatusCode::BAD_REQUEST);
+    let payload = body(off_grid).await;
+    let message = payload["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("tick"), "{message}");
 }

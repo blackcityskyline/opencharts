@@ -416,6 +416,9 @@ pub(crate) async fn submit(
     let (store, cell) = cell(state, account).await?;
     let (result, events, snapshot, breach, cost_used) = {
         let mut broker = cell.lock().await;
+        // 70.20: a dead feed must not look fresh because no tick moved the
+        // broker's clock; requests measure quote age against wall time.
+        broker.set_freshness_time(state.clock_now());
         // 52.1: the lab model's limits are checked once, here, in front of the
         // broker, so every order path (and the web UI) sees the same refusal.
         // The row is read after the lock (52.5), so a finish that holds it
@@ -441,6 +444,7 @@ pub(crate) async fn submit(
                 lot_step: rules.lot_step,
                 min_lot: rules.min_lot,
                 max_lot: rules.max_lot,
+                min_stop: rules.min_stop,
             },
         );
         // 70.16: the converter may not be in this book, so its live quote is
@@ -456,7 +460,7 @@ pub(crate) async fn submit(
         let cost_used = if lab.cost_profile.is_empty() {
             serde_json::Value::Null
         } else {
-            let now = crate::now_seconds();
+            let now = state.clock_now();
             let cost =
                 crate::costs::resolve(state, user_id, &lab.cost_profile, &symbol, now).await?;
             broker.set_costs(oc_core::broker::CostModel {
@@ -484,9 +488,10 @@ pub(crate) async fn submit(
         // have moved on since this broker last saw it.
         if let Some(tick) = state.ticks().latest(&symbol) {
             broker.set_time(tick.ts);
-            broker.on_tick(&symbol, tick.bid, tick.ask);
+            broker.set_freshness_time(state.clock_now());
+            broker.on_tick_at(&symbol, tick.bid, tick.ask, tick.ts);
         }
-        match crate::lab::check(&lab, &broker, &intent, crate::now_seconds()) {
+        match crate::lab::check(&lab, &broker, &intent, state.clock_now()) {
             Ok(()) => {
                 let result = broker.place(account, &intent, body.idempotency_key.trim());
                 let events = broker.events();
@@ -658,6 +663,7 @@ pub async fn modify(
     let (store, cell) = cell(&state, &account).await?;
     let (result, events, snapshot) = {
         let mut broker = cell.lock().await;
+        broker.set_freshness_time(state.clock_now());
         // Read under the lock for the same reason as `place` (52.5).
         let lab = crate::lab::account(
             &state.pool,
@@ -681,22 +687,24 @@ pub async fn modify(
             enforce(policy, symbol, body.lots.unwrap_or(0.0))?;
             // 70.16: `modify` gets the same spec, grid and margin gate as
             // `place`, so a size or price the venue would refuse is refused
-            // here too.
-            if let Some(spec) = crate::paper::symbol_spec(&state, symbol) {
-                let rules = crate::paper::lot_rules(&state, symbol);
-                broker.set_symbol_spec(symbol, spec);
-                broker.set_execution_spec(
-                    symbol,
-                    oc_core::broker::ExecutionSpec {
-                        tick_size: spec.tick_size,
-                        tick_value: spec.tick_value,
-                        contract_size: spec.contract_size,
-                        lot_step: rules.lot_step,
-                        min_lot: rules.min_lot,
-                        max_lot: rules.max_lot,
-                    },
-                );
-            }
+            // here too. 70.20: a missing spec is the same named refusal as
+            // `place`, never a skipped gate.
+            let spec = crate::paper::symbol_spec(&state, symbol)
+                .ok_or_else(|| bad(format!("no contract spec for {symbol}")))?;
+            let rules = crate::paper::lot_rules(&state, symbol);
+            broker.set_symbol_spec(symbol, spec);
+            broker.set_execution_spec(
+                symbol,
+                oc_core::broker::ExecutionSpec {
+                    tick_size: spec.tick_size,
+                    tick_value: spec.tick_value,
+                    contract_size: spec.contract_size,
+                    lot_step: rules.lot_step,
+                    min_lot: rules.min_lot,
+                    max_lot: rules.max_lot,
+                    min_stop: rules.min_stop,
+                },
+            );
             broker.set_leverage(lab.leverage);
             crate::paper::feed_conversions(&state, &mut broker, &account, &[symbol.clone()]);
         }
@@ -704,7 +712,7 @@ pub async fn modify(
         // that guards `place` runs on the patched size (52.1).
         crate::lab::status(&lab).map_err(|breach| crate::lab::api(&breach))?;
         if let (Some(symbol), Some(lots)) = (&symbol, body.lots) {
-            crate::lab::check_intent(&lab, symbol, lots, crate::now_seconds())
+            crate::lab::check_intent(&lab, symbol, lots, state.clock_now())
                 .map_err(|breach| crate::lab::api(&breach))?;
         }
         let patch = OrderPatch {
@@ -818,6 +826,7 @@ pub async fn close(
     let (store, cell) = cell(&state, &account).await?;
     let (result, events, snapshot, lots, fallback) = {
         let mut broker = cell.lock().await;
+        broker.set_freshness_time(state.clock_now());
         let position = broker
             .positions(&account)
             .into_iter()
@@ -848,6 +857,7 @@ pub async fn close(
         if let Some(spec) = known {
             broker.set_symbol_spec(&position.symbol, spec);
         }
+        crate::paper::feed_conversions(&state, &mut broker, &account, &[position.symbol.clone()]);
         let result = broker.close(
             &account,
             &PartClose {
@@ -1041,6 +1051,7 @@ pub async fn balance(
     let auth = auth.as_ref().map(|Extension(info)| info);
     authorize(&state, auth, &headers, Some(&id)).await?;
     let (_store, cell) = cell(&state, &id).await?;
-    let broker = cell.lock().await;
+    let mut broker = cell.lock().await;
+    broker.set_freshness_time(state.clock_now());
     Ok(Json(json!({ "balance": broker.balance(&id) })))
 }

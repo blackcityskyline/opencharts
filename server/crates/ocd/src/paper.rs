@@ -207,7 +207,7 @@ pub(crate) fn feed_conversions(
             continue;
         }
         if let Some(quote) = state.ticks().latest(&key) {
-            broker.on_tick(&key, quote.bid, quote.ask);
+            broker.on_tick_at(&key, quote.bid, quote.ask, quote.ts);
         }
     }
 }
@@ -353,7 +353,8 @@ pub async fn sample_at(state: &AppState, now: i64) {
         let Ok(cell) = state.paper().broker(&store, &id).await else {
             continue;
         };
-        let broker = cell.lock().await;
+        let mut broker = cell.lock().await;
+        broker.set_freshness_time(now);
         // ponytail: a flat account writes no sample; the record of a closed
         // position is its own close row.
         if broker.positions(&id).is_empty() {

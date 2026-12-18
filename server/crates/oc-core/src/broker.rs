@@ -213,6 +213,8 @@ pub struct ExecutionSpec {
     pub lot_step: f64,
     pub min_lot: f64,
     pub max_lot: f64,
+    /// The closest a stop or take may sit to the order price or entry.
+    pub min_stop: f64,
 }
 
 impl Default for ExecutionSpec {
@@ -224,6 +226,7 @@ impl Default for ExecutionSpec {
             lot_step: 0.0,
             min_lot: 0.0,
             max_lot: f64::MAX,
+            min_stop: 0.0,
         }
     }
 }
@@ -438,6 +441,10 @@ pub enum BrokerEvent {
         price: f64,
         lots: f64,
         reason: CloseReason,
+        /// The venue's own gross for this close, in the account's currency
+        /// (70.20). `None` lets the journal derive it from the fills.
+        #[serde(default)]
+        gross: Option<f64>,
         /// The cost of this execution: positive, as `Deal.commission`.
         #[serde(default)]
         commission: f64,
@@ -503,6 +510,10 @@ pub trait BrokerAdapter {
     fn on_tick(&mut self, symbol: &str, bid: f64, ask: f64);
 }
 
+fn default_conversion_ttl() -> i64 {
+    120
+}
+
 /// In-memory broker that fills on the tick bus. State serialises to JSON, so
 /// `ocd` can keep it in sqlite and survive a restart.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -517,6 +528,17 @@ pub struct PaperBroker {
     seen: HashMap<String, String>,
     /// symbol → (bid, ask).
     quotes: HashMap<String, (f64, f64)>,
+    /// symbol → the timestamp the quote arrived at (70.20).
+    #[serde(default)]
+    quote_times: HashMap<String, i64>,
+    /// How old a converter quote may be before a cross pair is unpriced
+    /// (70.20); a weekend close is never stale.
+    #[serde(default = "default_conversion_ttl")]
+    conversion_ttl: i64,
+    /// The clock quote freshness is measured against (70.20). Zero falls back
+    /// to `now`; requests set it to wall time without moving event timestamps.
+    #[serde(default)]
+    fresh_at: i64,
     /// What a fill costs (52.3); the default is a free, frictionless fill.
     #[serde(default)]
     costs: CostModel,
@@ -580,6 +602,9 @@ impl PaperBroker {
             events: Vec::new(),
             seen: HashMap::new(),
             quotes: HashMap::new(),
+            quote_times: HashMap::new(),
+            conversion_ttl: 120,
+            fresh_at: 0,
             costs: CostModel::default(),
             specs: HashMap::new(),
             exec_specs: HashMap::new(),
@@ -711,6 +736,32 @@ impl PaperBroker {
         vec![format!("{quote}{account}"), format!("{account}{quote}")]
     }
 
+    /// How long a converter quote stays fresh while the market is open.
+    pub fn set_conversion_ttl(&mut self, seconds: i64) {
+        self.conversion_ttl = seconds.max(0);
+    }
+
+    /// Whether the quote of `symbol` may still value a cross pair. A weekend
+    /// close is held, so an old quote is not stale then; an untimed quote
+    /// written by an older state is stale.
+    fn quote_is_fresh(&self, symbol: &str) -> bool {
+        let now = if self.fresh_at > 0 {
+            self.fresh_at
+        } else {
+            self.now
+        };
+        let weekend = Utc
+            .timestamp_opt(now, 0)
+            .single()
+            .is_some_and(|at| matches!(at.weekday(), Weekday::Sat | Weekday::Sun));
+        if weekend {
+            return true;
+        }
+        self.quote_times
+            .get(symbol)
+            .is_some_and(|ts| now.saturating_sub(*ts) <= self.conversion_ttl)
+    }
+
     /// The rate that turns `symbol`'s quote-currency P&L into the account's
     /// currency. `set_conversion` wins; otherwise the live quote of the
     /// converting pair does. A missing pair is a named refusal, never 1.0.
@@ -738,12 +789,13 @@ impl PaperBroker {
                 return Ok(1.0 / rate);
             }
         }
-        Err(format!("conversion: no quote for {direct}"))
+        Err(format!("conversion: no fresh quote for {direct}"))
     }
 
     fn mid_of(&self, pair: &str) -> Option<f64> {
         self.quotes.iter().find_map(|(symbol, quote)| {
-            (canonical_pair(symbol) == pair).then(|| (quote.0 + quote.1) / 2.0)
+            (canonical_pair(symbol) == pair && self.quote_is_fresh(symbol))
+                .then(|| (quote.0 + quote.1) / 2.0)
         })
     }
 
@@ -847,9 +899,17 @@ impl PaperBroker {
         Self::new(AccountingMode::Netting, id, label, balance)
     }
 
-    /// The clock the events carry. Tests and the server set it from the tick.
+    /// The clock the events carry. Tests and the server set it from the tick;
+    /// quote freshness follows it unless a request sets a fresher wall time.
     pub fn set_time(&mut self, ts: i64) {
         self.now = ts;
+        self.fresh_at = ts;
+    }
+
+    /// The clock quote freshness is measured against, without moving the
+    /// event clock (70.20).
+    pub fn set_freshness_time(&mut self, ts: i64) {
+        self.fresh_at = ts;
     }
 
     /// The paper broker starts in USD; a paper account created with another
@@ -977,6 +1037,7 @@ impl PaperBroker {
             price,
             lots: position.lots,
             reason: CloseReason::Full,
+            gross,
             commission: self.costs.commission(position.lots),
             swap,
             costs_unknown: false,
@@ -1259,6 +1320,7 @@ impl PaperBroker {
             price,
             lots: closed,
             reason,
+            gross,
             commission: self.costs.commission(closed),
             swap,
             costs_unknown: false,
@@ -1390,6 +1452,65 @@ impl PaperBroker {
         let free = self.equity() - self.margin_used_now();
         if required > free + 1e-9 {
             return Err(format!("margin: {required} needed, {free} free"));
+        }
+        Ok(())
+    }
+}
+
+impl PaperBroker {
+    /// A price, stop or take on a symbol's tick grid (70.20).
+    fn check_tick(&self, symbol: &str, label: &str, value: f64) -> Result<(), String> {
+        if !value.is_finite() {
+            return Err(format!("modify: {label} must be finite"));
+        }
+        let Some(spec) = self.exec_specs.get(symbol) else {
+            return Ok(());
+        };
+        if spec.tick_size > 0.0 {
+            let steps = value / spec.tick_size;
+            if (steps - steps.round()).abs() > 1e-6 {
+                return Err(format!(
+                    "modify: {label} {value} is off the tick grid {}",
+                    spec.tick_size
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// A stop or take on the correct side of `reference` and outside the
+    /// venue's minimum stop distance, naming the venue's own rule (70.20).
+    fn check_level(
+        &self,
+        symbol: &str,
+        side: Side,
+        reference: f64,
+        label: &str,
+        level: f64,
+    ) -> Result<(), String> {
+        self.check_tick(symbol, label, level)?;
+        let is_stop = label == "stop";
+        let right_side = match (side, is_stop) {
+            (Side::Buy, true) | (Side::Sell, false) => level < reference,
+            (Side::Sell, true) | (Side::Buy, false) => level > reference,
+        };
+        if !right_side {
+            return Err(format!(
+                "modify: a {} {label} would sit on the wrong side of {reference}",
+                match side {
+                    Side::Buy => "buy",
+                    Side::Sell => "sell",
+                }
+            ));
+        }
+        if let Some(spec) = self.exec_specs.get(symbol) {
+            let distance = (reference - level).abs();
+            if spec.min_stop > 0.0 && distance + 1e-12 < spec.min_stop {
+                return Err(format!(
+                    "modify: {label} is {distance} from {reference}, inside the venue minimum stop distance {}",
+                    spec.min_stop
+                ));
+            }
         }
         Ok(())
     }
@@ -1556,13 +1677,46 @@ impl BrokerAdapter for PaperBroker {
             .iter()
             .position(|order| order.id == id && order.status == OrderStatus::Working);
         if let Some(index) = order_index {
-            let (symbol, side, old_lots, old_price) = {
+            let (symbol, side, old_lots, old_price, old_stop, old_take) = {
                 let order = &self.orders[index];
-                (order.symbol.clone(), order.side, order.lots, order.price)
+                (
+                    order.symbol.clone(),
+                    order.side,
+                    order.lots,
+                    order.price,
+                    order.stop,
+                    order.take,
+                )
             };
             if let Some(lots) = patch.lots {
                 if let Err(reason) = self.check_spec(&symbol, lots) {
                     return Err(self.reject(id, reason));
+                }
+            }
+            if let Some(price) = patch.price {
+                if let Err(reason) = self.check_tick(&symbol, "price", price) {
+                    return Err(self.reject(id, reason));
+                }
+            }
+            let reference = patch.price.or(old_price);
+            // A price move must re-check the levels already on the order, not
+            // only the ones in this patch (reviewer finding on 70.20).
+            let levels = if patch.price.is_some() {
+                [
+                    ("stop", patch.stop.or(old_stop)),
+                    ("take", patch.take.or(old_take)),
+                ]
+            } else {
+                [("stop", patch.stop), ("take", patch.take)]
+            };
+            for (label, level) in levels {
+                if let Some(level) = level {
+                    let Some(reference) = reference else {
+                        return Err(self.reject(id, "a working order has no price"));
+                    };
+                    if let Err(reason) = self.check_level(&symbol, side, reference, label, level) {
+                        return Err(self.reject(id, reason));
+                    }
                 }
             }
             if let Some(price) = patch.price {
@@ -1593,13 +1747,35 @@ impl BrokerAdapter for PaperBroker {
             }
             return Ok(());
         }
-        if let Some(position) = self.positions.iter_mut().find(|position| position.id == id) {
+        if let Some(index) = self.positions.iter().position(|position| position.id == id) {
             if patch.price.is_some() || patch.lots.is_some() {
                 return Err(self.reject(
                     id,
                     "a position cannot change its price or lots; only its stop and take",
                 ));
             }
+            let (symbol, side, entry) = {
+                let position = &self.positions[index];
+                (position.symbol.clone(), position.side, position.entry)
+            };
+            // A long's stop may trail above its entry once the trade is in
+            // profit, so a position's levels are judged against the close-side
+            // market quote, not the entry (70.20).
+            let reference = self
+                .costed_quote(&symbol)
+                .map(|(bid, ask)| match side {
+                    Side::Buy => bid,
+                    Side::Sell => ask,
+                })
+                .unwrap_or(entry);
+            for (label, level) in [("stop", patch.stop), ("take", patch.take)] {
+                if let Some(level) = level {
+                    if let Err(reason) = self.check_level(&symbol, side, reference, label, level) {
+                        return Err(self.reject(id, reason));
+                    }
+                }
+            }
+            let position = &mut self.positions[index];
             if patch.stop.is_some() {
                 position.stop = patch.stop;
             }
@@ -1709,6 +1885,7 @@ impl BrokerAdapter for PaperBroker {
             price,
             lots,
             reason,
+            gross,
             commission: self.costs.commission(lots),
             swap,
             costs_unknown: false,
@@ -1733,7 +1910,17 @@ impl BrokerAdapter for PaperBroker {
     }
 
     fn on_tick(&mut self, symbol: &str, bid: f64, ask: f64) {
+        self.on_tick_at(symbol, bid, ask, self.now);
+    }
+}
+
+impl PaperBroker {
+    /// A quote at its own timestamp (70.20). `on_tick` stamps the broker's
+    /// clock; the converter feed passes the tick's own time, which can be
+    /// older than the broker's.
+    pub fn on_tick_at(&mut self, symbol: &str, bid: f64, ask: f64, ts: i64) {
         self.quotes.insert(symbol.to_owned(), (bid, ask));
+        self.quote_times.insert(symbol.to_owned(), ts);
         let ready: Vec<(String, f64)> = self
             .orders
             .iter()
@@ -2201,6 +2388,7 @@ mod tests {
                 lot_step: case.spec.lot_step,
                 min_lot: case.spec.min_lot,
                 max_lot: case.spec.max_lot,
+                min_stop: 0.0,
             },
         );
         broker.on_tick(&case.symbol, case.bid, case.ask);
@@ -2572,6 +2760,7 @@ mod tests {
                 lot_step: 0.01,
                 min_lot: 0.01,
                 max_lot: 100.0,
+                min_stop: 0.0,
             },
         );
         broker.on_tick("EURUSD", 1.1, 1.1002);
@@ -2621,6 +2810,7 @@ mod tests {
                 lot_step: 0.01,
                 min_lot: 0.01,
                 max_lot: 100.0,
+                min_stop: 0.0,
             },
         );
         broker.on_tick("EURUSD", 1.1, 1.1002);
@@ -2654,6 +2844,7 @@ mod tests {
                 lot_step: 0.01,
                 min_lot: 0.01,
                 max_lot: 100.0,
+                min_stop: 0.0,
             },
         );
         broker.set_execution_spec(
@@ -2665,6 +2856,7 @@ mod tests {
                 lot_step: 0.01,
                 min_lot: 0.01,
                 max_lot: 100.0,
+                min_stop: 0.0,
             },
         );
         broker.set_conversion("EURGBP", 1.25);
@@ -2801,6 +2993,7 @@ mod tests {
                 lot_step: 0.01,
                 min_lot: 0.01,
                 max_lot: 10.0,
+                min_stop: 0.0,
             },
         );
         broker.on_tick("EURUSD", 1.1, 1.1002);
@@ -2877,6 +3070,7 @@ mod tests {
                 lot_step: 0.01,
                 min_lot: 0.01,
                 max_lot: 10.0,
+                min_stop: 0.0,
             },
         );
         broker.on_tick("EURUSD", 1.1, 1.1002);
@@ -3506,5 +3700,324 @@ mod tests {
         assert!((commission - 7.0).abs() < 1e-9, "{commission}");
         let balance = broker.balance("demo").expect("balance").balance;
         assert!((balance - 993.0).abs() < 1e-9, "{balance}");
+    }
+
+    /// 70.20: a converter quote older than the limit makes a cross pair
+    /// unpriced by name; a fresh tick restores the rate, and a weekend close
+    /// does not count as stale.
+    #[test]
+    fn a_stale_converter_leaves_a_cross_book_unpriced() {
+        let mut broker = PaperBroker::hedging("demo", "Demo", 10_000.0);
+        broker.set_symbol_spec(
+            "EURGBP",
+            SymbolSpec {
+                tick_size: 1e-4,
+                tick_value: 10.0,
+                contract_size: 100_000.0,
+                swap: None,
+            },
+        );
+        broker.set_time(1_000);
+        broker.on_tick("EURGBP", 0.86, 0.8602);
+        broker.on_tick("GBPUSD", 1.25, 1.2502);
+        buy(&mut broker, "EURGBP", 0.1, None, "cross");
+        assert!((broker.conversion("EURGBP").expect("fresh") - 1.2501).abs() < 1e-9);
+
+        broker.set_time(1_121);
+        assert!(
+            broker.conversion("EURGBP").is_err(),
+            "a converter quote older than 120 s must be stale"
+        );
+        let balance = broker.balance("demo").expect("balance");
+        assert_eq!(balance.unpriced, vec!["EURGBP".to_owned()]);
+        let position = broker.positions("demo")[0].id.clone();
+        let error = broker
+            .close(
+                "demo",
+                &PartClose {
+                    position_id: position,
+                    lots: 0.1,
+                },
+            )
+            .expect_err("a stale converter refuses the close");
+        assert!(
+            matches!(error, BrokerError::Rejected(ref reason) if reason.contains("GBPUSD")),
+            "{error:?}"
+        );
+
+        // A fresh converter tick restores the rate.
+        broker.on_tick("GBPUSD", 1.26, 1.2602);
+        assert!((broker.conversion("EURGBP").expect("fresh") - 1.2601).abs() < 1e-9);
+
+        // Saturday 2024-01-06 00:00 UTC: a quote held over the limit is not
+        // stale while the market is closed.
+        let saturday = 1_704_499_200;
+        broker.set_time(saturday);
+        broker.on_tick("GBPUSD", 1.27, 1.2702);
+        broker.set_time(saturday + 3_600);
+        assert!(
+            (broker.conversion("EURGBP").expect("weekend") - 1.2701).abs() < 1e-9,
+            "a weekend close is not stale"
+        );
+    }
+
+    /// 70.20: modify refuses a stop or take on the wrong side of the order's
+    /// price, and a price or stop off the tick grid.
+    #[test]
+    fn modify_refuses_a_wrong_side_or_off_grid_stop_and_price() {
+        let mut broker = PaperBroker::hedging("demo", "Demo", 10_000.0);
+        broker.set_execution_spec(
+            "EURUSD",
+            ExecutionSpec {
+                tick_size: 1e-4,
+                tick_value: 10.0,
+                contract_size: 100_000.0,
+                lot_step: 0.01,
+                min_lot: 0.01,
+                max_lot: 10.0,
+                min_stop: 0.0,
+            },
+        );
+        broker.on_tick("EURUSD", 1.1, 1.1002);
+        let ack = broker
+            .place(
+                "demo",
+                &OrderIntent {
+                    symbol: "EURUSD".into(),
+                    side: Side::Buy,
+                    kind: OrderType::Limit,
+                    lots: 1.0,
+                    price: Some(1.09),
+                    stop: None,
+                    take: None,
+                },
+                "limit",
+            )
+            .expect("working order");
+        let rejected = |result: Result<(), BrokerError>, needle: &str| {
+            let error = result.expect_err("refused");
+            assert!(
+                matches!(error, BrokerError::Rejected(ref reason) if reason.contains(needle)),
+                "{error:?}"
+            );
+        };
+        rejected(
+            broker.modify(
+                "demo",
+                &ack.order_id,
+                &OrderPatch {
+                    stop: Some(1.10),
+                    ..OrderPatch::default()
+                },
+            ),
+            "stop",
+        );
+        rejected(
+            broker.modify(
+                "demo",
+                &ack.order_id,
+                &OrderPatch {
+                    take: Some(1.08),
+                    ..OrderPatch::default()
+                },
+            ),
+            "take",
+        );
+        rejected(
+            broker.modify(
+                "demo",
+                &ack.order_id,
+                &OrderPatch {
+                    price: Some(1.09005),
+                    ..OrderPatch::default()
+                },
+            ),
+            "tick",
+        );
+        rejected(
+            broker.modify(
+                "demo",
+                &ack.order_id,
+                &OrderPatch {
+                    stop: Some(1.08005),
+                    ..OrderPatch::default()
+                },
+            ),
+            "tick",
+        );
+        broker
+            .modify(
+                "demo",
+                &ack.order_id,
+                &OrderPatch {
+                    stop: Some(1.08),
+                    ..OrderPatch::default()
+                },
+            )
+            .expect("a stop on the right side and grid is accepted");
+
+        // A position's stop is checked against its entry too.
+        broker.on_tick("EURUSD", 1.1, 1.1002);
+        buy(&mut broker, "EURUSD", 1.0, None, "market");
+        let position = broker.positions("demo")[0].id.clone();
+        rejected(
+            broker.modify(
+                "demo",
+                &position,
+                &OrderPatch {
+                    stop: Some(1.11),
+                    ..OrderPatch::default()
+                },
+            ),
+            "stop",
+        );
+    }
+
+    /// Reviewer finding on 70.20: moving an order's price must not strand its
+    /// existing stop on the wrong side or inside the venue minimum distance.
+    #[test]
+    fn modify_refuses_a_price_move_that_strands_the_existing_stop() {
+        let mut broker = PaperBroker::hedging("demo", "Demo", 10_000.0);
+        let spec: ExecutionSpec = serde_json::from_value(serde_json::json!({
+            "tickSize": 0.0001,
+            "tickValue": 10.0,
+            "contractSize": 100_000.0,
+            "lotStep": 0.01,
+            "minLot": 0.01,
+            "maxLot": 10.0,
+            "minStop": 0.005
+        }))
+        .expect("an execution spec with the venue minimum stop");
+        broker.set_execution_spec("EURUSD", spec);
+        broker.on_tick("EURUSD", 1.1, 1.1002);
+        let ack = broker
+            .place(
+                "demo",
+                &OrderIntent {
+                    symbol: "EURUSD".into(),
+                    side: Side::Buy,
+                    kind: OrderType::Limit,
+                    lots: 1.0,
+                    price: Some(1.09),
+                    stop: None,
+                    take: None,
+                },
+                "limit",
+            )
+            .expect("working order");
+        broker
+            .modify(
+                "demo",
+                &ack.order_id,
+                &OrderPatch {
+                    stop: Some(1.08),
+                    ..OrderPatch::default()
+                },
+            )
+            .expect("a stop 100 pips below is accepted");
+        let rejected = |result: Result<(), BrokerError>, needle: &str| {
+            let error = result.expect_err("refused");
+            assert!(
+                matches!(error, BrokerError::Rejected(ref reason) if reason.contains(needle)),
+                "{error:?}"
+            );
+        };
+        // 1.082 leaves the stop only 20 pips away, inside the 50-pip minimum.
+        rejected(
+            broker.modify(
+                "demo",
+                &ack.order_id,
+                &OrderPatch {
+                    price: Some(1.082),
+                    ..OrderPatch::default()
+                },
+            ),
+            "minimum stop",
+        );
+        // 1.07 puts the existing stop above a buy order's price.
+        rejected(
+            broker.modify(
+                "demo",
+                &ack.order_id,
+                &OrderPatch {
+                    price: Some(1.07),
+                    ..OrderPatch::default()
+                },
+            ),
+            "stop",
+        );
+    }
+
+    /// 70.20: a stop or take inside the venue's minimum stop distance from
+    /// the order's price (or a position's entry) is refused by that rule.
+    #[test]
+    fn modify_refuses_a_stop_inside_the_venue_min_stop() {
+        let mut broker = PaperBroker::hedging("demo", "Demo", 10_000.0);
+        let spec: ExecutionSpec = serde_json::from_value(serde_json::json!({
+            "tickSize": 0.0001,
+            "tickValue": 10.0,
+            "contractSize": 100_000.0,
+            "lotStep": 0.01,
+            "minLot": 0.01,
+            "maxLot": 10.0,
+            "minStop": 0.005
+        }))
+        .expect("an execution spec with the venue minimum stop");
+        broker.set_execution_spec("EURUSD", spec);
+        broker.on_tick("EURUSD", 1.1, 1.1002);
+        let ack = broker
+            .place(
+                "demo",
+                &OrderIntent {
+                    symbol: "EURUSD".into(),
+                    side: Side::Buy,
+                    kind: OrderType::Limit,
+                    lots: 1.0,
+                    price: Some(1.09),
+                    stop: None,
+                    take: None,
+                },
+                "limit",
+            )
+            .expect("working order");
+        // 1.0855 is 45 pips from 1.09, inside the 50-pip minimum.
+        let error = broker
+            .modify(
+                "demo",
+                &ack.order_id,
+                &OrderPatch {
+                    stop: Some(1.0855),
+                    ..OrderPatch::default()
+                },
+            )
+            .expect_err("inside the venue minimum stop");
+        assert!(
+            matches!(error, BrokerError::Rejected(ref reason) if reason.contains("minimum stop")),
+            "{error:?}"
+        );
+        let error = broker
+            .modify(
+                "demo",
+                &ack.order_id,
+                &OrderPatch {
+                    take: Some(1.0945),
+                    ..OrderPatch::default()
+                },
+            )
+            .expect_err("take inside the venue minimum stop");
+        assert!(
+            matches!(error, BrokerError::Rejected(ref reason) if reason.contains("minimum stop")),
+            "{error:?}"
+        );
+        broker
+            .modify(
+                "demo",
+                &ack.order_id,
+                &OrderPatch {
+                    stop: Some(1.085),
+                    ..OrderPatch::default()
+                },
+            )
+            .expect("a stop exactly at the minimum distance is accepted");
     }
 }

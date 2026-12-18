@@ -100,6 +100,8 @@ fn exercise(broker: &mut PaperBroker) {
     // Modify then cancel another working order.
     let ahead = OrderIntent {
         price: Some(1.0500),
+        stop: Some(1.0300),
+        take: Some(1.0700),
         ..intent(OrderType::Limit, Side::Buy, 0.25)
     };
     let far = broker.place(&account, &ahead, "key-3").expect("accepted");
