@@ -27,6 +27,7 @@ import {
   SDK_SCRIPT_PLUGIN,
   builtinScriptId,
   scriptAppliedSource,
+  scriptAppliedVersion,
   scriptExists,
   scriptSignature,
   subscribeScripts,
@@ -136,6 +137,9 @@ function sourceFor(
       if (instance.source !== undefined && !/\bindicator\s*\(/.test(instance.source)) {
         return undefined;
       }
+    } else if (scriptAppliedVersion(id) !== null) {
+      // A dangling applied pointer fails closed rather than running instance.source.
+      return undefined;
     }
   }
   return instance.source;
