@@ -3427,6 +3427,21 @@ This section measures it, changes the rules, then reviews the written code modul
   deltas only; each commit has a body that says what was wrong and what changed. Added to `docs/PIPELINE.md` as one short list;
   no code. — `docs(pipeline): red test in its own commit, report lines for every step`
 
+- [ ] **70.23** Leftovers from the planner's check of 70.20 (2026-12-18, verified in `main` 376edc9). (1) **Converter limit is a setting:**
+  `set_conversion_ttl` (default 120 s) is wired to nothing, so a slower feed refuses every cross trade; add `OCD_CONVERSION_TTL_SECS`
+  and a field in the settings, and show in the refusal the age of the quote and the limit. (2) **Weekend is market hours, not a UTC
+  day:** `quote_is_fresh` treats all of Saturday and Sunday UTC as closed, so Sunday 22:00 to 24:00 UTC, when forex is open, counts a
+  dead feed as fresh, and Friday 22:00 to 24:00 UTC refuses with a stale quote on a closed market; use the converter symbol's
+  trading hours already parsed on `SymbolInfo` (57.3) and treat a symbol without hours as always open (a dead crypto feed on a
+  Saturday is stale). (3) **Draft risk is in the wrong currency:** `agent_trade::risk` (`agent_trade.rs:734`) multiplies by the
+  symbol's tick value, which is in the quote currency, and divides by the account's equity, so for EURGBP on a USD account the
+  "risk money" and "risk percent" the owner sees on an agent's draft are about 20 percent low; convert with the same converter as
+  the broker and refuse to show a number when the pair is unpriced. (4) The clock seam (`AppState::clock_now`) reaches
+  `lab_api.rs`, the balance adjustment in `accounts.rs` and `agent_trade.rs`. Red tests first, each in its own commit: a feed that
+  ticks every 200 s is refused at the default and accepted when the setting says 300; a quote 150 s old at Sunday 22:30 UTC is stale
+  while one at Saturday 12:00 UTC is not; the draft risk of 0.1 lot EURGBP with GBPUSD at 1.25 is the converted amount. Reviewer:
+  read-only, required. — `fix: converter limit setting, market-hours freshness, draft risk in account currency`
+
 ## 71. Bug intake through GitHub issues (owner's decision, 2026-12-17)
 
 Issues are for **bugs found in use and in the test round**. Planned work stays in this roadmap. Nothing here lets one agent
