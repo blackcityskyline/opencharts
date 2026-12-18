@@ -30,6 +30,32 @@ fn request(method: Method, uri: &str, body: Option<Value>, token: Option<&str>) 
     request
 }
 
+fn bearer_request(method: Method, uri: &str, body: Option<Value>, token: &str) -> Request<Body> {
+    let mut request = request(method, uri, body, None);
+    request.headers_mut().insert(
+        header::AUTHORIZATION,
+        format!("Bearer {token}").parse().expect("authorization header"),
+    );
+    request
+}
+
+fn session_and_trading_request(
+    method: Method,
+    uri: &str,
+    body: Option<Value>,
+    session: &str,
+    trading: &str,
+) -> Request<Body> {
+    let mut request = request(method, uri, body, None);
+    request.headers_mut().insert(
+        header::COOKIE,
+        format!("ocd_session={session}; ocd_trading={trading}")
+            .parse()
+            .expect("cookies"),
+    );
+    request
+}
+
 async fn call(state: &AppState, request: Request<Body>) -> Response {
     app(state.clone()).oneshot(request).await.expect("router")
 }
@@ -610,4 +636,95 @@ async fn restore_respects_the_size_cap_and_patch_is_atomic() {
     .await;
     assert_eq!(got.1["name"], "Capped");
     assert_eq!(got.1["appliedVersion"], 1);
+}
+
+#[tokio::test]
+async fn versions_saved_by_an_api_token_are_authored_by_the_agent() {
+    let pool = db::open_memory().await.expect("db");
+    let state = AppState::new(pool, "secret");
+    let session = login(&state, "owner", "secret").await;
+
+    let pinned = call(
+        &state,
+        request(
+            Method::POST,
+            "/api/trading/pin",
+            Some(json!({ "pin": "123456" })),
+            Some(&session),
+        ),
+    )
+    .await;
+    assert_eq!(pinned.status(), StatusCode::OK, "set pin");
+    let unlocked = call(
+        &state,
+        request(
+            Method::POST,
+            "/api/trading/unlock",
+            Some(json!({ "pin": "123456" })),
+            Some(&session),
+        ),
+    )
+    .await;
+    assert_eq!(unlocked.status(), StatusCode::OK, "unlock trading");
+    let trading = unlocked
+        .headers()
+        .get(header::SET_COOKIE)
+        .expect("set-cookie")
+        .to_str()
+        .expect("ascii")
+        .split(';')
+        .next()
+        .expect("cookie pair")
+        .strip_prefix("ocd_trading=")
+        .expect("trading cookie")
+        .to_owned();
+
+    let minted_response = call(
+        &state,
+        session_and_trading_request(
+            Method::POST,
+            "/api/api-tokens",
+            Some(json!({ "label": "script agent", "scopes": ["read", "journal"] })),
+            &session,
+            &trading,
+        ),
+    )
+    .await;
+    assert_eq!(minted_response.status(), StatusCode::OK, "mint token");
+    let minted = body_of(minted_response).await;
+    let token = minted["token"].as_str().expect("token").to_owned();
+    let token_id = minted["tokenInfo"]["id"].as_str().expect("token id").to_owned();
+    let expected_author = format!("agent:{token_id}");
+
+    let created_response = call(
+        &state,
+        bearer_request(
+            Method::POST,
+            "/api/scripts",
+            Some(json!({ "name": "Agent script", "kind": "indicator", "source": "v1" })),
+            &token,
+        ),
+    )
+    .await;
+    let created_status = created_response.status();
+    let created = body_of(created_response).await;
+    assert_eq!(created_status, StatusCode::OK, "{created}");
+    assert_eq!(created["versions"][0]["author"], expected_author);
+    let id = created["id"].as_str().expect("id").to_owned();
+
+    let saved_response = call(
+        &state,
+        bearer_request(
+            Method::POST,
+            &format!("/api/scripts/{id}/versions"),
+            Some(json!({ "source": "v2", "parent": 1 })),
+            &token,
+        ),
+    )
+    .await;
+    let saved_status = saved_response.status();
+    let saved = body_of(saved_response).await;
+    assert_eq!(saved_status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["version"]["number"], 2);
+    assert_eq!(saved["version"]["author"], expected_author);
 }
