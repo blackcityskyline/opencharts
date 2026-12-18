@@ -20,11 +20,11 @@ import {
 import { playAlertBeep } from "../../lib/chart-plugins/drawing-tools/line-alerts.ts";
 import { ScriptDrawingsPrimitive } from "../../lib/chart-plugins/script-drawings/script-drawings.ts";
 import type { CandleData, IndicatorPoint } from "../../lib/indicators.ts";
-import { compileSource } from "../../lib/indicator-plugins/custom-source.ts";
 import { rootInstance } from "../../lib/indicator-plugins/instances.ts";
 import { findIndicator } from "../../lib/indicator-plugins/registry.ts";
 import {
   SDK_SCRIPT_ID,
+  SDK_SCRIPT_PLUGIN,
   scriptSignature,
   subscribeScripts,
 } from "../../lib/indicator-plugins/sdk-scripts.ts";
@@ -117,7 +117,7 @@ function structureKey(instances: IndicatorInstance[], timeframe: Timeframe): str
     timeframe +
     "|" +
     instances
-      .filter((instance) => instance.type === SDK_SCRIPT_ID)
+      .filter((instance) => instance.type === SDK_SCRIPT_ID || instance.source)
       .map((instance) => `${instance.uid}=${scriptSignature(instance.uid)}`)
       .join(",") +
     "|" +
@@ -243,13 +243,10 @@ function setSeriesData(api: AnySeries, spec: SeriesSpec, look: SeriesLook): void
   );
 }
 
-/** The instance's edited source when it compiles, otherwise the plugin's own. */
+/** A script, or a built-in with an edited source, runs only in the sandbox. */
 function computeFor(instance: IndicatorInstance, plugin: IndicatorPlugin) {
-  // A script instance always goes through the sandbox: `source` is its program,
-  // not an edited `compute`.
-  if (instance.type === SDK_SCRIPT_ID) return plugin.compute;
-  if (!instance.source) return plugin.compute;
-  return compileSource(instance.source) ?? plugin.compute;
+  if (instance.type === SDK_SCRIPT_ID || instance.source) return SDK_SCRIPT_PLUGIN.compute;
+  return plugin.compute;
 }
 
 /** Alerts fire once per session, on the anchor series' last two values. */

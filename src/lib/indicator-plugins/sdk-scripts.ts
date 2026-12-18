@@ -376,50 +376,192 @@ export const SDK_SCRIPT_PLUGIN: IndicatorPlugin = {
 
 /** Scripts saved in `oc_scripts` (revision-safe through the user-data driver). */
 export const SCRIPTS_KEY = "oc_scripts";
+const LEGACY_REVISIONS_KEY = "oc_indicator_source_revisions";
+
+export interface ScriptVersion {
+  number: number;
+  source: string;
+  author: string;
+  /** Epoch ms the version was saved (0 for scripts written before history). */
+  at: number;
+  message?: string;
+  parent?: number | null;
+}
 
 export interface StoredScript {
   id: string;
   name: string;
   source: string;
+  versions?: ScriptVersion[];
 }
 
-export function readScripts(): StoredScript[] {
+/** Stable id for the edited-source script of a built-in indicator. */
+export function builtinScriptId(type: string): string {
+  return `builtin:${type}`;
+}
+
+function isVersion(value: unknown): value is ScriptVersion {
+  if (typeof value !== "object" || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.number === "number" &&
+    Number.isInteger(record.number) &&
+    record.number > 0 &&
+    typeof record.source === "string" &&
+    typeof record.author === "string"
+  );
+}
+
+function normalizeVersions(raw: unknown): ScriptVersion[] {
+  const parsed = Array.isArray(raw) ? raw.filter(isVersion).map((version) => ({
+    number: version.number,
+    source: version.source,
+    author: version.author,
+    at: typeof version.at === "number" && Number.isFinite(version.at) ? version.at : 0,
+    ...(typeof version.message === "string" && version.message ? { message: version.message } : {}),
+    parent: typeof version.parent === "number" ? version.parent : null,
+  })) : [];
+  const unique = [...new Map(parsed.map((version) => [version.number, version])).values()];
+  if (unique.length > 0) return unique.sort((a, b) => a.number - b.number);
+  return [];
+}
+
+function readRawScripts(): StoredScript[] {
   const raw = userData.getJSON<unknown>(SCRIPTS_KEY, []);
   if (!Array.isArray(raw)) return [];
   return raw.flatMap((item) => {
     if (typeof item !== "object" || item === null) return [];
     const record = item as Record<string, unknown>;
     if (typeof record.id !== "string" || typeof record.source !== "string") return [];
+    const source = record.source;
+    let versions = normalizeVersions(record.versions);
+    if (versions.length === 0) {
+      versions = [{ number: 1, source, author: "owner", at: 0, parent: null }];
+    }
     return [
       {
         id: record.id,
         name: typeof record.name === "string" && record.name ? record.name : "Untitled",
-        source: record.source,
+        source,
+        versions,
       },
     ];
   });
 }
 
-/** Upsert by id; another device's edits survive because the driver merges on rev. */
+function writeRawScripts(scripts: StoredScript[]): void {
+  userData.setJSON(SCRIPTS_KEY, scripts);
+}
+
+interface LegacyRevision {
+  at: number;
+  text: string;
+}
+
+function isLegacyRevision(value: unknown): value is LegacyRevision {
+  if (typeof value !== "object" || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return typeof record.at === "number" && typeof record.text === "string";
+}
+
+/**
+ * Import the old per-type function-expression revisions once, as history
+ * versions authored `import`. The legacy key is removed afterward.
+ */
+export function importLegacyRevisions(): void {
+  const raw = userData.get(LEGACY_REVISIONS_KEY);
+  if (raw === null) return;
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    parsed = null;
+  }
+  const scripts = readRawScripts();
+  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+    for (const [type, list] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!Array.isArray(list)) continue;
+      const revisions = list.filter(isLegacyRevision).sort((a, b) => a.at - b.at);
+      if (revisions.length === 0) continue;
+      const id = builtinScriptId(type);
+      const index = scripts.findIndex((item) => item.id === id);
+      const existing = index >= 0 ? scripts[index]! : undefined;
+      const versions = [...(existing?.versions ?? [])];
+      for (const revision of revisions) {
+        const latest = versions.at(-1);
+        if (latest?.source === revision.text) continue;
+        versions.push({
+          number: (latest?.number ?? 0) + 1,
+          source: revision.text,
+          author: "import",
+          at: revision.at,
+          parent: latest?.number ?? null,
+        });
+      }
+      const latest = versions.at(-1);
+      const record: StoredScript = {
+        id,
+        name: existing?.name ?? type,
+        source: latest?.source ?? existing?.source ?? "",
+        versions,
+      };
+      if (index >= 0) scripts[index] = record;
+      else scripts.push(record);
+    }
+  }
+  writeRawScripts(scripts);
+  userData.remove(LEGACY_REVISIONS_KEY);
+}
+
+export function readScripts(): StoredScript[] {
+  importLegacyRevisions();
+  return readRawScripts();
+}
+
+/** Versions of one script, oldest first. */
+export function scriptVersions(id: string): ScriptVersion[] {
+  const script = readScripts().find((item) => item.id === id);
+  return script?.versions ? [...script.versions].sort((a, b) => a.number - b.number) : [];
+}
+
+/**
+ * Upsert by id; a changed source appends a numbered version, identical text
+ * keeps the latest one. Another device's edits survive because the driver
+ * merges on rev.
+ */
 export function saveScript(script: StoredScript): StoredScript[] {
-  const next = readScripts().filter((item) => item.id !== script.id);
-  next.push(script);
-  userData.setJSON(SCRIPTS_KEY, next);
+  const all = readScripts();
+  const existing = all.find((item) => item.id === script.id);
+  const versions = [...(existing?.versions ?? [])];
+  const latest = versions.at(-1);
+  if (!latest || latest.source !== script.source) {
+    versions.push({
+      number: (latest?.number ?? 0) + 1,
+      source: script.source,
+      author: "owner",
+      at: Date.now(),
+      parent: latest?.number ?? null,
+    });
+  }
+  const next = all.filter((item) => item.id !== script.id);
+  next.push({
+    id: script.id,
+    name: script.name,
+    source: script.source,
+    versions,
+  });
+  writeRawScripts(next);
   return next;
 }
 
 export function deleteScript(id: string): StoredScript[] {
   const next = readScripts().filter((item) => item.id !== id);
-  userData.setJSON(SCRIPTS_KEY, next);
+  writeRawScripts(next);
   return next;
 }
 
 /** The script's declared `name`, for the library list; no run needed. */
 export function scriptName(source: string, fallback: string): string {
-  try {
-    const match = /name\s*:\s*["'`]([^"'`]+)["'`]/.exec(source);
-    return match?.[1] ?? fallback;
-  } catch {
-    return fallback;
-  }
+  const match = /name\s*:\s*["'`]([^"'`]+)["'`]/.exec(source);
+  return match?.[1] ?? fallback;
 }

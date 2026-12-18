@@ -1,3 +1,4 @@
+// @ts-expect-error node builtins are untyped in the app tsconfig
 import { runInThisContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import parity from "../../server/fixtures/strategy-parity.json";

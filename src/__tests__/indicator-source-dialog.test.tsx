@@ -75,8 +75,8 @@ describe("indicator source dialog", () => {
     render(<SourceDialog instance={instance} onUpdate={() => undefined} onClose={() => undefined} />);
     const area = screen.getByLabelText("Indicator source");
 
-    expect(area).toHaveValue(expect.stringContaining("indicator({"));
-    expect(area).toHaveValue(expect.stringContaining("c.ta.sma"));
+    expect((area as HTMLTextAreaElement).value).toContain("indicator({");
+    expect((area as HTMLTextAreaElement).value).toContain("c.ta.sma");
     fireEvent.click(screen.getByRole("button", { name: "Run" }));
     await waitFor(() => expect(calls).toHaveLength(1));
     expect(calls[0]).toContain("indicator({");

@@ -26,24 +26,21 @@ import {
   type ReactNode,
 } from "react";
 import type { IChartApi } from "lightweight-charts";
-import { validateSource } from "../../lib/indicator-plugins/custom-source.ts";
-import { loadScript } from "../../sdk/runtime.ts";
 import {
   SDK_SCRIPT_ID,
+  builtinScriptId,
   readScripts,
   runScript,
   saveScript,
   scriptCandles,
   scriptError,
   scriptName,
+  scriptVersions,
   subscribeScripts,
+  type ScriptVersion,
 } from "../../lib/indicator-plugins/sdk-scripts.ts";
+import { builtinSeedSource } from "../../lib/indicator-plugins/builtin-sources.ts";
 import { rootInstance, type ZOrderMove } from "../../lib/indicator-plugins/instances.ts";
-import {
-  pushRevision,
-  readRevisions,
-  type SourceRevision,
-} from "../../lib/indicator-plugins/source-revisions.ts";
 import {
   INDICATOR_REGISTRY,
   findIndicator,
@@ -216,74 +213,46 @@ export function SourceDialog({
   onClose: () => void;
 }) {
   const plugin = findIndicator(instance.type);
-  /** A script runs in the sandbox; a built-in's edited `compute` runs in the page. */
   const isScript = instance.type === SDK_SCRIPT_ID;
-  const [text, setText] = useState(
-    () =>
-      instance.source ??
-      (isScript
-        ? (readScripts().find((item) => item.id === instance.uid)?.source ?? "")
-        : plugin?.compute.toString()) ??
-      "",
-  );
+  const scriptId = isScript ? instance.uid : plugin ? builtinScriptId(plugin.id) : instance.uid;
+  const [text, setText] = useState(() => {
+    if (instance.source !== undefined) return instance.source;
+    const stored = readScripts().find((item) => item.id === scriptId)?.source;
+    if (isScript) return stored ?? "";
+    return stored && stored.trim() ? stored : plugin ? builtinSeedSource(plugin) : "";
+  });
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
-  const [revisions, setRevisions] = useState<SourceRevision[]>(() =>
-    isScript || !plugin ? [] : readRevisions(plugin.id),
-  );
+  const [versions, setVersions] = useState<ScriptVersion[]>(() => scriptVersions(scriptId));
   const gutterInner = useRef<HTMLDivElement>(null);
   if (!plugin) return null;
 
   const lines = text.split("\n").length;
 
-  /** A script's own `overlay` flag decides the pane; null means it does not parse. */
+  /** The declaration's `overlay` flag decides the pane, read without running it. */
   const declaredPane = (source: string): "below" | undefined | null => {
-    try {
-      return loadScript(source).overlay ? undefined : "below";
-    } catch {
-      return null;
-    }
+    const match = /\boverlay\s*:\s*(true|false)\b/.exec(source);
+    if (!match) return null;
+    return match[1] === "false" ? "below" : undefined;
   };
 
   const store = () => {
-    if (isScript) {
-      const pane = declaredPane(text);
-      onUpdate(pane === null ? { source: text } : { source: text, pane });
-    } else {
-      onUpdate({ source: text });
-    }
-    if (isScript) saveScript({ id: instance.uid, name: scriptName(text, plugin.label), source: text });
-    else setRevisions(pushRevision(plugin.id, text));
+    const pane = declaredPane(text);
+    onUpdate(pane === null ? { source: text } : { source: text, pane });
+    saveScript({ id: scriptId, name: scriptName(text, plugin.label), source: text });
+    setVersions(scriptVersions(scriptId));
     setError(null);
     setSaved(true);
   };
 
   const save = () => {
-    if (isScript) {
-      store();
-      setNotice(null);
-      return;
-    }
-    const check = validateSource(text);
-    if (check.error) {
-      setError(check.error);
-      setNotice(null);
-      setSaved(false);
-      return;
-    }
     store();
     setNotice(null);
   };
 
-  const validate = () => {
+  const run = () => {
     setSaved(false);
-    if (!isScript) {
-      const check = validateSource(text);
-      setError(check.error);
-      setNotice(check.error ? null : "The source compiles.");
-      return;
-    }
     setNotice("Running…");
     void runScript(text, scriptCandles(instance.uid), instance.params).then((result) => {
       const failure = result.ok ? null : (result.error ?? { kind: "runtime", message: "failed" });
@@ -300,10 +269,24 @@ export function SourceDialog({
     });
   };
 
-  const restore = (revision: SourceRevision) => {
-    setText(revision.text);
+  const versionTime = (version: ScriptVersion): string =>
+    version.at > 0 ? new Date(version.at).toLocaleString() : "unknown time";
+
+  const restore = (version: ScriptVersion) => {
+    setText(version.source);
     setError(null);
-    setNotice(`Restored the revision from ${new Date(revision.at).toLocaleString()}.`);
+    setNotice(`Restored version ${version.number} from ${versionTime(version)}.`);
+    setSaved(false);
+  };
+
+  const reset = () => {
+    const seed = isScript ? "" : builtinSeedSource(plugin);
+    setText(seed);
+    onUpdate({ source: undefined });
+    saveScript({ id: scriptId, name: scriptName(seed, plugin.label), source: seed });
+    setVersions(scriptVersions(scriptId));
+    setError(null);
+    setNotice(isScript ? "Cleared the script." : "Restored the built-in source.");
     setSaved(false);
   };
 
@@ -313,10 +296,10 @@ export function SourceDialog({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={validate}
+            onClick={run}
             className="rounded border border-border px-2 py-1 text-[11px]"
           >
-            {isScript ? "Run" : "Validate"}
+            Run
           </button>
           <button
             type="button"
@@ -327,14 +310,7 @@ export function SourceDialog({
           </button>
           <button
             type="button"
-            onClick={() => {
-              setText(isScript ? "" : plugin.compute.toString());
-              onUpdate({ source: undefined });
-              if (isScript) saveScript({ id: instance.uid, name: plugin.label, source: "" });
-              setError(null);
-              setNotice(isScript ? "Cleared the script." : "Restored the built-in source.");
-              setSaved(false);
-            }}
+            onClick={reset}
             className="rounded border border-border px-2 py-1 text-[11px]"
           >
             Reset
@@ -401,10 +377,10 @@ export function SourceDialog({
               />
             </div>
             <p className="text-[11px] text-muted-foreground">
-              Function expression{" "}
-              <code>(candles, params, ctx) =&gt; ({"{ series, levels, markers }"})</code>. The
-              helpers sma, ema, rsi, macd, bollingerBands, atr, stochastic and vwap are in
-              scope.
+              SDK script{" "}
+              <code>{"indicator({ ... })"}</code>. Runs only in the sandbox;{" "}
+              <code>c.ta</code>, <code>c.plot</code>, <code>c.mark</code> and{" "}
+              <code>input.*</code> are in scope.
             </p>
             {error && (
               <p
@@ -426,20 +402,21 @@ export function SourceDialog({
               Versions
             </div>
             <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto p-1">
-              {revisions.length === 0 && (
+              {versions.length === 0 && (
                 <p className="px-1 py-2 text-[11px] text-muted-foreground">
-                  Every save keeps a revision.
+                  Every save keeps a version.
                 </p>
               )}
-              {revisions.map((revision) => (
+              {[...versions].reverse().map((version) => (
                 <button
-                  key={revision.at + revision.text.slice(0, 12)}
+                  key={version.number}
                   type="button"
-                  title="Restore this revision"
-                  onClick={() => restore(revision)}
+                  data-script-version={version.number}
+                  title={`Restore version ${version.number}`}
+                  onClick={() => restore(version)}
                   className="block w-full truncate rounded px-1.5 py-1 text-left text-[11px] text-muted-foreground hover:bg-secondary hover:text-foreground"
                 >
-                  {new Date(revision.at).toLocaleString()}
+                  #{version.number} · {version.author} · {versionTime(version)}
                 </button>
               ))}
             </div>
@@ -945,7 +922,7 @@ export function IndicatorLegends({
                         >
                           {config.label}
                         </button>
-                        {instance.type === SDK_SCRIPT_ID && <ScriptChip uid={instance.uid} />}
+                        {(instance.type === SDK_SCRIPT_ID || instance.source) && <ScriptChip uid={instance.uid} />}
                         <span className="hidden items-center gap-0.5 group-hover/row:flex group-focus-within/row:flex">
                           <Glyph
                             title={instance.visible === false ? "Show" : "Hide"}
