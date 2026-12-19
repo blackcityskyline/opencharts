@@ -268,6 +268,17 @@ async fn a_position_the_ledger_lost_is_listed_and_adopted_once() {
             .await
             .expect("trade");
     assert_eq!(adopted.0, owner.0, "the trade landed in another ledger");
+    // The venue's entry report does not carry our commissions or swap: an
+    // adopted fill must not claim the costs are zero.
+    let costs: (i64, i64) = sqlx::query_as(
+        "SELECT f.costs_unknown, t.costs_unknown FROM trade_fills f \
+         JOIN trades t ON t.id = f.trade_id WHERE t.external_ref IS NOT NULL",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("costs");
+    assert_eq!(costs.0, 1, "the adopted fill claims known costs");
+    assert_eq!(costs.1, 1, "the adopted trade claims known costs");
 
     // The next scan agrees with the ledger and drops the resolved row.
     assert_eq!(reconcile::scan(&state).await.expect("scan"), 0);
