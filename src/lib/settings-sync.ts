@@ -77,11 +77,20 @@ export interface SyncStorage {
 }
 
 const CACHE_KEY = "oc_settings_cache_v1";
+const BASE_KEY = "oc_settings_base_v1";
 const IMPORTED_KEY = "oc_settings_imported_v1";
 const SAVE_DEBOUNCE_MS = 250;
 
 interface CacheFile {
   [ns: string]: SettingsEntry<unknown> | undefined;
+}
+
+type PlainDoc = Record<string, unknown>;
+type Slot = unknown | typeof ABSENT;
+const ABSENT = Symbol("absent");
+
+function plain(value: unknown): value is PlainDoc {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /** One legacy localStorage key feeding one namespace, once. */
@@ -107,18 +116,50 @@ function stable(value: unknown): string {
   return JSON.stringify(value) ?? "null";
 }
 
-/** Shallow per-key merge for the 409 path: local keys win, the rest is the server's. */
-export function mergeDocs(serverDoc: unknown, localDoc: unknown): unknown {
-  const plain = (value: unknown): value is Record<string, unknown> =>
-    typeof value === "object" && value !== null && !Array.isArray(value);
-  if (plain(serverDoc) && plain(localDoc)) {
-    return { ...serverDoc, ...localDoc };
+/**
+ * Three-way per-key merge for the 409 path. `baseDoc` is the last document
+ * this device synced: a key changed only on the server takes the server's
+ * value (including a delete), a key changed only here takes the local value
+ * (including a delete), and when both changed it local wins and the lost
+ * server value is logged.
+ */
+export function mergeDocs(serverDoc: unknown, localDoc: unknown, baseDoc?: unknown): unknown {
+  if (!plain(serverDoc) || !plain(localDoc)) return localDoc;
+  const base: PlainDoc = plain(baseDoc) ? baseDoc : {};
+  const keys = new Set([...Object.keys(base), ...Object.keys(serverDoc), ...Object.keys(localDoc)]);
+  const read = (doc: PlainDoc, key: string): Slot =>
+    Object.prototype.hasOwnProperty.call(doc, key) ? doc[key] : ABSENT;
+  const same = (left: Slot, right: Slot): boolean =>
+    left === ABSENT || right === ABSENT ? left === right : stable(left) === stable(right);
+  const merged: PlainDoc = {};
+  for (const key of keys) {
+    const baseValue = read(base, key);
+    const serverValue = read(serverDoc, key);
+    const localValue = read(localDoc, key);
+    let chosen: Slot;
+    if (same(localValue, baseValue)) {
+      chosen = serverValue;
+    } else if (same(serverValue, baseValue) || same(localValue, serverValue)) {
+      chosen = localValue;
+    } else {
+      console.warn(
+        `[settings] merge conflict on key "${key}": local value kept, server value lost`,
+        {
+          local: localValue === ABSENT ? null : localValue,
+          server: serverValue === ABSENT ? null : serverValue,
+        },
+      );
+      chosen = localValue;
+    }
+    if (chosen !== ABSENT) merged[key] = chosen;
   }
-  return localDoc;
+  return merged;
 }
 
 export class SettingsSync {
   private cache: CacheFile = {};
+  /** Namespace → the last document this device confirmed with the server. */
+  private base = new Map<string, unknown>();
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
   private booted: Promise<void> | null = null;
   /** Off outside the OCD build: no store to sync to, and no 404 noise. */
@@ -147,6 +188,13 @@ export class SettingsSync {
     } catch {
       this.cache = {};
     }
+    try {
+      const raw = this.storage.getItem(BASE_KEY);
+      const stored = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+      this.base = new Map(Object.entries(stored));
+    } catch {
+      this.base = new Map();
+    }
   }
 
   private persistCache(): void {
@@ -154,6 +202,14 @@ export class SettingsSync {
       this.storage.setItem(CACHE_KEY, JSON.stringify(this.cache));
     } catch {
       // A full store must not break the app; the server copy still exists.
+    }
+  }
+
+  private persistBase(): void {
+    try {
+      this.storage.setItem(BASE_KEY, JSON.stringify(Object.fromEntries(this.base)));
+    } catch {
+      // A full store must not break the app; the base is only an optimisation.
     }
   }
 
@@ -184,8 +240,10 @@ export class SettingsSync {
     if (!server) {
       if (!cached) return;
       delete this.cache[ns];
+      this.base.delete(ns);
       this.dirty.delete(ns);
       this.persistCache();
+      this.persistBase();
       if (legacy) legacy.writeLegacy(this.storage, null);
       this.notify(ns);
       return;
@@ -193,13 +251,15 @@ export class SettingsSync {
     // An edit this device never landed is not overwritten: merge it under the
     // server's document (local keys win) and push the result.
     if (this.dirty.has(ns) && cached) {
-      const merged = mergeDocs(server.doc, cached.doc);
+      const merged = mergeDocs(server.doc, cached.doc, this.base.get(ns));
       if (JSON.stringify(merged) !== JSON.stringify(server.doc)) {
         try {
           const rev = await this.transport.put(ns, merged, server.rev);
           this.cache[ns] = { rev, doc: merged };
+          this.base.set(ns, merged);
           this.dirty.delete(ns);
           this.persistCache();
+          this.persistBase();
           if (legacy) legacy.writeLegacy(this.storage, merged);
           this.notify(ns);
           return;
@@ -210,7 +270,9 @@ export class SettingsSync {
       this.dirty.delete(ns);
     }
     this.cache[ns] = server;
+    this.base.set(ns, server.doc);
     this.persistCache();
+    this.persistBase();
     if (legacy) legacy.writeLegacy(this.storage, server.doc);
     this.notify(ns);
   }
@@ -272,11 +334,14 @@ export class SettingsSync {
           try {
             const rev = await this.transport.put(item.ns, cached.doc, server.rev);
             this.cache[item.ns] = { rev, doc: cached.doc };
+            this.base.set(item.ns, cached.doc);
           } catch {
             this.cache[item.ns] = server;
+            this.base.set(item.ns, server.doc);
           }
         } else if (!cached || server.rev >= cached.rev) {
           this.cache[item.ns] = server;
+          this.base.set(item.ns, server.doc);
         }
         item.writeLegacy(this.storage, this.cache[item.ns]?.doc);
         continue;
@@ -287,6 +352,7 @@ export class SettingsSync {
           try {
             const rev = await this.transport.put(item.ns, local, null);
             this.cache[item.ns] = { rev, doc: local };
+            this.base.set(item.ns, local);
             continue;
           } catch {
             // Offline or refused: import retries next start.
@@ -306,6 +372,7 @@ export class SettingsSync {
       }
     }
     this.persistCache();
+    this.persistBase();
   }
 
   /** Queue a document write, coalesced per namespace. */
@@ -315,6 +382,12 @@ export class SettingsSync {
     // every echo PUT would bump the rev and wake every other device again.
     const fresh = this.cache[ns];
     if (fresh && fresh.rev > 0 && stable(fresh.doc) === stable(doc)) return;
+    // Keep the document we last synced before the optimistic overwrite; the
+    // 409 merge needs it to tell a local change from an untouched stale key.
+    if (fresh && fresh.rev > 0 && !this.base.has(ns)) {
+      this.base.set(ns, fresh.doc);
+      this.persistBase();
+    }
     // Optimistic cache first: a reload before the PUT lands renders this
     // edit, never the older cached copy over the legacy key.
     this.cache[ns] = { rev: this.cache[ns]?.rev ?? 0, doc };
@@ -339,15 +412,27 @@ export class SettingsSync {
       const rev = await this.transport.put(ns, doc, baseRev);
       // A refresh can have landed a higher rev during the await; never
       // regress the cache below it.
-      if ((this.cache[ns]?.rev ?? 0) <= rev) this.cache[ns] = { rev, doc };
+      if ((this.cache[ns]?.rev ?? 0) <= rev) {
+        this.cache[ns] = { rev, doc };
+        this.base.set(ns, doc);
+      }
       this.dirty.delete(ns);
+      this.persistCache();
+      this.persistBase();
+      return;
     } catch (error) {
       if (error instanceof StaleRevError) {
-        const merged = mergeDocs(error.doc, doc);
+        const merged = mergeDocs(error.doc, doc, this.base.get(ns));
         try {
           const rev = await this.transport.put(ns, merged, error.rev === 0 ? null : error.rev);
-          if ((this.cache[ns]?.rev ?? 0) <= rev) this.cache[ns] = { rev, doc: merged };
+          if ((this.cache[ns]?.rev ?? 0) <= rev) {
+            this.cache[ns] = { rev, doc: merged };
+            this.base.set(ns, merged);
+          }
           this.dirty.delete(ns);
+          this.persistCache();
+          this.persistBase();
+          return;
         } catch {
           // Still refused (or offline): keep the cache as it was; the next
           // save retries against the rev we now know.
@@ -358,10 +443,8 @@ export class SettingsSync {
       // stays in the caller's own store and the next change retries.
       this.dirty.add(ns);
       this.persistCache();
-      return;
+      this.persistBase();
     }
-    this.dirty.delete(ns);
-    this.persistCache();
   }
 }
 

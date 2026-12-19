@@ -117,7 +117,9 @@ describe("settings sync (69.5)", () => {
 
     // Another writer moves the document forward under us.
     server.docs.set("theme", { rev: 5, doc: { mode: "dark", font: "server", extra: 1 } });
-    sync.save("theme", { mode: "light" });
+    // The local document still carries the untouched `font` key; only `mode`
+    // changed here.
+    sync.save("theme", { mode: "light", font: "mono" });
     await vi.advanceTimersByTimeAsync(300);
 
     // Our changed key wins; the keys we never touched keep the server's.
