@@ -12,7 +12,7 @@ use axum::{
     http::{header, Method, Request, StatusCode},
     response::Response,
 };
-use ocd::{app, db, openapi, AppState};
+use ocd::{app, db, openapi, AppState, ServerEvent};
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
 use tower::ServiceExt;
@@ -651,7 +651,7 @@ async fn kill_switch_of(state: &AppState, session: &str) -> bool {
     body["killSwitch"] == json!(true)
 }
 
-async fn set_pin_and_unlock(state: &AppState, session: &str, pin: &str) {
+async fn set_pin_and_unlock(state: &AppState, session: &str, pin: &str) -> String {
     let set = call(
         state,
         request(
@@ -673,12 +673,86 @@ async fn set_pin_and_unlock(state: &AppState, session: &str, pin: &str) {
         ),
     )
     .await;
-    assert_eq!(
-        unlocked.status(),
-        StatusCode::OK,
-        "unlock: {}",
-        text(unlocked).await
+    let status = unlocked.status();
+    let cookie = unlocked
+        .headers()
+        .get(header::SET_COOKIE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .and_then(|pair| pair.strip_prefix("ocd_trading="))
+        .map(str::to_owned);
+    assert_eq!(status, StatusCode::OK, "unlock: {}", text(unlocked).await);
+    cookie.expect("unlock cookie")
+}
+
+fn with_header(mut request: Request<Body>, name: &str, value: &str) -> Request<Body> {
+    let name: axum::http::HeaderName = name.parse().expect("header name");
+    let value: axum::http::HeaderValue = value.parse().expect("header value");
+    request.headers_mut().insert(name, value);
+    request
+}
+
+async fn json_body(response: Response) -> Value {
+    serde_json::from_str(&text(response).await).expect("json body")
+}
+
+async fn create_paper(state: &AppState, session: &str, label: &str) -> String {
+    let response = call(
+        state,
+        request(
+            Method::POST,
+            "/api/accounts",
+            Some(json!({
+                "label": label,
+                "platform": "paper",
+                "mode": "demo",
+                "startingBalance": 10_000.0,
+                "currency": "USD",
+                "accounting": "hedging"
+            })),
+            Some(session),
+        ),
+    )
+    .await;
+    let status = response.status();
+    let body = json_body(response).await;
+    assert_eq!(status, StatusCode::OK, "create paper: {body}");
+    body["id"].as_str().expect("account id").to_owned()
+}
+
+async fn create_token(state: &AppState, session: &str, unlock: &str, label: &str) -> String {
+    let mut token = request(
+        Method::POST,
+        "/api/api-tokens",
+        Some(json!({
+            "label": label,
+            "scopes": ["trade", "read"],
+            "maxLots": 1.0,
+            "symbols": ["EURUSD"]
+        })),
+        Some(session),
     );
+    token.headers_mut().append(
+        header::COOKIE,
+        format!("ocd_trading={unlock}").parse().expect("cookie"),
+    );
+    let response = call(state, token).await;
+    let status = response.status();
+    let body = json_body(response).await;
+    assert_eq!(status, StatusCode::OK, "create token: {body}");
+    body["token"].as_str().expect("token").to_owned()
+}
+
+async fn insert_auto_mode(state: &AppState, token: &str, account: &str) {
+    sqlx::query(
+        "INSERT INTO agent_modes (token_id, account_id, mode, symbols, created_at, updated_at) \
+         VALUES (?, ?, 'auto', '[]', 0, 0)",
+    )
+    .bind(token)
+    .bind(account)
+    .execute(&state.pool)
+    .await
+    .expect("agent mode");
 }
 
 /// 70.24 (3): kill switches and unlock tokens belong to one user; only the
@@ -741,7 +815,12 @@ async fn kill_switches_and_unlock_tokens_are_per_user() {
         ),
     )
     .await;
-    assert_eq!(unlocked.status(), StatusCode::OK, "{}", text(unlocked).await);
+    assert_eq!(
+        unlocked.status(),
+        StatusCode::OK,
+        "{}",
+        text(unlocked).await
+    );
     assert!(!kill_switch_of(&state, &owner).await);
 
     // The second user's kill leaves the owner free, and the owner's unlock
@@ -803,4 +882,206 @@ async fn kill_switches_and_unlock_tokens_are_per_user() {
     .await;
     assert_eq!(refused.status(), StatusCode::FORBIDDEN);
     assert!(text(refused).await.contains("owner_only"));
+}
+
+/// 70.24 (3 reviewer): the per-user kill switch, account ownership and agent
+/// caps are enforced by the real trade guards and token middleware, not only
+/// by the state endpoint.
+#[tokio::test]
+async fn trading_and_agent_guards_enforce_per_user_switches() {
+    let pool = db::open_memory().await.unwrap();
+    let state = AppState::new(pool.clone(), "secret").with_symbol_spec(
+        "EURUSD",
+        oc_core::journal::SymbolSpec {
+            tick_size: 0.0001,
+            tick_value: 10.0,
+            contract_size: 100_000.0,
+            swap: None,
+        },
+    );
+    state.announce(ServerEvent::Tick {
+        instrument: "EURUSD".to_owned(),
+        bid: 1.1000,
+        ask: 1.1002,
+        ts: 1_000,
+    });
+    let owner = login(&state, "owner", "secret").await;
+    let second_id = ocd::users::create_user(&pool, "second", "pw2")
+        .await
+        .expect("second user");
+    let second = login(&state, "second", "pw2").await;
+    let (owner_id,): (i64,) = sqlx::query_as("SELECT id FROM users WHERE name = 'owner'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let owner_account = create_paper(&state, &owner, "Owner paper").await;
+    let second_account = create_paper(&state, &second, "Second paper").await;
+
+    let owner_unlock = set_pin_and_unlock(&state, &owner, "111111").await;
+    let second_unlock = set_pin_and_unlock(&state, &second, "222222").await;
+    let owner_token = create_token(&state, &owner, &owner_unlock, "owner bot").await;
+    let second_token = create_token(&state, &second, &second_unlock, "second bot").await;
+    let owner_token_id: String =
+        sqlx::query_scalar("SELECT id FROM api_tokens WHERE label = 'owner bot' AND user_id = ?")
+            .bind(owner_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let second_token_id: String =
+        sqlx::query_scalar("SELECT id FROM api_tokens WHERE label = 'second bot' AND user_id = ?")
+            .bind(second_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    insert_auto_mode(&state, &owner_token_id, &owner_account).await;
+    insert_auto_mode(&state, &second_token_id, &second_account).await;
+
+    // The owner's kill switch stops the owner's session and token, not the
+    // second user's.
+    let killed = call(
+        &state,
+        request(Method::POST, "/api/trading/kill", None, Some(&owner)),
+    )
+    .await;
+    assert_eq!(killed.status(), StatusCode::OK, "{}", text(killed).await);
+
+    let owner_orders = with_header(
+        request(
+            Method::GET,
+            &format!("/api/trading/accounts/{owner_account}/orders"),
+            None,
+            Some(&owner),
+        ),
+        "x-ocd-account",
+        &owner_account,
+    );
+    let refused = call(&state, owner_orders).await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert!(text(refused).await.contains("kill_switch"));
+
+    let second_orders = with_header(
+        request(
+            Method::GET,
+            &format!("/api/trading/accounts/{second_account}/orders"),
+            None,
+            Some(&second),
+        ),
+        "x-ocd-account",
+        &second_account,
+    );
+    let allowed = call(&state, second_orders).await;
+    assert_eq!(allowed.status(), StatusCode::OK, "{}", text(allowed).await);
+
+    // The second user cannot reach the owner's account through authorize or
+    // through an agent token, even with the owner's account header.
+    let cross = with_header(
+        request(
+            Method::GET,
+            &format!("/api/trading/accounts/{owner_account}/orders"),
+            None,
+            Some(&second),
+        ),
+        "x-ocd-account",
+        &owner_account,
+    );
+    assert_eq!(call(&state, cross).await.status(), StatusCode::NOT_FOUND);
+    let cross_token = with_header(
+        with_header(
+            request(
+                Method::GET,
+                &format!("/api/trading/accounts/{owner_account}/orders"),
+                None,
+                None,
+            ),
+            "x-ocd-account",
+            &owner_account,
+        ),
+        "authorization",
+        &format!("Bearer {second_token}"),
+    );
+    assert_eq!(
+        call(&state, cross_token).await.status(),
+        StatusCode::NOT_FOUND
+    );
+
+    // The token middleware runs the kill switch per token owner.
+    let owner_via_token = with_header(
+        with_header(
+            request(
+                Method::GET,
+                &format!("/api/trading/accounts/{owner_account}/orders"),
+                None,
+                None,
+            ),
+            "x-ocd-account",
+            &owner_account,
+        ),
+        "authorization",
+        &format!("Bearer {owner_token}"),
+    );
+    let refused = call(&state, owner_via_token).await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert!(text(refused).await.contains("kill_switch"));
+    let second_via_token = with_header(
+        with_header(
+            request(
+                Method::GET,
+                &format!("/api/trading/accounts/{second_account}/orders"),
+                None,
+                None,
+            ),
+            "x-ocd-account",
+            &second_account,
+        ),
+        "authorization",
+        &format!("Bearer {second_token}"),
+    );
+    let allowed = call(&state, second_via_token).await;
+    assert_eq!(allowed.status(), StatusCode::OK, "{}", text(allowed).await);
+
+    // guard_caps: the second user's auto agent still places on his account
+    // while the owner's switch is on; the owner's agent is refused.
+    let mut second_order = request(
+        Method::POST,
+        "/api/trading/orders",
+        Some(json!({
+            "idempotencyKey": "second-agent-order",
+            "symbol": "EURUSD",
+            "side": "buy",
+            "kind": "market",
+            "lots": 0.1,
+            "stop": 1.09
+        })),
+        None,
+    );
+    second_order = with_header(second_order, "x-ocd-account", &second_account);
+    second_order = with_header(
+        second_order,
+        "authorization",
+        &format!("Bearer {second_token}"),
+    );
+    let placed = call(&state, second_order).await;
+    assert_eq!(placed.status(), StatusCode::OK, "{}", text(placed).await);
+    let mut owner_order = request(
+        Method::POST,
+        "/api/trading/orders",
+        Some(json!({
+            "idempotencyKey": "owner-agent-order",
+            "symbol": "EURUSD",
+            "side": "buy",
+            "kind": "market",
+            "lots": 0.1,
+            "stop": 1.09
+        })),
+        None,
+    );
+    owner_order = with_header(owner_order, "x-ocd-account", &owner_account);
+    owner_order = with_header(
+        owner_order,
+        "authorization",
+        &format!("Bearer {owner_token}"),
+    );
+    let refused = call(&state, owner_order).await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert!(text(refused).await.contains("kill_switch"));
 }
