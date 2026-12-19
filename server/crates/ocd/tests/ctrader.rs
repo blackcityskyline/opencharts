@@ -1059,28 +1059,16 @@ async fn converse(
                                 let order_id = payload["orderId"].as_i64().unwrap_or(0);
                                 let row = book.orders.iter_mut().find(|row| row.id == order_id);
                                 if let Some(row) = row {
-                                    if let Some(volume) =
-                                        payload.get("volume").and_then(Value::as_i64)
-                                    {
-                                        row.volume = volume;
-                                    }
-                                    if let Some(price) = payload
+                                    // 70.26 (1): the venue removes a level left
+                                    // out of an amend instead of keeping it.
+                                    row.volume =
+                                        payload.get("volume").and_then(Value::as_i64).unwrap_or(0);
+                                    row.price = payload
                                         .get("limitPrice")
                                         .or_else(|| payload.get("stopPrice"))
-                                        .and_then(Value::as_f64)
-                                    {
-                                        row.price = Some(price);
-                                    }
-                                    if let Some(stop) =
-                                        payload.get("stopLoss").and_then(Value::as_f64)
-                                    {
-                                        row.stop = Some(stop);
-                                    }
-                                    if let Some(take) =
-                                        payload.get("takeProfit").and_then(Value::as_f64)
-                                    {
-                                        row.take = Some(take);
-                                    }
+                                        .and_then(Value::as_f64);
+                                    row.stop = payload.get("stopLoss").and_then(Value::as_f64);
+                                    row.take = payload.get("takeProfit").and_then(Value::as_f64);
                                     let order = Book::order_json(row);
                                     json!({
                                         "ctidTraderAccountId": account,
@@ -1113,16 +1101,9 @@ async fn converse(
                                 let row =
                                     book.positions.iter_mut().find(|row| row.id == position_id);
                                 if let Some(row) = row {
-                                    if let Some(stop) =
-                                        payload.get("stopLoss").and_then(Value::as_f64)
-                                    {
-                                        row.stop = Some(stop);
-                                    }
-                                    if let Some(take) =
-                                        payload.get("takeProfit").and_then(Value::as_f64)
-                                    {
-                                        row.take = Some(take);
-                                    }
+                                    // 70.26 (1): omitted stop/take removes the level.
+                                    row.stop = payload.get("stopLoss").and_then(Value::as_f64);
+                                    row.take = payload.get("takeProfit").and_then(Value::as_f64);
                                     let position = Book::position_json(row);
                                     json!({
                                         "ctidTraderAccountId": account,
@@ -1270,10 +1251,16 @@ async fn converse(
                             "executionType": 4,
                             "order": {
                                 "orderId": payload["orderId"],
-                                "tradeData": { "symbolId": 1, "volume": 1000000, "tradeSide": 2 },
+                                "tradeData": {
+                                    "symbolId": 1,
+                                    "volume": payload.get("volume").cloned().unwrap_or(Value::Null),
+                                    "tradeSide": 2
+                                },
                                 "orderType": 2,
                                 "orderStatus": 1,
-                                "limitPrice": payload["limitPrice"]
+                                "limitPrice": payload.get("limitPrice").cloned().unwrap_or(Value::Null),
+                                "stopLoss": payload.get("stopLoss").cloned().unwrap_or(Value::Null),
+                                "takeProfit": payload.get("takeProfit").cloned().unwrap_or(Value::Null)
                             }
                         }),
                         2110 => json!({
@@ -1283,8 +1270,8 @@ async fn converse(
                                 "positionId": payload["positionId"],
                                 "tradeData": { "symbolId": 1, "volume": 5000000, "tradeSide": 1 },
                                 "positionStatus": 1,
-                                "stopLoss": payload["stopLoss"],
-                                "takeProfit": payload["takeProfit"]
+                                "stopLoss": payload.get("stopLoss").cloned().unwrap_or(Value::Null),
+                                "takeProfit": payload.get("takeProfit").cloned().unwrap_or(Value::Null)
                             }
                         }),
                         _ => {
@@ -2809,6 +2796,112 @@ async fn an_amend_picks_the_order_or_the_position_message() {
     );
     assert_eq!(fake.order_bodies(2109).len(), 1);
     assert_eq!(fake.order_bodies(2110).len(), 1);
+}
+
+/// 70.26 (1): amending one level keeps the other, and an order amend sends
+/// price, stop, take and volume together because the venue removes whatever
+/// the request leaves out.
+#[tokio::test]
+async fn an_amend_keeps_both_levels_and_the_orders_price_and_volume() {
+    let (fake, url) = Fake::start_stateful(ACCESS, 0).await;
+    {
+        let mut book = fake.book.lock().expect("book");
+        book.positions.push(BookPosition {
+            id: 9001,
+            symbol_id: 1,
+            side: 1,
+            volume: 5_000_000,
+            price: 1.0955,
+            stop: Some(1.09),
+            take: Some(1.10),
+            opened_ms: 1_700_000_000_000,
+            client_order_id: Some("seed-position".to_owned()),
+        });
+        book.orders.push(BookOrder {
+            id: 7001,
+            symbol_id: 1,
+            side: 2,
+            order_type: 2,
+            volume: 1_000_000,
+            price: Some(1.20),
+            stop: Some(1.21),
+            take: Some(1.19),
+            status: 1,
+            created_ms: 1_700_000_000_000,
+            client_order_id: "seed-order".to_owned(),
+        });
+    }
+    let broker = adapter(&url, ACCESS, false).await;
+
+    on_wire(&broker, |adapter| {
+        adapter.modify(
+            "4242",
+            "9001",
+            &OrderPatch {
+                take: Some(1.12),
+                ..OrderPatch::default()
+            },
+        )
+    })
+    .await
+    .expect("move the take");
+    let body = fake.order_bodies(2110).pop().expect("position amend");
+    assert_eq!(body["stopLoss"], json!(1.09), "{body}");
+    assert_eq!(body["takeProfit"], json!(1.12), "{body}");
+    {
+        let book = fake.book.lock().expect("book");
+        let position = book
+            .positions
+            .iter()
+            .find(|row| row.id == 9001)
+            .expect("position");
+        assert_eq!(position.stop, Some(1.09));
+        assert_eq!(position.take, Some(1.12));
+    }
+
+    on_wire(&broker, |adapter| {
+        adapter.modify(
+            "4242",
+            "9001",
+            &OrderPatch {
+                stop: Some(1.08),
+                ..OrderPatch::default()
+            },
+        )
+    })
+    .await
+    .expect("move the stop");
+    let body = fake.order_bodies(2110).pop().expect("position amend");
+    assert_eq!(body["stopLoss"], json!(1.08), "{body}");
+    assert_eq!(body["takeProfit"], json!(1.12), "{body}");
+
+    on_wire(&broker, |adapter| {
+        adapter.modify(
+            "4242",
+            "7001",
+            &OrderPatch {
+                take: Some(1.15),
+                ..OrderPatch::default()
+            },
+        )
+    })
+    .await
+    .expect("move the order take");
+    let body = fake.order_bodies(2109).pop().expect("order amend");
+    assert_eq!(body["limitPrice"], json!(1.20), "{body}");
+    assert_eq!(body["stopLoss"], json!(1.21), "{body}");
+    assert_eq!(body["takeProfit"], json!(1.15), "{body}");
+    assert_eq!(body["volume"], json!(1_000_000), "{body}");
+    let book = fake.book.lock().expect("book");
+    let order = book
+        .orders
+        .iter()
+        .find(|row| row.id == 7001)
+        .expect("order");
+    assert_eq!(order.price, Some(1.20));
+    assert_eq!(order.stop, Some(1.21));
+    assert_eq!(order.take, Some(1.15));
+    assert_eq!(order.volume, 1_000_000);
 }
 
 /// A cancel reaches `2108` with the order id and becomes one event.
