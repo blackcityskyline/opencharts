@@ -3442,7 +3442,7 @@ This section measures it, changes the rules, then reviews the written code modul
   while one at Saturday 12:00 UTC is not; the draft risk of 0.1 lot EURGBP with GBPUSD at 1.25 is the converted amount. Reviewer:
   read-only, required. — `fix: converter limit setting, market-hours freshness, draft risk in account currency`
 
-- [ ] **70.24** Findings of the planner's code review of the last 50 commits and of 72.1/72.2 (2026-12-19, verified in `main` aacaeb8).
+- [x] **70.24** Findings of the planner's code review of the last 50 commits and of 72.1/72.2 (2026-12-19, verified in `main` aacaeb8).
   (1) **Adopt must not claim known costs:** `reconcile::adopt` (`reconcile.rs:497`) journals the adopted position with
   `commission: 0.0, swap: 0.0, costs_unknown: false`; set `costs_unknown: true`. (2) **Settings merge on a 409 keeps stale keys:**
   `mergeDocs` in `settings-sync.ts` is `{...server, ...local}`, so every key the device has overrides the other device's newer value
