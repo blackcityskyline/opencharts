@@ -501,6 +501,9 @@ struct Fake {
     malformed_deals: Arc<Mutex<bool>>,
     /// Every `2133` payload, in order: the window and page size asked for.
     deal_requests: Arc<Mutex<Vec<Value>>>,
+    /// Reset the connection right after answering account auth (`2102`), so
+    /// the following order frame fails on the write itself.
+    reset_after_auth: Arc<Mutex<bool>>,
     /// Answer `2121` (trader balance) with a platform error.
     fail_trader: Arc<Mutex<bool>>,
     /// Fill a stranger's order first, and leave the key off our fill.
@@ -542,6 +545,7 @@ impl Fake {
             deals_has_more: Arc::default(),
             malformed_deals: Arc::default(),
             deal_requests: Arc::default(),
+            reset_after_auth: Arc::default(),
             fail_trader: Arc::default(),
             stranger: Arc::default(),
             close_costs: Arc::new(Mutex::new((Some(-200), Some(0)))),
@@ -652,6 +656,10 @@ impl Fake {
 
     fn deal_requests(&self) -> Vec<Value> {
         self.deal_requests.lock().expect("deal_requests").clone()
+    }
+
+    fn reset_after_next_auth(&self) {
+        *self.reset_after_auth.lock().expect("reset_after_auth") = true;
     }
 
     /// 70.24 (5 reviewer): the venue's trader balance cannot be read.
@@ -1412,6 +1420,13 @@ async fn converse(
         }
         if kind == 2106 && std::mem::take(&mut *fake.close_after_fill.lock().expect("flag")) {
             let _ = socket.send(Message::Close(None)).await;
+            return;
+        }
+        if kind == 2102 && std::mem::take(&mut *fake.reset_after_auth.lock().expect("flag")) {
+            // A hard reset with no close frame: the client's next write fails
+            // on the socket itself, not while waiting for an answer.
+            #[allow(deprecated)]
+            let _ = socket.get_mut().set_linger(Some(Duration::ZERO));
             return;
         }
         if kind != 2127 {
@@ -3554,6 +3569,47 @@ async fn a_lost_answer_is_not_a_refusal_and_keeps_the_key() {
         "the retry answered {again:?}"
     );
     assert_eq!(fake.order_bodies(2106).len(), 1, "a second order was sent");
+}
+
+/// 70.26 (3): a socket error on the write itself is not the venue's refusal:
+/// the outcome is unknown and the key stays in flight, so a retry cannot send
+/// a second order.
+#[tokio::test]
+async fn a_failed_order_write_is_unknown_and_keeps_the_key() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    let broker = adapter(&url, ACCESS, false).await;
+    fake.reset_after_next_auth();
+    let error = on_wire(&broker, |adapter| {
+        adapter.place("4242", &order_intent(OrderType::Market, None), "key-write")
+    })
+    .await
+    .expect_err("the write failed");
+    assert!(
+        matches!(error, BrokerError::UnknownOutcome(_)),
+        "a failed write was reported as a refusal: {error:?}"
+    );
+    let again = on_wire(&broker, |adapter| {
+        adapter.place("4242", &order_intent(OrderType::Market, None), "key-write")
+    })
+    .await;
+    assert!(
+        matches!(again, Err(BrokerError::UnknownOutcome(_))),
+        "the retry answered {again:?}"
+    );
+    assert_eq!(
+        fake.order_bodies(2106).len(),
+        0,
+        "the order frame reached the venue despite the failed write"
+    );
+    let adapter = broker.lock().expect("broker");
+    assert!(
+        adapter
+            .orders("4242")
+            .iter()
+            .any(|row| row.idempotency_key == "key-write" && row.status == OrderStatus::Unknown),
+        "the failed write did not keep an unknown row: {:?}",
+        adapter.orders("4242")
+    );
 }
 
 /// 57.1: our order is accepted, another order on the account fills, and our
