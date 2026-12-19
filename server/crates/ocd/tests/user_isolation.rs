@@ -590,3 +590,167 @@ async fn the_legacy_pin_moves_to_the_owner_once() {
         .unwrap();
     assert_eq!(left, "");
 }
+
+async fn kill_switch_of(state: &AppState, session: &str) -> bool {
+    let response = call(
+        state,
+        request(Method::GET, "/api/trading/state", None, Some(session)),
+    )
+    .await;
+    let body: Value = serde_json::from_str(&text(response).await).expect("json");
+    body["killSwitch"] == json!(true)
+}
+
+async fn set_pin_and_unlock(state: &AppState, session: &str, pin: &str) {
+    let set = call(
+        state,
+        request(
+            Method::POST,
+            "/api/trading/pin",
+            Some(json!({ "pin": pin })),
+            Some(session),
+        ),
+    )
+    .await;
+    assert_eq!(set.status(), StatusCode::OK, "set pin: {}", text(set).await);
+    let unlocked = call(
+        state,
+        request(
+            Method::POST,
+            "/api/trading/unlock",
+            Some(json!({ "pin": pin })),
+            Some(session),
+        ),
+    )
+    .await;
+    assert_eq!(
+        unlocked.status(),
+        StatusCode::OK,
+        "unlock: {}",
+        text(unlocked).await
+    );
+}
+
+/// 70.24 (3): kill switches and unlock tokens belong to one user; only the
+/// explicit owner-only action stops every user at once.
+#[tokio::test]
+async fn kill_switches_and_unlock_tokens_are_per_user() {
+    let pool = db::open_memory().await.unwrap();
+    let state = AppState::new(pool.clone(), "secret");
+    let owner = login(&state, "owner", "secret").await;
+    let second_id = ocd::users::create_user(&pool, "second", "pw2")
+        .await
+        .expect("second user");
+    let second = login(&state, "second", "pw2").await;
+    let (owner_id,): (i64,) = sqlx::query_as("SELECT id FROM users WHERE name = 'owner'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    set_pin_and_unlock(&state, &owner, "111111").await;
+    set_pin_and_unlock(&state, &second, "222222").await;
+    let tokens = |state: AppState, user_id: i64| async move {
+        let (count,): (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM unlock_tokens WHERE user_id = ?")
+                .bind(user_id)
+                .fetch_one(&state.pool)
+                .await
+                .unwrap();
+        count
+    };
+    assert_eq!(tokens(state.clone(), owner_id).await, 1);
+    assert_eq!(tokens(state.clone(), second_id).await, 1);
+
+    // Owner kill stops only the owner and drops only the owner's token.
+    let killed = call(
+        &state,
+        request(Method::POST, "/api/trading/kill", None, Some(&owner)),
+    )
+    .await;
+    assert_eq!(killed.status(), StatusCode::OK, "{}", text(killed).await);
+    assert!(kill_switch_of(&state, &owner).await);
+    assert!(
+        !kill_switch_of(&state, &second).await,
+        "the owner's kill stopped another user"
+    );
+    assert_eq!(tokens(state.clone(), owner_id).await, 0);
+    assert_eq!(
+        tokens(state.clone(), second_id).await,
+        1,
+        "the owner's kill dropped another user's token"
+    );
+
+    // Unlocking the owner clears only the owner's switch.
+    let unlocked = call(
+        &state,
+        request(
+            Method::POST,
+            "/api/trading/unlock",
+            Some(json!({ "pin": "111111" })),
+            Some(&owner),
+        ),
+    )
+    .await;
+    assert_eq!(unlocked.status(), StatusCode::OK, "{}", text(unlocked).await);
+    assert!(!kill_switch_of(&state, &owner).await);
+
+    // The second user's kill leaves the owner free, and the owner's unlock
+    // does not clear the second user's switch.
+    let killed = call(
+        &state,
+        request(Method::POST, "/api/trading/kill", None, Some(&second)),
+    )
+    .await;
+    assert_eq!(killed.status(), StatusCode::OK, "{}", text(killed).await);
+    assert!(kill_switch_of(&state, &second).await);
+    assert!(!kill_switch_of(&state, &owner).await);
+    let unlocked = call(
+        &state,
+        request(
+            Method::POST,
+            "/api/trading/unlock",
+            Some(json!({ "pin": "111111" })),
+            Some(&owner),
+        ),
+    )
+    .await;
+    assert_eq!(unlocked.status(), StatusCode::OK);
+    assert!(
+        kill_switch_of(&state, &second).await,
+        "another user's unlock cleared this user's switch"
+    );
+    let unlocked = call(
+        &state,
+        request(
+            Method::POST,
+            "/api/trading/unlock",
+            Some(json!({ "pin": "222222" })),
+            Some(&second),
+        ),
+    )
+    .await;
+    assert_eq!(unlocked.status(), StatusCode::OK);
+    assert!(!kill_switch_of(&state, &second).await);
+
+    // The explicit owner-only all-users action stops everyone and revokes
+    // everyone's unlock token.
+    let killed = call(
+        &state,
+        request(Method::POST, "/api/trading/kill-all", None, Some(&owner)),
+    )
+    .await;
+    assert_eq!(killed.status(), StatusCode::OK, "{}", text(killed).await);
+    assert!(kill_switch_of(&state, &owner).await);
+    assert!(kill_switch_of(&state, &second).await);
+    assert_eq!(tokens(state.clone(), owner_id).await, 0);
+    assert_eq!(tokens(state.clone(), second_id).await, 0);
+
+    // A second user cannot use the all-users action.
+    let refused = call(
+        &state,
+        request(Method::POST, "/api/trading/kill-all", None, Some(&second)),
+    )
+    .await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert!(text(refused).await.contains("owner_only"));
+}
