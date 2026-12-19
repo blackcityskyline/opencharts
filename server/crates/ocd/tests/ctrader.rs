@@ -35,6 +35,13 @@ const CLIENT_SECRET: &str = "cli-LIVE-SECRET-2b88";
 const FRESH_ACCESS: &str = "tok-FRESH-55de";
 const FRESH_REFRESH: &str = "ref-FRESH-81aa";
 
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_millis() as i64
+}
+
 #[derive(Clone, Default)]
 struct Logs(Arc<Mutex<Vec<u8>>>);
 
@@ -297,7 +304,7 @@ impl Book {
             .to_owned();
         let order_id = self.next_order;
         self.next_order += 1;
-        let now_ms = 1_700_000_000_000i64;
+        let now_ms = now_ms();
         if order_type != 1 {
             let price = payload
                 .get("limitPrice")
@@ -423,7 +430,7 @@ impl Book {
             "filledVolume": volume,
             "executionPrice": price,
             "positionId": position.id,
-            "executionTimestamp": 1_700_000_001_000i64,
+            "executionTimestamp": now_ms,
             "commission": -350,
             "moneyDigits": 2,
             "dealStatus": 2
@@ -492,6 +499,8 @@ struct Fake {
     deals_has_more: Arc<Mutex<bool>>,
     /// Answer `2133` with a malformed body (deal is not a list).
     malformed_deals: Arc<Mutex<bool>>,
+    /// Every `2133` payload, in order: the window and page size asked for.
+    deal_requests: Arc<Mutex<Vec<Value>>>,
     /// Answer `2121` (trader balance) with a platform error.
     fail_trader: Arc<Mutex<bool>>,
     /// Fill a stranger's order first, and leave the key off our fill.
@@ -532,6 +541,7 @@ impl Fake {
             fail_deals: Arc::default(),
             deals_has_more: Arc::default(),
             malformed_deals: Arc::default(),
+            deal_requests: Arc::default(),
             fail_trader: Arc::default(),
             stranger: Arc::default(),
             close_costs: Arc::new(Mutex::new((Some(-200), Some(0)))),
@@ -638,6 +648,10 @@ impl Fake {
     /// 70.24 (5 reviewer): the venue's deal response is malformed.
     fn malformed_deals(&self) {
         *self.malformed_deals.lock().expect("malformed_deals") = true;
+    }
+
+    fn deal_requests(&self) -> Vec<Value> {
+        self.deal_requests.lock().expect("deal_requests").clone()
     }
 
     /// 70.24 (5 reviewer): the venue's trader balance cannot be read.
@@ -877,14 +891,57 @@ async fn converse(
                     "hasMore": false
                 }),
             ),
-            2133 => (
-                2134,
-                json!({
-                    "ctidTraderAccountId": 4242,
-                    "deal": fake.book.lock().expect("book").deals.clone(),
-                    "hasMore": *fake.deals_has_more.lock().expect("deals_has_more")
-                }),
-            ),
+            2133 => {
+                fake.deal_requests
+                    .lock()
+                    .expect("deal_requests")
+                    .push(payload.clone());
+                let from = payload
+                    .get("fromTimestamp")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                let to = payload
+                    .get("toTimestamp")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(i64::MAX);
+                let max = payload
+                    .get("maxRows")
+                    .and_then(Value::as_i64)
+                    .filter(|rows| *rows > 0)
+                    .unwrap_or(1000) as usize;
+                let book = fake.book.lock().expect("book");
+                let mut deals: Vec<Value> = book
+                    .deals
+                    .iter()
+                    .filter(|deal| {
+                        let ts = deal
+                            .get("executionTimestamp")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0);
+                        ts >= from && ts <= to
+                    })
+                    .cloned()
+                    .collect();
+                deals.sort_by_key(|deal| {
+                    (
+                        deal.get("executionTimestamp")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0),
+                        deal.get("dealId").and_then(Value::as_i64).unwrap_or(0),
+                    )
+                });
+                let truncated = *fake.deals_has_more.lock().expect("deals_has_more");
+                let has_more = truncated || deals.len() > max;
+                deals.truncate(max);
+                (
+                    2134,
+                    json!({
+                        "ctidTraderAccountId": 4242,
+                        "deal": deals,
+                        "hasMore": has_more
+                    }),
+                )
+            }
             2112 => (2113, json!({ "asset": [{ "assetId": 1, "name": "USD" }] })),
             2124 if *fake.fail_reconcile.lock().expect("reconcile") => (
                 2142,
@@ -2512,7 +2569,7 @@ use oc_core::broker::{
     BrokerAdapter, BrokerError, BrokerEvent, CloseReason, OrderIntent, OrderPatch, OrderStatus,
     OrderType, PartClose, Side, UnknownResolution,
 };
-use ocd::ctrader_broker::CtraderBroker;
+use ocd::ctrader_broker::{CtraderBroker, UnknownStore};
 
 fn order_intent(kind: OrderType, price: Option<f64>) -> OrderIntent {
     OrderIntent {
@@ -5063,6 +5120,7 @@ async fn an_unknown_order_closed_before_the_scan_is_found_in_deal_history() {
             .position(|row| row.client_order_id.as_deref() == Some("unknown-closed"))
             .expect("the delivered position");
         let position = book.positions.remove(index);
+        let at = now_ms();
         let rejected = json!({
             "dealId": 9900,
             "orderId": 8800,
@@ -5072,7 +5130,7 @@ async fn an_unknown_order_closed_before_the_scan_is_found_in_deal_history() {
             "filledVolume": 0,
             "executionPrice": 1.10,
             "positionId": position.id,
-            "executionTimestamp": 1_700_000_000_500i64,
+            "executionTimestamp": at.saturating_sub(1000),
             "dealStatus": 4,
             "label": "unknown-closed"
         });
@@ -5086,7 +5144,7 @@ async fn an_unknown_order_closed_before_the_scan_is_found_in_deal_history() {
             "filledVolume": position.volume,
             "executionPrice": 1.11,
             "positionId": position.id,
-            "executionTimestamp": 1_700_000_002_000i64,
+            "executionTimestamp": at,
             "dealStatus": 2,
             "closePositionDetail": {
                 "entryPrice": position.price,
@@ -5300,6 +5358,105 @@ async fn an_unknown_order_closed_before_the_scan_is_found_in_deal_history() {
     assert_eq!(
         fills, 2,
         "the entry and the exit fills must both be journaled"
+    );
+}
+
+/// 70.26 (2): an old unknown order in an account with more than a page of
+/// deals resolves through the venue's paged deal history, starting just before
+/// the stored creation time rather than from the whole history.
+#[tokio::test]
+async fn an_old_unknown_order_resolves_through_a_paged_deal_history() {
+    let (fake, url) = Fake::start_stateful(ACCESS, 0).await;
+    let (state, _store) = state().await;
+    let key = "unknown-old-paged";
+    let created_at = 1_650_000_000i64;
+    let base = created_at * 1000;
+    let intent = order_intent(OrderType::Market, None);
+    let intent_json = serde_json::to_string(&intent).expect("intent");
+    sqlx::query(
+        "INSERT INTO broker_unknown_orders \
+           (account_id, client_order_id, state, intent_json, ack_json, created_at) \
+         VALUES ('old-account', ?, 'unknown', ?, NULL, ?)",
+    )
+    .bind(key)
+    .bind(&intent_json)
+    .bind(created_at)
+    .execute(&state.pool)
+    .await
+    .expect("seed unknown order");
+    {
+        let mut book = fake.book.lock().expect("book");
+        for index in 0..1005i64 {
+            book.deals.push(json!({
+                "dealId": 10_000 + index,
+                "orderId": 20_000 + index,
+                "symbolId": 1,
+                "tradeSide": 2,
+                "volume": 10_000,
+                "filledVolume": 10_000,
+                "executionPrice": 1.1,
+                "positionId": 40_000 + index,
+                "executionTimestamp": base + 1 + index,
+                "dealStatus": 2
+            }));
+        }
+        book.deals.push(json!({
+            "dealId": 99_000,
+            "orderId": 88_000,
+            "symbolId": 1,
+            "tradeSide": 1,
+            "volume": 5_000_000,
+            "filledVolume": 5_000_000,
+            "executionPrice": 1.1001,
+            "positionId": 9399,
+            "executionTimestamp": base + 5000,
+            "dealStatus": 2,
+            "label": key
+        }));
+    }
+    let credentials =
+        ocd::ctrader::Credentials::from_fields(credential(ACCESS).as_object().expect("object"))
+            .expect("parses");
+    let broker = CtraderBroker::open(
+        &url,
+        &credentials,
+        "ctrader:",
+        &ocd::net::Route::direct(),
+        None,
+        Some(UnknownStore::new(state.pool.clone(), "old-account")),
+    )
+    .await
+    .expect("the order session opens");
+    let broker = Arc::new(Mutex::new(broker));
+    let result = on_wire(&broker, |adapter| {
+        adapter.resolve_unknown("4242", key, UnknownResolution::Adopted)
+    })
+    .await;
+    assert!(
+        result.is_ok(),
+        "an old unknown order with a paged history did not resolve: {result:?}"
+    );
+    let requests = fake.deal_requests();
+    assert!(requests.len() >= 2, "history was not paged: {requests:?}");
+    let first_from = requests[0]["fromTimestamp"].as_i64().expect("from");
+    assert!(
+        first_from < base,
+        "the history did not start before the order: {requests:?}"
+    );
+    assert!(
+        base - first_from <= 3_600_000,
+        "the ask did not use a margin before the order: {requests:?}"
+    );
+    assert!(
+        requests[0]["toTimestamp"].as_i64().expect("to") > base + 5000,
+        "the ask did not reach the deal: {requests:?}"
+    );
+    assert!(
+        requests
+            .iter()
+            .skip(1)
+            .all(|request| request["fromTimestamp"].as_i64().expect("from") > first_from),
+        "the paging cursor did not advance: {requests:?}"
     );
 }
 
@@ -5626,7 +5783,7 @@ async fn an_invalid_deal_status_does_not_adopt_a_fill() {
             "filledVolume": 2_000_000,
             "executionPrice": 1.1001,
             "positionId": 9310,
-            "executionTimestamp": 1_700_000_001_000i64,
+            "executionTimestamp": now_ms(),
             "label": "unknown-status"
         }));
     }
@@ -5698,7 +5855,7 @@ async fn a_rejected_deal_is_adopted_as_rejected() {
             "filledVolume": 0,
             "executionPrice": 1.1001,
             "positionId": 9320,
-            "executionTimestamp": 1_700_000_001_000i64,
+            "executionTimestamp": now_ms(),
             "dealStatus": 4,
             "label": "unknown-rejected"
         }));
