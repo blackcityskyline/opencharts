@@ -89,6 +89,13 @@ type PlainDoc = Record<string, unknown>;
 type Slot = unknown | typeof ABSENT;
 const ABSENT = Symbol("absent");
 
+interface PendingWrite {
+  doc: unknown;
+  baseRev: number;
+  baseDoc: unknown;
+  generation: number;
+}
+
 function plain(value: unknown): value is PlainDoc {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -161,6 +168,8 @@ export class SettingsSync {
   /** Namespace → the last document this device confirmed with the server. */
   private base = new Map<string, unknown>();
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private pending = new Map<string, PendingWrite>();
+  private generations = new Map<string, number>();
   private booted: Promise<void> | null = null;
   /** Off outside the OCD build: no store to sync to, and no 404 noise. */
   enabled = true;
@@ -209,7 +218,7 @@ export class SettingsSync {
     try {
       this.storage.setItem(BASE_KEY, JSON.stringify(Object.fromEntries(this.base)));
     } catch {
-      // A full store must not break the app; the base is only an optimisation.
+      // A full store must not break the app; the server copy still exists.
     }
   }
 
@@ -225,15 +234,18 @@ export class SettingsSync {
    * on its own and the event that follows carries the merged rev.
    */
   async refresh(ns: string): Promise<void> {
-    if (!this.enabled || this.timers.has(ns)) return;
+    if (!this.enabled || this.timers.has(ns) || this.pending.has(ns)) return;
     let server: SettingsEntry | null;
     try {
       server = await this.transport.get(ns);
     } catch {
       return; // Offline: the cache stands.
     }
+    // A local save started while the GET was in flight; leave its optimistic
+    // document alone and let its flush land.
+    if (this.timers.has(ns) || this.pending.has(ns)) return;
     const cached = this.cache[ns];
-    if (server && cached && cached.rev >= server.rev) return;
+    if (server && cached && cached.rev >= server.rev && !this.dirty.has(ns)) return;
     const legacy = this.legacy.get(ns);
     // A 404 on a namespace this device knew is the other device's delete: the
     // tombstone is the newer state, so the cache and the legacy key go.
@@ -255,8 +267,17 @@ export class SettingsSync {
       if (JSON.stringify(merged) !== JSON.stringify(server.doc)) {
         try {
           const rev = await this.transport.put(ns, merged, server.rev);
-          this.cache[ns] = { rev, doc: merged };
           this.base.set(ns, merged);
+          if (this.timers.has(ns) || this.pending.has(ns)) {
+            // A newer local edit arrived during the merge: advance the rev
+            // but keep its optimistic document and its pending flush.
+            const fresh = this.cache[ns];
+            this.cache[ns] = { rev, doc: fresh?.doc ?? merged };
+            this.persistCache();
+            this.persistBase();
+            return;
+          }
+          this.cache[ns] = { rev, doc: merged };
           this.dirty.delete(ns);
           this.persistCache();
           this.persistBase();
@@ -390,57 +411,91 @@ export class SettingsSync {
     }
     // Optimistic cache first: a reload before the PUT lands renders this
     // edit, never the older cached copy over the legacy key.
-    this.cache[ns] = { rev: this.cache[ns]?.rev ?? 0, doc };
+    const generation = (this.generations.get(ns) ?? 0) + 1;
+    this.generations.set(ns, generation);
+    const baseRev = fresh?.rev ?? 0;
+    const baseDoc = this.base.get(ns) ?? (fresh && fresh.rev > 0 ? fresh.doc : undefined);
+    this.pending.set(ns, { doc, baseRev, baseDoc, generation });
+    this.cache[ns] = { rev: baseRev, doc };
     this.persistCache();
-    const pending = this.timers.get(ns);
-    if (pending) clearTimeout(pending);
+    const timer = this.timers.get(ns);
+    if (timer) clearTimeout(timer);
     this.timers.set(
       ns,
       setTimeout(() => {
         this.timers.delete(ns);
-        void this.flush(ns, doc);
+        void this.flush(ns);
       }, SAVE_DEBOUNCE_MS),
     );
   }
 
-  private async flush(ns: string, doc: unknown): Promise<void> {
-    // Rev 0 is the optimistic placeholder for "never synced": write without
-    // a base instead of provoking a conflict nobody can win.
-    const cachedRev = this.cache[ns]?.rev ?? 0;
-    const baseRev = cachedRev === 0 ? null : cachedRev;
-    try {
-      const rev = await this.transport.put(ns, doc, baseRev);
-      // A refresh can have landed a higher rev during the await; never
-      // regress the cache below it.
-      if ((this.cache[ns]?.rev ?? 0) <= rev) {
-        this.cache[ns] = { rev, doc };
-        this.base.set(ns, doc);
-      }
+  private landed(ns: string, generation: number, rev: number, doc: unknown): void {
+    // The server now holds `doc`: it is the base for the next merge even when
+    // a newer local edit is already waiting.
+    this.base.set(ns, doc);
+    if (this.generations.get(ns) === generation) {
+      this.cache[ns] = { rev, doc };
+      this.pending.delete(ns);
       this.dirty.delete(ns);
-      this.persistCache();
-      this.persistBase();
+    } else {
+      const fresh = this.cache[ns];
+      this.cache[ns] = { rev: Math.max(rev, fresh?.rev ?? rev), doc: fresh?.doc ?? doc };
+    }
+    this.persistCache();
+    this.persistBase();
+  }
+
+  private async flush(ns: string): Promise<void> {
+    const pending = this.pending.get(ns);
+    if (!pending) return;
+    const { generation } = pending;
+    let doc = pending.doc;
+    let baseRev = pending.baseRev;
+    let mergeBase = pending.baseDoc;
+    const cached = this.cache[ns];
+    if (cached && cached.rev !== baseRev) {
+      // Bootstrap, a refresh or an older flush advanced the server state
+      // while this save was queued: rebase instead of writing the snapshot
+      // against the newer rev.
+      const serverDoc = this.base.get(ns) ?? cached.doc;
+      doc = mergeDocs(serverDoc, doc, pending.baseDoc);
+      baseRev = cached.rev;
+      mergeBase = serverDoc;
+    }
+    try {
+      if (baseRev === 0) {
+        // Never synced: read before the first write so an existing server
+        // document is merged, not overwritten with a null base.
+        const server = await this.transport.get(ns);
+        if (server) {
+          doc = mergeDocs(server.doc, doc, pending.baseDoc);
+          baseRev = server.rev;
+          mergeBase = server.doc;
+        }
+      }
+      const rev = await this.transport.put(ns, doc, baseRev === 0 ? null : baseRev);
+      this.landed(ns, generation, rev, doc);
       return;
     } catch (error) {
       if (error instanceof StaleRevError) {
-        const merged = mergeDocs(error.doc, doc, this.base.get(ns));
+        const merged = mergeDocs(error.doc, doc, mergeBase);
         try {
           const rev = await this.transport.put(ns, merged, error.rev === 0 ? null : error.rev);
-          if ((this.cache[ns]?.rev ?? 0) <= rev) {
-            this.cache[ns] = { rev, doc: merged };
-            this.base.set(ns, merged);
-          }
-          this.dirty.delete(ns);
-          this.persistCache();
-          this.persistBase();
+          this.landed(ns, generation, rev, merged);
           return;
         } catch {
-          // Still refused (or offline): keep the cache as it was; the next
-          // save retries against the rev we now know.
-          this.cache[ns] = { rev: error.rev, doc: error.doc };
+          // Still refused (or offline): keep the merged local document and
+          // the rev we now know; the next change retries from there.
+          if (this.generations.get(ns) === generation) {
+            this.cache[ns] = { rev: error.rev, doc: merged };
+            this.pending.delete(ns);
+          }
         }
+      } else if (this.generations.get(ns) === generation) {
+        this.pending.delete(ns);
       }
-      // Any other failure (offline) keeps the previous cache; the value
-      // stays in the caller's own store and the next change retries.
+      // Any other failure (offline) keeps the local cache; the value stays
+      // in the caller's own store and the next change retries.
       this.dirty.add(ns);
       this.persistCache();
       this.persistBase();
