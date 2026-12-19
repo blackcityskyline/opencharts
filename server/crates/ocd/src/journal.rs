@@ -111,24 +111,13 @@ impl JournalService {
         serde_json::from_str(&raw).ok()
     }
 
-    /// `trader_prefs`, or the first user-scoped copy when the unscoped key is
-    /// empty. The chart preferences of 42.7 live there as JSON strings.
+    /// `trader_prefs`: the chart preferences of 42.7, stored as JSON text.
     async fn chart_prefs(&self) -> serde_json::Map<String, Value> {
-        let mut raw = crate::kv::get_value(&self.pool, None, "trader_prefs")
+        crate::kv::get_value(&self.pool, None, "trader_prefs")
             .await
             .ok()
-            .flatten();
-        if raw.is_none() {
-            raw = sqlx::query_scalar::<_, String>(
-                "SELECT value FROM kv WHERE key LIKE 'trader_prefs:%' AND deleted = 0 \
-                 ORDER BY updated_at DESC LIMIT 1",
-            )
-            .fetch_optional(&self.pool)
-            .await
-            .ok()
-            .flatten();
-        }
-        raw.and_then(|raw| serde_json::from_str(&raw).ok())
+            .flatten()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default()
     }
 
