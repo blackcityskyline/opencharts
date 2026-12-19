@@ -53,6 +53,7 @@ const TRADE = {
   starred: true,
   source: "broker",
   closeTimeUnknown: false,
+  entryTimeUnknown: false,
   createdAt: 1,
   updatedAt: 2,
   tags: [{ id: "tag-1", name: "A+", color: null }],
@@ -184,6 +185,15 @@ it("switches grouping and shows the per-group summary", async () => {
 
   await waitFor(() => expect(last(recorded, "/api/journal/stats")?.searchParams.get("groupBy")).toBe("tag"));
   expect(await screen.findByText(/A\+:/)).toBeTruthy();
+});
+
+it("shows an unknown hold when the entry time is unknown", async () => {
+  install({ trades: [{ ...TRADE, entryTimeUnknown: true }] });
+  render(<OcdJournalPanel baseUrl="http://ocd.test" />);
+
+  await screen.findByText("EURUSD");
+  expect(screen.queryByText("1d 3h")).toBeNull();
+  expect(within(screen.getByRole("table")).getAllByText("?").length).toBeGreaterThan(0);
 });
 
 it("names the trades whose costs the venue never stated", async () => {

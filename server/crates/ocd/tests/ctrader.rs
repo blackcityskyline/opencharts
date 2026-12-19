@@ -5562,6 +5562,109 @@ async fn an_old_unknown_order_resolves_through_a_paged_deal_history() {
     );
 }
 
+/// 70.26 (5): a position seen only through its closing deal has no entry deal
+/// to take an entry time from. The adopted trade marks its entry time unknown
+/// instead of using the closing deal's createTimestamp and showing a zero hold.
+#[tokio::test]
+async fn a_trade_seen_only_through_closing_deals_has_unknown_entry_time() {
+    let (fake, url) = Fake::start_stateful(ACCESS, 0).await;
+    let (state, _store) = state().await;
+    state.set_ctrader_url(&url);
+    let session = login(&state).await;
+    let unlock = unlock_trading(&state, &session).await;
+    let account = create_trading(&state, &session, credential(ACCESS), "demo").await;
+
+    let key = "unknown-closing-only";
+    drop_into_unknown(&fake, &state, &session, &unlock, &account, key, true).await;
+    let at = now_ms();
+    {
+        let mut book = fake.book.lock().expect("book");
+        let position_id = book
+            .positions
+            .first()
+            .map(|position| position.id)
+            .expect("delivered position");
+        book.positions.clear();
+        book.orders.clear();
+        book.deals = vec![json!({
+            "dealId": 9902,
+            "orderId": 8802,
+            "symbolId": 1,
+            "tradeSide": 2,
+            "volume": 5_000_000,
+            "filledVolume": 5_000_000,
+            "executionPrice": 1.11,
+            "positionId": position_id,
+            "createTimestamp": at,
+            "executionTimestamp": at,
+            "dealStatus": 2,
+            "label": key,
+            "closePositionDetail": {
+                "entryPrice": 1.10,
+                "grossProfit": 290,
+                "swap": 0,
+                "commission": -200,
+                "balance": 100000,
+                "moneyDigits": 2
+            }
+        })];
+    }
+    assert!(ocd::reconcile::scan(&state).await.expect("scan") >= 1);
+    let (_, listed) = trading_json(
+        &state,
+        Method::GET,
+        "/api/trading/reconciliation",
+        None,
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    let id = listed["differences"]
+        .as_array()
+        .expect("differences")
+        .iter()
+        .find(|row| row["kind"] == json!("unknown_order") && row["subject"] == json!(key))
+        .unwrap_or_else(|| panic!("no unknown row: {listed}"))["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+    let (status, adopted) = trading_json(
+        &state,
+        Method::POST,
+        &format!("/api/trading/reconciliation/{id}"),
+        Some(json!({ "choice": "adopt" })),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{adopted}");
+
+    let response = call(
+        &state,
+        request(
+            Method::GET,
+            &format!("/api/journal/trades?accounts={account}"),
+            None,
+            Some(&session),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let journal: Value = serde_json::from_str(&text(response).await).expect("journal");
+    let trade = journal["trades"]
+        .as_array()
+        .expect("trades")
+        .first()
+        .unwrap_or_else(|| panic!("closing deal was not journalled: {journal}"));
+    assert_eq!(
+        trade["entryTimeUnknown"],
+        json!(true),
+        "the synthesized entry must be marked unknown: {trade}"
+    );
+}
+
 /// 70.24 (5): when the deal history cannot be read the unknown order stays
 /// unknown and the route says why, instead of closing it as not delivered.
 #[tokio::test]
