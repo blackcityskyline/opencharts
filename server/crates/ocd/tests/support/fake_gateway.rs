@@ -308,6 +308,17 @@ impl FakeGateway {
         }
     }
 
+    /// Shift every recorded deal timestamp, so a later `deals` poll reports
+    /// the same executions with a different timestamp than the immediate ack.
+    pub fn shift_deal_timestamps(&self, seconds: i64) {
+        let mut state = self.state.lock().expect("state");
+        for deal in &mut state.deals {
+            if let Some(ts) = deal.get("ts").and_then(Value::as_i64) {
+                deal["ts"] = json!(ts + seconds);
+            }
+        }
+    }
+
     pub fn traffic(&self) -> Vec<String> {
         self.state.lock().expect("state").traffic.clone()
     }

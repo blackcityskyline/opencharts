@@ -1744,6 +1744,176 @@ async fn sync_queues_filled_and_closed_events_from_deals_once() {
     );
 }
 
+/// 70.27 (3 reviewer): an execution already reported by place or close is the
+/// same execution as the later deal with its own timestamp; sync must not emit
+/// a second Filled or Closed for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sync_does_not_re_deliver_an_execution_already_emitted() {
+    let (fake, url) = FakeGateway::start(AccountingMode::Hedging).await;
+    let broker = Arc::new(Mutex::new(open(&fake, &url).await));
+    let account = fake.account_id();
+    let place_account = account.clone();
+    on_wire(&broker, move |broker| {
+        broker.place(
+            &place_account,
+            &broker_contract::market_intent("EURUSD", Side::Buy, 1.0),
+            "sync-dedup-1",
+        )
+    })
+    .await
+    .expect("position opened");
+    let first = on_wire(&broker, |broker| broker.events()).await;
+    assert!(first
+        .iter()
+        .any(|event| matches!(event, BrokerEvent::Filled { .. })));
+    let position_id = on_wire(&broker, move |broker| broker.positions(&account))
+        .await
+        .into_iter()
+        .next()
+        .expect("one position")
+        .id;
+
+    fake.shift_deal_timestamps(5);
+    let sync_account = fake.account_id();
+    on_wire(&broker, move |broker| broker.sync(&sync_account))
+        .await
+        .expect("sync");
+    let after_sync = on_wire(&broker, |broker| broker.events()).await;
+    assert!(
+        after_sync
+            .iter()
+            .all(|event| !matches!(event, BrokerEvent::Filled { .. })),
+        "the entry deal was delivered again after place: {after_sync:?}"
+    );
+
+    let close_account = fake.account_id();
+    let close_position = position_id.clone();
+    on_wire(&broker, move |broker| {
+        broker.close(
+            &close_account,
+            &PartClose {
+                position_id: close_position,
+                lots: 1.0,
+            },
+        )
+    })
+    .await
+    .expect("position closed");
+    let closed = on_wire(&broker, |broker| broker.events()).await;
+    assert!(closed
+        .iter()
+        .any(|event| matches!(event, BrokerEvent::Closed { .. })));
+    fake.shift_deal_timestamps(5);
+    let sync_account = fake.account_id();
+    on_wire(&broker, move |broker| broker.sync(&sync_account))
+        .await
+        .expect("sync after close");
+    let after_close = on_wire(&broker, |broker| broker.events()).await;
+    assert!(
+        after_close
+            .iter()
+            .all(|event| !matches!(event, BrokerEvent::Closed { .. })),
+        "the exit deal was delivered again after close: {after_close:?}"
+    );
+}
+
+/// 70.27 (3 reviewer): reconciliation is the production caller of sync; the
+/// events queued by sync must reach the journal, closing the trade when the
+/// venue closed it while the socket was down.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reconcile_scan_delivers_gateway_deal_closings_to_the_journal() {
+    let (fake, url) = FakeGateway::start(AccountingMode::Hedging).await;
+    let pool = db::open_memory().await.expect("db");
+    let store = Arc::new(SecretStore::for_tests([12_u8; 32], pool.clone()));
+    let state = AppState::new(pool, "secret").with_secrets(Some(store));
+    let session = login(&state).await;
+    let cookie = format!("ocd_session={session}");
+    let created = call(
+        &state,
+        request(
+            Method::POST,
+            "/api/accounts",
+            Some(json!({
+                "label": "MT5 gateway reconcile",
+                "platform": "mt5",
+                "mode": "demo",
+                "tradingEnabled": true,
+                "credential": {
+                    "url": url,
+                    "token": fake.token(),
+                    "account": fake.account_id()
+                }
+            })),
+            Some(&cookie),
+        ),
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::OK, "{}", text(created).await);
+    let created: Value = serde_json::from_str(&text(created).await).expect("created");
+    let account = created["id"].as_str().expect("account id").to_owned();
+    let unlock = unlock_trading(&state, &session).await;
+    let mut place = request(
+        Method::POST,
+        "/api/trading/orders",
+        Some(json!({
+            "idempotencyKey": "gateway-scan-close-1",
+            "symbol": "EURUSD",
+            "side": "buy",
+            "kind": "market",
+            "lots": 0.5,
+            "stop": 1.0950,
+            "take": 1.1150
+        })),
+        Some(&format!("ocd_session={session}; ocd_trading={unlock}")),
+    );
+    place
+        .headers_mut()
+        .insert("x-ocd-account", account.parse().expect("header"));
+    let placed = call(&state, place).await;
+    assert_eq!(placed.status(), StatusCode::OK, "{}", text(placed).await);
+    let position_id: String = sqlx::query_scalar(
+        "SELECT external_ref FROM trades WHERE account_id = ? AND status = 'open'",
+    )
+    .bind(&account)
+    .fetch_one(&state.pool)
+    .await
+    .expect("open journal trade");
+
+    fake.drop_connections();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let closed = fake.close_at_venue(&position_id, 0.5);
+    assert_eq!(
+        closed.pointer("/result/outcome").and_then(Value::as_str),
+        Some("accepted"),
+        "{closed}"
+    );
+    ocd::reconcile::scan(&state)
+        .await
+        .expect("reconciliation scan");
+
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM trades WHERE account_id = ? AND external_ref = ?")
+            .bind(&account)
+            .bind(&position_id)
+            .fetch_one(&state.pool)
+            .await
+            .expect("journal trade");
+    assert_eq!(
+        status, "closed",
+        "reconcile::scan queued the closing deal but discarded the event"
+    );
+    let fills: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM trade_fills WHERE trade_id = \
+         (SELECT id FROM trades WHERE account_id = ? AND external_ref = ?)",
+    )
+    .bind(&account)
+    .bind(&position_id)
+    .fetch_one(&state.pool)
+    .await
+    .expect("fills");
+    assert_eq!(fills, 2, "one entry and one closing fill");
+}
+
 /// 72.3 reviewer major 8: the schema discriminates method/event payloads and
 /// includes `unknown` on modify/cancel responses.
 #[test]
