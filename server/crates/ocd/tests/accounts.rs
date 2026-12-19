@@ -718,3 +718,172 @@ async fn a_credential_swap_under_a_route_needs_the_pin() {
     let refused = body(swap).await;
     assert_eq!(refused["error"]["code"], "pin_required", "{refused}");
 }
+
+/// 70.25: deleting an account removes every row keyed by its id. The tables
+/// with an `account_id` column are discovered from the schema, so a new one
+/// fails here until it is cleaned or listed as kept on purpose.
+#[tokio::test]
+async fn deleting_an_account_removes_every_row_keyed_by_it() {
+    const CLEANED: &[&str] = &[
+        "agent_modes",
+        "broker_events",
+        "broker_unknown_orders",
+        "import_rows",
+        "lab_equity",
+        "lab_journal",
+        "order_drafts",
+        "reconciliations",
+        "trade_manager",
+    ];
+    // The journal's trades stay by design; the audit is append-only.
+    const KEPT: &[&str] = &["audit", "trades"];
+
+    let state = state().await;
+    let token = login(&state).await;
+    let account = create(
+        &state,
+        &token,
+        json!({
+            "label": "Delete me",
+            "platform": "paper",
+            "mode": "demo",
+            "startingBalance": 10000.0,
+        }),
+    )
+    .await;
+    let id = account["id"].as_str().expect("account id").to_owned();
+    let other = create(
+        &state,
+        &token,
+        json!({
+            "label": "Keep me",
+            "platform": "paper",
+            "mode": "demo",
+            "startingBalance": 10000.0,
+        }),
+    )
+    .await;
+    let other_id = other["id"].as_str().expect("other id").to_owned();
+
+    // Every table that carries an account id is classified.
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .expect("tables");
+    let mut keyed = Vec::new();
+    for table in tables {
+        let columns: Vec<String> =
+            sqlx::query_scalar(&format!("SELECT name FROM pragma_table_info('{table}')"))
+                .fetch_all(&state.pool)
+                .await
+                .expect("columns");
+        if columns.iter().any(|column| column == "account_id") {
+            keyed.push(table);
+        }
+    }
+    let unclassified: Vec<&String> = keyed
+        .iter()
+        .filter(|table| !CLEANED.contains(&table.as_str()) && !KEPT.contains(&table.as_str()))
+        .collect();
+    assert!(
+        unclassified.is_empty(),
+        "tables keyed by account_id have no cleanup and are not kept on purpose: {unclassified:?}"
+    );
+
+    // One row per cleaned table for the deleted account, plus another
+    // account's row and the journal trade that must survive by design.
+    let statements = [
+        format!(
+            "INSERT INTO agent_modes (token_id, account_id, mode, created_at, updated_at) \
+             VALUES ('tok', '{id}', 'none', 0, 0)"
+        ),
+        format!(
+            "INSERT INTO order_drafts (id, token_id, account_id, symbol, side, kind, lots, created_at, expires_at) \
+             VALUES ('draft-{id}', 'tok', '{id}', 'EURUSD', 'buy', 'market', 0.1, 0, 9999999999)"
+        ),
+        format!(
+            "INSERT INTO trade_manager (trade_id, account_id, plan, state, updated_at) \
+             VALUES ('tm-{id}', '{id}', '{{}}', '{{}}', 0)"
+        ),
+        format!(
+            "INSERT INTO trades (id, account_id, symbol, side, opened_at, status, tick_size, lots_total, entry_avg, source, created_at, updated_at) \
+             VALUES ('trade-{id}', '{id}', 'EURUSD', 'buy', 0, 'open', '0.0001', 0.1, 11000, 'broker', 0, 0)"
+        ),
+        format!(
+            "INSERT INTO import_rows (account_id, hash, trade_id, imported_at) \
+             VALUES ('{id}', 'h', 'trade-{id}', 0)"
+        ),
+        format!(
+            "INSERT INTO reconciliations (id, account_id, kind, subject, seen_at) \
+             VALUES ('rec-{id}', '{id}', 'stuck_order', 'o1', 0)"
+        ),
+        format!(
+            "INSERT INTO broker_events (account_id, kind, created_at) \
+             VALUES ('{id}', 'rejected', 0)"
+        ),
+        format!(
+            "INSERT INTO broker_unknown_orders (account_id, client_order_id, state, intent_json, created_at) \
+             VALUES ('{id}', 'c1', 'unknown', '{{}}', 0)"
+        ),
+        format!(
+            "INSERT INTO lab_journal (account_id, ts, kind, body) \
+             VALUES ('{id}', 0, 'pause', '{{}}')"
+        ),
+        format!(
+            "INSERT INTO lab_equity (account_id, ts, period, kind, balance, equity) \
+             VALUES ('{id}', 0, 0, 'fill', 10000, 10000)"
+        ),
+        format!(
+            "INSERT INTO broker_events (account_id, kind, created_at) \
+             VALUES ('{other_id}', 'rejected', 0)"
+        ),
+    ];
+    for statement in statements {
+        sqlx::query(&statement)
+            .execute(&state.pool)
+            .await
+            .unwrap_or_else(|error| panic!("seed failed: {statement}: {error}"));
+    }
+
+    let response = call(
+        &state,
+        request(
+            Method::DELETE,
+            &format!("/api/accounts/{id}"),
+            None,
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    for table in CLEANED {
+        let left: i64 = sqlx::query_scalar(&format!(
+            "SELECT COUNT(*) FROM {table} WHERE account_id = ?"
+        ))
+        .bind(&id)
+        .fetch_one(&state.pool)
+        .await
+        .expect("count");
+        assert_eq!(left, 0, "{table} kept rows of the deleted account");
+    }
+    for table in KEPT {
+        let left: i64 = sqlx::query_scalar(&format!(
+            "SELECT COUNT(*) FROM {table} WHERE account_id = ?"
+        ))
+        .bind(&id)
+        .fetch_one(&state.pool)
+        .await
+        .expect("kept count");
+        assert!(left > 0, "{table} must keep the deleted account's history");
+    }
+    let other_events: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM broker_events WHERE account_id = ?")
+            .bind(&other_id)
+            .fetch_one(&state.pool)
+            .await
+            .expect("other events");
+    assert_eq!(other_events, 1, "another account's rows must stay");
+}
