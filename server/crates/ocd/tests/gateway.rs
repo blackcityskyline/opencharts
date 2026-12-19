@@ -1650,6 +1650,100 @@ async fn sync_reopens_a_dropped_gateway_connection() {
     );
 }
 
+/// 70.27 (3): deals after the cursor become Filled/Closed events, including a
+/// position closed on the venue while the socket was down, and each deal id is
+/// delivered only once even when the gateway returns the boundary timestamp.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sync_queues_filled_and_closed_events_from_deals_once() {
+    let (fake, url) = FakeGateway::start(AccountingMode::Hedging).await;
+    let broker = Arc::new(Mutex::new(open(&fake, &url).await));
+    let account = fake.account_id();
+    let placed_account = account.clone();
+    on_wire(&broker, move |broker| {
+        broker.place(
+            &placed_account,
+            &broker_contract::market_intent("EURUSD", Side::Buy, 1.0),
+            "sync-deals-1",
+        )
+    })
+    .await
+    .expect("position opened");
+    let positions_account = account.clone();
+    let position_id = on_wire(&broker, move |broker| broker.positions(&positions_account))
+        .await
+        .into_iter()
+        .next()
+        .expect("one position")
+        .id;
+    let _ = on_wire(&broker, |broker| broker.events()).await;
+
+    fake.drop_connections();
+    let mut saw_disconnect = false;
+    for _ in 0..50 {
+        let events = on_wire(&broker, |broker| broker.events()).await;
+        if events
+            .iter()
+            .any(|event| matches!(event, BrokerEvent::Disconnected { .. }))
+        {
+            saw_disconnect = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(saw_disconnect, "the dropped connection was not reported");
+    let closed = fake.close_at_venue(&position_id, 1.0);
+    assert_eq!(
+        closed.pointer("/result/outcome").and_then(Value::as_str),
+        Some("accepted"),
+        "{closed}"
+    );
+
+    let sync_account = account.clone();
+    on_wire(&broker, move |broker| broker.sync(&sync_account))
+        .await
+        .expect("sync after reconnect");
+    let events = on_wire(&broker, |broker| broker.events()).await;
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            BrokerEvent::Filled { position_id: Some(id), symbol, side, lots, price, .. }
+                if id == &position_id
+                    && symbol == "EURUSD"
+                    && *side == Side::Buy
+                    && (*lots - 1.0).abs() < 1e-9
+                    && (*price - 1.1002).abs() < 1e-9
+        )),
+        "the entry deal did not become a Filled event: {events:?}"
+    );
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            BrokerEvent::Closed { position_id: id, lots, price, reason, .. }
+                if id == &position_id
+                    && (*lots - 1.0).abs() < 1e-9
+                    && (*price - 1.1000).abs() < 1e-9
+                    && *reason == oc_core::broker::CloseReason::Full
+        )),
+        "the closing deal did not become a Closed event: {events:?}"
+    );
+    let positions_account = account.clone();
+    let positions = on_wire(&broker, move |broker| broker.positions(&positions_account)).await;
+    assert!(
+        positions.is_empty(),
+        "snapshot should have no position: {positions:?}"
+    );
+
+    let second_account = account.clone();
+    on_wire(&broker, move |broker| broker.sync(&second_account))
+        .await
+        .expect("second sync");
+    let again = on_wire(&broker, |broker| broker.events()).await;
+    assert!(
+        again.is_empty(),
+        "deals were delivered more than once: {again:?}"
+    );
+}
+
 /// 72.3 reviewer major 8: the schema discriminates method/event payloads and
 /// includes `unknown` on modify/cancel responses.
 #[test]
@@ -1695,6 +1789,14 @@ fn the_gateway_protocol_schema_discriminates_methods_responses_and_events() {
     assert_eq!(
         schema.pointer("/$defs/errorResponse/required"),
         Some(&json!(["id", "ok", "error"]))
+    );
+    let deal_required = schema
+        .pointer("/$defs/deal/required")
+        .and_then(Value::as_array)
+        .expect("deal required fields");
+    assert!(
+        deal_required.iter().any(|field| field == "id"),
+        "deal schema misses the required deal id: {deal_required:?}"
     );
     let event_refs: Vec<&str> = top[2]["oneOf"]
         .as_array()

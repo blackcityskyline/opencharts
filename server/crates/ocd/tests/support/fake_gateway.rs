@@ -295,6 +295,19 @@ impl FakeGateway {
         self.state.lock().expect("state").refuse = Some(reason.to_owned());
     }
 
+    /// Close a position on the venue side without the adapter seeing the
+    /// request or answer (for example while the socket is down).
+    pub fn close_at_venue(&self, position_id: &str, lots: f64) -> Value {
+        match handle_close(
+            &self.state,
+            0,
+            &json!({ "position_id": position_id, "lots": lots }),
+        ) {
+            Action::Reply(value) => value,
+            _ => panic!("unexpected close action"),
+        }
+    }
+
     pub fn traffic(&self) -> Vec<String> {
         self.state.lock().expect("state").traffic.clone()
     }
@@ -672,8 +685,10 @@ fn handle_place(state: &Arc<Mutex<State>>, id: u64, params: &Value) -> Action {
         });
         s.orders.push(order.clone());
         s.next_deal += 1;
+        let deal_id = format!("deal-{}", s.next_deal);
         let (commission, swap) = s.fill_costs.unwrap_or((Some(0.0), Some(0.0)));
         let mut deal = Map::new();
+        deal.insert("id".to_owned(), json!(deal_id));
         deal.insert("client_id".to_owned(), json!(key));
         deal.insert("order_id".to_owned(), json!(order_id));
         deal.insert("position_id".to_owned(), json!(position_id));
@@ -871,7 +886,9 @@ fn handle_close(state: &Arc<Mutex<State>>, id: u64, params: &Value) -> Action {
         s.positions[index]["lots"] = json!(open - lots);
     }
     let (commission, swap) = s.close_costs.unwrap_or((Some(0.0), Some(0.0)));
+    s.next_deal += 1;
     let mut deal = Map::new();
+    deal.insert("id".to_owned(), json!(format!("deal-{}", s.next_deal)));
     deal.insert("client_id".to_owned(), Value::Null);
     deal.insert(
         "order_id".to_owned(),
@@ -893,7 +910,6 @@ fn handle_close(state: &Arc<Mutex<State>>, id: u64, params: &Value) -> Action {
     opt(&mut deal, "swap", swap);
     deal.insert("ts".to_owned(), json!(ts));
     s.deals.push(Value::Object(deal));
-    s.next_deal += 1;
     let mut reply = Map::new();
     reply.insert("outcome".to_owned(), json!("accepted"));
     reply.insert("position_id".to_owned(), json!(position_id));
