@@ -72,6 +72,34 @@ describe("sending to every leg", () => {
     expect(managed[0]?.ok).toBe(true);
     expect(JSON.parse(calls.at(-1)!.body).plan).toMatchObject({ take: { r: 3 } });
   });
+
+  it("reports an unprotected fill as success with the position id", async () => {
+    const fetchImpl = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          order: {
+            order_id: "7100",
+            status: "filled",
+            filled_price: 1.1001,
+            position_id: "9100",
+            warning: "open without protection",
+            warning_reason: "INVALID_STOP_LOSS: the stop is too close",
+          },
+          cost: null,
+        }),
+        { status: 200 },
+      ),
+    );
+    const legs = sizeLegs(INTENT, 1.1, [account("a", 10_000)], { kind: "percent", value: 1, base: "balance" }, SPEC);
+    const results = await sendLegs("", "client-1", "EURUSD", INTENT, legs, fetchImpl);
+    expect(results[0]?.ok).toBe(true);
+    expect(results[0]?.message).toBe("open without protection");
+    const raw = results[0] as unknown as {
+      unprotected?: { positionId?: string; reason?: string };
+    };
+    expect(raw.unprotected?.positionId).toBe("9100");
+    expect(raw.unprotected?.reason).toContain("INVALID_STOP_LOSS");
+  });
 });
 
 describe("dragging positions on the chart", () => {

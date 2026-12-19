@@ -3292,24 +3292,27 @@ async fn a_pending_order_is_answered_by_its_acceptance() {
     assert!(adapter.events().is_empty());
 }
 
-/// 57.1: the fill happened but the venue refused its stop and take. The order
-/// stays filled, the caller is told, and the book does not invent protection.
+/// 70.24 (6): the fill happened but the venue refused its stop and take. The
+/// order is still a success: the response names it "open without protection"
+/// with the position id, and the book does not invent protection.
 #[tokio::test]
 async fn a_refused_protection_leaves_a_naked_position_and_a_known_key() {
     let (fake, url) = Fake::start(ACCESS).await;
     fake.refuse_protection();
     let broker = adapter(&url, ACCESS, false).await;
-    let error = on_wire(&broker, |adapter| {
+    let ack = on_wire(&broker, |adapter| {
         adapter.place("4242", &order_intent(OrderType::Market, None), "key-p")
     })
     .await
-    .expect_err("the amend was refused");
-    match error {
-        BrokerError::Rejected(reason) => assert!(reason.contains("INVALID_STOP_LOSS"), "{reason}"),
-        other => panic!("{other:?}"),
-    }
+    .expect("a naked fill is not an order failure");
+    assert_eq!(ack.status, OrderStatus::Filled);
+    let json = serde_json::to_value(&ack).expect("ack json");
+    assert_eq!(json["warning"], json!("open without protection"), "{json}");
+    assert_eq!(json["position_id"], json!("9100"), "{json}");
+    let reason = json["warning_reason"].as_str().unwrap_or_default();
+    assert!(reason.contains("INVALID_STOP_LOSS"), "{reason}");
     {
-        let adapter = broker.lock().expect("broker");
+        let mut adapter = broker.lock().expect("broker");
         let positions = adapter.positions("4242");
         let opened = positions
             .iter()
@@ -3317,13 +3320,32 @@ async fn a_refused_protection_leaves_a_naked_position_and_a_known_key() {
             .expect("the fill still opened the position");
         assert_eq!(opened.stop, None, "the book claims a stop it has not");
         assert_eq!(opened.take, None);
+        let events = adapter.events();
+        assert!(
+            events
+                .iter()
+                .all(|event| !matches!(event, BrokerEvent::Rejected { .. })),
+            "a filled order was journaled as rejected: {events:?}"
+        );
     }
     // The key remembers the order, so a retry cannot send a second one.
     let again = on_wire(&broker, |adapter| {
         adapter.place("4242", &order_intent(OrderType::Market, None), "key-p")
     })
-    .await;
-    assert_eq!(again.map(|ack| ack.status), Ok(OrderStatus::Filled));
+    .await
+    .expect("the known key replays its ack");
+    assert_eq!(again.status, OrderStatus::Filled);
+    let again_json = serde_json::to_value(&again).expect("ack json");
+    assert_eq!(
+        again_json["warning"],
+        json!("open without protection"),
+        "the replay lost the warning"
+    );
+    assert_eq!(
+        again_json["position_id"],
+        json!("9100"),
+        "the replay lost the position id"
+    );
     assert_eq!(
         fake.order_bodies(2106).len(),
         1,
@@ -3851,6 +3873,80 @@ async fn a_ctrader_trade_route_places_modifies_closes_and_never_touches_paper() 
             "{action} missing from {actions:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_ctrader_unprotected_fill_is_a_success_with_position_id_and_replays() {
+    let (fake, url) = Fake::start_stateful(ACCESS, 0).await;
+    fake.refuse_protection();
+    let (state, _store) = state().await;
+    state.set_ctrader_url(&url);
+    let session = login(&state).await;
+    let unlock = unlock_trading(&state, &session).await;
+    let account = create_trading(&state, &session, credential(ACCESS), "demo").await;
+
+    let (status, placed) = trading_json(
+        &state,
+        Method::POST,
+        "/api/trading/orders",
+        Some(trade_body("naked-1", "ctrader:EURUSD", 0.5)),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{placed}");
+    assert_eq!(placed["order"]["status"], json!("filled"), "{placed}");
+    assert_eq!(
+        placed["order"]["warning"],
+        json!("open without protection"),
+        "{placed}"
+    );
+    assert_eq!(placed["order"]["position_id"], json!("9100"), "{placed}");
+    let reason = placed["order"]["warning_reason"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(reason.contains("INVALID_STOP_LOSS"), "{placed}");
+
+    // The book shows the real position, naked, ready to protect or close.
+    let (status, positions) = trading_json(
+        &state,
+        Method::GET,
+        &format!("/api/trading/accounts/{account}/positions"),
+        None,
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{positions}");
+    let opened = positions["positions"]
+        .as_array()
+        .expect("positions")
+        .iter()
+        .find(|row| row["id"] == json!("9100"))
+        .unwrap_or_else(|| panic!("missing position 9100: {positions}"));
+    assert_eq!(opened["stop"], Value::Null, "{positions}");
+    assert_eq!(opened["take"], Value::Null, "{positions}");
+
+    // A retry of the same key answers the same outcome without a second order.
+    let (status, again) = trading_json(
+        &state,
+        Method::POST,
+        "/api/trading/orders",
+        Some(trade_body("naked-1", "ctrader:EURUSD", 0.5)),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["order"], placed["order"], "{again}");
+    assert_eq!(
+        fake.order_bodies(2106).len(),
+        1,
+        "the retry placed a second order"
+    );
 }
 
 #[tokio::test]
@@ -4571,29 +4667,30 @@ async fn reconciliation_adopts_an_unknown_order_the_venue_actually_holds() {
     );
 }
 
-/// 72.2 reviewer: a lost protection amend after the venue accepted the order
-/// does not turn a known fill into an unknown order; the position is naked,
-/// the key is remembered, and a retry answers the ack without another order.
+/// 70.24 (6) / 72.2 reviewer: a lost protection amend after the venue accepted
+/// the order does not turn a known fill into an error or an unknown order; the
+/// response names it "open without protection" with the position id, the
+/// position is naked, the key is remembered, and a retry replays the ack.
 #[tokio::test]
 async fn a_lost_protection_amend_keeps_the_order_known_and_retries_without_a_duplicate() {
     let (fake, url) = Fake::start_stateful(ACCESS, 0).await;
     fake.drop_next_modify();
     let broker = adapter(&url, ACCESS, false).await;
     let intent = order_intent(OrderType::Market, None);
-    let error = {
+    let ack = {
         let intent = intent.clone();
         on_wire(&broker, move |adapter| {
             adapter.place("4242", &intent, "key-lost-protect")
         })
         .await
     }
-    .expect_err("the protection answer was lost");
-    match error {
-        BrokerError::Rejected(reason) => {
-            assert!(reason.to_lowercase().contains("protect"), "{reason}")
-        }
-        other => panic!("known fill reported as {other:?}"),
-    }
+    .expect("a lost protection amend is not an order failure");
+    assert_eq!(ack.status, OrderStatus::Filled);
+    let json = serde_json::to_value(&ack).expect("ack json");
+    assert_eq!(json["warning"], json!("open without protection"), "{json}");
+    assert_eq!(json["position_id"], json!("9100"), "{json}");
+    let reason = json["warning_reason"].as_str().unwrap_or_default();
+    assert!(reason.to_lowercase().contains("protect"), "{reason}");
     assert_eq!(fake.order_bodies(2106).len(), 1, "the order was sent once");
     assert_eq!(
         fake.order_bodies(2110).len(),
@@ -4627,6 +4724,17 @@ async fn a_lost_protection_amend_keeps_the_order_known_and_retries_without_a_dup
     }
     .expect("the known key replays its ack");
     assert_eq!(again.status, OrderStatus::Filled);
+    let again_json = serde_json::to_value(&again).expect("ack json");
+    assert_eq!(
+        again_json["warning"],
+        json!("open without protection"),
+        "the replay lost the warning"
+    );
+    assert_eq!(
+        again_json["position_id"],
+        json!("9100"),
+        "the replay lost the position id"
+    );
     assert_eq!(
         fake.order_bodies(2106).len(),
         1,
