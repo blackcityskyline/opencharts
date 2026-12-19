@@ -717,11 +717,13 @@ async fn open_position(
     .await
     .expect("position opened");
     let account_for_positions = account.clone();
-    let position = on_wire(&broker, move |broker| broker.positions(&account_for_positions))
-        .await
-        .into_iter()
-        .next()
-        .expect("one position");
+    let position = on_wire(&broker, move |broker| {
+        broker.positions(&account_for_positions)
+    })
+    .await
+    .into_iter()
+    .next()
+    .expect("one position");
     let account_for_orders = account.clone();
     let order = on_wire(&broker, move |broker| broker.orders(&account_for_orders))
         .await
@@ -1081,7 +1083,11 @@ async fn ambiguous_modify_and_cancel_answers_do_not_mutate_the_book() {
         let account = fake.account_id();
         let place_account = account.clone();
         let ack = on_wire(&broker, move |broker| {
-            broker.place(&place_account, &limit_intent(1.0900), &format!("limit-{name}"))
+            broker.place(
+                &place_account,
+                &limit_intent(1.0900),
+                &format!("limit-{name}"),
+            )
         })
         .await
         .expect("working order");
@@ -1149,8 +1155,10 @@ async fn ambiguous_modify_and_cancel_answers_do_not_mutate_the_book() {
         fake.override_next_result("cancel", cancel_result);
         let cancel_account = account.clone();
         let cancel_id = order_id.clone();
-        let cancelled = on_wire(&broker, move |broker| broker.cancel(&cancel_account, &cancel_id))
-            .await;
+        let cancelled = on_wire(&broker, move |broker| {
+            broker.cancel(&cancel_account, &cancel_id)
+        })
+        .await;
         assert!(
             matches!(cancelled, Err(BrokerError::UnknownOutcome(_))),
             "{name}: cancel answered {cancelled:?}"
@@ -1172,7 +1180,10 @@ async fn ambiguous_modify_and_cancel_answers_do_not_mutate_the_book() {
         );
         let retry_account = account.clone();
         let retry_id = order_id.clone();
-        let retry = on_wire(&broker, move |broker| broker.cancel(&retry_account, &retry_id)).await;
+        let retry = on_wire(&broker, move |broker| {
+            broker.cancel(&retry_account, &retry_id)
+        })
+        .await;
         assert!(
             matches!(retry, Err(BrokerError::UnknownOutcome(_))),
             "{name}: cancel retry answered {retry:?}"
@@ -1311,7 +1322,10 @@ async fn sync_reopens_a_dropped_gateway_connection() {
         )
     })
     .await;
-    assert!(placed.is_ok(), "trading resumes after reconnect: {placed:?}");
+    assert!(
+        placed.is_ok(),
+        "trading resumes after reconnect: {placed:?}"
+    );
 }
 
 /// 72.3 reviewer major 8: the schema discriminates method/event payloads and
@@ -1433,9 +1447,11 @@ async fn gateway_symbol_specs_need_a_positive_grid_and_unique_names() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_missing_or_non_integer_hello_version_is_a_version_mismatch() {
     for version in [Value::Null, json!("1"), json!(1.5)] {
-        let (fake, url) =
-            FakeGateway::serve(FakeGateway::with_version_value(AccountingMode::Hedging, version))
-                .await;
+        let (fake, url) = FakeGateway::serve(FakeGateway::with_version_value(
+            AccountingMode::Hedging,
+            version,
+        ))
+        .await;
         let error = GatewayBroker::open(
             &credentials(&fake, &url),
             &ocd::net::Route::direct(),

@@ -53,8 +53,25 @@ pub struct GatewayCredentials {
     pub account: String,
 }
 
+impl std::fmt::Debug for GatewayCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GatewayCredentials")
+            .field("url", &self.url)
+            .field("token", &"[redacted]")
+            .field("account", &self.account)
+            .finish()
+    }
+}
+
 impl GatewayCredentials {
     pub fn from_fields(fields: &Map<String, Value>) -> Result<Self, String> {
+        for key in fields.keys() {
+            if !matches!(key.as_str(), "url" | "token" | "account") {
+                return Err(format!(
+                    "the gateway credential has an unknown field {key:?}"
+                ));
+            }
+        }
         let field = |name: &str| {
             fields
                 .get(name)
@@ -78,7 +95,15 @@ struct Seen {
     intent: OrderIntent,
 }
 
-type Pending = StdMutex<HashMap<u64, tokio::sync::oneshot::Sender<Result<Value, BrokerError>>>>;
+type Pending = StdMutex<
+    HashMap<
+        u64,
+        (
+            bool,
+            tokio::sync::oneshot::Sender<Result<Value, BrokerError>>,
+        ),
+    >,
+>;
 
 struct Shared {
     writer: tokio::sync::Mutex<SplitSink<Socket, Message>>,
@@ -107,6 +132,9 @@ pub struct GatewayBroker {
     unknown_ops: HashSet<String>,
     unknown_store: Option<UnknownStore>,
     live: bool,
+    credentials: GatewayCredentials,
+    route: Route,
+    deals_since: i64,
 }
 
 impl Drop for GatewayBroker {
@@ -126,17 +154,44 @@ fn is_write(method: &str) -> bool {
     matches!(method, "place" | "modify" | "cancel" | "close")
 }
 
+fn short_message(message: &str) -> String {
+    const LIMIT: usize = 400;
+    if message.chars().count() <= LIMIT {
+        message.to_owned()
+    } else {
+        let mut short: String = message.chars().take(LIMIT).collect();
+        short.push_str("...");
+        short
+    }
+}
+
+fn redact_error(error: BrokerError, secret: &str) -> BrokerError {
+    if secret.is_empty() {
+        return error;
+    }
+    let clean = |text: String| text.replace(secret, "[redacted]");
+    match error {
+        BrokerError::Rejected(reason) => BrokerError::Rejected(clean(reason)),
+        BrokerError::ReadOnly(reason) => BrokerError::ReadOnly(clean(reason)),
+        BrokerError::Auth(reason) => BrokerError::Auth(clean(reason)),
+        BrokerError::UnknownOutcome(reason) => BrokerError::UnknownOutcome(clean(reason)),
+        other => other,
+    }
+}
+
 fn error_from_value(value: &Value) -> BrokerError {
     let code = value
         .pointer("/error/code")
         .and_then(Value::as_str)
         .unwrap_or("rejected");
-    let message = value
-        .pointer("/error/message")
-        .and_then(Value::as_str)
-        .unwrap_or("the gateway refused the request");
+    let message = short_message(
+        value
+            .pointer("/error/message")
+            .and_then(Value::as_str)
+            .unwrap_or("the gateway refused the request"),
+    );
     match code {
-        "auth" => BrokerError::Auth(message.to_owned()),
+        "auth" => BrokerError::Auth(message),
         "idempotency_reuse_mismatch" => BrokerError::IdempotencyReuseMismatch,
         "not_supported" => BrokerError::NotSupported,
         "unknown_order" => BrokerError::UnknownOrder,
@@ -151,18 +206,14 @@ async fn request_async(
     params: Value,
     timeout: Duration,
 ) -> Result<Value, BrokerError> {
-    if !shared.connected.load(Ordering::SeqCst) {
-        return Err(BrokerError::Rejected(
-            "the gateway is disconnected".to_owned(),
-        ));
-    }
     let id = shared.next_id.fetch_add(1, Ordering::SeqCst);
     let (sender, receiver) = tokio::sync::oneshot::channel();
+    let write = is_write(method);
     shared
         .pending
         .lock()
         .expect("pending lock")
-        .insert(id, sender);
+        .insert(id, (write, sender));
     let request = Request {
         method: method.to_owned(),
         id,
@@ -177,34 +228,49 @@ async fn request_async(
             ));
         }
     };
-    let sent = {
-        let mut writer = shared.writer.lock().await;
-        writer.send(Message::Text(text.into())).await
-    };
-    if sent.is_err() {
-        shared.pending.lock().expect("pending lock").remove(&id);
-        return Err(if is_write(method) {
-            BrokerError::UnknownOutcome(
-                "the gateway connection failed before the request was answered".to_owned(),
-            )
-        } else {
-            BrokerError::Rejected("could not send to the gateway".to_owned())
-        });
+    enum Exchange {
+        SendFailed,
+        Sent(Result<Result<Value, BrokerError>, tokio::sync::oneshot::error::RecvError>),
     }
-    match tokio::time::timeout(timeout, receiver).await {
-        Ok(Ok(Ok(value))) => Ok(value),
-        Ok(Ok(Err(error))) => Err(error),
-        Ok(Err(_)) => Err(if is_write(method) {
-            BrokerError::UnknownOutcome("the gateway connection closed before answering".to_owned())
-        } else {
-            BrokerError::Rejected("the gateway connection closed before answering".to_owned())
-        }),
+    let exchange = async {
+        let mut writer = shared.writer.lock().await;
+        if writer.send(Message::Text(text.into())).await.is_err() {
+            return Exchange::SendFailed;
+        }
+        Exchange::Sent(receiver.await)
+    };
+    let outcome = match tokio::time::timeout(timeout, exchange).await {
+        Ok(outcome) => outcome,
         Err(_) => {
             shared.pending.lock().expect("pending lock").remove(&id);
-            Err(if is_write(method) {
+            return Err(if write {
                 BrokerError::UnknownOutcome(format!("the gateway did not answer {method} in time"))
             } else {
                 BrokerError::Rejected(format!("the gateway did not answer {method} in time"))
+            });
+        }
+    };
+    match outcome {
+        Exchange::SendFailed => {
+            shared.pending.lock().expect("pending lock").remove(&id);
+            Err(if write {
+                BrokerError::UnknownOutcome(
+                    "the gateway connection failed before the request was answered".to_owned(),
+                )
+            } else {
+                BrokerError::Rejected("could not send to the gateway".to_owned())
+            })
+        }
+        Exchange::Sent(Ok(Ok(value))) => Ok(value),
+        Exchange::Sent(Ok(Err(error))) => Err(error),
+        Exchange::Sent(Err(_)) => {
+            shared.pending.lock().expect("pending lock").remove(&id);
+            Err(if write {
+                BrokerError::UnknownOutcome(
+                    "the gateway connection closed before answering".to_owned(),
+                )
+            } else {
+                BrokerError::Rejected("the gateway connection closed before answering".to_owned())
             })
         }
     }
@@ -234,10 +300,17 @@ async fn read_loop(mut stream: SplitStream<Socket>, shared: Arc<Shared>) {
                     Err(_) => {
                         if let Some(id) = response_id_hint(&text) {
                             let waiting = shared.pending.lock().expect("pending lock").remove(&id);
-                            if let Some(sender) = waiting {
-                                let _ = sender.send(Err(BrokerError::Rejected(
-                                    "the gateway sent a malformed answer".to_owned(),
-                                )));
+                            if let Some((write, sender)) = waiting {
+                                let error = if write {
+                                    BrokerError::UnknownOutcome(
+                                        "the gateway sent a malformed answer".to_owned(),
+                                    )
+                                } else {
+                                    BrokerError::Rejected(
+                                        "the gateway sent a malformed answer".to_owned(),
+                                    )
+                                };
+                                let _ = sender.send(Err(error));
                             }
                         }
                         continue;
@@ -245,7 +318,7 @@ async fn read_loop(mut stream: SplitStream<Socket>, shared: Arc<Shared>) {
                 };
                 if let Some(id) = value.get("id").and_then(Value::as_u64) {
                     let waiting = shared.pending.lock().expect("pending lock").remove(&id);
-                    if let Some(sender) = waiting {
+                    if let Some((_, sender)) = waiting {
                         let answer = if value.get("ok").and_then(Value::as_bool) == Some(true) {
                             Ok(value.get("result").cloned().unwrap_or(Value::Null))
                         } else {
@@ -254,6 +327,9 @@ async fn read_loop(mut stream: SplitStream<Socket>, shared: Arc<Shared>) {
                         let _ = sender.send(answer);
                     }
                 } else if value.get("event").is_some() {
+                    if value.get("event").and_then(Value::as_str) == Some("disconnected") {
+                        shared.connected.store(false, Ordering::SeqCst);
+                    }
                     shared.incoming.lock().expect("incoming lock").push(value);
                 }
             }
@@ -265,10 +341,14 @@ async fn read_loop(mut stream: SplitStream<Socket>, shared: Arc<Shared>) {
     let was_connected = shared.connected.swap(false, Ordering::SeqCst);
     {
         let mut pending = shared.pending.lock().expect("pending lock");
-        for (_, sender) in pending.drain() {
-            let _ = sender.send(Err(BrokerError::UnknownOutcome(
-                "the gateway connection closed before answering".to_owned(),
-            )));
+        for (_, (write, sender)) in pending.drain() {
+            let _ = sender.send(Err(if write {
+                BrokerError::UnknownOutcome(
+                    "the gateway connection closed before answering".to_owned(),
+                )
+            } else {
+                BrokerError::Rejected("the gateway connection closed before answering".to_owned())
+            }));
         }
     }
     if was_connected {
@@ -285,6 +365,125 @@ fn parse<T: DeserializeOwned>(value: Value, what: &str) -> Result<T, BrokerError
         .map_err(|_| BrokerError::Rejected(format!("the gateway sent a malformed {what} answer")))
 }
 
+async fn dial(
+    credentials: &GatewayCredentials,
+    route: &Route,
+) -> Result<(Arc<Shared>, tokio::task::JoinHandle<()>), BrokerError> {
+    let socket = route
+        .websocket(&credentials.url)
+        .await
+        .map_err(|_| BrokerError::Rejected("could not open the gateway WebSocket".to_owned()))?;
+    let (sink, stream) = socket.split();
+    let shared = Arc::new(Shared {
+        writer: tokio::sync::Mutex::new(sink),
+        pending: StdMutex::new(HashMap::new()),
+        next_id: AtomicU64::new(1),
+        connected: AtomicBool::new(true),
+        incoming: StdMutex::new(Vec::new()),
+    });
+    let reader = tokio::spawn(read_loop(stream, shared.clone()));
+    Ok((shared, reader))
+}
+
+struct Handshake {
+    account: Account,
+    accounts: Vec<Account>,
+    capabilities: Capabilities,
+    specs: GatewaySpecs,
+    snapshot: SnapshotResult,
+}
+
+async fn handshake(
+    shared: &Arc<Shared>,
+    credentials: &GatewayCredentials,
+    timeout: Duration,
+    live: bool,
+) -> Result<Handshake, BrokerError> {
+    let hello = request_async(
+        shared,
+        "hello",
+        serde_json::to_value(HelloParams {
+            version: PROTOCOL_VERSION,
+            token: credentials.token.clone(),
+        })
+        .map_err(|_| BrokerError::Rejected("the gateway hello could not be encoded".to_owned()))?,
+        timeout,
+    )
+    .await?;
+    let got_version = match hello.get("version") {
+        Some(Value::Number(number)) => number
+            .as_u64()
+            .and_then(|value| u32::try_from(value).ok())
+            .unwrap_or(u32::MAX),
+        None | Some(Value::Null) => 0,
+        Some(_) => u32::MAX,
+    };
+    if got_version != PROTOCOL_VERSION {
+        return Err(BrokerError::ProtocolVersionMismatch {
+            expected: PROTOCOL_VERSION,
+            got: got_version,
+        });
+    }
+    let hello: HelloResult = parse(hello, "hello")?;
+    if hello.version != PROTOCOL_VERSION {
+        return Err(BrokerError::ProtocolVersionMismatch {
+            expected: PROTOCOL_VERSION,
+            got: hello.version,
+        });
+    }
+    let chosen_raw = hello
+        .accounts
+        .iter()
+        .find(|row| row.id == credentials.account)
+        .cloned()
+        .ok_or(BrokerError::UnknownAccount)?;
+    let capabilities = capabilities_of(chosen_raw.mode, &chosen_raw, live);
+    let accounts: Vec<Account> = hello
+        .accounts
+        .into_iter()
+        .map(|row| Account {
+            id: row.id,
+            label: row.label,
+            currency: row.currency,
+            mode: row.mode,
+        })
+        .collect();
+    let account = Account {
+        id: chosen_raw.id,
+        label: chosen_raw.label,
+        currency: chosen_raw.currency,
+        mode: chosen_raw.mode,
+    };
+    let account_id = account.id.clone();
+
+    let symbols =
+        request_async(shared, "symbols", json!({ "account": account_id }), timeout).await?;
+    let symbols: SymbolsResult = parse(symbols, "symbols")?;
+    let specs = GatewaySpecs::new(symbols.symbols)?;
+
+    let snapshot = request_async(
+        shared,
+        "snapshot",
+        serde_json::to_value(SnapshotParams {
+            account: account_id.clone(),
+        })
+        .map_err(|_| {
+            BrokerError::Rejected("the gateway snapshot could not be encoded".to_owned())
+        })?,
+        timeout,
+    )
+    .await?;
+    let snapshot: SnapshotResult = parse(snapshot, "snapshot")?;
+    specs.check_snapshot(&snapshot)?;
+    Ok(Handshake {
+        account,
+        accounts,
+        capabilities,
+        specs,
+        snapshot,
+    })
+}
+
 impl GatewayBroker {
     /// Open one gateway session: hello (version and token), the account's
     /// symbols and its first snapshot. A wrong protocol version is one named
@@ -299,104 +498,19 @@ impl GatewayBroker {
         let handle = tokio::runtime::Handle::try_current().map_err(|_| {
             BrokerError::Rejected("the gateway order adapter needs a runtime".to_owned())
         })?;
-        let socket = route.websocket(&credentials.url).await.map_err(|_| {
-            BrokerError::Rejected("could not open the gateway WebSocket".to_owned())
-        })?;
-        let (sink, stream) = socket.split();
-        let shared = Arc::new(Shared {
-            writer: tokio::sync::Mutex::new(sink),
-            pending: StdMutex::new(HashMap::new()),
-            next_id: AtomicU64::new(1),
-            connected: AtomicBool::new(true),
-            incoming: StdMutex::new(Vec::new()),
-        });
-        let reader = tokio::spawn(read_loop(stream, shared.clone()));
-        let handshake = async {
-            let hello = request_async(
-                &shared,
-                "hello",
-                serde_json::to_value(HelloParams {
-                    version: PROTOCOL_VERSION,
-                    token: credentials.token.clone(),
-                })
-                .map_err(|_| {
-                    BrokerError::Rejected("the gateway hello could not be encoded".to_owned())
-                })?,
-                timeout,
-            )
-            .await?;
-            if let Some(version) = hello.get("version").and_then(Value::as_u64) {
-                if version != u64::from(PROTOCOL_VERSION) {
-                    return Err(BrokerError::ProtocolVersionMismatch {
-                        expected: PROTOCOL_VERSION,
-                        got: u32::try_from(version).unwrap_or(u32::MAX),
-                    });
-                }
-            }
-            let hello: HelloResult = parse(hello, "hello")?;
-            if hello.version != PROTOCOL_VERSION {
-                return Err(BrokerError::ProtocolVersionMismatch {
-                    expected: PROTOCOL_VERSION,
-                    got: hello.version,
-                });
-            }
-            let chosen_raw = hello
-                .accounts
-                .iter()
-                .find(|row| row.id == credentials.account)
-                .cloned()
-                .ok_or(BrokerError::UnknownAccount)?;
-            let capabilities = capabilities_of(chosen_raw.mode, &chosen_raw, live);
-            let accounts: Vec<Account> = hello
-                .accounts
-                .into_iter()
-                .map(|row| Account {
-                    id: row.id,
-                    label: row.label,
-                    currency: row.currency,
-                    mode: row.mode,
-                })
-                .collect();
-            let account = Account {
-                id: chosen_raw.id,
-                label: chosen_raw.label,
-                currency: chosen_raw.currency,
-                mode: chosen_raw.mode,
-            };
-            let account_id = account.id.clone();
-
-            let symbols = request_async(
-                &shared,
-                "symbols",
-                json!({ "account": account_id }),
-                timeout,
-            )
-            .await?;
-            let symbols: SymbolsResult = parse(symbols, "symbols")?;
-            let specs = GatewaySpecs::new(symbols.symbols)?;
-
-            let snapshot = request_async(
-                &shared,
-                "snapshot",
-                serde_json::to_value(SnapshotParams {
-                    account: account_id.clone(),
-                })
-                .map_err(|_| {
-                    BrokerError::Rejected("the gateway snapshot could not be encoded".to_owned())
-                })?,
-                timeout,
-            )
-            .await?;
-            let snapshot: SnapshotResult = parse(snapshot, "snapshot")?;
-            specs.check_snapshot(&snapshot)?;
-            Ok((account, accounts, capabilities, specs, snapshot))
-        }
-        .await;
-        let (account, accounts, capabilities, specs, snapshot) = match handshake {
+        let (shared, reader) = dial(credentials, route).await?;
+        let handshake = handshake(&shared, credentials, timeout, live).await;
+        let Handshake {
+            account,
+            accounts,
+            capabilities,
+            specs,
+            snapshot,
+        } = match handshake {
             Ok(value) => value,
             Err(error) => {
                 reader.abort();
-                return Err(error);
+                return Err(redact_error(error, &credentials.token));
             }
         };
         let mut broker = Self {
@@ -417,6 +531,9 @@ impl GatewayBroker {
             unknown_ops: HashSet::new(),
             unknown_store,
             live,
+            credentials: credentials.clone(),
+            route: route.clone(),
+            deals_since: 0,
         };
         if let Some(store) = &broker.unknown_store {
             let rows: Vec<(String, String, String, Option<String>, i64)> = sqlx::query_as(
@@ -457,6 +574,43 @@ impl GatewayBroker {
         Ok(broker)
     }
 
+    fn reconnect(&mut self) -> Result<(), BrokerError> {
+        let credentials = self.credentials.clone();
+        let route = self.route.clone();
+        let timeout = self.timeout;
+        let live = self.live;
+        let expected_account = self.account.id.clone();
+        let token = self.credentials.token.clone();
+        let (shared, reader, result) = self
+            .run(async move {
+                let (shared, reader) = dial(&credentials, &route).await?;
+                let result = handshake(&shared, &credentials, timeout, live).await;
+                match result {
+                    Ok(value) => Ok((shared, reader, value)),
+                    Err(error) => {
+                        reader.abort();
+                        Err(error)
+                    }
+                }
+            })
+            .map_err(|error| redact_error(error, &token))?;
+        if result.account.id != expected_account {
+            reader.abort();
+            return Err(BrokerError::Rejected(
+                "the gateway reconnected as another account".to_owned(),
+            ));
+        }
+        self.reader.abort();
+        self.shared = shared;
+        self.reader = reader;
+        self.account = result.account;
+        self.accounts = result.accounts;
+        self.capabilities = result.capabilities;
+        self.specs = result.specs;
+        self.shared.connected.store(false, Ordering::SeqCst);
+        Ok(())
+    }
+
     fn own(&self, account: &str) -> Result<(), BrokerError> {
         if account == self.account.id {
             Ok(())
@@ -491,7 +645,9 @@ impl GatewayBroker {
         let shared = self.shared.clone();
         let method = method.to_owned();
         let timeout = self.timeout;
-        self.run(async move { request_async(&shared, &method, params, timeout).await })
+        let result =
+            self.run(async move { request_async(&shared, &method, params, timeout).await });
+        result.map_err(|error| redact_error(error, &self.credentials.token))
     }
 
     fn persist_unknown(&self, key: &str, intent: &OrderIntent) -> Result<(), BrokerError> {
@@ -742,14 +898,16 @@ impl GatewayBroker {
                         return;
                     }
                 }
+                let reason = match reason.as_deref() {
+                    Some("partial") => CloseReason::Partial,
+                    Some("full") => CloseReason::Full,
+                    _ => return,
+                };
                 out.push(BrokerEvent::Closed {
                     position_id,
                     price,
                     lots,
-                    reason: match reason.as_deref() {
-                        Some("partial") => CloseReason::Partial,
-                        _ => CloseReason::Full,
-                    },
+                    reason,
                     gross,
                     commission: commission.unwrap_or(0.0),
                     swap: swap.unwrap_or(0.0),
@@ -865,7 +1023,8 @@ impl GatewayBroker {
                 });
             }
             GatewayEvent::Reconnected { .. } => {
-                self.shared.connected.store(true, Ordering::SeqCst);
+                // Trading stays off until `sync` has fetched a fresh snapshot
+                // and deals since the last known time (design §5).
             }
             GatewayEvent::Heartbeat { .. } => {}
         }
@@ -950,6 +1109,9 @@ fn unknown_order(key: &str, intent: &OrderIntent, created_at: i64) -> Order {
 
 impl BrokerAdapter for GatewayBroker {
     fn test_connection(&mut self) -> Result<(), String> {
+        if !self.shared.connected.load(Ordering::SeqCst) || self.reader.is_finished() {
+            return Err("the gateway is disconnected".to_owned());
+        }
         Ok(())
     }
 
@@ -1060,10 +1222,11 @@ impl BrokerAdapter for GatewayBroker {
         };
         let result: PlaceResult = match parse(value, "place") {
             Ok(result) => result,
-            Err(error) => {
-                self.unknown.remove(key);
-                let _ = self.delete_stored(key);
-                return Err(self.noted(key, error));
+            Err(_) => {
+                self.add_unknown_order(key, intent);
+                return Err(BrokerError::UnknownOutcome(
+                    "the gateway sent a malformed place answer".to_owned(),
+                ));
             }
         };
         match result.outcome.as_str() {
@@ -1092,20 +1255,17 @@ impl BrokerAdapter for GatewayBroker {
                 ));
             }
             other => {
-                self.unknown.remove(key);
-                let _ = self.delete_stored(key);
-                return Err(self.noted(
-                    key,
-                    BrokerError::Rejected(format!(
-                        "the gateway sent an unknown order outcome {other:?}"
-                    )),
-                ));
+                self.add_unknown_order(key, intent);
+                return Err(BrokerError::UnknownOutcome(format!(
+                    "the gateway sent an unknown order outcome {other:?}"
+                )));
             }
         }
         if let Err(error) = self.specs.check_place(&result, intent) {
-            self.unknown.remove(key);
-            let _ = self.delete_stored(key);
-            return Err(self.noted(key, error));
+            self.add_unknown_order(key, intent);
+            return Err(BrokerError::UnknownOutcome(format!(
+                "the gateway accepted the order with an invalid answer: {error}"
+            )));
         }
         let status = result.status.unwrap_or_else(|| {
             if result.filled_price.is_some() || result.position.is_some() {
@@ -1128,11 +1288,9 @@ impl BrokerAdapter for GatewayBroker {
             .filled_price
             .or_else(|| result.position.as_ref().map(|position| position.entry));
         if status == OrderStatus::Filled && filled_price.is_none() {
-            self.unknown.remove(key);
-            let _ = self.delete_stored(key);
-            return Err(self.noted(
-                key,
-                BrokerError::Rejected("the gateway filled the order without a price".to_owned()),
+            self.add_unknown_order(key, intent);
+            return Err(BrokerError::UnknownOutcome(
+                "the gateway filled the order without a price".to_owned(),
             ));
         }
         let position_id = result
@@ -1213,14 +1371,14 @@ impl BrokerAdapter for GatewayBroker {
                 "the gateway is disconnected".to_owned(),
             ));
         }
-        let op = format!("modify:{id}");
-        self.begin_op(&op)?;
         let params = serde_json::to_value(ModifyParams {
             account: account.to_owned(),
             order_id: id.to_owned(),
             patch: patch.clone(),
         })
         .map_err(|_| BrokerError::Rejected("the amend could not be encoded".to_owned()))?;
+        let op = format!("modify:{id}");
+        self.begin_op(&op)?;
         let answer = match self.request("modify", params) {
             Ok(value) => value,
             Err(error) => {
@@ -1228,15 +1386,42 @@ impl BrokerAdapter for GatewayBroker {
                 return Err(self.noted(&op, error));
             }
         };
-        if answer.get("outcome").and_then(Value::as_str) == Some("rejected") {
-            let reason = answer
-                .get("reason")
-                .and_then(Value::as_str)
-                .unwrap_or("the gateway rejected the amend")
-                .to_owned();
-            let error = BrokerError::Rejected(reason);
-            self.finish_op(&op, Some(&error));
-            return Err(self.noted(&op, error));
+        match answer.get("outcome").and_then(Value::as_str) {
+            Some("accepted") => {}
+            Some("rejected") => {
+                let reason = answer
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("the gateway rejected the amend")
+                    .to_owned();
+                let error = BrokerError::Rejected(reason);
+                self.finish_op(&op, Some(&error));
+                return Err(self.noted(&op, error));
+            }
+            Some("unknown") => {
+                let reason = answer
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("the gateway answered unknown to the amend")
+                    .to_owned();
+                let error = BrokerError::UnknownOutcome(reason);
+                self.finish_op(&op, Some(&error));
+                return Err(error);
+            }
+            Some(other) => {
+                let error = BrokerError::UnknownOutcome(format!(
+                    "the gateway sent an unknown modify outcome {other:?}"
+                ));
+                self.finish_op(&op, Some(&error));
+                return Err(error);
+            }
+            None => {
+                let error = BrokerError::UnknownOutcome(
+                    "the gateway sent a modify answer without an outcome".to_owned(),
+                );
+                self.finish_op(&op, Some(&error));
+                return Err(error);
+            }
         }
         self.finish_op(&op, None);
         if let Some(row) = self.orders.iter_mut().find(|row| row.id == id) {
@@ -1281,13 +1466,13 @@ impl BrokerAdapter for GatewayBroker {
                 "the gateway is disconnected".to_owned(),
             ));
         }
-        let op = format!("cancel:{id}");
-        self.begin_op(&op)?;
         let params = serde_json::to_value(CancelParams {
             account: account.to_owned(),
             order_id: id.to_owned(),
         })
         .map_err(|_| BrokerError::Rejected("the cancel could not be encoded".to_owned()))?;
+        let op = format!("cancel:{id}");
+        self.begin_op(&op)?;
         let answer = match self.request("cancel", params) {
             Ok(value) => value,
             Err(error) => {
@@ -1295,15 +1480,42 @@ impl BrokerAdapter for GatewayBroker {
                 return Err(self.noted(&op, error));
             }
         };
-        if answer.get("outcome").and_then(Value::as_str) == Some("rejected") {
-            let reason = answer
-                .get("reason")
-                .and_then(Value::as_str)
-                .unwrap_or("the gateway rejected the cancel")
-                .to_owned();
-            let error = BrokerError::Rejected(reason);
-            self.finish_op(&op, Some(&error));
-            return Err(self.noted(&op, error));
+        match answer.get("outcome").and_then(Value::as_str) {
+            Some("accepted") => {}
+            Some("rejected") => {
+                let reason = answer
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("the gateway rejected the cancel")
+                    .to_owned();
+                let error = BrokerError::Rejected(reason);
+                self.finish_op(&op, Some(&error));
+                return Err(self.noted(&op, error));
+            }
+            Some("unknown") => {
+                let reason = answer
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("the gateway answered unknown to the cancel")
+                    .to_owned();
+                let error = BrokerError::UnknownOutcome(reason);
+                self.finish_op(&op, Some(&error));
+                return Err(error);
+            }
+            Some(other) => {
+                let error = BrokerError::UnknownOutcome(format!(
+                    "the gateway sent an unknown cancel outcome {other:?}"
+                ));
+                self.finish_op(&op, Some(&error));
+                return Err(error);
+            }
+            None => {
+                let error = BrokerError::UnknownOutcome(
+                    "the gateway sent a cancel answer without an outcome".to_owned(),
+                );
+                self.finish_op(&op, Some(&error));
+                return Err(error);
+            }
         }
         self.finish_op(&op, None);
         let ts = answer
@@ -1346,14 +1558,14 @@ impl BrokerAdapter for GatewayBroker {
                 "the gateway is disconnected".to_owned(),
             ));
         }
-        let op = format!("close:{}", part.position_id);
-        self.begin_op(&op)?;
         let params = serde_json::to_value(CloseParams {
             account: account.to_owned(),
             position_id: part.position_id.clone(),
             lots: part.lots,
         })
         .map_err(|_| BrokerError::Rejected("the close could not be encoded".to_owned()))?;
+        let op = format!("close:{}", part.position_id);
+        self.begin_op(&op)?;
         let answer = match self.request("close", params) {
             Ok(value) => value,
             Err(error) => {
@@ -1363,34 +1575,51 @@ impl BrokerAdapter for GatewayBroker {
         };
         let result: CloseResult = match parse(answer, "close") {
             Ok(result) => result,
-            Err(error) => {
+            Err(_) => {
+                let error = BrokerError::UnknownOutcome(
+                    "the gateway sent a malformed close answer".to_owned(),
+                );
+                self.finish_op(&op, Some(&error));
+                return Err(error);
+            }
+        };
+        match result.outcome.as_str() {
+            "accepted" => {}
+            "rejected" => {
+                let reason = result
+                    .reason
+                    .unwrap_or_else(|| "the gateway rejected the close".to_owned());
+                let error = BrokerError::Rejected(reason);
                 self.finish_op(&op, Some(&error));
                 return Err(self.noted(&op, error));
             }
-        };
-        if result.outcome == "rejected" {
-            let reason = result
-                .reason
-                .unwrap_or_else(|| "the gateway rejected the close".to_owned());
-            let error = BrokerError::Rejected(reason);
-            self.finish_op(&op, Some(&error));
-            return Err(self.noted(&op, error));
+            "unknown" => {
+                let error = BrokerError::UnknownOutcome(
+                    result
+                        .reason
+                        .unwrap_or_else(|| "the gateway answered unknown to the close".to_owned()),
+                );
+                self.finish_op(&op, Some(&error));
+                return Err(error);
+            }
+            other => {
+                let error = BrokerError::UnknownOutcome(format!(
+                    "the gateway sent an unknown close outcome {other:?}"
+                ));
+                self.finish_op(&op, Some(&error));
+                return Err(error);
+            }
         }
-        if result.outcome != "accepted" {
-            let error = BrokerError::Rejected(format!(
-                "the gateway sent an unknown close outcome {:?}",
-                result.outcome
+        if let Err(error) = self.specs.check_close(&open.symbol, &result, part.lots) {
+            let error = BrokerError::UnknownOutcome(format!(
+                "the gateway accepted the close with an invalid answer: {error}"
             ));
             self.finish_op(&op, Some(&error));
-            return Err(self.noted(&op, error));
-        }
-        if let Err(error) = self.specs.check_close(&open.symbol, &result, open.lots) {
-            self.finish_op(&op, Some(&error));
-            return Err(self.noted(&op, error));
+            return Err(error);
         }
         self.finish_op(&op, None);
         let lots = result.lots.unwrap_or(part.lots);
-        let fully = (open.lots - lots).abs() < 1e-9 || result.reason.as_deref() == Some("full");
+        let fully = (open.lots - lots).abs() < 1e-9;
         if fully {
             self.positions.retain(|row| row.id != part.position_id);
         } else if let Some(row) = self
@@ -1461,10 +1690,8 @@ impl BrokerAdapter for GatewayBroker {
 
     fn sync(&mut self, account: &str) -> Result<(), BrokerError> {
         self.own(account)?;
-        if !self.shared.connected.load(Ordering::SeqCst) {
-            return Err(BrokerError::Rejected(
-                "the gateway is disconnected".to_owned(),
-            ));
+        if self.reader.is_finished() {
+            self.reconnect()?;
         }
         let params = serde_json::to_value(SnapshotParams {
             account: account.to_owned(),
@@ -1475,7 +1702,21 @@ impl BrokerAdapter for GatewayBroker {
         let value = self.request("snapshot", params)?;
         let snapshot: SnapshotResult = parse(value, "snapshot")?;
         self.specs.check_snapshot(&snapshot)?;
+        let deals_params = serde_json::to_value(DealsParams {
+            account: account.to_owned(),
+            since: self.deals_since,
+        })
+        .map_err(|_| BrokerError::Rejected("the deals request could not be encoded".to_owned()))?;
+        let deals_value = self.request("deals", deals_params)?;
+        let deals: DealsResult = parse(deals_value, "deals")?;
+        for row in &deals.deals {
+            self.specs.check_deal(row)?;
+        }
+        if let Some(latest) = deals.deals.iter().map(|deal| deal.ts).max() {
+            self.deals_since = self.deals_since.max(latest);
+        }
         self.replace_snapshot(snapshot, |row| row.status == OrderStatus::Unknown);
+        self.shared.connected.store(true, Ordering::SeqCst);
         Ok(())
     }
 
@@ -1505,7 +1746,7 @@ impl BrokerAdapter for GatewayBroker {
             "deals",
             serde_json::to_value(DealsParams {
                 account: account.to_owned(),
-                since: 0,
+                since: self.deals_since,
             })
             .map_err(|_| {
                 BrokerError::Rejected("the deals request could not be encoded".to_owned())
@@ -1514,6 +1755,9 @@ impl BrokerAdapter for GatewayBroker {
         let deals: DealsResult = parse(deals_value, "deals")?;
         for row in &deals.deals {
             self.specs.check_deal(row)?;
+        }
+        if let Some(latest) = deals.deals.iter().map(|deal| deal.ts).max() {
+            self.deals_since = self.deals_since.max(latest);
         }
         let order_match = fresh
             .orders
@@ -1653,9 +1897,17 @@ impl BrokerAdapter for GatewayBroker {
                 Ok(())
             }
             UnknownResolution::NotDelivered => {
-                if order_match.is_some() || !key_deals.is_empty() {
+                let known_positions: HashSet<String> =
+                    self.positions.iter().map(|row| row.id.clone()).collect();
+                let unexplained_position = fresh.positions.iter().any(|row| {
+                    !known_positions.contains(&row.id)
+                        && row.symbol.eq_ignore_ascii_case(intent.symbol.trim())
+                        && row.side == intent.side
+                        && row.lots + 1e-9 >= intent.lots
+                });
+                if order_match.is_some() || !key_deals.is_empty() || unexplained_position {
                     return Err(BrokerError::Rejected(format!(
-                        "the gateway holds client id {key}; adopt it instead"
+                        "the gateway may hold client id {key}; adopt it instead"
                     )));
                 }
                 self.replace_snapshot(fresh, |row| {
@@ -1678,12 +1930,8 @@ mod deadline_tests {
     use super::*;
     use std::time::Instant;
 
-    async fn upgrade(
-        ws: axum::extract::ws::WebSocketUpgrade,
-    ) -> axum::response::Response {
-        ws.on_upgrade(|mut socket| async move {
-            while let Some(Ok(_)) = socket.recv().await {}
-        })
+    async fn upgrade(ws: axum::extract::ws::WebSocketUpgrade) -> axum::response::Response {
+        ws.on_upgrade(|mut socket| async move { while let Some(Ok(_)) = socket.recv().await {} })
     }
 
     /// 72.3 reviewer major 7: acquiring the writer lock is inside the request

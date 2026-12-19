@@ -21,12 +21,43 @@ use crate::journal::FillKind;
 pub const PROTOCOL_VERSION: u32 = 1;
 
 /// `{"method":"hello","id":1,"params":{...}}`. The token travels only here.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Request {
     pub method: String,
     pub id: u64,
     #[serde(default)]
     pub params: serde_json::Value,
+}
+
+fn redacted_params(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => serde_json::Value::Object(
+            map.iter()
+                .map(|(key, entry)| {
+                    let redacted = if key.eq_ignore_ascii_case("token") {
+                        serde_json::Value::String("[redacted]".to_owned())
+                    } else {
+                        redacted_params(entry)
+                    };
+                    (key.clone(), redacted)
+                })
+                .collect(),
+        ),
+        serde_json::Value::Array(rows) => {
+            serde_json::Value::Array(rows.iter().map(redacted_params).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Request")
+            .field("method", &self.method)
+            .field("id", &self.id)
+            .field("params", &redacted_params(&self.params))
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,10 +82,19 @@ pub enum Method {
     Ticks,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HelloParams {
     pub version: u32,
     pub token: String,
+}
+
+impl std::fmt::Debug for HelloParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HelloParams")
+            .field("version", &self.version)
+            .field("token", &"[redacted]")
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -379,12 +419,14 @@ impl GatewaySymbol {
                 )));
             }
         }
-        if self.tick_size <= 0.0 || self.contract_size <= 0.0 {
+        if self.tick_size <= 0.0
+            || self.tick_value <= 0.0
+            || self.contract_size <= 0.0
+            || self.lot_step <= 0.0
+        {
             return Err(bad(format!("the gateway sent an unusable spec for {name}")));
         }
-        if self.tick_value < 0.0
-            || self.lot_step < 0.0
-            || self.min_lot < 0.0
+        if self.min_lot < 0.0
             || self.max_lot < 0.0
             || self.min_stop < 0.0
             || (self.max_lot > 0.0 && self.max_lot < self.min_lot)
@@ -401,7 +443,11 @@ impl GatewaySpecs {
         for symbol in symbols {
             symbol.check()?;
             let key = symbol.symbol.trim().to_ascii_uppercase();
-            by_symbol.insert(key, symbol);
+            if by_symbol.insert(key.clone(), symbol).is_some() {
+                return Err(bad(format!(
+                    "the gateway listed the symbol {key} more than once"
+                )));
+            }
         }
         Ok(Self { by_symbol })
     }
@@ -592,8 +638,10 @@ impl GatewaySpecs {
             .lots
             .ok_or_else(|| bad("the gateway closed a position without lots"))?;
         self.lots(symbol, lots)?;
-        if lots - 1e-9 > expected_lots {
-            return Err(bad("the gateway closed more lots than the position holds"));
+        if (lots - expected_lots).abs() > 1e-9 {
+            return Err(bad(
+                "the gateway closed a different amount of lots than requested",
+            ));
         }
         self.check_cost("commission", result.commission)?;
         self.check_cost("swap", result.swap)?;

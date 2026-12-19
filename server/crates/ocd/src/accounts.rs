@@ -428,9 +428,9 @@ fn check_lab(
 /// Live is the one mode that cannot be enabled by a stray boolean: the request
 /// must say so explicitly (39.2).
 fn live_guard(mode: &str, trading_enabled: bool, confirm_live: bool) -> Result<(), ApiError> {
-    if mode == "live" && trading_enabled && !confirm_live {
+    if mode != "demo" && trading_enabled && !confirm_live {
         return Err(bad(
-            "enabling trading on a live account requires `confirmLive: true`",
+            "enabling trading on a live or prop account requires `confirmLive: true`",
         ));
     }
     Ok(())
@@ -561,16 +561,29 @@ fn paper_broker(
 /// with the account's mode, so the stored environment and the card cannot
 /// disagree.
 fn credential_text(platform: &str, mode: &str, credential: &Value) -> Result<String, ApiError> {
+    if platform == "mt5" {
+        if mode != "demo" && mode != "live" {
+            return Err(bad("an mt5 account's mode must be demo or live"));
+        }
+        if credential.is_string() {
+            return Err(bad(
+                "an mt5 gateway credential must be an object with url, token and account",
+            ));
+        }
+        let Some(fields) = credential.as_object() else {
+            return Err(bad("`credential` must be a string or an object"));
+        };
+        let credentials =
+            crate::gateway_broker::GatewayCredentials::from_fields(fields).map_err(bad)?;
+        return serde_json::to_string(&credentials)
+            .map_err(|error| bad(format!("could not encode gateway credential: {error}")));
+    }
     if let Some(text) = credential.as_str() {
         return Ok(text.to_owned());
     }
     let Some(fields) = credential.as_object() else {
         return Err(bad("`credential` must be a string or an object"));
     };
-    if platform == "mt5" {
-        crate::gateway_broker::GatewayCredentials::from_fields(fields).map_err(bad)?;
-        return Ok(Value::Object(fields.clone()).to_string());
-    }
     if platform != "ctrader" {
         return Ok(Value::Object(fields.clone()).to_string());
     }
@@ -1388,7 +1401,7 @@ async fn gateway_test(
         &credentials,
         &route,
         std::time::Duration::from_secs(10),
-        account.mode == "live",
+        account.mode != "demo",
         None,
     )
     .await
