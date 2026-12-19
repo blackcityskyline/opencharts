@@ -693,7 +693,7 @@ async fn adopt(state: &AppState, account: &str, row: &Row) -> Result<(), ApiErro
                 lots: position.lots,
                 commission: 0.0,
                 swap: 0.0,
-                costs_unknown: false,
+                costs_unknown: true,
                 ts: position.opened_at.max(1),
             }],
         )
