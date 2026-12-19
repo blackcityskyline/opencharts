@@ -160,12 +160,20 @@ pub(crate) async fn check_pin(
     Ok(())
 }
 
-pub(crate) async fn kill_switch(state: &AppState) -> Result<bool, ApiError> {
-    let value: i64 = sqlx::query_scalar("SELECT kill_switch FROM trading_state WHERE id = 1")
-        .fetch_one(&state.pool)
-        .await
-        .map_err(ApiError::internal)?;
-    Ok(value != 0)
+pub(crate) async fn kill_switch(
+    state: &AppState,
+    user_id: Option<i64>,
+) -> Result<bool, ApiError> {
+    let Some(user_id) = user_id else {
+        return Ok(false);
+    };
+    let value: Option<i64> =
+        sqlx::query_scalar("SELECT kill_switch FROM trading_kill_switches WHERE user_id = ?")
+            .bind(user_id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
+    Ok(value.unwrap_or(0) != 0)
 }
 
 async fn token_seen(
@@ -341,12 +349,16 @@ pub async fn unlock(
     .execute(&state.pool)
     .await
     .map_err(ApiError::internal)?;
-    // The PIN holder is the one who may resume after a panic stop.
-    sqlx::query("UPDATE trading_state SET kill_switch = 0, updated_at = ? WHERE id = 1")
-        .bind(now)
-        .execute(&state.pool)
-        .await
-        .map_err(ApiError::internal)?;
+    // The PIN holder is the one who may resume after their own panic stop.
+    sqlx::query(
+        "INSERT INTO trading_kill_switches (user_id, kill_switch, updated_at) VALUES (?, 0, ?) \
+         ON CONFLICT(user_id) DO UPDATE SET kill_switch = 0, updated_at = excluded.updated_at",
+    )
+    .bind(user_id)
+    .bind(now)
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
     log(
         &state,
         auth.as_ref().map(|Extension(info)| info),
@@ -394,18 +406,27 @@ pub async fn lock(
         .into_response())
 }
 
-/// `POST /api/trading/kill`: stop everything now. No PIN, no unlock token; the
-/// session layer already proved the caller, and an open network may use it.
+/// `POST /api/trading/kill`: stop this user's trading now. No PIN, no unlock
+/// token; the session layer already proved the caller, and an open network
+/// may use it. Other users' switches and tokens stay untouched.
 pub async fn kill(
     State(state): State<AppState>,
     auth: Option<Extension<AuthInfo>>,
 ) -> Result<Response, ApiError> {
-    sqlx::query("UPDATE trading_state SET kill_switch = 1, updated_at = ? WHERE id = 1")
-        .bind(now_seconds())
-        .execute(&state.pool)
-        .await
-        .map_err(ApiError::internal)?;
-    sqlx::query("DELETE FROM unlock_tokens")
+    let user_id =
+        crate::auth::acting_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let now = now_seconds();
+    sqlx::query(
+        "INSERT INTO trading_kill_switches (user_id, kill_switch, updated_at) VALUES (?, 1, ?) \
+         ON CONFLICT(user_id) DO UPDATE SET kill_switch = 1, updated_at = excluded.updated_at",
+    )
+    .bind(user_id)
+    .bind(now)
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    sqlx::query("DELETE FROM unlock_tokens WHERE user_id = ?")
+        .bind(user_id)
         .execute(&state.pool)
         .await
         .map_err(ApiError::internal)?;
@@ -413,7 +434,42 @@ pub async fn kill(
         &state,
         auth.as_ref().map(|Extension(info)| info),
         "trading.kill",
-        json!({}),
+        json!({ "allUsers": false }),
+        "ok",
+    )
+    .await;
+    Ok((
+        [(header::SET_COOKIE, pin_cookie("", 0))],
+        Json(json!({ "ok": true })),
+    )
+        .into_response())
+}
+
+/// `POST /api/trading/kill-all`: the explicit owner-only action that stops
+/// every user's trading and revokes every unlock token.
+pub async fn kill_all(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+) -> Result<Response, ApiError> {
+    let now = now_seconds();
+    sqlx::query(
+        "INSERT INTO trading_kill_switches (user_id, kill_switch, updated_at) \
+         SELECT id, 1, ? FROM users WHERE true \
+         ON CONFLICT(user_id) DO UPDATE SET kill_switch = 1, updated_at = excluded.updated_at",
+    )
+    .bind(now)
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    sqlx::query("DELETE FROM unlock_tokens")
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    log(
+        &state,
+        auth.as_ref().map(|Extension(info)| info),
+        "trading.kill_all",
+        json!({ "allUsers": true }),
         "ok",
     )
     .await;
@@ -443,7 +499,7 @@ pub async fn state_of(
     Ok(Json(json!({
         "pinSet": pin_hash(&state, user_id).await?.is_some(),
         "unlocked": unlocked,
-        "killSwitch": kill_switch(&state).await?,
+        "killSwitch": kill_switch(&state, user_id).await?,
         "idleSecs": state.trading_idle(),
     })))
 }
@@ -470,7 +526,7 @@ pub async fn require_trading(
         Ok(_) => return forbidden("locked", "trading is locked").into_response(),
         Err(error) => return error.into_response(),
     }
-    match kill_switch(&state).await {
+    match kill_switch(&state, auth.user_id()).await {
         Ok(false) => {}
         Ok(true) => return forbidden("kill_switch", "the kill switch is on").into_response(),
         Err(error) => return error.into_response(),

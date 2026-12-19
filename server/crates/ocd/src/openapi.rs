@@ -818,6 +818,16 @@ pub fn protected_routes() -> Vec<ApiRoute> {
             public: false,
         },
         ApiRoute {
+            method: Method::POST,
+            path: "/trading/kill-all",
+            access: Access::OwnerOnly,
+            mount: || post(trading::kill_all),
+            summary: "Flip the kill switch for every user",
+            query: &[],
+            body: false,
+            public: false,
+        },
+        ApiRoute {
             method: Method::GET,
             path: "/trading/state",
             access: Access::Admitted,

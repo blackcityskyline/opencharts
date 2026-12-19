@@ -144,7 +144,7 @@ pub(crate) async fn guard_caps(
     symbol: &str,
     lots: f64,
 ) -> Result<(), ApiError> {
-    if crate::trading::kill_switch(state).await? {
+    if crate::trading::kill_switch(state, token.user_id).await? {
         return Err(refuse(
             "kill_switch",
             "the kill switch is on; no agent trades",

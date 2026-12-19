@@ -26,6 +26,7 @@ pub const OWNED_TABLES: &[&str] = &[
     "secrets",
     "accounts",
     "trading_state",
+    "trading_kill_switches",
     "unlock_tokens",
     "audit",
     "api_tokens",

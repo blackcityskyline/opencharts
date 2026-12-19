@@ -149,7 +149,7 @@ pub(crate) async fn authorize(
             "trading is disabled for this account",
         ));
     }
-    if trading::kill_switch(state).await? {
+    if trading::kill_switch(state, auth.user_id()).await? {
         return Err(forbidden("kill_switch", "the kill switch is on"));
     }
     // Nothing is at stake on a simulator: no PIN, no idle timeout. The
@@ -1735,16 +1735,14 @@ pub async fn manager(
             "open-network access never trades",
         ));
     }
-    if trading::kill_switch(&state).await? {
+    let user_id = crate::auth::acting_user(&state, Some(auth)).await?;
+    if trading::kill_switch(&state, Some(user_id)).await? {
         return Err(forbidden("kill_switch", "the kill switch is on"));
     }
     Ok(Json(
-        crate::manager::active(
-            &state,
-            Some(crate::auth::acting_user(&state, Some(auth)).await?),
-        )
-        .await
-        .map_err(ApiError::internal)?,
+        crate::manager::active(&state, Some(user_id))
+            .await
+            .map_err(ApiError::internal)?,
     ))
 }
 

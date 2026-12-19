@@ -766,7 +766,7 @@ pub async fn require(State(state): State<AppState>, mut request: Request, next: 
         });
         // 51.12: a refusal here already took its quota slot, so it leaves a
         // row; otherwise a spent quota is the only trace an agent ever sees.
-        match trading::kill_switch(&state).await {
+        match trading::kill_switch(&state, token.user_id).await {
             Ok(false) => {}
             Ok(true) => {
                 return refuse_call(
