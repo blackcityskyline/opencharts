@@ -120,7 +120,35 @@ pub async fn ensure_owner(pool: &SqlitePool, name: &str) -> Result<i64, sqlx::Er
     rebuild_kv_if_needed(pool).await?;
     rebuild_named_if_needed(pool).await?;
     migrate_pin(pool).await?;
+    migrate_kill_switch(pool).await?;
     Ok(id)
+}
+
+/// 70.24 (3): the raised box-wide switch on `trading_state` id 1 moves to
+/// every existing user once, and the legacy column is cleared so a later
+/// unlock is not resurrected. Idempotent: an empty legacy flag is a no-op.
+async fn migrate_kill_switch(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    let raised: Option<i64> =
+        sqlx::query_scalar("SELECT kill_switch FROM trading_state WHERE id = 1")
+            .fetch_optional(pool)
+            .await?;
+    if raised.unwrap_or(0) == 0 {
+        return Ok(());
+    }
+    let now = crate::now_seconds();
+    sqlx::query(
+        "INSERT INTO trading_kill_switches (user_id, kill_switch, updated_at) \
+         SELECT id, 1, ? FROM users WHERE true \
+         ON CONFLICT(user_id) DO UPDATE SET kill_switch = 1, updated_at = excluded.updated_at",
+    )
+    .bind(now)
+    .execute(pool)
+    .await?;
+    sqlx::query("UPDATE trading_state SET kill_switch = 0, updated_at = ? WHERE id = 1")
+        .bind(now)
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 /// 69.11: the PIN was one row of `trading_state`; move it to the owner's

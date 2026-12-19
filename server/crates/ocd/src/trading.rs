@@ -6,12 +6,15 @@
 //!
 //! 1. an authenticated *session*, never an open-network client;
 //! 2. a live, non-idle unlock token;
-//! 3. the global kill switch off;
+//! 3. the caller's own kill switch off;
 //! 4. the account named by `X-OCD-Account` with `trading_enabled = 1`.
 //!
 //! `POST /api/trading/kill` needs only authentication: the point is that a
-//! person at the keyboard can stop everything without remembering the PIN. It
-//! revokes every token; a successful unlock clears it again.
+//! person at the keyboard can stop their trading without remembering the PIN.
+//! It flips only the caller's switch and revokes only the caller's tokens;
+//! `POST /api/trading/kill-all` is the explicit owner-only action that stops
+//! every user and revokes every token. A successful unlock clears the caller's
+//! switch again.
 
 use std::net::SocketAddr;
 
