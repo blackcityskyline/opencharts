@@ -232,8 +232,12 @@ impl Book {
                     "clientOrderId": order.client_order_id
                 });
                 if let Some(price) = order.price {
-                    row["limitPrice"] = json!(price);
-                    row["stopPrice"] = json!(price);
+                    // The venue uses the field for the order's own kind.
+                    if order.order_type == 3 {
+                        row["stopPrice"] = json!(price);
+                    } else {
+                        row["limitPrice"] = json!(price);
+                    }
                 }
                 if let Some(stop) = order.stop {
                     row["stopLoss"] = json!(stop);
@@ -283,8 +287,11 @@ impl Book {
             "clientOrderId": order.client_order_id
         });
         if let Some(price) = order.price {
-            row["limitPrice"] = json!(price);
-            row["stopPrice"] = json!(price);
+            if order.order_type == 3 {
+                row["stopPrice"] = json!(price);
+            } else {
+                row["limitPrice"] = json!(price);
+            }
         }
         if let Some(stop) = order.stop {
             row["stopLoss"] = json!(stop);
@@ -5561,6 +5568,120 @@ async fn an_old_unknown_order_resolves_through_a_paged_deal_history() {
             .skip(1)
             .all(|request| request["fromTimestamp"].as_i64().expect("from") > first_from),
         "the paging cursor did not advance: {requests:?}"
+    );
+}
+
+/// 70.26 (1 reviewer): a stop order's trigger is `stopPrice`, not `limitPrice`;
+/// after the snapshot is rebuilt the amend must still send the stop price.
+#[tokio::test]
+async fn an_amend_of_a_stop_order_after_a_refresh_keeps_its_trigger_price() {
+    let (fake, url) = Fake::start_stateful(ACCESS, 0).await;
+    {
+        let mut book = fake.book.lock().expect("book");
+        book.orders.push(BookOrder {
+            id: 7002,
+            symbol_id: 1,
+            side: 1,
+            order_type: 3,
+            volume: 1_000_000,
+            price: Some(1.21),
+            stop: None,
+            take: Some(1.19),
+            status: 1,
+            created_ms: 1_700_000_000_000,
+            client_order_id: "seed-stop".to_owned(),
+        });
+    }
+    let broker = adapter(&url, ACCESS, false).await;
+    // Refresh from the venue so the snapshot comes from snapshot_of.
+    on_wire(&broker, |adapter| adapter.sync("4242"))
+        .await
+        .expect("sync");
+    on_wire(&broker, |adapter| {
+        adapter.modify(
+            "4242",
+            "7002",
+            &OrderPatch {
+                take: Some(1.15),
+                ..OrderPatch::default()
+            },
+        )
+    })
+    .await
+    .expect("move the stop order's take");
+    let body = fake.order_bodies(2109).pop().expect("order amend");
+    assert_eq!(body["stopPrice"], json!(1.21), "{body}");
+    assert_eq!(body["takeProfit"], json!(1.15), "{body}");
+    assert_eq!(body["volume"], json!(1_000_000), "{body}");
+    let book = fake.book.lock().expect("book");
+    let order = book
+        .orders
+        .iter()
+        .find(|row| row.id == 7002)
+        .expect("order");
+    assert_eq!(order.price, Some(1.21));
+    assert_eq!(order.take, Some(1.15));
+}
+
+/// 70.26 (2 reviewer): a closing deal whose timestamp runs slightly ahead of
+/// the app clock is inside the forward skew margin of the history request.
+#[tokio::test]
+async fn an_unknown_order_with_a_slightly_future_deal_closes_as_adopted() {
+    let (fake, url) = Fake::start_stateful(ACCESS, 0).await;
+    let (state, _store) = state().await;
+    let key = "unknown-clock-skew";
+    let now = now_ms();
+    let created_at = now / 1000;
+    let intent = order_intent(OrderType::Market, None);
+    let intent_json = serde_json::to_string(&intent).expect("intent");
+    sqlx::query(
+        "INSERT INTO broker_unknown_orders \
+           (account_id, client_order_id, state, intent_json, ack_json, created_at) \
+         VALUES ('old-account', ?, 'unknown', ?, NULL, ?)",
+    )
+    .bind(key)
+    .bind(&intent_json)
+    .bind(created_at)
+    .execute(&state.pool)
+    .await
+    .expect("seed unknown order");
+    {
+        let mut book = fake.book.lock().expect("book");
+        book.deals.push(json!({
+            "dealId": 99_101,
+            "orderId": 88_101,
+            "symbolId": 1,
+            "tradeSide": 1,
+            "volume": 5_000_000,
+            "filledVolume": 5_000_000,
+            "executionPrice": 1.1001,
+            "positionId": 9398,
+            "executionTimestamp": now + 30_000,
+            "dealStatus": 2,
+            "label": key
+        }));
+    }
+    let credentials =
+        ocd::ctrader::Credentials::from_fields(credential(ACCESS).as_object().expect("object"))
+            .expect("parses");
+    let broker = CtraderBroker::open(
+        &url,
+        &credentials,
+        "ctrader:",
+        &ocd::net::Route::direct(),
+        None,
+        Some(UnknownStore::new(state.pool.clone(), "old-account")),
+    )
+    .await
+    .expect("the order session opens");
+    let broker = Arc::new(Mutex::new(broker));
+    let result = on_wire(&broker, |adapter| {
+        adapter.resolve_unknown("4242", key, UnknownResolution::Adopted)
+    })
+    .await;
+    assert!(
+        result.is_ok(),
+        "a deal slightly ahead of the app clock was outside the history window: {result:?}"
     );
 }
 
