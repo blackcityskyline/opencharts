@@ -591,6 +591,56 @@ async fn the_legacy_pin_moves_to_the_owner_once() {
     assert_eq!(left, "");
 }
 
+/// 70.24 (3) reviewer: the raised box-wide switch must survive an upgrade
+/// that runs migrations before any user row exists, carried once by
+/// `ensure_owner`, and clearing the legacy column must not resurrect it.
+#[tokio::test]
+async fn the_legacy_kill_switch_carries_to_the_owner_once() {
+    let pool = db::open_memory().await.unwrap();
+    // A pre-account database: migration 0051 created the table while `users`
+    // was empty, and the old singleton still holds the raised switch.
+    sqlx::query("UPDATE trading_state SET kill_switch = 1 WHERE id = 1")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let owner_id = ocd::users::ensure_owner(&pool, "owner")
+        .await
+        .expect("owner");
+    let legacy: i64 = sqlx::query_scalar("SELECT kill_switch FROM trading_state WHERE id = 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(legacy, 0, "the legacy singleton kept the raised switch");
+    let carried: Option<i64> =
+        sqlx::query_scalar("SELECT kill_switch FROM trading_kill_switches WHERE user_id = ?")
+            .bind(owner_id)
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        carried,
+        Some(1),
+        "the raised switch was not carried to the owner"
+    );
+
+    // Clearing the carried switch sticks: a later start finds no legacy flag.
+    sqlx::query("UPDATE trading_kill_switches SET kill_switch = 0 WHERE user_id = ?")
+        .bind(owner_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    ocd::users::ensure_owner(&pool, "owner")
+        .await
+        .expect("second start");
+    let still: i64 =
+        sqlx::query_scalar("SELECT kill_switch FROM trading_kill_switches WHERE user_id = ?")
+            .bind(owner_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(still, 0, "a cleared switch was resurrected");
+}
+
 async fn kill_switch_of(state: &AppState, session: &str) -> bool {
     let response = call(
         state,
