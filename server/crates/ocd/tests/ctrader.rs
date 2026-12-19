@@ -487,6 +487,12 @@ struct Fake {
     refuse_protection: Arc<Mutex<bool>>,
     /// Answer `2133` (deal history) with a platform error.
     fail_deals: Arc<Mutex<bool>>,
+    /// Claim more deal history exists than the page returned (truncated).
+    deals_has_more: Arc<Mutex<bool>>,
+    /// Answer `2133` with a malformed body (deal is not a list).
+    malformed_deals: Arc<Mutex<bool>>,
+    /// Answer `2121` (trader balance) with a platform error.
+    fail_trader: Arc<Mutex<bool>>,
     /// Fill a stranger's order first, and leave the key off our fill.
     stranger: Arc<Mutex<bool>>,
     /// The closing deal's `(commission, swap)`; `None` means the venue left
@@ -522,6 +528,9 @@ impl Fake {
             drop_close: Arc::default(),
             refuse_protection: Arc::default(),
             fail_deals: Arc::default(),
+            deals_has_more: Arc::default(),
+            malformed_deals: Arc::default(),
+            fail_trader: Arc::default(),
             stranger: Arc::default(),
             close_costs: Arc::new(Mutex::new((Some(-200), Some(0)))),
             stateful: false,
@@ -612,6 +621,21 @@ impl Fake {
     /// 70.24 (5): the venue's deal history cannot be read.
     fn fail_deals(&self) {
         *self.fail_deals.lock().expect("fail_deals") = true;
+    }
+
+    /// 70.24 (5 reviewer): the venue's deal page is truncated.
+    fn truncate_deals(&self) {
+        *self.deals_has_more.lock().expect("deals_has_more") = true;
+    }
+
+    /// 70.24 (5 reviewer): the venue's deal response is malformed.
+    fn malformed_deals(&self) {
+        *self.malformed_deals.lock().expect("malformed_deals") = true;
+    }
+
+    /// 70.24 (5 reviewer): the venue's trader balance cannot be read.
+    fn fail_trader(&self) {
+        *self.fail_trader.lock().expect("fail_trader") = true;
     }
 
     /// 57.1: another order of the same account fills first, without a key.
@@ -799,6 +823,13 @@ async fn converse(mut socket: WebSocket, fake: Fake) {
                 }),
             ),
             2102 => (2103, json!({})),
+            2121 if *fake.fail_trader.lock().expect("fail_trader") => (
+                2142,
+                json!({
+                    "errorCode": "CH_SERVER_NOT_REACHABLE",
+                    "description": "trader unavailable"
+                }),
+            ),
             2121 => (
                 2122,
                 {
@@ -820,12 +851,20 @@ async fn converse(mut socket: WebSocket, fake: Fake) {
                     "description": "deal history unavailable"
                 }),
             ),
+            2133 if *fake.malformed_deals.lock().expect("malformed_deals") => (
+                2134,
+                json!({
+                    "ctidTraderAccountId": 4242,
+                    "deal": "not-a-list",
+                    "hasMore": false
+                }),
+            ),
             2133 => (
                 2134,
                 json!({
                     "ctidTraderAccountId": 4242,
                     "deal": fake.book.lock().expect("book").deals.clone(),
-                    "hasMore": false
+                    "hasMore": *fake.deals_has_more.lock().expect("deals_has_more")
                 }),
             ),
             2112 => (2113, json!({ "asset": [{ "assetId": 1, "name": "USD" }] })),
@@ -3547,6 +3586,91 @@ fn trade_body(key: &str, symbol: &str, lots: f64) -> Value {
     })
 }
 
+/// Place an order whose answer is lost, optionally applying it at the venue.
+async fn drop_into_unknown(
+    fake: &Fake,
+    state: &AppState,
+    session: &str,
+    unlock: &str,
+    account: &str,
+    key: &str,
+    delivered: bool,
+) {
+    fake.drop_next_order();
+    if delivered {
+        fake.deliver_dropped();
+    }
+    let (status, body) = trading_json(
+        state,
+        Method::POST,
+        "/api/trading/orders",
+        Some(trade_body(key, "ctrader:EURUSD", 0.2)),
+        session,
+        unlock,
+        account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("unknown_outcome"), "{body}");
+}
+
+/// Scan and return the open reconciliation id of one unknown order.
+async fn unknown_difference_id(
+    state: &AppState,
+    session: &str,
+    unlock: &str,
+    account: &str,
+    key: &str,
+) -> String {
+    assert!(ocd::reconcile::scan(state).await.expect("scan") >= 1);
+    let (_, listed) = trading_json(
+        state,
+        Method::GET,
+        "/api/trading/reconciliation",
+        None,
+        session,
+        unlock,
+        account,
+    )
+    .await;
+    listed["differences"]
+        .as_array()
+        .expect("differences")
+        .iter()
+        .find(|row| row["kind"] == json!("unknown_order") && row["subject"] == json!(key))
+        .unwrap_or_else(|| panic!("no unknown row for {key}: {listed}"))["id"]
+        .as_str()
+        .expect("id")
+        .to_owned()
+}
+
+async fn assert_unknown_row_remains(
+    state: &AppState,
+    session: &str,
+    unlock: &str,
+    account: &str,
+    key: &str,
+) {
+    let (_, orders) = trading_json(
+        state,
+        Method::GET,
+        &format!("/api/trading/accounts/{account}/orders"),
+        None,
+        session,
+        unlock,
+        account,
+    )
+    .await;
+    assert!(
+        orders["orders"]
+            .as_array()
+            .expect("orders")
+            .iter()
+            .any(|row| row["idempotency_key"] == json!(key) && row["status"] == json!("unknown")),
+        "the unknown row {key} was dropped: {orders}"
+    );
+}
+
 #[tokio::test]
 async fn a_ctrader_trade_route_places_modifies_closes_and_never_touches_paper() {
     let (fake, url) = Fake::start(ACCESS).await;
@@ -4656,7 +4780,10 @@ async fn an_unknown_order_closed_before_the_scan_is_found_in_deal_history() {
         "the venue can only return the key in a deal if the order carried it"
     );
 
-    // The venue closes the position before the next reconciliation scan.
+    // The venue closes the position before the next reconciliation scan. A
+    // rejected deal with the same label comes first in history: matching must
+    // read all deals, not the first one, and the closing deal is linked by
+    // position id because it carries no opening label.
     {
         let mut book = fake.book.lock().expect("book");
         let index = book
@@ -4665,11 +4792,25 @@ async fn an_unknown_order_closed_before_the_scan_is_found_in_deal_history() {
             .position(|row| row.client_order_id.as_deref() == Some("unknown-closed"))
             .expect("the delivered position");
         let position = book.positions.remove(index);
+        let rejected = json!({
+            "dealId": 9900,
+            "orderId": 8800,
+            "symbolId": position.symbol_id,
+            "tradeSide": position.side,
+            "volume": position.volume,
+            "filledVolume": 0,
+            "executionPrice": 1.10,
+            "positionId": position.id,
+            "executionTimestamp": 1_700_000_000_500i64,
+            "dealStatus": 4,
+            "label": "unknown-closed"
+        });
+        book.deals.insert(0, rejected);
         book.deals.push(json!({
             "dealId": 9901,
             "orderId": 8801,
             "symbolId": position.symbol_id,
-            "tradeSide": position.side,
+            "tradeSide": if position.side == 1 { 2 } else { 1 },
             "volume": position.volume,
             "filledVolume": position.volume,
             "executionPrice": 1.11,
@@ -4791,6 +4932,97 @@ async fn an_unknown_order_closed_before_the_scan_is_found_in_deal_history() {
         positions["positions"].as_array().expect("positions").is_empty(),
         "a closed fill must not become an open position: {positions}"
     );
+
+    // The adopted order is a filled order with a known fill price; its ack is
+    // persisted and a retry replays it instead of sending a second order.
+    let (_, orders) = trading_json(
+        &state,
+        Method::GET,
+        &format!("/api/trading/accounts/{account}/orders"),
+        None,
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    let order = orders["orders"]
+        .as_array()
+        .expect("orders")
+        .iter()
+        .find(|row| row["idempotency_key"] == json!("unknown-closed"))
+        .unwrap_or_else(|| panic!("the adopted order row is missing: {orders}"));
+    assert_eq!(order["status"], json!("filled"), "{order}");
+    let (stored_state, ack_json): (String, Option<String>) = sqlx::query_as(
+        "SELECT state, ack_json FROM broker_unknown_orders \
+         WHERE account_id = ? AND client_order_id = 'unknown-closed'",
+    )
+    .bind(&account)
+    .fetch_one(&state.pool)
+    .await
+    .expect("persisted ack");
+    assert_eq!(stored_state, "seen");
+    let ack: Value =
+        serde_json::from_str(ack_json.as_deref().expect("ack json")).expect("ack parses");
+    assert_eq!(ack["status"], json!("filled"), "{ack}");
+    assert_eq!(ack["order_id"], json!("7100"), "{ack}");
+    assert!(
+        (ack["filled_price"].as_f64().expect("filled price") - 1.1001).abs() < 1e-9,
+        "{ack}"
+    );
+    let sent = fake.order_bodies(2106).len();
+    let (status, replayed) = trading_json(
+        &state,
+        Method::POST,
+        "/api/trading/orders",
+        Some(trade_body("unknown-closed", "ctrader:EURUSD", 0.2)),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{replayed}");
+    assert_eq!(replayed["order"]["status"], json!("filled"), "{replayed}");
+    assert_eq!(replayed["order"]["order_id"], json!("7100"), "{replayed}");
+    assert!(
+        (replayed["order"]["filled_price"]
+            .as_f64()
+            .expect("filled price")
+            - 1.1001)
+            .abs()
+            < 1e-9,
+        "{replayed}"
+    );
+    assert_eq!(
+        fake.order_bodies(2106).len(),
+        sent,
+        "a retry of the adopted closed fill placed a second order"
+    );
+
+    // The closed fill joins the journal: an entry fill and an exit fill with
+    // the deals' own commission, swap and gross.
+    let trade: (String, f64, f64, f64, f64, i64) = sqlx::query_as(
+        "SELECT status, commission, swap, gross, net, costs_unknown FROM trades \
+         WHERE account_id = ? AND external_ref = '9100'",
+    )
+    .bind(&account)
+    .fetch_one(&state.pool)
+    .await
+    .expect("journal trade");
+    assert_eq!(trade.0, "closed", "a closed fill must close its trade");
+    assert!((trade.1 + 5.5).abs() < 1e-6, "commission {}", trade.1);
+    assert!(trade.2.abs() < 1e-6, "swap {}", trade.2);
+    assert!((trade.3 - 2.9).abs() < 1e-6, "gross {}", trade.3);
+    assert!((trade.4 + 2.6).abs() < 1e-6, "net {}", trade.4);
+    assert_eq!(trade.5, 0, "the deals stated both costs");
+    let fills: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM trade_fills WHERE trade_id = \
+         (SELECT id FROM trades WHERE account_id = ? AND external_ref = '9100')",
+    )
+    .bind(&account)
+    .fetch_one(&state.pool)
+    .await
+    .expect("fills");
+    assert_eq!(fills, 2, "the entry and the exit fills must both be journaled");
 }
 
 /// 70.24 (5): when the deal history cannot be read the unknown order stays
@@ -4945,6 +5177,323 @@ async fn not_delivered_refreshes_the_snapshot_and_balance() {
         .orders("4242")
         .iter()
         .all(|row| row.idempotency_key != "key-not-delivered"));
+}
+
+/// 70.24 (5 reviewer): a deal history page claiming more records must not
+/// close an unknown order as not delivered.
+#[tokio::test]
+async fn truncated_deal_history_keeps_the_unknown_order_and_refuses_not_delivered() {
+    let (fake, url) = Fake::start_stateful(ACCESS, 1).await;
+    let (state, _store) = state().await;
+    state.set_ctrader_url(&url);
+    let session = login(&state).await;
+    let unlock = unlock_trading(&state, &session).await;
+    let account = create_trading(&state, &session, credential(ACCESS), "demo").await;
+
+    drop_into_unknown(&fake, &state, &session, &unlock, &account, "unknown-truncated", false)
+        .await;
+    fake.truncate_deals();
+    let id = unknown_difference_id(&state, &session, &unlock, &account, "unknown-truncated").await;
+    let (status, refused) = trading_json(
+        &state,
+        Method::POST,
+        &format!("/api/trading/reconciliation/{id}"),
+        Some(json!({ "choice": "not_delivered" })),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(
+        refused.to_string().to_lowercase().contains("history"),
+        "{refused}"
+    );
+    assert_unknown_row_remains(&state, &session, &unlock, &account, "unknown-truncated").await;
+}
+
+/// 70.24 (5 reviewer): malformed deal history keeps the order unknown.
+#[tokio::test]
+async fn malformed_deal_history_keeps_the_unknown_order() {
+    let (fake, url) = Fake::start_stateful(ACCESS, 1).await;
+    let (state, _store) = state().await;
+    state.set_ctrader_url(&url);
+    let session = login(&state).await;
+    let unlock = unlock_trading(&state, &session).await;
+    let account = create_trading(&state, &session, credential(ACCESS), "demo").await;
+
+    drop_into_unknown(&fake, &state, &session, &unlock, &account, "unknown-malformed", false)
+        .await;
+    fake.malformed_deals();
+    let id = unknown_difference_id(&state, &session, &unlock, &account, "unknown-malformed").await;
+    let (status, refused) = trading_json(
+        &state,
+        Method::POST,
+        &format!("/api/trading/reconciliation/{id}"),
+        Some(json!({ "choice": "not_delivered" })),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(
+        refused.to_string().to_lowercase().contains("history"),
+        "{refused}"
+    );
+    assert_unknown_row_remains(&state, &session, &unlock, &account, "unknown-malformed").await;
+}
+
+/// 70.24 (5 reviewer): an unreadable deal history also refuses adoption.
+#[tokio::test]
+async fn an_unreadable_deal_history_keeps_the_unknown_order_on_adopt() {
+    let (fake, url) = Fake::start_stateful(ACCESS, 0).await;
+    let (state, _store) = state().await;
+    state.set_ctrader_url(&url);
+    let session = login(&state).await;
+    let unlock = unlock_trading(&state, &session).await;
+    let account = create_trading(&state, &session, credential(ACCESS), "demo").await;
+
+    drop_into_unknown(&fake, &state, &session, &unlock, &account, "unknown-adopt-unreadable", true)
+        .await;
+    fake.fail_deals();
+    let id = unknown_difference_id(&state, &session, &unlock, &account, "unknown-adopt-unreadable")
+        .await;
+    let (status, refused) = trading_json(
+        &state,
+        Method::POST,
+        &format!("/api/trading/reconciliation/{id}"),
+        Some(json!({ "choice": "adopt" })),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(
+        refused.to_string().to_lowercase().contains("history"),
+        "{refused}"
+    );
+    assert_unknown_row_remains(&state, &session, &unlock, &account, "unknown-adopt-unreadable")
+        .await;
+    let trades: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM trades WHERE account_id = ?")
+        .bind(&account)
+        .fetch_one(&state.pool)
+        .await
+        .expect("trades");
+    assert_eq!(trades, 0, "refused adoption still journaled a trade");
+}
+
+/// 70.24 (5 reviewer): a deal whose status is missing or not a valid status
+/// must not be treated as filled.
+#[tokio::test]
+async fn an_invalid_deal_status_does_not_adopt_a_fill() {
+    let (fake, url) = Fake::start_stateful(ACCESS, 0).await;
+    let (state, _store) = state().await;
+    state.set_ctrader_url(&url);
+    let session = login(&state).await;
+    let unlock = unlock_trading(&state, &session).await;
+    let account = create_trading(&state, &session, credential(ACCESS), "demo").await;
+
+    drop_into_unknown(&fake, &state, &session, &unlock, &account, "unknown-status", false).await;
+    {
+        let mut book = fake.book.lock().expect("book");
+        book.deals.push(json!({
+            "dealId": 9910,
+            "orderId": 8810,
+            "symbolId": 1,
+            "tradeSide": 1,
+            "volume": 2_000_000,
+            "filledVolume": 2_000_000,
+            "executionPrice": 1.1001,
+            "positionId": 9310,
+            "executionTimestamp": 1_700_000_001_000i64,
+            "label": "unknown-status"
+        }));
+    }
+    let id = unknown_difference_id(&state, &session, &unlock, &account, "unknown-status").await;
+    for status in [None, Some(99)] {
+        {
+            let mut book = fake.book.lock().expect("book");
+            if let Some(deal) = book
+                .deals
+                .iter_mut()
+                .find(|deal| deal.get("label") == Some(&json!("unknown-status")))
+            {
+                match status {
+                    Some(value) => deal["dealStatus"] = json!(value),
+                    None => {
+                        deal.as_object_mut().expect("deal").remove("dealStatus");
+                    }
+                }
+            }
+        }
+        let (code, refused) = trading_json(
+            &state,
+            Method::POST,
+            &format!("/api/trading/reconciliation/{id}"),
+            Some(json!({ "choice": "adopt" })),
+            &session,
+            &unlock,
+            &account,
+        )
+        .await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{refused}");
+        assert!(
+            refused.to_string().to_lowercase().contains("deal"),
+            "{refused}"
+        );
+        assert_unknown_row_remains(&state, &session, &unlock, &account, "unknown-status").await;
+    }
+}
+
+/// 70.24 (5 reviewer): a rejected deal is adopted as rejected, never as a
+/// fill, and the key replays that ack without another order.
+#[tokio::test]
+async fn a_rejected_deal_is_adopted_as_rejected() {
+    let (fake, url) = Fake::start_stateful(ACCESS, 0).await;
+    let (state, _store) = state().await;
+    state.set_ctrader_url(&url);
+    let session = login(&state).await;
+    let unlock = unlock_trading(&state, &session).await;
+    let account = create_trading(&state, &session, credential(ACCESS), "demo").await;
+
+    drop_into_unknown(&fake, &state, &session, &unlock, &account, "unknown-rejected", false)
+        .await;
+    {
+        let mut book = fake.book.lock().expect("book");
+        book.deals.push(json!({
+            "dealId": 9920,
+            "orderId": 8820,
+            "symbolId": 1,
+            "tradeSide": 1,
+            "volume": 2_000_000,
+            "filledVolume": 0,
+            "executionPrice": 1.1001,
+            "positionId": 9320,
+            "executionTimestamp": 1_700_000_001_000i64,
+            "dealStatus": 4,
+            "label": "unknown-rejected"
+        }));
+    }
+    let id = unknown_difference_id(&state, &session, &unlock, &account, "unknown-rejected").await;
+    let (status, adopted) = trading_json(
+        &state,
+        Method::POST,
+        &format!("/api/trading/reconciliation/{id}"),
+        Some(json!({ "choice": "adopt" })),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{adopted}");
+    let ack_json: String = sqlx::query_scalar(
+        "SELECT ack_json FROM broker_unknown_orders \
+         WHERE account_id = ? AND client_order_id = 'unknown-rejected'",
+    )
+    .bind(&account)
+    .fetch_one(&state.pool)
+    .await
+    .expect("ack json");
+    let ack: Value = serde_json::from_str(&ack_json).expect("ack parses");
+    assert_eq!(ack["status"], json!("rejected"), "{ack}");
+    assert_eq!(ack["order_id"], json!("8820"), "{ack}");
+    assert!(ack["filled_price"].is_null(), "{ack}");
+    let sent = fake.order_bodies(2106).len();
+    let (status, replayed) = trading_json(
+        &state,
+        Method::POST,
+        "/api/trading/orders",
+        Some(trade_body("unknown-rejected", "ctrader:EURUSD", 0.2)),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{replayed}");
+    assert_eq!(replayed["order"]["status"], json!("rejected"), "{replayed}");
+    assert_eq!(fake.order_bodies(2106).len(), sent);
+    let trades: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM trades WHERE account_id = ?")
+        .bind(&account)
+        .fetch_one(&state.pool)
+        .await
+        .expect("trades");
+    assert_eq!(trades, 0, "a rejected deal opened a trade");
+}
+
+/// 70.24 (5 reviewer): resolution reads reconcile (`2124`) before deal
+/// history (`2133`), so a fill-and-close between the reads cannot hide.
+#[tokio::test]
+async fn resolution_checks_reconcile_before_deal_history() {
+    let (fake, url) = Fake::start_stateful(ACCESS, 1).await;
+    let (state, _store) = state().await;
+    state.set_ctrader_url(&url);
+    let session = login(&state).await;
+    let unlock = unlock_trading(&state, &session).await;
+    let account = create_trading(&state, &session, credential(ACCESS), "demo").await;
+
+    drop_into_unknown(&fake, &state, &session, &unlock, &account, "unknown-order-reads", false)
+        .await;
+    let id =
+        unknown_difference_id(&state, &session, &unlock, &account, "unknown-order-reads").await;
+    fake.frames.lock().expect("frames").clear();
+    let (status, resolved) = trading_json(
+        &state,
+        Method::POST,
+        &format!("/api/trading/reconciliation/{id}"),
+        Some(json!({ "choice": "not_delivered" })),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{resolved}");
+    let frames = fake.frames();
+    let reconcile_at = frames
+        .iter()
+        .position(|kind| *kind == 2124)
+        .unwrap_or_else(|| panic!("no reconcile frame: {frames:?}"));
+    let deals_at = frames
+        .iter()
+        .position(|kind| *kind == 2133)
+        .unwrap_or_else(|| panic!("no deal history frame: {frames:?}"));
+    assert!(
+        reconcile_at < deals_at,
+        "deal history was read before reconcile: {frames:?}"
+    );
+}
+
+/// 70.24 (5 reviewer): closing as not delivered refuses when the balance
+/// cannot be refreshed, keeping the state untouched.
+#[tokio::test]
+async fn not_delivered_refuses_when_the_balance_refresh_fails() {
+    let (fake, url) = Fake::start_stateful(ACCESS, 1).await;
+    let (state, _store) = state().await;
+    state.set_ctrader_url(&url);
+    let session = login(&state).await;
+    let unlock = unlock_trading(&state, &session).await;
+    let account = create_trading(&state, &session, credential(ACCESS), "demo").await;
+
+    drop_into_unknown(&fake, &state, &session, &unlock, &account, "unknown-balance", false).await;
+    let id = unknown_difference_id(&state, &session, &unlock, &account, "unknown-balance").await;
+    fake.fail_trader();
+    let (status, refused) = trading_json(
+        &state,
+        Method::POST,
+        &format!("/api/trading/reconciliation/{id}"),
+        Some(json!({ "choice": "not_delivered" })),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(
+        refused.to_string().to_lowercase().contains("balance"),
+        "{refused}"
+    );
+    assert_unknown_row_remains(&state, &session, &unlock, &account, "unknown-balance").await;
 }
 
 async fn file_state(path: &std::path::Path) -> AppState {
