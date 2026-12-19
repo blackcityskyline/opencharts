@@ -370,7 +370,7 @@ async fn the_connection_probe_reports_failure_without_the_credential() {
         &token,
         json!({
             "label": "Good",
-            "platform": "mt5",
+            "platform": "generic",
             "mode": "demo",
             "credential": "pw-good",
         }),
@@ -381,7 +381,7 @@ async fn the_connection_probe_reports_failure_without_the_credential() {
         &token,
         json!({
             "label": "Bad",
-            "platform": "mt5",
+            "platform": "generic",
             "mode": "demo",
             "credential": "hunter2",
         }),
@@ -424,7 +424,7 @@ async fn the_connection_probe_reports_failure_without_the_credential() {
     let bare = create(
         &state,
         &token,
-        json!({"label": "Bare", "platform": "mt5", "mode": "demo"}),
+        json!({"label": "Bare", "platform": "generic", "mode": "demo"}),
     )
     .await;
     let refused = call(
