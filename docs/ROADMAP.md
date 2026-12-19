@@ -3460,6 +3460,12 @@ This section measures it, changes the rules, then reviews the written code modul
   close. Red test for each in its own commit; each commit body says what was found. Reviewer (read-only, not the author) required on
   (3) and (5). — `fix: review findings of the last 50 commits and of 72.x`
 
+- [ ] **70.25** Orphans on account delete (found by the planner's review of 72.1/72.2, 2026-12-19). Deleting an account removes its
+  rows in `broker_unknown_orders` and `broker_events` (today `accounts.rs` clears only `agent_modes` and `order_drafts`) and any
+  other table keyed by the account id that grep finds with no cleanup; a test lists every table with an `account_id` column and
+  fails when a new one has no cleanup or no entry in an explicit "kept on purpose" list (the journal's `trades` stay by design).
+  Red test first. — `fix(ocd): delete the rows of a deleted account`
+
 ## 71. Bug intake through GitHub issues (owner's decision, 2026-12-17)
 
 Issues are for **bugs found in use and in the test round**. Planned work stays in this roadmap. Nothing here lets one agent
