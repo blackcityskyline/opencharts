@@ -1908,6 +1908,174 @@ async fn reconcile_scan_delivers_gateway_deal_closings_to_the_journal() {
     assert_eq!(fills, 2, "one entry and one closing fill");
 }
 
+/// 70.27 (3 reviewer): a deal without a position id or with an implausible
+/// timestamp is refused, and a deal repeated inside one response is delivered
+/// once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gateway_deal_sync_rejects_bad_identity_and_deduplicates_a_response() {
+    for (name, position, ts) in [
+        ("empty position", "", 1_700_000_000_i64),
+        ("zero time", "dup-pos", 0),
+        ("far future time", "dup-pos", 4_102_444_801),
+    ] {
+        let (fake, url) = FakeGateway::start(AccountingMode::Hedging).await;
+        let broker = Arc::new(Mutex::new(open(&fake, &url).await));
+        let account = fake.account_id();
+        fake.override_next_result(
+            "deals",
+            json!({
+                "deals": [{
+                    "id": "bad-deal-1",
+                    "position_id": position,
+                    "symbol": "EURUSD",
+                    "side": "buy",
+                    "kind": "entry",
+                    "price": 1.1002,
+                    "lots": 0.25,
+                    "ts": ts
+                }]
+            }),
+        );
+        let result = on_wire(&broker, move |broker| broker.sync(&account)).await;
+        assert!(result.is_err(), "{name}: a bad deal was accepted");
+    }
+
+    let (fake, url) = FakeGateway::start(AccountingMode::Hedging).await;
+    let broker = Arc::new(Mutex::new(open(&fake, &url).await));
+    let account = fake.account_id();
+    let deal = json!({
+        "id": "same-deal",
+        "position_id": "dup-pos",
+        "symbol": "EURUSD",
+        "side": "buy",
+        "kind": "entry",
+        "price": 1.1002,
+        "lots": 0.25,
+        "ts": 1_700_000_000_i64
+    });
+    fake.override_next_result("deals", json!({ "deals": [deal.clone(), deal] }));
+    on_wire(&broker, move |broker| broker.sync(&account))
+        .await
+        .expect("sync");
+    let events = on_wire(&broker, |broker| broker.events()).await;
+    let fills = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                BrokerEvent::Filled { position_id: Some(id), .. } if id == "dup-pos"
+            )
+        })
+        .count();
+    assert_eq!(
+        fills, 1,
+        "the repeated deal was delivered more than once: {events:?}"
+    );
+}
+
+/// 70.27 (3 reviewer): resolve_unknown Adopted when the key has no matching
+/// deal but the full deal list carries the position's entry deal must not emit
+/// the synthetic fill and the deal fill both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adopting_an_unknown_order_does_not_emit_its_deal_twice() {
+    let (fake, url) = FakeGateway::start(AccountingMode::Hedging).await;
+    let broker = Arc::new(Mutex::new(open(&fake, &url).await));
+    let account = fake.account_id();
+    fake.timeout_next_place(false);
+    let placed_account = account.clone();
+    let lost = on_wire(&broker, move |broker| {
+        broker.place(
+            &placed_account,
+            &broker_contract::market_intent("EURUSD", Side::Buy, 0.25),
+            "adopt-dup-1",
+        )
+    })
+    .await;
+    assert!(
+        matches!(lost, Err(BrokerError::UnknownOutcome(_))),
+        "{lost:?}"
+    );
+    let ts = 1_700_000_000_i64;
+    fake.override_next_result(
+        "snapshot",
+        json!({
+            "as_of": ts,
+            "balance": {
+                "balance": 10_000.0,
+                "equity": 10_000.0,
+                "margin_used": 0.0,
+                "free_margin": 10_000.0,
+                "unpriced": []
+            },
+            "positions": [{
+                "id": "9001",
+                "symbol": "EURUSD",
+                "side": "buy",
+                "lots": 0.25,
+                "entry": 1.1002,
+                "stop": null,
+                "take": null,
+                "opened_at": ts
+            }],
+            "orders": [{
+                "id": "ord-adopt",
+                "symbol": "EURUSD",
+                "side": "buy",
+                "kind": "market",
+                "lots": 0.25,
+                "price": null,
+                "stop": null,
+                "take": null,
+                "status": "filled",
+                "created_at": ts,
+                "filled_at": ts,
+                "idempotency_key": "adopt-dup-1"
+            }]
+        }),
+    );
+    fake.override_next_result(
+        "deals",
+        json!({
+            "deals": [{
+                "id": "deal-adopt-1",
+                "client_id": "another-key",
+                "order_id": "another-order",
+                "position_id": "9001",
+                "symbol": "EURUSD",
+                "side": "buy",
+                "kind": "entry",
+                "price": 1.1002,
+                "lots": 0.25,
+                "ts": ts
+            }]
+        }),
+    );
+    let adopted_account = account.clone();
+    let adopted = on_wire(&broker, move |broker| {
+        broker.resolve_unknown(
+            &adopted_account,
+            "adopt-dup-1",
+            oc_core::broker::UnknownResolution::Adopted,
+        )
+    })
+    .await;
+    assert!(adopted.is_ok(), "{adopted:?}");
+    let events = on_wire(&broker, |broker| broker.events()).await;
+    let fills = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                BrokerEvent::Filled { position_id: Some(id), .. } if id == "9001"
+            )
+        })
+        .count();
+    assert_eq!(
+        fills, 1,
+        "adoption emitted both the synthetic fill and the deal: {events:?}"
+    );
+}
+
 /// 72.3 reviewer major 8: the schema discriminates method/event payloads and
 /// includes `unknown` on modify/cancel responses.
 #[test]
