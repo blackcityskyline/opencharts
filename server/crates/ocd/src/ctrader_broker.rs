@@ -824,12 +824,12 @@ impl CtraderBroker {
             let gross = detail
                 .get("grossProfit")
                 .and_then(Value::as_i64)
-                .and_then(|raw| {
+                .map(|raw| {
                     let scale = detail
                         .get("moneyDigits")
                         .and_then(Value::as_u64)
                         .unwrap_or_else(|| digits(deal));
-                    Some(raw as f64 / 10_f64.powi(scale as i32))
+                    raw as f64 / 10_f64.powi(scale as i32)
                 });
             let (commission, swap, costs_unknown) = close_costs(deal);
             closed_lots += lots;

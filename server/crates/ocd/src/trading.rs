@@ -163,10 +163,7 @@ pub(crate) async fn check_pin(
     Ok(())
 }
 
-pub(crate) async fn kill_switch(
-    state: &AppState,
-    user_id: Option<i64>,
-) -> Result<bool, ApiError> {
+pub(crate) async fn kill_switch(state: &AppState, user_id: Option<i64>) -> Result<bool, ApiError> {
     let Some(user_id) = user_id else {
         return Ok(false);
     };
