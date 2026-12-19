@@ -1130,7 +1130,13 @@ impl BrokerAdapter for CtraderBroker {
         self.own(account)?;
         let numeric = id.parse::<i64>().map_err(|_| BrokerError::UnknownOrder)?;
         let ctid = self.ctid();
-        if self.snapshot.positions.iter().any(|row| row.id == id) {
+        if let Some(current) = self
+            .snapshot
+            .positions
+            .iter()
+            .find(|row| row.id == id)
+            .cloned()
+        {
             if patch.price.is_some() || patch.lots.is_some() {
                 return Err(BrokerError::Rejected(
                     "a position is amended at its stop and take only".to_owned(),
@@ -1145,10 +1151,12 @@ impl BrokerAdapter for CtraderBroker {
             self.begin_op(&op)?;
             let mut body = json!({ "ctidTraderAccountId": ctid, "positionId": numeric });
             let object = body.as_object_mut().expect("object");
-            if let Some(stop) = patch.stop {
+            // 70.26 (1): the venue removes a level the amend leaves out, so
+            // always send both, the patch laid over the adapter's values.
+            if let Some(stop) = patch.stop.or(current.stop) {
                 object.insert("stopLoss".to_owned(), json!(stop));
             }
-            if let Some(take) = patch.take {
+            if let Some(take) = patch.take.or(current.take) {
                 object.insert("takeProfit".to_owned(), json!(take));
             }
             let answer = match self.write_request(
@@ -1201,10 +1209,11 @@ impl BrokerAdapter for CtraderBroker {
             })?;
         let mut body = json!({ "ctidTraderAccountId": ctid, "orderId": numeric });
         let object = body.as_object_mut().expect("object");
-        if let Some(lots) = patch.lots {
-            object.insert("volume".to_owned(), json!(volume_of(lots, info.lot_size)?));
-        }
-        if let Some(price) = patch.price {
+        // 70.26 (1): an order amend replaces the whole set; send price, stop,
+        // take and volume together, the patch over the adapter's values.
+        let lots = patch.lots.unwrap_or(order.lots);
+        object.insert("volume".to_owned(), json!(volume_of(lots, info.lot_size)?));
+        if let Some(price) = patch.price.or(order.price) {
             // A stop order moves on `stopPrice`, a limit on `limitPrice`.
             let field = match order.kind {
                 OrderType::Stop => "stopPrice",
@@ -1212,10 +1221,10 @@ impl BrokerAdapter for CtraderBroker {
             };
             object.insert(field.to_owned(), json!(price));
         }
-        if let Some(stop) = patch.stop {
+        if let Some(stop) = patch.stop.or(order.stop) {
             object.insert("stopLoss".to_owned(), json!(stop));
         }
-        if let Some(take) = patch.take {
+        if let Some(take) = patch.take.or(order.take) {
             object.insert("takeProfit".to_owned(), json!(take));
         }
         let op = format!("modify:{id}");
