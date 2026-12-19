@@ -2293,17 +2293,20 @@ fn money(value: Option<&Value>, digits: u64) -> Option<f64> {
     Some(raw as f64 / 10_f64.powi(digits as i32))
 }
 
-/// An entry's commission: positive money out. The venue sends it negative, and
-/// a deal that does not carry the field is unknown, never a free fill (70.17).
+/// An entry's commission: the venue sends a signed balance delta (a charge is
+/// negative, a rebate positive); our convention is the opposite, positive being
+/// a cost. A deal that does not carry the field is unknown, never a free fill
+/// (70.17).
 fn fill_commission(deal: &Value) -> (f64, bool) {
     let raw = money(deal.get("commission"), digits(deal));
-    (raw.unwrap_or(0.0).abs(), raw.is_none())
+    (-raw.unwrap_or(0.0), raw.is_none())
 }
 
 /// A closing deal's costs as `(commission, swap, unknown)`, positive being a
 /// cost. Both live in `closePositionDetail` with that message's `moneyDigits`;
-/// they are signed balance deltas there, so a negative swap is a charge. A
-/// field the venue left out makes the trade's costs unknown (70.17).
+/// they are signed balance deltas there (charge negative, rebate positive), so
+/// both are negated for our convention. A field the venue left out makes the
+/// trade's costs unknown (70.17).
 fn close_costs(deal: &Value) -> (f64, f64, bool) {
     let detail = deal.get("closePositionDetail");
     let scale = detail.map_or_else(|| digits(deal), digits);
@@ -2315,7 +2318,7 @@ fn close_costs(deal: &Value) -> (f64, f64, bool) {
         .and_then(|detail| detail.get("swap"))
         .and_then(|raw| money(Some(raw), scale));
     (
-        commission.unwrap_or(0.0).abs(),
+        -commission.unwrap_or(0.0),
         -swap.unwrap_or(0.0),
         commission.is_none() || swap.is_none(),
     )
