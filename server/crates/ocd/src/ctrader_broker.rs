@@ -443,7 +443,7 @@ impl CtraderBroker {
                 .connection
                 .send_execution(kind, body)
                 .await
-                .map_err(refusal)?;
+                .map_err(write_error)?;
             session
                 .connection
                 .next_execution(expect)
@@ -1002,7 +1002,7 @@ impl BrokerAdapter for CtraderBroker {
                 .connection
                 .send_execution(payload::NEW_ORDER, body.clone())
                 .await
-                .map_err(refusal)?;
+                .map_err(write_error)?;
             let answer = session
                 .connection
                 .next_execution(expect)
@@ -2350,14 +2350,22 @@ fn open_error(error: Error) -> BrokerError {
     refusal(error)
 }
 
-/// The request went out and its answer did not come back. Only the venue's own
-/// error is a refusal; a timeout, a reset socket or a garbled frame leave the
+/// A failed write or a lost answer. Only the venue's own refusal or an auth
+/// error is definite; a timeout, a reset socket or a garbled frame leave the
 /// order's fate unknown, so the caller must look before retrying.
-fn lost(error: Error) -> BrokerError {
+fn write_error(error: Error) -> BrokerError {
     match error {
         Error::Refused { .. } => BrokerError::Rejected(message(&error)),
+        Error::BadCredential(_) | Error::Reauthorize(_) | Error::NoAccount(_) => {
+            BrokerError::Auth(message(&error))
+        }
         other => BrokerError::UnknownOutcome(message(&other)),
     }
+}
+
+/// The request went out and its answer did not come back.
+fn lost(error: Error) -> BrokerError {
+    write_error(error)
 }
 
 fn message(error: &Error) -> String {
