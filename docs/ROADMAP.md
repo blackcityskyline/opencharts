@@ -3460,6 +3460,24 @@ This section measures it, changes the rules, then reviews the written code modul
   close. Red test for each in its own commit; each commit body says what was found. Reviewer (read-only, not the author) required on
   (3) and (5). — `fix: review findings of the last 50 commits and of 72.x`
 
+- [ ] **70.26** cTrader adapter findings of the planner's code review of `ctrader_broker.rs` (2026-12-19, verified in `main` 7869c33).
+  (1) **Amend must not clear the other level:** `modify` sends only the fields in the patch to `AMEND_POSITION_SLTP` and
+  `AMEND_ORDER`; the venue documents no "kept when omitted" rule for stop or take (only for the guaranteed-stop flag), and the
+  usual behaviour of this message is that a level left out is removed, so moving the take could silently delete the stop. Always
+  send both levels (the patch over the adapter's current values) and, for an order, price, stop, take and volume together; the
+  fake server of `tests/ctrader.rs` must model "omitted = removed" so the test fails today; manual check H2 of
+  `docs/TEST_ROUND_DATA_SOURCES.md` stays the proof on a real demo. (2) **Deal history for an old unknown order:**
+  `deal_history` asks for the whole history in one page of 1000 rows and refuses on `hasMore`, so an account with more than
+  1000 deals can never resolve an unknown order; ask from the order's `created_at` (stored in `broker_unknown_orders`) minus a
+  margin to now and page until `hasMore` is false, still refusing on a page it cannot complete. (3) **A failed write is not a
+  refusal:** in `place` `send_execution(..).map_err(refusal)` turns a socket error on the write into `Rejected`, which drops the
+  key from the unknown set; only `Error::Refused` and the auth errors are refusals, every other error on the write is
+  `UnknownOutcome` like `lost`. (4) **Costs sign:** `fill_commission` and `close_costs` take `abs()` of the commission, so a
+  rebate reads as a cost; keep the sign (a negative cost is a credit) and test a rebate deal. (5) **Entry time of a synthesised
+  fill:** for a position seen only through its closing deals the synthesised Filled takes the closing deal's `createTimestamp`;
+  mark that trade's entry time as unknown instead of showing a zero hold time. Red test for each in its own commit; reviewer
+  (read-only, not the author) on (1) and (2). — `fix(ocd): cTrader amend keeps both levels, deal window, write errors`
+
 ## 71. Bug intake through GitHub issues (owner's decision, 2026-12-17)
 
 Issues are for **bugs found in use and in the test round**. Planned work stays in this roadmap. Nothing here lets one agent
