@@ -3427,7 +3427,7 @@ This section measures it, changes the rules, then reviews the written code modul
   deltas only; each commit has a body that says what was wrong and what changed. Added to `docs/PIPELINE.md` as one short list;
   no code. — `docs(pipeline): red test in its own commit, report lines for every step`
 
-- [ ] **70.23** Leftovers from the planner's check of 70.20 (2026-12-18, verified in `main` 376edc9). (1) **Converter limit is a setting:**
+- [x] **70.23** Leftovers from the planner's check of 70.20 (2026-12-18, verified in `main` 376edc9). (1) **Converter limit is a setting:**
   `set_conversion_ttl` (default 120 s) is wired to nothing, so a slower feed refuses every cross trade; add `OCD_CONVERSION_TTL_SECS`
   and a field in the settings, and show in the refusal the age of the quote and the limit. (2) **Weekend is market hours, not a UTC
   day:** `quote_is_fresh` treats all of Saturday and Sunday UTC as closed, so Sunday 22:00 to 24:00 UTC, when forex is open, counts a
