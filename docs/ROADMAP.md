@@ -3466,6 +3466,42 @@ This section measures it, changes the rules, then reviews the written code modul
   fails when a new one has no cleanup or no entry in an explicit "kept on purpose" list (the journal's `trades` stay by design).
   Red test first. — `fix(ocd): delete the rows of a deleted account`
 
+- [ ] **70.26** cTrader adapter findings of the planner's code review of `ctrader_broker.rs` (2026-12-19, verified in `main` 7869c33).
+  (1) **Amend must not clear the other level:** `modify` sends only the fields in the patch to `AMEND_POSITION_SLTP` and
+  `AMEND_ORDER`; the venue documents no "kept when omitted" rule for stop or take (only for the guaranteed-stop flag), and the
+  usual behaviour of this message is that a level left out is removed, so moving the take could silently delete the stop. Always
+  send both levels (the patch over the adapter's current values) and, for an order, price, stop, take and volume together; the
+  fake server of `tests/ctrader.rs` must model "omitted = removed" so the test fails today; manual check H2 of
+  `docs/TEST_ROUND_DATA_SOURCES.md` stays the proof on a real demo. (2) **Deal history for an old unknown order:**
+  `deal_history` asks for the whole history in one page of 1000 rows and refuses on `hasMore`, so an account with more than
+  1000 deals can never resolve an unknown order; ask from the order's `created_at` (stored in `broker_unknown_orders`) minus a
+  margin to now and page until `hasMore` is false, still refusing on a page it cannot complete. (3) **A failed write is not a
+  refusal:** in `place` `send_execution(..).map_err(refusal)` turns a socket error on the write into `Rejected`, which drops the
+  key from the unknown set; only `Error::Refused` and the auth errors are refusals, every other error on the write is
+  `UnknownOutcome` like `lost`. (4) **Costs sign:** `fill_commission` and `close_costs` take `abs()` of the commission, so a
+  rebate reads as a cost; keep the sign (a negative cost is a credit) and test a rebate deal. (5) **Entry time of a synthesised
+  fill:** for a position seen only through its closing deals the synthesised Filled takes the closing deal's `createTimestamp`;
+  mark that trade's entry time as unknown instead of showing a zero hold time. Red test for each in its own commit; reviewer
+  (read-only, not the author) on (1) and (2). — `fix(ocd): cTrader amend keeps both levels, deal window, write errors`
+
+- [ ] **70.27** Gateway adapter findings of the planner's code review of 72.3 (2026-12-19, verified in `main` 294a07c).
+  (1) **The gateway attests real or demo (must-fix before 72.4):** `hello` accounts carry only the accounting mode, so the live
+  guard of `open_gateway` (`account.mode != "demo"`) trusts the owner's label alone; an MT5 account labelled demo that is real
+  money would be writable. Add `environment` (`demo`, `live`, `contest`; required) to the hello account in
+  `docs/design/BROKER_GATEWAY.md` section 2, the schema and the Rust types (v1 is not released, no bump); the adapter is
+  read-only when either the label or the gateway says not demo, and a label that disagrees with the gateway is one named error
+  (`environment_mismatch`) at open; a gateway that omits the field is refused. (2) **Filled lots come from the answer:** `place`
+  reports `BrokerEvent::Filled` with `intent.lots` and the protocol's place result has no filled lots, so a partial fill is
+  journalled as full; add `filled_lots` to the place result (required when the status is filled), check it against the lot grid
+  and `<= intent.lots`, and report that size in the event, the ack and the position. (3) **A reconnect must not drop closings:**
+  `sync` reads the deals after the cursor and only advances the cursor, so a position closed at the broker while the socket was
+  down (or between polls of a `delivery: poll` gateway) never becomes a `Closed` event and the journal never sees the trade;
+  turn the deals after the cursor into `Filled` and `Closed` events (the key is the deal id, a deal is delivered once) and move
+  the cursor only after they are queued. (4) **No token in clear text:** `credentials.url` accepts `ws://` for any host and the
+  hello sends the token; refuse `ws://` unless the host is loopback or in the private ranges of the owner's setting (ZeroTier
+  included), name the error, and never accept a URL with credentials embedded in it. Red test for each in its own commit;
+  reviewer (read-only, not the author) on (1) and (3). — `fix(ocd): gateway environment, filled lots, deals on reconnect, wss`
+
 ## 71. Bug intake through GitHub issues (owner's decision, 2026-12-17)
 
 Issues are for **bugs found in use and in the test round**. Planned work stays in this roadmap. Nothing here lets one agent
