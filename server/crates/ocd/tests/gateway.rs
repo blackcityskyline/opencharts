@@ -1962,6 +1962,124 @@ async fn test_connection_reports_a_dropped_gateway() {
     assert!(tested.is_err(), "a dropped gateway reported healthy");
 }
 
+/// 70.27 (4): plaintext `ws://` carries the hello token, so it is refused
+/// except to loopback or a private network in the owner's setting, and no URL
+/// with embedded credentials is ever accepted.
+#[tokio::test]
+async fn gateway_ws_url_requires_loopback_or_owner_private_network_and_no_embedded_credentials() {
+    let pool = db::open_memory().await.expect("db");
+    let store = Arc::new(SecretStore::for_tests([13_u8; 32], pool.clone()));
+    let state = AppState::new(pool, "secret").with_secrets(Some(store));
+    let session = login(&state).await;
+    let cookie = format!("ocd_session={session}");
+    let private = format!("{}.{}.{}.{}", 172, 25, 4, 5);
+    let cases = [
+        (format!("ws://{private}:5000"), "insecure_gateway_url"),
+        (
+            "ws://example.invalid:5000".to_owned(),
+            "insecure_gateway_url",
+        ),
+        (
+            "ws://user:pass@127.0.0.1:5000".to_owned(),
+            "gateway_url_credentials",
+        ),
+        (
+            "wss://user:pass@example.invalid:5000".to_owned(),
+            "gateway_url_credentials",
+        ),
+    ];
+    for (index, (url, code)) in cases.iter().enumerate() {
+        let created = call(
+            &state,
+            request(
+                Method::POST,
+                "/api/accounts",
+                Some(json!({
+                    "label": format!("MT5 bad url {index}"),
+                    "platform": "mt5",
+                    "mode": "demo",
+                    "tradingEnabled": true,
+                    "credential": { "url": url, "token": "gw-token", "account": "gw-1" }
+                })),
+                Some(&cookie),
+            ),
+        )
+        .await;
+        let status = created.status();
+        let body_text = text(created).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "case {index}: {body_text}");
+        let body: Value = serde_json::from_str(&body_text).expect("error body");
+        let error_text = format!(
+            "{} {}",
+            body["error"]["code"].as_str().unwrap_or_default(),
+            body["error"]["message"].as_str().unwrap_or_default()
+        );
+        assert!(
+            error_text.contains(code),
+            "case {index}: expected {code}, got {body_text}"
+        );
+    }
+
+    let allowed_pool = db::open_memory().await.expect("db");
+    let allowed_store = Arc::new(SecretStore::for_tests([14_u8; 32], allowed_pool.clone()));
+    let cidr = format!("{}.{}.{}.{}/16", 172, 25, 0, 0);
+    let allowed = AppState::new(allowed_pool, "secret")
+        .with_secrets(Some(allowed_store))
+        .with_open_nets(cidr);
+    let session = login(&allowed).await;
+    let cookie = format!("ocd_session={session}");
+    let created = call(
+        &allowed,
+        request(
+            Method::POST,
+            "/api/accounts",
+            Some(json!({
+                "label": "MT5 private url",
+                "platform": "mt5",
+                "mode": "demo",
+                "tradingEnabled": true,
+                "credential": {
+                    "url": format!("ws://{private}:5000"),
+                    "token": "gw-token",
+                    "account": "gw-1"
+                }
+            })),
+            Some(&cookie),
+        ),
+    )
+    .await;
+    let status = created.status();
+    let body_text = text(created).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a configured private network is allowed: {body_text}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gateway_open_names_an_insecure_ws_url_before_dialing() {
+    let credentials = GatewayCredentials {
+        url: "ws://example.invalid:5000".to_owned(),
+        token: "gw-token-SECRET".to_owned(),
+        account: "gw-1".to_owned(),
+    };
+    let error = GatewayBroker::open(
+        &credentials,
+        &ocd::net::Route::direct(),
+        Duration::from_millis(50),
+        "demo",
+        None,
+    )
+    .await
+    .err()
+    .expect("a public ws:// URL is refused");
+    assert!(
+        error.to_string().contains("insecure_gateway_url"),
+        "the error must name the refusal: {error}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn platform_label_mt5_selects_the_gateway_broker() {
     let (fake, url) = FakeGateway::start(AccountingMode::Hedging).await;
