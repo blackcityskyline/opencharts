@@ -243,6 +243,70 @@ describe("settings sync (69.5)", () => {
     expect(server.docs.get("layouts")?.doc).toEqual({ active: "local", zen: true });
   });
 
+  it("does not resurrect a key another device deleted", async () => {
+    const server = new FakeServer();
+    server.docs.set("theme", { rev: 1, doc: { mode: "dark", font: "mono" } });
+    const sync = new SettingsSync(server, new MemoryStorage());
+    await sync.refresh("theme");
+
+    // This device changes one key while the other device deletes another.
+    sync.save("theme", { mode: "light", font: "mono" });
+    server.docs.set("theme", { rev: 5, doc: { mode: "dark" } });
+    await vi.advanceTimersByTimeAsync(300);
+
+    expect(server.docs.get("theme")).toEqual({ rev: 6, doc: { mode: "light" } });
+    expect(sync.cached("theme")?.doc).toEqual({ mode: "light" });
+  });
+
+  it("keeps a key deleted here deleted when the server only touched another key", async () => {
+    const server = new FakeServer();
+    server.docs.set("theme", { rev: 1, doc: { mode: "dark", font: "mono" } });
+    const sync = new SettingsSync(server, new MemoryStorage());
+    await sync.refresh("theme");
+
+    sync.save("theme", { mode: "dark" });
+    server.docs.set("theme", { rev: 5, doc: { mode: "dark", font: "mono", extra: 1 } });
+    await vi.advanceTimersByTimeAsync(300);
+
+    expect(server.docs.get("theme")).toEqual({ rev: 6, doc: { mode: "dark", extra: 1 } });
+  });
+
+  it("keeps this device's value on a real conflict and logs the loss", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const server = new FakeServer();
+      server.docs.set("theme", { rev: 1, doc: { mode: "dark", font: "mono" } });
+      const sync = new SettingsSync(server, new MemoryStorage());
+      await sync.refresh("theme");
+
+      sync.save("theme", { mode: "local", font: "mono" });
+      server.docs.set("theme", { rev: 5, doc: { mode: "server", font: "mono" } });
+      await vi.advanceTimersByTimeAsync(300);
+
+      expect(server.docs.get("theme")?.doc).toEqual({ mode: "local", font: "mono" });
+      expect(warn).toHaveBeenCalled();
+      const logged = warn.mock.calls.map((call) => call.map(String).join(" ")).join("\n");
+      expect(logged).toContain("mode");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("does not mark a stale-rev merge dirty after the retry landed", async () => {
+    const server = new FakeServer();
+    server.docs.set("theme", { rev: 1, doc: { mode: "dark", font: "mono" } });
+    const sync = new SettingsSync(server, new MemoryStorage());
+    await sync.refresh("theme");
+
+    sync.save("theme", { mode: "light", font: "mono" });
+    server.docs.set("theme", { rev: 5, doc: { mode: "dark", font: "mono" } });
+    await vi.advanceTimersByTimeAsync(300);
+
+    expect(server.docs.get("theme")?.rev).toBe(6);
+    const dirty = (sync as unknown as { dirty: Set<string> }).dirty;
+    expect(dirty.has("theme")).toBe(false);
+  });
+
   it("coalesces a burst of saves into one write", async () => {
     const storage = new MemoryStorage();
     const server = new FakeServer();
