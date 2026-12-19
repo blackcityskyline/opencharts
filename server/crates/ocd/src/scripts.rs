@@ -359,7 +359,8 @@ pub async fn import_legacy(state: &AppState) -> Result<usize, ApiError> {
 
 pub async fn list_for(state: &AppState, user_id: i64) -> Result<Value, ApiError> {
     ensure_imported(state, user_id).await?;
-    let rows: Vec<(String, String, String, Option<i64>, i64, Option<i64>, i64)> = sqlx::query_as(
+    type ScriptListRow = (String, String, String, Option<i64>, i64, Option<i64>, i64);
+    let rows: Vec<ScriptListRow> = sqlx::query_as(
         "SELECT s.id, s.name, s.kind, s.applied_version, s.created_at, \
          (SELECT MAX(v.number) FROM script_versions v \
           WHERE v.script_id = s.id AND v.user_id = s.user_id), \

@@ -236,7 +236,15 @@ pub async fn deliver(
             specs.insert(symbol, spec);
         }
     }
-    deliver_specs(state, account, &specs, broker.balance(account), events, "paper").await
+    deliver_specs(
+        state,
+        account,
+        &specs,
+        broker.balance(account),
+        events,
+        "paper",
+    )
+    .await
 }
 
 /// The same delivery for any adapter (72.1): the caller brings the contract

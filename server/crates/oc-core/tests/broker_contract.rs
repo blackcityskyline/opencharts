@@ -98,7 +98,11 @@ impl BrokerAdapter for NoPartial {
 #[test]
 fn hedging_paper_broker_keeps_the_contract() {
     let mut broker = PaperBroker::hedging("demo", "Demo", 10_000.0);
-    assert!(PaperBroker::hedging("demo", "Demo", 10_000.0).capabilities().partial_close);
+    assert!(
+        PaperBroker::hedging("demo", "Demo", 10_000.0)
+            .capabilities()
+            .partial_close
+    );
     broker_contract::exercise(
         &mut broker,
         "EURUSD",
@@ -152,7 +156,6 @@ fn a_disconnect_is_an_event_and_the_book_still_answers() {
     );
 }
 
-
 fn intent(kind: OrderType, side: Side, lots: f64) -> OrderIntent {
     OrderIntent {
         symbol: "EURUSD".to_owned(),
@@ -171,17 +174,10 @@ fn intent(kind: OrderType, side: Side, lots: f64) -> OrderIntent {
 fn paper_broker_fills_on_the_tick_and_rests_a_limit() {
     let mut broker = PaperBroker::hedging("demo", "Demo", 10_000.0);
     assert!(broker.capabilities().partial_close);
-    assert_eq!(
-        broker.balance("demo").expect("balance").balance,
-        10_000.0
-    );
+    assert_eq!(broker.balance("demo").expect("balance").balance, 10_000.0);
     broker.on_tick("EURUSD", 1.1000, 1.1002);
     broker
-        .place(
-            "demo",
-            &intent(OrderType::Market, Side::Buy, 1.0),
-            "key-1",
-        )
+        .place("demo", &intent(OrderType::Market, Side::Buy, 1.0), "key-1")
         .expect("a market order is accepted");
     let events = broker.events();
     let fill = events
@@ -192,7 +188,10 @@ fn paper_broker_fills_on_the_tick_and_rests_a_limit() {
         })
         .expect("a fill event");
     assert_eq!(fill, 1.1002, "a buy pays the ask");
-    assert!(matches!(events[0], BrokerEvent::Filled { .. }), "the fill is the first event");
+    assert!(
+        matches!(events[0], BrokerEvent::Filled { .. }),
+        "the fill is the first event"
+    );
 
     let replay = broker
         .place("demo", &intent(OrderType::Market, Side::Buy, 1.0), "key-1")

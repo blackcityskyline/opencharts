@@ -29,6 +29,7 @@ use oc_core::broker::{
     PlaceAck, Position, RateLimits, Side, UnknownResolution,
 };
 use serde_json::{json, Value};
+use sqlx::SqlitePool;
 
 use crate::ctrader::{self, payload, Credentials, Error, Expect, SaveTokens, Session, SymbolInfo};
 use crate::net::Route;
@@ -82,6 +83,24 @@ struct Seen {
     intent: OrderIntent,
 }
 
+/// Where unresolved order keys are persisted (72.2): the stored account UUID
+/// and the server's writer pool. The venue's own account id is not unique
+/// across accounts in a different environment, so the store keys by UUID.
+#[derive(Clone)]
+pub struct UnknownStore {
+    pool: SqlitePool,
+    account_id: String,
+}
+
+impl UnknownStore {
+    pub fn new(pool: SqlitePool, account_id: impl Into<String>) -> Self {
+        Self {
+            pool,
+            account_id: account_id.into(),
+        }
+    }
+}
+
 /// The order connection of one `ctrader` account.
 pub struct CtraderBroker {
     url: String,
@@ -109,6 +128,9 @@ pub struct CtraderBroker {
     unknown: HashMap<String, OrderIntent>,
     /// Operation keys (modify/cancel/close id) whose answer was lost.
     unknown_ops: HashSet<String>,
+    /// Durable home for `unknown` and `seen` (72.2); `None` in unit tests that
+    /// only exercise one process lifetime.
+    unknown_store: Option<UnknownStore>,
     /// A live account is read-only until 57.7.
     live: bool,
 }
@@ -126,6 +148,7 @@ impl CtraderBroker {
         prefix: &str,
         route: &Route,
         save: Option<SaveTokens>,
+        unknown_store: Option<UnknownStore>,
     ) -> Result<Self, BrokerError> {
         let handle = tokio::runtime::Handle::try_current().map_err(|_| {
             BrokerError::Rejected("the ctrader order adapter needs a runtime".to_owned())
@@ -148,9 +171,61 @@ impl CtraderBroker {
         };
         let body = reconcile(&mut session)
             .await
-            .map_err(|error| BrokerError::Rejected(error))?;
-        let snapshot = snapshot_of(&body, &session.names, prefix);
+            .map_err(BrokerError::Rejected)?;
+        let mut snapshot = snapshot_of(&body, &session.names, prefix);
         let balance = balance_of(&trader, snapshot.margin_used);
+        let mut seen: HashMap<String, Seen> = HashMap::new();
+        let mut unknown: HashMap<String, OrderIntent> = HashMap::new();
+        if let Some(store) = &unknown_store {
+            // 72.2: restore unresolved writes before the adapter serves reads.
+            let rows: Vec<(String, String, String, Option<String>, i64)> = sqlx::query_as(
+                "SELECT client_order_id, state, intent_json, ack_json, created_at \
+                 FROM broker_unknown_orders WHERE account_id = ? ORDER BY created_at",
+            )
+            .bind(&store.account_id)
+            .fetch_all(&store.pool)
+            .await
+            .map_err(|error| {
+                BrokerError::Rejected(format!("could not restore broker unknown orders: {error}"))
+            })?;
+            for (key, state, intent_json, ack_json, created_at) in rows {
+                let Ok(intent) = serde_json::from_str::<OrderIntent>(&intent_json) else {
+                    continue;
+                };
+                match state.as_str() {
+                    "unknown" => {
+                        unknown.insert(key.clone(), intent.clone());
+                        if !snapshot.orders.iter().any(|row| {
+                            row.idempotency_key == key && row.status == OrderStatus::Unknown
+                        }) {
+                            snapshot.orders.push(Order {
+                                id: format!("unknown:{key}"),
+                                symbol: intent.symbol.clone(),
+                                side: intent.side,
+                                kind: intent.kind,
+                                lots: intent.lots,
+                                price: intent.price,
+                                stop: intent.stop,
+                                take: intent.take,
+                                status: OrderStatus::Unknown,
+                                created_at,
+                                filled_at: None,
+                                idempotency_key: key,
+                            });
+                        }
+                    }
+                    "seen" => {
+                        if let Some(ack) = ack_json
+                            .as_deref()
+                            .and_then(|json| serde_json::from_str::<PlaceAck>(json).ok())
+                        {
+                            seen.insert(key, Seen { ack, intent });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         let account = Account {
             id: session.account.ctid_trader_account_id.to_string(),
             label: session.account.broker_title_short.clone(),
@@ -184,9 +259,10 @@ impl CtraderBroker {
             snapshot,
             balance,
             events: Vec::new(),
-            seen: HashMap::new(),
-            unknown: HashMap::new(),
+            seen,
+            unknown,
             unknown_ops: HashSet::new(),
+            unknown_store,
             live,
         })
     }
@@ -227,11 +303,7 @@ impl CtraderBroker {
     /// per connection: see the module comment. The symbol universe is not
     /// reloaded — `place` reads the handshake's copy.
     async fn connect(&self) -> Result<Session, BrokerError> {
-        let credentials = self
-            .credentials
-            .lock()
-            .expect("credential lock")
-            .clone();
+        let credentials = self.credentials.lock().expect("credential lock").clone();
         let session = ctrader::authorize(&self.url, &credentials, self.save.clone(), &self.route)
             .await
             .map_err(refusal)?;
@@ -255,6 +327,94 @@ impl CtraderBroker {
         } else {
             self.handle.block_on(future)
         }
+    }
+
+    fn persist_unknown(&self, key: &str, intent: &OrderIntent) -> Result<(), BrokerError> {
+        let Some(store) = self.unknown_store.clone() else {
+            return Ok(());
+        };
+        let intent_json = serde_json::to_string(intent)
+            .map_err(|error| BrokerError::Rejected(format!("could not encode order: {error}")))?;
+        let key = key.to_owned();
+        let created_at = crate::now_seconds();
+        self.run(async move {
+            sqlx::query(
+                "INSERT INTO broker_unknown_orders \
+                   (account_id, client_order_id, state, intent_json, ack_json, created_at) \
+                 VALUES (?, ?, 'unknown', ?, NULL, ?) \
+                 ON CONFLICT(account_id, client_order_id) DO UPDATE SET \
+                   state = 'unknown', intent_json = excluded.intent_json, \
+                   ack_json = NULL, created_at = excluded.created_at",
+            )
+            .bind(&store.account_id)
+            .bind(&key)
+            .bind(&intent_json)
+            .bind(created_at)
+            .execute(&store.pool)
+            .await
+            .map_err(|error| {
+                BrokerError::Rejected(format!("could not persist unknown order: {error}"))
+            })?;
+            Ok(())
+        })
+    }
+
+    fn persist_seen(
+        &self,
+        key: &str,
+        intent: &OrderIntent,
+        ack: &PlaceAck,
+    ) -> Result<(), BrokerError> {
+        let Some(store) = self.unknown_store.clone() else {
+            return Ok(());
+        };
+        let intent_json = serde_json::to_string(intent)
+            .map_err(|error| BrokerError::Rejected(format!("could not encode order: {error}")))?;
+        let ack_json = serde_json::to_string(ack)
+            .map_err(|error| BrokerError::Rejected(format!("could not encode ack: {error}")))?;
+        let key = key.to_owned();
+        self.run(async move {
+            sqlx::query(
+                "INSERT INTO broker_unknown_orders \
+                   (account_id, client_order_id, state, intent_json, ack_json, created_at) \
+                 VALUES (?, ?, 'seen', ?, ?, ?) \
+                 ON CONFLICT(account_id, client_order_id) DO UPDATE SET \
+                   state = 'seen', intent_json = excluded.intent_json, \
+                   ack_json = excluded.ack_json",
+            )
+            .bind(&store.account_id)
+            .bind(&key)
+            .bind(&intent_json)
+            .bind(&ack_json)
+            .bind(crate::now_seconds())
+            .execute(&store.pool)
+            .await
+            .map_err(|error| {
+                BrokerError::Rejected(format!("could not persist known order: {error}"))
+            })?;
+            Ok(())
+        })
+    }
+
+    fn delete_stored(&self, key: &str) -> Result<(), BrokerError> {
+        let Some(store) = self.unknown_store.clone() else {
+            return Ok(());
+        };
+        let key = key.to_owned();
+        self.run(async move {
+            sqlx::query(
+                "DELETE FROM broker_unknown_orders \
+                 WHERE account_id = ? AND client_order_id = ?",
+            )
+            .bind(&store.account_id)
+            .bind(&key)
+            .execute(&store.pool)
+            .await
+            .map_err(|error| {
+                BrokerError::Rejected(format!("could not delete stored order: {error}"))
+            })?;
+            Ok(())
+        })
     }
 
     /// Send one execution message and wait for the frame that answers it.
@@ -379,6 +539,15 @@ impl CtraderBroker {
             Some(volume) => lots_of(volume, info.lot_size)?,
             None => intent.lots,
         };
+        // The fill's lots are the deal's volume; the position's own volume is
+        // the whole netted position after a netting merge.
+        let position_lots = position
+            .get("tradeData")
+            .and_then(|trade| trade.get("volume"))
+            .and_then(Value::as_i64)
+            .map(|volume| lots_of(volume, info.lot_size))
+            .transpose()?
+            .unwrap_or(lots);
         let (commission, costs_unknown) = fill_commission(deal);
         let opened = if filled {
             self.events.push(BrokerEvent::Filled {
@@ -391,14 +560,14 @@ impl CtraderBroker {
                 commission,
                 // An entry pays no financing; a close carries it (70.17).
                 swap: 0.0,
-                costs_unknown: costs_unknown,
+                costs_unknown,
                 ts,
             });
             position_id.map(|id| Position {
                 id: id.to_string(),
                 symbol: intent.symbol.clone(),
                 side: intent.side,
-                lots,
+                lots: position_lots,
                 entry: priced(price, "a fill"),
                 stop: intent.stop,
                 take: intent.take,
@@ -446,32 +615,19 @@ impl CtraderBroker {
                     position.stop = None;
                     position.take = None;
                 }
+                // A netting account reports the merged position under its
+                // existing id, so replace that row with the venue's numbers
+                // instead of keeping the stale snapshot. A reply naming a new
+                // id is a separate position (the fixed legacy fixture reports
+                // one even when its account says netted).
                 if self.account.mode == AccountingMode::Netting {
                     if let Some(index) = self
                         .snapshot
                         .positions
                         .iter()
-                        .position(|row| row.symbol == position.symbol)
+                        .position(|row| row.id == position.id)
                     {
-                        let existing = &mut self.snapshot.positions[index];
-                        if existing.side == position.side {
-                            let total = existing.lots + position.lots;
-                            existing.entry = (existing.entry * existing.lots
-                                + position.entry * position.lots)
-                                / total;
-                            existing.lots = total;
-                            existing.stop = position.stop.or(existing.stop);
-                            existing.take = position.take.or(existing.take);
-                        } else if existing.lots > position.lots + 1e-9 {
-                            existing.lots -= position.lots;
-                        } else if (existing.lots - position.lots).abs() <= 1e-9 {
-                            self.snapshot.positions.remove(index);
-                        } else {
-                            let remaining = position.lots - existing.lots;
-                            self.snapshot.positions.remove(index);
-                            position.lots = remaining;
-                            self.snapshot.positions.push(position);
-                        }
+                        self.snapshot.positions[index] = position;
                     } else {
                         self.snapshot.positions.push(position);
                     }
@@ -653,8 +809,13 @@ impl BrokerAdapter for CtraderBroker {
             _ => Expect::resting(key),
         };
         // From here on the order may be on the venue: a lost answer keeps the
-        // key, so a retry cannot send a second one.
+        // key, so a retry cannot send a second one. Persist it before the wire
+        // so a restart cannot forget the key.
         self.unknown.insert(key.to_owned(), intent.clone());
+        if let Err(error) = self.persist_unknown(key, intent) {
+            self.unknown.remove(key);
+            return Err(self.noted(key, error));
+        }
         let outcome = self.run(async {
             let mut session = self.connect().await?;
             session
@@ -700,46 +861,58 @@ impl BrokerAdapter for CtraderBroker {
                 .await
             {
                 Ok(answer) => ensure_ok(&answer).err(),
-                Err(error) => Some(lost(error)),
+                Err(error) => Some(BrokerError::Rejected(format!(
+                    "the order filled but its protection was not confirmed: {}",
+                    message(&error)
+                ))),
             };
             Ok((answer, unprotected))
         });
-        let (answer, unprotected) = match outcome {
+        let (answer, unprotected) =
+            match outcome {
+                Ok(value) => value,
+                Err(error) => {
+                    // A refusal is the venue's answer; a lost one is not, and its
+                    // key stays in flight. The unknown order is listed by name so
+                    // the owner and reconciliation can see it.
+                    if matches!(error, BrokerError::UnknownOutcome(_)) {
+                        if !self.snapshot.orders.iter().any(|row| {
+                            row.idempotency_key == key && row.status == OrderStatus::Unknown
+                        }) {
+                            self.snapshot.orders.push(Order {
+                                id: format!("unknown:{key}"),
+                                symbol: intent.symbol.clone(),
+                                side: intent.side,
+                                kind: intent.kind,
+                                lots: intent.lots,
+                                price: intent.price,
+                                stop: intent.stop,
+                                take: intent.take,
+                                status: OrderStatus::Unknown,
+                                created_at: crate::now_seconds(),
+                                filled_at: None,
+                                idempotency_key: key.to_owned(),
+                            });
+                        }
+                    } else {
+                        self.unknown.remove(key);
+                        if let Err(error) = self.delete_stored(key) {
+                            tracing::warn!(?error, key, "could not clear refused order");
+                        }
+                    }
+                    return Err(self.noted(key, error));
+                }
+            };
+        self.unknown.remove(key);
+        let (ack, opened) = match self.ack_of(key, &answer, intent, &info) {
             Ok(value) => value,
             Err(error) => {
-                // A refusal is the venue's answer; a lost one is not, and its
-                // key stays in flight. The unknown order is listed by name so
-                // the owner and reconciliation can see it.
-                if matches!(error, BrokerError::UnknownOutcome(_)) {
-                    if !self
-                        .snapshot
-                        .orders
-                        .iter()
-                        .any(|row| row.idempotency_key == key && row.status == OrderStatus::Unknown)
-                    {
-                        self.snapshot.orders.push(Order {
-                            id: format!("unknown:{key}"),
-                            symbol: intent.symbol.clone(),
-                            side: intent.side,
-                            kind: intent.kind,
-                            lots: intent.lots,
-                            price: intent.price,
-                            stop: intent.stop,
-                            take: intent.take,
-                            status: OrderStatus::Unknown,
-                            created_at: crate::now_seconds(),
-                            filled_at: None,
-                            idempotency_key: key.to_owned(),
-                        });
-                    }
-                } else {
-                    self.unknown.remove(key);
+                if let Err(error) = self.delete_stored(key) {
+                    tracing::warn!(?error, key, "could not clear rejected order");
                 }
-                return Err(self.noted(key, error));
+                return Err(error);
             }
         };
-        self.unknown.remove(key);
-        let (ack, opened) = self.ack_of(key, &answer, intent, &info)?;
         // Remember before the protection error is reported: a retry of the same
         // key must answer this order, not place a second one.
         self.seen.insert(
@@ -749,6 +922,9 @@ impl BrokerAdapter for CtraderBroker {
                 intent: intent.clone(),
             },
         );
+        if let Err(error) = self.persist_seen(key, intent, &ack) {
+            tracing::warn!(?error, key, "could not persist known order");
+        }
         self.absorb(key, Some(ack.clone()), opened, unprotected.is_none());
         if let Some(error) = unprotected {
             return Err(self.noted(key, error));
@@ -959,17 +1135,14 @@ impl BrokerAdapter for CtraderBroker {
             "positionId": numeric,
             "volume": volume_of(part.lots, info.lot_size)?,
         });
-        let answer = match self.write_request(
-            payload::CLOSE_POSITION,
-            body,
-            Expect::position(numeric),
-        ) {
-            Ok(answer) => answer,
-            Err(error) => {
-                self.finish_op(&op, Some(&error));
-                return Err(self.noted(&op, error));
-            }
-        };
+        let answer =
+            match self.write_request(payload::CLOSE_POSITION, body, Expect::position(numeric)) {
+                Ok(answer) => answer,
+                Err(error) => {
+                    self.finish_op(&op, Some(&error));
+                    return Err(self.noted(&op, error));
+                }
+            };
         if let Err(error) = ensure_ok(&answer) {
             self.finish_op(&op, Some(&error));
             return Err(self.noted(&op, error));
@@ -1039,7 +1212,7 @@ impl BrokerAdapter for CtraderBroker {
             let mut session = self.connect().await?;
             let body = reconcile(&mut session)
                 .await
-                .map_err(|error| BrokerError::Rejected(error))?;
+                .map_err(BrokerError::Rejected)?;
             let trader = trader_of(&mut session).await;
             Ok((body, trader))
         });
@@ -1074,16 +1247,14 @@ impl BrokerAdapter for CtraderBroker {
     ) -> Result<(), BrokerError> {
         self.own(account)?;
         let key = client_order_id.trim().to_owned();
-        let intent = self
-            .unknown
-            .get(&key)
-            .cloned()
-            .ok_or_else(|| BrokerError::Rejected(format!("no unknown order with client id {key}")))?;
+        let intent = self.unknown.get(&key).cloned().ok_or_else(|| {
+            BrokerError::Rejected(format!("no unknown order with client id {key}"))
+        })?;
         let outcome = self.run(async {
             let mut session = self.connect().await?;
             let body = reconcile(&mut session)
                 .await
-                .map_err(|error| BrokerError::Rejected(error))?;
+                .map_err(BrokerError::Rejected)?;
             let trader = trader_of(&mut session).await;
             Ok((body, trader))
         });
@@ -1120,9 +1291,7 @@ impl BrokerAdapter for CtraderBroker {
                     .snapshot
                     .orders
                     .iter()
-                    .filter(|row| {
-                        row.status == OrderStatus::Unknown && row.idempotency_key != key
-                    })
+                    .filter(|row| row.status == OrderStatus::Unknown && row.idempotency_key != key)
                     .cloned()
                     .collect();
                 let fresh = snapshot_of(&body, &self.symbols, "ctrader:");
@@ -1152,13 +1321,37 @@ impl BrokerAdapter for CtraderBroker {
                 } else {
                     OrderStatus::Working
                 };
-                let adopted_position = position_id.as_ref().and_then(|id| {
+                let fresh_order = order_id.parse::<i64>().ok().and_then(|id| {
+                    fresh
+                        .orders
+                        .iter()
+                        .find(|order| order.id == id.to_string())
+                        .cloned()
+                });
+                let mut adopted_position = position_id.as_ref().and_then(|id| {
                     fresh
                         .positions
                         .iter()
                         .find(|position| &position.id == id)
                         .cloned()
                 });
+                // A netting account merges a second order into the existing
+                // symbol position, whose client id is the older order's. The
+                // filled order still names the fill; take the merged position
+                // as the adopted side.
+                if adopted_position.is_none() && status == OrderStatus::Filled {
+                    if let Some(order) = &fresh_order {
+                        adopted_position = fresh
+                            .positions
+                            .iter()
+                            .find(|position| {
+                                position.symbol == order.symbol
+                                    && position.side == order.side
+                                    && position.lots + 1e-9 >= order.lots
+                            })
+                            .cloned();
+                    }
+                }
                 self.snapshot = fresh;
                 for row in pending {
                     if !self.snapshot.orders.iter().any(|existing| {
@@ -1174,13 +1367,17 @@ impl BrokerAdapter for CtraderBroker {
                 self.unknown.remove(&key);
                 let filled_price = adopted_position.as_ref().map(|position| position.entry);
                 if let Some(position) = adopted_position.clone() {
+                    let (symbol, side, lots) = match &fresh_order {
+                        Some(order) => (order.symbol.clone(), order.side, order.lots),
+                        None => (position.symbol.clone(), position.side, position.lots),
+                    };
                     self.events.push(BrokerEvent::Filled {
                         order_id: order_id.clone(),
                         position_id: Some(position.id.clone()),
-                        symbol: position.symbol.clone(),
-                        side: position.side,
+                        symbol,
+                        side,
                         price: position.entry,
-                        lots: position.lots,
+                        lots,
                         commission: 0.0,
                         swap: 0.0,
                         costs_unknown: true,
@@ -1192,6 +1389,9 @@ impl BrokerAdapter for CtraderBroker {
                     status,
                     filled_price,
                 };
+                if let Err(error) = self.persist_seen(&key, &intent, &ack) {
+                    tracing::warn!(?error, key, "could not persist adopted order");
+                }
                 self.seen.insert(key, Seen { ack, intent });
                 Ok(())
             }
@@ -1202,9 +1402,12 @@ impl BrokerAdapter for CtraderBroker {
                     )));
                 }
                 self.unknown.remove(&key);
-                self.snapshot
-                    .orders
-                    .retain(|row| !(row.idempotency_key == key && row.status == OrderStatus::Unknown));
+                self.snapshot.orders.retain(|row| {
+                    !(row.idempotency_key == key && row.status == OrderStatus::Unknown)
+                });
+                if let Err(error) = self.delete_stored(&key) {
+                    tracing::warn!(?error, key, "could not clear not-delivered order");
+                }
                 Ok(())
             }
         }

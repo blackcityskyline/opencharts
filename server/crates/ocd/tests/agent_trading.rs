@@ -1062,7 +1062,6 @@ async fn the_kill_switch_stops_an_auto_agent() {
     assert!(rows >= 1, "the refusal is audited");
 }
 
-
 /// 72.2 reviewer: only the human owner may confirm past an unknown order.
 /// An agent token on `/api` and MCP `order_execute` cannot self-confirm, the
 /// owner's unconfirmed draft stays open, and `confirmUnknown` places it.
@@ -1079,7 +1078,11 @@ async fn an_agent_cannot_confirm_an_unknown_order_but_the_owner_can() {
 
     // Seed an unknown order in the account's paper book.
     let store = ocd::broker::BrokerStore::new(state.pool.clone());
-    let cell = state.paper().broker(&store, &account).await.expect("broker");
+    let cell = state
+        .paper()
+        .broker(&store, &account)
+        .await
+        .expect("broker");
     let snapshot = {
         let mut broker = cell.lock().await;
         broker.set_time(1_000);
@@ -1095,7 +1098,10 @@ async fn an_agent_cannot_confirm_an_unknown_order_but_the_owner_can() {
             take: Some(1.11),
         };
         let error = broker.place(&account, &intent, "pending-1");
-        assert!(matches!(error, Err(oc_core::broker::BrokerError::UnknownOutcome(_))));
+        assert!(matches!(
+            error,
+            Err(oc_core::broker::BrokerError::UnknownOutcome(_))
+        ));
         broker.clone()
     };
     store.save(&account, &snapshot).await.expect("save");
@@ -1150,7 +1156,13 @@ async fn an_agent_cannot_confirm_an_unknown_order_but_the_owner_can() {
         json!({ "maxOpenLots": 1.0 }),
     )
     .await;
-    let draft = tool(&state, &confirm_agent, "order_propose", order(&account, 0.1)).await;
+    let draft = tool(
+        &state,
+        &confirm_agent,
+        "order_propose",
+        order(&account, 0.1),
+    )
+    .await;
     assert!(!failed(&draft), "{draft}");
     let parsed: Value = serde_json::from_str(
         draft["result"]["content"][0]["text"]
@@ -1160,10 +1172,13 @@ async fn an_agent_cannot_confirm_an_unknown_order_but_the_owner_can() {
     .expect("draft json");
     let id = parsed["id"].as_str().expect("id").to_owned();
 
-    let (status, refused) =
-        resolve(&state, &session, &id, "confirm", &account, None).await;
+    let (status, refused) = resolve(&state, &session, &id, "confirm", &account, None).await;
     assert_eq!(status, StatusCode::CONFLICT, "{refused}");
-    assert_eq!(refused["error"]["code"], json!("unknown_order_pending"), "{refused}");
+    assert_eq!(
+        refused["error"]["code"],
+        json!("unknown_order_pending"),
+        "{refused}"
+    );
     let (draft_state, result): (String, Option<String>) =
         sqlx::query_as("SELECT state, result_json FROM order_drafts WHERE id = ?")
             .bind(&id)

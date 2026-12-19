@@ -71,6 +71,7 @@ pub const SYSTEM_TABLES: &[&str] = &[
     "spread_m1",
     "reconciliations",
     "broker_events",
+    "broker_unknown_orders",
 ];
 
 /// The owner row for `name`, created on first start, with every pre-account

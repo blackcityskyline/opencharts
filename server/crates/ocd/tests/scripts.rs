@@ -34,7 +34,9 @@ fn bearer_request(method: Method, uri: &str, body: Option<Value>, token: &str) -
     let mut request = request(method, uri, body, None);
     request.headers_mut().insert(
         header::AUTHORIZATION,
-        format!("Bearer {token}").parse().expect("authorization header"),
+        format!("Bearer {token}")
+            .parse()
+            .expect("authorization header"),
     );
     request
 }
@@ -693,7 +695,10 @@ async fn versions_saved_by_an_api_token_are_authored_by_the_agent() {
     assert_eq!(minted_response.status(), StatusCode::OK, "mint token");
     let minted = body_of(minted_response).await;
     let token = minted["token"].as_str().expect("token").to_owned();
-    let token_id = minted["tokenInfo"]["id"].as_str().expect("token id").to_owned();
+    let token_id = minted["tokenInfo"]["id"]
+        .as_str()
+        .expect("token id")
+        .to_owned();
     let expected_author = format!("agent:{token_id}");
 
     let created_response = call(

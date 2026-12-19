@@ -35,8 +35,7 @@ use crate::{
     audit,
     auth::{ApiError, AuthInfo},
     broker::BrokerStore,
-    ctrader,
-    paper, trading, AppState,
+    ctrader, paper, trading, AppState,
 };
 
 fn bad(message: impl Into<String>) -> ApiError {
@@ -288,16 +287,10 @@ pub(crate) fn broker_error(error: BrokerError) -> ApiError {
             "the broker does not support this action",
         ),
         BrokerError::Rejected(reason) => bad(reason),
-        BrokerError::ReadOnly(reason) => ApiError::new(
-            StatusCode::FORBIDDEN,
-            "live_read_only",
-            reason,
-        ),
-        BrokerError::Auth(reason) => ApiError::new(
-            StatusCode::FORBIDDEN,
-            "broker_auth",
-            reason,
-        ),
+        BrokerError::ReadOnly(reason) => {
+            ApiError::new(StatusCode::FORBIDDEN, "live_read_only", reason)
+        }
+        BrokerError::Auth(reason) => ApiError::new(StatusCode::FORBIDDEN, "broker_auth", reason),
         BrokerError::UnknownOutcome(reason) => ApiError::new(
             StatusCode::CONFLICT,
             "unknown_outcome",
@@ -381,9 +374,8 @@ async fn account_platform(state: &AppState, account: &str) -> Result<String, Api
         .fetch_optional(&state.pool)
         .await
         .map_err(ApiError::internal)?;
-    row.map(|(platform,)| platform).ok_or_else(|| {
-        ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such account")
-    })
+    row.map(|(platform,)| platform)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such account"))
 }
 
 fn capability_not_supported(message: &'static str) -> ApiError {
@@ -462,6 +454,10 @@ async fn open_ctrader(state: &AppState, account: &StoredAccount) -> Result<Adapt
         "ctrader:",
         &route,
         Some(save),
+        Some(crate::ctrader_broker::UnknownStore::new(
+            state.pool.clone(),
+            account.id.clone(),
+        )),
     )
     .await
     .map_err(broker_error)?;
@@ -611,6 +607,9 @@ pub async fn place(
         .unwrap_or_default()
         .to_owned();
 
+    if auth.and_then(AuthInfo::token_id).is_some() && body.confirm_unknown {
+        return Err(crate::agent_trade::human_confirmation_required());
+    }
     let value = match auth.and_then(AuthInfo::token_id) {
         // 51.6: an agent uses `/api` only in `auto` mode, with its caps. The
         // same gate runs for MCP `order_execute` before it reaches `submit`.
@@ -899,7 +898,7 @@ async fn submit_paper(
             ));
         }
     }
-    let conversion_ttl = crate::liveness::conversion_ttl(&state).await;
+    let conversion_ttl = crate::liveness::conversion_ttl(state).await;
     let (result, events, snapshot, breach, cost_used) = {
         let mut broker = cell.lock().await;
         // 70.20: a dead feed must not look fresh because no tick moved the
@@ -936,10 +935,10 @@ async fn submit_paper(
         // 70.16: the converter may not be in this book, so its live quote is
         // read from the tick bus before the fill and the mark.
         crate::paper::feed_conversions(
-            &state,
+            state,
             &mut broker,
             account,
-            &[symbol.clone()],
+            std::slice::from_ref(&symbol),
             conversion_ttl,
         );
         // 56.2: an account on a cost profile pays that profile's numbers for
@@ -1213,7 +1212,7 @@ pub async fn modify(
                 &state,
                 &mut broker,
                 &account,
-                &[symbol.clone()],
+                std::slice::from_ref(symbol),
                 conversion_ttl,
             );
         }
@@ -1379,7 +1378,7 @@ pub async fn close(
             &state,
             &mut broker,
             &account,
-            &[position.symbol.clone()],
+            std::slice::from_ref(&position.symbol),
             conversion_ttl,
         );
         let result = broker.close(
@@ -1525,14 +1524,7 @@ async fn modify_adapter(
     }
     if let Some(symbol) = &symbol {
         enforce(policy, symbol, body.lots.unwrap_or(0.0))?;
-        token_caps(
-            state,
-            auth,
-            account,
-            symbol,
-            body.lots.unwrap_or(0.0),
-        )
-        .await?;
+        token_caps(state, auth, account, symbol, body.lots.unwrap_or(0.0)).await?;
     }
     let user_id = crate::auth::acting_user(state, auth).await?;
     let lab = crate::lab::account(&state.pool, Some(user_id), account).await?;
@@ -1826,14 +1818,27 @@ async fn draft_for_owner(
     }
 }
 
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfirmDraftBody {
+    /// 72.2: the owner explicitly confirms a new order while an earlier one on
+    /// the same symbol has an unknown outcome. Agents and tokens cannot set it.
+    #[serde(default)]
+    pub confirm_unknown: bool,
+}
+
 pub async fn confirm_draft(
     State(state): State<AppState>,
     auth: Option<Extension<AuthInfo>>,
     headers: HeaderMap,
     Path(id): Path<String>,
+    payload: Option<Json<ConfirmDraftBody>>,
 ) -> Result<Json<Value>, ApiError> {
     let auth = auth.as_ref().map(|Extension(info)| info);
     draft_for_owner(&state, auth, &headers, &id).await?;
+    let confirm_unknown = payload
+        .map(|Json(body)| body.confirm_unknown)
+        .unwrap_or(false);
     Ok(Json(
         crate::agent_trade::owner_confirm(
             &state,
@@ -1841,6 +1846,7 @@ pub async fn confirm_draft(
             &id,
             &audit::actor(auth),
             "terminal",
+            confirm_unknown,
         )
         .await?,
     ))

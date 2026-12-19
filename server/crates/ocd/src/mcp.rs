@@ -656,6 +656,9 @@ async fn order_body(
     args: &Value,
     require_key: bool,
 ) -> Result<(String, crate::trading_api::PlaceBody), ApiError> {
+    if args.get("confirmUnknown").and_then(Value::as_bool) == Some(true) {
+        return Err(crate::agent_trade::human_confirmation_required());
+    }
     let account = required(args, "accountId")?.to_owned();
     if !crate::agents::account_visible(state, token, &account).await? {
         return Err(ApiError::new(
@@ -704,10 +707,7 @@ async fn order_body(
             stop: args.get("stop").and_then(Value::as_f64),
             take: args.get("take").and_then(Value::as_f64),
             plan: None,
-            confirm_unknown: args
-                .get("confirmUnknown")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
+            confirm_unknown: false,
         },
     ))
 }

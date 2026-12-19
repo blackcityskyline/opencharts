@@ -1921,7 +1921,9 @@ impl BrokerAdapter for PaperBroker {
             for (label, level) in levels {
                 if let Some(level) = level {
                     let Some(reference) = reference else {
-                        return Err(self.reject(&format!("modify:{id}"), "a working order has no price"));
+                        return Err(
+                            self.reject(&format!("modify:{id}"), "a working order has no price")
+                        );
                     };
                     if let Err(reason) = self.check_level(&symbol, side, reference, label, level) {
                         return Err(self.reject(&format!("modify:{id}"), reason));

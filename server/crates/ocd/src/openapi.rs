@@ -944,7 +944,7 @@ pub fn protected_routes() -> Vec<ApiRoute> {
             mount: || post(trading_api::confirm_draft),
             summary: "Confirm and place an agent's draft",
             query: &[],
-            body: false,
+            body: true,
             public: false,
         },
         ApiRoute {

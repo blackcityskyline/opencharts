@@ -41,7 +41,11 @@ fn limit_intent(
     }
 }
 
-fn find_position<B: BrokerAdapter>(broker: &B, account: &str, symbol: &str) -> Vec<oc_core::broker::Position> {
+fn find_position<B: BrokerAdapter>(
+    broker: &B,
+    account: &str,
+    symbol: &str,
+) -> Vec<oc_core::broker::Position> {
     broker
         .positions(account)
         .into_iter()
@@ -106,11 +110,7 @@ pub fn exercise<B: BrokerAdapter>(
     assert_eq!(broker.positions(&account), positions_before);
 
     // Reusing the key for another intent is refused, not a second order.
-    let mismatch = broker.place(
-        &account,
-        &market_intent(symbol, Side::Buy, 2.0),
-        "key-1",
-    );
+    let mismatch = broker.place(&account, &market_intent(symbol, Side::Buy, 2.0), "key-1");
     assert!(
         matches!(mismatch, Err(BrokerError::IdempotencyReuseMismatch)),
         "key reuse with another intent answered {mismatch:?}"
@@ -252,7 +252,10 @@ pub fn exercise<B: BrokerAdapter>(
             },
         );
         assert!(
-            matches!(refused, Err(BrokerError::NotSupported | BrokerError::Rejected(_))),
+            matches!(
+                refused,
+                Err(BrokerError::NotSupported | BrokerError::Rejected(_))
+            ),
             "a partial close on a broker without it answered {refused:?}"
         );
         let still = broker
@@ -358,10 +361,9 @@ pub fn exercise<B: BrokerAdapter>(
     broker
         .resolve_unknown(&account, "unknown-1", UnknownResolution::NotDelivered)
         .expect("resolve the unknown order");
-    assert!(broker
-        .orders(&account)
-        .iter()
-        .all(|order| !(order.idempotency_key == "unknown-1" && order.status == OrderStatus::Unknown)));
+    assert!(broker.orders(&account).iter().all(
+        |order| !(order.idempotency_key == "unknown-1" && order.status == OrderStatus::Unknown)
+    ));
     let placed_again = broker
         .place(
             &account,
@@ -386,7 +388,10 @@ pub fn exercise<B: BrokerAdapter>(
         &market_intent(symbol, Side::Buy, 0.25),
         "unknown-2",
     );
-    assert!(matches!(unknown, Err(BrokerError::UnknownOutcome(_))), "{unknown:?}");
+    assert!(
+        matches!(unknown, Err(BrokerError::UnknownOutcome(_))),
+        "{unknown:?}"
+    );
     broker
         .orders(&account)
         .into_iter()
@@ -399,7 +404,8 @@ pub fn exercise<B: BrokerAdapter>(
         broker
             .orders(&account)
             .iter()
-            .all(|order| !(order.idempotency_key == "unknown-2" && order.status == OrderStatus::Unknown)),
+            .all(|order| !(order.idempotency_key == "unknown-2"
+                && order.status == OrderStatus::Unknown)),
         "the adopted order is no longer unknown"
     );
     let lots_after: f64 = broker.positions(&account).iter().map(|row| row.lots).sum();
@@ -409,7 +415,9 @@ pub fn exercise<B: BrokerAdapter>(
     );
     let events = broker.events();
     assert!(
-        events.iter().any(|event| matches!(event, BrokerEvent::Filled { .. })),
+        events
+            .iter()
+            .any(|event| matches!(event, BrokerEvent::Filled { .. })),
         "adopting a filled order emits its fill: {events:?}"
     );
     let replay = broker
@@ -421,5 +429,8 @@ pub fn exercise<B: BrokerAdapter>(
         .expect("the adopted key replays its answer");
     assert_eq!(replay.status, OrderStatus::Filled);
     let lots_replayed: f64 = broker.positions(&account).iter().map(|row| row.lots).sum();
-    assert!((lots_replayed - lots_after).abs() < 1e-9, "a replay placed another order");
+    assert!(
+        (lots_replayed - lots_after).abs() < 1e-9,
+        "a replay placed another order"
+    );
 }

@@ -517,7 +517,6 @@ async fn adopting_a_position_the_ledger_already_closed_is_refused() {
     assert_eq!(trades.0, 1, "a second trade was written");
 }
 
-
 /// 72.2 reviewer: `ignore` cannot close an unknown order. The trader must
 /// adopt or close it as not delivered; the refusal leaves the row open.
 #[tokio::test]

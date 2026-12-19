@@ -250,13 +250,25 @@ pub async fn scan(state: &AppState) -> Result<usize, ApiError> {
                     continue;
                 }
             };
+            // 72.2: refresh the adapter before comparing. A failed refresh
+            // leaves this account's existing rows, including unresolved unknown
+            // orders, untouched; deleting them on a stale snapshot would hide
+            // an order that may still be live.
             match crate::trading_api::adapter_call(&entry, |entry| {
                 let venue = entry.venue_account.clone();
-                (entry.adapter.positions(&venue), entry.adapter.orders(&venue))
+                entry.adapter.sync(&venue)?;
+                Ok::<_, oc_core::broker::BrokerError>((
+                    entry.adapter.positions(&venue),
+                    entry.adapter.orders(&venue),
+                ))
             })
             .await
             {
-                Ok(read) => read,
+                Ok(Ok(read)) => read,
+                Ok(Err(error)) => {
+                    tracing::warn!(?error, account = %account, "57.2: adapter refresh failed");
+                    continue;
+                }
                 Err(error) => {
                     tracing::warn!(?error, account = %account, "57.2: no readable adapter");
                     continue;
@@ -492,6 +504,13 @@ async fn resolve_inner(
         }
     }
     let choice = body.choice.trim().to_ascii_lowercase();
+    if choice == "ignore" && row.kind == UNKNOWN_ORDER {
+        return Err(ApiError::new(
+            axum::http::StatusCode::BAD_REQUEST,
+            "bad_choice",
+            "an unknown order must be adopted or closed as not delivered",
+        ));
+    }
     match choice.as_str() {
         "ignore" => {}
         "adopt" if row.kind == POSITION_NOT_IN_LEDGER => adopt(state, account, &row).await?,
@@ -521,16 +540,16 @@ async fn resolve_inner(
             } else {
                 let entry = crate::trading_api::ensure_adapter(state, account).await?;
                 let subject = row.subject.clone();
-                let (result, events, balance) = crate::trading_api::adapter_call(&entry, move |entry| {
-                    let venue = entry.venue_account.clone();
-                    let result = entry.adapter.cancel(&venue, &subject);
-                    let events = entry.adapter.events();
-                    let balance = entry.adapter.balance(&venue);
-                    (result, events, balance)
-                })
-                .await?;
-                crate::trading_api::deliver_adapter(state, account, &entry, &events, balance)
-                    .await;
+                let (result, events, balance) =
+                    crate::trading_api::adapter_call(&entry, move |entry| {
+                        let venue = entry.venue_account.clone();
+                        let result = entry.adapter.cancel(&venue, &subject);
+                        let events = entry.adapter.events();
+                        let balance = entry.adapter.balance(&venue);
+                        (result, events, balance)
+                    })
+                    .await?;
+                crate::trading_api::deliver_adapter(state, account, &entry, &events, balance).await;
                 result.map_err(crate::trading_api::broker_error)?;
             }
         }

@@ -93,6 +93,13 @@ fn refuse(code: &'static str, message: impl Into<String>) -> ApiError {
     ApiError::new(StatusCode::FORBIDDEN, code, message)
 }
 
+pub(crate) fn human_confirmation_required() -> ApiError {
+    refuse(
+        "human_confirmation_required",
+        "confirming past an unknown order requires a human owner",
+    )
+}
+
 /// Refuse with the reason the caller can act on: its own mode, a cap, the
 /// kill switch, or a live account that may not run alone.
 pub(crate) async fn guard(
@@ -183,22 +190,24 @@ pub(crate) async fn guard_caps(
     }
     if let Some(cap) = policy.max_open_lots {
         // 51.7/72.1: a venue adapter's working orders live outside the paper
-        // broker, so this path cannot measure its exposure. Refuse in every
-        // mode rather than read 0 and let an agent or owner stack past the cap.
-        // This also rejects `max_open_lots` on a cTrader demo account, including
-        // `auto`: cTrader accounts are never paper, so `auto` is refused before
-        // reaching here unless caps are absent.
+        // broker, so this path cannot measure its exposure. Refuse execution in
+        // every mode rather than read 0 and let an agent or owner stack past
+        // the cap. `propose` only writes a draft, so it can still be written;
+        // confirming or executing it is refused below.
         if !crate::trading_api::simulated(state, &platform, account, secret_id.as_deref()).await? {
-            return Err(refuse(
-                "max_open_lots",
-                format!(
-                    "the agent's cap is {cap} lots open and a venue adapter's exposure cannot be measured here"
-                ),
-            ));
-        }
-        let open = open_lots(state, account).await?;
-        if let Some(reason) = policy.open_lots_breach(open, lots) {
-            return Err(refuse("max_open_lots", reason));
+            if needed != "propose" {
+                return Err(refuse(
+                    "max_open_lots",
+                    format!(
+                        "the agent's cap is {cap} lots open and a venue adapter's exposure cannot be measured here"
+                    ),
+                ));
+            }
+        } else {
+            let open = open_lots(state, account).await?;
+            if let Some(reason) = policy.open_lots_breach(open, lots) {
+                return Err(refuse("max_open_lots", reason));
+            }
         }
     }
     if policy.max_orders_per_hour.is_some() {
@@ -549,6 +558,9 @@ pub(crate) async fn execute_direct(
     body: PlaceBody,
     policy: &Policy,
 ) -> Result<Value, ApiError> {
+    if body.confirm_unknown {
+        return Err(human_confirmation_required());
+    }
     // The caps check and the placement it authorises share one lock, so two
     // parallel calls cannot both fit the last open-lot slot.
     let _slot = ORDERS.lock().await;
@@ -632,13 +644,28 @@ async fn execute_draft(
         }
         Err(error) => {
             let (code, message, _) = error.parts();
-            let result = json!({ "error": { "code": code, "message": message } }).to_string();
-            sqlx::query("UPDATE order_drafts SET state = 'failed', result_json = ? WHERE id = ?")
+            if code == "unknown_order_pending" {
+                // The draft was not executed: leave it open for the owner to
+                // confirm explicitly once the unknown order is settled.
+                sqlx::query(
+                    "UPDATE order_drafts SET state = 'open', result_json = NULL \
+                     WHERE id = ? AND state = 'executed'",
+                )
+                .bind(id)
+                .execute(&state.pool)
+                .await
+                .map_err(ApiError::internal)?;
+            } else {
+                let result = json!({ "error": { "code": code, "message": message } }).to_string();
+                sqlx::query(
+                    "UPDATE order_drafts SET state = 'failed', result_json = ? WHERE id = ?",
+                )
                 .bind(result)
                 .bind(id)
                 .execute(&state.pool)
                 .await
                 .map_err(ApiError::internal)?;
+            }
         }
     }
     let value = placed?;
@@ -848,6 +875,7 @@ pub(crate) async fn owner_confirm(
     id: &str,
     actor: &str,
     channel: &str,
+    confirm_unknown: bool,
 ) -> Result<Value, ApiError> {
     sweep(state).await?;
     let Some(draft) = draft_of(state, user_id, id).await? else {
@@ -887,7 +915,7 @@ pub(crate) async fn owner_confirm(
         stop: draft.stop,
         take: draft.take,
         plan: None,
-        confirm_unknown: false,
+        confirm_unknown,
     };
     let _slot = ORDERS.lock().await;
     guard_owner(state, &token, &draft.account, &policy, &body).await?;
@@ -986,7 +1014,7 @@ pub(crate) async fn callback(state: &AppState, data: &str) -> String {
             return "Could not confirm the draft".to_owned();
         }
     }
-    match owner_confirm(state, None, id, "owner", "telegram").await {
+    match owner_confirm(state, None, id, "owner", "telegram", false).await {
         Ok(_) => "Confirmed and placed".to_owned(),
         Err(error) => {
             tracing::warn!("telegram confirm {id}: {}", error.parts().1);

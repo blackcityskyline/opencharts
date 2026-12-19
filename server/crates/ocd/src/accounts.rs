@@ -968,7 +968,10 @@ pub async fn patch(
     }
     let label = body.label.unwrap_or(current.label);
     let platform = current.platform;
-    let mode_changed = body.mode.as_deref().is_some_and(|mode| mode != current.mode);
+    let mode_changed = body
+        .mode
+        .as_deref()
+        .is_some_and(|mode| mode != current.mode);
     let mode = body.mode.unwrap_or(current.mode);
     let trading_enabled = body.trading_enabled.unwrap_or(current.trading_enabled);
     validate(&label, &platform, &mode)?;

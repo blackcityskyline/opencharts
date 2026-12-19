@@ -693,7 +693,7 @@ async fn a_cross_pair_is_refused_without_its_converter_and_valued_with_it() {
         .as_f64()
         .expect("equity");
     // 2 ticks x $10 x 0.1 lot = GBP 2; at 1.2501 that is USD 2.5002.
-    assert!((equity - 9_997.4998).abs() < 1e-6, "{equity}");
+    assert!((equity - 9_997.499_8).abs() < 1e-6, "{equity}");
 }
 
 /// 70.16: leverage is an account setting. Unset means margin is not modelled;
@@ -1201,7 +1201,6 @@ async fn modify_refuses_a_wrong_side_stop_and_an_off_grid_price() {
     assert!(message.contains("tick"), "{message}");
 }
 
-
 /// 72.1: an adapter that cannot modify protection or close a part says so by
 /// a named error; the routes never call the adapter for a capability it lacks.
 struct NoParts {
@@ -1267,8 +1266,7 @@ impl oc_core::broker::BrokerAdapter for NoParts {
         _: &str,
         _: &oc_core::broker::OrderPatch,
     ) -> Result<(), oc_core::broker::BrokerError> {
-        self.calls
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Err(oc_core::broker::BrokerError::NotSupported)
     }
     fn cancel(&mut self, _: &str, _: &str) -> Result<(), oc_core::broker::BrokerError> {
@@ -1279,8 +1277,7 @@ impl oc_core::broker::BrokerAdapter for NoParts {
         _: &str,
         _: &oc_core::broker::PartClose,
     ) -> Result<(), oc_core::broker::BrokerError> {
-        self.calls
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Err(oc_core::broker::BrokerError::NotSupported)
     }
     fn events(&mut self) -> Vec<oc_core::broker::BrokerEvent> {
@@ -1334,39 +1331,80 @@ async fn a_missing_capability_answers_a_named_error_before_the_adapter() {
         req
     };
 
-    let modify = call(&state, call_with(Method::PATCH, "/api/trading/orders/p1", json!({"stop": 1.08}))).await;
+    let modify = call(
+        &state,
+        call_with(
+            Method::PATCH,
+            "/api/trading/orders/p1",
+            json!({"stop": 1.08}),
+        ),
+    )
+    .await;
     let status = modify.status();
     let payload = body(modify).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}");
-    assert_eq!(payload["error"]["code"], "capability_not_supported", "{payload}");
+    assert_eq!(
+        payload["error"]["code"], "capability_not_supported",
+        "{payload}"
+    );
 
-    let close = call(&state, call_with(Method::POST, "/api/trading/positions/p1/close", json!({"lots": 0.5}))).await;
+    let close = call(
+        &state,
+        call_with(
+            Method::POST,
+            "/api/trading/positions/p1/close",
+            json!({"lots": 0.5}),
+        ),
+    )
+    .await;
     let status = close.status();
     let payload = body(close).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}");
-    assert_eq!(payload["error"]["code"], "capability_not_supported", "{payload}");
+    assert_eq!(
+        payload["error"]["code"], "capability_not_supported",
+        "{payload}"
+    );
     assert_eq!(calls.load(Ordering::SeqCst), 0, "the adapter was called");
 
     // 72.1 reviewer: modify_sl_tp=false refuses only stop/take changes, not a
     // price or lots amend; that reaches the adapter (which here says no).
     let price_only = call(
         &state,
-        call_with(Method::PATCH, "/api/trading/orders/p1", json!({"price": 1.11})),
+        call_with(
+            Method::PATCH,
+            "/api/trading/orders/p1",
+            json!({"price": 1.11}),
+        ),
     )
     .await;
     let payload = body(price_only).await;
-    assert_eq!(payload["error"]["code"], "capability_not_supported", "{payload}");
-    assert_eq!(calls.load(Ordering::SeqCst), 1, "price-only modify was blocked");
+    assert_eq!(
+        payload["error"]["code"], "capability_not_supported",
+        "{payload}"
+    );
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "price-only modify was blocked"
+    );
 
     // Invalid amounts are refused before the adapter.
     let zero_close = call(
         &state,
-        call_with(Method::POST, "/api/trading/positions/p1/close", json!({"lots": 0.0})),
+        call_with(
+            Method::POST,
+            "/api/trading/positions/p1/close",
+            json!({"lots": 0.0}),
+        ),
     )
     .await;
     let status = zero_close.status();
     let payload = body(zero_close).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}");
     assert_eq!(payload["error"]["code"], "bad_request", "{payload}");
-    assert_eq!(calls.load(Ordering::SeqCst), 1, "invalid close reached the adapter");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "invalid close reached the adapter"
+    );
 }
