@@ -36,7 +36,7 @@ use oc_core::{
         ModifyParams, PlaceParams, PlaceResult, Request, SnapshotParams, SnapshotResult,
         SymbolsResult, PROTOCOL_VERSION,
     },
-    journal::SymbolSpec,
+    journal::{FillKind, SymbolSpec},
 };
 
 use crate::{
@@ -137,6 +137,7 @@ pub struct GatewayBroker {
     credentials: GatewayCredentials,
     route: Route,
     deals_since: i64,
+    delivered_deals: HashSet<String>,
 }
 
 impl Drop for GatewayBroker {
@@ -565,6 +566,7 @@ impl GatewayBroker {
             credentials: credentials.clone(),
             route: route.clone(),
             deals_since: 0,
+            delivered_deals: HashSet::new(),
         };
         if let Some(store) = &broker.unknown_store {
             let rows: Vec<(String, String, String, Option<String>, i64)> = sqlx::query_as(
@@ -843,6 +845,56 @@ impl GatewayBroker {
             swap_fallback: false,
             costs_unknown: raw.commission.is_none() || raw.swap.is_none(),
         })
+    }
+
+    /// Queue one event per deal not delivered before, oldest first. The
+    /// caller advances the cursor only after this returns.
+    fn queue_deal_events(&mut self, deals: &[GatewayDeal]) {
+        let mut ordered: Vec<&GatewayDeal> = deals
+            .iter()
+            .filter(|deal| !self.delivered_deals.contains(&deal.id))
+            .collect();
+        ordered.sort_by_key(|deal| deal.ts);
+        for deal in ordered {
+            let Ok(kind) = fill_kind(&deal.kind) else {
+                continue;
+            };
+            let event = match kind {
+                FillKind::Entry | FillKind::Add => BrokerEvent::Filled {
+                    order_id: deal
+                        .order_id
+                        .clone()
+                        .or_else(|| deal.client_id.clone())
+                        .unwrap_or_else(|| deal.id.clone()),
+                    position_id: Some(deal.position_id.clone()),
+                    symbol: deal.symbol.clone(),
+                    side: deal.side,
+                    price: deal.price,
+                    lots: deal.lots,
+                    commission: deal.commission.unwrap_or(0.0),
+                    swap: deal.swap.unwrap_or(0.0),
+                    costs_unknown: deal.commission.is_none() || deal.swap.is_none(),
+                    ts: deal.ts,
+                },
+                FillKind::Partial | FillKind::Exit => BrokerEvent::Closed {
+                    position_id: deal.position_id.clone(),
+                    price: deal.price,
+                    lots: deal.lots,
+                    reason: if kind == FillKind::Partial {
+                        CloseReason::Partial
+                    } else {
+                        CloseReason::Full
+                    },
+                    gross: deal.gross,
+                    commission: deal.commission.unwrap_or(0.0),
+                    swap: deal.swap.unwrap_or(0.0),
+                    costs_unknown: deal.commission.is_none() || deal.swap.is_none(),
+                    ts: deal.ts,
+                },
+            };
+            self.delivered_deals.insert(deal.id.clone());
+            self.events.push(event);
+        }
     }
 
     fn replace_snapshot(&mut self, fresh: SnapshotResult, keep: impl Fn(&Order) -> bool) {
@@ -1767,6 +1819,7 @@ impl BrokerAdapter for GatewayBroker {
         for row in &deals.deals {
             self.specs.check_deal(row)?;
         }
+        self.queue_deal_events(&deals.deals);
         if let Some(latest) = deals.deals.iter().map(|deal| deal.ts).max() {
             self.deals_since = self.deals_since.max(latest);
         }
@@ -1811,9 +1864,6 @@ impl BrokerAdapter for GatewayBroker {
         for row in &deals.deals {
             self.specs.check_deal(row)?;
         }
-        if let Some(latest) = deals.deals.iter().map(|deal| deal.ts).max() {
-            self.deals_since = self.deals_since.max(latest);
-        }
         let order_match = fresh
             .orders
             .iter()
@@ -1822,13 +1872,14 @@ impl BrokerAdapter for GatewayBroker {
         let order_match_id = order_match.as_ref().map(|row| row.id.clone());
         let key_deals: Vec<GatewayDeal> = deals
             .deals
-            .into_iter()
+            .iter()
             .filter(|row| {
                 row.client_id.as_deref() == Some(key.as_str())
                     || (row.client_id.is_none()
                         && row.order_id.is_some()
                         && row.order_id == order_match_id)
             })
+            .cloned()
             .collect();
         match resolution {
             UnknownResolution::Adopted => {
@@ -1884,22 +1935,7 @@ impl BrokerAdapter for GatewayBroker {
                     .filter(|row| matches!(row.kind.as_str(), "entry" | "add"))
                     .collect();
                 let mut events = Vec::new();
-                if !opening.is_empty() {
-                    for deal in &opening {
-                        events.push(BrokerEvent::Filled {
-                            order_id: order_id.clone(),
-                            position_id: Some(deal.position_id.clone()),
-                            symbol: deal.symbol.clone(),
-                            side: deal.side,
-                            price: deal.price,
-                            lots: deal.lots,
-                            commission: deal.commission.unwrap_or(0.0),
-                            swap: deal.swap.unwrap_or(0.0),
-                            costs_unknown: deal.commission.is_none() || deal.swap.is_none(),
-                            ts: deal.ts,
-                        });
-                    }
-                } else if status == OrderStatus::Filled {
+                if opening.is_empty() && status == OrderStatus::Filled {
                     if let Some(position) = adopted_position.clone() {
                         let (symbol, side, lots) = match &order_match {
                             Some(order) => (order.symbol.clone(), order.side, order.lots),
@@ -1932,11 +1968,15 @@ impl BrokerAdapter for GatewayBroker {
                         })
                         .unwrap_or_default()
                 });
+                self.queue_deal_events(&deals.deals);
+                if let Some(latest) = deals.deals.iter().map(|deal| deal.ts).max() {
+                    self.deals_since = self.deals_since.max(latest);
+                }
+                self.events.extend(events);
                 self.replace_snapshot(fresh, |row| {
                     row.status == OrderStatus::Unknown && row.idempotency_key != key
                 });
                 self.unknown.remove(&key);
-                self.events.extend(events);
                 let ack = PlaceAck {
                     order_id,
                     status,
@@ -1965,6 +2005,10 @@ impl BrokerAdapter for GatewayBroker {
                     return Err(BrokerError::Rejected(format!(
                         "the gateway may hold client id {key}; adopt it instead"
                     )));
+                }
+                self.queue_deal_events(&deals.deals);
+                if let Some(latest) = deals.deals.iter().map(|deal| deal.ts).max() {
+                    self.deals_since = self.deals_since.max(latest);
                 }
                 self.replace_snapshot(fresh, |row| {
                     row.status == OrderStatus::Unknown && row.idempotency_key != key

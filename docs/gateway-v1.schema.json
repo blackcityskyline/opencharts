@@ -1156,6 +1156,7 @@
     "deal": {
       "type": "object",
       "required": [
+        "id",
         "position_id",
         "symbol",
         "side",
@@ -1165,6 +1166,10 @@
         "ts"
       ],
       "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
         "client_id": {
           "oneOf": [
             {

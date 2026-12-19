@@ -295,6 +295,7 @@ pub struct DealsParams {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GatewayDeal {
+    pub id: String,
     #[serde(default)]
     pub client_id: Option<String>,
     #[serde(default)]
@@ -699,6 +700,10 @@ impl GatewaySpecs {
     }
 
     pub fn check_deal(&self, deal: &GatewayDeal) -> Result<(), BrokerError> {
+        if deal.id.trim().is_empty() {
+            return Err(bad("the gateway sent a deal without an id"));
+        }
+        fill_kind(&deal.kind)?;
         self.price(&deal.symbol, deal.price)?;
         self.lots(&deal.symbol, deal.lots)?;
         self.check_cost("commission", deal.commission)?;
