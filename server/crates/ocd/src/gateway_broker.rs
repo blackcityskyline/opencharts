@@ -63,6 +63,60 @@ impl std::fmt::Debug for GatewayCredentials {
     }
 }
 
+/// 70.27 (4): the hello carries the gateway token, so plaintext `ws://` is
+/// allowed only to loopback or a network the owner listed in `OCD_OPEN_NETS`
+/// (ZeroTier and other private ranges), and a URL with embedded credentials is
+/// never accepted. The messages never echo the URL or its token.
+pub(crate) fn validate_gateway_url(
+    url: &str,
+    allowed_nets: &str,
+) -> Result<(), (&'static str, &'static str)> {
+    let parsed = reqwest::Url::parse(url)
+        .map_err(|_| ("invalid_gateway_url", "the gateway URL could not be parsed"))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err((
+            "gateway_url_credentials",
+            "the gateway URL must not contain credentials",
+        ));
+    }
+    match parsed.scheme() {
+        "wss" => Ok(()),
+        "ws" => {
+            let host = parsed.host_str().unwrap_or_default();
+            let ip = host
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<std::net::IpAddr>()
+                .ok()
+                .map(|ip| match ip {
+                    std::net::IpAddr::V6(v6) => v6
+                        .to_ipv4_mapped()
+                        .map(std::net::IpAddr::V4)
+                        .unwrap_or(std::net::IpAddr::V6(v6)),
+                    v4 => v4,
+                })
+                .or_else(|| {
+                    host.eq_ignore_ascii_case("localhost")
+                        .then_some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+                });
+            let allowed = ip
+                .is_some_and(|ip| ip.is_loopback() || crate::auth::nets_contain(allowed_nets, ip));
+            if allowed {
+                Ok(())
+            } else {
+                Err((
+                    "insecure_gateway_url",
+                    "ws:// is allowed only to loopback or a private network in OCD_OPEN_NETS; use wss://",
+                ))
+            }
+        }
+        _ => Err((
+            "invalid_gateway_url",
+            "the gateway URL must use wss:// or ws://",
+        )),
+    }
+}
+
 impl GatewayCredentials {
     pub fn from_fields(fields: &Map<String, Value>) -> Result<Self, String> {
         for key in fields.keys() {
@@ -527,6 +581,21 @@ impl GatewayBroker {
         label: &str,
         unknown_store: Option<UnknownStore>,
     ) -> Result<Self, BrokerError> {
+        Self::open_with_nets(credentials, route, timeout, label, unknown_store, "").await
+    }
+
+    /// The same open with the owner's trusted plaintext networks
+    /// (`OCD_OPEN_NETS`); loopback is always allowed for `ws://`.
+    pub async fn open_with_nets(
+        credentials: &GatewayCredentials,
+        route: &Route,
+        timeout: Duration,
+        label: &str,
+        unknown_store: Option<UnknownStore>,
+        allowed_nets: &str,
+    ) -> Result<Self, BrokerError> {
+        validate_gateway_url(&credentials.url, allowed_nets)
+            .map_err(|(code, message)| BrokerError::Rejected(format!("{code}: {message}")))?;
         let handle = tokio::runtime::Handle::try_current().map_err(|_| {
             BrokerError::Rejected("the gateway order adapter needs a runtime".to_owned())
         })?;

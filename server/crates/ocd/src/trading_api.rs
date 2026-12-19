@@ -493,7 +493,7 @@ async fn open_gateway(state: &AppState, account: &StoredAccount) -> Result<Adapt
     let credentials =
         crate::gateway_broker::GatewayCredentials::from_fields(&fields).map_err(bad)?;
     let route = crate::net::route(state, Some(&account.id)).await;
-    let broker = crate::gateway_broker::GatewayBroker::open(
+    let broker = crate::gateway_broker::GatewayBroker::open_with_nets(
         &credentials,
         &route,
         GATEWAY_TIMEOUT,
@@ -502,6 +502,7 @@ async fn open_gateway(state: &AppState, account: &StoredAccount) -> Result<Adapt
             state.pool.clone(),
             account.id.clone(),
         )),
+        &state.open_nets,
     )
     .await
     .map_err(broker_error)?;

@@ -560,7 +560,12 @@ fn paper_broker(
 /// object is validated: for cTrader it must parse as a credential and agree
 /// with the account's mode, so the stored environment and the card cannot
 /// disagree.
-fn credential_text(platform: &str, mode: &str, credential: &Value) -> Result<String, ApiError> {
+fn credential_text(
+    platform: &str,
+    mode: &str,
+    credential: &Value,
+    gateway_nets: &str,
+) -> Result<String, ApiError> {
     if platform == "mt5" {
         if mode != "demo" && mode != "live" {
             return Err(bad("an mt5 account's mode must be demo or live"));
@@ -575,6 +580,11 @@ fn credential_text(platform: &str, mode: &str, credential: &Value) -> Result<Str
         };
         let credentials =
             crate::gateway_broker::GatewayCredentials::from_fields(fields).map_err(bad)?;
+        crate::gateway_broker::validate_gateway_url(&credentials.url, gateway_nets).map_err(
+            |(code, message)| {
+                ApiError::new(StatusCode::BAD_REQUEST, code, format!("{code}: {message}"))
+            },
+        )?;
         return serde_json::to_string(&credentials)
             .map_err(|error| bad(format!("could not encode gateway credential: {error}")));
     }
@@ -849,7 +859,12 @@ pub async fn create(
             let store = state
                 .secrets()
                 .ok_or_else(|| bad("the secret store is not configured (OCD_MASTER_KEY_FILE)"))?;
-            let text = credential_text(body.platform.trim(), &body.mode, credential)?;
+            let text = credential_text(
+                body.platform.trim(),
+                &body.mode,
+                credential,
+                &state.open_nets,
+            )?;
             Some(
                 store
                     .put(Some(user_id), &text)
@@ -1049,7 +1064,7 @@ pub async fn patch(
         let store = state
             .secrets()
             .ok_or_else(|| bad("the secret store is not configured (OCD_MASTER_KEY_FILE)"))?;
-        let text = credential_text(&platform, &mode, credential)?;
+        let text = credential_text(&platform, &mode, credential, &state.open_nets)?;
         let fresh = store
             .put(Some(user_id), &text)
             .await
@@ -1397,12 +1412,13 @@ async fn gateway_test(
     let credentials =
         crate::gateway_broker::GatewayCredentials::from_fields(&fields).map_err(bad)?;
     let route = crate::net::route(&state, Some(&account.id)).await;
-    let outcome = match crate::gateway_broker::GatewayBroker::open(
+    let outcome = match crate::gateway_broker::GatewayBroker::open_with_nets(
         &credentials,
         &route,
         std::time::Duration::from_secs(10),
         &account.mode,
         None,
+        &state.open_nets,
     )
     .await
     {
