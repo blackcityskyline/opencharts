@@ -243,8 +243,8 @@ connection, built on the same handshake:
 | 2111 | `ProtoOAClosePositionReq` | `ctidTraderAccountId`, `positionId`, `volume` |
 | 2126 | `ProtoOAExecutionEvent` | receive: `executionType`, `order`, `position`, `deal`, `isServerEvent`, `errorCode`, `depositWithdraw` |
 | 2132 | `ProtoOAOrderErrorEvent` | receive: `errorCode`, `description`, `orderId`, `positionId` |
-| 2133 | `ProtoOADealListReq` | `ctidTraderAccountId` (unknown-order resolution looks for the key in `deal.label`) |
-| 2134 | `ProtoOADealListRes` | receive: `deal`, `hasMore` |
+| 2133 | `ProtoOADealListReq` | `ctidTraderAccountId`, `fromTimestamp` (0), `toTimestamp` (max), `maxRows` (1000) for unknown-order resolution |
+| 2134 | `ProtoOADealListRes` | receive: `deal`, `hasMore`; `hasMore` true refuses resolution as incomplete history |
 
 Differences from everything above:
 
@@ -279,11 +279,20 @@ Differences from everything above:
   intent with the key: the same order answers the first ack, a different order
   under the same key is refused as a reuse mismatch. The same key goes in
   `2106.label`, because `ProtoOADeal` has no `clientOrderId` and copies the
-  order's label; resolving an unknown order reads deal history (`2133`) first,
-  so a fill that opened and closed before reconcile is not closed as not
-  delivered. If deal history cannot be read the order stays unknown and the
-  refusal names the history. Closing it as not delivered refreshes the
-  snapshot and balance. The adapter's table otherwise dies with the process.
+  order's label; resolving an unknown order reconciles (`2124`) first and then
+  reads deal history (`2133`), so a fill that opened and closed before
+  reconcile is not closed as not delivered. Resolution requires **complete**
+  deal history in one page (at most 1000 rows): `hasMore: true`, a malformed
+  response, a missing/invalid `dealStatus` or an unknown trade side refuses
+  and keeps the order unknown; the refusal names the history. A deal status
+  of 2 or 3 (filled/partially filled) may be adopted; 4–7 is adopted as
+  rejected. Adoption of a filled order synthesizes the journal's `Filled` and
+  `Closed` events from the opening deal's commission and the closing deal's
+  `closePositionDetail` (entry price, gross, commission, swap); missing cost
+  fields mark the fill `costs_unknown`. The balance refresh is strict: a
+  failed `2121` refuses resolution and keeps the unknown order. Closing it as
+  not delivered refreshes the snapshot and balance. The adapter's table
+  otherwise dies with the process.
 - The token needs the **trade** permission scope: a view-only token gets
   `2150.permissionScope = SCOPE_VIEW` and every order is refused. The feed and
   the order adapter share **one** token, so the trade scope cannot be confined

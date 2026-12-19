@@ -65,6 +65,14 @@ pub mod proto {
 
     /// `ProtoOAAccountType.NETTED`; `HEDGED` is the proto's default (0).
     pub const NETTED: i64 = 1;
+
+    /// `ProtoOADealStatus`.
+    pub const DEAL_FILLED: i64 = 2;
+    pub const DEAL_PARTIALLY_FILLED: i64 = 3;
+    pub const DEAL_REJECTED: i64 = 4;
+    pub const DEAL_INTERNALLY_REJECTED: i64 = 5;
+    pub const DEAL_ERROR: i64 = 6;
+    pub const DEAL_MISSED: i64 = 7;
 }
 
 /// One row of `2125`: what the venue said it held at the handshake.
@@ -696,6 +704,167 @@ impl CtraderBroker {
     }
 }
 
+impl CtraderBroker {
+    /// 70.24 (5): turn matched opening and closing deals into journal events.
+    /// The opening deal carries the entry commission, the closing deal's
+    /// `closePositionDetail` the exit gross, commission and swap.
+    fn deal_events(
+        &self,
+        opening: &[&Value],
+        closing: &[&Value],
+    ) -> Result<Vec<BrokerEvent>, BrokerError> {
+        let mut opening_sorted = opening.to_vec();
+        opening_sorted.sort_by_key(|deal| {
+            deal.get("executionTimestamp")
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
+        });
+        let mut closing_sorted = closing.to_vec();
+        closing_sorted.sort_by_key(|deal| {
+            deal.get("executionTimestamp")
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
+        });
+        let mut events: Vec<BrokerEvent> = Vec::new();
+        let mut opened_lots = 0.0;
+        for deal in &opening_sorted {
+            let (symbol, info) = self.symbol_for_deal(deal)?;
+            let side = side_of(deal_i64(deal, "tradeSide")?).ok_or_else(|| {
+                BrokerError::Rejected("a deal in history has an unknown trade side".to_owned())
+            })?;
+            let lots = opening_lots(deal, info)?;
+            let price = deal
+                .get("executionPrice")
+                .and_then(Value::as_f64)
+                .ok_or_else(|| {
+                    BrokerError::Rejected("an opening deal in history has no price".to_owned())
+                })?;
+            let (commission, costs_unknown) = fill_commission(deal);
+            let ts = deal_seconds(deal);
+            events.push(BrokerEvent::Filled {
+                order_id: deal_i64(deal, "orderId")?.to_string(),
+                position_id: Some(deal_i64(deal, "positionId")?.to_string()),
+                symbol,
+                side,
+                price,
+                lots,
+                commission,
+                swap: 0.0,
+                costs_unknown,
+                ts,
+            });
+            opened_lots += lots;
+        }
+        if opening_sorted.is_empty() && !closing_sorted.is_empty() {
+            let first = closing_sorted[0];
+            let (symbol, _) = self.symbol_for_deal(first)?;
+            let detail = first
+                .get("closePositionDetail")
+                .and_then(Value::as_object)
+                .ok_or_else(|| {
+                    BrokerError::Rejected("a closing deal has no close detail".to_owned())
+                })?;
+            let entry_price = detail
+                .get("entryPrice")
+                .and_then(Value::as_f64)
+                .ok_or_else(|| {
+                    BrokerError::Rejected("a closing deal has no entry price".to_owned())
+                })?;
+            let closing_side = side_of(deal_i64(first, "tradeSide")?).ok_or_else(|| {
+                BrokerError::Rejected("a closing deal has an unknown trade side".to_owned())
+            })?;
+            let side = match closing_side {
+                Side::Buy => Side::Sell,
+                Side::Sell => Side::Buy,
+            };
+            let mut total = 0.0;
+            for deal in &closing_sorted {
+                let (_, info) = self.symbol_for_deal(deal)?;
+                total += closing_lots(deal, info)?;
+            }
+            let ts = first
+                .get("createTimestamp")
+                .and_then(Value::as_i64)
+                .map(|ms| ms / 1000)
+                .filter(|seconds| *seconds > 0)
+                .unwrap_or_else(|| deal_seconds(first));
+            events.push(BrokerEvent::Filled {
+                order_id: deal_i64(first, "orderId")?.to_string(),
+                position_id: Some(deal_i64(first, "positionId")?.to_string()),
+                symbol,
+                side,
+                price: entry_price,
+                lots: total,
+                commission: 0.0,
+                swap: 0.0,
+                costs_unknown: true,
+                ts,
+            });
+            opened_lots = total;
+        }
+        let mut closed_lots = 0.0;
+        for deal in &closing_sorted {
+            let (_, info) = self.symbol_for_deal(deal)?;
+            let detail = deal
+                .get("closePositionDetail")
+                .and_then(Value::as_object)
+                .ok_or_else(|| {
+                    BrokerError::Rejected("a closing deal has no close detail".to_owned())
+                })?;
+            let lots = closing_lots(deal, info)?;
+            let price = deal
+                .get("executionPrice")
+                .and_then(Value::as_f64)
+                .ok_or_else(|| {
+                    BrokerError::Rejected("a closing deal in history has no price".to_owned())
+                })?;
+            let gross = detail
+                .get("grossProfit")
+                .and_then(Value::as_i64)
+                .and_then(|raw| {
+                    let scale = detail
+                        .get("moneyDigits")
+                        .and_then(Value::as_u64)
+                        .unwrap_or_else(|| digits(deal));
+                    Some(raw as f64 / 10_f64.powi(scale as i32))
+                });
+            let (commission, swap, costs_unknown) = close_costs(deal);
+            closed_lots += lots;
+            events.push(BrokerEvent::Closed {
+                position_id: deal_i64(deal, "positionId")?.to_string(),
+                price,
+                lots,
+                reason: if closed_lots + 1e-9 >= opened_lots {
+                    CloseReason::Full
+                } else {
+                    CloseReason::Partial
+                },
+                gross,
+                commission,
+                swap,
+                costs_unknown,
+                ts: deal_seconds(deal),
+            });
+        }
+        Ok(events)
+    }
+
+    fn symbol_for_deal<'a>(
+        &'a self,
+        deal: &Value,
+    ) -> Result<(String, &'a SymbolInfo), BrokerError> {
+        let id = deal_i64(deal, "symbolId")?;
+        let info = self
+            .symbols
+            .values()
+            .find(|info| info.symbol_id == id)
+            .ok_or_else(|| {
+                BrokerError::Rejected(format!("deal history names an unknown symbol id {id}"))
+            })?;
+        Ok((format!("ctrader:{}", info.native()), info))
+    }
+}
+
 impl BrokerAdapter for CtraderBroker {
     fn test_connection(&mut self) -> Result<(), String> {
         // `open` made the handshake: an adapter that exists has a live session.
@@ -1252,32 +1421,61 @@ impl BrokerAdapter for CtraderBroker {
         })?;
         let outcome = self.run(async {
             let mut session = self.connect().await?;
-            // 70.24 (5): check the deal history first. A fill that opened and
-            // closed before this scan has left the venue's open book, but its
-            // deal still carries the order's label. Unreadable history leaves
-            // the order unknown instead of guessing it was never delivered.
-            let deals = deal_history(&mut session)
-                .await
-                .map_err(|reason| {
-                    BrokerError::Rejected(format!(
-                        "could not read deal history for client id {key}: {reason}"
-                    ))
-                })?;
+            // 70.24 (5): reconcile first, then complete deal history, then the
+            // balance. A fill-and-close between the reads is still in the
+            // later deal history; an incomplete or malformed history refuses
+            // instead of turning the order into not delivered.
             let body = reconcile(&mut session)
                 .await
                 .map_err(BrokerError::Rejected)?;
-            let trader = trader_of(&mut session).await;
-            Ok((deals, body, trader))
+            let deals = deal_history(&mut session).await.map_err(|reason| {
+                BrokerError::Rejected(format!(
+                    "could not read deal history for client id {key}: {reason}"
+                ))
+            })?;
+            let trader = trader_strict(&mut session).await.map_err(|reason| {
+                BrokerError::Rejected(format!(
+                    "could not refresh the balance for client id {key}: {reason}"
+                ))
+            })?;
+            Ok((body, deals, trader))
         });
-        let (deals, body, trader) = outcome?;
-        let deal_match = deals
+        let (body, deals, trader) = outcome?;
+        let fresh = snapshot_of(&body, &self.symbols, "ctrader:");
+        let balance = balance_of(&trader, fresh.margin_used).ok_or_else(|| {
+            BrokerError::Rejected(format!("could not read the balance for client id {key}"))
+        })?;
+        let key_deals: Vec<&Value> = deals
             .iter()
-            .find(|deal| {
-                ["label", "clientOrderId"].iter().any(|field| {
-                    deal.get(*field).and_then(Value::as_str) == Some(key.as_str())
-                })
+            .filter(|deal| {
+                ["label", "clientOrderId"]
+                    .iter()
+                    .any(|field| deal.get(*field).and_then(Value::as_str) == Some(key.as_str()))
             })
-            .cloned();
+            .collect();
+        let mut filled_deals: Vec<&Value> = Vec::new();
+        let mut rejected_deals: Vec<&Value> = Vec::new();
+        for deal in &key_deals {
+            match deal.get("dealStatus").and_then(Value::as_i64) {
+                Some(proto::DEAL_FILLED | proto::DEAL_PARTIALLY_FILLED) => filled_deals.push(*deal),
+                Some(
+                    proto::DEAL_REJECTED
+                    | proto::DEAL_INTERNALLY_REJECTED
+                    | proto::DEAL_ERROR
+                    | proto::DEAL_MISSED,
+                ) => rejected_deals.push(*deal),
+                _ => {
+                    return Err(BrokerError::Rejected(format!(
+                        "deal history for client id {key} has a deal without a valid status"
+                    )))
+                }
+            }
+        }
+        let opening_deals: Vec<&Value> = filled_deals
+            .iter()
+            .copied()
+            .filter(|deal| deal.get("closePositionDetail").is_none())
+            .collect();
         let order_match = body
             .get("order")
             .and_then(Value::as_array)
@@ -1293,77 +1491,82 @@ impl BrokerAdapter for CtraderBroker {
             .and_then(|rows| {
                 rows.iter().find(|row| {
                     row.get("tradeData")
-                        .and_then(|trade| {
-                            trade
-                                .get("clientOrderId")
-                                .or_else(|| trade.get("label"))
-                        })
+                        .and_then(|trade| trade.get("clientOrderId").or_else(|| trade.get("label")))
                         .and_then(Value::as_str)
                         == Some(key.as_str())
                 })
             })
             .cloned();
+        let mut position_ids: HashSet<i64> = HashSet::new();
+        if let Some(id) = position_match
+            .as_ref()
+            .and_then(|row| row.get("positionId"))
+            .and_then(Value::as_i64)
+        {
+            position_ids.insert(id);
+        }
+        for deal in &filled_deals {
+            if let Some(id) = deal.get("positionId").and_then(Value::as_i64) {
+                position_ids.insert(id);
+            }
+        }
+        let closing_deals: Vec<&Value> = deals
+            .iter()
+            .filter(|deal| {
+                let filled = matches!(
+                    deal.get("dealStatus").and_then(Value::as_i64),
+                    Some(proto::DEAL_FILLED | proto::DEAL_PARTIALLY_FILLED)
+                );
+                let position_id = deal.get("positionId").and_then(Value::as_i64);
+                filled
+                    && deal.get("closePositionDetail").is_some()
+                    && (["label", "clientOrderId"].iter().any(|field| {
+                        deal.get(*field).and_then(Value::as_str) == Some(key.as_str())
+                    }) || position_id.is_some_and(|id| position_ids.contains(&id)))
+            })
+            .collect();
+        let deal_position_id = filled_deals
+            .first()
+            .and_then(|deal| deal.get("positionId"))
+            .and_then(Value::as_i64);
+        let deal_order_id = filled_deals
+            .first()
+            .or_else(|| key_deals.first())
+            .and_then(|deal| deal.get("orderId"))
+            .and_then(Value::as_i64);
         match resolution {
             UnknownResolution::Adopted => {
-                if order_match.is_none() && position_match.is_none() && deal_match.is_none() {
+                if order_match.is_none() && position_match.is_none() && key_deals.is_empty() {
                     return Err(BrokerError::Rejected(format!(
                         "the venue has no order, position or deal with client id {key}"
                     )));
                 }
-                let pending: Vec<Order> = self
-                    .snapshot
-                    .orders
-                    .iter()
-                    .filter(|row| row.status == OrderStatus::Unknown && row.idempotency_key != key)
-                    .cloned()
-                    .collect();
-                let fresh = snapshot_of(&body, &self.symbols, "ctrader:");
-                let deal_status = deal_match
-                    .as_ref()
-                    .and_then(|row| row.get("dealStatus"))
-                    .and_then(Value::as_i64);
-                let deal_filled = deal_match.is_some() && !matches!(deal_status, Some(4..=7));
                 let position_id = position_match
                     .as_ref()
                     .and_then(|row| row.get("positionId"))
                     .and_then(Value::as_i64)
                     .map(|id| id.to_string())
-                    .or_else(|| {
-                        deal_filled.then(|| {
-                            deal_match
-                                .as_ref()
-                                .and_then(|row| row.get("positionId"))
-                                .and_then(Value::as_i64)
-                                .map(|id| id.to_string())
-                        })?
-                    });
+                    .or_else(|| deal_position_id.map(|id| id.to_string()));
                 let order_id = order_match
                     .as_ref()
                     .and_then(|row| row.get("orderId"))
                     .and_then(Value::as_i64)
                     .map(|id| id.to_string())
-                    .or_else(|| {
-                        deal_match
-                            .as_ref()
-                            .and_then(|row| row.get("orderId"))
-                            .and_then(Value::as_i64)
-                            .map(|id| id.to_string())
-                    })
+                    .or_else(|| deal_order_id.map(|id| id.to_string()))
                     .or_else(|| position_id.clone())
                     .unwrap_or_else(|| key.clone());
                 let order_status = order_match
                     .as_ref()
                     .and_then(|row| row.get("orderStatus"))
                     .and_then(Value::as_i64);
-                let status = if position_id.is_some()
+                let status = if position_match.is_some()
                     || order_status == Some(proto::STATUS_FILLED)
-                    || deal_filled
+                    || !filled_deals.is_empty()
                 {
                     OrderStatus::Filled
                 } else if order_status == Some(proto::STATUS_CANCELLED) {
                     OrderStatus::Cancelled
-                } else if order_status == Some(proto::STATUS_REJECTED)
-                    || matches!(deal_status, Some(4..=7))
+                } else if order_status == Some(proto::STATUS_REJECTED) || !rejected_deals.is_empty()
                 {
                     OrderStatus::Rejected
                 } else {
@@ -1400,33 +1603,15 @@ impl BrokerAdapter for CtraderBroker {
                             .cloned();
                     }
                 }
-                self.snapshot = fresh;
-                for row in pending {
-                    if !self.snapshot.orders.iter().any(|existing| {
-                        existing.idempotency_key == row.idempotency_key
-                            && existing.status == OrderStatus::Unknown
-                    }) {
-                        self.snapshot.orders.push(row);
-                    }
-                }
-                if let Some(trader) = trader {
-                    self.balance = balance_of(&trader, self.snapshot.margin_used);
-                }
-                self.unknown.remove(&key);
-                let filled_price = adopted_position.as_ref().map(|position| position.entry).or_else(
-                    || {
-                        deal_match
-                            .as_ref()
-                            .and_then(|row| row.get("executionPrice"))
-                            .and_then(Value::as_f64)
-                    },
-                );
-                if let Some(position) = adopted_position.clone() {
+                let opening_events = !opening_deals.is_empty() || !closing_deals.is_empty();
+                let events = if opening_events {
+                    self.deal_events(&opening_deals, &closing_deals)?
+                } else if let Some(position) = adopted_position.clone() {
                     let (symbol, side, lots) = match &fresh_order {
                         Some(order) => (order.symbol.clone(), order.side, order.lots),
                         None => (position.symbol.clone(), position.side, position.lots),
                     };
-                    self.events.push(BrokerEvent::Filled {
+                    vec![BrokerEvent::Filled {
                         order_id: order_id.clone(),
                         position_id: Some(position.id.clone()),
                         symbol,
@@ -1437,8 +1622,42 @@ impl BrokerAdapter for CtraderBroker {
                         swap: 0.0,
                         costs_unknown: true,
                         ts: position.opened_at.max(1),
-                    });
+                    }]
+                } else {
+                    Vec::new()
+                };
+                let filled_price = (status == OrderStatus::Filled).then(|| {
+                    adopted_position
+                        .as_ref()
+                        .map(|position| position.entry)
+                        .or_else(|| {
+                            opening_deals
+                                .first()
+                                .or_else(|| filled_deals.first())
+                                .and_then(|deal| deal.get("executionPrice"))
+                                .and_then(Value::as_f64)
+                        })
+                        .unwrap_or_default()
+                });
+                let pending: Vec<Order> = self
+                    .snapshot
+                    .orders
+                    .iter()
+                    .filter(|row| row.status == OrderStatus::Unknown && row.idempotency_key != key)
+                    .cloned()
+                    .collect();
+                self.snapshot = fresh;
+                for row in pending {
+                    if !self.snapshot.orders.iter().any(|existing| {
+                        existing.idempotency_key == row.idempotency_key
+                            && existing.status == OrderStatus::Unknown
+                    }) {
+                        self.snapshot.orders.push(row);
+                    }
                 }
+                self.balance = Some(balance);
+                self.unknown.remove(&key);
+                self.events.extend(events);
                 let ack = PlaceAck {
                     order_id,
                     status,
@@ -1451,7 +1670,7 @@ impl BrokerAdapter for CtraderBroker {
                 Ok(())
             }
             UnknownResolution::NotDelivered => {
-                if order_match.is_some() || position_match.is_some() || deal_match.is_some() {
+                if order_match.is_some() || position_match.is_some() || !key_deals.is_empty() {
                     return Err(BrokerError::Rejected(format!(
                         "the venue holds client id {key}; adopt it instead"
                     )));
@@ -1460,12 +1679,10 @@ impl BrokerAdapter for CtraderBroker {
                     .snapshot
                     .orders
                     .iter()
-                    .filter(|row| {
-                        row.status == OrderStatus::Unknown && row.idempotency_key != key
-                    })
+                    .filter(|row| row.status == OrderStatus::Unknown && row.idempotency_key != key)
                     .cloned()
                     .collect();
-                self.snapshot = snapshot_of(&body, &self.symbols, "ctrader:");
+                self.snapshot = fresh;
                 for row in pending {
                     if !self.snapshot.orders.iter().any(|existing| {
                         existing.idempotency_key == row.idempotency_key
@@ -1474,9 +1691,7 @@ impl BrokerAdapter for CtraderBroker {
                         self.snapshot.orders.push(row);
                     }
                 }
-                if let Some(trader) = trader {
-                    self.balance = balance_of(&trader, self.snapshot.margin_used);
-                }
+                self.balance = Some(balance);
                 self.unknown.remove(&key);
                 if let Err(error) = self.delete_stored(&key) {
                     tracing::warn!(?error, key, "could not clear not-delivered order");
@@ -1598,8 +1813,14 @@ fn lots_of(volume: i64, lot_size: i64) -> Result<f64, BrokerError> {
 
 /// `2121` → `2122`: the trader row, for the balance and the account type.
 async fn trader_of(session: &mut Session) -> Option<Value> {
+    trader_strict(session).await.ok()
+}
+
+/// The same refresh where a failure must refuse rather than silently keep a
+/// stale balance.
+async fn trader_strict(session: &mut Session) -> Result<Value, String> {
     let account = session.account.ctid_trader_account_id;
-    session
+    let body = session
         .connection
         .request(
             payload::TRADER,
@@ -1607,8 +1828,10 @@ async fn trader_of(session: &mut Session) -> Option<Value> {
             json!({ "ctidTraderAccountId": account }),
         )
         .await
-        .ok()
-        .and_then(|body| body.get("trader").cloned())
+        .map_err(|error| message(&error))?;
+    body.get("trader")
+        .cloned()
+        .ok_or_else(|| "the venue answered 2121 without a trader".to_owned())
 }
 
 /// `2112` → `2113`: the deposit currency's name, by the trader's asset id.
@@ -1665,8 +1888,14 @@ async fn reconcile(session: &mut Session) -> Result<Value, String> {
         .map_err(|error| message(&error))
 }
 
-/// `2133` → `2134`: the account's execution deals, newest first or all in
-/// one chunk as the venue sends them.
+/// The largest deal-history page asked for in one resolution.
+const DEAL_PAGE_ROWS: i64 = 1_000;
+/// The largest `toTimestamp` the deal list takes (19 Jan 2038, in ms).
+const DEAL_LIST_MAX_MS: i64 = 2_147_483_646_000;
+
+/// `2133` → `2134`: the account's execution deals. One request asks for the
+/// whole history in one page; a page that says `hasMore` is incomplete, so it
+/// is refused rather than treated as proof that a key has no deals.
 async fn deal_history(session: &mut Session) -> Result<Vec<Value>, String> {
     let account = session.account.ctid_trader_account_id;
     let body = session
@@ -1674,15 +1903,83 @@ async fn deal_history(session: &mut Session) -> Result<Vec<Value>, String> {
         .request(
             payload::DEAL_LIST,
             payload::DEAL_LIST_RES,
-            json!({ "ctidTraderAccountId": account }),
+            json!({
+                "ctidTraderAccountId": account,
+                "fromTimestamp": 0,
+                "toTimestamp": DEAL_LIST_MAX_MS,
+                "maxRows": DEAL_PAGE_ROWS,
+            }),
         )
         .await
         .map_err(|error| message(&error))?;
-    Ok(body
-        .get("deal")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default())
+    let has_more = body
+        .get("hasMore")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| "deal history response did not say hasMore".to_owned())?;
+    if has_more {
+        return Err("deal history is incomplete (hasMore is true)".to_owned());
+    }
+    let deals = match body.get("deal") {
+        Some(Value::Array(rows)) => rows.clone(),
+        Some(_) => return Err("deal history response has a malformed deal list".to_owned()),
+        None => Vec::new(),
+    };
+    for deal in &deals {
+        validate_deal(deal)?;
+    }
+    Ok(deals)
+}
+
+/// A deal row must carry the fields resolution reads, including an explicit
+/// `ProtoOADealStatus`; missing or unknown values are malformed history.
+fn validate_deal(deal: &Value) -> Result<(), String> {
+    if !deal.is_object() {
+        return Err("deal history row is not an object".to_owned());
+    }
+    for field in [
+        "dealId",
+        "orderId",
+        "positionId",
+        "volume",
+        "filledVolume",
+        "symbolId",
+        "executionTimestamp",
+        "tradeSide",
+    ] {
+        deal.get(field)
+            .and_then(Value::as_i64)
+            .ok_or_else(|| format!("deal history row has no numeric {field}"))?;
+    }
+    let side = deal
+        .get("tradeSide")
+        .and_then(Value::as_i64)
+        .unwrap_or_default();
+    if side != proto::BUY && side != proto::SELL {
+        return Err(format!("deal history row has an unknown trade side {side}"));
+    }
+    let status = deal
+        .get("dealStatus")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| "deal history row has no numeric dealStatus".to_owned())?;
+    if !(proto::DEAL_FILLED..=proto::DEAL_MISSED).contains(&status) {
+        return Err(format!(
+            "deal history row has an unknown deal status {status}"
+        ));
+    }
+    if let Some(detail) = deal.get("closePositionDetail") {
+        if !detail.is_object() {
+            return Err("deal history row has a malformed closePositionDetail".to_owned());
+        }
+        if detail.get("entryPrice").and_then(Value::as_f64).is_none() {
+            return Err("closing deal has no entryPrice".to_owned());
+        }
+        for field in ["grossProfit", "swap", "commission"] {
+            if detail.get(field).and_then(Value::as_i64).is_none() {
+                return Err(format!("closing deal has no numeric {field}"));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// One `2125` answer as the trait's rows. Pure, so the mapping is tested
@@ -1826,6 +2123,53 @@ fn seconds(value: Option<&Value>) -> i64 {
     value
         .and_then(Value::as_i64)
         .map_or(0, |millis| millis / 1000)
+}
+
+fn deal_i64(deal: &Value, field: &str) -> Result<i64, BrokerError> {
+    deal.get(field)
+        .and_then(Value::as_i64)
+        .ok_or_else(|| BrokerError::Rejected(format!("a deal in history has no numeric {field}")))
+}
+
+fn deal_seconds(deal: &Value) -> i64 {
+    seconds(deal.get("executionTimestamp")).max(1)
+}
+
+fn opening_lots(deal: &Value, info: &SymbolInfo) -> Result<f64, BrokerError> {
+    let volume = deal
+        .get("filledVolume")
+        .and_then(Value::as_i64)
+        .filter(|volume| *volume > 0)
+        .or_else(|| {
+            deal.get("volume")
+                .and_then(Value::as_i64)
+                .filter(|volume| *volume > 0)
+        })
+        .ok_or_else(|| BrokerError::Rejected("an opening deal has no filled volume".to_owned()))?;
+    lots_of(volume, info.lot_size)
+}
+
+fn closing_lots(deal: &Value, info: &SymbolInfo) -> Result<f64, BrokerError> {
+    let detail = deal
+        .get("closePositionDetail")
+        .and_then(Value::as_object)
+        .ok_or_else(|| BrokerError::Rejected("a closing deal has no close detail".to_owned()))?;
+    let volume = detail
+        .get("closedVolume")
+        .and_then(Value::as_i64)
+        .filter(|volume| *volume > 0)
+        .or_else(|| {
+            deal.get("filledVolume")
+                .and_then(Value::as_i64)
+                .filter(|volume| *volume > 0)
+        })
+        .or_else(|| {
+            deal.get("volume")
+                .and_then(Value::as_i64)
+                .filter(|volume| *volume > 0)
+        })
+        .ok_or_else(|| BrokerError::Rejected("a closing deal has no closed volume".to_owned()))?;
+    lots_of(volume, info.lot_size)
 }
 
 /// `moneyDigits` on a message: the scale of its money fields.

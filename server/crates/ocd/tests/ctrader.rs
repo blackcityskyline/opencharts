@@ -830,20 +830,17 @@ async fn converse(mut socket: WebSocket, fake: Fake) {
                     "description": "trader unavailable"
                 }),
             ),
-            2121 => (
-                2122,
-                {
-                    let book = fake.book.lock().expect("book");
-                    json!({
-                        "trader": {
-                            "balance": book.balance,
-                            "moneyDigits": 2,
-                            "depositAssetId": 1,
-                            "accountType": book.account_type
-                        }
-                    })
-                },
-            ),
+            2121 => (2122, {
+                let book = fake.book.lock().expect("book");
+                json!({
+                    "trader": {
+                        "balance": book.balance,
+                        "moneyDigits": 2,
+                        "depositAssetId": 1,
+                        "accountType": book.account_type
+                    }
+                })
+            }),
             2133 if *fake.fail_deals.lock().expect("fail_deals") => (
                 2142,
                 json!({
@@ -4881,7 +4878,8 @@ async fn an_unknown_order_closed_before_the_scan_is_found_in_deal_history() {
             .expect("orders")
             .iter()
             .any(|row| {
-                row["idempotency_key"] == json!("unknown-closed") && row["status"] == json!("unknown")
+                row["idempotency_key"] == json!("unknown-closed")
+                    && row["status"] == json!("unknown")
             }),
         "a refused not-delivered still dropped the unknown row: {orders}"
     );
@@ -4929,7 +4927,10 @@ async fn an_unknown_order_closed_before_the_scan_is_found_in_deal_history() {
     )
     .await;
     assert!(
-        positions["positions"].as_array().expect("positions").is_empty(),
+        positions["positions"]
+            .as_array()
+            .expect("positions")
+            .is_empty(),
         "a closed fill must not become an open position: {positions}"
     );
 
@@ -5022,7 +5023,10 @@ async fn an_unknown_order_closed_before_the_scan_is_found_in_deal_history() {
     .fetch_one(&state.pool)
     .await
     .expect("fills");
-    assert_eq!(fills, 2, "the entry and the exit fills must both be journaled");
+    assert_eq!(
+        fills, 2,
+        "the entry and the exit fills must both be journaled"
+    );
 }
 
 /// 70.24 (5): when the deal history cannot be read the unknown order stays
@@ -5154,11 +5158,7 @@ async fn not_delivered_refreshes_the_snapshot_and_balance() {
         });
     }
     on_wire(&broker, |adapter| {
-        adapter.resolve_unknown(
-            "4242",
-            "key-not-delivered",
-            UnknownResolution::NotDelivered,
-        )
+        adapter.resolve_unknown("4242", "key-not-delivered", UnknownResolution::NotDelivered)
     })
     .await
     .expect("resolved as not delivered");
@@ -5190,8 +5190,16 @@ async fn truncated_deal_history_keeps_the_unknown_order_and_refuses_not_delivere
     let unlock = unlock_trading(&state, &session).await;
     let account = create_trading(&state, &session, credential(ACCESS), "demo").await;
 
-    drop_into_unknown(&fake, &state, &session, &unlock, &account, "unknown-truncated", false)
-        .await;
+    drop_into_unknown(
+        &fake,
+        &state,
+        &session,
+        &unlock,
+        &account,
+        "unknown-truncated",
+        false,
+    )
+    .await;
     fake.truncate_deals();
     let id = unknown_difference_id(&state, &session, &unlock, &account, "unknown-truncated").await;
     let (status, refused) = trading_json(
@@ -5222,8 +5230,16 @@ async fn malformed_deal_history_keeps_the_unknown_order() {
     let unlock = unlock_trading(&state, &session).await;
     let account = create_trading(&state, &session, credential(ACCESS), "demo").await;
 
-    drop_into_unknown(&fake, &state, &session, &unlock, &account, "unknown-malformed", false)
-        .await;
+    drop_into_unknown(
+        &fake,
+        &state,
+        &session,
+        &unlock,
+        &account,
+        "unknown-malformed",
+        false,
+    )
+    .await;
     fake.malformed_deals();
     let id = unknown_difference_id(&state, &session, &unlock, &account, "unknown-malformed").await;
     let (status, refused) = trading_json(
@@ -5254,11 +5270,25 @@ async fn an_unreadable_deal_history_keeps_the_unknown_order_on_adopt() {
     let unlock = unlock_trading(&state, &session).await;
     let account = create_trading(&state, &session, credential(ACCESS), "demo").await;
 
-    drop_into_unknown(&fake, &state, &session, &unlock, &account, "unknown-adopt-unreadable", true)
-        .await;
+    drop_into_unknown(
+        &fake,
+        &state,
+        &session,
+        &unlock,
+        &account,
+        "unknown-adopt-unreadable",
+        true,
+    )
+    .await;
     fake.fail_deals();
-    let id = unknown_difference_id(&state, &session, &unlock, &account, "unknown-adopt-unreadable")
-        .await;
+    let id = unknown_difference_id(
+        &state,
+        &session,
+        &unlock,
+        &account,
+        "unknown-adopt-unreadable",
+    )
+    .await;
     let (status, refused) = trading_json(
         &state,
         Method::POST,
@@ -5274,8 +5304,14 @@ async fn an_unreadable_deal_history_keeps_the_unknown_order_on_adopt() {
         refused.to_string().to_lowercase().contains("history"),
         "{refused}"
     );
-    assert_unknown_row_remains(&state, &session, &unlock, &account, "unknown-adopt-unreadable")
-        .await;
+    assert_unknown_row_remains(
+        &state,
+        &session,
+        &unlock,
+        &account,
+        "unknown-adopt-unreadable",
+    )
+    .await;
     let trades: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM trades WHERE account_id = ?")
         .bind(&account)
         .fetch_one(&state.pool)
@@ -5295,7 +5331,16 @@ async fn an_invalid_deal_status_does_not_adopt_a_fill() {
     let unlock = unlock_trading(&state, &session).await;
     let account = create_trading(&state, &session, credential(ACCESS), "demo").await;
 
-    drop_into_unknown(&fake, &state, &session, &unlock, &account, "unknown-status", false).await;
+    drop_into_unknown(
+        &fake,
+        &state,
+        &session,
+        &unlock,
+        &account,
+        "unknown-status",
+        false,
+    )
+    .await;
     {
         let mut book = fake.book.lock().expect("book");
         book.deals.push(json!({
@@ -5358,8 +5403,16 @@ async fn a_rejected_deal_is_adopted_as_rejected() {
     let unlock = unlock_trading(&state, &session).await;
     let account = create_trading(&state, &session, credential(ACCESS), "demo").await;
 
-    drop_into_unknown(&fake, &state, &session, &unlock, &account, "unknown-rejected", false)
-        .await;
+    drop_into_unknown(
+        &fake,
+        &state,
+        &session,
+        &unlock,
+        &account,
+        "unknown-rejected",
+        false,
+    )
+    .await;
     {
         let mut book = fake.book.lock().expect("book");
         book.deals.push(json!({
@@ -5433,8 +5486,16 @@ async fn resolution_checks_reconcile_before_deal_history() {
     let unlock = unlock_trading(&state, &session).await;
     let account = create_trading(&state, &session, credential(ACCESS), "demo").await;
 
-    drop_into_unknown(&fake, &state, &session, &unlock, &account, "unknown-order-reads", false)
-        .await;
+    drop_into_unknown(
+        &fake,
+        &state,
+        &session,
+        &unlock,
+        &account,
+        "unknown-order-reads",
+        false,
+    )
+    .await;
     let id =
         unknown_difference_id(&state, &session, &unlock, &account, "unknown-order-reads").await;
     fake.frames.lock().expect("frames").clear();
@@ -5475,7 +5536,16 @@ async fn not_delivered_refuses_when_the_balance_refresh_fails() {
     let unlock = unlock_trading(&state, &session).await;
     let account = create_trading(&state, &session, credential(ACCESS), "demo").await;
 
-    drop_into_unknown(&fake, &state, &session, &unlock, &account, "unknown-balance", false).await;
+    drop_into_unknown(
+        &fake,
+        &state,
+        &session,
+        &unlock,
+        &account,
+        "unknown-balance",
+        false,
+    )
+    .await;
     let id = unknown_difference_id(&state, &session, &unlock, &account, "unknown-balance").await;
     fake.fail_trader();
     let (status, refused) = trading_json(
