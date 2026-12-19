@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use oc_core::broker::{
     Account, AccountingMode, Balance, BrokerAdapter, BrokerError, BrokerEvent, Capabilities,
     CloseReason, Delivery, Order, OrderIntent, OrderPatch, OrderStatus, OrderType, PartClose,
-    PlaceAck, Position, RateLimits, Side, UnknownResolution,
+    PlaceAck, Position, RateLimits, Side, UnknownResolution, OPEN_WITHOUT_PROTECTION,
 };
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
@@ -596,6 +596,9 @@ impl CtraderBroker {
                 status,
                 // Only a full fill has a price the whole order traded at.
                 filled_price: (execution == proto::FILLED).then(|| priced(price, "a fill")),
+                position_id: None,
+                warning: None,
+                warning_reason: None,
             },
             opened,
         ))
@@ -1073,7 +1076,7 @@ impl BrokerAdapter for CtraderBroker {
                 }
             };
         self.unknown.remove(key);
-        let (ack, opened) = match self.ack_of(key, &answer, intent, &info) {
+        let (mut ack, opened) = match self.ack_of(key, &answer, intent, &info) {
             Ok(value) => value,
             Err(error) => {
                 if let Err(error) = self.delete_stored(key) {
@@ -1082,8 +1085,20 @@ impl BrokerAdapter for CtraderBroker {
                 return Err(error);
             }
         };
-        // Remember before the protection error is reported: a retry of the same
-        // key must answer this order, not place a second one.
+        // 70.24 (6): a fill whose protection could not be set is not an order
+        // failure. Name it with the position id, persist it in `seen`, and
+        // return it as a success so the route and UI offer set-protection and
+        // close instead of reporting the order refused.
+        let unprotected_position = unprotected.is_some() && opened.is_some();
+        if let Some(error) = unprotected.as_ref() {
+            if let Some(position) = opened.as_ref() {
+                ack.position_id = Some(position.id.clone());
+                ack.warning = Some(OPEN_WITHOUT_PROTECTION.to_owned());
+                ack.warning_reason = Some(broker_reason(error));
+            }
+        }
+        // Remember before the outcome is returned: a retry of the same key
+        // must answer this order, not place a second one.
         self.seen.insert(
             key.to_owned(),
             Seen {
@@ -1096,6 +1111,9 @@ impl BrokerAdapter for CtraderBroker {
         }
         self.absorb(key, Some(ack.clone()), opened, unprotected.is_none());
         if let Some(error) = unprotected {
+            if unprotected_position {
+                return Ok(ack);
+            }
             return Err(self.noted(key, error));
         }
         Ok(ack)
@@ -1662,6 +1680,9 @@ impl BrokerAdapter for CtraderBroker {
                     order_id,
                     status,
                     filled_price,
+                    position_id: None,
+                    warning: None,
+                    warning_reason: None,
                 };
                 if let Err(error) = self.persist_seen(&key, &intent, &ack) {
                     tracing::warn!(?error, key, "could not persist adopted order");
@@ -2073,6 +2094,16 @@ fn snapshot_of(body: &Value, symbols: &HashMap<String, SymbolInfo>, prefix: &str
 
 /// An execution event with an error code, or an amend/cancel the venue
 /// refused.
+fn broker_reason(error: &BrokerError) -> String {
+    match error {
+        BrokerError::Rejected(reason)
+        | BrokerError::ReadOnly(reason)
+        | BrokerError::Auth(reason)
+        | BrokerError::UnknownOutcome(reason) => reason.clone(),
+        other => format!("{other:?}"),
+    }
+}
+
 fn ensure_ok(answer: &Value) -> Result<(), BrokerError> {
     if let Some(code) = answer.get("errorCode").and_then(Value::as_str) {
         let description = answer

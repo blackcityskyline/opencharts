@@ -8,6 +8,7 @@
  */
 
 import { toast } from "../services/toast.ts";
+import { closePosition, setProtection, type FetchLike } from "./position-actions.ts";
 import { readTradingPrefs } from "./trading-prefs.ts";
 import { tradingStore } from "./trading-store.ts";
 import { getTradeConfig, getTradeState } from "./trade-session.ts";
@@ -68,11 +69,109 @@ function targets(): TargetAccount[] {
   });
 }
 
-function report(results: SendResult[]): void {
-  for (const result of results) {
-    if (result.ok) toast.success(`Order placed — ${result.label}`, result.message);
-    else toast.error(`Order refused — ${result.label}`, result.message);
+export interface PendingUnprotected {
+  account: string;
+  label: string;
+  symbol: string;
+  positionId: string;
+  stop: number | null;
+  take: number | null;
+  reason: string | null;
+}
+
+let unprotected: PendingUnprotected[] = [];
+const unprotectedListeners = new Set<() => void>();
+
+function notifyUnprotected(): void {
+  for (const listener of [...unprotectedListeners]) listener();
+}
+
+export function subscribeUnprotected(listener: () => void): () => void {
+  unprotectedListeners.add(listener);
+  return () => unprotectedListeners.delete(listener);
+}
+
+export function getUnprotectedFills(): PendingUnprotected[] {
+  return unprotected;
+}
+
+export function clearUnprotectedFills(): void {
+  if (unprotected.length === 0) return;
+  unprotected = [];
+  notifyUnprotected();
+}
+
+function removeUnprotected(account: string, positionId: string): void {
+  const next = unprotected.filter(
+    (row) => row.account !== account || row.positionId !== positionId,
+  );
+  if (next.length === unprotected.length) return;
+  unprotected = next;
+  notifyUnprotected();
+}
+
+/** Remember an unprotected fill the UI must offer to protect or close. */
+export function trackUnprotected(
+  result: SendResult,
+  symbol: string,
+  intent: Pick<OrderIntent, "stop" | "take">,
+): void {
+  if (!result.unprotected) return;
+  const { positionId, reason } = result.unprotected;
+  if (unprotected.some((row) => row.account === result.account && row.positionId === positionId)) {
+    return;
   }
+  unprotected = [
+    ...unprotected,
+    {
+      account: result.account,
+      label: result.label,
+      symbol,
+      positionId,
+      stop: intent.stop ?? null,
+      take: intent.take ?? null,
+      reason,
+    },
+  ];
+  notifyUnprotected();
+}
+
+function report(results: SendResult[], symbol: string, intent: OrderIntent): void {
+  for (const result of results) {
+    if (result.ok && result.unprotected) {
+      trackUnprotected(result, symbol, intent);
+      toast.warning(
+        `Open without protection — ${result.label}`,
+        `Position ${result.unprotected.positionId} is open without protection.`,
+      );
+    } else if (result.ok) {
+      toast.success(`Order placed — ${result.label}`, result.message);
+    } else {
+      toast.error(`Order refused — ${result.label}`, result.message);
+    }
+  }
+}
+
+/** Retry the originally intended stop/take on a naked position. */
+export async function protectUnprotected(
+  fill: PendingUnprotected,
+  fetchImpl: FetchLike = fetch,
+): Promise<void> {
+  await setProtection(fill.account, fill.positionId, fill.stop, fill.take, fetchImpl);
+  removeUnprotected(fill.account, fill.positionId);
+  toast.success(`Protection set — ${fill.label}`, `Position ${fill.positionId} is protected.`);
+  await tradingStore.resync();
+}
+
+/** Close an unprotected position from the prompt. */
+export async function closeUnprotected(
+  fill: PendingUnprotected,
+  fetchImpl: FetchLike = fetch,
+): Promise<void> {
+  await closePosition(fill.account, fill.positionId, null, fetchImpl);
+  removeUnprotected(fill.account, fill.positionId);
+  toast.success(`Position closed — ${fill.label}`, `Position ${fill.positionId} is closed.`);
+  await tradingStore.resync();
 }
 
 /** The magic entry calls this when its reducer reaches `ready`. */
@@ -90,7 +189,7 @@ export async function requestTrade(intent: OrderIntent, symbol: string): Promise
   }
   pending = null;
   notify();
-  report(await sendLegs("", clientId(), symbol, intent, legs, fetch, plan));
+  report(await sendLegs("", clientId(), symbol, intent, legs, fetch, plan), symbol, intent);
 }
 
 export async function confirmSend(): Promise<void> {
@@ -98,7 +197,11 @@ export async function confirmSend(): Promise<void> {
   pending = null;
   notify();
   if (!send) return;
-  report(await sendLegs("", clientId(), send.symbol, send.intent, send.legs, fetch, send.plan));
+  report(
+    await sendLegs("", clientId(), send.symbol, send.intent, send.legs, fetch, send.plan),
+    send.symbol,
+    send.intent,
+  );
 }
 
 export function cancelSend(): void {

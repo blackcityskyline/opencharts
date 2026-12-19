@@ -11,7 +11,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { registerCommand, unregisterCommand } from "../../lib/commands.ts";
 import { closePosition, moveToBreakEven, cancelOrder } from "../../lib/position-actions.ts";
-import { clientId } from "../../lib/trade-actions.ts";
+import { clientId, trackUnprotected } from "../../lib/trade-actions.ts";
 import {
   cancelTradeConfirm,
   confirmTrade,
@@ -93,12 +93,14 @@ export function TradeHotkeys({
       };
       await closePosition(row.accountId, row.id, null);
       // The same route an armed trade takes: idempotency key, guards, audit row.
-      const [result] = await sendLegs("", clientId(), row.symbol, {
-        side: long ? "short" : "long",
-        type: "market",
+      const intent = {
+        side: (long ? "short" : "long") as "short" | "long",
+        type: "market" as const,
         stop,
         lots: row.lots,
-      }, [leg]);
+      };
+      const [result] = await sendLegs("", clientId(), row.symbol, intent, [leg]);
+      if (result?.unprotected) trackUnprotected(result, row.symbol, intent);
       if (result && !result.ok) throw new Error(result.message);
     };
 

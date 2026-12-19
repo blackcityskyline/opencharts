@@ -41,18 +41,32 @@ export function closePosition(
   );
 }
 
+/** Set or replace the stop/take of an open position. */
+export function setProtection(
+  account: string,
+  positionId: string,
+  stop: number | null,
+  take: number | null,
+  fetchImpl: FetchLike = fetch,
+): Promise<void> {
+  const body: Record<string, number> = {};
+  if (stop != null) body.stop = stop;
+  if (take != null) body.take = take;
+  return call(
+    `/orders/${encodeURIComponent(positionId)}`,
+    account,
+    { method: "PATCH", body: JSON.stringify(body) },
+    fetchImpl,
+  );
+}
+
 export function moveToBreakEven(
   account: string,
   positionId: string,
   entry: number,
   fetchImpl: FetchLike = fetch,
 ): Promise<void> {
-  return call(
-    `/orders/${encodeURIComponent(positionId)}`,
-    account,
-    { method: "PATCH", body: JSON.stringify({ stop: entry }) },
-    fetchImpl,
-  );
+  return setProtection(account, positionId, entry, null, fetchImpl);
 }
 
 export function cancelOrder(

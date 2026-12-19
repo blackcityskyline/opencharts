@@ -5,6 +5,7 @@ import { tradingStore } from "../../lib/trading-store.ts";
 import type { Symbol } from "../../services/schemas.ts";
 import { RiskBar } from "./RiskBar.tsx";
 import { SendTradePrompt } from "./SendTradePrompt.tsx";
+import { UnprotectedFillPrompt } from "./UnprotectedFillPrompt.tsx";
 
 export interface TradeRiskBarProps {
   symbol: string;
@@ -38,6 +39,7 @@ export function TradeRiskBar({ symbol, lastPrice, symbolInfo }: TradeRiskBarProp
     <div className="absolute left-2 top-9 z-30">
       <RiskBar store={tradingStore} symbol={symbol} lastPrice={lastPrice} spec={spec} />
       <SendTradePrompt />
+      <UnprotectedFillPrompt />
     </div>
   );
 }

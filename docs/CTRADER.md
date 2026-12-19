@@ -272,9 +272,14 @@ Differences from everything above:
 - `2106.stopLoss` and `2106.takeProfit` are **not supported on a market
   order**. A market order with protection is sent bare, and `2110` sets the
   stop and take on the position the fill opened, on the same connection. If
-  that amend is refused the order stays filled, the caller is told, the
-  position is shown without a stop and a take, and the key is remembered: a
-  retry answers the first ack instead of sending a second order.
+  that amend is refused or its answer is lost, the order stays filled and is
+  still a success: the order response carries `warning: "open without
+  protection"`, the `position_id` and the `warning_reason`; the book shows the
+  position without a stop and a take, and the key remembers the ack so a retry
+  replays the same response instead of sending a second order. The terminal
+  UI names the position "open without protection" and offers set-protection
+  (the original stop/take through `PATCH /api/trading/orders/{position_id}`)
+  and close (`POST /api/trading/positions/{position_id}/close`).
 - Idempotency is `clientOrderId` (MaxLength 50). The adapter remembers the
   intent with the key: the same order answers the first ack, a different order
   under the same key is refused as a reuse mismatch. The same key goes in

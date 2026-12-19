@@ -73,11 +73,18 @@ export function sizeLegs(
   });
 }
 
+export interface UnprotectedFill {
+  positionId: string;
+  reason: string | null;
+}
+
 export interface SendResult {
   account: string;
   label: string;
   ok: boolean;
   message: string;
+  /** Set when the order filled but its stop/take could not be set. */
+  unprotected?: UnprotectedFill;
 }
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
@@ -125,7 +132,14 @@ export async function sendLegs(
           body: JSON.stringify(body),
         });
         const payload = (await response.json().catch(() => null)) as
-          | { error?: { message?: string } }
+          | {
+              order?: {
+                warning?: unknown;
+                position_id?: unknown;
+                warning_reason?: unknown;
+              };
+              error?: { message?: string };
+            }
           | null;
         if (!response.ok) {
           return {
@@ -133,6 +147,22 @@ export async function sendLegs(
             label: leg.label,
             ok: false,
             message: payload?.error?.message ?? `Request failed (${response.status})`,
+          };
+        }
+        const order = payload?.order;
+        if (
+          typeof order?.warning === "string" &&
+          typeof order.position_id === "string"
+        ) {
+          return {
+            account: leg.account,
+            label: leg.label,
+            ok: true,
+            message: order.warning,
+            unprotected: {
+              positionId: order.position_id,
+              reason: typeof order.warning_reason === "string" ? order.warning_reason : null,
+            },
           };
         }
         return { account: leg.account, label: leg.label, ok: true, message: "placed" };

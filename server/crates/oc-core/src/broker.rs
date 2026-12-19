@@ -374,12 +374,27 @@ pub struct PartClose {
     pub lots: f64,
 }
 
+/// The response label for a market order that filled before its stop/take
+/// could be set (70.24): the order succeeded, the position is naked.
+pub const OPEN_WITHOUT_PROTECTION: &str = "open without protection";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlaceAck {
     pub order_id: OrderId,
     pub status: OrderStatus,
     /// Set when the order filled at once (a market order on a known quote).
     pub filled_price: Option<f64>,
+    /// The position an unprotected fill opened; the response names it so the
+    /// owner can set protection or close it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position_id: Option<PositionId>,
+    /// `open without protection` when the fill succeeded but its stop/take
+    /// could not be set. Not an error: the position exists without protection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+    /// The venue's refusal or lost amend reason behind `warning`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1776,6 +1791,9 @@ impl BrokerAdapter for PaperBroker {
                 order_id: order.id.clone(),
                 status: order.status,
                 filled_price: None,
+                position_id: None,
+                warning: None,
+                warning_reason: None,
             });
         }
         if let Some(pending) = self.unknown.get(idempotency_key) {
@@ -1859,6 +1877,9 @@ impl BrokerAdapter for PaperBroker {
                 order_id,
                 status: OrderStatus::Filled,
                 filled_price: Some(price),
+                position_id: None,
+                warning: None,
+                warning_reason: None,
             });
         }
 
@@ -1869,6 +1890,9 @@ impl BrokerAdapter for PaperBroker {
             order_id,
             status: OrderStatus::Working,
             filled_price: None,
+            position_id: None,
+            warning: None,
+            warning_reason: None,
         })
     }
 
