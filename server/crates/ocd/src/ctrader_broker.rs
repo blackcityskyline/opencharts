@@ -1252,13 +1252,32 @@ impl BrokerAdapter for CtraderBroker {
         })?;
         let outcome = self.run(async {
             let mut session = self.connect().await?;
+            // 70.24 (5): check the deal history first. A fill that opened and
+            // closed before this scan has left the venue's open book, but its
+            // deal still carries the order's label. Unreadable history leaves
+            // the order unknown instead of guessing it was never delivered.
+            let deals = deal_history(&mut session)
+                .await
+                .map_err(|reason| {
+                    BrokerError::Rejected(format!(
+                        "could not read deal history for client id {key}: {reason}"
+                    ))
+                })?;
             let body = reconcile(&mut session)
                 .await
                 .map_err(BrokerError::Rejected)?;
             let trader = trader_of(&mut session).await;
-            Ok((body, trader))
+            Ok((deals, body, trader))
         });
-        let (body, trader) = outcome?;
+        let (deals, body, trader) = outcome?;
+        let deal_match = deals
+            .iter()
+            .find(|deal| {
+                ["label", "clientOrderId"].iter().any(|field| {
+                    deal.get(*field).and_then(Value::as_str) == Some(key.as_str())
+                })
+            })
+            .cloned();
         let order_match = body
             .get("order")
             .and_then(Value::as_array)
@@ -1274,7 +1293,11 @@ impl BrokerAdapter for CtraderBroker {
             .and_then(|rows| {
                 rows.iter().find(|row| {
                     row.get("tradeData")
-                        .and_then(|trade| trade.get("clientOrderId"))
+                        .and_then(|trade| {
+                            trade
+                                .get("clientOrderId")
+                                .or_else(|| trade.get("label"))
+                        })
                         .and_then(Value::as_str)
                         == Some(key.as_str())
                 })
@@ -1282,9 +1305,9 @@ impl BrokerAdapter for CtraderBroker {
             .cloned();
         match resolution {
             UnknownResolution::Adopted => {
-                if order_match.is_none() && position_match.is_none() {
+                if order_match.is_none() && position_match.is_none() && deal_match.is_none() {
                     return Err(BrokerError::Rejected(format!(
-                        "the venue has no order or position with client id {key}"
+                        "the venue has no order, position or deal with client id {key}"
                     )));
                 }
                 let pending: Vec<Order> = self
@@ -1295,28 +1318,53 @@ impl BrokerAdapter for CtraderBroker {
                     .cloned()
                     .collect();
                 let fresh = snapshot_of(&body, &self.symbols, "ctrader:");
+                let deal_status = deal_match
+                    .as_ref()
+                    .and_then(|row| row.get("dealStatus"))
+                    .and_then(Value::as_i64);
+                let deal_filled = deal_match.is_some() && !matches!(deal_status, Some(4..=7));
                 let position_id = position_match
                     .as_ref()
                     .and_then(|row| row.get("positionId"))
                     .and_then(Value::as_i64)
-                    .map(|id| id.to_string());
+                    .map(|id| id.to_string())
+                    .or_else(|| {
+                        deal_filled.then(|| {
+                            deal_match
+                                .as_ref()
+                                .and_then(|row| row.get("positionId"))
+                                .and_then(Value::as_i64)
+                                .map(|id| id.to_string())
+                        })?
+                    });
                 let order_id = order_match
                     .as_ref()
                     .and_then(|row| row.get("orderId"))
                     .and_then(Value::as_i64)
                     .map(|id| id.to_string())
+                    .or_else(|| {
+                        deal_match
+                            .as_ref()
+                            .and_then(|row| row.get("orderId"))
+                            .and_then(Value::as_i64)
+                            .map(|id| id.to_string())
+                    })
                     .or_else(|| position_id.clone())
                     .unwrap_or_else(|| key.clone());
                 let order_status = order_match
                     .as_ref()
                     .and_then(|row| row.get("orderStatus"))
                     .and_then(Value::as_i64);
-                let status = if position_id.is_some() || order_status == Some(proto::STATUS_FILLED)
+                let status = if position_id.is_some()
+                    || order_status == Some(proto::STATUS_FILLED)
+                    || deal_filled
                 {
                     OrderStatus::Filled
                 } else if order_status == Some(proto::STATUS_CANCELLED) {
                     OrderStatus::Cancelled
-                } else if order_status == Some(proto::STATUS_REJECTED) {
+                } else if order_status == Some(proto::STATUS_REJECTED)
+                    || matches!(deal_status, Some(4..=7))
+                {
                     OrderStatus::Rejected
                 } else {
                     OrderStatus::Working
@@ -1365,7 +1413,14 @@ impl BrokerAdapter for CtraderBroker {
                     self.balance = balance_of(&trader, self.snapshot.margin_used);
                 }
                 self.unknown.remove(&key);
-                let filled_price = adopted_position.as_ref().map(|position| position.entry);
+                let filled_price = adopted_position.as_ref().map(|position| position.entry).or_else(
+                    || {
+                        deal_match
+                            .as_ref()
+                            .and_then(|row| row.get("executionPrice"))
+                            .and_then(Value::as_f64)
+                    },
+                );
                 if let Some(position) = adopted_position.clone() {
                     let (symbol, side, lots) = match &fresh_order {
                         Some(order) => (order.symbol.clone(), order.side, order.lots),
@@ -1396,15 +1451,33 @@ impl BrokerAdapter for CtraderBroker {
                 Ok(())
             }
             UnknownResolution::NotDelivered => {
-                if order_match.is_some() || position_match.is_some() {
+                if order_match.is_some() || position_match.is_some() || deal_match.is_some() {
                     return Err(BrokerError::Rejected(format!(
                         "the venue holds client id {key}; adopt it instead"
                     )));
                 }
+                let pending: Vec<Order> = self
+                    .snapshot
+                    .orders
+                    .iter()
+                    .filter(|row| {
+                        row.status == OrderStatus::Unknown && row.idempotency_key != key
+                    })
+                    .cloned()
+                    .collect();
+                self.snapshot = snapshot_of(&body, &self.symbols, "ctrader:");
+                for row in pending {
+                    if !self.snapshot.orders.iter().any(|existing| {
+                        existing.idempotency_key == row.idempotency_key
+                            && existing.status == OrderStatus::Unknown
+                    }) {
+                        self.snapshot.orders.push(row);
+                    }
+                }
+                if let Some(trader) = trader {
+                    self.balance = balance_of(&trader, self.snapshot.margin_used);
+                }
                 self.unknown.remove(&key);
-                self.snapshot.orders.retain(|row| {
-                    !(row.idempotency_key == key && row.status == OrderStatus::Unknown)
-                });
                 if let Err(error) = self.delete_stored(&key) {
                     tracing::warn!(?error, key, "could not clear not-delivered order");
                 }
@@ -1446,6 +1519,9 @@ pub fn order_payload(
         },
         "volume": volume_of(intent.lots, info.lot_size)?,
         "clientOrderId": key,
+        // Deals do not carry `clientOrderId`; they echo the order's `label`.
+        // Both carry the idempotency key so a closed fill can still be found.
+        "label": key,
     });
     let object = body.as_object_mut().expect("object");
     match intent.kind {
@@ -1587,6 +1663,26 @@ async fn reconcile(session: &mut Session) -> Result<Value, String> {
         )
         .await
         .map_err(|error| message(&error))
+}
+
+/// `2133` → `2134`: the account's execution deals, newest first or all in
+/// one chunk as the venue sends them.
+async fn deal_history(session: &mut Session) -> Result<Vec<Value>, String> {
+    let account = session.account.ctid_trader_account_id;
+    let body = session
+        .connection
+        .request(
+            payload::DEAL_LIST,
+            payload::DEAL_LIST_RES,
+            json!({ "ctidTraderAccountId": account }),
+        )
+        .await
+        .map_err(|error| message(&error))?;
+    Ok(body
+        .get("deal")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default())
 }
 
 /// One `2125` answer as the trait's rows. Pure, so the mapping is tested

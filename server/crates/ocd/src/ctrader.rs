@@ -73,6 +73,10 @@ pub mod payload {
     pub const CLOSE_POSITION: u16 = 2111;
     pub const EXECUTION_EVENT: u16 = 2126;
     pub const ORDER_ERROR: u16 = 2132;
+    /// 70.24 (5): an unknown order may already have filled and closed; the
+    /// deal history is the only place a closed fill still names its label.
+    pub const DEAL_LIST: u16 = 2133;
+    pub const DEAL_LIST_RES: u16 = 2134;
     pub const ACCOUNT_LIST_RES: u16 = 2150;
     pub const REFRESH_TOKEN: u16 = 2173;
     pub const REFRESH_TOKEN_RES: u16 = 2174;

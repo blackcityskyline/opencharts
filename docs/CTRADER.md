@@ -236,13 +236,15 @@ connection, built on the same handshake:
 
 | payloadType | Name | Fields we send |
 |---|---|---|
-| 2106 | `ProtoOANewOrderReq` | `ctidTraderAccountId`, `symbolId`, `orderType`, `tradeSide`, `volume`, `limitPrice`/`stopPrice`, `clientOrderId`; `stopLoss`/`takeProfit` on a pending order only |
+| 2106 | `ProtoOANewOrderReq` | `ctidTraderAccountId`, `symbolId`, `orderType`, `tradeSide`, `volume`, `limitPrice`/`stopPrice`, `clientOrderId`, `label` (same idempotency key, so deals echo it); `stopLoss`/`takeProfit` on a pending order only |
 | 2108 | `ProtoOACancelOrderReq` | `ctidTraderAccountId`, `orderId` |
 | 2109 | `ProtoOAAmendOrderReq` | `ctidTraderAccountId`, `orderId`, `volume`, `limitPrice`/`stopPrice`, `stopLoss`, `takeProfit` |
 | 2110 | `ProtoOAAmendPositionSLTPReq` | `ctidTraderAccountId`, `positionId`, `stopLoss`, `takeProfit` |
 | 2111 | `ProtoOAClosePositionReq` | `ctidTraderAccountId`, `positionId`, `volume` |
 | 2126 | `ProtoOAExecutionEvent` | receive: `executionType`, `order`, `position`, `deal`, `isServerEvent`, `errorCode`, `depositWithdraw` |
 | 2132 | `ProtoOAOrderErrorEvent` | receive: `errorCode`, `description`, `orderId`, `positionId` |
+| 2133 | `ProtoOADealListReq` | `ctidTraderAccountId` (unknown-order resolution looks for the key in `deal.label`) |
+| 2134 | `ProtoOADealListRes` | receive: `deal`, `hasMore` |
 
 Differences from everything above:
 
@@ -275,9 +277,13 @@ Differences from everything above:
   retry answers the first ack instead of sending a second order.
 - Idempotency is `clientOrderId` (MaxLength 50). The adapter remembers the
   intent with the key: the same order answers the first ack, a different order
-  under the same key is refused as a reuse mismatch. Nothing in the proto says
-  the venue dedupes on `clientOrderId`, so the table is the adapter's own and
-  it dies with the process.
+  under the same key is refused as a reuse mismatch. The same key goes in
+  `2106.label`, because `ProtoOADeal` has no `clientOrderId` and copies the
+  order's label; resolving an unknown order reads deal history (`2133`) first,
+  so a fill that opened and closed before reconcile is not closed as not
+  delivered. If deal history cannot be read the order stays unknown and the
+  refusal names the history. Closing it as not delivered refreshes the
+  snapshot and balance. The adapter's table otherwise dies with the process.
 - The token needs the **trade** permission scope: a view-only token gets
   `2150.permissionScope = SCOPE_VIEW` and every order is refused. The feed and
   the order adapter share **one** token, so the trade scope cannot be confined
