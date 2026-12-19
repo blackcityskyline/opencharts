@@ -1026,6 +1026,77 @@ async fn mt5_prop_account_is_refused() {
     );
 }
 
+/// 72.3 reviewer blocker 3 (caller side): an already stored non-demo MT5
+/// account must open read-only, not bypass the guard because only `live`
+/// was checked at the route.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mt5_non_demo_route_opens_read_only_and_refuses_orders() {
+    let (fake, url) = FakeGateway::start(AccountingMode::Hedging).await;
+    let pool = db::open_memory().await.expect("db");
+    let store = Arc::new(SecretStore::for_tests([11_u8; 32], pool.clone()));
+    let state = AppState::new(pool, "secret").with_secrets(Some(store));
+    let session = login(&state).await;
+    let cookie = format!("ocd_session={session}");
+    let created = call(
+        &state,
+        request(
+            Method::POST,
+            "/api/accounts",
+            Some(json!({
+                "label": "MT5 gateway prop seeded",
+                "platform": "mt5",
+                "mode": "demo",
+                "tradingEnabled": true,
+                "credential": {
+                    "url": url,
+                    "token": fake.token(),
+                    "account": fake.account_id()
+                }
+            })),
+            Some(&cookie),
+        ),
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::OK, "{}", text(created).await);
+    let created: Value = serde_json::from_str(&text(created).await).expect("created");
+    let account = created["id"].as_str().expect("account id").to_owned();
+    sqlx::query("UPDATE accounts SET mode = 'prop' WHERE id = ?")
+        .bind(&account)
+        .execute(&state.pool)
+        .await
+        .expect("update mode");
+    let unlock = unlock_trading(&state, &session).await;
+    let mut place = request(
+        Method::POST,
+        "/api/trading/orders",
+        Some(json!({
+            "idempotencyKey": "mt5-prop-existing-1",
+            "symbol": "EURUSD",
+            "side": "buy",
+            "kind": "market",
+            "lots": 0.5,
+            "stop": 1.0950,
+            "take": 1.1150
+        })),
+        Some(&format!("ocd_session={session}; ocd_trading={unlock}")),
+    );
+    place
+        .headers_mut()
+        .insert("x-ocd-account", account.parse().expect("header"));
+    let placed = call(&state, place).await;
+    let status = placed.status();
+    let body = text(placed).await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "a stored non-demo MT5 account traded: {body}"
+    );
+    assert!(
+        !fake.saw_method("place"),
+        "the non-demo MT5 account sent an order to the gateway"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mt5_credential_must_be_an_object_with_only_the_three_fields() {
     let (fake, url) = FakeGateway::start(AccountingMode::Hedging).await;
