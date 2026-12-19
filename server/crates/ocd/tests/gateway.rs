@@ -1704,16 +1704,10 @@ async fn sync_queues_filled_and_closed_events_from_deals_once() {
         .expect("sync after reconnect");
     let events = on_wire(&broker, |broker| broker.events()).await;
     assert!(
-        events.iter().any(|event| matches!(
-            event,
-            BrokerEvent::Filled { position_id: Some(id), symbol, side, lots, price, .. }
-                if id == &position_id
-                    && symbol == "EURUSD"
-                    && *side == Side::Buy
-                    && (*lots - 1.0).abs() < 1e-9
-                    && (*price - 1.1002).abs() < 1e-9
-        )),
-        "the entry deal did not become a Filled event: {events:?}"
+        events
+            .iter()
+            .all(|event| !matches!(event, BrokerEvent::Filled { .. })),
+        "the entry execution was already emitted by place and must not repeat: {events:?}"
     );
     assert!(
         events.iter().any(|event| matches!(

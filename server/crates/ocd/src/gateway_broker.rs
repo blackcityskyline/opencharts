@@ -168,6 +168,17 @@ struct Shared {
     incoming: StdMutex<Vec<Value>>,
 }
 
+/// One execution already emitted from an immediate answer or live event,
+/// remembered so a later deal with another timestamp is not delivered twice.
+#[derive(Debug, Clone)]
+struct EmittedExecution {
+    position_id: Option<String>,
+    order_id: Option<String>,
+    close: bool,
+    lots: f64,
+    price: f64,
+}
+
 pub struct GatewayBroker {
     shared: Arc<Shared>,
     reader: tokio::task::JoinHandle<()>,
@@ -191,7 +202,8 @@ pub struct GatewayBroker {
     credentials: GatewayCredentials,
     route: Route,
     deals_since: i64,
-    delivered_deals: HashSet<String>,
+    delivered_deals: HashMap<String, i64>,
+    emitted_executions: Vec<EmittedExecution>,
 }
 
 impl Drop for GatewayBroker {
@@ -635,7 +647,8 @@ impl GatewayBroker {
             credentials: credentials.clone(),
             route: route.clone(),
             deals_since: 0,
-            delivered_deals: HashSet::new(),
+            delivered_deals: HashMap::new(),
+            emitted_executions: Vec::new(),
         };
         if let Some(store) = &broker.unknown_store {
             let rows: Vec<(String, String, String, Option<String>, i64)> = sqlx::query_as(
@@ -916,18 +929,81 @@ impl GatewayBroker {
         })
     }
 
+    /// Remember an execution emitted by an immediate answer or live event, so
+    /// the same execution arriving later as a deal is not queued again.
+    fn remember_execution(&mut self, event: &BrokerEvent) {
+        let entry = match event {
+            BrokerEvent::Filled {
+                order_id,
+                position_id,
+                price,
+                lots,
+                ..
+            } => EmittedExecution {
+                position_id: position_id.clone(),
+                order_id: Some(order_id.clone()),
+                close: false,
+                lots: *lots,
+                price: *price,
+            },
+            BrokerEvent::Closed {
+                position_id,
+                price,
+                lots,
+                ..
+            } => EmittedExecution {
+                position_id: Some(position_id.clone()),
+                order_id: None,
+                close: true,
+                lots: *lots,
+                price: *price,
+            },
+            _ => return,
+        };
+        // ponytail: a small in-memory window; executions whose deals never
+        // arrive are evicted once it grows past 4096.
+        if self.emitted_executions.len() >= 4096 {
+            self.emitted_executions.remove(0);
+        }
+        self.emitted_executions.push(entry);
+    }
+
+    fn take_matching_execution(&mut self, deal: &GatewayDeal, close: bool) -> bool {
+        let same = |a: f64, b: f64| (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0);
+        let deal_order = deal.order_id.as_deref().or(deal.client_id.as_deref());
+        let index = self.emitted_executions.iter().position(|entry| {
+            let same_execution = entry.close == close
+                && same(entry.lots, deal.lots)
+                && same(entry.price, deal.price);
+            let same_position = entry.position_id.as_deref() == Some(deal.position_id.as_str());
+            let same_order = !close
+                && entry.position_id.is_none()
+                && deal_order.is_some()
+                && entry.order_id.as_deref() == deal_order;
+            same_execution && (same_position || same_order)
+        });
+        match index {
+            Some(index) => {
+                self.emitted_executions.remove(index);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Queue one event per deal not delivered before, oldest first. The
     /// caller advances the cursor only after this returns.
     fn queue_deal_events(&mut self, deals: &[GatewayDeal]) {
-        let mut ordered: Vec<&GatewayDeal> = deals
-            .iter()
-            .filter(|deal| !self.delivered_deals.contains(&deal.id))
-            .collect();
+        let mut ordered: Vec<&GatewayDeal> = deals.iter().collect();
         ordered.sort_by_key(|deal| deal.ts);
         for deal in ordered {
+            if self.delivered_deals.contains_key(&deal.id) {
+                continue;
+            }
             let Ok(kind) = fill_kind(&deal.kind) else {
                 continue;
             };
+            let close = matches!(kind, FillKind::Partial | FillKind::Exit);
             let event = match kind {
                 FillKind::Entry | FillKind::Add => BrokerEvent::Filled {
                     order_id: deal
@@ -962,8 +1038,18 @@ impl GatewayBroker {
                     ts: deal.ts,
                 },
             };
-            self.delivered_deals.insert(deal.id.clone());
-            self.events.push(event);
+            self.delivered_deals.insert(deal.id.clone(), deal.ts);
+            if !self.take_matching_execution(deal, close) {
+                self.events.push(event);
+            }
+        }
+    }
+
+    fn advance_deals_cursor(&mut self, deals: &[GatewayDeal]) {
+        if let Some(latest) = deals.iter().map(|deal| deal.ts).max() {
+            self.deals_since = self.deals_since.max(latest);
+            // Only deals at/after the inclusive cursor can be returned again.
+            self.delivered_deals.retain(|_, ts| *ts >= self.deals_since);
         }
     }
 
@@ -1008,7 +1094,7 @@ impl GatewayBroker {
                 {
                     return;
                 }
-                out.push(BrokerEvent::Filled {
+                let event = BrokerEvent::Filled {
                     order_id,
                     position_id,
                     symbol,
@@ -1020,7 +1106,9 @@ impl GatewayBroker {
                     costs_unknown: commission.is_none() || swap.is_none(),
                     entry_time_unknown: false,
                     ts,
-                });
+                };
+                self.remember_execution(&event);
+                out.push(event);
             }
             GatewayEvent::Close {
                 position_id,
@@ -1052,7 +1140,7 @@ impl GatewayBroker {
                     Some("full") => CloseReason::Full,
                     _ => return,
                 };
-                out.push(BrokerEvent::Closed {
+                let event = BrokerEvent::Closed {
                     position_id,
                     price,
                     lots,
@@ -1062,7 +1150,9 @@ impl GatewayBroker {
                     swap: swap.unwrap_or(0.0),
                     costs_unknown: commission.is_none() || swap.is_none(),
                     ts,
-                });
+                };
+                self.remember_execution(&event);
+                out.push(event);
             }
             GatewayEvent::Reject {
                 idempotency_key,
@@ -1505,7 +1595,7 @@ impl BrokerAdapter for GatewayBroker {
             self.orders.push(order);
         }
         if status == OrderStatus::Filled {
-            self.events.push(BrokerEvent::Filled {
+            let event = BrokerEvent::Filled {
                 order_id: order_id.clone(),
                 position_id: position_id.clone(),
                 symbol: intent.symbol.clone(),
@@ -1517,7 +1607,9 @@ impl BrokerAdapter for GatewayBroker {
                 costs_unknown: result.commission.is_none() || result.swap.is_none(),
                 entry_time_unknown: false,
                 ts,
-            });
+            };
+            self.remember_execution(&event);
+            self.events.push(event);
         }
         let ack = PlaceAck {
             order_id,
@@ -1808,7 +1900,7 @@ impl BrokerAdapter for GatewayBroker {
         {
             row.lots = (row.lots - lots).max(0.0);
         }
-        self.events.push(BrokerEvent::Closed {
+        let event = BrokerEvent::Closed {
             position_id: part.position_id.clone(),
             price: result.price.unwrap_or_default(),
             lots,
@@ -1822,7 +1914,9 @@ impl BrokerAdapter for GatewayBroker {
             swap: result.swap.unwrap_or(0.0),
             costs_unknown: result.commission.is_none() || result.swap.is_none(),
             ts: result.ts.unwrap_or_else(now_seconds),
-        });
+        };
+        self.remember_execution(&event);
+        self.events.push(event);
         Ok(())
     }
 
@@ -1892,9 +1986,7 @@ impl BrokerAdapter for GatewayBroker {
             self.specs.check_deal(row)?;
         }
         self.queue_deal_events(&deals.deals);
-        if let Some(latest) = deals.deals.iter().map(|deal| deal.ts).max() {
-            self.deals_since = self.deals_since.max(latest);
-        }
+        self.advance_deals_cursor(&deals.deals);
         self.replace_snapshot(snapshot, |row| row.status == OrderStatus::Unknown);
         self.shared.connected.store(true, Ordering::SeqCst);
         Ok(())
@@ -2028,6 +2120,9 @@ impl BrokerAdapter for GatewayBroker {
                         });
                     }
                 }
+                for event in &events {
+                    self.remember_execution(event);
+                }
                 let filled_price = (status == OrderStatus::Filled).then(|| {
                     adopted_position
                         .as_ref()
@@ -2042,9 +2137,7 @@ impl BrokerAdapter for GatewayBroker {
                         .unwrap_or_default()
                 });
                 self.queue_deal_events(&deals.deals);
-                if let Some(latest) = deals.deals.iter().map(|deal| deal.ts).max() {
-                    self.deals_since = self.deals_since.max(latest);
-                }
+                self.advance_deals_cursor(&deals.deals);
                 self.events.extend(events);
                 self.replace_snapshot(fresh, |row| {
                     row.status == OrderStatus::Unknown && row.idempotency_key != key
@@ -2080,9 +2173,7 @@ impl BrokerAdapter for GatewayBroker {
                     )));
                 }
                 self.queue_deal_events(&deals.deals);
-                if let Some(latest) = deals.deals.iter().map(|deal| deal.ts).max() {
-                    self.deals_since = self.deals_since.max(latest);
-                }
+                self.advance_deals_cursor(&deals.deals);
                 self.replace_snapshot(fresh, |row| {
                     row.status == OrderStatus::Unknown && row.idempotency_key != key
                 });

@@ -257,14 +257,29 @@ pub async fn scan(state: &AppState) -> Result<usize, ApiError> {
             match crate::trading_api::adapter_call(&entry, |entry| {
                 let venue = entry.venue_account.clone();
                 entry.adapter.sync(&venue)?;
+                // 70.27 (3): sync may queue Filled/Closed events from the
+                // deals after its cursor; drain them so the journal sees a
+                // closure found during reconciliation.
+                let events = entry.adapter.events();
+                let balance = entry.adapter.balance(&venue);
                 Ok::<_, oc_core::broker::BrokerError>((
                     entry.adapter.positions(&venue),
                     entry.adapter.orders(&venue),
+                    events,
+                    balance,
                 ))
             })
             .await
             {
-                Ok(Ok(read)) => read,
+                Ok(Ok((positions, orders, events, balance))) => {
+                    if !events.is_empty() {
+                        crate::trading_api::deliver_adapter(
+                            state, &account, &entry, &events, balance,
+                        )
+                        .await;
+                    }
+                    (positions, orders)
+                }
                 Ok(Err(error)) => {
                     tracing::warn!(?error, account = %account, "57.2: adapter refresh failed");
                     continue;

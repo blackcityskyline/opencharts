@@ -703,6 +703,16 @@ impl GatewaySpecs {
         if deal.id.trim().is_empty() {
             return Err(bad("the gateway sent a deal without an id"));
         }
+        if deal.position_id.trim().is_empty() {
+            return Err(bad("the gateway sent a deal without a position id"));
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs() as i64)
+            .unwrap_or(1);
+        if deal.ts <= 0 || deal.ts > now.saturating_add(365 * 24 * 60 * 60) {
+            return Err(bad("the gateway sent a deal with an implausible time"));
+        }
         fill_kind(&deal.kind)?;
         self.price(&deal.symbol, deal.price)?;
         self.lots(&deal.symbol, deal.lots)?;

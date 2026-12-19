@@ -1191,7 +1191,8 @@
           ]
         },
         "position_id": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "symbol": {
           "$ref": "#/$defs/symbol"
@@ -1223,7 +1224,8 @@
           "type": "number"
         },
         "ts": {
-          "type": "integer"
+          "type": "integer",
+          "minimum": 1
         }
       }
     },
