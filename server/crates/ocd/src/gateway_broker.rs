@@ -1319,11 +1319,26 @@ impl BrokerAdapter for GatewayBroker {
                 "the gateway filled the order without a price".to_owned(),
             ));
         }
+        if status == OrderStatus::Filled && result.filled_lots.is_none() {
+            self.add_unknown_order(key, intent);
+            return Err(BrokerError::UnknownOutcome(
+                "the gateway filled the order without filled_lots".to_owned(),
+            ));
+        }
+        let filled_lots = result.filled_lots;
+        let report_lots = filled_lots.unwrap_or(intent.lots);
         let position_id = result
             .position_id
             .clone()
             .or_else(|| result.position.as_ref().map(|position| position.id.clone()));
-        if let Some(position) = result.position.clone() {
+        if let Some(mut position) = result.position.clone() {
+            if status == OrderStatus::Filled {
+                if let Some(lots) = filled_lots {
+                    if !self.positions.iter().any(|row| row.id == position.id) {
+                        position.lots = lots;
+                    }
+                }
+            }
             if position.lots > 1e-12 {
                 if let Some(index) = self.positions.iter().position(|row| row.id == position.id) {
                     self.positions[index] = position;
@@ -1332,6 +1347,19 @@ impl BrokerAdapter for GatewayBroker {
                 }
             } else {
                 self.positions.retain(|row| row.id != position.id);
+            }
+        } else if status == OrderStatus::Filled {
+            if let (Some(position_id), Some(price)) = (position_id.clone(), filled_price) {
+                self.positions.push(Position {
+                    id: position_id,
+                    symbol: intent.symbol.clone(),
+                    side: intent.side,
+                    lots: report_lots,
+                    entry: price,
+                    stop: intent.stop,
+                    take: intent.take,
+                    opened_at: ts.max(1),
+                });
             }
         }
         let order = result.order.clone().unwrap_or_else(|| Order {
@@ -1360,7 +1388,7 @@ impl BrokerAdapter for GatewayBroker {
                 symbol: intent.symbol.clone(),
                 side: intent.side,
                 price: filled_price.unwrap_or_default(),
-                lots: intent.lots,
+                lots: report_lots,
                 commission: result.commission.unwrap_or(0.0),
                 swap: result.swap.unwrap_or(0.0),
                 costs_unknown: result.commission.is_none() || result.swap.is_none(),
@@ -1371,6 +1399,7 @@ impl BrokerAdapter for GatewayBroker {
             order_id,
             status,
             filled_price: (status == OrderStatus::Filled).then(|| filled_price.unwrap_or_default()),
+            filled_lots,
             position_id,
             warning: None,
             warning_reason: None,
@@ -1912,6 +1941,7 @@ impl BrokerAdapter for GatewayBroker {
                     order_id,
                     status,
                     filled_price,
+                    filled_lots: None,
                     position_id: adopted_position.map(|row| row.id),
                     warning: None,
                     warning_reason: None,

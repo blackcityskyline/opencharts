@@ -233,6 +233,8 @@ pub struct PlaceResult {
     #[serde(default)]
     pub filled_price: Option<f64>,
     #[serde(default)]
+    pub filled_lots: Option<f64>,
+    #[serde(default)]
     pub position_id: Option<String>,
     #[serde(default)]
     pub position: Option<Position>,
@@ -630,6 +632,22 @@ impl GatewaySpecs {
         }
         if let Some(price) = result.filled_price {
             self.price(&intent.symbol, price)?;
+        }
+        let status = result.status.unwrap_or_else(|| {
+            if result.filled_price.is_some() || result.position.is_some() {
+                OrderStatus::Filled
+            } else {
+                OrderStatus::Working
+            }
+        });
+        if status == OrderStatus::Filled && result.filled_lots.is_none() {
+            return Err(bad("the gateway filled the order without filled_lots"));
+        }
+        if let Some(lots) = result.filled_lots {
+            self.lots(&intent.symbol, lots)?;
+            if lots > intent.lots + 1e-9 {
+                return Err(bad("the gateway filled more lots than requested"));
+            }
         }
         if let Some(position) = &result.position {
             if !position

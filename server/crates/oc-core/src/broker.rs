@@ -384,6 +384,9 @@ pub struct PlaceAck {
     pub status: OrderStatus,
     /// Set when the order filled at once (a market order on a known quote).
     pub filled_price: Option<f64>,
+    /// The lots the venue actually filled when the order filled (70.27).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filled_lots: Option<f64>,
     /// The position an unprotected fill opened; the response names it so the
     /// owner can set protection or close it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1841,6 +1844,7 @@ impl BrokerAdapter for PaperBroker {
                 order_id: order.id.clone(),
                 status: order.status,
                 filled_price: None,
+                filled_lots: (order.status == OrderStatus::Filled).then_some(order.lots),
                 position_id: None,
                 warning: None,
                 warning_reason: None,
@@ -1927,6 +1931,7 @@ impl BrokerAdapter for PaperBroker {
                 order_id,
                 status: OrderStatus::Filled,
                 filled_price: Some(price),
+                filled_lots: Some(intent.lots),
                 position_id: None,
                 warning: None,
                 warning_reason: None,
@@ -1940,6 +1945,7 @@ impl BrokerAdapter for PaperBroker {
             order_id,
             status: OrderStatus::Working,
             filled_price: None,
+            filled_lots: None,
             position_id: None,
             warning: None,
             warning_reason: None,

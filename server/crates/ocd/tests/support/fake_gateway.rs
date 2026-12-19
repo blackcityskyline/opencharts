@@ -691,6 +691,7 @@ fn handle_place(state: &Arc<Mutex<State>>, id: u64, params: &Value) -> Action {
         reply.insert("order_id".to_owned(), json!(order_id));
         reply.insert("status".to_owned(), json!("filled"));
         reply.insert("filled_price".to_owned(), json!(fill));
+        reply.insert("filled_lots".to_owned(), json!(lots));
         reply.insert("position_id".to_owned(), json!(position_id));
         reply.insert("position".to_owned(), resulting_position);
         reply.insert("order".to_owned(), order);

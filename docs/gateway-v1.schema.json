@@ -606,6 +606,10 @@
           "filled_price": {
             "$ref": "#/$defs/price"
           },
+          "filled_lots": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
           "position_id": {
             "type": "string"
           },

@@ -596,6 +596,7 @@ impl CtraderBroker {
                 status,
                 // Only a full fill has a price the whole order traded at.
                 filled_price: (execution == proto::FILLED).then(|| priced(price, "a fill")),
+                filled_lots: filled.then_some(lots),
                 position_id: None,
                 warning: None,
                 warning_reason: None,
@@ -1685,6 +1686,7 @@ impl BrokerAdapter for CtraderBroker {
                     order_id,
                     status,
                     filled_price,
+                    filled_lots: None,
                     position_id: None,
                     warning: None,
                     warning_reason: None,
