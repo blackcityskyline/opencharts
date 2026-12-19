@@ -171,6 +171,8 @@ struct Book {
     balance: i64,
     next_order: i64,
     next_position: i64,
+    /// Signed like the venue: a charge is negative, a rebate positive.
+    fill_commission: Arc<Mutex<i64>>,
 }
 
 impl Book {
@@ -183,6 +185,7 @@ impl Book {
             balance: 100000,
             next_order: 7100,
             next_position: 9100,
+            fill_commission: Arc::new(Mutex::new(-350)),
         }
     }
 
@@ -431,7 +434,7 @@ impl Book {
             "executionPrice": price,
             "positionId": position.id,
             "executionTimestamp": now_ms,
-            "commission": -350,
+            "commission": *self.fill_commission.lock().expect("fill commission"),
             "moneyDigits": 2,
             "dealStatus": 2
         });
@@ -511,6 +514,9 @@ struct Fake {
     /// The closing deal's `(commission, swap)`; `None` means the venue left
     /// the field out (70.17).
     close_costs: Arc<Mutex<(Option<i64>, Option<i64>)>>,
+    /// The entry deal's commission, signed like the venue's balance delta
+    /// (charge negative, rebate positive).
+    fill_commission: Arc<Mutex<i64>>,
     /// Positions the fixed fixture's fills opened, so a later reconcile sees
     /// what the venue accepted even outside the stateful book.
     filled_positions: Arc<Mutex<Vec<Value>>>,
@@ -549,6 +555,7 @@ impl Fake {
             fail_trader: Arc::default(),
             stranger: Arc::default(),
             close_costs: Arc::new(Mutex::new((Some(-200), Some(0)))),
+            fill_commission: Arc::new(Mutex::new(-350)),
             stateful: false,
             filled_positions: Arc::default(),
             // The legacy fake reports the venue default for the fixed fixture:
@@ -1296,7 +1303,7 @@ async fn converse(
                                 "executionPrice": 1.1001,
                                 "filledVolume": payload["volume"],
                                 "executionTimestamp": 1_700_000_001_000i64,
-                                "commission": -350,
+                                "commission": *fake.fill_commission.lock().expect("fill commission"),
                                 "moneyDigits": 2
                             }
                             })
@@ -3069,6 +3076,45 @@ async fn a_close_reads_the_venues_swap_and_commission() {
             assert_eq!(*commission, 2.0);
             assert_eq!(*swap, 3.0, "a negative swap is a charge");
             assert!(!costs_unknown);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// 70.26 (4): commission keeps the venue's sign — a rebate is a credit, not
+/// another cost — on both the entry and the closing deal.
+#[tokio::test]
+async fn a_rebate_deal_keeps_its_credit_sign() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    *fake.fill_commission.lock().expect("fill commission") = 150;
+    *fake.close_costs.lock().expect("close costs") = (Some(150), Some(-300));
+    let broker = adapter(&url, ACCESS, false).await;
+    on_wire(&broker, |adapter| {
+        adapter.place("4242", &order_intent(OrderType::Market, None), "key-rebate")
+    })
+    .await
+    .expect("placed");
+    on_wire(&broker, |adapter| {
+        adapter.close(
+            "4242",
+            &PartClose {
+                position_id: "9001".to_owned(),
+                lots: 0.5,
+            },
+        )
+    })
+    .await
+    .expect("closed");
+    let events = broker.lock().expect("broker").events();
+    match events.as_slice() {
+        [BrokerEvent::Filled { commission, .. }, BrokerEvent::Closed {
+            commission: close_commission,
+            swap,
+            ..
+        }] => {
+            assert_eq!(*commission, -1.5, "an entry rebate must be a credit");
+            assert_eq!(*close_commission, -1.5, "a closing rebate must be a credit");
+            assert_eq!(*swap, 3.0, "a negative swap is still a charge");
         }
         other => panic!("{other:?}"),
     }
