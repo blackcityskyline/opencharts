@@ -263,6 +263,123 @@ async fn a_gateway_environment_that_disagrees_with_the_account_label_is_named() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gateway_partial_fill_reports_the_answer_lots() {
+    let (fake, url) = FakeGateway::start(AccountingMode::Hedging).await;
+    fake.override_next_result(
+        "place",
+        json!({
+            "outcome": "accepted",
+            "order_id": "7001",
+            "status": "filled",
+            "filled_price": 1.1002,
+            "filled_lots": 0.4,
+            "position_id": "9001",
+            "position": {
+                "id": "9001",
+                "symbol": "EURUSD",
+                "side": "buy",
+                "lots": 0.4,
+                "entry": 1.1002,
+                "stop": 1.0950,
+                "take": 1.1150,
+                "opened_at": 100
+            },
+            "ts": 100
+        }),
+    );
+    let broker = Arc::new(Mutex::new(open(&fake, &url).await));
+    let account = fake.account_id();
+    let placed_account = account.clone();
+    let ack = on_wire(&broker, move |broker| {
+        broker.place(
+            &placed_account,
+            &broker_contract::market_intent("EURUSD", Side::Buy, 1.0),
+            "partial-fill-1",
+        )
+    })
+    .await
+    .expect("a partial fill is accepted");
+    let ack_json = serde_json::to_value(&ack).expect("ack serialises");
+    assert_eq!(
+        ack_json.get("filled_lots").and_then(Value::as_f64),
+        Some(0.4),
+        "the ack must report the filled lots: {ack_json}"
+    );
+    let events = on_wire(&broker, |broker| broker.events()).await;
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            BrokerEvent::Filled { lots, .. } if (*lots - 0.4).abs() < 1e-9
+        )),
+        "the fill event must report 0.4 lots: {events:?}"
+    );
+    let positions = on_wire(&broker, move |broker| broker.positions(&account)).await;
+    assert_eq!(positions.len(), 1, "{positions:?}");
+    assert!(
+        (positions[0].lots - 0.4).abs() < 1e-9,
+        "the position must report the filled lots: {positions:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gateway_filled_answer_without_or_with_bad_lots_is_refused() {
+    let cases = [
+        json!({
+            "outcome": "accepted",
+            "order_id": "7001",
+            "status": "filled",
+            "filled_price": 1.1002,
+            "position_id": "9001",
+            "ts": 100
+        }),
+        json!({
+            "outcome": "accepted",
+            "order_id": "7001",
+            "status": "filled",
+            "filled_price": 1.1002,
+            "filled_lots": 0.333,
+            "position_id": "9001",
+            "ts": 100
+        }),
+        json!({
+            "outcome": "accepted",
+            "order_id": "7001",
+            "status": "filled",
+            "filled_price": 1.1002,
+            "filled_lots": 1.5,
+            "position_id": "9001",
+            "ts": 100
+        }),
+    ];
+    for (index, result) in cases.into_iter().enumerate() {
+        let (fake, url) = FakeGateway::start(AccountingMode::Hedging).await;
+        fake.override_next_result("place", result);
+        let broker = Arc::new(Mutex::new(open(&fake, &url).await));
+        let account = fake.account_id();
+        let placed_account = account.clone();
+        let placed = on_wire(&broker, move |broker| {
+            broker.place(
+                &placed_account,
+                &broker_contract::market_intent("EURUSD", Side::Buy, 1.0),
+                &format!("bad-filled-lots-{index}"),
+            )
+        })
+        .await;
+        assert!(
+            matches!(placed, Err(BrokerError::UnknownOutcome(_))),
+            "case {index}: {placed:?}"
+        );
+        let events = on_wire(&broker, |broker| broker.events()).await;
+        assert!(
+            events
+                .iter()
+                .all(|event| !matches!(event, BrokerEvent::Filled { .. })),
+            "case {index}: a refused fill answer emitted a fill: {events:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_off_grid_gateway_answer_is_refused() {
     let (fake, url) = FakeGateway::start(AccountingMode::Hedging).await;
     fake.off_grid_fill_price(1.10003);
