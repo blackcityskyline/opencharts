@@ -417,6 +417,12 @@ pub enum BrokerError {
         expected: u32,
         got: u32,
     },
+    /// The owner's account label and the gateway's attested environment are
+    /// not the same kind of account (70.27).
+    EnvironmentMismatch {
+        label: String,
+        environment: String,
+    },
     /// The write went out and no answer came back. The order may be live: the
     /// trader looks at the account before trying again, and the adapter keeps
     /// the key, so a retry of the same key cannot send a second order.
@@ -439,6 +445,10 @@ impl std::fmt::Display for BrokerError {
             BrokerError::ProtocolVersionMismatch { expected, got } => write!(
                 f,
                 "the gateway speaks protocol v{got}, this build needs v{expected}"
+            ),
+            BrokerError::EnvironmentMismatch { label, environment } => write!(
+                f,
+                "environment_mismatch: the account label says {label} but the gateway says {environment}"
             ),
             BrokerError::UnknownOutcome(reason) => {
                 write!(f, "the order outcome is unknown: {reason}")

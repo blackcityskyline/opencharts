@@ -279,7 +279,8 @@
                 "id",
                 "label",
                 "currency",
-                "mode"
+                "mode",
+                "environment"
               ],
               "properties": {
                 "id": {
@@ -293,6 +294,13 @@
                 },
                 "mode": {
                   "$ref": "#/$defs/mode"
+                },
+                "environment": {
+                  "enum": [
+                    "demo",
+                    "live",
+                    "contest"
+                  ]
                 },
                 "capabilities": {
                   "type": "object",

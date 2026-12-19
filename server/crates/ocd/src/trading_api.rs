@@ -296,6 +296,11 @@ pub(crate) fn broker_error(error: BrokerError) -> ApiError {
             "protocol_version_mismatch",
             format!("the gateway speaks protocol v{got}, this build needs v{expected}"),
         ),
+        BrokerError::EnvironmentMismatch { label, environment } => ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "environment_mismatch",
+            format!("the account label says {label} but the gateway says {environment}"),
+        ),
         BrokerError::UnknownOutcome(reason) => ApiError::new(
             StatusCode::CONFLICT,
             "unknown_outcome",
@@ -492,7 +497,7 @@ async fn open_gateway(state: &AppState, account: &StoredAccount) -> Result<Adapt
         &credentials,
         &route,
         GATEWAY_TIMEOUT,
-        account.mode != "demo",
+        &account.mode,
         Some(crate::ctrader_broker::UnknownStore::new(
             state.pool.clone(),
             account.id.clone(),

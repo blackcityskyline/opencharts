@@ -52,7 +52,7 @@ async fn open(fake: &FakeGateway, url: &str) -> GatewayBroker {
         &credentials(fake, url),
         &ocd::net::Route::direct(),
         Duration::from_millis(250),
-        false,
+        "demo",
         None,
     )
     .await
@@ -123,7 +123,7 @@ async fn protocol_version_mismatch_is_one_named_error() {
         &credentials(&fake, &url),
         &ocd::net::Route::direct(),
         Duration::from_millis(250),
-        false,
+        "demo",
         None,
     )
     .await
@@ -229,7 +229,7 @@ async fn a_gateway_account_must_declare_an_environment() {
         &credentials(&fake, &url),
         &ocd::net::Route::direct(),
         Duration::from_millis(250),
-        false,
+        "demo",
         None,
     )
     .await;
@@ -248,7 +248,7 @@ async fn a_gateway_environment_that_disagrees_with_the_account_label_is_named() 
             &credentials(&fake, &url),
             &ocd::net::Route::direct(),
             Duration::from_millis(250),
-            label != "demo",
+            label,
             None,
         )
         .await
@@ -618,7 +618,7 @@ async fn no_terminal_credential_leaks_into_traffic_logs_or_errors() {
         &wrong,
         &ocd::net::Route::direct(),
         Duration::from_millis(250),
-        false,
+        "demo",
         None,
     )
     .await
@@ -1161,7 +1161,11 @@ async fn mt5_prop_account_is_refused() {
 /// was checked at the route.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mt5_non_demo_route_opens_read_only_and_refuses_orders() {
-    let (fake, url) = FakeGateway::start(AccountingMode::Hedging).await;
+    let (fake, url) = FakeGateway::serve(FakeGateway::with_environment(
+        AccountingMode::Hedging,
+        "contest",
+    ))
+    .await;
     let pool = db::open_memory().await.expect("db");
     let store = Arc::new(SecretStore::for_tests([11_u8; 32], pool.clone()));
     let state = AppState::new(pool, "secret").with_secrets(Some(store));
@@ -1635,7 +1639,7 @@ async fn gateway_symbol_specs_need_a_positive_grid_and_unique_names() {
             &credentials(&fake, &url),
             &ocd::net::Route::direct(),
             Duration::from_millis(250),
-            false,
+            "demo",
             None,
         )
         .await;
@@ -1657,7 +1661,7 @@ async fn a_missing_or_non_integer_hello_version_is_a_version_mismatch() {
             &credentials(&fake, &url),
             &ocd::net::Route::direct(),
             Duration::from_millis(250),
-            false,
+            "demo",
             None,
         )
         .await
@@ -1704,7 +1708,7 @@ async fn an_echoed_token_never_reaches_the_error() {
         &wrong,
         &ocd::net::Route::direct(),
         Duration::from_millis(250),
-        false,
+        "demo",
         None,
     )
     .await

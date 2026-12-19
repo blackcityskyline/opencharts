@@ -32,9 +32,9 @@ use oc_core::{
     },
     gateway::{
         fill_kind, CancelParams, CloseParams, CloseResult, DealsParams, DealsResult, GatewayDeal,
-        GatewayEvent, GatewaySpecs, HelloAccount, HelloParams, HelloResult, ModifyParams,
-        PlaceParams, PlaceResult, Request, SnapshotParams, SnapshotResult, SymbolsResult,
-        PROTOCOL_VERSION,
+        GatewayEnvironment, GatewayEvent, GatewaySpecs, HelloAccount, HelloParams, HelloResult,
+        ModifyParams, PlaceParams, PlaceResult, Request, SnapshotParams, SnapshotResult,
+        SymbolsResult, PROTOCOL_VERSION,
     },
     journal::SymbolSpec,
 };
@@ -131,7 +131,9 @@ pub struct GatewayBroker {
     unknown: HashMap<String, OrderIntent>,
     unknown_ops: HashSet<String>,
     unknown_store: Option<UnknownStore>,
-    live: bool,
+    /// The owner's account mode label (`demo`/`live`/`prop`), rechecked on
+    /// reconnect against the gateway's environment.
+    label: String,
     credentials: GatewayCredentials,
     route: Route,
     deals_since: i64,
@@ -419,7 +421,7 @@ async fn handshake(
     shared: &Arc<Shared>,
     credentials: &GatewayCredentials,
     timeout: Duration,
-    live: bool,
+    label: &str,
 ) -> Result<Handshake, BrokerError> {
     let hello = request_async(
         shared,
@@ -459,7 +461,14 @@ async fn handshake(
         .find(|row| row.id == credentials.account)
         .cloned()
         .ok_or(BrokerError::UnknownAccount)?;
-    let capabilities = capabilities_of(chosen_raw.mode, &chosen_raw, live);
+    if GatewayEnvironment::for_label(label) != Some(chosen_raw.environment) {
+        return Err(BrokerError::EnvironmentMismatch {
+            label: label.to_owned(),
+            environment: chosen_raw.environment.as_str().to_owned(),
+        });
+    }
+    let read_only = label != "demo" || chosen_raw.environment != GatewayEnvironment::Demo;
+    let capabilities = capabilities_of(chosen_raw.mode, &chosen_raw, read_only);
     let accounts: Vec<Account> = hello
         .accounts
         .into_iter()
@@ -514,14 +523,14 @@ impl GatewayBroker {
         credentials: &GatewayCredentials,
         route: &Route,
         timeout: Duration,
-        live: bool,
+        label: &str,
         unknown_store: Option<UnknownStore>,
     ) -> Result<Self, BrokerError> {
         let handle = tokio::runtime::Handle::try_current().map_err(|_| {
             BrokerError::Rejected("the gateway order adapter needs a runtime".to_owned())
         })?;
         let (shared, reader) = dial(credentials, route).await?;
-        let handshake = handshake(&shared, credentials, timeout, live).await;
+        let handshake = handshake(&shared, credentials, timeout, label).await;
         let Handshake {
             account,
             accounts,
@@ -552,7 +561,7 @@ impl GatewayBroker {
             unknown: HashMap::new(),
             unknown_ops: HashSet::new(),
             unknown_store,
-            live,
+            label: label.to_owned(),
             credentials: credentials.clone(),
             route: route.clone(),
             deals_since: 0,
@@ -600,13 +609,13 @@ impl GatewayBroker {
         let credentials = self.credentials.clone();
         let route = self.route.clone();
         let timeout = self.timeout;
-        let live = self.live;
+        let label = self.label.clone();
         let expected_account = self.account.id.clone();
         let token = self.credentials.token.clone();
         let (shared, reader, result) = self
             .run(async move {
                 let (shared, reader) = dial(&credentials, &route).await?;
-                let result = handshake(&shared, &credentials, timeout, live).await;
+                let result = handshake(&shared, &credentials, timeout, &label).await;
                 match result {
                     Ok(value) => Ok((shared, reader, value)),
                     Err(error) => {
@@ -642,14 +651,9 @@ impl GatewayBroker {
     }
 
     fn writable(&self) -> Result<(), BrokerError> {
-        if self.live {
-            return Err(BrokerError::ReadOnly(
-                "a live gateway account stays read-only until 57.7".to_owned(),
-            ));
-        }
         if self.capabilities.read_only {
             return Err(BrokerError::ReadOnly(
-                "this gateway account is read-only".to_owned(),
+                "a non-demo gateway account stays read-only until 57.7".to_owned(),
             ));
         }
         Ok(())
@@ -1091,7 +1095,7 @@ impl GatewayBroker {
     }
 }
 
-fn capabilities_of(mode: AccountingMode, account: &HelloAccount, live: bool) -> Capabilities {
+fn capabilities_of(mode: AccountingMode, account: &HelloAccount, read_only: bool) -> Capabilities {
     let caps = &account.capabilities;
     Capabilities {
         mode,
@@ -1108,7 +1112,7 @@ fn capabilities_of(mode: AccountingMode, account: &HelloAccount, live: bool) -> 
             per_minute: caps.rate_limits.per_minute,
         },
         account_metrics: caps.account_metrics,
-        read_only: live,
+        read_only,
     }
 }
 

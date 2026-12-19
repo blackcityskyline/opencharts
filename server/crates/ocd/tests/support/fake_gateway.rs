@@ -51,6 +51,7 @@ struct FakeAccount {
     label: String,
     currency: String,
     mode: AccountingMode,
+    environment: String,
     capabilities: Value,
 }
 
@@ -113,6 +114,7 @@ impl FakeGateway {
             label: "Gateway Demo".to_owned(),
             currency: "USD".to_owned(),
             mode,
+            environment: "demo".to_owned(),
             capabilities: cap,
         };
         let state = State {
@@ -203,6 +205,12 @@ impl FakeGateway {
     pub fn without_partial_close(mode: AccountingMode) -> Self {
         let fake = Self::new(mode);
         fake.state.lock().expect("state").accounts[0].capabilities["partial_close"] = json!(false);
+        fake
+    }
+
+    pub fn with_environment(mode: AccountingMode, environment: &str) -> Self {
+        let fake = Self::new(mode);
+        fake.state.lock().expect("state").accounts[0].environment = environment.to_owned();
         fake
     }
 
@@ -443,6 +451,7 @@ fn handle(state: &Arc<Mutex<State>>, method: &str, id: u64, params: &Value) -> A
                             AccountingMode::Hedging => "hedging",
                             AccountingMode::Netting => "netting",
                         },
+                        "environment": account.environment,
                         "capabilities": account.capabilities
                     })
                 })

@@ -1401,7 +1401,7 @@ async fn gateway_test(
         &credentials,
         &route,
         std::time::Duration::from_secs(10),
-        account.mode != "demo",
+        &account.mode,
         None,
     )
     .await

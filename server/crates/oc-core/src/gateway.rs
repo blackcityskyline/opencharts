@@ -103,12 +103,44 @@ pub struct HelloResult {
     pub accounts: Vec<HelloAccount>,
 }
 
+/// Whether the gateway account is real money, a demo, or a contest account.
+/// Required in `hello`; an omitted field is a malformed answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GatewayEnvironment {
+    Demo,
+    Live,
+    Contest,
+}
+
+impl GatewayEnvironment {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GatewayEnvironment::Demo => "demo",
+            GatewayEnvironment::Live => "live",
+            GatewayEnvironment::Contest => "contest",
+        }
+    }
+
+    /// The environment an owner's account label attests: `demo` is demo,
+    /// `live` is live, and `prop` is a contest/prop account.
+    pub fn for_label(label: &str) -> Option<Self> {
+        match label {
+            "demo" => Some(GatewayEnvironment::Demo),
+            "live" => Some(GatewayEnvironment::Live),
+            "prop" => Some(GatewayEnvironment::Contest),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HelloAccount {
     pub id: String,
     pub label: String,
     pub currency: String,
     pub mode: AccountingMode,
+    pub environment: GatewayEnvironment,
     #[serde(default)]
     pub capabilities: GatewayCapabilities,
 }
