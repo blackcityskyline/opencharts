@@ -567,6 +567,10 @@ fn credential_text(platform: &str, mode: &str, credential: &Value) -> Result<Str
     let Some(fields) = credential.as_object() else {
         return Err(bad("`credential` must be a string or an object"));
     };
+    if platform == "mt5" {
+        crate::gateway_broker::GatewayCredentials::from_fields(fields).map_err(bad)?;
+        return Ok(Value::Object(fields.clone()).to_string());
+    }
     if platform != "ctrader" {
         return Ok(Value::Object(fields.clone()).to_string());
     }
@@ -1258,6 +1262,9 @@ pub async fn test(
     if account.platform == "ctrader" {
         return ctrader_test(state, auth, account).await;
     }
+    if account.platform == "mt5" {
+        return gateway_test(state, auth, account).await;
+    }
     let Some(secret_id) = account.secret_id.clone() else {
         return Err(bad("this account has no stored credential"));
     };
@@ -1362,6 +1369,51 @@ pub async fn ctrader_credentials(
         }
     }
     found
+}
+
+/// `POST /api/accounts/:id/test` for a gateway account (72.3): the hello,
+/// account list and snapshot handshake, never echoing the credential.
+async fn gateway_test(
+    state: AppState,
+    auth: Option<Extension<AuthInfo>>,
+    account: StoredAccount,
+) -> Result<Json<TestResult>, ApiError> {
+    let fields = credential_fields(&state, &account)
+        .await
+        .ok_or_else(|| bad("this account has no usable gateway credential"))?;
+    let credentials =
+        crate::gateway_broker::GatewayCredentials::from_fields(&fields).map_err(bad)?;
+    let route = crate::net::route(&state, Some(&account.id)).await;
+    let outcome = match crate::gateway_broker::GatewayBroker::open(
+        &credentials,
+        &route,
+        std::time::Duration::from_secs(10),
+        account.mode == "live",
+        None,
+    )
+    .await
+    {
+        Ok(mut broker) => broker.test_connection(),
+        Err(error) => Err(error.to_string()),
+    };
+    let result = match outcome {
+        Ok(()) => TestResult {
+            ok: true,
+            error: None,
+            accounts: None,
+        },
+        Err(error) => TestResult::failed(error),
+    };
+    log(
+        &state,
+        auth.as_ref().map(|Extension(info)| info),
+        "account.test",
+        &account.id,
+        json!({ "platform": account.platform, "ok": result.ok }),
+        if result.ok { "ok" } else { "failed" },
+    )
+    .await;
+    Ok(Json(result))
 }
 
 /// `POST /api/accounts/:id/test` for a cTrader account: the handshake of 50.1

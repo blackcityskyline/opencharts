@@ -411,11 +411,43 @@ pub enum BrokerError {
     ReadOnly(String),
     /// Credentials or the handshake were refused by the venue.
     Auth(String),
+    /// The gateway spoke another protocol version (72.3). One named error at
+    /// connect time, never a silent attempt to speak it anyway.
+    ProtocolVersionMismatch {
+        expected: u32,
+        got: u32,
+    },
     /// The write went out and no answer came back. The order may be live: the
     /// trader looks at the account before trying again, and the adapter keeps
     /// the key, so a retry of the same key cannot send a second order.
     UnknownOutcome(String),
 }
+
+impl std::fmt::Display for BrokerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BrokerError::UnknownAccount => f.write_str("the broker does not know this account"),
+            BrokerError::UnknownOrder => f.write_str("no such order or position"),
+            BrokerError::IdempotencyReuseMismatch => {
+                f.write_str("this idempotency key belongs to a different order")
+            }
+            BrokerError::TooLarge => f.write_str("the close is larger than the position"),
+            BrokerError::NotSupported => f.write_str("the broker does not support this action"),
+            BrokerError::Rejected(reason) => write!(f, "the broker refused the order: {reason}"),
+            BrokerError::ReadOnly(reason) => write!(f, "the account is read-only: {reason}"),
+            BrokerError::Auth(reason) => write!(f, "the venue refused the credential: {reason}"),
+            BrokerError::ProtocolVersionMismatch { expected, got } => write!(
+                f,
+                "the gateway speaks protocol v{got}, this build needs v{expected}"
+            ),
+            BrokerError::UnknownOutcome(reason) => {
+                write!(f, "the order outcome is unknown: {reason}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for BrokerError {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -442,6 +474,10 @@ pub struct Deal {
     /// no swap profile (56.15). The code is `SWAP_PROFILE_DEFAULT`.
     #[serde(default)]
     pub swap_fallback: bool,
+    /// The venue did not say what this execution cost, so `commission`/`swap`
+    /// above are missing rather than zero (70.17, 72.3).
+    #[serde(default)]
+    pub costs_unknown: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1221,6 +1257,7 @@ impl PaperBroker {
             commission: self.costs.commission(position.lots),
             swap,
             swap_fallback,
+            costs_unknown: false,
         });
         let event = BrokerEvent::Closed {
             position_id: position.id,
@@ -1403,6 +1440,7 @@ impl PaperBroker {
             commission: self.costs.commission(lots),
             swap: 0.0,
             swap_fallback: false,
+            costs_unknown: false,
         });
         id
     }
@@ -1466,6 +1504,7 @@ impl PaperBroker {
                 commission: self.costs.commission(order.lots),
                 swap: 0.0,
                 swap_fallback: false,
+                costs_unknown: false,
             });
             return (position_id, order.lots, self.costs.commission(order.lots));
         }
@@ -1509,6 +1548,7 @@ impl PaperBroker {
             commission: self.costs.commission(closed),
             swap,
             swap_fallback,
+            costs_unknown: false,
         });
         self.events.push(BrokerEvent::Closed {
             position_id: position_id.clone(),
@@ -2122,6 +2162,7 @@ impl BrokerAdapter for PaperBroker {
             commission: self.costs.commission(lots),
             swap,
             swap_fallback,
+            costs_unknown: false,
         });
         self.events.push(BrokerEvent::Closed {
             position_id,

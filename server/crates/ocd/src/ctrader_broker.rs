@@ -96,8 +96,8 @@ struct Seen {
 /// across accounts in a different environment, so the store keys by UUID.
 #[derive(Clone)]
 pub struct UnknownStore {
-    pool: SqlitePool,
-    account_id: String,
+    pub(crate) pool: SqlitePool,
+    pub(crate) account_id: String,
 }
 
 impl UnknownStore {

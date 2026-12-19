@@ -291,6 +291,11 @@ pub(crate) fn broker_error(error: BrokerError) -> ApiError {
             ApiError::new(StatusCode::FORBIDDEN, "live_read_only", reason)
         }
         BrokerError::Auth(reason) => ApiError::new(StatusCode::FORBIDDEN, "broker_auth", reason),
+        BrokerError::ProtocolVersionMismatch { expected, got } => ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "protocol_version_mismatch",
+            format!("the gateway speaks protocol v{got}, this build needs v{expected}"),
+        ),
         BrokerError::UnknownOutcome(reason) => ApiError::new(
             StatusCode::CONFLICT,
             "unknown_outcome",
@@ -400,11 +405,12 @@ pub(crate) async fn ensure_adapter(
         ));
     }
     let account = accounts::require(&state.pool, None, account_id).await?;
-    let entry = match if account.platform == "ctrader" {
-        open_ctrader(state, &account).await
-    } else {
-        open_factory(state, &account).await
-    } {
+    let opened = match account.platform.as_str() {
+        "ctrader" => open_ctrader(state, &account).await,
+        "mt5" => open_gateway(state, &account).await,
+        _ => open_factory(state, &account).await,
+    };
+    let entry = match opened {
         Ok(entry) => entry,
         Err(error) => {
             let (_, message, _) = error.parts();
@@ -454,6 +460,39 @@ async fn open_ctrader(state: &AppState, account: &StoredAccount) -> Result<Adapt
         "ctrader:",
         &route,
         Some(save),
+        Some(crate::ctrader_broker::UnknownStore::new(
+            state.pool.clone(),
+            account.id.clone(),
+        )),
+    )
+    .await
+    .map_err(broker_error)?;
+    let venue_account = broker.venue_account_id();
+    let specs = broker.symbol_specs();
+    Ok(AdapterEntry {
+        adapter: Box::new(broker),
+        venue_account,
+        specs,
+    })
+}
+
+const GATEWAY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// 72.3: the `mt5` platform label builds the gateway adapter from the
+/// encrypted `{url, token, account}` credential. The token is only sent in
+/// the `hello` frame; the stored account UUID keys unresolved orders.
+async fn open_gateway(state: &AppState, account: &StoredAccount) -> Result<AdapterEntry, ApiError> {
+    let fields = accounts::credential_fields(state, account)
+        .await
+        .ok_or_else(|| bad("this account has no usable gateway credential"))?;
+    let credentials =
+        crate::gateway_broker::GatewayCredentials::from_fields(&fields).map_err(bad)?;
+    let route = crate::net::route(state, Some(&account.id)).await;
+    let broker = crate::gateway_broker::GatewayBroker::open(
+        &credentials,
+        &route,
+        GATEWAY_TIMEOUT,
+        account.mode == "live",
         Some(crate::ctrader_broker::UnknownStore::new(
             state.pool.clone(),
             account.id.clone(),

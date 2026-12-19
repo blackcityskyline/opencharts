@@ -5,6 +5,7 @@ pub mod agent;
 pub mod alerts;
 pub mod broker;
 pub mod costs;
+pub mod gateway;
 pub mod indicators;
 pub mod journal;
 pub mod journal_settings;

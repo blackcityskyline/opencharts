@@ -6,10 +6,10 @@
 //! credential hygiene over a full session, and the `mt5` platform label
 //! selecting the gateway adapter.
 
-#[path = "support/fake_gateway.rs"]
-mod fake_gateway;
 #[path = "../../oc-core/tests/support/broker_contract.rs"]
 mod broker_contract;
+#[path = "support/fake_gateway.rs"]
+mod fake_gateway;
 
 use std::{
     io::Write,
@@ -116,7 +116,8 @@ async fn a_gateway_without_partial_close_passes_the_shared_contract_suite() {
 
 #[tokio::test]
 async fn protocol_version_mismatch_is_one_named_error() {
-    let (fake, url) = FakeGateway::serve(FakeGateway::with_version(AccountingMode::Hedging, 2)).await;
+    let (fake, url) =
+        FakeGateway::serve(FakeGateway::with_version(AccountingMode::Hedging, 2)).await;
     let error = GatewayBroker::open(
         &credentials(&fake, &url),
         &ocd::net::Route::direct(),
@@ -138,13 +139,16 @@ async fn protocol_version_mismatch_is_one_named_error() {
 
 #[test]
 fn the_gateway_protocol_schema_is_versioned_v1_and_covers_section_two() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../docs/gateway-v1.schema.json");
-    let text = std::fs::read_to_string(&path)
-        .expect("docs/gateway-v1.schema.json must exist");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/gateway-v1.schema.json");
+    let text = std::fs::read_to_string(&path).expect("docs/gateway-v1.schema.json must exist");
     let schema: Value = serde_json::from_str(&text).expect("valid JSON schema");
     assert_eq!(schema["x-protocol-version"], json!(1));
-    assert!(schema["$id"].as_str().is_some_and(|id| id.contains("gateway-v1")), "{schema}");
+    assert!(
+        schema["$id"]
+            .as_str()
+            .is_some_and(|id| id.contains("gateway-v1")),
+        "{schema}"
+    );
     for method in [
         "hello", "snapshot", "symbols", "place", "modify", "cancel", "close", "deals", "candles",
         "ticks",
@@ -176,16 +180,18 @@ async fn an_off_grid_gateway_answer_is_refused() {
     let (fake, url) = FakeGateway::start(AccountingMode::Hedging).await;
     fake.off_grid_fill_price(1.10003);
     let broker = Arc::new(Mutex::new(open(&fake, &url).await));
-    let result = on_wire(&broker, |broker| {
+    let account = fake.account_id();
+    let placed_account = account.clone();
+    let result = on_wire(&broker, move |broker| {
         broker.place(
-            &fake.account_id(),
+            &placed_account,
             &broker_contract::market_intent("EURUSD", Side::Buy, 0.25),
             "off-grid-1",
         )
     })
     .await;
     assert!(result.is_err(), "an off-grid fill price must be refused");
-    let positions = on_wire(&broker, |broker| broker.positions(&fake.account_id())).await;
+    let positions = on_wire(&broker, move |broker| broker.positions(&account)).await;
     assert!(positions.is_empty(), "{positions:?}");
 }
 
@@ -194,16 +200,18 @@ async fn a_non_finite_gateway_answer_is_refused() {
     let (fake, url) = FakeGateway::start(AccountingMode::Hedging).await;
     fake.non_finite_next_place();
     let broker = Arc::new(Mutex::new(open(&fake, &url).await));
-    let result = on_wire(&broker, |broker| {
+    let account = fake.account_id();
+    let placed_account = account.clone();
+    let result = on_wire(&broker, move |broker| {
         broker.place(
-            &fake.account_id(),
+            &placed_account,
             &broker_contract::market_intent("EURUSD", Side::Buy, 0.25),
             "non-finite-1",
         )
     })
     .await;
     assert!(result.is_err(), "a non-finite answer must be refused");
-    let positions = on_wire(&broker, |broker| broker.positions(&fake.account_id())).await;
+    let positions = on_wire(&broker, move |broker| broker.positions(&account)).await;
     assert!(positions.is_empty(), "{positions:?}");
 }
 
@@ -225,7 +233,10 @@ async fn a_pushed_fill_event_is_reported_with_unknown_missing_costs() {
     let mut seen = Vec::new();
     for _ in 0..50 {
         seen.extend(on_wire(&broker, |broker| broker.events()).await);
-        if seen.iter().any(|event| matches!(event, BrokerEvent::Filled { .. })) {
+        if seen
+            .iter()
+            .any(|event| matches!(event, BrokerEvent::Filled { .. }))
+        {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -233,7 +244,7 @@ async fn a_pushed_fill_event_is_reported_with_unknown_missing_costs() {
     let fill = seen
         .iter()
         .find_map(|event| match event {
-            &BrokerEvent::Filled {
+            BrokerEvent::Filled {
                 order_id,
                 lots,
                 price,
@@ -241,7 +252,14 @@ async fn a_pushed_fill_event_is_reported_with_unknown_missing_costs() {
                 swap,
                 costs_unknown,
                 ..
-            } => Some((order_id.as_str(), lots, price, commission, swap, costs_unknown)),
+            } => Some((
+                order_id.as_str(),
+                *lots,
+                *price,
+                *commission,
+                *swap,
+                *costs_unknown,
+            )),
             _ => None,
         })
         .expect("a pushed fill event");
@@ -254,9 +272,10 @@ async fn costs_unknown_is_set_when_the_gateway_omits_commission_or_swap() {
     fake.omit_fill_costs(None, Some(0.0));
     let broker = Arc::new(Mutex::new(open(&fake, &url).await));
     let account = fake.account_id();
-    let ack = on_wire(&broker, |broker| {
+    let placed_account = account.clone();
+    let ack = on_wire(&broker, move |broker| {
         broker.place(
-            &account,
+            &placed_account,
             &broker_contract::market_intent("EURUSD", Side::Buy, 0.5),
             "costs-1",
         )
@@ -268,30 +287,38 @@ async fn costs_unknown_is_set_when_the_gateway_omits_commission_or_swap() {
     let fill = events
         .iter()
         .find_map(|event| match event {
-            &BrokerEvent::Filled {
+            BrokerEvent::Filled {
                 commission,
                 swap,
                 costs_unknown,
                 ..
-            } => Some((commission, swap, costs_unknown)),
+            } => Some((*commission, *swap, *costs_unknown)),
             _ => None,
         })
         .expect("a fill event");
-    assert_eq!(fill, (0.0, 0.0, true), "missing commission is unknown, not zero");
-    let deals = on_wire(&broker, |broker| broker.deals(&account, 0)).await;
+    assert_eq!(
+        fill,
+        (0.0, 0.0, true),
+        "missing commission is unknown, not zero"
+    );
+    let deals_account = account.clone();
+    let deals = on_wire(&broker, move |broker| broker.deals(&deals_account, 0)).await;
     assert!(deals[0].costs_unknown, "a deal omitting costs is unknown");
 
     fake.omit_close_costs(Some(0.0), None);
-    let position = on_wire(&broker, |broker| broker.positions(&account))
+    let positions_account = account.clone();
+    let position = on_wire(&broker, move |broker| broker.positions(&positions_account))
         .await
         .into_iter()
         .next()
         .expect("position");
+    let close_account = account.clone();
+    let position_id = position.id;
     on_wire(&broker, move |broker| {
         broker.close(
-            &account,
+            &close_account,
             &oc_core::broker::PartClose {
-                position_id: position.id,
+                position_id,
                 lots: 0.5,
             },
         )
@@ -302,12 +329,12 @@ async fn costs_unknown_is_set_when_the_gateway_omits_commission_or_swap() {
     let close = events
         .iter()
         .find_map(|event| match event {
-            &BrokerEvent::Closed {
+            BrokerEvent::Closed {
                 commission,
                 swap,
                 costs_unknown,
                 ..
-            } => Some((commission, swap, costs_unknown)),
+            } => Some((*commission, *swap, *costs_unknown)),
             _ => None,
         })
         .expect("a close event");
@@ -332,8 +359,10 @@ async fn hello_publishes_accounts_modes_and_capabilities() {
     assert_eq!(caps.delivery, Delivery::Stream);
     assert_eq!(caps.history_depth_days, 3650);
 
-    let (fake_empty, url_empty) =
-        FakeGateway::serve(FakeGateway::with_empty_capabilities(AccountingMode::Netting)).await;
+    let (fake_empty, url_empty) = FakeGateway::serve(FakeGateway::with_empty_capabilities(
+        AccountingMode::Netting,
+    ))
+    .await;
     let empty = open(&fake_empty, &url_empty).await;
     let caps = empty.capabilities();
     assert_eq!(caps.mode, AccountingMode::Netting);
@@ -364,9 +393,11 @@ async fn a_dropped_connection_is_an_event_and_new_orders_are_refused() {
         .iter()
         .filter(|line| line.contains("\"method\":\"place\""))
         .count();
-    let refused = on_wire(&broker, |broker| {
+    let account = fake.account_id();
+    let refused_account = account.clone();
+    let refused = on_wire(&broker, move |broker| {
         broker.place(
-            &fake.account_id(),
+            &refused_account,
             &broker_contract::market_intent("EURUSD", Side::Buy, 0.25),
             "after-drop-1",
         )
@@ -383,10 +414,10 @@ async fn a_dropped_connection_is_an_event_and_new_orders_are_refused() {
         .count();
     assert_eq!(before, after, "the refused order was not queued or sent");
     // Cached reads still answer while disconnected.
-    let book = on_wire(&broker, |broker| {
+    let book = on_wire(&broker, move |broker| {
         (
             broker.accounts(),
-            broker.balance(&fake.account_id()),
+            broker.balance(&account),
             broker.capabilities(),
         )
     })
@@ -435,9 +466,10 @@ async fn no_terminal_credential_leaks_into_traffic_logs_or_errors() {
     let broker = Arc::new(Mutex::new(open(&fake, &url).await));
     let account = fake.account_id();
     let mut errors = Vec::new();
-    let ack = on_wire(&broker, |broker| {
+    let place_account = account.clone();
+    let ack = on_wire(&broker, move |broker| {
         broker.place(
-            &account,
+            &place_account,
             &broker_contract::market_intent("EURUSD", Side::Buy, 0.25),
             "leak-1",
         )
@@ -446,15 +478,18 @@ async fn no_terminal_credential_leaks_into_traffic_logs_or_errors() {
     if let Err(error) = ack {
         errors.push(error.to_string());
     }
-    let position = on_wire(&broker, |broker| broker.positions(&account))
+    let positions_account = account.clone();
+    let position = on_wire(&broker, move |broker| broker.positions(&positions_account))
         .await
         .into_iter()
         .next()
         .expect("position");
-    let modified = on_wire(&broker, |broker| {
+    let modify_account = account.clone();
+    let modify_id = position.id.clone();
+    let modified = on_wire(&broker, move |broker| {
         broker.modify(
-            &account,
-            &position.id,
+            &modify_account,
+            &modify_id,
             &oc_core::broker::OrderPatch {
                 stop: Some(1.0900),
                 ..Default::default()
@@ -465,11 +500,13 @@ async fn no_terminal_credential_leaks_into_traffic_logs_or_errors() {
     if let Err(error) = modified {
         errors.push(error.to_string());
     }
-    let closed = on_wire(&broker, |broker| {
+    let close_account = account.clone();
+    let close_position = position.id;
+    let closed = on_wire(&broker, move |broker| {
         broker.close(
-            &account,
+            &close_account,
             &oc_core::broker::PartClose {
-                position_id: position.id,
+                position_id: close_position,
                 lots: 0.25,
             },
         )
@@ -478,8 +515,10 @@ async fn no_terminal_credential_leaks_into_traffic_logs_or_errors() {
     if let Err(error) = closed {
         errors.push(error.to_string());
     }
-    let _ = on_wire(&broker, |broker| broker.sync(&account)).await;
-    let _ = on_wire(&broker, |broker| broker.deals(&account, 0)).await;
+    let sync_account = account.clone();
+    let _ = on_wire(&broker, move |broker| broker.sync(&sync_account)).await;
+    let deals_account = account.clone();
+    let _ = on_wire(&broker, move |broker| broker.deals(&deals_account, 0)).await;
     let _ = on_wire(&broker, |broker| broker.events()).await;
 
     // A refused token is an error, and must not echo the token it was given.
@@ -504,8 +543,14 @@ async fn no_terminal_credential_leaks_into_traffic_logs_or_errors() {
     let traffic = fake.traffic();
     let joined = traffic.join("\n");
     for secret in [fake.terminal_login(), fake.terminal_password()] {
-        assert!(!joined.contains(&secret), "terminal credential reached the wire");
-        assert!(!logs.text().contains(&secret), "terminal credential reached logs");
+        assert!(
+            !joined.contains(&secret),
+            "terminal credential reached the wire"
+        );
+        assert!(
+            !logs.text().contains(&secret),
+            "terminal credential reached logs"
+        );
         assert!(
             errors.iter().all(|line| !line.contains(&secret)),
             "terminal credential reached an error: {errors:?}"
@@ -584,7 +629,10 @@ async fn login(state: &AppState) -> String {
         .next()
         .expect("cookie")
         .to_owned();
-    cookie.strip_prefix("ocd_session=").expect("session").to_owned()
+    cookie
+        .strip_prefix("ocd_session=")
+        .expect("session")
+        .to_owned()
 }
 
 async fn unlock_trading(state: &AppState, session: &str) -> String {
@@ -669,7 +717,10 @@ async fn platform_label_mt5_selects_the_gateway_broker() {
     assert_eq!(tested.status(), StatusCode::OK);
     let tested: Value = serde_json::from_str(&text(tested).await).expect("test result");
     assert_eq!(tested["ok"], json!(true), "{tested}");
-    assert!(fake.saw_method("hello"), "mt5 probe did not open the gateway");
+    assert!(
+        fake.saw_method("hello"),
+        "mt5 probe did not open the gateway"
+    );
 
     let unlock = unlock_trading(&state, &session).await;
     let place = request(
@@ -696,8 +747,13 @@ async fn platform_label_mt5_selects_the_gateway_broker() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let placed: Value = serde_json::from_str(&body).expect("placed");
     assert_eq!(placed["order"]["status"], json!("filled"));
-    assert!(fake.saw_method("place"), "mt5 route did not send place to the gateway");
-    assert!(fake.traffic_text().contains("\"client_id\":\"mt5-route-1\""));
+    assert!(
+        fake.saw_method("place"),
+        "mt5 route did not send place to the gateway"
+    );
+    assert!(fake
+        .traffic_text()
+        .contains("\"client_id\":\"mt5-route-1\""));
     let symbol: String = sqlx::query_scalar(
         "SELECT symbol FROM trades WHERE account_id = ? ORDER BY opened_at DESC LIMIT 1",
     )

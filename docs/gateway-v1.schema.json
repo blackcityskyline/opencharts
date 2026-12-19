@@ -1,0 +1,631 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://opencharts.local/schemas/gateway-v1.schema.json",
+  "title": "Broker gateway protocol v1",
+  "description": "One connection per gateway: JSON frames over WebSocket. Requests carry a method, an id and params; answers repeat the id with ok and result or error; events have no id.",
+  "x-protocol-version": 1,
+  "oneOf": [
+    { "$ref": "#/$defs/request" },
+    { "$ref": "#/$defs/response" },
+    { "$ref": "#/$defs/event" }
+  ],
+  "$defs": {
+    "request": {
+      "type": "object",
+      "required": ["method", "id"],
+      "properties": {
+        "method": {
+          "enum": [
+            "hello",
+            "snapshot",
+            "symbols",
+            "place",
+            "modify",
+            "cancel",
+            "close",
+            "deals",
+            "candles",
+            "ticks"
+          ]
+        },
+        "id": { "type": "integer", "minimum": 0 },
+        "params": { "type": "object" }
+      },
+      "additionalProperties": false
+    },
+    "response": {
+      "type": "object",
+      "required": ["id", "ok"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "ok": { "type": "boolean" },
+        "result": {},
+        "error": {
+          "type": "object",
+          "required": ["code", "message"],
+          "properties": {
+            "code": { "type": "string" },
+            "message": { "type": "string" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "event": {
+      "type": "object",
+      "required": ["event"],
+      "properties": {
+        "event": {
+          "enum": [
+            "fill",
+            "close",
+            "reject",
+            "order_changed",
+            "position_changed",
+            "disconnected",
+            "reconnected",
+            "heartbeat"
+          ]
+        },
+        "ts": { "type": "integer" }
+      },
+      "additionalProperties": true
+    },
+    "side": { "enum": ["buy", "sell"] },
+    "mode": { "enum": ["hedging", "netting"] },
+    "accountId": { "type": "string", "minLength": 1 },
+    "clientId": { "type": "string", "minLength": 1 },
+    "symbol": { "type": "string", "minLength": 1 },
+    "price": { "type": "number", "exclusiveMinimum": 0 },
+    "lots": { "type": "number", "exclusiveMinimum": 0 },
+    "costs": {
+      "type": "object",
+      "properties": {
+        "commission": { "type": "number" },
+        "swap": { "type": "number" }
+      },
+      "additionalProperties": false
+    },
+    "symbolSpec": {
+      "type": "object",
+      "required": ["symbol", "tick_size", "tick_value", "contract_size"],
+      "properties": {
+        "symbol": { "type": "string", "minLength": 1 },
+        "tick_size": { "type": "number", "exclusiveMinimum": 0 },
+        "tick_value": { "type": "number", "minimum": 0 },
+        "contract_size": { "type": "number", "exclusiveMinimum": 0 },
+        "lot_step": { "type": "number", "minimum": 0 },
+        "min_lot": { "type": "number", "minimum": 0 },
+        "max_lot": { "type": "number", "minimum": 0 },
+        "min_stop": { "type": "number", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "hello": {
+      "request": {
+        "allOf": [
+          { "$ref": "#/$defs/request" },
+          {
+            "properties": {
+              "method": { "const": "hello" },
+              "params": {
+                "type": "object",
+                "required": ["version", "token"],
+                "properties": {
+                  "version": { "const": 1 },
+                  "token": { "type": "string", "minLength": 1 }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        ]
+      },
+      "response": {
+        "type": "object",
+        "required": ["version", "accounts"],
+        "properties": {
+          "version": { "type": "integer" },
+          "accounts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "label", "currency", "mode"],
+              "properties": {
+                "id": { "$ref": "#/$defs/accountId" },
+                "label": { "type": "string" },
+                "currency": { "type": "string" },
+                "mode": { "$ref": "#/$defs/mode" },
+                "capabilities": {
+                  "type": "object",
+                  "properties": {
+                    "partial_close": { "type": "boolean" },
+                    "modify_sl_tp": { "type": "boolean" },
+                    "delivery": { "enum": ["stream", "poll"] },
+                    "history_depth_days": { "type": "integer", "minimum": 0 },
+                    "rate_limits": {
+                      "type": "object",
+                      "properties": {
+                        "per_second": { "type": "integer", "minimum": 0 },
+                        "per_minute": { "type": "integer", "minimum": 0 }
+                      }
+                    },
+                    "account_metrics": { "type": "boolean" }
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "snapshot": {
+      "request": {
+        "allOf": [
+          { "$ref": "#/$defs/request" },
+          {
+            "properties": {
+              "method": { "const": "snapshot" },
+              "params": {
+                "type": "object",
+                "required": ["account"],
+                "properties": { "account": { "$ref": "#/$defs/accountId" } }
+              }
+            }
+          }
+        ]
+      },
+      "response": {
+        "type": "object",
+        "required": ["as_of", "balance", "positions", "orders"],
+        "properties": {
+          "as_of": { "type": "integer" },
+          "balance": {
+            "type": "object",
+            "required": ["balance", "equity", "margin_used", "free_margin"],
+            "properties": {
+              "balance": { "type": "number" },
+              "equity": { "type": "number" },
+              "margin_used": { "type": "number" },
+              "free_margin": { "type": "number" },
+              "unpriced": { "type": "array", "items": { "type": "string" } }
+            }
+          },
+          "positions": { "type": "array", "items": { "$ref": "#/$defs/position" } },
+          "orders": { "type": "array", "items": { "$ref": "#/$defs/order" } }
+        }
+      }
+    },
+    "symbols": {
+      "request": {
+        "allOf": [
+          { "$ref": "#/$defs/request" },
+          {
+            "properties": {
+              "method": { "const": "symbols" },
+              "params": {
+                "type": "object",
+                "required": ["account"],
+                "properties": { "account": { "$ref": "#/$defs/accountId" } }
+              }
+            }
+          }
+        ]
+      },
+      "response": {
+        "type": "object",
+        "required": ["symbols"],
+        "properties": {
+          "symbols": { "type": "array", "items": { "$ref": "#/$defs/symbolSpec" } }
+        }
+      }
+    },
+    "intent": {
+      "type": "object",
+      "required": ["symbol", "side", "kind", "lots"],
+      "properties": {
+        "symbol": { "$ref": "#/$defs/symbol" },
+        "side": { "$ref": "#/$defs/side" },
+        "kind": { "enum": ["market", "limit", "stop"] },
+        "lots": { "$ref": "#/$defs/lots" },
+        "price": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/price" }] },
+        "stop": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/price" }] },
+        "take": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/price" }] }
+      },
+      "additionalProperties": false
+    },
+    "place": {
+      "request": {
+        "allOf": [
+          { "$ref": "#/$defs/request" },
+          {
+            "properties": {
+              "method": { "const": "place" },
+              "params": {
+                "type": "object",
+                "required": ["account", "client_id", "intent"],
+                "properties": {
+                  "account": { "$ref": "#/$defs/accountId" },
+                  "client_id": { "$ref": "#/$defs/clientId" },
+                  "intent": { "$ref": "#/$defs/intent" }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        ]
+      },
+      "response": {
+        "type": "object",
+        "required": ["outcome"],
+        "properties": {
+          "outcome": { "enum": ["accepted", "rejected", "unknown"] },
+          "reason": { "type": "string" },
+          "order_id": { "type": "string" },
+          "status": { "enum": ["working", "filled", "cancelled", "rejected", "unknown"] },
+          "filled_price": { "$ref": "#/$defs/price" },
+          "position_id": { "type": "string" },
+          "position": { "$ref": "#/$defs/position" },
+          "order": { "$ref": "#/$defs/order" },
+          "commission": { "type": "number" },
+          "swap": { "type": "number" },
+          "ts": { "type": "integer" }
+        }
+      }
+    },
+    "modify": {
+      "request": {
+        "allOf": [
+          { "$ref": "#/$defs/request" },
+          {
+            "properties": {
+              "method": { "const": "modify" },
+              "params": {
+                "type": "object",
+                "required": ["account", "order_id", "patch"],
+                "properties": {
+                  "account": { "$ref": "#/$defs/accountId" },
+                  "order_id": { "type": "string" },
+                  "patch": {
+                    "type": "object",
+                    "properties": {
+                      "price": { "$ref": "#/$defs/price" },
+                      "stop": { "$ref": "#/$defs/price" },
+                      "take": { "$ref": "#/$defs/price" },
+                      "lots": { "$ref": "#/$defs/lots" }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        ]
+      },
+      "response": {
+        "type": "object",
+        "required": ["outcome"],
+        "properties": {
+          "outcome": { "enum": ["accepted", "rejected"] },
+          "reason": { "type": "string" },
+          "ts": { "type": "integer" }
+        }
+      }
+    },
+    "cancel": {
+      "request": {
+        "allOf": [
+          { "$ref": "#/$defs/request" },
+          {
+            "properties": {
+              "method": { "const": "cancel" },
+              "params": {
+                "type": "object",
+                "required": ["account", "order_id"],
+                "properties": {
+                  "account": { "$ref": "#/$defs/accountId" },
+                  "order_id": { "type": "string" }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        ]
+      },
+      "response": {
+        "type": "object",
+        "required": ["outcome"],
+        "properties": {
+          "outcome": { "enum": ["accepted", "rejected"] },
+          "reason": { "type": "string" },
+          "ts": { "type": "integer" }
+        }
+      }
+    },
+    "close": {
+      "request": {
+        "allOf": [
+          { "$ref": "#/$defs/request" },
+          {
+            "properties": {
+              "method": { "const": "close" },
+              "params": {
+                "type": "object",
+                "required": ["account", "position_id", "lots"],
+                "properties": {
+                  "account": { "$ref": "#/$defs/accountId" },
+                  "position_id": { "type": "string" },
+                  "lots": { "$ref": "#/$defs/lots" }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        ]
+      },
+      "response": {
+        "type": "object",
+        "required": ["outcome"],
+        "properties": {
+          "outcome": { "enum": ["accepted", "rejected", "unknown"] },
+          "reason": { "type": "string" },
+          "position_id": { "type": "string" },
+          "price": { "$ref": "#/$defs/price" },
+          "lots": { "$ref": "#/$defs/lots" },
+          "commission": { "type": "number" },
+          "swap": { "type": "number" },
+          "ts": { "type": "integer" }
+        }
+      }
+    },
+    "deals": {
+      "request": {
+        "allOf": [
+          { "$ref": "#/$defs/request" },
+          {
+            "properties": {
+              "method": { "const": "deals" },
+              "params": {
+                "type": "object",
+                "required": ["account", "since"],
+                "properties": {
+                  "account": { "$ref": "#/$defs/accountId" },
+                  "since": { "type": "integer" }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        ]
+      },
+      "response": {
+        "type": "object",
+        "required": ["deals"],
+        "properties": {
+          "deals": { "type": "array", "items": { "$ref": "#/$defs/deal" } }
+        }
+      }
+    },
+    "candles": {
+      "request": {
+        "allOf": [
+          { "$ref": "#/$defs/request" },
+          {
+            "properties": {
+              "method": { "const": "candles" },
+              "params": {
+                "type": "object",
+                "required": ["account", "symbol"],
+                "properties": {
+                  "account": { "$ref": "#/$defs/accountId" },
+                  "symbol": { "$ref": "#/$defs/symbol" },
+                  "timeframe": { "type": "string" },
+                  "since": { "type": "integer" },
+                  "count": { "type": "integer", "minimum": 0 }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "response": {
+        "oneOf": [
+          { "type": "array" },
+          {
+            "type": "object",
+            "required": ["unsupported"],
+            "properties": { "unsupported": { "type": "boolean" } }
+          }
+        ]
+      }
+    },
+    "ticks": {
+      "request": {
+        "allOf": [
+          { "$ref": "#/$defs/request" },
+          {
+            "properties": {
+              "method": { "const": "ticks" },
+              "params": {
+                "type": "object",
+                "required": ["account", "symbol"],
+                "properties": {
+                  "account": { "$ref": "#/$defs/accountId" },
+                  "symbol": { "$ref": "#/$defs/symbol" },
+                  "since": { "type": "integer" },
+                  "count": { "type": "integer", "minimum": 0 }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "response": {
+        "oneOf": [
+          { "type": "array" },
+          {
+            "type": "object",
+            "required": ["unsupported"],
+            "properties": { "unsupported": { "type": "boolean" } }
+          }
+        ]
+      }
+    },
+    "position": {
+      "type": "object",
+      "required": ["id", "symbol", "side", "lots", "entry", "opened_at"],
+      "properties": {
+        "id": { "type": "string" },
+        "symbol": { "$ref": "#/$defs/symbol" },
+        "side": { "$ref": "#/$defs/side" },
+        "lots": { "$ref": "#/$defs/lots" },
+        "entry": { "$ref": "#/$defs/price" },
+        "stop": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/price" }] },
+        "take": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/price" }] },
+        "opened_at": { "type": "integer" }
+      }
+    },
+    "order": {
+      "type": "object",
+      "required": [
+        "id",
+        "symbol",
+        "side",
+        "kind",
+        "lots",
+        "status",
+        "created_at",
+        "idempotency_key"
+      ],
+      "properties": {
+        "id": { "type": "string" },
+        "symbol": { "$ref": "#/$defs/symbol" },
+        "side": { "$ref": "#/$defs/side" },
+        "kind": { "enum": ["market", "limit", "stop"] },
+        "lots": { "$ref": "#/$defs/lots" },
+        "price": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/price" }] },
+        "stop": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/price" }] },
+        "take": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/price" }] },
+        "status": { "enum": ["working", "filled", "cancelled", "rejected", "unknown"] },
+        "created_at": { "type": "integer" },
+        "filled_at": { "oneOf": [{ "type": "null" }, { "type": "integer" }] },
+        "idempotency_key": { "type": "string" }
+      }
+    },
+    "deal": {
+      "type": "object",
+      "required": ["position_id", "symbol", "side", "kind", "price", "lots", "ts"],
+      "properties": {
+        "client_id": { "oneOf": [{ "type": "null" }, { "type": "string" }] },
+        "order_id": { "oneOf": [{ "type": "null" }, { "type": "string" }] },
+        "position_id": { "type": "string" },
+        "symbol": { "$ref": "#/$defs/symbol" },
+        "side": { "$ref": "#/$defs/side" },
+        "kind": { "enum": ["entry", "add", "partial", "exit"] },
+        "price": { "$ref": "#/$defs/price" },
+        "lots": { "$ref": "#/$defs/lots" },
+        "commission": { "type": "number" },
+        "swap": { "type": "number" },
+        "gross": { "type": "number" },
+        "ts": { "type": "integer" }
+      }
+    },
+    "fill": {
+      "type": "object",
+      "required": ["event", "order_id", "symbol", "side", "price", "lots", "ts"],
+      "properties": {
+        "event": { "const": "fill" },
+        "order_id": { "type": "string" },
+        "position_id": { "type": "string" },
+        "symbol": { "$ref": "#/$defs/symbol" },
+        "side": { "$ref": "#/$defs/side" },
+        "price": { "$ref": "#/$defs/price" },
+        "lots": { "$ref": "#/$defs/lots" },
+        "commission": { "type": "number" },
+        "swap": { "type": "number" },
+        "ts": { "type": "integer" }
+      }
+    },
+    "closeEvent": {
+      "type": "object",
+      "required": ["event", "position_id", "price", "lots", "ts"],
+      "properties": {
+        "event": { "const": "close" },
+        "position_id": { "type": "string" },
+        "price": { "$ref": "#/$defs/price" },
+        "lots": { "$ref": "#/$defs/lots" },
+        "reason": { "enum": ["partial", "full"] },
+        "gross": { "type": "number" },
+        "commission": { "type": "number" },
+        "swap": { "type": "number" },
+        "ts": { "type": "integer" }
+      }
+    },
+    "reject": {
+      "type": "object",
+      "required": ["event", "reason", "ts"],
+      "properties": {
+        "event": { "const": "reject" },
+        "idempotency_key": { "type": "string" },
+        "reason": { "type": "string" },
+        "ts": { "type": "integer" }
+      }
+    },
+    "orderChanged": {
+      "type": "object",
+      "required": ["event", "ts"],
+      "properties": {
+        "event": { "const": "order_changed" },
+        "order_id": { "type": "string" },
+        "idempotency_key": { "type": "string" },
+        "symbol": { "$ref": "#/$defs/symbol" },
+        "side": { "$ref": "#/$defs/side" },
+        "kind": { "enum": ["market", "limit", "stop"] },
+        "lots": { "$ref": "#/$defs/lots" },
+        "price": { "$ref": "#/$defs/price" },
+        "stop": { "$ref": "#/$defs/price" },
+        "take": { "$ref": "#/$defs/price" },
+        "status": { "enum": ["working", "filled", "cancelled", "rejected", "unknown"] },
+        "ts": { "type": "integer" }
+      }
+    },
+    "positionChanged": {
+      "type": "object",
+      "required": ["event", "position", "ts"],
+      "properties": {
+        "event": { "const": "position_changed" },
+        "position": { "$ref": "#/$defs/position" },
+        "ts": { "type": "integer" }
+      }
+    },
+    "disconnected": {
+      "type": "object",
+      "required": ["event", "ts"],
+      "properties": {
+        "event": { "const": "disconnected" },
+        "reason": { "type": "string" },
+        "ts": { "type": "integer" }
+      }
+    },
+    "reconnected": {
+      "type": "object",
+      "required": ["event", "ts"],
+      "properties": {
+        "event": { "const": "reconnected" },
+        "ts": { "type": "integer" }
+      }
+    },
+    "heartbeat": {
+      "type": "object",
+      "required": ["event", "ts"],
+      "properties": {
+        "event": { "const": "heartbeat" },
+        "ts": { "type": "integer" }
+      }
+    }
+  }
+}

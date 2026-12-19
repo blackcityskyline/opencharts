@@ -5,6 +5,8 @@
 //! dropped answers, timeouts and a wrong protocol version. Terminal logins and
 //! passwords stay in this process and are never put into a frame.
 
+#![allow(dead_code)]
+
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -158,21 +160,13 @@ impl FakeGateway {
 
     pub fn without_partial_close(mode: AccountingMode) -> Self {
         let fake = Self::new(mode);
-        fake.state
-            .lock()
-            .expect("state")
-            .accounts[0]
-            .capabilities["partial_close"] = json!(false);
+        fake.state.lock().expect("state").accounts[0].capabilities["partial_close"] = json!(false);
         fake
     }
 
     pub fn with_empty_capabilities(mode: AccountingMode) -> Self {
         let fake = Self::new(mode);
-        fake.state
-            .lock()
-            .expect("state")
-            .accounts[0]
-            .capabilities = json!({});
+        fake.state.lock().expect("state").accounts[0].capabilities = json!({});
         fake
     }
 
@@ -263,7 +257,12 @@ impl FakeGateway {
         self.traffic().iter().any(|line| {
             serde_json::from_str::<Value>(line)
                 .ok()
-                .and_then(|value| value.get("method").and_then(Value::as_str).map(str::to_owned))
+                .and_then(|value| {
+                    value
+                        .get("method")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                })
                 .as_deref()
                 == Some(method)
         })
@@ -435,7 +434,11 @@ fn handle_place(state: &Arc<Mutex<State>>, id: u64, params: &Value) -> Action {
         if *seen_intent == intent {
             return ok(id, reply.clone());
         }
-        return error(id, "idempotency_reuse_mismatch", "the client id was used for another order");
+        return error(
+            id,
+            "idempotency_reuse_mismatch",
+            "the client id was used for another order",
+        );
     }
     let next = s.next_place;
     if matches!(next, NextPlace::Timeout { .. } | NextPlace::Drop { .. }) {
@@ -489,13 +492,9 @@ fn handle_place(state: &Arc<Mutex<State>>, id: u64, params: &Value) -> Action {
     let ts = now();
     let mut result = if kind == "market" {
         let mode = s.accounts[0].mode;
-        let fill = s.fill_price_override.unwrap_or_else(|| {
-            if side == "buy" {
-                1.1002
-            } else {
-                1.1000
-            }
-        });
+        let fill =
+            s.fill_price_override
+                .unwrap_or_else(|| if side == "buy" { 1.1002 } else { 1.1000 });
         s.next_order += 1;
         let order_id = s.next_order.to_string();
         let position_id: String;
@@ -545,7 +544,8 @@ fn handle_place(state: &Arc<Mutex<State>>, id: u64, params: &Value) -> Action {
                         let mut next = old.clone();
                         next["lots"] = json!(old_lots + lots);
                         let old_entry = old["entry"].as_f64().unwrap_or(fill);
-                        next["entry"] = json!((old_entry * old_lots + fill * lots) / (old_lots + lots));
+                        next["entry"] =
+                            json!((old_entry * old_lots + fill * lots) / (old_lots + lots));
                         s.positions[index] = next.clone();
                         next
                     } else if old_lots > lots + 1e-9 {
@@ -686,7 +686,10 @@ fn handle_place(state: &Arc<Mutex<State>>, id: u64, params: &Value) -> Action {
 
 fn handle_modify(state: &Arc<Mutex<State>>, id: u64, params: &Value) -> Action {
     let mut s = state.lock().expect("state");
-    let order_id = params.get("order_id").and_then(Value::as_str).unwrap_or_default();
+    let order_id = params
+        .get("order_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     let patch = params.get("patch").cloned().unwrap_or_else(|| json!({}));
     let Some(order) = s
         .orders
@@ -709,7 +712,10 @@ fn handle_modify(state: &Arc<Mutex<State>>, id: u64, params: &Value) -> Action {
 
 fn handle_cancel(state: &Arc<Mutex<State>>, id: u64, params: &Value) -> Action {
     let mut s = state.lock().expect("state");
-    let order_id = params.get("order_id").and_then(Value::as_str).unwrap_or_default();
+    let order_id = params
+        .get("order_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     let Some(order) = s
         .orders
         .iter_mut()
@@ -768,9 +774,15 @@ fn handle_close(state: &Arc<Mutex<State>>, id: u64, params: &Value) -> Action {
             json!({ "outcome": "rejected", "reason": "this gateway cannot partially close" }),
         );
     }
-    let side = position.get("side").and_then(Value::as_str).unwrap_or("buy");
+    let side = position
+        .get("side")
+        .and_then(Value::as_str)
+        .unwrap_or("buy");
     let price = if side == "buy" { 1.1000 } else { 1.1002 };
-    let symbol = position.get("symbol").and_then(Value::as_str).unwrap_or("EURUSD");
+    let symbol = position
+        .get("symbol")
+        .and_then(Value::as_str)
+        .unwrap_or("EURUSD");
     let ts = now();
     if full {
         s.positions.remove(index);
@@ -780,14 +792,20 @@ fn handle_close(state: &Arc<Mutex<State>>, id: u64, params: &Value) -> Action {
     let (commission, swap) = s.close_costs.unwrap_or((Some(0.0), Some(0.0)));
     let mut deal = Map::new();
     deal.insert("client_id".to_owned(), Value::Null);
-    deal.insert("order_id".to_owned(), json!(format!("close-{}", s.next_deal)));
+    deal.insert(
+        "order_id".to_owned(),
+        json!(format!("close-{}", s.next_deal)),
+    );
     deal.insert("position_id".to_owned(), json!(position_id));
     deal.insert("symbol".to_owned(), json!(symbol));
     deal.insert(
         "side".to_owned(),
         json!(if side == "buy" { "sell" } else { "buy" }),
     );
-    deal.insert("kind".to_owned(), json!(if full { "exit" } else { "partial" }));
+    deal.insert(
+        "kind".to_owned(),
+        json!(if full { "exit" } else { "partial" }),
+    );
     deal.insert("price".to_owned(), json!(price));
     deal.insert("lots".to_owned(), json!(lots));
     opt(&mut deal, "commission", commission);
@@ -800,7 +818,10 @@ fn handle_close(state: &Arc<Mutex<State>>, id: u64, params: &Value) -> Action {
     reply.insert("position_id".to_owned(), json!(position_id));
     reply.insert("price".to_owned(), json!(price));
     reply.insert("lots".to_owned(), json!(lots));
-    reply.insert("reason".to_owned(), json!(if full { "full" } else { "partial" }));
+    reply.insert(
+        "reason".to_owned(),
+        json!(if full { "full" } else { "partial" }),
+    );
     opt(&mut reply, "commission", commission);
     opt(&mut reply, "swap", swap);
     reply.insert("ts".to_owned(), json!(ts));

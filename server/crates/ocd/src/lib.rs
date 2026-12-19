@@ -22,6 +22,7 @@ pub mod ctrader_broker;
 pub mod db;
 pub mod experiments;
 pub mod fixture;
+pub mod gateway_broker;
 pub mod journal;
 pub mod journal_api;
 pub mod journal_attachments;
