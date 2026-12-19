@@ -706,11 +706,10 @@ impl GatewaySpecs {
         if deal.position_id.trim().is_empty() {
             return Err(bad("the gateway sent a deal without a position id"));
         }
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_secs() as i64)
-            .unwrap_or(1);
-        if deal.ts <= 0 || deal.ts > now.saturating_add(365 * 24 * 60 * 60) {
+        // oc-core has no clock (crate guard): reject non-positive times and
+        // anything past 2100 as implausible instead of reading the wall clock.
+        const DEAL_MAX_SECONDS: i64 = 4_102_444_800;
+        if deal.ts <= 0 || deal.ts > DEAL_MAX_SECONDS {
             return Err(bad("the gateway sent a deal with an implausible time"));
         }
         fill_kind(&deal.kind)?;
