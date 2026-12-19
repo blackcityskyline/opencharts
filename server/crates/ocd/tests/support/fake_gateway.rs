@@ -55,7 +55,7 @@ struct FakeAccount {
 }
 
 struct State {
-    version: u32,
+    version: Value,
     token: String,
     terminal_login: String,
     terminal_password: String,
@@ -77,6 +77,13 @@ struct State {
     fill_price_override: Option<f64>,
     non_finite_next_place: bool,
     refuse: Option<String>,
+    /// One-shot answer override for a method: `(method, result payload)`.
+    result_overrides: Vec<(String, Value)>,
+    /// One-shot raw answer override for a method; `{id}` is replaced by the
+    /// request id so a malformed answer still names its request.
+    raw_overrides: Vec<(String, String)>,
+    /// Answer a bad hello token by echoing the token it received.
+    echo_token_on_auth: bool,
 }
 
 #[derive(Clone)]
@@ -109,7 +116,7 @@ impl FakeGateway {
             capabilities: cap,
         };
         let state = State {
-            version: 1,
+            version: json!(1),
             token: "gw-token-SECRET-81f2".to_owned(),
             terminal_login: "terminal-login-SECRET-4b19".to_owned(),
             terminal_password: "terminal-pass-SECRET-a73c".to_owned(),
@@ -146,6 +153,9 @@ impl FakeGateway {
             fill_price_override: None,
             non_finite_next_place: false,
             refuse: None,
+            result_overrides: Vec::new(),
+            raw_overrides: Vec::new(),
+            echo_token_on_auth: false,
         };
         Self {
             state: Arc::new(Mutex::new(state)),
@@ -154,8 +164,40 @@ impl FakeGateway {
 
     pub fn with_version(mode: AccountingMode, version: u32) -> Self {
         let fake = Self::new(mode);
+        fake.state.lock().expect("state").version = json!(version);
+        fake
+    }
+
+    /// A hello version that is absent, a string, or otherwise not the integer
+    /// the protocol expects. `Value::Null` omits the field.
+    pub fn with_version_value(mode: AccountingMode, version: Value) -> Self {
+        let fake = Self::new(mode);
         fake.state.lock().expect("state").version = version;
         fake
+    }
+
+    pub fn set_symbols(&self, symbols: Vec<Value>) {
+        self.state.lock().expect("state").symbols = symbols;
+    }
+
+    pub fn override_next_result(&self, method: &str, result: Value) {
+        self.state
+            .lock()
+            .expect("state")
+            .result_overrides
+            .push((method.to_owned(), result));
+    }
+
+    pub fn override_next_raw(&self, method: &str, raw: &str) {
+        self.state
+            .lock()
+            .expect("state")
+            .raw_overrides
+            .push((method.to_owned(), raw.to_owned()));
+    }
+
+    pub fn echo_token_on_auth(&self) {
+        self.state.lock().expect("state").echo_token_on_auth = true;
     }
 
     pub fn without_partial_close(mode: AccountingMode) -> Self {
@@ -309,7 +351,27 @@ async fn converse(mut socket: WebSocket, fake: FakeGateway) {
                 let id = request.get("id").and_then(Value::as_u64).unwrap_or(0);
                 let method = request.get("method").and_then(Value::as_str).unwrap_or_default().to_owned();
                 let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
-                let action = handle(&state, &method, id, &params);
+                let override_action = {
+                    let mut s = state.lock().expect("state");
+                    if let Some(index) = s
+                        .raw_overrides
+                        .iter()
+                        .position(|(name, _)| name == &method)
+                    {
+                        let (_, raw) = s.raw_overrides.remove(index);
+                        Some(Action::Raw(raw.replace("{id}", &id.to_string())))
+                    } else if let Some(index) = s
+                        .result_overrides
+                        .iter()
+                        .position(|(name, _)| name == &method)
+                    {
+                        let (_, result) = s.result_overrides.remove(index);
+                        Some(ok(id, result))
+                    } else {
+                        None
+                    }
+                };
+                let action = override_action.unwrap_or_else(|| handle(&state, &method, id, &params));
                 match action {
                     Action::Reply(value) => send(&mut socket, &state, value.to_string()).await,
                     Action::Raw(text) => send(&mut socket, &state, text).await,
@@ -360,6 +422,13 @@ fn handle(state: &Arc<Mutex<State>>, method: &str, id: u64, params: &Value) -> A
             let state = state.lock().expect("state");
             let sent = params.get("token").and_then(Value::as_str);
             if sent != Some(state.token.as_str()) {
+                if state.echo_token_on_auth {
+                    return error(
+                        id,
+                        "auth",
+                        &format!("the gateway refused the token {}", sent.unwrap_or_default()),
+                    );
+                }
                 return error(id, "auth", "the gateway refused the token");
             }
             let accounts: Vec<Value> = state
@@ -378,10 +447,12 @@ fn handle(state: &Arc<Mutex<State>>, method: &str, id: u64, params: &Value) -> A
                     })
                 })
                 .collect();
-            ok(
-                id,
-                json!({ "version": state.version, "accounts": accounts }),
-            )
+            let version = state.version.clone();
+            if version.is_null() {
+                ok(id, json!({ "accounts": accounts }))
+            } else {
+                ok(id, json!({ "version": version, "accounts": accounts }))
+            }
         }
         "symbols" => {
             let state = state.lock().expect("state");

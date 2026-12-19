@@ -1672,3 +1672,66 @@ impl BrokerAdapter for GatewayBroker {
 
     fn on_tick(&mut self, _symbol: &str, _bid: f64, _ask: f64) {}
 }
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+    use std::time::Instant;
+
+    async fn upgrade(
+        ws: axum::extract::ws::WebSocketUpgrade,
+    ) -> axum::response::Response {
+        ws.on_upgrade(|mut socket| async move {
+            while let Some(Ok(_)) = socket.recv().await {}
+        })
+    }
+
+    /// 72.3 reviewer major 7: acquiring the writer lock is inside the request
+    /// deadline, so a stalled socket cannot wait forever.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stalled_writer_counts_against_the_request_deadline() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let router = axum::Router::new().route("/", axum::routing::any(upgrade));
+        tokio::spawn(async move {
+            axum::serve(listener, router).await.expect("serve");
+        });
+        let socket = Route::direct()
+            .websocket(&format!("ws://{address}"))
+            .await
+            .expect("socket");
+        let (sink, stream) = socket.split();
+        let shared = Arc::new(Shared {
+            writer: tokio::sync::Mutex::new(sink),
+            pending: StdMutex::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
+            connected: AtomicBool::new(true),
+            incoming: StdMutex::new(Vec::new()),
+        });
+        let _reader = tokio::spawn(read_loop(stream, shared.clone()));
+        let (locked, ready) = tokio::sync::oneshot::channel();
+        let holder = {
+            let shared = shared.clone();
+            tokio::spawn(async move {
+                let _guard = shared.writer.lock().await;
+                let _ = locked.send(());
+                tokio::time::sleep(Duration::from_millis(400)).await;
+            })
+        };
+        ready.await.expect("lock held");
+        let started = Instant::now();
+        let result = request_async(&shared, "place", json!({}), Duration::from_millis(50)).await;
+        let elapsed = started.elapsed();
+        holder.abort();
+        assert!(
+            matches!(result, Err(BrokerError::UnknownOutcome(_))),
+            "{result:?}"
+        );
+        assert!(
+            elapsed < Duration::from_millis(250),
+            "waited {elapsed:?} for the writer lock"
+        );
+    }
+}

@@ -27,7 +27,8 @@ use axum::{
 };
 use fake_gateway::FakeGateway;
 use oc_core::broker::{
-    AccountingMode, BrokerAdapter, BrokerError, BrokerEvent, Delivery, OrderStatus, Side,
+    AccountingMode, BrokerAdapter, BrokerError, BrokerEvent, Delivery, OrderIntent, OrderPatch,
+    OrderStatus, OrderType, PartClose, Side,
 };
 use ocd::{
     app, db,
@@ -670,6 +671,855 @@ async fn unlock_trading(state: &AppState, session: &str) -> String {
         .find_map(|pair| pair.trim().strip_prefix("ocd_trading="))
         .expect("trading cookie")
         .to_owned()
+}
+
+fn gateway_symbol(symbol: &str) -> Value {
+    json!({
+        "symbol": symbol,
+        "tick_size": 0.0001,
+        "tick_value": 1.0,
+        "contract_size": 100000.0,
+        "lot_step": 0.01,
+        "min_lot": 0.01,
+        "max_lot": 100.0,
+        "min_stop": 0.0
+    })
+}
+
+fn limit_intent(price: f64) -> OrderIntent {
+    OrderIntent {
+        symbol: "EURUSD".to_owned(),
+        side: Side::Buy,
+        kind: OrderType::Limit,
+        lots: 0.25,
+        price: Some(price),
+        stop: None,
+        take: None,
+    }
+}
+
+async fn open_position(
+    fake: &FakeGateway,
+    url: &str,
+    key: &str,
+) -> (Arc<Mutex<GatewayBroker>>, String, String) {
+    let broker = Arc::new(Mutex::new(open(fake, url).await));
+    let account = fake.account_id();
+    let place_account = account.clone();
+    let placed_key = key.to_owned();
+    on_wire(&broker, move |broker| {
+        broker.place(
+            &place_account,
+            &broker_contract::market_intent("EURUSD", Side::Buy, 1.0),
+            &placed_key,
+        )
+    })
+    .await
+    .expect("position opened");
+    let account_for_positions = account.clone();
+    let position = on_wire(&broker, move |broker| broker.positions(&account_for_positions))
+        .await
+        .into_iter()
+        .next()
+        .expect("one position");
+    let account_for_orders = account.clone();
+    let order = on_wire(&broker, move |broker| broker.orders(&account_for_orders))
+        .await
+        .into_iter()
+        .next()
+        .expect("one order");
+    (broker, account, position.id + "|" + &order.id)
+}
+
+/// 72.3 reviewer blocker 1: an ambiguous or invalid answer after `place` left
+/// the backend must keep the key unknown, never free it for a second send.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ambiguous_place_answer_keeps_the_key_unknown_and_is_not_resent() {
+    for (name, result) in [
+        ("unparseable result", json!({ "outcome": 17 })),
+        ("unrecognised outcome", json!({ "outcome": "weird" })),
+        (
+            "off-grid accepted fill",
+            json!({
+                "outcome": "accepted",
+                "order_id": "bad-1",
+                "status": "filled",
+                "filled_price": 1.10003,
+                "position_id": "bad-pos-1"
+            }),
+        ),
+        (
+            "filled without a price",
+            json!({
+                "outcome": "accepted",
+                "order_id": "bad-2",
+                "status": "filled",
+                "position_id": "bad-pos-2"
+            }),
+        ),
+    ] {
+        let (fake, url) = FakeGateway::start(AccountingMode::Hedging).await;
+        let broker = Arc::new(Mutex::new(open(&fake, &url).await));
+        let account = fake.account_id();
+        let placed_account = account.clone();
+        fake.override_next_result("place", result);
+        let intent = broker_contract::market_intent("EURUSD", Side::Buy, 0.25);
+        let first_intent = intent.clone();
+        let first = on_wire(&broker, move |broker| {
+            broker.place(&placed_account, &first_intent, "ambiguous-1")
+        })
+        .await;
+        assert!(
+            matches!(first, Err(BrokerError::UnknownOutcome(_))),
+            "{name}: the answer was {first:?}"
+        );
+        let orders_account = account.clone();
+        let orders = on_wire(&broker, move |broker| broker.orders(&orders_account)).await;
+        assert!(
+            orders
+                .iter()
+                .any(|order| order.idempotency_key == "ambiguous-1"
+                    && order.status == OrderStatus::Unknown),
+            "{name}: the unknown order disappeared: {orders:?}"
+        );
+        let again_account = account.clone();
+        let again = on_wire(&broker, move |broker| {
+            broker.place(&again_account, &intent, "ambiguous-1")
+        })
+        .await;
+        assert!(
+            matches!(again, Err(BrokerError::UnknownOutcome(_))),
+            "{name}: retry answered {again:?}"
+        );
+        let sends = fake
+            .traffic()
+            .iter()
+            .filter(|line| line.contains("\"method\":\"place\""))
+            .count();
+        assert_eq!(sends, 1, "{name}: the key was sent again");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_non_json_place_answer_keeps_the_key_unknown() {
+    let (fake, url) = FakeGateway::start(AccountingMode::Hedging).await;
+    let broker = Arc::new(Mutex::new(open(&fake, &url).await));
+    let account = fake.account_id();
+    let placed_account = account.clone();
+    fake.non_finite_next_place();
+    let intent = broker_contract::market_intent("EURUSD", Side::Buy, 0.25);
+    let first_intent = intent.clone();
+    let first = on_wire(&broker, move |broker| {
+        broker.place(&placed_account, &first_intent, "raw-ambiguous-1")
+    })
+    .await;
+    assert!(
+        matches!(first, Err(BrokerError::UnknownOutcome(_))),
+        "{first:?}"
+    );
+    let again_account = account.clone();
+    let again = on_wire(&broker, move |broker| {
+        broker.place(&again_account, &intent, "raw-ambiguous-1")
+    })
+    .await;
+    assert!(
+        matches!(again, Err(BrokerError::UnknownOutcome(_))),
+        "{again:?}"
+    );
+    let sends = fake
+        .traffic()
+        .iter()
+        .filter(|line| line.contains("\"method\":\"place\""))
+        .count();
+    assert_eq!(sends, 1, "the malformed answer freed the key");
+}
+
+/// 72.3 reviewer blocker 2: close outcomes that are unknown, malformed or
+/// inconsistent with the requested lots must not look like a rejection or a
+/// filled close, and must keep the position operation blocked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ambiguous_or_inconsistent_close_answers_keep_the_position_and_block_a_retry() {
+    for (name, result) in [
+        ("unknown outcome", json!({ "outcome": "unknown" })),
+        ("unparseable result", json!({ "outcome": 17 })),
+        ("unrecognised outcome", json!({ "outcome": "weird" })),
+        (
+            "a full close that returns more lots than requested",
+            json!({
+                "outcome": "accepted",
+                "position_id": "PLACEHOLDER",
+                "price": 1.1000,
+                "lots": 1.0,
+                "reason": "full",
+                "ts": 10
+            }),
+        ),
+    ] {
+        let (fake, url) = FakeGateway::start(AccountingMode::Hedging).await;
+        let (broker, account, ids) = open_position(&fake, &url, "close-ambiguous-open").await;
+        let (position_id, _) = ids.split_once('|').expect("ids");
+        let position_id = position_id.to_owned();
+        let result = if result["position_id"] == json!("PLACEHOLDER") {
+            let mut value = result.clone();
+            value["position_id"] = json!(position_id);
+            value
+        } else {
+            result
+        };
+        fake.override_next_result("close", result);
+        let close_account = account.clone();
+        let close_position = position_id.clone();
+        let closed = on_wire(&broker, move |broker| {
+            broker.close(
+                &close_account,
+                &PartClose {
+                    position_id: close_position,
+                    lots: 0.4,
+                },
+            )
+        })
+        .await;
+        assert!(
+            matches!(closed, Err(BrokerError::UnknownOutcome(_))),
+            "{name}: close answered {closed:?}"
+        );
+        let positions_account = account.clone();
+        let positions = on_wire(&broker, move |broker| broker.positions(&positions_account)).await;
+        assert_eq!(positions.len(), 1, "{name}: {positions:?}");
+        assert!(
+            (positions[0].lots - 1.0).abs() < 1e-9,
+            "{name}: lots changed: {positions:?}"
+        );
+        let retry_account = account.clone();
+        let retry_position = position_id.clone();
+        let retry = on_wire(&broker, move |broker| {
+            broker.close(
+                &retry_account,
+                &PartClose {
+                    position_id: retry_position,
+                    lots: 0.4,
+                },
+            )
+        })
+        .await;
+        assert!(
+            matches!(retry, Err(BrokerError::UnknownOutcome(_))),
+            "{name}: retry answered {retry:?}"
+        );
+        let sends = fake
+            .traffic()
+            .iter()
+            .filter(|line| line.contains("\"method\":\"close\""))
+            .count();
+        assert_eq!(sends, 1, "{name}: the blocked close was sent again");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_label_with_partial_lots_keeps_the_remainder_open() {
+    let (fake, url) = FakeGateway::start(AccountingMode::Hedging).await;
+    let (broker, account, ids) = open_position(&fake, &url, "close-label-open").await;
+    let (position_id, _) = ids.split_once('|').expect("ids");
+    let position_id = position_id.to_owned();
+    fake.override_next_result(
+        "close",
+        json!({
+            "outcome": "accepted",
+            "position_id": position_id,
+            "price": 1.1000,
+            "lots": 0.4,
+            "reason": "full",
+            "ts": 10
+        }),
+    );
+    let close_account = account.clone();
+    let close_position = position_id.clone();
+    on_wire(&broker, move |broker| {
+        broker.close(
+            &close_account,
+            &PartClose {
+                position_id: close_position,
+                lots: 0.4,
+            },
+        )
+    })
+    .await
+    .expect("a partial close with a contradictory label");
+    let positions_account = account.clone();
+    let positions = on_wire(&broker, move |broker| broker.positions(&positions_account)).await;
+    assert_eq!(positions.len(), 1, "{positions:?}");
+    assert!((positions[0].lots - 0.6).abs() < 1e-9, "{positions:?}");
+    let events = on_wire(&broker, |broker| broker.events()).await;
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            BrokerEvent::Closed {
+                lots,
+                reason: oc_core::broker::CloseReason::Partial,
+                ..
+            } if (*lots - 0.4).abs() < 1e-9
+        )),
+        "{events:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_close_event_with_a_contradictory_or_missing_reason_is_ignored() {
+    let (fake, url) = FakeGateway::start(AccountingMode::Hedging).await;
+    let (broker, _, ids) = open_position(&fake, &url, "close-event-open").await;
+    let (position_id, _) = ids.split_once('|').expect("ids");
+    fake.emit(json!({
+        "event": "close",
+        "position_id": position_id,
+        "price": 1.1000,
+        "lots": 0.4,
+        "reason": "garbage",
+        "ts": 10
+    }));
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let events = on_wire(&broker, |broker| broker.events()).await;
+    assert!(
+        events
+            .iter()
+            .all(|event| !matches!(event, BrokerEvent::Closed { .. })),
+        "{events:?}"
+    );
+}
+
+/// 72.3 reviewer blocker 3: only demo MT5 accounts may trade until 57.7;
+/// `prop` is refused at creation instead of bypassing the live guard.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mt5_prop_account_is_refused() {
+    let (fake, url) = FakeGateway::start(AccountingMode::Hedging).await;
+    let pool = db::open_memory().await.expect("db");
+    let store = Arc::new(SecretStore::for_tests([9_u8; 32], pool.clone()));
+    let state = AppState::new(pool, "secret").with_secrets(Some(store));
+    let session = login(&state).await;
+    let cookie = format!("ocd_session={session}");
+    let created = call(
+        &state,
+        request(
+            Method::POST,
+            "/api/accounts",
+            Some(json!({
+                "label": "MT5 gateway prop",
+                "platform": "mt5",
+                "mode": "prop",
+                "tradingEnabled": true,
+                "credential": {
+                    "url": url,
+                    "token": fake.token(),
+                    "account": fake.account_id()
+                }
+            })),
+            Some(&cookie),
+        ),
+    )
+    .await;
+    assert_eq!(
+        created.status(),
+        StatusCode::BAD_REQUEST,
+        "{}",
+        text(created).await
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mt5_credential_must_be_an_object_with_only_the_three_fields() {
+    let (fake, url) = FakeGateway::start(AccountingMode::Hedging).await;
+    let pool = db::open_memory().await.expect("db");
+    let store = Arc::new(SecretStore::for_tests([10_u8; 32], pool.clone()));
+    let state = AppState::new(pool, "secret").with_secrets(Some(store));
+    let session = login(&state).await;
+    let cookie = format!("ocd_session={session}");
+    for credential in [
+        json!("plain-string-credential"),
+        json!({
+            "url": url,
+            "token": fake.token(),
+            "account": fake.account_id(),
+            "terminalPassword": "should-not-be-stored"
+        }),
+    ] {
+        let created = call(
+            &state,
+            request(
+                Method::POST,
+                "/api/accounts",
+                Some(json!({
+                    "label": "MT5 bad credential",
+                    "platform": "mt5",
+                    "mode": "demo",
+                    "tradingEnabled": true,
+                    "credential": credential
+                })),
+                Some(&cookie),
+            ),
+        )
+        .await;
+        assert_eq!(
+            created.status(),
+            StatusCode::BAD_REQUEST,
+            "{}",
+            text(created).await
+        );
+    }
+}
+
+/// 72.3 reviewer major 4: modify/cancel only succeed on an explicit
+/// `accepted`; unknown or malformed answers stay unknown and keep the op
+/// blocked, without changing the local book.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ambiguous_modify_and_cancel_answers_do_not_mutate_the_book() {
+    for (name, result) in [
+        ("unknown", json!({ "outcome": "unknown" })),
+        ("unparseable", json!({ "outcome": 17 })),
+        ("missing", json!({})),
+    ] {
+        let (fake, url) = FakeGateway::start(AccountingMode::Hedging).await;
+        let broker = Arc::new(Mutex::new(open(&fake, &url).await));
+        let account = fake.account_id();
+        let place_account = account.clone();
+        let ack = on_wire(&broker, move |broker| {
+            broker.place(&place_account, &limit_intent(1.0900), &format!("limit-{name}"))
+        })
+        .await
+        .expect("working order");
+        let order_id = ack.order_id.clone();
+        let order_id_for_modify = order_id.clone();
+        fake.override_next_result("modify", result.clone());
+        let modify_account = account.clone();
+        let modified = on_wire(&broker, move |broker| {
+            broker.modify(
+                &modify_account,
+                &order_id_for_modify,
+                &OrderPatch {
+                    stop: Some(1.0800),
+                    ..Default::default()
+                },
+            )
+        })
+        .await;
+        assert!(
+            matches!(modified, Err(BrokerError::UnknownOutcome(_))),
+            "{name}: modify answered {modified:?}"
+        );
+        let orders_account = account.clone();
+        let lookup = order_id.clone();
+        let order = on_wire(&broker, move |broker| {
+            broker
+                .orders(&orders_account)
+                .into_iter()
+                .find(|order| order.id == lookup)
+                .expect("order")
+        })
+        .await;
+        assert_eq!(order.stop, None, "{name}: local order changed: {order:?}");
+        let retry_account = account.clone();
+        let retry_id = order.id.clone();
+        let retry = on_wire(&broker, move |broker| {
+            broker.modify(
+                &retry_account,
+                &retry_id,
+                &OrderPatch {
+                    stop: Some(1.0800),
+                    ..Default::default()
+                },
+            )
+        })
+        .await;
+        assert!(
+            matches!(retry, Err(BrokerError::UnknownOutcome(_))),
+            "{name}: modify retry answered {retry:?}"
+        );
+        assert_eq!(
+            fake.traffic()
+                .iter()
+                .filter(|line| line.contains("\"method\":\"modify\""))
+                .count(),
+            1,
+            "{name}: modify was sent again"
+        );
+
+        let cancel_result = match name {
+            "unknown" => json!({ "outcome": "unknown" }),
+            "unparseable" => json!({ "outcome": 17 }),
+            _ => json!({}),
+        };
+        fake.override_next_result("cancel", cancel_result);
+        let cancel_account = account.clone();
+        let cancel_id = order_id.clone();
+        let cancelled = on_wire(&broker, move |broker| broker.cancel(&cancel_account, &cancel_id))
+            .await;
+        assert!(
+            matches!(cancelled, Err(BrokerError::UnknownOutcome(_))),
+            "{name}: cancel answered {cancelled:?}"
+        );
+        let orders_account = account.clone();
+        let lookup = order_id.clone();
+        let order = on_wire(&broker, move |broker| {
+            broker
+                .orders(&orders_account)
+                .into_iter()
+                .find(|order| order.id == lookup)
+                .expect("order")
+        })
+        .await;
+        assert_eq!(
+            order.status,
+            OrderStatus::Working,
+            "{name}: local order changed: {order:?}"
+        );
+        let retry_account = account.clone();
+        let retry_id = order_id.clone();
+        let retry = on_wire(&broker, move |broker| broker.cancel(&retry_account, &retry_id)).await;
+        assert!(
+            matches!(retry, Err(BrokerError::UnknownOutcome(_))),
+            "{name}: cancel retry answered {retry:?}"
+        );
+        assert_eq!(
+            fake.traffic()
+                .iter()
+                .filter(|line| line.contains("\"method\":\"cancel\""))
+                .count(),
+            1,
+            "{name}: cancel was sent again"
+        );
+    }
+}
+
+/// 72.3 reviewer major 5: a pushed disconnected event refuses writes before
+/// `events()` is drained.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pushed_disconnect_refuses_orders_immediately() {
+    let (fake, url) = FakeGateway::start(AccountingMode::Hedging).await;
+    let broker = Arc::new(Mutex::new(open(&fake, &url).await));
+    let account = fake.account_id();
+    fake.emit(json!({
+        "event": "disconnected",
+        "reason": "terminal link lost",
+        "ts": 10
+    }));
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let placed_account = account.clone();
+    let placed = on_wire(&broker, move |broker| {
+        broker.place(
+            &placed_account,
+            &broker_contract::market_intent("EURUSD", Side::Buy, 0.25),
+            "after-push-1",
+        )
+    })
+    .await;
+    assert!(
+        matches!(placed, Err(BrokerError::Rejected(_))),
+        "a pushed disconnect still allowed an order: {placed:?}"
+    );
+    assert_eq!(
+        fake.traffic()
+            .iter()
+            .filter(|line| line.contains("\"method\":\"place\""))
+            .count(),
+        0,
+        "the order was sent after the gateway disconnected"
+    );
+}
+
+/// 72.3 reviewer major 6: `reconnected` alone does not re-enable trading; the
+/// adapter reconnects and reconciles with snapshot and deals in `sync`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gateway_reconnect_requires_snapshot_and_deals_before_trading() {
+    let (fake, url) = FakeGateway::start(AccountingMode::Hedging).await;
+    let broker = Arc::new(Mutex::new(open(&fake, &url).await));
+    let account = fake.account_id();
+    fake.emit(json!({
+        "event": "disconnected",
+        "reason": "terminal link lost",
+        "ts": 10
+    }));
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    fake.emit(json!({ "event": "reconnected", "ts": 11 }));
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let _ = on_wire(&broker, |broker| broker.events()).await;
+    let placed_account = account.clone();
+    let before_sync = on_wire(&broker, move |broker| {
+        broker.place(
+            &placed_account,
+            &broker_contract::market_intent("EURUSD", Side::Buy, 0.25),
+            "reconnected-1",
+        )
+    })
+    .await;
+    assert!(
+        matches!(before_sync, Err(BrokerError::Rejected(_))),
+        "reconnected alone enabled trading: {before_sync:?}"
+    );
+    assert_eq!(
+        fake.traffic()
+            .iter()
+            .filter(|line| line.contains("\"method\":\"place\""))
+            .count(),
+        0
+    );
+    let sync_account = account.clone();
+    on_wire(&broker, move |broker| broker.sync(&sync_account))
+        .await
+        .expect("sync after reconnect fetches snapshot and deals");
+    let after_account = account.clone();
+    let after_sync = on_wire(&broker, move |broker| {
+        broker.place(
+            &after_account,
+            &broker_contract::market_intent("EURUSD", Side::Buy, 0.25),
+            "reconnected-2",
+        )
+    })
+    .await;
+    assert!(
+        after_sync.is_ok(),
+        "trading stays allowed after sync: {after_sync:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sync_reopens_a_dropped_gateway_connection() {
+    let (fake, url) = FakeGateway::start(AccountingMode::Hedging).await;
+    let broker = Arc::new(Mutex::new(open(&fake, &url).await));
+    let account = fake.account_id();
+    fake.drop_connections();
+    let mut saw_disconnect = false;
+    for _ in 0..50 {
+        let events = on_wire(&broker, |broker| broker.events()).await;
+        if events
+            .iter()
+            .any(|event| matches!(event, BrokerEvent::Disconnected { .. }))
+        {
+            saw_disconnect = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(saw_disconnect, "the dropped connection was not reported");
+    let sync_account = account.clone();
+    on_wire(&broker, move |broker| broker.sync(&sync_account))
+        .await
+        .expect("sync reopens the gateway connection");
+    let after_account = account.clone();
+    let placed = on_wire(&broker, move |broker| {
+        broker.place(
+            &after_account,
+            &broker_contract::market_intent("EURUSD", Side::Buy, 0.25),
+            "after-reopen-1",
+        )
+    })
+    .await;
+    assert!(placed.is_ok(), "trading resumes after reconnect: {placed:?}");
+}
+
+/// 72.3 reviewer major 8: the schema discriminates method/event payloads and
+/// includes `unknown` on modify/cancel responses.
+#[test]
+fn the_gateway_protocol_schema_discriminates_methods_responses_and_events() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/gateway-v1.schema.json");
+    let text = std::fs::read_to_string(&path).expect("docs/gateway-v1.schema.json must exist");
+    let schema: Value = serde_json::from_str(&text).expect("valid JSON schema");
+    let top = schema["oneOf"].as_array().expect("top-level oneOf");
+    assert_eq!(top.len(), 3, "request, response and event branches");
+    let request_refs: Vec<&str> = top[0]["oneOf"]
+        .as_array()
+        .expect("request branch oneOf")
+        .iter()
+        .filter_map(|row| row["$ref"].as_str())
+        .collect();
+    for method in [
+        "hello", "snapshot", "symbols", "place", "modify", "cancel", "close", "deals", "candles",
+        "ticks",
+    ] {
+        let expected = format!("#/$defs/{method}/request");
+        assert!(
+            request_refs.contains(&expected.as_str()),
+            "top-level request branch misses {expected}: {request_refs:?}"
+        );
+    }
+    let result_refs: Vec<&str> = schema
+        .pointer("/$defs/resultResponse/properties/result/anyOf")
+        .and_then(Value::as_array)
+        .expect("result response matches method result schemas")
+        .iter()
+        .filter_map(|row| row["$ref"].as_str())
+        .collect();
+    for method in [
+        "hello", "snapshot", "symbols", "place", "modify", "cancel", "close", "deals", "candles",
+        "ticks",
+    ] {
+        let expected = format!("#/$defs/{method}/response");
+        assert!(
+            result_refs.contains(&expected.as_str()),
+            "response branch misses {expected}: {result_refs:?}"
+        );
+    }
+    assert_eq!(
+        schema.pointer("/$defs/errorResponse/required"),
+        Some(&json!(["id", "ok", "error"]))
+    );
+    let event_refs: Vec<&str> = top[2]["oneOf"]
+        .as_array()
+        .expect("event branch oneOf")
+        .iter()
+        .filter_map(|row| row["$ref"].as_str())
+        .collect();
+    for event in [
+        "fill",
+        "closeEvent",
+        "reject",
+        "orderChanged",
+        "positionChanged",
+        "disconnected",
+        "reconnected",
+        "heartbeat",
+    ] {
+        let expected = format!("#/$defs/{event}");
+        assert!(
+            event_refs.contains(&expected.as_str()),
+            "top-level event branch misses {expected}: {event_refs:?}"
+        );
+        assert_eq!(
+            schema.pointer(&format!("/$defs/{event}/additionalProperties")),
+            Some(&json!(false)),
+            "{event} must reject unknown fields"
+        );
+    }
+    for method in ["modify", "cancel"] {
+        let outcomes = schema
+            .pointer(&format!("/$defs/{method}/response/properties/outcome/enum"))
+            .and_then(Value::as_array)
+            .expect("outcome enum");
+        assert!(
+            outcomes.iter().any(|value| value == "unknown"),
+            "{method} outcomes miss unknown: {outcomes:?}"
+        );
+    }
+}
+
+/// 72.3 reviewer major 9: zero tick value/grid and duplicate symbols are
+/// refused when the gateway announces its symbols.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gateway_symbol_specs_need_a_positive_grid_and_unique_names() {
+    let mut zero_step = gateway_symbol("EURUSD");
+    zero_step["lot_step"] = json!(0.0);
+    let mut zero_tick_value = gateway_symbol("EURUSD");
+    zero_tick_value["tick_value"] = json!(0.0);
+    let duplicate = vec![gateway_symbol("EURUSD"), gateway_symbol("eurusd")];
+    for (name, symbols) in [
+        ("zero lot_step", vec![zero_step]),
+        ("zero tick_value", vec![zero_tick_value]),
+        ("duplicate symbol", duplicate),
+    ] {
+        let fake = FakeGateway::new(AccountingMode::Hedging);
+        fake.set_symbols(symbols);
+        let (fake, url) = FakeGateway::serve(fake).await;
+        let result = GatewayBroker::open(
+            &credentials(&fake, &url),
+            &ocd::net::Route::direct(),
+            Duration::from_millis(250),
+            false,
+            None,
+        )
+        .await;
+        assert!(result.is_err(), "{name}: the gateway opened anyway");
+    }
+}
+
+/// 72.3 reviewer minor 10: absent or non-integer hello versions are the one
+/// named protocol version error too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_missing_or_non_integer_hello_version_is_a_version_mismatch() {
+    for version in [Value::Null, json!("1"), json!(1.5)] {
+        let (fake, url) =
+            FakeGateway::serve(FakeGateway::with_version_value(AccountingMode::Hedging, version))
+                .await;
+        let error = GatewayBroker::open(
+            &credentials(&fake, &url),
+            &ocd::net::Route::direct(),
+            Duration::from_millis(250),
+            false,
+            None,
+        )
+        .await
+        .err()
+        .expect("a bad hello version is refused");
+        assert!(
+            matches!(error, BrokerError::ProtocolVersionMismatch { .. }),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn gateway_token_types_and_requests_redact_debug_output() {
+    let hello = oc_core::gateway::HelloParams {
+        version: 1,
+        token: "debug-token-SECRET-11".to_owned(),
+    };
+    assert!(
+        !format!("{hello:?}").contains("debug-token-SECRET-11"),
+        "hello debug leaked the token"
+    );
+    let request = oc_core::gateway::Request {
+        method: "hello".to_owned(),
+        id: 1,
+        params: json!({ "token": "debug-token-SECRET-11" }),
+    };
+    assert!(
+        !format!("{request:?}").contains("debug-token-SECRET-11"),
+        "request debug leaked the token"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_echoed_token_never_reaches_the_error() {
+    let (fake, url) = FakeGateway::start(AccountingMode::Hedging).await;
+    fake.echo_token_on_auth();
+    let wrong = GatewayCredentials {
+        url,
+        token: "echoed-token-SECRET-22".to_owned(),
+        account: fake.account_id(),
+    };
+    let error = GatewayBroker::open(
+        &wrong,
+        &ocd::net::Route::direct(),
+        Duration::from_millis(250),
+        false,
+        None,
+    )
+    .await
+    .err()
+    .expect("a wrong token is refused");
+    let shown = format!("{error} {error:?}");
+    assert!(
+        !shown.contains("echoed-token-SECRET-22"),
+        "the gateway echoed the token into the error: {shown}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_connection_reports_a_dropped_gateway() {
+    let (fake, url) = FakeGateway::start(AccountingMode::Hedging).await;
+    let broker = Arc::new(Mutex::new(open(&fake, &url).await));
+    fake.drop_connections();
+    let mut dropped = false;
+    for _ in 0..50 {
+        let events = on_wire(&broker, |broker| broker.events()).await;
+        if events
+            .iter()
+            .any(|event| matches!(event, BrokerEvent::Disconnected { .. }))
+        {
+            dropped = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(dropped, "drop was not reported");
+    let tested = on_wire(&broker, |broker| broker.test_connection()).await;
+    assert!(tested.is_err(), "a dropped gateway reported healthy");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
