@@ -100,6 +100,21 @@ describe("sending to every leg", () => {
     expect(raw.unprotected?.positionId).toBe("9100");
     expect(raw.unprotected?.reason).toContain("INVALID_STOP_LOSS");
   });
+
+  it("surfaces the warning when the fill response omits the position id", async () => {
+    const fetchImpl = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          order: { order_id: "7100", status: "filled", warning: "open without protection" },
+        }),
+        { status: 200 },
+      ),
+    );
+    const legs = sizeLegs(INTENT, 1.1, [account("a", 10_000)], { kind: "percent", value: 1, base: "balance" }, SPEC);
+    const results = await sendLegs("", "client-1", "EURUSD", INTENT, legs, fetchImpl);
+    expect(results[0]?.ok).toBe(true);
+    expect(results[0]?.message).toBe("open without protection");
+  });
 });
 
 describe("dragging positions on the chart", () => {

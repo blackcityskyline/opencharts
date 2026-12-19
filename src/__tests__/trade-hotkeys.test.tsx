@@ -6,6 +6,8 @@ import { dispatchKey, resetCommands } from "@/lib/commands";
 import { getTradeConfirm, subscribeTradeConfirm } from "@/lib/trade-confirm";
 import { writeTradingPrefs } from "@/lib/trading-prefs";
 import type { TradingState, TradingStore } from "@/lib/trading-store";
+import { clearUnprotectedFills, getUnprotectedFills } from "@/lib/trade-actions";
+import { toast } from "@/services/toast";
 
 /**
  * The trade hotkeys on a fake store (61.4): every command must reach the route
@@ -108,12 +110,14 @@ function stubFetch(): Call[] {
 
 beforeEach(() => {
   localStorage.clear();
+  clearUnprotectedFills();
   resetCommands();
   writeTradingPrefs({ enabled: true, riskMode: "percent", riskValue: 1, partialPct: 50 });
 });
 
 afterEach(() => {
   cleanup();
+  clearUnprotectedFills();
   resetCommands();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -195,6 +199,48 @@ describe("trade hotkeys", () => {
     expect(order.body).toMatchObject({ symbol: "EURUSD", side: "sell", kind: "market", lots: 2 });
     expect(order.body!.stop as number).toBeCloseTo(1.11, 6);
     expect(String(order.body!.idempotencyKey)).toMatch(/^[^:]+:.+$/);
+  });
+
+  it("warns and offers actions when a reverse fills without protection", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string) => {
+        if (String(input).endsWith("/api/trading/orders")) {
+          return new Response(
+            JSON.stringify({
+              order: {
+                order_id: "7100",
+                status: "filled",
+                position_id: "9300",
+                warning: "open without protection",
+                warning_reason: "the stop is too close",
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }),
+    );
+    const toasts: Array<{ type: string; title: string; message: string }> = [];
+    const off = toast.subscribe((item) => toasts.push(item));
+    try {
+      renderHotkeys(fakeStore(state({ positions: { paper: [position()] } })));
+      await press("r");
+      expect(
+        toasts.some(
+          (item) =>
+            item.type === "warning" &&
+            /open without protection/i.test(`${item.title} ${item.message}`),
+        ),
+      ).toBe(true);
+      expect(getUnprotectedFills().map((row) => row.positionId)).toEqual(["9300"]);
+    } finally {
+      off();
+    }
   });
 
   it("flattens every position of the selected accounts at once on paper", async () => {

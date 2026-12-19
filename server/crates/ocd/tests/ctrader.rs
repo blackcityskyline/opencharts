@@ -11,19 +11,17 @@ use std::{
     io::Write,
     net::SocketAddr,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use axum::{
     body::{to_bytes, Body},
-    extract::{
-        ws::{Message, WebSocket, WebSocketUpgrade},
-        ConnectInfo, State as AxumState,
-    },
+    extract::ConnectInfo,
     http::{header, Method, Request, StatusCode},
     response::Response,
-    routing::any,
-    Router,
 };
+use futures_util::{SinkExt, StreamExt};
+use tokio_tungstenite::tungstenite::Message;
 #[path = "../../oc-core/tests/support/broker_contract.rs"]
 mod broker_contract;
 
@@ -485,6 +483,9 @@ struct Fake {
     drop_close: Arc<Mutex<bool>>,
     /// Refuse `2110`, so a filled position keeps no stop and no take.
     refuse_protection: Arc<Mutex<bool>>,
+    /// Close the socket after answering a market fill, so the protection
+    /// amend cannot even be sent.
+    close_after_fill: Arc<Mutex<bool>>,
     /// Answer `2133` (deal history) with a platform error.
     fail_deals: Arc<Mutex<bool>>,
     /// Claim more deal history exists than the page returned (truncated).
@@ -527,6 +528,7 @@ impl Fake {
             drop_cancel: Arc::default(),
             drop_close: Arc::default(),
             refuse_protection: Arc::default(),
+            close_after_fill: Arc::default(),
             fail_deals: Arc::default(),
             deals_has_more: Arc::default(),
             malformed_deals: Arc::default(),
@@ -618,6 +620,11 @@ impl Fake {
         *self.refuse_protection.lock().expect("protection") = true;
     }
 
+    /// 70.24 (6) reviewer: the connection dies right after the fill answer.
+    fn close_after_fill(&self) {
+        *self.close_after_fill.lock().expect("close_after_fill") = true;
+    }
+
     /// 70.24 (5): the venue's deal history cannot be read.
     fn fail_deals(&self) {
         *self.fail_deals.lock().expect("fail_deals") = true;
@@ -675,22 +682,36 @@ impl Fake {
             .await
             .expect("bind");
         let address = listener.local_addr().expect("addr");
-        let served = Router::new()
-            .route("/", any(upgrade))
-            .with_state(fake.clone());
+        let serving = fake.clone();
         tokio::spawn(async move {
-            axum::serve(listener, served).await.expect("serve");
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                if *serving.close_after_fill.lock().expect("flag") {
+                    // A hard reset after the fill answer makes the next write
+                    // fail instead of lingering in the kernel buffer.
+                    #[allow(deprecated)]
+                    let _ = stream.set_linger(Some(Duration::ZERO));
+                }
+                let fake = serving.clone();
+                tokio::spawn(async move {
+                    let Ok(socket) = tokio_tungstenite::accept_async(stream).await else {
+                        return;
+                    };
+                    converse(socket, fake).await;
+                });
+            }
         });
         (fake, format!("ws://{address}"))
     }
 }
 
-async fn upgrade(AxumState(fake): AxumState<Fake>, ws: WebSocketUpgrade) -> Response {
-    ws.on_upgrade(move |socket| converse(socket, fake))
-}
-
-async fn converse(mut socket: WebSocket, fake: Fake) {
-    while let Some(Ok(message)) = socket.recv().await {
+async fn converse(
+    mut socket: tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+    fake: Fake,
+) {
+    while let Some(Ok(message)) = socket.next().await {
         let Message::Text(text) = message else {
             continue;
         };
@@ -1343,6 +1364,10 @@ async fn converse(mut socket: WebSocket, fake: Fake) {
             .await
             .is_err()
         {
+            return;
+        }
+        if kind == 2106 && std::mem::take(&mut *fake.close_after_fill.lock().expect("flag")) {
+            let _ = socket.send(Message::Close(None)).await;
             return;
         }
         if kind != 2127 {
@@ -4746,6 +4771,54 @@ async fn a_lost_protection_amend_keeps_the_order_known_and_retries_without_a_dup
         "a retry amended protection again"
     );
     let _ = intent;
+}
+
+/// 70.24 (6) reviewer: if the protection amend cannot be sent after the fill,
+/// the order is still a success named "open without protection" with the
+/// position id and a replay, not an order error that forgets the key.
+#[tokio::test]
+async fn a_protection_send_failure_after_fill_is_open_without_protection_and_replays() {
+    let (fake, url) = Fake::start_stateful(ACCESS, 0).await;
+    fake.close_after_fill();
+    let broker = adapter(&url, ACCESS, false).await;
+    let intent = order_intent(OrderType::Market, None);
+    let ack = {
+        let intent = intent.clone();
+        on_wire(&broker, move |adapter| {
+            adapter.place("4242", &intent, "key-send-fail-protect")
+        })
+        .await
+    }
+    .expect("a failed protection send is not an order failure");
+    assert_eq!(ack.status, OrderStatus::Filled);
+    let json = serde_json::to_value(&ack).expect("ack json");
+    assert_eq!(json["warning"], json!("open without protection"), "{json}");
+    assert_eq!(json["position_id"], json!("9100"), "{json}");
+    let again = {
+        let intent = intent.clone();
+        on_wire(&broker, move |adapter| {
+            adapter.place("4242", &intent, "key-send-fail-protect")
+        })
+        .await
+    }
+    .expect("the known key replays its ack");
+    assert_eq!(again.status, OrderStatus::Filled);
+    let again_json = serde_json::to_value(&again).expect("ack json");
+    assert_eq!(
+        again_json["warning"],
+        json!("open without protection"),
+        "the replay lost the warning"
+    );
+    assert_eq!(
+        again_json["position_id"],
+        json!("9100"),
+        "the replay lost the position id"
+    );
+    assert_eq!(
+        fake.order_bodies(2106).len(),
+        1,
+        "a retry placed a second order"
+    );
 }
 
 /// 72.2 reviewer: the reconciliation scan refreshes a venue adapter before

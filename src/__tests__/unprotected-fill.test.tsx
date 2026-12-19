@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { TradingOverlays } from "@/components/trading/TradingOverlays";
 import { UnprotectedFillPrompt } from "@/components/trading/UnprotectedFillPrompt";
 import { clearUnprotectedFills, trackUnprotected } from "@/lib/trade-actions";
 import type { SendResult } from "@/lib/trade-send";
@@ -56,6 +57,12 @@ describe("an unprotected fill", () => {
     expect(dialog.textContent).toContain("INVALID_STOP_LOSS");
     expect(screen.getByRole("button", { name: "Set protection" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
+  });
+
+  it("stays mounted with the trading overlays when the risk bar is hidden", () => {
+    track();
+    render(<TradingOverlays symbol="EURUSD" />);
+    expect(screen.getByRole("alertdialog").textContent).toContain("open without protection");
   });
 
   it("sets the original stop and take on the position", async () => {
