@@ -132,8 +132,9 @@ pub struct CtraderBroker {
     /// Idempotency key → the ack it produced.
     seen: HashMap<String, Seen>,
     /// A key whose write went out and whose answer never came: the order may be
-    /// live, so a retry is refused until the trader looks at the account.
-    unknown: HashMap<String, OrderIntent>,
+    /// live, so a retry is refused until the trader looks at the account. The
+    /// creation time is the start of the deal history search.
+    unknown: HashMap<String, (OrderIntent, i64)>,
     /// Operation keys (modify/cancel/close id) whose answer was lost.
     unknown_ops: HashSet<String>,
     /// Durable home for `unknown` and `seen` (72.2); `None` in unit tests that
@@ -183,7 +184,7 @@ impl CtraderBroker {
         let mut snapshot = snapshot_of(&body, &session.names, prefix);
         let balance = balance_of(&trader, snapshot.margin_used);
         let mut seen: HashMap<String, Seen> = HashMap::new();
-        let mut unknown: HashMap<String, OrderIntent> = HashMap::new();
+        let mut unknown: HashMap<String, (OrderIntent, i64)> = HashMap::new();
         if let Some(store) = &unknown_store {
             // 72.2: restore unresolved writes before the adapter serves reads.
             let rows: Vec<(String, String, String, Option<String>, i64)> = sqlx::query_as(
@@ -202,7 +203,7 @@ impl CtraderBroker {
                 };
                 match state.as_str() {
                     "unknown" => {
-                        unknown.insert(key.clone(), intent.clone());
+                        unknown.insert(key.clone(), (intent.clone(), created_at));
                         if !snapshot.orders.iter().any(|row| {
                             row.idempotency_key == key && row.status == OrderStatus::Unknown
                         }) {
@@ -337,14 +338,18 @@ impl CtraderBroker {
         }
     }
 
-    fn persist_unknown(&self, key: &str, intent: &OrderIntent) -> Result<(), BrokerError> {
+    fn persist_unknown(
+        &self,
+        key: &str,
+        intent: &OrderIntent,
+        created_at: i64,
+    ) -> Result<(), BrokerError> {
         let Some(store) = self.unknown_store.clone() else {
             return Ok(());
         };
         let intent_json = serde_json::to_string(intent)
             .map_err(|error| BrokerError::Rejected(format!("could not encode order: {error}")))?;
         let key = key.to_owned();
-        let created_at = crate::now_seconds();
         self.run(async move {
             sqlx::query(
                 "INSERT INTO broker_unknown_orders \
@@ -951,7 +956,7 @@ impl BrokerAdapter for CtraderBroker {
             }
             return Ok(seen.ack.clone());
         }
-        if let Some(pending) = self.unknown.get(key) {
+        if let Some((pending, _)) = self.unknown.get(key) {
             if *pending != *intent {
                 return Err(BrokerError::IdempotencyReuseMismatch);
             }
@@ -984,8 +989,10 @@ impl BrokerAdapter for CtraderBroker {
         // From here on the order may be on the venue: a lost answer keeps the
         // key, so a retry cannot send a second one. Persist it before the wire
         // so a restart cannot forget the key.
-        self.unknown.insert(key.to_owned(), intent.clone());
-        if let Err(error) = self.persist_unknown(key, intent) {
+        let created_at = crate::now_seconds();
+        self.unknown
+            .insert(key.to_owned(), (intent.clone(), created_at));
+        if let Err(error) = self.persist_unknown(key, intent, created_at) {
             self.unknown.remove(key);
             return Err(self.noted(key, error));
         }
@@ -1067,7 +1074,7 @@ impl BrokerAdapter for CtraderBroker {
                                 stop: intent.stop,
                                 take: intent.take,
                                 status: OrderStatus::Unknown,
-                                created_at: crate::now_seconds(),
+                                created_at,
                                 filled_at: None,
                                 idempotency_key: key.to_owned(),
                             });
@@ -1449,9 +1456,15 @@ impl BrokerAdapter for CtraderBroker {
     ) -> Result<(), BrokerError> {
         self.own(account)?;
         let key = client_order_id.trim().to_owned();
-        let intent = self.unknown.get(&key).cloned().ok_or_else(|| {
+        let (intent, created_at) = self.unknown.get(&key).cloned().ok_or_else(|| {
             BrokerError::Rejected(format!("no unknown order with client id {key}"))
         })?;
+        // 70.26 (2): start the deal history just before the stored order time
+        // and read forward from there to now in pages.
+        let from_ms = created_at
+            .saturating_mul(1000)
+            .saturating_sub(DEAL_LOOKBACK_MARGIN_MS);
+        let to_ms = clock_ms().min(DEAL_LIST_MAX_MS);
         let outcome = self.run(async {
             let mut session = self.connect().await?;
             // 70.24 (5): reconcile first, then complete deal history, then the
@@ -1461,11 +1474,13 @@ impl BrokerAdapter for CtraderBroker {
             let body = reconcile(&mut session)
                 .await
                 .map_err(BrokerError::Rejected)?;
-            let deals = deal_history(&mut session).await.map_err(|reason| {
-                BrokerError::Rejected(format!(
-                    "could not read deal history for client id {key}: {reason}"
-                ))
-            })?;
+            let deals = deal_history(&mut session, from_ms, to_ms)
+                .await
+                .map_err(|reason| {
+                    BrokerError::Rejected(format!(
+                        "could not read deal history for client id {key}: {reason}"
+                    ))
+                })?;
             let trader = trader_strict(&mut session).await.map_err(|reason| {
                 BrokerError::Rejected(format!(
                     "could not refresh the balance for client id {key}: {reason}"
@@ -1929,42 +1944,87 @@ async fn reconcile(session: &mut Session) -> Result<Value, String> {
 const DEAL_PAGE_ROWS: i64 = 1_000;
 /// The largest `toTimestamp` the deal list takes (19 Jan 2038, in ms).
 const DEAL_LIST_MAX_MS: i64 = 2_147_483_646_000;
+/// Clock skew allowance before the order's stored creation time.
+const DEAL_LOOKBACK_MARGIN_MS: i64 = 5 * 60 * 1000;
+/// A ceiling on pages so a venue that never clears `hasMore` cannot loop.
+const DEAL_MAX_PAGES: usize = 10_000;
 
-/// `2133` → `2134`: the account's execution deals. One request asks for the
-/// whole history in one page; a page that says `hasMore` is incomplete, so it
-/// is refused rather than treated as proof that a key has no deals.
-async fn deal_history(session: &mut Session) -> Result<Vec<Value>, String> {
+fn clock_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as i64)
+        .unwrap_or_else(|_| crate::now_seconds().saturating_mul(1000))
+}
+
+/// `2133` → `2134`: the account's execution deals from the order's stored
+/// creation time (minus a margin) to now, page by page until `hasMore` is
+/// false. A page that cannot be read or cannot advance refuses rather than
+/// treating a partial history as proof that a key has no deals.
+async fn deal_history(
+    session: &mut Session,
+    from_ms: i64,
+    to_ms: i64,
+) -> Result<Vec<Value>, String> {
     let account = session.account.ctid_trader_account_id;
-    let body = session
-        .connection
-        .request(
-            payload::DEAL_LIST,
-            payload::DEAL_LIST_RES,
-            json!({
-                "ctidTraderAccountId": account,
-                "fromTimestamp": 0,
-                "toTimestamp": DEAL_LIST_MAX_MS,
-                "maxRows": DEAL_PAGE_ROWS,
-            }),
-        )
-        .await
-        .map_err(|error| message(&error))?;
-    let has_more = body
-        .get("hasMore")
-        .and_then(Value::as_bool)
-        .ok_or_else(|| "deal history response did not say hasMore".to_owned())?;
-    if has_more {
-        return Err("deal history is incomplete (hasMore is true)".to_owned());
+    let mut cursor = from_ms.clamp(0, to_ms);
+    let mut seen: HashSet<i64> = HashSet::new();
+    let mut deals: Vec<Value> = Vec::new();
+    for _ in 0..DEAL_MAX_PAGES {
+        let body = session
+            .connection
+            .request(
+                payload::DEAL_LIST,
+                payload::DEAL_LIST_RES,
+                json!({
+                    "ctidTraderAccountId": account,
+                    "fromTimestamp": cursor,
+                    "toTimestamp": to_ms,
+                    "maxRows": DEAL_PAGE_ROWS,
+                }),
+            )
+            .await
+            .map_err(|error| message(&error))?;
+        let has_more = body
+            .get("hasMore")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| "deal history response did not say hasMore".to_owned())?;
+        let page: &[Value] = match body.get("deal") {
+            Some(Value::Array(rows)) => rows,
+            Some(_) => return Err("deal history response has a malformed deal list".to_owned()),
+            None => &[],
+        };
+        for deal in page {
+            validate_deal(deal)?;
+        }
+        let mut newest = cursor;
+        let mut added = 0usize;
+        for deal in page {
+            let ts = deal
+                .get("executionTimestamp")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| "deal history row has no numeric executionTimestamp".to_owned())?;
+            newest = newest.max(ts);
+            let id = deal
+                .get("dealId")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| "deal history row has no numeric dealId".to_owned())?;
+            if seen.insert(id) {
+                deals.push(deal.clone());
+                added += 1;
+            }
+        }
+        if !has_more {
+            return Ok(deals);
+        }
+        if page.is_empty() || added == 0 || newest <= cursor {
+            return Err(
+                "deal history is incomplete (hasMore is true but the page did not advance)"
+                    .to_owned(),
+            );
+        }
+        cursor = newest;
     }
-    let deals = match body.get("deal") {
-        Some(Value::Array(rows)) => rows.clone(),
-        Some(_) => return Err("deal history response has a malformed deal list".to_owned()),
-        None => Vec::new(),
-    };
-    for deal in &deals {
-        validate_deal(deal)?;
-    }
-    Ok(deals)
+    Err("deal history is incomplete (page limit reached)".to_owned())
 }
 
 /// A deal row must carry the fields resolution reads, including an explicit
