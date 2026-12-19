@@ -1695,17 +1695,10 @@ async fn settle_quota(state: &AppState, token: &TokenRow, id: &str) -> Result<()
     if active <= token.max_lab_accounts {
         return Ok(());
     }
-    // 51.6: a rolled-back lab takes its agent rows and drafts with it.
-    for statement in [
-        "DELETE FROM agent_modes WHERE account_id = ?",
-        "DELETE FROM order_drafts WHERE account_id = ?",
-    ] {
-        sqlx::query(statement)
-            .bind(id)
-            .execute(&state.pool)
-            .await
-            .map_err(ApiError::internal)?;
-    }
+    // 51.6 / 70.25: a rolled-back lab takes every row keyed by its account.
+    crate::accounts::delete_account_rows(&state.pool, id)
+        .await
+        .map_err(ApiError::internal)?;
     sqlx::query("DELETE FROM accounts WHERE id = ?")
         .bind(id)
         .execute(&state.pool)

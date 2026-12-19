@@ -1154,6 +1154,33 @@ pub async fn patch(
     Ok(Json(view(&state, updated).await))
 }
 
+/// Every non-journal table keyed by an account id (70.25). `trades` stay by
+/// design and `audit` is append-only; the test in `tests/accounts.rs` fails
+/// when the schema gains another `account_id` table without a cleanup.
+const ACCOUNT_ROWS: &[&str] = &[
+    "agent_modes",
+    "broker_events",
+    "broker_unknown_orders",
+    "import_rows",
+    "lab_equity",
+    "lab_journal",
+    "order_drafts",
+    "reconciliations",
+    "trade_manager",
+];
+
+/// Delete the rows an account owns before its `accounts` row goes. Used by
+/// account deletion and by the lab quota rollback, so both leave no orphans.
+pub(crate) async fn delete_account_rows(pool: &SqlitePool, id: &str) -> Result<(), sqlx::Error> {
+    for table in ACCOUNT_ROWS {
+        sqlx::query(&format!("DELETE FROM {table} WHERE account_id = ?"))
+            .bind(id)
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
+}
+
 pub async fn remove(
     State(state): State<AppState>,
     auth: Option<Extension<AuthInfo>>,
@@ -1170,18 +1197,9 @@ pub async fn remove(
             "the account is finished: its report is kept",
         ));
     }
-    // 51.6: the agent rows and drafts of a deleted account go with it, so no
-    // mode survives for an account id that no longer exists.
-    for statement in [
-        "DELETE FROM agent_modes WHERE account_id = ?",
-        "DELETE FROM order_drafts WHERE account_id = ?",
-    ] {
-        sqlx::query(statement)
-            .bind(&id)
-            .execute(&state.pool)
-            .await
-            .map_err(ApiError::internal)?;
-    }
+    delete_account_rows(&state.pool, &id)
+        .await
+        .map_err(ApiError::internal)?;
     sqlx::query("DELETE FROM accounts WHERE id = ? AND user_id = ?")
         .bind(&id)
         .bind(user_id)
