@@ -1466,11 +1466,11 @@ impl BrokerAdapter for CtraderBroker {
             BrokerError::Rejected(format!("no unknown order with client id {key}"))
         })?;
         // 70.26 (2): start the deal history just before the stored order time
-        // and read forward from there to now in pages.
+        // and read forward from there to now in pages. Both bounds allow for
+        // venue clock skew, and the upper bound is taken after reconciliation.
         let from_ms = created_at
             .saturating_mul(1000)
             .saturating_sub(DEAL_LOOKBACK_MARGIN_MS);
-        let to_ms = clock_ms().min(DEAL_LIST_MAX_MS);
         let outcome = self.run(async {
             let mut session = self.connect().await?;
             // 70.24 (5): reconcile first, then complete deal history, then the
@@ -1480,6 +1480,9 @@ impl BrokerAdapter for CtraderBroker {
             let body = reconcile(&mut session)
                 .await
                 .map_err(BrokerError::Rejected)?;
+            let to_ms = clock_ms()
+                .saturating_add(DEAL_LOOKBACK_MARGIN_MS)
+                .min(DEAL_LIST_MAX_MS);
             let deals = deal_history(&mut session, from_ms, to_ms)
                 .await
                 .map_err(|reason| {
@@ -2023,12 +2026,15 @@ async fn deal_history(
         if !has_more {
             return Ok(deals);
         }
-        if page.is_empty() || added == 0 || newest <= cursor {
+        if page.is_empty() || added == 0 {
             return Err(
                 "deal history is incomplete (hasMore is true but the page did not advance)"
                     .to_owned(),
             );
         }
+        // A page can add only deals sharing the cursor millisecond; keeping
+        // the cursor there still progresses through their ids, bounded by the
+        // page limit below.
         cursor = newest;
     }
     Err("deal history is incomplete (page limit reached)".to_owned())
@@ -2134,17 +2140,23 @@ fn snapshot_of(body: &Value, symbols: &HashMap<String, SymbolInfo>, prefix: &str
                             .get("executedVolume")
                             .and_then(Value::as_i64)
                             .unwrap_or(0);
+                    let kind = match row.get("orderType").and_then(Value::as_i64)? {
+                        proto::LIMIT => OrderType::Limit,
+                        proto::STOP => OrderType::Stop,
+                        _ => OrderType::Market,
+                    };
+                    let price = match kind {
+                        OrderType::Stop => row.get("stopPrice"),
+                        _ => row.get("limitPrice"),
+                    }
+                    .and_then(Value::as_f64);
                     Some(Order {
                         id: row.get("orderId")?.as_i64()?.to_string(),
                         symbol: format!("{prefix}{}", info.native()),
                         side: side_of(trade.get("tradeSide")?.as_i64()?)?,
-                        kind: match row.get("orderType").and_then(Value::as_i64)? {
-                            proto::LIMIT => OrderType::Limit,
-                            proto::STOP => OrderType::Stop,
-                            _ => OrderType::Market,
-                        },
+                        kind,
                         lots: lots_of(volume, info.lot_size).ok()?,
-                        price: row.get("limitPrice").and_then(Value::as_f64),
+                        price,
                         stop: row.get("stopLoss").and_then(Value::as_f64),
                         take: row.get("takeProfit").and_then(Value::as_f64),
                         status: match state {

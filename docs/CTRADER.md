@@ -243,8 +243,8 @@ connection, built on the same handshake:
 | 2111 | `ProtoOAClosePositionReq` | `ctidTraderAccountId`, `positionId`, `volume` |
 | 2126 | `ProtoOAExecutionEvent` | receive: `executionType`, `order`, `position`, `deal`, `isServerEvent`, `errorCode`, `depositWithdraw` |
 | 2132 | `ProtoOAOrderErrorEvent` | receive: `errorCode`, `description`, `orderId`, `positionId` |
-| 2133 | `ProtoOADealListReq` | `ctidTraderAccountId`, `fromTimestamp` (0), `toTimestamp` (max), `maxRows` (1000) for unknown-order resolution |
-| 2134 | `ProtoOADealListRes` | receive: `deal`, `hasMore`; `hasMore` true refuses resolution as incomplete history |
+| 2133 | `ProtoOADealListReq` | `ctidTraderAccountId`, `fromTimestamp` (unknown order `created_at` minus a 5-minute margin), `toTimestamp` (now plus a 5-minute skew margin), `maxRows` (1000), paged until `hasMore` is false for unknown-order resolution |
+| 2134 | `ProtoOADealListRes` | receive: `deal`, `hasMore`; pages advance by the newest `executionTimestamp`; an empty/non-advancing page or a malformed one refuses resolution as incomplete history |
 
 Differences from everything above:
 
@@ -286,10 +286,12 @@ Differences from everything above:
   `2106.label`, because `ProtoOADeal` has no `clientOrderId` and copies the
   order's label; resolving an unknown order reconciles (`2124`) first and then
   reads deal history (`2133`), so a fill that opened and closed before
-  reconcile is not closed as not delivered. Resolution requires **complete**
-  deal history in one page (at most 1000 rows): `hasMore: true`, a malformed
-  response, a missing/invalid `dealStatus` or an unknown trade side refuses
-  and keeps the order unknown; the refusal names the history. A deal status
+  reconcile is not closed as not delivered. Resolution asks from the stored
+  order time minus a margin to now plus a skew margin and requires **complete**
+  paged deal history (`hasMore` clearing before the page limit): an empty or
+  non-advancing page, a malformed response, a missing/invalid `dealStatus` or
+  an unknown trade side refuses and keeps the order unknown; the refusal names
+  the history. A deal status
   of 2 or 3 (filled/partially filled) may be adopted; 4–7 is adopted as
   rejected. Adoption of a filled order synthesizes the journal's `Filled` and
   `Closed` events from the opening deal's commission and the closing deal's
