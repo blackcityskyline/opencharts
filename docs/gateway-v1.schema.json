@@ -862,7 +862,8 @@
                     "$ref": "#/$defs/accountId"
                   },
                   "since": {
-                    "type": "integer"
+                    "type": "integer",
+                    "description": "Inclusive lower bound in Unix seconds; deals with ts equal to since may be returned again."
                   }
                 },
                 "additionalProperties": false
@@ -1168,7 +1169,8 @@
       "properties": {
         "id": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "description": "Stable venue deal id, unique per account; each id is delivered at most once."
         },
         "client_id": {
           "oneOf": [
@@ -1225,7 +1227,8 @@
         },
         "ts": {
           "type": "integer",
-          "minimum": 1
+          "minimum": 1,
+          "maximum": 4102444800
         }
       }
     },
