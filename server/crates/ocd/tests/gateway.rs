@@ -174,6 +174,92 @@ fn the_gateway_protocol_schema_is_versioned_v1_and_covers_section_two() {
             "schema is missing event {event}"
         );
     }
+    let hello_account = schema
+        .pointer("/$defs/hello/response/properties/accounts/items")
+        .expect("hello account schema");
+    let required = hello_account
+        .get("required")
+        .and_then(Value::as_array)
+        .expect("hello account required fields");
+    assert!(
+        required.iter().any(|field| field == "environment"),
+        "hello account environment must be required: {required:?}"
+    );
+    assert_eq!(
+        hello_account.pointer("/properties/environment/enum"),
+        Some(&json!(["demo", "live", "contest"])),
+        "hello account environment values"
+    );
+    let design = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/design/BROKER_GATEWAY.md"),
+    )
+    .expect("design doc");
+    assert!(
+        design.contains("`environment`") && design.contains("contest"),
+        "the design doc must describe the hello account environment"
+    );
+}
+
+fn hello_result(environment: Option<&str>) -> Value {
+    let mut account = json!({
+        "id": "gw-1",
+        "label": "Gateway Demo",
+        "currency": "USD",
+        "mode": "hedging",
+        "capabilities": {
+            "partial_close": true,
+            "modify_sl_tp": true,
+            "delivery": "stream",
+            "history_depth_days": 3650,
+            "rate_limits": { "per_second": 50, "per_minute": 0 },
+            "account_metrics": true
+        }
+    });
+    if let Some(environment) = environment {
+        account["environment"] = json!(environment);
+    }
+    json!({ "version": 1, "accounts": [account] })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gateway_account_must_declare_an_environment() {
+    let (fake, url) = FakeGateway::start(AccountingMode::Hedging).await;
+    fake.override_next_result("hello", hello_result(None));
+    let result = GatewayBroker::open(
+        &credentials(&fake, &url),
+        &ocd::net::Route::direct(),
+        Duration::from_millis(250),
+        false,
+        None,
+    )
+    .await;
+    assert!(
+        result.is_err(),
+        "a gateway hello that omits environment must be refused"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gateway_environment_that_disagrees_with_the_account_label_is_named() {
+    for (label, gateway) in [("demo", "live"), ("live", "demo")] {
+        let (fake, url) = FakeGateway::start(AccountingMode::Hedging).await;
+        fake.override_next_result("hello", hello_result(Some(gateway)));
+        let error = GatewayBroker::open(
+            &credentials(&fake, &url),
+            &ocd::net::Route::direct(),
+            Duration::from_millis(250),
+            label != "demo",
+            None,
+        )
+        .await
+        .err()
+        .unwrap_or_else(|| panic!("{label} label with {gateway} gateway must not open"));
+        let shown = format!("{error}");
+        assert!(
+            shown.contains("environment_mismatch"),
+            "{label} label with {gateway} gateway: {shown}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
