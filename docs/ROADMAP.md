@@ -3442,6 +3442,24 @@ This section measures it, changes the rules, then reviews the written code modul
   while one at Saturday 12:00 UTC is not; the draft risk of 0.1 lot EURGBP with GBPUSD at 1.25 is the converted amount. Reviewer:
   read-only, required. — `fix: converter limit setting, market-hours freshness, draft risk in account currency`
 
+- [ ] **70.24** Findings of the planner's code review of the last 50 commits and of 72.1/72.2 (2026-12-19, verified in `main` aacaeb8).
+  (1) **Adopt must not claim known costs:** `reconcile::adopt` (`reconcile.rs:497`) journals the adopted position with
+  `commission: 0.0, swap: 0.0, costs_unknown: false`; set `costs_unknown: true`. (2) **Settings merge on a 409 keeps stale keys:**
+  `mergeDocs` in `settings-sync.ts` is `{...server, ...local}`, so every key the device has overrides the other device's newer value
+  and a delete made elsewhere comes back; keep the last synced document as the base and merge three ways (a key changed only on the
+  server stays the server's, changed only here stays here, changed on both: here wins and the loss is logged), and a deleted key stays
+  deleted. In `flush` a merge that landed must not be followed by `dirty.add(ns)`. (3) **Kill switch is one flag for all users:**
+  `trading_state` id 1 and `DELETE FROM unlock_tokens` (`trading.rs`) stop every user's trading and drop every user's unlock tokens;
+  key both by `user_id` (the owner's kill stays global only through an explicit owner-only "all users" action). (4) **Cross-user
+  fallback:** `journal.rs:123` reads `kv WHERE key LIKE 'trader_prefs:%'` of any user when the owner has none; drop the fallback.
+  (5) **Unknown order must look at deals:** `CtraderBroker::resolve_unknown` compares only the open orders and positions, so an order
+  that filled and was closed before the scan is closed as not delivered; look at the deal history for the client order id first, and
+  when the history cannot be read keep the order unknown and say so. `NotDelivered` must refresh the snapshot and the balance.
+  (6) **An unprotected fill is not a failure in the UI:** a market order that filled while its stop/take could not be set returns an
+  error today; the order response and the UI name it "open without protection" with the position id and offer set-protection and
+  close. Red test for each in its own commit; each commit body says what was found. Reviewer (read-only, not the author) required on
+  (3) and (5). — `fix: review findings of the last 50 commits and of 72.x`
+
 ## 71. Bug intake through GitHub issues (owner's decision, 2026-12-17)
 
 Issues are for **bugs found in use and in the test round**. Planned work stays in this roadmap. Nothing here lets one agent
