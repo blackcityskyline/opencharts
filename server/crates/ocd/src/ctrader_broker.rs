@@ -1022,19 +1022,24 @@ impl BrokerAdapter for CtraderBroker {
                 ));
             };
             let body = protection_payload(self.ctid(), position, intent);
-            session
+            let unprotected = match session
                 .connection
                 .send_execution(payload::AMEND_POSITION_SLTP, body)
                 .await
-                .map_err(refusal)?;
-            let unprotected = match session
-                .connection
-                .next_execution(Expect::position(position))
-                .await
             {
-                Ok(answer) => ensure_ok(&answer).err(),
+                Ok(()) => match session
+                    .connection
+                    .next_execution(Expect::position(position))
+                    .await
+                {
+                    Ok(answer) => ensure_ok(&answer).err(),
+                    Err(error) => Some(BrokerError::Rejected(format!(
+                        "the order filled but its protection was not confirmed: {}",
+                        message(&error)
+                    ))),
+                },
                 Err(error) => Some(BrokerError::Rejected(format!(
-                    "the order filled but its protection was not confirmed: {}",
+                    "the order filled but its protection could not be sent: {}",
                     message(&error)
                 ))),
             };

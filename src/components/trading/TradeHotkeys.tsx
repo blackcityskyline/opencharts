@@ -100,7 +100,13 @@ export function TradeHotkeys({
         lots: row.lots,
       };
       const [result] = await sendLegs("", clientId(), row.symbol, intent, [leg]);
-      if (result?.unprotected) trackUnprotected(result, row.symbol, intent);
+      if (result?.unprotected) {
+        trackUnprotected(result, row.symbol, intent);
+        toast.warning(
+          `Open without protection — ${result.label}`,
+          `Position ${result.unprotected.positionId} is open without protection.`,
+        );
+      }
       if (result && !result.ok) throw new Error(result.message);
     };
 

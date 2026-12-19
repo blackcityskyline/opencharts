@@ -150,20 +150,21 @@ export async function sendLegs(
           };
         }
         const order = payload?.order;
-        if (
-          typeof order?.warning === "string" &&
-          typeof order.position_id === "string"
-        ) {
-          return {
-            account: leg.account,
-            label: leg.label,
-            ok: true,
-            message: order.warning,
-            unprotected: {
-              positionId: order.position_id,
-              reason: typeof order.warning_reason === "string" ? order.warning_reason : null,
-            },
-          };
+        if (typeof order?.warning === "string") {
+          if (typeof order.position_id === "string") {
+            return {
+              account: leg.account,
+              label: leg.label,
+              ok: true,
+              message: order.warning,
+              unprotected: {
+                positionId: order.position_id,
+                reason:
+                  typeof order.warning_reason === "string" ? order.warning_reason : null,
+              },
+            };
+          }
+          return { account: leg.account, label: leg.label, ok: true, message: order.warning };
         }
         return { account: leg.account, label: leg.label, ok: true, message: "placed" };
       } catch (error) {
