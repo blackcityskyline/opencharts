@@ -403,6 +403,7 @@ pub fn trade_results(run: &Value) -> Vec<oc_core::journal_stats::TradeResult> {
                         opened_at: trade["openedAt"].as_i64()?,
                         closed_at: trade["closedAt"].as_i64(),
                         close_time_unknown: trade["closedAt"].is_null(),
+                        entry_time_unknown: false,
                         // A backtest's costs come from its own profile, not a
                         // venue deal, so they are never unknown.
                         costs_unknown: false,

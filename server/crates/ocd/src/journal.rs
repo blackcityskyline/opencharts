@@ -158,6 +158,7 @@ impl JournalService {
                     commission,
                     swap,
                     costs_unknown,
+                    entry_time_unknown,
                     ts,
                     ..
                 } => {
@@ -205,6 +206,7 @@ impl JournalService {
                                 commission: -commission,
                                 swap: -swap,
                                 costs_unknown: *costs_unknown,
+                                entry_time_unknown: *entry_time_unknown,
                             },
                             &trade.symbol,
                         )
@@ -242,6 +244,7 @@ impl JournalService {
                                 commission: -commission,
                                 swap: -swap,
                                 costs_unknown: *costs_unknown,
+                                entry_time_unknown: false,
                             },
                             &trade.symbol,
                         )
@@ -340,6 +343,7 @@ impl JournalService {
                         commission: -deal.commission,
                         swap: -deal.swap,
                         costs_unknown: false,
+                        entry_time_unknown: false,
                     },
                     &trade.symbol,
                 )
@@ -460,8 +464,8 @@ impl JournalService {
         let user_id = self.trade_user(trade_id).await;
         let inserted = sqlx::query(
             "INSERT INTO trade_fills (trade_id, ts, kind, side, price, lots, gross, \
-             commission, swap, costs_unknown, user_id) \
-             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? \
+             commission, swap, costs_unknown, entry_time_unknown, user_id) \
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? \
              WHERE NOT EXISTS (SELECT 1 FROM trade_fills WHERE trade_id = ? AND ts = ? \
              AND kind = ?)",
         )
@@ -478,6 +482,7 @@ impl JournalService {
         .bind(fill.commission)
         .bind(fill.swap)
         .bind(i64::from(fill.costs_unknown))
+        .bind(i64::from(fill.entry_time_unknown))
         .bind(user_id)
         .bind(trade_id)
         .bind(fill.ts)
@@ -511,8 +516,8 @@ impl JournalService {
     async fn rebuild(&self, trade_id: &str, symbol: &str) -> Result<(), String> {
         let spec = self.spec(symbol)?;
         let rows = sqlx::query(
-            "SELECT ts, kind, side, price, lots, gross, commission, swap, costs_unknown \
-             FROM trade_fills WHERE trade_id = ? ORDER BY ts, id",
+            "SELECT ts, kind, side, price, lots, gross, commission, swap, costs_unknown, \
+             entry_time_unknown FROM trade_fills WHERE trade_id = ? ORDER BY ts, id",
         )
         .bind(trade_id)
         .fetch_all(&self.pool)
@@ -543,6 +548,7 @@ impl JournalService {
                 commission: row.get(6),
                 swap: row.get(7),
                 costs_unknown: row.get::<i64, _>(8) != 0,
+                entry_time_unknown: row.get::<i64, _>(9) != 0,
             });
         }
         let stop: Option<i64> = sqlx::query_scalar("SELECT initial_stop FROM trades WHERE id = ?")
@@ -558,7 +564,8 @@ impl JournalService {
         sqlx::query(
             "UPDATE trades SET opened_at = ?, closed_at = ?, status = ?, lots_total = ?, \
              entry_avg = ?, exit_avg = ?, gross = ?, commission = ?, swap = ?, net = ?, \
-             risk_amount = ?, r_multiple = ?, costs_unknown = ?, updated_at = ? WHERE id = ?",
+             risk_amount = ?, r_multiple = ?, costs_unknown = ?, entry_time_unknown = ?, \
+             updated_at = ? WHERE id = ?",
         )
         .bind(built.opened_at)
         .bind(built.closed_at)
@@ -580,6 +587,7 @@ impl JournalService {
         .bind(built.risk_amount)
         .bind(built.r_multiple)
         .bind(i64::from(built.costs_unknown))
+        .bind(i64::from(built.entry_time_unknown))
         .bind(now_seconds())
         .bind(trade_id)
         .execute(&self.pool)
@@ -664,9 +672,9 @@ impl JournalService {
         sqlx::query(
             "INSERT INTO trades (id, account_id, external_ref, symbol, side, opened_at, \
              closed_at, status, tick_size, lots_total, entry_avg, exit_avg, initial_stop, \
-             risk_amount, gross, commission, swap, net, r_multiple, setup, source, \
-             created_at, updated_at, user_id) \
-             VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
+             risk_amount, gross, commission, swap, net, r_multiple, entry_time_unknown, \
+             setup, source, created_at, updated_at, user_id) \
+             VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
              'manual', ?, ?, ?)",
         )
         .bind(&id)
@@ -695,6 +703,7 @@ impl JournalService {
         .bind(built.swap)
         .bind(built.net)
         .bind(built.r_multiple)
+        .bind(i64::from(built.entry_time_unknown))
         .bind(&input.setup)
         .bind(now)
         .bind(now)
@@ -706,7 +715,8 @@ impl JournalService {
         for fill in &input.fills {
             sqlx::query(
                 "INSERT INTO trade_fills (trade_id, ts, kind, side, price, lots, gross, \
-                 commission, swap, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 commission, swap, entry_time_unknown, user_id) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&id)
             .bind(fill.ts)
@@ -717,6 +727,7 @@ impl JournalService {
             .bind(fill.gross.unwrap_or(0.0))
             .bind(fill.commission)
             .bind(fill.swap)
+            .bind(i64::from(fill.entry_time_unknown))
             .bind(user_id)
             .execute(&self.pool)
             .await
@@ -745,7 +756,7 @@ impl JournalService {
         };
         let ids: Vec<String> = sqlx::query_scalar(
             "SELECT id FROM trades WHERE symbol = ? AND close_time_unknown = 0 \
-             AND (status = 'open' OR pending_context = 1)",
+             AND entry_time_unknown = 0 AND (status = 'open' OR pending_context = 1)",
         )
         .bind(symbol)
         .fetch_all(&self.pool)
@@ -763,7 +774,7 @@ impl JournalService {
     pub async fn refresh_trade(&self, trade_id: &str, source: Option<&str>) -> Result<(), String> {
         let row = sqlx::query(
             "SELECT symbol, side, opened_at, closed_at, tick_size, entry_avg, account_id, \
-             close_time_unknown FROM trades WHERE id = ?",
+             close_time_unknown, entry_time_unknown FROM trades WHERE id = ?",
         )
         .bind(trade_id)
         .fetch_optional(&self.pool)
@@ -778,9 +789,10 @@ impl JournalService {
         let closed_at: Option<i64> = row.get(3);
         let tick: f64 = row.get::<String, _>(4).parse().unwrap_or(1e-5);
         let account_id: Option<String> = row.get(6);
-        // A closed trade imported without a close time has no window to scan;
-        // MAE/MFE stay absent instead of being computed over zero seconds.
-        if closed_at.is_none() && row.get::<i64, _>(7) != 0 {
+        // A closed trade imported without a close time, or a trade whose entry
+        // time is unknown, has no window to scan; MAE/MFE stay absent instead
+        // of being computed over zero seconds or a guessed start.
+        if (closed_at.is_none() && row.get::<i64, _>(7) != 0) || row.get::<i64, _>(8) != 0 {
             return Ok(());
         }
         let from = opened_at;
@@ -1084,6 +1096,7 @@ mod tests {
                 commission: 0.0,
                 swap: 0.0,
                 costs_unknown: false,
+                entry_time_unknown: false,
                 ts: 1_000,
             },
             BrokerEvent::Closed {

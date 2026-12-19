@@ -46,6 +46,7 @@ export interface JournalTrade {
   starred: boolean;
   source: string;
   closeTimeUnknown: boolean;
+  entryTimeUnknown: boolean;
   createdAt: number;
   updatedAt: number;
   tags: JournalTag[];

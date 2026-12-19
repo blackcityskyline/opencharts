@@ -574,6 +574,7 @@ impl CtraderBroker {
                 // An entry pays no financing; a close carries it (70.17).
                 swap: 0.0,
                 costs_unknown,
+                entry_time_unknown: false,
                 ts,
             });
             position_id.map(|id| Position {
@@ -760,6 +761,7 @@ impl CtraderBroker {
                 commission,
                 swap: 0.0,
                 costs_unknown,
+                entry_time_unknown: false,
                 ts,
             });
             opened_lots += lots;
@@ -791,6 +793,9 @@ impl CtraderBroker {
                 let (_, info) = self.symbol_for_deal(deal)?;
                 total += closing_lots(deal, info)?;
             }
+            // 70.26 (5): there is no opening deal, so the closing deal's
+            // createTimestamp is not an entry time. Keep it only as a storage
+            // anchor and mark the entry time unknown.
             let ts = first
                 .get("createTimestamp")
                 .and_then(Value::as_i64)
@@ -807,6 +812,7 @@ impl CtraderBroker {
                 commission: 0.0,
                 swap: 0.0,
                 costs_unknown: true,
+                entry_time_unknown: true,
                 ts,
             });
             opened_lots = total;
@@ -1669,6 +1675,7 @@ impl BrokerAdapter for CtraderBroker {
                         commission: 0.0,
                         swap: 0.0,
                         costs_unknown: true,
+                        entry_time_unknown: false,
                         ts: position.opened_at.max(1),
                     }]
                 } else {

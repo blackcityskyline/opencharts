@@ -39,8 +39,8 @@ fn conflict(message: &'static str) -> ApiError {
 const TRADE_COLUMNS: &str = "id, account_id, symbol, side, opened_at, closed_at, status, \
      tick_size, lots_total, entry_avg, exit_avg, initial_stop, initial_take, risk_amount, \
      gross, commission, swap, net, r_multiple, mae, mfe, pending_context, session, weekday, \
-     setup, rating, starred, source, run_id, close_time_unknown, costs_unknown, \
-     created_at, updated_at";
+     setup, rating, starred, source, run_id, close_time_unknown, entry_time_unknown, \
+     costs_unknown, created_at, updated_at";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,6 +79,8 @@ pub struct TradeView {
     /// The recorded run a `source=backtest` trade came from (56.8).
     pub run_id: Option<String>,
     pub close_time_unknown: bool,
+    /// The venue never said when this trade entered (70.26 (5)).
+    pub entry_time_unknown: bool,
     /// The venue never said what this trade cost (70.17).
     pub costs_unknown: bool,
     pub created_at: i64,
@@ -200,6 +202,7 @@ fn trade_view(row: &sqlx::sqlite::SqliteRow, tick: f64) -> TradeView {
         source: row.get("source"),
         run_id: row.get("run_id"),
         close_time_unknown: row.get::<i64, _>("close_time_unknown") != 0,
+        entry_time_unknown: row.get::<i64, _>("entry_time_unknown") != 0,
         costs_unknown: row.get::<i64, _>("costs_unknown") != 0,
         created_at: row.get("created_at"),
         updated_at: row.get("updated_at"),
@@ -598,8 +601,8 @@ pub async fn stats(
     let (where_sql, binds) = where_of(&query)?;
     let rows_sql = format!(
         "SELECT id, account_id, opened_at, closed_at, gross, net, r_multiple, session, \
-         weekday, setup, symbol, close_time_unknown, costs_unknown FROM trades \
-         WHERE {where_sql} \
+         weekday, setup, symbol, close_time_unknown, entry_time_unknown, costs_unknown \
+         FROM trades WHERE {where_sql} \
          ORDER BY opened_at, id"
     );
     let mut select = sqlx::query(&rows_sql);
@@ -654,6 +657,7 @@ pub async fn stats(
             opened_at,
             closed_at: row.get("closed_at"),
             close_time_unknown: row.get::<i64, _>("close_time_unknown") != 0,
+            entry_time_unknown: row.get::<i64, _>("entry_time_unknown") != 0,
             costs_unknown: row.get::<i64, _>("costs_unknown") != 0,
             gross: row.get("gross"),
             net: row.get("net"),
@@ -676,17 +680,24 @@ pub async fn stats(
                     row.get::<Option<String>, _>("setup")
                         .unwrap_or_else(|| "none".to_owned()),
                 ),
+                "weekday" if result.entry_time_unknown => Some(
+                    row.get::<Option<i64>, _>("weekday")
+                        .map(|day| day.to_string())
+                        .unwrap_or_else(|| "none".to_owned()),
+                ),
                 "weekday" => Some(
                     row.get::<Option<i64>, _>("weekday")
                         .or_else(|| oc_core::sessions::weekday_in(timezone, opened_at))
                         .map(|day| day.to_string())
                         .unwrap_or_else(|| "none".to_owned()),
                 ),
+                "hour" if result.entry_time_unknown => Some("none".to_owned()),
                 "hour" => Some(
                     oc_core::sessions::hour_of_day_in(timezone, opened_at)
                         .map(|hour| hour.to_string())
                         .unwrap_or_else(|| "none".to_owned()),
                 ),
+                "month" if result.entry_time_unknown => Some("none".to_owned()),
                 "month" => Some(
                     oc_core::sessions::month_in(timezone, opened_at)
                         .unwrap_or_else(|| "none".to_owned()),

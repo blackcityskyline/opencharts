@@ -517,6 +517,10 @@ pub enum BrokerEvent {
         /// above are missing rather than zero (70.17).
         #[serde(default)]
         costs_unknown: bool,
+        /// The venue did not state when the entry happened, so `ts` is only a
+        /// placeholder, not an entry time (70.26 (5)).
+        #[serde(default)]
+        entry_time_unknown: bool,
         ts: i64,
     },
     Closed {
@@ -1616,6 +1620,7 @@ impl PaperBroker {
             commission,
             swap: 0.0,
             costs_unknown: false,
+            entry_time_unknown: false,
             ts: self.now,
         });
     }

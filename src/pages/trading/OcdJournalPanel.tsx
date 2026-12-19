@@ -42,7 +42,7 @@ function percent(value: number): string {
 
 function hold(trade: JournalTrade): string {
   if (trade.status !== "closed") return "—";
-  if (trade.closeTimeUnknown || trade.closedAt == null) return "?";
+  if (trade.entryTimeUnknown || trade.closeTimeUnknown || trade.closedAt == null) return "?";
   const seconds = trade.closedAt - trade.openedAt;
   const days = Math.floor(seconds / 86_400);
   const hours = Math.floor((seconds % 86_400) / 3_600);
@@ -428,7 +428,9 @@ export function OcdJournalPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }
                   }}
                   className="cursor-pointer border-t border-border/60 hover:bg-secondary/40 focus-visible:bg-secondary/60 focus-visible:outline-none"
                 >
-                  <td className="py-0.5 pl-3 pr-2 tabular-nums">{day(trade.openedAt)}</td>
+                  <td className="py-0.5 pl-3 pr-2 tabular-nums">
+                    {trade.entryTimeUnknown ? "?" : day(trade.openedAt)}
+                  </td>
                   <td className="py-0.5 pr-2 tabular-nums">{hold(trade)}</td>
                   <td className="py-0.5 pr-2">{labels.get(trade.accountId ?? "") ?? "—"}</td>
                   <td className="py-0.5 pr-2">{trade.symbol}</td>

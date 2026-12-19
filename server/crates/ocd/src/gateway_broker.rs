@@ -943,6 +943,7 @@ impl GatewayBroker {
                     commission: deal.commission.unwrap_or(0.0),
                     swap: deal.swap.unwrap_or(0.0),
                     costs_unknown: deal.commission.is_none() || deal.swap.is_none(),
+                    entry_time_unknown: false,
                     ts: deal.ts,
                 },
                 FillKind::Partial | FillKind::Exit => BrokerEvent::Closed {
@@ -1017,6 +1018,7 @@ impl GatewayBroker {
                     commission: commission.unwrap_or(0.0),
                     swap: swap.unwrap_or(0.0),
                     costs_unknown: commission.is_none() || swap.is_none(),
+                    entry_time_unknown: false,
                     ts,
                 });
             }
@@ -1513,6 +1515,7 @@ impl BrokerAdapter for GatewayBroker {
                 commission: result.commission.unwrap_or(0.0),
                 swap: result.swap.unwrap_or(0.0),
                 costs_unknown: result.commission.is_none() || result.swap.is_none(),
+                entry_time_unknown: false,
                 ts,
             });
         }
@@ -2020,6 +2023,7 @@ impl BrokerAdapter for GatewayBroker {
                             commission: 0.0,
                             swap: 0.0,
                             costs_unknown: true,
+                            entry_time_unknown: false,
                             ts: position.opened_at.max(1),
                         });
                     }

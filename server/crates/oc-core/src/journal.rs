@@ -49,6 +49,10 @@ pub struct Fill {
     /// because nothing was said, not because the fill was free (70.17).
     #[serde(default)]
     pub costs_unknown: bool,
+    /// The venue did not state when this entry happened; `ts` is only a
+    /// placeholder (70.26 (5)).
+    #[serde(default)]
+    pub entry_time_unknown: bool,
 }
 
 /// Which weekday carries the weekend's financing (ROADMAP 56.15). Forex and
@@ -199,6 +203,8 @@ pub struct BuiltTrade {
     pub r_multiple: Option<f64>,
     /// Any fill whose costs the venue left unsaid (70.17).
     pub costs_unknown: bool,
+    /// The entry fill's time is unknown, so hold time is unknown (70.26 (5)).
+    pub entry_time_unknown: bool,
 }
 
 /// Fold fills into one trade. Fills may arrive out of order; the first by time
@@ -302,7 +308,12 @@ pub fn build_trade(
         (TradeStatus::Open, None)
     };
     let opened_at = entry.ts;
-    let hold_seconds = closed_at.map(|closed_at| closed_at - opened_at);
+    let entry_time_unknown = entry.entry_time_unknown;
+    let hold_seconds = if entry_time_unknown {
+        None
+    } else {
+        closed_at.map(|closed_at| closed_at - opened_at)
+    };
     let exit_avg = (lots_out > 0.0).then(|| notional_out / lots_out);
     let net = gross + commission + swap;
     let costs_unknown = ordered.iter().any(|fill| fill.costs_unknown);
@@ -332,6 +343,7 @@ pub fn build_trade(
         risk_amount,
         r_multiple,
         costs_unknown,
+        entry_time_unknown,
     })
 }
 
@@ -445,6 +457,7 @@ mod tests {
             commission: 0.0,
             swap: 0.0,
             costs_unknown: false,
+            entry_time_unknown: false,
         };
         let fills = vec![
             fill(1, FillKind::Entry, Side::Buy, 1.1000, 1.0),
@@ -483,6 +496,7 @@ mod tests {
             commission: 0.0,
             swap: 0.0,
             costs_unknown: false,
+            entry_time_unknown: false,
         };
         let mut checked = 0;
         for side in [Side::Buy, Side::Sell] {
@@ -580,6 +594,7 @@ mod tests {
             commission: 0.0,
             swap: 0.0,
             costs_unknown: false,
+            entry_time_unknown: false,
         };
         assert!(build_trade(&[exit_only], &spec, None).is_err());
     }

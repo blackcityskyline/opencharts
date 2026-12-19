@@ -189,7 +189,8 @@ export function TradeDetailDrawer({
           </h2>
           {detail && (
             <p className="text-[10px] text-muted-foreground">
-              {day(detail.openedAt)} · {detail.status} · {detail.source}
+              {detail.entryTimeUnknown ? "entry time unknown" : day(detail.openedAt)} ·{" "}
+              {detail.status} · {detail.source}
             </p>
           )}
         </div>

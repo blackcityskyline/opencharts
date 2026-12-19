@@ -694,6 +694,7 @@ async fn adopt(state: &AppState, account: &str, row: &Row) -> Result<(), ApiErro
                 commission: 0.0,
                 swap: 0.0,
                 costs_unknown: true,
+                entry_time_unknown: false,
                 ts: position.opened_at.max(1),
             }],
         )

@@ -15,6 +15,10 @@ pub struct TradeResult {
     /// placed in a hold-time statistic.
     #[serde(default)]
     pub close_time_unknown: bool,
+    /// The entry time is unknown (70.26 (5)): never placed in a hold-time
+    /// statistic or derived time bucket.
+    #[serde(default)]
+    pub entry_time_unknown: bool,
     /// The venue never said what the trade cost, so its net is a guess
     /// (70.17). Counted, never folded into a statistic as a zero.
     #[serde(default)]
@@ -164,6 +168,7 @@ mod tests {
             opened_at: closed_at - 60,
             closed_at: Some(closed_at),
             close_time_unknown: false,
+            entry_time_unknown: false,
             costs_unknown: false,
             gross: net,
             net,
