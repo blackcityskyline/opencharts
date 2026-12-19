@@ -492,7 +492,7 @@ async fn open_gateway(state: &AppState, account: &StoredAccount) -> Result<Adapt
         &credentials,
         &route,
         GATEWAY_TIMEOUT,
-        account.mode == "live",
+        account.mode != "demo",
         Some(crate::ctrader_broker::UnknownStore::new(
             state.pool.clone(),
             account.id.clone(),

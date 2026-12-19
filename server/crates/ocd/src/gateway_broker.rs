@@ -318,11 +318,33 @@ async fn read_loop(mut stream: SplitStream<Socket>, shared: Arc<Shared>) {
                 };
                 if let Some(id) = value.get("id").and_then(Value::as_u64) {
                     let waiting = shared.pending.lock().expect("pending lock").remove(&id);
-                    if let Some((_, sender)) = waiting {
-                        let answer = if value.get("ok").and_then(Value::as_bool) == Some(true) {
-                            Ok(value.get("result").cloned().unwrap_or(Value::Null))
-                        } else {
-                            Err(error_from_value(&value))
+                    if let Some((write, sender)) = waiting {
+                        let malformed = || {
+                            if write {
+                                BrokerError::UnknownOutcome(
+                                    "the gateway sent a malformed answer".to_owned(),
+                                )
+                            } else {
+                                BrokerError::Rejected(
+                                    "the gateway sent a malformed answer".to_owned(),
+                                )
+                            }
+                        };
+                        let answer = match value.get("ok").and_then(Value::as_bool) {
+                            Some(true) => Ok(value.get("result").cloned().unwrap_or(Value::Null)),
+                            Some(false)
+                                if value
+                                    .pointer("/error/code")
+                                    .and_then(Value::as_str)
+                                    .is_some()
+                                    && value
+                                        .pointer("/error/message")
+                                        .and_then(Value::as_str)
+                                        .is_some() =>
+                            {
+                                Err(error_from_value(&value))
+                            }
+                            _ => Err(malformed()),
                         };
                         let _ = sender.send(answer);
                     }
