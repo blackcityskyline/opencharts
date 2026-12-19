@@ -1596,6 +1596,27 @@ mod view_state_tests {
     }
 
     #[tokio::test]
+    async fn chart_prefs_do_not_fall_back_to_another_users_row() {
+        let service = service().await;
+        sqlx::query(
+            "INSERT INTO users (id, name, password_hash, created_at, disabled)              VALUES (999, 'other', '', 1, 0)",
+        )
+        .execute(&service.pool)
+        .await
+        .expect("other user");
+        sqlx::query(
+            "INSERT INTO kv (user_id, key, value, rev, updated_at, deleted)              VALUES (999, 'trader_prefs:other', '{\"timezone\":\"utc\",\"themeId\":\"leak\"}', 1, 1, 0)",
+        )
+        .execute(&service.pool)
+        .await
+        .expect("other prefs");
+
+        let state = service.view_state("EURUSD").await;
+        assert_eq!(state["theme"], "");
+        assert_eq!(state["timezone"], "local");
+    }
+
+    #[tokio::test]
     async fn a_state_over_256_kb_is_cut_and_flagged() {
         let service = service().await;
         let drawings: Vec<Value> = (0..4_000)
