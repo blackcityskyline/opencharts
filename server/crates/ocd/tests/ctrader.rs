@@ -160,6 +160,10 @@ struct Book {
     account_type: i64,
     positions: Vec<BookPosition>,
     orders: Vec<BookOrder>,
+    /// Every execution deal the venue remembers for `2133` (72.2 / 70.24).
+    deals: Vec<Value>,
+    /// `ProtoOATrader.balance`, in minor units at `moneyDigits = 2`.
+    balance: i64,
     next_order: i64,
     next_position: i64,
 }
@@ -170,6 +174,8 @@ impl Book {
             account_type,
             positions: Vec::new(),
             orders: Vec::new(),
+            deals: Vec::new(),
+            balance: 100000,
             next_order: 7100,
             next_position: 9100,
         }
@@ -410,19 +416,30 @@ impl Book {
         if position.volume == 0 {
             position_json = json!({});
         }
+        let mut deal = json!({
+            "dealId": order_id + 500,
+            "orderId": order_id,
+            "symbolId": symbol_id,
+            "tradeSide": side,
+            "volume": volume,
+            "filledVolume": volume,
+            "executionPrice": price,
+            "positionId": position.id,
+            "executionTimestamp": 1_700_000_001_000i64,
+            "commission": -350,
+            "moneyDigits": 2,
+            "dealStatus": 2
+        });
+        if let Some(label) = payload.get("label").and_then(Value::as_str) {
+            deal["label"] = json!(label);
+        }
+        self.deals.push(deal.clone());
         json!({
             "ctidTraderAccountId": payload["ctidTraderAccountId"],
             "executionType": 3,
             "order": Self::order_json(order),
             "position": position_json,
-            "deal": {
-                "executionPrice": price,
-                "filledVolume": volume,
-                "positionId": position.id,
-                "executionTimestamp": 1_700_000_001_000i64,
-                "commission": -350,
-                "moneyDigits": 2
-            }
+            "deal": deal
         })
     }
 }
@@ -468,6 +485,8 @@ struct Fake {
     drop_close: Arc<Mutex<bool>>,
     /// Refuse `2110`, so a filled position keeps no stop and no take.
     refuse_protection: Arc<Mutex<bool>>,
+    /// Answer `2133` (deal history) with a platform error.
+    fail_deals: Arc<Mutex<bool>>,
     /// Fill a stranger's order first, and leave the key off our fill.
     stranger: Arc<Mutex<bool>>,
     /// The closing deal's `(commission, swap)`; `None` means the venue left
@@ -502,6 +521,7 @@ impl Fake {
             drop_cancel: Arc::default(),
             drop_close: Arc::default(),
             refuse_protection: Arc::default(),
+            fail_deals: Arc::default(),
             stranger: Arc::default(),
             close_costs: Arc::new(Mutex::new((Some(-200), Some(0)))),
             stateful: false,
@@ -587,6 +607,11 @@ impl Fake {
     /// 57.1: the venue refuses to set a stop and a take on the position.
     fn refuse_protection(&self) {
         *self.refuse_protection.lock().expect("protection") = true;
+    }
+
+    /// 70.24 (5): the venue's deal history cannot be read.
+    fn fail_deals(&self) {
+        *self.fail_deals.lock().expect("fail_deals") = true;
     }
 
     /// 57.1: another order of the same account fills first, without a key.
@@ -776,13 +801,31 @@ async fn converse(mut socket: WebSocket, fake: Fake) {
             2102 => (2103, json!({})),
             2121 => (
                 2122,
+                {
+                    let book = fake.book.lock().expect("book");
+                    json!({
+                        "trader": {
+                            "balance": book.balance,
+                            "moneyDigits": 2,
+                            "depositAssetId": 1,
+                            "accountType": book.account_type
+                        }
+                    })
+                },
+            ),
+            2133 if *fake.fail_deals.lock().expect("fail_deals") => (
+                2142,
                 json!({
-                    "trader": {
-                        "balance": 100000,
-                        "moneyDigits": 2,
-                        "depositAssetId": 1,
-                        "accountType": fake.book.lock().expect("book").account_type
-                    }
+                    "errorCode": "CH_SERVER_NOT_REACHABLE",
+                    "description": "deal history unavailable"
+                }),
+            ),
+            2133 => (
+                2134,
+                json!({
+                    "ctidTraderAccountId": 4242,
+                    "deal": fake.book.lock().expect("book").deals.clone(),
+                    "hasMore": false
                 }),
             ),
             2112 => (2113, json!({ "asset": [{ "assetId": 1, "name": "USD" }] })),
@@ -2419,7 +2462,7 @@ async fn a_second_users_ctrader_account_does_not_feed_the_box() {
 
 use oc_core::broker::{
     BrokerAdapter, BrokerError, BrokerEvent, CloseReason, OrderIntent, OrderPatch, OrderStatus,
-    OrderType, PartClose, Side,
+    OrderType, PartClose, Side, UnknownResolution,
 };
 use ocd::ctrader_broker::CtraderBroker;
 
@@ -4580,6 +4623,328 @@ async fn a_failed_refresh_keeps_unresolved_unknown_rows() {
                 && row["subject"] == json!("unknown-sync-fail")),
         "a failed refresh deleted the unknown row: {listed}"
     );
+}
+
+/// 70.24 (5): an order that filled and closed before reconciliation is still
+/// found in the deal history, so it is never closed as not delivered.
+#[tokio::test]
+async fn an_unknown_order_closed_before_the_scan_is_found_in_deal_history() {
+    let (fake, url) = Fake::start_stateful(ACCESS, 0).await;
+    let (state, _store) = state().await;
+    state.set_ctrader_url(&url);
+    let session = login(&state).await;
+    let unlock = unlock_trading(&state, &session).await;
+    let account = create_trading(&state, &session, credential(ACCESS), "demo").await;
+
+    fake.drop_next_order();
+    fake.deliver_dropped();
+    let (status, body) = trading_json(
+        &state,
+        Method::POST,
+        "/api/trading/orders",
+        Some(trade_body("unknown-closed", "ctrader:EURUSD", 0.2)),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("unknown_outcome"), "{body}");
+    assert_eq!(
+        fake.order_bodies(2106)[0].get("label"),
+        Some(&json!("unknown-closed")),
+        "the venue can only return the key in a deal if the order carried it"
+    );
+
+    // The venue closes the position before the next reconciliation scan.
+    {
+        let mut book = fake.book.lock().expect("book");
+        let index = book
+            .positions
+            .iter()
+            .position(|row| row.client_order_id.as_deref() == Some("unknown-closed"))
+            .expect("the delivered position");
+        let position = book.positions.remove(index);
+        book.deals.push(json!({
+            "dealId": 9901,
+            "orderId": 8801,
+            "symbolId": position.symbol_id,
+            "tradeSide": position.side,
+            "volume": position.volume,
+            "filledVolume": position.volume,
+            "executionPrice": 1.11,
+            "positionId": position.id,
+            "executionTimestamp": 1_700_000_002_000i64,
+            "dealStatus": 2,
+            "closePositionDetail": {
+                "entryPrice": position.price,
+                "grossProfit": 290,
+                "swap": 0,
+                "commission": -200,
+                "balance": 100000,
+                "moneyDigits": 2
+            }
+        }));
+    }
+    assert!(ocd::reconcile::scan(&state).await.expect("scan") >= 1);
+    let (_, listed) = trading_json(
+        &state,
+        Method::GET,
+        "/api/trading/reconciliation",
+        None,
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    let id = listed["differences"]
+        .as_array()
+        .expect("differences")
+        .iter()
+        .find(|row| {
+            row["kind"] == json!("unknown_order") && row["subject"] == json!("unknown-closed")
+        })
+        .unwrap_or_else(|| panic!("no unknown row: {listed}"))["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+
+    let (status, refused) = trading_json(
+        &state,
+        Method::POST,
+        &format!("/api/trading/reconciliation/{id}"),
+        Some(json!({ "choice": "not_delivered" })),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(
+        refused.to_string().to_lowercase().contains("adopt"),
+        "{refused}"
+    );
+    let (_, orders) = trading_json(
+        &state,
+        Method::GET,
+        &format!("/api/trading/accounts/{account}/orders"),
+        None,
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert!(
+        orders["orders"]
+            .as_array()
+            .expect("orders")
+            .iter()
+            .any(|row| {
+                row["idempotency_key"] == json!("unknown-closed") && row["status"] == json!("unknown")
+            }),
+        "a refused not-delivered still dropped the unknown row: {orders}"
+    );
+
+    let (status, adopted) = trading_json(
+        &state,
+        Method::POST,
+        &format!("/api/trading/reconciliation/{id}"),
+        Some(json!({ "choice": "adopt" })),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{adopted}");
+    let (_, orders) = trading_json(
+        &state,
+        Method::GET,
+        &format!("/api/trading/accounts/{account}/orders"),
+        None,
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert!(
+        orders["orders"]
+            .as_array()
+            .expect("orders")
+            .iter()
+            .all(|row| {
+                !(row["idempotency_key"] == json!("unknown-closed")
+                    && row["status"] == json!("unknown"))
+            }),
+        "{orders}"
+    );
+    let (_, positions) = trading_json(
+        &state,
+        Method::GET,
+        &format!("/api/trading/accounts/{account}/positions"),
+        None,
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert!(
+        positions["positions"].as_array().expect("positions").is_empty(),
+        "a closed fill must not become an open position: {positions}"
+    );
+}
+
+/// 70.24 (5): when the deal history cannot be read the unknown order stays
+/// unknown and the route says why, instead of closing it as not delivered.
+#[tokio::test]
+async fn an_unreadable_deal_history_keeps_the_unknown_order() {
+    let (fake, url) = Fake::start_stateful(ACCESS, 1).await;
+    let (state, _store) = state().await;
+    state.set_ctrader_url(&url);
+    let session = login(&state).await;
+    let unlock = unlock_trading(&state, &session).await;
+    let account = create_trading(&state, &session, credential(ACCESS), "demo").await;
+
+    fake.drop_next_order();
+    let (status, body) = trading_json(
+        &state,
+        Method::POST,
+        "/api/trading/orders",
+        Some(trade_body("unknown-unreadable", "ctrader:EURUSD", 0.2)),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("unknown_outcome"), "{body}");
+    fake.fail_deals();
+    assert!(ocd::reconcile::scan(&state).await.expect("scan") >= 1);
+    let (_, listed) = trading_json(
+        &state,
+        Method::GET,
+        "/api/trading/reconciliation",
+        None,
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    let id = listed["differences"]
+        .as_array()
+        .expect("differences")
+        .iter()
+        .find(|row| row["subject"] == json!("unknown-unreadable"))
+        .unwrap_or_else(|| panic!("no unknown row: {listed}"))["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+    let (status, refused) = trading_json(
+        &state,
+        Method::POST,
+        &format!("/api/trading/reconciliation/{id}"),
+        Some(json!({ "choice": "not_delivered" })),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(
+        refused.to_string().to_lowercase().contains("history"),
+        "{refused}"
+    );
+    let (_, orders) = trading_json(
+        &state,
+        Method::GET,
+        &format!("/api/trading/accounts/{account}/orders"),
+        None,
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert!(
+        orders["orders"]
+            .as_array()
+            .expect("orders")
+            .iter()
+            .any(|row| {
+                row["idempotency_key"] == json!("unknown-unreadable")
+                    && row["status"] == json!("unknown")
+            }),
+        "the unknown row was dropped: {orders}"
+    );
+    let (status, body) = trading_json(
+        &state,
+        Method::POST,
+        "/api/trading/orders",
+        Some(trade_body("unknown-unreadable", "ctrader:EURUSD", 0.2)),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], json!("unknown_outcome"), "{body}");
+}
+
+/// 70.24 (5): closing an unknown order as not delivered refreshes the
+/// snapshot and the balance from the venue.
+#[tokio::test]
+async fn not_delivered_refreshes_the_snapshot_and_balance() {
+    let (fake, url) = Fake::start_stateful(ACCESS, 1).await;
+    let broker = adapter(&url, ACCESS, false).await;
+    let intent = order_intent(OrderType::Market, None);
+    fake.drop_next_order();
+    let error = {
+        let intent = intent.clone();
+        on_wire(&broker, move |adapter| {
+            adapter.place("4242", &intent, "key-not-delivered")
+        })
+        .await
+    }
+    .expect_err("the answer was lost");
+    assert!(matches!(error, BrokerError::UnknownOutcome(_)), "{error:?}");
+
+    {
+        let mut book = fake.book.lock().expect("book");
+        book.balance = 123456;
+        book.positions.push(BookPosition {
+            id: 9500,
+            symbol_id: 1,
+            side: 1,
+            volume: 1_000_000,
+            price: 1.09,
+            stop: None,
+            take: None,
+            opened_ms: 1_700_000_000_000,
+            client_order_id: Some("manual-9500".to_owned()),
+        });
+    }
+    on_wire(&broker, |adapter| {
+        adapter.resolve_unknown(
+            "4242",
+            "key-not-delivered",
+            UnknownResolution::NotDelivered,
+        )
+    })
+    .await
+    .expect("resolved as not delivered");
+    let adapter = broker.lock().expect("broker");
+    assert!(
+        adapter.positions("4242").iter().any(|row| row.id == "9500"),
+        "the new venue position did not reach the snapshot"
+    );
+    let balance = adapter.balance("4242").expect("balance");
+    assert!(
+        (balance.balance - 1234.56).abs() < 1e-6,
+        "the balance was not refreshed: {}",
+        balance.balance
+    );
+    assert!(adapter
+        .orders("4242")
+        .iter()
+        .all(|row| row.idempotency_key != "key-not-delivered"));
 }
 
 async fn file_state(path: &std::path::Path) -> AppState {
