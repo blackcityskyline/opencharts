@@ -802,6 +802,50 @@ async fn an_ambiguous_place_answer_keeps_the_key_unknown_and_is_not_resent() {
     }
 }
 
+/// 72.3 reviewer blocker 1: a JSON frame that names the request but is not a
+/// valid answer envelope is still an ambiguous answer for a write.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_malformed_place_envelope_keeps_the_key_unknown() {
+    for (name, raw) in [
+        ("missing ok", r#"{"id":{id},"broken":true}"#),
+        ("non-boolean ok", r#"{"id":{id},"ok":"yes","result":{}}"#),
+        ("missing error", r#"{"id":{id},"ok":false}"#),
+    ] {
+        let (fake, url) = FakeGateway::start(AccountingMode::Hedging).await;
+        let broker = Arc::new(Mutex::new(open(&fake, &url).await));
+        let account = fake.account_id();
+        let placed_account = account.clone();
+        fake.override_next_raw("place", raw);
+        let intent = broker_contract::market_intent("EURUSD", Side::Buy, 0.25);
+        let first_intent = intent.clone();
+        let first = on_wire(&broker, move |broker| {
+            broker.place(&placed_account, &first_intent, "bad-envelope-1")
+        })
+        .await;
+        assert!(
+            matches!(first, Err(BrokerError::UnknownOutcome(_))),
+            "{name}: the answer was {first:?}"
+        );
+        let again_account = account.clone();
+        let again = on_wire(&broker, move |broker| {
+            broker.place(&again_account, &intent, "bad-envelope-1")
+        })
+        .await;
+        assert!(
+            matches!(again, Err(BrokerError::UnknownOutcome(_))),
+            "{name}: retry answered {again:?}"
+        );
+        assert_eq!(
+            fake.traffic()
+                .iter()
+                .filter(|line| line.contains("\"method\":\"place\""))
+                .count(),
+            1,
+            "{name}: the malformed envelope freed the key"
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_non_json_place_answer_keeps_the_key_unknown() {
     let (fake, url) = FakeGateway::start(AccountingMode::Hedging).await;
