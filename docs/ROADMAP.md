@@ -3515,7 +3515,7 @@ step here: they all touch money.
   gateway adapter: idempotent replay, key reuse with another intent refused, a rejection is an event, hedging and netting, partial
   close present and absent per `Capabilities`, a disconnect, `unknown`. Red tests first, in their own commit. —
   `feat: unknown order outcome and one adapter contract suite`
-- [ ] **72.3** Gateway protocol v1 and `GatewayBroker`, no MT5 and no Windows needed. The protocol and rules of
+- [x] **72.3** Gateway protocol v1 and `GatewayBroker`, no MT5 and no Windows needed. The protocol and rules of
   `docs/design/BROKER_GATEWAY.md` section 2 as a versioned JSON schema in `docs/` and a Rust type set; `GatewayBroker` implements
   `BrokerAdapter` over a WebSocket; a `FakeGateway` test server in the repo plays the other side (hello with accounts and modes,
   snapshot, place with `client_id`, events, drops, timeouts, a wrong protocol version). Tests: the shared suite of 72.2 passes;
