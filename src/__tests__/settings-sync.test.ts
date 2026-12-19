@@ -309,6 +309,72 @@ describe("settings sync (69.5)", () => {
     expect(dirty.has("theme")).toBe(false);
   });
 
+  it("merges an existing server document on a first save", async () => {
+    const server = new FakeServer();
+    server.docs.set("theme", { rev: 3, doc: { mode: "dark", font: "mono" } });
+    const sync = new SettingsSync(server, new MemoryStorage());
+
+    sync.save("theme", { mode: "light" });
+    await vi.advanceTimersByTimeAsync(300);
+
+    expect(server.docs.get("theme")).toEqual({
+      rev: 4,
+      doc: { mode: "light", font: "mono" },
+    });
+    expect(sync.cached("theme")?.doc).toEqual({ mode: "light", font: "mono" });
+  });
+
+  it("rebases a save that raced bootstrap onto the fetched revision", async () => {
+    const server = new FakeServer();
+    server.docs.set("layouts", { rev: 5, doc: { active: "server", extra: 1 } });
+    const sync = new SettingsSync(server, new MemoryStorage());
+
+    sync.save("layouts", { active: "local" });
+    await sync.bootstrap([legacyLayouts]);
+    await vi.advanceTimersByTimeAsync(300);
+
+    expect(server.docs.get("layouts")).toEqual({
+      rev: 6,
+      doc: { active: "local", extra: 1 },
+    });
+  });
+
+  it("does not overwrite a newer save when an older flush lands", async () => {
+    const server = new FakeServer();
+    server.docs.set("theme", { rev: 1, doc: { a: 1, b: 1 } });
+    const sync = new SettingsSync(server, new MemoryStorage());
+    await sync.refresh("theme");
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const originalPut = server.put.bind(server);
+    let first = true;
+    server.put = async (ns, doc, baseRev) => {
+      if (first) {
+        first = false;
+        await gate;
+      }
+      return originalPut(ns, doc, baseRev);
+    };
+
+    sync.save("theme", { a: 2, b: 1 });
+    await vi.advanceTimersByTimeAsync(300);
+    // Another device writes while this device's first flush is in flight,
+    // and this device makes a newer edit before that flush returns.
+    server.docs.set("theme", { rev: 2, doc: { a: 1, b: 1, remote: 9 } });
+    sync.save("theme", { a: 3, b: 1 });
+    release();
+    await vi.advanceTimersByTimeAsync(300);
+
+    expect(server.docs.get("theme")).toEqual({
+      rev: 4,
+      doc: { a: 3, b: 1, remote: 9 },
+    });
+    expect(sync.cached("theme")?.doc).toEqual({ a: 3, b: 1, remote: 9 });
+  });
+
   it("coalesces a burst of saves into one write", async () => {
     const storage = new MemoryStorage();
     const server = new FakeServer();
