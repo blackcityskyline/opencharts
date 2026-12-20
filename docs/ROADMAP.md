@@ -3502,7 +3502,7 @@ This section measures it, changes the rules, then reviews the written code modul
   included), name the error, and never accept a URL with credentials embedded in it. Red test for each in its own commit;
   reviewer (read-only, not the author) on (1) and (3). — `fix(ocd): gateway environment, filled lots, deals on reconnect, wss`
 
-- [ ] **70.28** The plaintext gateway networks are their own setting (found by the planner's review of 70.27 (4), 2026-12-20).
+- [x] **70.28** The plaintext gateway networks are their own setting (found by the planner's review of 70.27 (4), 2026-12-20).
   `validate_gateway_url` allows `ws://` to the hosts in `OCD_OPEN_NETS`, but that setting means "a client from these networks needs
   no cookie" (`auth::nets_contain`, `ws.rs`, `lib.rs`): to use `ws://` over ZeroTier the owner would have to add the ZeroTier
   network to it, and then every host on that network, the Windows gateway host included, is signed in to ocd without a login.
