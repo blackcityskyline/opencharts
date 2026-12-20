@@ -631,22 +631,12 @@ pub async fn journal(
     };
     // 69.3: a run imports only into the caller's own account (or none).
     if !account.is_empty() {
-        let owner: Option<Option<i64>> =
-            sqlx::query_scalar("SELECT user_id FROM accounts WHERE id = ?")
-                .bind(account)
-                .fetch_optional(&state.pool)
-                .await
-                .map_err(crate::auth::ApiError::internal)?;
-        match owner {
-            Some(Some(row_user)) if row_user != user_id => {
-                return Err(crate::auth::ApiError::new(
-                    StatusCode::BAD_REQUEST,
-                    "bad_request",
-                    "that account is not yours",
-                ));
-            }
-            _ => {}
-        }
+        let owner = account_owner(&state.pool, account)
+            .await
+            .map_err(crate::auth::ApiError::internal)?;
+        account_permitted(owner, user_id).map_err(|message| {
+            crate::auth::ApiError::new(StatusCode::BAD_REQUEST, "bad_request", message)
+        })?;
     }
     let run = state.lab().get(&id).ok_or_else(|| {
         crate::auth::ApiError::new(StatusCode::NOT_FOUND, "no_run", "unknown run")
@@ -655,6 +645,26 @@ pub async fn journal(
         .await
         .map_err(crate::auth::ApiError::internal)?;
     Ok(axum::Json(json!({ "imported": written })))
+}
+
+async fn account_owner(
+    pool: &sqlx::SqlitePool,
+    account: &str,
+) -> Result<Option<Option<i64>>, sqlx::Error> {
+    sqlx::query_scalar("SELECT user_id FROM accounts WHERE id = ?")
+        .bind(account)
+        .fetch_optional(pool)
+        .await
+}
+
+/// A named account has to exist and belong to the caller. An empty account is
+/// the "no account" import and is always allowed.
+fn account_permitted(owner: Option<Option<i64>>, user_id: i64) -> Result<(), String> {
+    match owner {
+        Some(Some(row_user)) if row_user == user_id => Ok(()),
+        Some(_) => Err("that account is not yours".to_owned()),
+        None => Err("no such account".to_owned()),
+    }
 }
 
 /// The journal rows behind the route, pure enough to test: one closed trade
@@ -666,18 +676,40 @@ pub async fn import(
     user_id: i64,
     run: &Value,
 ) -> Result<usize, String> {
-    let tick = run["config"]["spec"]["tickSize"]
-        .as_f64()
-        .unwrap_or(0.00001);
-    if !(tick.is_finite() && tick > 0.0) {
-        return Err(format!("run `{run_id}` has no usable tick size"));
+    if !account.is_empty() {
+        let owner = account_owner(pool, account)
+            .await
+            .map_err(|error| error.to_string())?;
+        account_permitted(owner, user_id)?;
     }
-    let contract = run["config"]["spec"]["contractSize"]
-        .as_f64()
-        .unwrap_or(100_000.0);
+    let Some(tick) = run["config"]["spec"]["tickSize"].as_f64() else {
+        return Err(format!(
+            "run `{run_id}` does not declare config.spec.tickSize"
+        ));
+    };
+    if !(tick.is_finite() && tick > 0.0) {
+        return Err(format!(
+            "run `{run_id}` has no usable config.spec.tickSize"
+        ));
+    }
+    let Some(contract) = run["config"]["spec"]["contractSize"].as_f64() else {
+        return Err(format!(
+            "run `{run_id}` does not declare config.spec.contractSize"
+        ));
+    };
+    if !(contract.is_finite() && contract > 0.0) {
+        return Err(format!(
+            "run `{run_id}` has no usable config.spec.contractSize"
+        ));
+    }
     let commission_per_lot = run["config"]["costs"]["commissionPerLot"]
         .as_f64()
         .unwrap_or(0.0);
+    if !commission_per_lot.is_finite() {
+        return Err(format!(
+            "run `{run_id}` has a non-finite config.costs.commissionPerLot"
+        ));
+    }
     let tick_text = format!("{tick}");
     let Some(trades) = run["trades"].as_array() else {
         return Ok(0);
@@ -694,7 +726,13 @@ pub async fn import(
         let exit = trade["exit"].as_f64().unwrap_or(0.0);
         // A slice with no size or a broken price is not a trade: skip it
         // instead of writing a row at price 0.
-        if !(lots > 0.0 && entry.is_finite() && exit.is_finite() && entry > 0.0 && exit > 0.0) {
+        if !(lots.is_finite()
+            && lots > 0.0
+            && entry.is_finite()
+            && exit.is_finite()
+            && entry > 0.0
+            && exit > 0.0)
+        {
             continue;
         }
         let symbol = trade["symbol"].as_str().unwrap_or("");
@@ -708,13 +746,24 @@ pub async fn import(
         let commission = net - gross;
         let closed_at = trade["closedAt"].as_i64();
         let close_time_unknown = i64::from(closed_at.is_none());
-        let ticks_of = |price: &Value| {
-            price
+        let ticks_of = |price: &Value| -> Option<i64> {
+            let price = price
                 .as_f64()
-                .filter(|price| price.is_finite() && *price > 0.0)
-                .map(|price| (price / tick).round() as i64)
+                .filter(|price| price.is_finite() && *price > 0.0)?;
+            let ticks = (price / tick).round();
+            // A cast at or above i64::MAX saturates in Rust; such a price is
+            // not a real tick count, so treat it like any other broken price.
+            if !ticks.is_finite() || ticks < 1.0 || ticks >= i64::MAX as f64 {
+                return None;
+            }
+            Some(ticks as i64)
         };
-        let id = sha256_hex(format!("{run_id}:{index}").as_bytes());
+        let (Some(entry_ticks), Some(exit_ticks)) =
+            (ticks_of(&trade["entry"]), ticks_of(&trade["exit"]))
+        else {
+            continue;
+        };
+        let id = sha256_hex(format!("{user_id}:{account}:{run_id}:{index}").as_bytes());
         let inserted = sqlx::query(
             "INSERT INTO trades (id, account_id, external_ref, symbol, side, opened_at, closed_at, \
              status, tick_size, lots_total, entry_avg, exit_avg, gross, commission, swap, net, \
@@ -731,8 +780,8 @@ pub async fn import(
         .bind(closed_at)
         .bind(&tick_text)
         .bind(lots)
-        .bind((entry / tick).round() as i64)
-        .bind((exit / tick).round() as i64)
+        .bind(entry_ticks)
+        .bind(exit_ticks)
         .bind(gross)
         .bind(commission)
         .bind(net)

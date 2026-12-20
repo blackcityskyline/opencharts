@@ -1360,6 +1360,14 @@ mod tests {
         let owner_id = crate::users::ensure_owner(&pool, "owner")
             .await
             .expect("owner");
+        sqlx::query(
+            "INSERT INTO accounts (id, label, platform, mode, created_at, user_id) \
+             VALUES ('acc', 'Account', 'paper', 'demo', 1, ?)",
+        )
+        .bind(owner_id)
+        .execute(&pool)
+        .await
+        .expect("account");
         let run = json!({
             "config": {
                 "spec": { "tickSize": 0.00001, "contractSize": 100000.0 },
