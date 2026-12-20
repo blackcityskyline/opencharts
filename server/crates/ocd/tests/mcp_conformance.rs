@@ -721,6 +721,10 @@ async fn every_capability_resource_and_prompt_answers_over_the_real_transport() 
     // Two records for the run report and the comparison; the queue job needs no
     // run, only a submitted id.
     let store = ocd::experiments::Store::from_env();
+    let lab_owner: i64 = sqlx::query_scalar("SELECT id FROM users ORDER BY id LIMIT 1")
+        .fetch_one(&state.pool)
+        .await
+        .expect("owner");
     let recorded = ocd::backtest::JobRequest {
         source: "strategy({ id: 'conformance', name: 'conformance' });".to_owned(),
         config: json!({
@@ -733,8 +737,12 @@ async fn every_capability_resource_and_prompt_answers_over_the_real_transport() 
         "ok": true, "fills": [], "orders": [], "trades": [],
         "account": { "balance": 10_000.0 },
     });
-    let run_a = store.record(&recorded, &answer).expect("record one");
-    let run_b = store.record(&recorded, &answer).expect("record two");
+    let run_a = store
+        .record(Some(lab_owner), &recorded, &answer)
+        .expect("record one");
+    let run_b = store
+        .record(Some(lab_owner), &recorded, &answer)
+        .expect("record two");
     let mut ids = Ids {
         account,
         run_a,

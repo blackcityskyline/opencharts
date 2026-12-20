@@ -238,7 +238,8 @@ struct Inner {
 }
 
 /// Called once per finished, non-cancelled run: the experiment record (56.8).
-pub type Recorder = Arc<dyn Fn(&JobRequest, &Value) -> Result<String, String> + Send + Sync>;
+pub type Recorder =
+    Arc<dyn Fn(Option<i64>, &JobRequest, &Value) -> Result<String, String> + Send + Sync>;
 
 /// How long a cancelled run may keep its worker before the runtime is killed.
 /// The host polls the flag every [`PROGRESS_EVERY`] steps, so a healthy loop
@@ -387,7 +388,7 @@ impl Service {
 
     /// Marks the next queued job running and hands out its work. At most one
     /// job is ever out, which is what keeps the memory cap meaningful.
-    fn take(&self) -> Option<(String, JobRequest, Arc<Signals>, u32)> {
+    fn take(&self) -> Option<(String, Option<i64>, JobRequest, Arc<Signals>, u32)> {
         let mut inner = self.lock();
         if inner.running.is_some() {
             return None;
@@ -400,6 +401,7 @@ impl Service {
         job.started_at = Some(crate::now_seconds());
         let taken = (
             job.id.clone(),
+            job.user_id,
             job.request.clone(),
             job.signals.clone(),
             job.total,
@@ -473,7 +475,7 @@ impl Service {
     /// this; a test calls it too, so cancel and progress are tested without a
     /// tokio timer deciding when something happened.
     pub fn run_pending(&self) {
-        while let Some((id, mut request, signals, total)) = self.take() {
+        while let Some((id, user_id, mut request, signals, total)) = self.take() {
             // The accelerators are the engine's own path: a requested
             // indicator is computed once per (source, params, symbol, range)
             // and handed to the host as a column. An id with no fixture case
@@ -510,7 +512,7 @@ impl Service {
                     // wedge the single worker slot, so it is guarded too.
                     self.recorder.as_ref().map(|recorder| {
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            recorder(&request, report)
+                            recorder(user_id, &request, report)
                         }))
                         .unwrap_or_else(|panic| {
                             Err(format!(
@@ -986,11 +988,11 @@ mod tests {
         let service = Service::new(DEFAULT_MEMORY_CAP);
         service.submit(request(5, OPEN_ONCE), None).unwrap();
         service.submit(request(5, OPEN_ONCE), None).unwrap();
-        let (id, _, _, _) = service.take().expect("first job");
+        let (id, _, _, _, _) = service.take().expect("first job");
         assert!(service.take().is_none(), "one running job, the rest queued");
         assert_eq!(service.get(&id, None).unwrap().state, State::Running);
         service.finish(&id, Ok((json!({ "ok": true }), false)), None);
-        let (second, _, _, _) = service.take().expect("second job");
+        let (second, _, _, _, _) = service.take().expect("second job");
         assert_ne!(second, id);
     }
 
@@ -1359,28 +1361,30 @@ mod tests {
         let store = crate::experiments::Store::new(&scratch);
         let recorder_store = store.clone();
         let service = Service::new(DEFAULT_MEMORY_CAP).with_recorder(Arc::new(
-            move |request: &JobRequest, report: &Value| recorder_store.record(request, report),
+            move |user_id: Option<i64>, request: &JobRequest, report: &Value| {
+                recorder_store.record(user_id, request, report)
+            },
         ));
 
-        let id = service.submit(request(40, OPEN_ONCE), None).unwrap();
+        let id = service.submit(request(40, OPEN_ONCE), Some(7)).unwrap();
         service.run_pending();
-        assert_eq!(service.get(&id, None).unwrap().state, State::Done);
-        let runs = store.list();
+        assert_eq!(service.get(&id, Some(7)).unwrap().state, State::Done);
+        let runs = store.list(7);
         assert_eq!(runs.len(), 1, "a finished job writes one record");
         let first = runs[0]["resultHash"].as_str().unwrap().to_owned();
         let run_id = runs[0]["id"].as_str().unwrap().to_owned();
         assert_eq!(
-            service.get(&id, None).unwrap().run.as_deref(),
+            service.get(&id, Some(7)).unwrap().run.as_deref(),
             Some(run_id.as_str()),
             "the job names the record it wrote"
         );
 
         // The recorded request goes back through the queue unchanged.
-        let again = store.rerun(&run_id).expect("rerun");
-        let second = service.submit(again, None).unwrap();
+        let again = store.rerun(7, &run_id).expect("rerun");
+        let second = service.submit(again, Some(7)).unwrap();
         service.run_pending();
-        assert_eq!(service.get(&second, None).unwrap().state, State::Done);
-        let runs = store.list();
+        assert_eq!(service.get(&second, Some(7)).unwrap().state, State::Done);
+        let runs = store.list(7);
         assert_eq!(runs.len(), 2, "the rerun wrote a second record");
         for run in &runs {
             assert_eq!(run["resultHash"].as_str().unwrap(), first, "same numbers");
@@ -1458,20 +1462,20 @@ mod tests {
         let service = Service::new(DEFAULT_MEMORY_CAP);
         for _ in 0..MAX_QUEUE {
             let id = service.submit(request(1, OPEN_ONCE), None).unwrap();
-            let (taken, _, _, _) = service.take().expect("the job starts");
+            let (taken, _, _, _, _) = service.take().expect("the job starts");
             assert_eq!(taken, id);
             service.finish(&id, Ok((json!({ "ok": true }), false)), None);
         }
         let id = service
             .submit(request(1, OPEN_ONCE), None)
             .expect("finished jobs are retained history, not queue capacity");
-        let (taken, _, _, _) = service.take().expect("the new job starts");
+        let (taken, _, _, _, _) = service.take().expect("the new job starts");
         assert_eq!(taken, id);
         service.finish(&id, Ok((json!({ "ok": true }), false)), None);
 
         for _ in 0..(KEEP + 2) {
             let id = service.submit(request(1, OPEN_ONCE), None).unwrap();
-            let (taken, _, _, _) = service.take().expect("the job starts");
+            let (taken, _, _, _, _) = service.take().expect("the job starts");
             assert_eq!(taken, id);
             service.finish(&id, Ok((json!({ "ok": true }), false)), None);
         }

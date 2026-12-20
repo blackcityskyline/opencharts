@@ -5,11 +5,13 @@
 //! (`/data/lab`), and every write is a commit: the strategy source, its parameters and the result hash of each run
 //! are in history, so "re-run" either reproduces the numbers or the history
 //! shows what changed. The `git` binary does the versioning; there is no new
-//! crate and no second store.
+//! crate and no second store. Every record carries its owner's `userId` and
+//! every read filters by it; legacy records are assigned to the owner at
+//! startup.
 //!
-//! Strategies live in `strategies/<name>.js`. A save writes the file and
-//! commits only when the bytes changed, so an editor that saves without editing
-//! does not fill the log.
+//! Strategies live in `strategies/<userId>/<name>.js`. A save writes the file
+//! and commits only when the bytes changed, so an editor that saves without
+//! editing does not fill the log.
 //!
 //! The record holds the submitted config verbatim, including its `steps`: that
 //! is what makes a re-run reproduce the same numbers without asking the archive
@@ -66,7 +68,7 @@ pub fn result_hash(source: &str, config: &Value, report: &Value) -> String {
 }
 
 /// A strategy file name: lowercase, digits and dashes, no separators, so the
-/// path is one that `strategies/<name>.js` can always name.
+/// path is one that `strategies/<userId>/<name>.js` can always name.
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
@@ -133,9 +135,13 @@ impl Store {
         Ok(())
     }
 
+    fn strategy_path(user_id: i64, name: &str) -> String {
+        format!("{STRATEGIES}/{user_id}/{name}.js")
+    }
+
     /// Writes a strategy and commits the edit; returns the commit the file is
     /// at. Saving identical bytes leaves the log alone.
-    pub fn save_strategy(&self, name: &str, source: &str) -> Result<String, String> {
+    pub fn save_strategy(&self, user_id: i64, name: &str, source: &str) -> Result<String, String> {
         if !valid_name(name) {
             return Err(format!(
                 "`{name}` is not a strategy name (lowercase, digits, dashes)"
@@ -146,7 +152,9 @@ impl Store {
         // A crash between the writes and the commit leaves a run the list
         // shows and history never recorded. The next record commits it.
         self.recover()?;
-        let path = format!("{STRATEGIES}/{name}.js");
+        let dir = self.root.join(STRATEGIES).join(user_id.to_string());
+        fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+        let path = Self::strategy_path(user_id, name);
         let full = self.root.join(&path);
         if fs::read_to_string(&full).ok().as_deref() != Some(source) {
             fs::write(&full, source).map_err(|error| error.to_string())?;
@@ -155,15 +163,20 @@ impl Store {
         self.git(&["rev-parse", "HEAD"])
     }
 
-    pub fn strategy(&self, name: &str) -> Option<String> {
+    pub fn strategy(&self, user_id: i64, name: &str) -> Option<String> {
         if !valid_name(name) {
             return None;
         }
-        fs::read_to_string(self.root.join(STRATEGIES).join(format!("{name}.js"))).ok()
+        fs::read_to_string(self.root.join(Self::strategy_path(user_id, name))).ok()
     }
 
     /// Writes a finished run and commits it; returns the run id.
-    pub fn record(&self, request: &JobRequest, report: &Value) -> Result<String, String> {
+    pub fn record(
+        &self,
+        user_id: Option<i64>,
+        request: &JobRequest,
+        report: &Value,
+    ) -> Result<String, String> {
         let _write = LAB_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
         self.ensure()?;
         // A crash between the writes and the commit leaves a run the list
@@ -189,6 +202,7 @@ impl Store {
         });
         let record = json!({
             "id": id,
+            "userId": user_id,
             "createdAt": crate::now_seconds(),
             "state": if report["ok"].as_bool() == Some(true) { "done" } else { "failed" },
             "strategy": {
@@ -216,6 +230,7 @@ impl Store {
         });
         let brief = json!({
             "id": record["id"],
+            "userId": record["userId"],
             "createdAt": record["createdAt"],
             "state": record["state"],
             "strategy": { "name": record["strategy"]["name"], "hash": record["strategy"]["hash"] },
@@ -253,14 +268,15 @@ impl Store {
         Ok(id)
     }
 
-    /// The listed view: newest first, from `summary.json` only.
-    pub fn list(&self) -> Vec<Value> {
+    /// The listed view for one user: newest first, from `summary.json` only.
+    pub fn list(&self, user_id: i64) -> Vec<Value> {
         let mut runs: Vec<Value> = fs::read_dir(self.root.join(RUNS))
             .map(|entries| {
                 entries
                     .filter_map(|entry| entry.ok())
                     .filter_map(|entry| fs::read_to_string(entry.path().join("summary.json")).ok())
                     .filter_map(|text| serde_json::from_str::<Value>(&text).ok())
+                    .filter(|summary| summary["userId"].as_i64() == Some(user_id))
                     .collect()
             })
             .unwrap_or_default();
@@ -268,15 +284,19 @@ impl Store {
         runs
     }
 
-    /// One run with its trade list. A missing `trades.json` is an empty list,
-    /// not a missing run: the record exists and can still be re-run.
-    pub fn get(&self, id: &str) -> Option<Value> {
+    /// One run owned by `user_id`, with its trade list. A missing
+    /// `trades.json` is an empty list, not a missing run: the record exists
+    /// and can still be re-run.
+    pub fn get(&self, user_id: i64, id: &str) -> Option<Value> {
         if !valid_run_id(id) {
             return None;
         }
         let dir = self.root.join(RUNS).join(id);
         let mut run: Value =
             serde_json::from_str(&fs::read_to_string(dir.join("run.json")).ok()?).ok()?;
+        if run["userId"].as_i64() != Some(user_id) {
+            return None;
+        }
         run["trades"] = fs::read_to_string(dir.join("trades.json"))
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
@@ -285,8 +305,10 @@ impl Store {
     }
 
     /// The job a re-run submits: the recorded source and config, unchanged.
-    pub fn rerun(&self, id: &str) -> Result<JobRequest, String> {
-        let run = self.get(id).ok_or_else(|| format!("no run `{id}`"))?;
+    pub fn rerun(&self, user_id: i64, id: &str) -> Result<JobRequest, String> {
+        let run = self
+            .get(user_id, id)
+            .ok_or_else(|| format!("no run `{id}`"))?;
         let source = run["strategy"]["source"]
             .as_str()
             .ok_or_else(|| format!("run `{id}` has no strategy source"))?
@@ -300,6 +322,92 @@ impl Store {
             return Err(format!("run `{id}` has no steps to re-run"));
         }
         Ok(JobRequest { source, config })
+    }
+
+    /// Startup backfill (70.29): pre-account records lack `userId` and
+    /// strategies lived at `strategies/<name>.js`; assign both to the owner.
+    /// Idempotent: already-owned records are left alone.
+    pub fn backfill_owner(&self, owner_id: i64) -> Result<(), String> {
+        if !self.root.exists() {
+            return Ok(());
+        }
+        let _write = LAB_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+        self.ensure()?;
+        let mut changed = Vec::new();
+        if let Ok(entries) = fs::read_dir(self.root.join(RUNS)) {
+            for entry in entries.filter_map(|entry| entry.ok()) {
+                let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                if !valid_run_id(&id) {
+                    continue;
+                }
+                let run_path = entry.path().join("run.json");
+                let Ok(text) = fs::read_to_string(&run_path) else {
+                    continue;
+                };
+                let Ok(mut run) = serde_json::from_str::<Value>(&text) else {
+                    continue;
+                };
+                if run["userId"].as_i64().is_some() {
+                    continue;
+                }
+                run["userId"] = json!(owner_id);
+                fs::write(
+                    &run_path,
+                    serde_json::to_vec_pretty(&run).map_err(|error| error.to_string())?,
+                )
+                .map_err(|error| error.to_string())?;
+                changed.push(format!("{RUNS}/{id}/run.json"));
+                let summary_path = entry.path().join("summary.json");
+                if let Ok(text) = fs::read_to_string(&summary_path) {
+                    if let Ok(mut summary) = serde_json::from_str::<Value>(&text) {
+                        summary["userId"] = json!(owner_id);
+                        fs::write(
+                            &summary_path,
+                            serde_json::to_vec_pretty(&summary)
+                                .map_err(|error| error.to_string())?,
+                        )
+                        .map_err(|error| error.to_string())?;
+                        changed.push(format!("{RUNS}/{id}/summary.json"));
+                    }
+                }
+            }
+        }
+        if !changed.is_empty() {
+            let paths: Vec<&str> = changed.iter().map(String::as_str).collect();
+            self.commit(&paths, "lab: assign legacy runs to the owner")?;
+        }
+        let mut moved = false;
+        if let Ok(entries) = fs::read_dir(self.root.join(STRATEGIES)) {
+            for entry in entries.filter_map(|entry| entry.ok()) {
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let Some(name) = path.file_stem().and_then(|name| name.to_str()) else {
+                    continue;
+                };
+                if !valid_name(name) || path.extension().and_then(|ext| ext.to_str()) != Some("js")
+                {
+                    continue;
+                }
+                let dest_dir = self.root.join(STRATEGIES).join(owner_id.to_string());
+                fs::create_dir_all(&dest_dir).map_err(|error| error.to_string())?;
+                let dest = dest_dir.join(path.file_name().expect("file name"));
+                if dest.exists() {
+                    return Err(format!(
+                        "legacy strategy `{name}` collides with the owner's own file"
+                    ));
+                }
+                fs::rename(&path, &dest).map_err(|error| error.to_string())?;
+                moved = true;
+            }
+        }
+        if moved {
+            self.commit(&[STRATEGIES], "lab: assign legacy strategies to the owner")?;
+        }
+        Ok(())
     }
 
     fn commit(&self, paths: &[&str], message: &str) -> Result<(), String> {
@@ -507,34 +615,56 @@ pub fn report(run: &Value) -> Result<Value, String> {
 /// `GET /api/backtest/runs/{id}/report`: the report of 56.9 over one record.
 pub async fn report_route(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
+    auth: Option<axum::Extension<crate::auth::AuthInfo>>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Result<axum::Json<Value>, crate::auth::ApiError> {
-    let run = state.lab().get(&id).ok_or_else(|| {
+    let user_id =
+        crate::auth::acting_user(&state, auth.as_ref().map(|axum::Extension(info)| info)).await?;
+    report_for(&state, user_id, &id).map(axum::Json)
+}
+
+/// The report for one user's run, shared by HTTP and MCP.
+pub(crate) fn report_for(
+    state: &crate::AppState,
+    user_id: i64,
+    id: &str,
+) -> Result<Value, crate::auth::ApiError> {
+    let run = state.lab().get(user_id, id).ok_or_else(|| {
         crate::auth::ApiError::new(axum::http::StatusCode::NOT_FOUND, "no_run", "unknown run")
     })?;
     // 56.13: a record without a contract size is refused by name, so a client
     // shows the reason instead of an empty report.
-    report(&run).map(axum::Json).map_err(|reason| {
+    report(&run).map_err(|reason| {
         crate::auth::ApiError::new(axum::http::StatusCode::CONFLICT, "no_contract_size", reason)
     })
 }
 
-/// `GET /api/backtest/runs`: every recorded experiment, newest first.
+/// `GET /api/backtest/runs`: every recorded experiment of the caller, newest first.
 pub async fn list(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
-) -> axum::Json<Value> {
-    axum::Json(json!({ "runs": state.lab().list() }))
+    auth: Option<axum::Extension<crate::auth::AuthInfo>>,
+) -> Result<axum::Json<Value>, crate::auth::ApiError> {
+    let user_id =
+        crate::auth::acting_user(&state, auth.as_ref().map(|axum::Extension(info)| info)).await?;
+    Ok(axum::Json(json!({ "runs": state.lab().list(user_id) })))
 }
 
 /// `GET /api/backtest/runs/{id}`: the record, its trade list and the config a
 /// re-run would submit.
 pub async fn get(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
+    auth: Option<axum::Extension<crate::auth::AuthInfo>>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Result<axum::Json<Value>, crate::auth::ApiError> {
-    state.lab().get(&id).map(axum::Json).ok_or_else(|| {
-        crate::auth::ApiError::new(axum::http::StatusCode::NOT_FOUND, "no_run", "unknown run")
-    })
+    let user_id =
+        crate::auth::acting_user(&state, auth.as_ref().map(|axum::Extension(info)| info)).await?;
+    state
+        .lab()
+        .get(user_id, &id)
+        .map(axum::Json)
+        .ok_or_else(|| {
+            crate::auth::ApiError::new(axum::http::StatusCode::NOT_FOUND, "no_run", "unknown run")
+        })
 }
 
 /// `POST /api/backtest/runs/{id}/rerun`: queue the recorded job again. The
@@ -549,7 +679,7 @@ pub async fn rerun(
         crate::auth::acting_user(&state, auth.as_ref().map(|axum::Extension(info)| info)).await?;
     let request = state
         .lab()
-        .rerun(&id)
+        .rerun(user_id, &id)
         .map_err(|error| crate::auth::ApiError::new(StatusCode::NOT_FOUND, "no_run", error))?;
     let job = state
         .backtest()
@@ -561,11 +691,14 @@ pub async fn rerun(
 /// `GET /api/backtest/strategies/{name}`: the file the repository holds.
 pub async fn strategy(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
+    auth: Option<axum::Extension<crate::auth::AuthInfo>>,
     axum::extract::Path(name): axum::extract::Path<String>,
 ) -> Result<axum::Json<Value>, crate::auth::ApiError> {
+    let user_id =
+        crate::auth::acting_user(&state, auth.as_ref().map(|axum::Extension(info)| info)).await?;
     state
         .lab()
-        .strategy(&name)
+        .strategy(user_id, &name)
         .map(|source| axum::Json(json!({ "name": name, "source": source })))
         .ok_or_else(|| {
             crate::auth::ApiError::new(
@@ -584,20 +717,8 @@ pub async fn save_strategy(
     axum::Json(body): axum::Json<Value>,
 ) -> Result<axum::Json<Value>, crate::auth::ApiError> {
     use axum::http::StatusCode;
-    // 69.3: the lab store is one shared directory until per-user labs land;
-    // only the owner writes strategies into it.
     let user_id =
         crate::auth::acting_user(&state, auth.as_ref().map(|axum::Extension(info)| info)).await?;
-    let owner_id = crate::auth::resolve_owner(&state).await?.ok_or_else(|| {
-        crate::auth::ApiError::new(StatusCode::FORBIDDEN, "forbidden", "no owner user")
-    })?;
-    if user_id != owner_id {
-        return Err(crate::auth::ApiError::new(
-            StatusCode::FORBIDDEN,
-            "forbidden",
-            "only the owner edits strategies",
-        ));
-    }
     let source = body["source"].as_str().ok_or_else(|| {
         crate::auth::ApiError::new(
             StatusCode::BAD_REQUEST,
@@ -605,9 +726,12 @@ pub async fn save_strategy(
             "`source` is required",
         )
     })?;
-    let commit = state.lab().save_strategy(&name, source).map_err(|error| {
-        crate::auth::ApiError::new(StatusCode::BAD_REQUEST, "bad_strategy", error)
-    })?;
+    let commit = state
+        .lab()
+        .save_strategy(user_id, &name, source)
+        .map_err(|error| {
+            crate::auth::ApiError::new(StatusCode::BAD_REQUEST, "bad_strategy", error)
+        })?;
     Ok(axum::Json(json!({ "name": name, "commit": commit })))
 }
 
@@ -638,7 +762,7 @@ pub async fn journal(
             crate::auth::ApiError::new(StatusCode::BAD_REQUEST, "bad_request", message)
         })?;
     }
-    let run = state.lab().get(&id).ok_or_else(|| {
+    let run = state.lab().get(user_id, &id).ok_or_else(|| {
         crate::auth::ApiError::new(StatusCode::NOT_FOUND, "no_run", "unknown run")
     })?;
     let written = import(&state.pool, &id, account, user_id, &run)
@@ -846,24 +970,32 @@ mod tests {
         let dir = scratch();
         let store = Store::new(&dir);
         store
-            .save_strategy("scalp", "strategy({ id: 's', name: 's' });")
+            .save_strategy(1, "scalp", "strategy({ id: 's', name: 's' });")
             .unwrap();
         let first = store.git(&["rev-list", "--count", "HEAD"]).unwrap();
         store
-            .save_strategy("scalp", "strategy({ id: 's', name: 's', onStep(c) {} });")
+            .save_strategy(
+                1,
+                "scalp",
+                "strategy({ id: 's', name: 's', onStep(c) {} });",
+            )
             .unwrap();
         let second = store.git(&["rev-list", "--count", "HEAD"]).unwrap();
         assert_ne!(first, second, "an edit is a commit");
         store
-            .save_strategy("scalp", "strategy({ id: 's', name: 's', onStep(c) {} });")
+            .save_strategy(
+                1,
+                "scalp",
+                "strategy({ id: 's', name: 's', onStep(c) {} });",
+            )
             .unwrap();
         let third = store.git(&["rev-list", "--count", "HEAD"]).unwrap();
         assert_eq!(second, third, "identical bytes must not commit");
         assert_eq!(
-            store.strategy("scalp").as_deref(),
+            store.strategy(1, "scalp").as_deref(),
             Some("strategy({ id: 's', name: 's', onStep(c) {} });")
         );
-        assert!(store.save_strategy("../etc/passwd", "x").is_err());
+        assert!(store.save_strategy(1, "../etc/passwd", "x").is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -873,26 +1005,26 @@ mod tests {
         let store = Store::new(&dir);
         let request = job();
         let report = json!({ "ok": true, "fills": [], "orders": [], "trades": [], "account": { "balance": 1 } });
-        let first = store.record(&request, &report).unwrap();
-        let second = store.record(&request, &report).unwrap();
-        let one = store.get(&first).unwrap();
-        let two = store.get(&second).unwrap();
+        let first = store.record(Some(1), &request, &report).unwrap();
+        let second = store.record(Some(1), &request, &report).unwrap();
+        let one = store.get(1, &first).unwrap();
+        let two = store.get(1, &second).unwrap();
         assert_eq!(one["resultHash"], two["resultHash"]);
         assert_eq!(one["strategy"]["hash"], job_hash(&request.source));
-        let again = store.rerun(&first).unwrap();
+        let again = store.rerun(1, &first).unwrap();
         assert_eq!(again.source, request.source);
         assert_eq!(again.config["steps"].as_array().unwrap().len(), 1);
-        assert!(store.list().len() >= 2);
+        assert!(store.list(1).len() >= 2);
         assert!(
-            store.list()[0].get("config").is_none(),
+            store.list(1)[0].get("config").is_none(),
             "a list entry is brief"
         );
         // A report that did not complete is a failed experiment, not a done one.
         let failed = json!({ "ok": false, "error": "compile: boom", "fills": [], "orders": [], "trades": [] });
-        let third = store.record(&request, &failed).unwrap();
-        assert_eq!(store.get(&third).unwrap()["state"], json!("failed"));
+        let third = store.record(Some(1), &request, &failed).unwrap();
+        assert_eq!(store.get(1, &third).unwrap()["state"], json!("failed"));
         assert_eq!(
-            store.get(&third).unwrap()["summary"]["error"],
+            store.get(1, &third).unwrap()["summary"]["error"],
             json!("compile: boom")
         );
         let _ = fs::remove_dir_all(&dir);
@@ -953,8 +1085,8 @@ mod tests {
             "ok": true, "fills": [], "orders": [], "trades": [],
             "account": { "balance": 1 },
         });
-        let id = store.record(&request, &answer).unwrap();
-        let run = store.get(&id).unwrap();
+        let id = store.record(Some(1), &request, &answer).unwrap();
+        let run = store.get(1, &id).unwrap();
         assert_eq!(run["trials"], json!(3), "the record keeps the sweep size");
         assert_eq!(
             report(&run).expect("report")["trials"],
@@ -970,16 +1102,16 @@ mod tests {
         let store = Store::new(&dir);
         let request = job();
         let report = json!({ "ok": true, "fills": [], "orders": [], "trades": [], "account": {} });
-        let id = store.record(&request, &report).unwrap();
+        let id = store.record(Some(1), &request, &report).unwrap();
         let copy = scratch();
         copy_tree(&dir, &copy);
         let restored = Store::new(&copy);
         assert_eq!(
-            restored.get(&id).unwrap()["resultHash"],
-            store.get(&id).unwrap()["resultHash"]
+            restored.get(1, &id).unwrap()["resultHash"],
+            store.get(1, &id).unwrap()["resultHash"]
         );
         restored
-            .save_strategy("after-restore", "strategy({ id: 'a', name: 'a' });")
+            .save_strategy(1, "after-restore", "strategy({ id: 'a', name: 'a' });")
             .expect("the copied repository still commits");
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(&copy);

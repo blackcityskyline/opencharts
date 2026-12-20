@@ -3,11 +3,7 @@
 //! compare the owner's records over HTTP or MCP, and legacy lab files are
 //! backfilled to the owner at startup.
 
-use std::{
-    net::SocketAddr,
-    path::Path,
-    process::Command,
-};
+use std::{net::SocketAddr, path::Path, process::Command};
 
 use axum::{
     body::{to_bytes, Body},
@@ -78,7 +74,12 @@ async fn login(state: &AppState, name: &str, password: &str) -> String {
         .and_then(|value| value.split(';').next())
         .and_then(|pair| pair.strip_prefix("ocd_session="))
         .map(str::to_owned);
-    assert_eq!(status, StatusCode::OK, "login as {name}: {}", text(response).await);
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "login as {name}: {}",
+        text(response).await
+    );
     cookie.expect("session cookie")
 }
 
@@ -168,6 +169,15 @@ fn mcp_data(response: &Value) -> Value {
         .as_str()
         .expect("tool text");
     serde_json::from_str(text).expect("tool json")
+}
+
+fn listed_ids(list: &Value) -> Vec<String> {
+    list["runs"]
+        .as_array()
+        .unwrap_or_else(|| panic!("runs list: {list}"))
+        .iter()
+        .filter_map(|run| run["id"].as_str().map(str::to_owned))
+        .collect()
 }
 
 fn git(dir: &Path, args: &[&str]) {
@@ -281,7 +291,11 @@ async fn lab_records_and_strategies_belong_to_their_user_and_legacy_files_go_to_
     )
     .await;
     assert_eq!(status, StatusCode::OK, "owner legacy run: {body}");
-    assert_eq!(body["userId"], json!(owner_id), "legacy run backfilled: {body}");
+    assert_eq!(
+        body["userId"],
+        json!(owner_id),
+        "legacy run backfilled: {body}"
+    );
 
     let (status, body) = json_body(
         call(
@@ -336,14 +350,8 @@ async fn lab_records_and_strategies_belong_to_their_user_and_legacy_files_go_to_
         "/api/backtest/runs/run1700000000",
         "/api/backtest/runs/run1700000000/report",
     ] {
-        let (status, body) = json_body(
-            call(
-                &state,
-                request(Method::GET, path, None, Some(&second)),
-            )
-            .await,
-        )
-        .await;
+        let (status, body) =
+            json_body(call(&state, request(Method::GET, path, None, Some(&second))).await).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
     }
     let (status, body) = json_body(
@@ -459,7 +467,15 @@ async fn lab_records_and_strategies_belong_to_their_user_and_legacy_files_go_to_
         "symbol": "EURUSD",
         "stepSeconds": 60,
         "steps": [{ "time": 1_700_000_040, "open": 1.1, "high": 1.1, "low": 1.1, "close": 1.1, "volume": 1.0 }],
-        "spec": { "tickSize": 0.0001, "contractSize": 100_000.0 },
+        "spec": {
+            "tickSize": 0.0001, "tickValue": 10.0, "lotStep": 0.01, "minLot": 0.01,
+            "maxLot": 100.0, "contractSize": 100_000.0, "base": "EUR", "quote": "USD",
+            "accountCurrency": "USD"
+        },
+        "account": {
+            "status": "active", "equity": 10000, "balance": 10000,
+            "marginUsed": 0, "positions": [], "orders": [], "dayResult": 0
+        },
         "costs": { "commissionPerLot": 0.0 },
     });
     let mut run_ids = Vec::new();
@@ -495,7 +511,10 @@ async fn lab_records_and_strategies_belong_to_their_user_and_legacy_files_go_to_
         )
         .await;
         assert_eq!(status, StatusCode::OK, "job: {job}");
-        let run_id = job["run"].as_str().expect("recorded run").to_owned();
+        let run_id = job["run"]
+            .as_str()
+            .unwrap_or_else(|| panic!("recorded run: {job}"))
+            .to_owned();
         let (status, record) = json_body(
             call(
                 &state,
@@ -524,10 +543,13 @@ async fn lab_records_and_strategies_belong_to_their_user_and_legacy_files_go_to_
         .await,
     )
     .await;
-    let owner_text = owner_list.to_string();
-    assert!(owner_text.contains(owner_run), "{owner_list}");
-    assert!(owner_text.contains("run1700000000"), "{owner_list}");
-    assert!(!owner_text.contains(second_run), "{owner_list}");
+    let owner_ids = listed_ids(&owner_list);
+    assert!(owner_ids.iter().any(|id| id == owner_run), "{owner_list}");
+    assert!(
+        owner_ids.iter().any(|id| id == "run1700000000"),
+        "{owner_list}"
+    );
+    assert!(!owner_ids.iter().any(|id| id == second_run), "{owner_list}");
     let (_, second_list) = json_body(
         call(
             &state,
@@ -536,10 +558,19 @@ async fn lab_records_and_strategies_belong_to_their_user_and_legacy_files_go_to_
         .await,
     )
     .await;
-    let second_text = second_list.to_string();
-    assert!(second_text.contains(second_run), "{second_list}");
-    assert!(!second_text.contains(owner_run), "{second_list}");
-    assert!(!second_text.contains("run1700000000"), "{second_list}");
+    let second_ids = listed_ids(&second_list);
+    assert!(
+        second_ids.iter().any(|id| id == second_run),
+        "{second_list}"
+    );
+    assert!(
+        !second_ids.iter().any(|id| id == owner_run),
+        "{second_list}"
+    );
+    assert!(
+        !second_ids.iter().any(|id| id == "run1700000000"),
+        "{second_list}"
+    );
 
     // The same isolation holds through bearer tokens on MCP.
     let owner_unlock = set_pin_and_unlock(&state, &owner, "111111").await;
@@ -547,38 +578,29 @@ async fn lab_records_and_strategies_belong_to_their_user_and_legacy_files_go_to_
     let owner_token = create_token(&state, &owner, &owner_unlock, "owner lab").await;
     let second_token = create_token(&state, &second, &second_unlock, "second lab").await;
 
-    let owner_mcp = mcp_data(&mcp_tool(
-        &state,
-        &owner_token,
-        "experiments_list",
-        json!({}),
-    )
-    .await);
+    let owner_mcp = mcp_data(&mcp_tool(&state, &owner_token, "experiments_list", json!({})).await);
+    let owner_mcp_ids = listed_ids(&owner_mcp);
     assert!(
-        owner_mcp.to_string().contains(owner_run),
+        owner_mcp_ids.iter().any(|id| id == owner_run),
         "owner MCP list: {owner_mcp}"
     );
     assert!(
-        !owner_mcp.to_string().contains(second_run),
+        !owner_mcp_ids.iter().any(|id| id == second_run),
         "owner MCP list saw another user's run: {owner_mcp}"
     );
-    let second_mcp = mcp_data(&mcp_tool(
-        &state,
-        &second_token,
-        "experiments_list",
-        json!({}),
-    )
-    .await);
+    let second_mcp =
+        mcp_data(&mcp_tool(&state, &second_token, "experiments_list", json!({})).await);
+    let second_mcp_ids = listed_ids(&second_mcp);
     assert!(
-        second_mcp.to_string().contains(second_run),
+        second_mcp_ids.iter().any(|id| id == second_run),
         "second MCP list: {second_mcp}"
     );
     assert!(
-        !second_mcp.to_string().contains(owner_run),
+        !second_mcp_ids.iter().any(|id| id == owner_run),
         "second MCP list saw the owner's run: {second_mcp}"
     );
     assert!(
-        !second_mcp.to_string().contains("run1700000000"),
+        !second_mcp_ids.iter().any(|id| id == "run1700000000"),
         "second MCP list saw the owner's legacy run: {second_mcp}"
     );
 
@@ -612,19 +634,14 @@ async fn lab_records_and_strategies_belong_to_their_user_and_legacy_files_go_to_
         .execute(&pool)
         .await
         .unwrap();
-    let legacy_mcp = mcp_data(&mcp_tool(
-        &state,
-        &owner_token,
-        "experiments_list",
-        json!({}),
-    )
-    .await);
+    let legacy_mcp = mcp_data(&mcp_tool(&state, &owner_token, "experiments_list", json!({})).await);
+    let legacy_ids = listed_ids(&legacy_mcp);
     assert!(
-        legacy_mcp.to_string().contains(owner_run),
+        legacy_ids.iter().any(|id| id == owner_run),
         "legacy token lost the owner's run: {legacy_mcp}"
     );
     assert!(
-        !legacy_mcp.to_string().contains(second_run),
+        !legacy_ids.iter().any(|id| id == second_run),
         "legacy token saw the second user's run: {legacy_mcp}"
     );
 

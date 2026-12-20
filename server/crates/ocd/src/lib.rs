@@ -351,8 +351,9 @@ impl AppState {
                 let recording = std::env::var("OCD_LAB_DIR").is_ok() || !cfg!(debug_assertions);
                 let service = if recording {
                     let lab = experiments::Store::from_env();
-                    let recorder: backtest::Recorder =
-                        Arc::new(move |request, report| lab.record(request, report));
+                    let recorder: backtest::Recorder = Arc::new(move |user_id, request, report| {
+                        lab.record(user_id, request, report)
+                    });
                     service.with_recorder(recorder)
                 } else {
                     service
@@ -411,7 +412,12 @@ impl AppState {
     }
 
     /// 69.2: the owner's user id, once startup has bound his password.
+    /// 70.29: pre-account lab records and legacy strategy files move to him
+    /// here, once, before any route can read them.
     pub fn with_owner(mut self, owner_id: i64) -> Self {
+        if let Err(error) = self.lab.backfill_owner(owner_id) {
+            tracing::warn!("lab owner backfill failed: {error}");
+        }
         self.owner_id = Some(owner_id);
         self
     }

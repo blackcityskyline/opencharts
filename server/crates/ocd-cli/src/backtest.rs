@@ -47,7 +47,7 @@ pub fn run(options: &Options<'_>) -> Result<(), String> {
     // A local lab is optional: with one, the run is recorded exactly as the box
     // records it (git history included).
     let id = match options.lab {
-        Some(dir) => Some(Store::new(dir).record(&request, &report)?),
+        Some(dir) => Some(Store::new(dir).record(None, &request, &report)?),
         None => None,
     };
     let answer = serde_json::json!({

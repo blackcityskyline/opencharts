@@ -347,11 +347,14 @@ fn default_rounds() -> usize {
 
 pub async fn monte_carlo_route(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
+    auth: Option<axum::Extension<crate::auth::AuthInfo>>,
     axum::extract::Path(id): axum::extract::Path<String>,
     axum::Json(body): axum::Json<MonteCarloBody>,
 ) -> Result<axum::Json<Value>, crate::auth::ApiError> {
     use axum::http::StatusCode;
-    let run = state.lab().get(&id).ok_or_else(|| {
+    let user_id =
+        crate::auth::acting_user(&state, auth.as_ref().map(|axum::Extension(info)| info)).await?;
+    let run = state.lab().get(user_id, &id).ok_or_else(|| {
         crate::auth::ApiError::new(StatusCode::NOT_FOUND, "no_run", "unknown run")
     })?;
     let nets: Vec<f64> = crate::experiments::trade_results(&run)

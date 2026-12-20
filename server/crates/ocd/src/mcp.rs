@@ -656,20 +656,19 @@ async fn execute(
             }
             Reply::Data(job)
         }
-        "backtest_report" => Reply::Data(
-            crate::experiments::report_route(
-                axum::extract::State(state.clone()),
-                axum::extract::Path(required(args, "id")?.to_owned()),
-            )
-            .await?
-            .0,
-        ),
-        "experiments_list" => Reply::Data(
-            crate::experiments::list(axum::extract::State(state.clone()))
-                .await
-                .0,
-        ),
-        "experiments_compare" => Reply::Data(experiments_compare(state, args).await?),
+        "backtest_report" => {
+            let user_id = mcp_lab_user(state, token).await?;
+            Reply::Data(crate::experiments::report_for(
+                state,
+                user_id,
+                required(args, "id")?,
+            )?)
+        }
+        "experiments_list" => {
+            let user_id = mcp_lab_user(state, token).await?;
+            Reply::Data(json!({ "runs": state.lab().list(user_id) }))
+        }
+        "experiments_compare" => Reply::Data(experiments_compare(state, token, args).await?),
         "script_list" => {
             let actor = crate::scripts::Actor::token(token)?;
             Reply::Data(crate::scripts::list_for(state, actor.user_id).await?)
@@ -842,8 +841,22 @@ async fn order_body(
     ))
 }
 
+/// A token with no stamped user is the owner's, never a global reader.
+async fn mcp_lab_user(state: &AppState, token: &TokenRow) -> Result<i64, ApiError> {
+    let owner_id = crate::users::resolve_owner_id(&state.pool).await;
+    token
+        .user_id
+        .or(owner_id)
+        .ok_or_else(ApiError::unauthorized)
+}
+
 /// `experiments_compare`: two records with their reports, by id.
-async fn experiments_compare(state: &AppState, args: &Value) -> Result<Value, ApiError> {
+async fn experiments_compare(
+    state: &AppState,
+    token: &TokenRow,
+    args: &Value,
+) -> Result<Value, ApiError> {
+    let user_id = mcp_lab_user(state, token).await?;
     let Some(ids) = args["ids"].as_array().filter(|ids| ids.len() == 2) else {
         return Err(bad("`ids` must hold exactly two run ids"));
     };
@@ -852,7 +865,7 @@ async fn experiments_compare(state: &AppState, args: &Value) -> Result<Value, Ap
         let Some(id) = id.as_str() else {
             return Err(bad("`ids` holds run ids as strings"));
         };
-        let run = state.lab().get(id).ok_or_else(|| {
+        let run = state.lab().get(user_id, id).ok_or_else(|| {
             ApiError::new(StatusCode::NOT_FOUND, "no_run", "unknown experiment record")
         })?;
         // The record's `config.steps` is the whole snapshot and the report's

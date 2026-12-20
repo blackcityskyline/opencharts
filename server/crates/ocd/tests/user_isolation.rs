@@ -1144,7 +1144,14 @@ async fn sweep_holdout_and_rerun_jobs_belong_to_the_caller() {
         config: config.clone(),
     };
     let report = json!({ "ok": true, "fills": [], "orders": [], "trades": [], "account": {} });
-    let run_id = state.lab().record(&job_request, &report).expect("record");
+    let owner_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE name = 'owner'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let run_id = state
+        .lab()
+        .record(Some(owner_id), &job_request, &report)
+        .expect("record");
     let rerun = call(
         &state,
         request(
