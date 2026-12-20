@@ -305,7 +305,8 @@ function fireAlerts(
   const previous = points.at(-2)?.value;
   if (current === undefined) return;
   for (const alert of alerts) {
-    if (fired.has(alert.id)) continue;
+    const alertKey = `${instance.uid}:${alert.id}`;
+    if (fired.has(alertKey)) continue;
     if (alert.interval && alert.interval !== timeframe) continue;
     if (alert.expiration !== null && Date.now() > alert.expiration) continue;
     const hit =
@@ -319,7 +320,7 @@ function fireAlerts(
               ? previous <= alert.value && current > alert.value
               : previous >= alert.value && current < alert.value;
     if (!hit) continue;
-    fired.add(alert.id);
+    fired.add(alertKey);
     playAlertBeep();
     toast.info(
       alert.message || `${instance.type} alert`,
@@ -600,6 +601,14 @@ export function useIndicators(
     if (!chart) return;
 
     const candles: CandleData[] = toIndicatorCandles(chartData, volumeData);
+    const liveAlerts = new Set(
+      instances.flatMap((instance) =>
+        (instance.alerts ?? []).map((alert) => `${instance.uid}:${alert.id}`),
+      ),
+    );
+    for (const fired of firedRef.current) {
+      if (!liveAlerts.has(fired)) firedRef.current.delete(fired);
+    }
     const byUid = new Map(renderedRef.current.map((r) => [r.uid, r]));
     const overlayMarkers: SeriesMarker<Time>[] = [];
 
