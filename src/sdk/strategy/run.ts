@@ -1292,12 +1292,7 @@ export function runStrategy(source: string, config: StrategyRunConfig): Strategy
       queuedLots = 0;
       queuedMargin = 0;
 
-      if (calls > 0 || pending.length > 0) {
-        const result = port.submit(pending, step);
-        pending = [];
-        account = result.account;
-        for (const event of result.events) emit(event);
-      }
+      const firstStep = calls === 0;
       calls += 1;
 
       stepSeries.open.push(step.open);
@@ -1319,6 +1314,15 @@ export function runStrategy(source: string, config: StrategyRunConfig): Strategy
       }
 
       taRegistry.advance();
+
+      // Stage this step's data first: onOrderEvent must see the same price,
+      // bars and indicator column as onStep, never the previous step.
+      if (!firstStep || pending.length > 0) {
+        const result = port.submit(pending, step);
+        pending = [];
+        account = result.account;
+        for (const event of result.events) emit(event);
+      }
       // Every timeframe is pushed before any callback, so a bar close sees the
       // other series and `ta` at the same cursor as `onStep`.
       if (declaration.onBarClose) {
