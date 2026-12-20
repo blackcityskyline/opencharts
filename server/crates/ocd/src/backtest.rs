@@ -18,7 +18,7 @@
 //! `oc_core::indicators`; `accelerator` is the whitelist and a fixture decides
 //! membership, so this module never has to trust a name.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -828,9 +828,20 @@ pub struct CachedSeries {
  * `Arc`, not a recompute. The caller owns the compute closure, so this stays
  * the same for JS and for an accelerator.
  */
+/// Bounded shared cache: each entry can hold a whole series, so unbounded
+/// growth across different jobs is a memory leak. Oldest inserted keys leave
+/// first once the limit is reached.
+const MAX_CACHED_INDICATORS: usize = 32;
+
+#[derive(Default)]
+struct CacheInner {
+    entries: HashMap<String, Arc<Vec<CachedSeries>>>,
+    order: VecDeque<String>,
+}
+
 #[derive(Default)]
 pub struct IndicatorCache {
-    entries: Mutex<HashMap<String, Arc<Vec<CachedSeries>>>>,
+    entries: Mutex<CacheInner>,
     computed: AtomicU32,
 }
 
@@ -851,6 +862,7 @@ impl IndicatorCache {
         self.entries
             .lock()
             .expect("indicator cache lock")
+            .entries
             .get(key)
             .cloned()
     }
@@ -865,10 +877,18 @@ impl IndicatorCache {
         }
         let value = Arc::new(compute());
         self.computed.fetch_add(1, Ordering::Relaxed);
-        self.entries
-            .lock()
-            .expect("indicator cache lock")
-            .insert(key, value.clone());
+        let mut inner = self.entries.lock().expect("indicator cache lock");
+        if let Some(hit) = inner.entries.get(&key) {
+            return hit.clone();
+        }
+        while inner.entries.len() >= MAX_CACHED_INDICATORS {
+            let Some(oldest) = inner.order.pop_front() else {
+                break;
+            };
+            inner.entries.remove(&oldest);
+        }
+        inner.order.push_back(key.clone());
+        inner.entries.insert(key, value.clone());
         value
     }
 
@@ -878,7 +898,11 @@ impl IndicatorCache {
     }
 
     pub fn len(&self) -> usize {
-        self.entries.lock().expect("indicator cache lock").len()
+        self.entries
+            .lock()
+            .expect("indicator cache lock")
+            .entries
+            .len()
     }
 
     pub fn is_empty(&self) -> bool {
