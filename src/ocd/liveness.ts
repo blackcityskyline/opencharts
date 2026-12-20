@@ -25,14 +25,17 @@ export function parseWatch(value: string | null): WatchSettings {
   } catch {
     parsed = {};
   }
-  const seconds = parsed.sourceTimeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS;
-  const conversionTtl =
-    parsed.conversionTtlSeconds ?? DEFAULT_CONVERSION_TTL_SECONDS;
+  const positive = (value: unknown, fallback: number): number =>
+    typeof value === "number" && Number.isSafeInteger(value) && value > 0
+      ? value
+      : fallback;
   return {
     heartbeatUrl: typeof parsed.heartbeatUrl === "string" ? parsed.heartbeatUrl : "",
-    sourceTimeoutSeconds: seconds > 0 ? seconds : DEFAULT_TIMEOUT_SECONDS,
-    conversionTtlSeconds:
-      conversionTtl > 0 ? conversionTtl : DEFAULT_CONVERSION_TTL_SECONDS,
+    sourceTimeoutSeconds: positive(parsed.sourceTimeoutSeconds, DEFAULT_TIMEOUT_SECONDS),
+    conversionTtlSeconds: positive(
+      parsed.conversionTtlSeconds,
+      DEFAULT_CONVERSION_TTL_SECONDS,
+    ),
   };
 }
 
