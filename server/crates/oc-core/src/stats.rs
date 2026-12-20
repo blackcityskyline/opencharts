@@ -944,6 +944,32 @@ mod tests {
     }
 
     #[test]
+    fn a_midnight_skipped_by_dst_starts_at_the_first_existing_local_instant() {
+        let tz: Tz = "Asia/Beirut".parse().expect("tz");
+        // Beirut skips 00:00 on 2024-03-31: the first local instant is 01:00
+        // EEST, which is 22:00 UTC on 2024-03-30 (UTC+3 after the jump).
+        let start = local_midnight(tz, date("2024-03-31"));
+        let expected = Utc
+            .with_ymd_and_hms(2024, 3, 30, 22, 0, 0)
+            .single()
+            .expect("instant")
+            .timestamp();
+        assert_eq!(start, expected);
+        let mut spec = spec("2024-03-31", "2024-04-01", GroupBy::ClockHour, tz);
+        spec.weekdays = None;
+        let spans = windows(&spec);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].0, expected);
+        let end = Utc
+            .with_ymd_and_hms(2024, 3, 31, 21, 0, 0)
+            .single()
+            .expect("instant")
+            .timestamp();
+        assert_eq!(spans[0].1, end);
+        assert_eq!((spans[0].1 - spans[0].0) / 3_600, 23, "the local day has 23 hours");
+    }
+
+    #[test]
     fn the_clock_hour_follows_the_zone_and_its_dst_change() {
         let mut bars = Vec::new();
         for start in [midnight("2026-03-28"), midnight("2026-10-24")] {
