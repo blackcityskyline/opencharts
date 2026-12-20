@@ -367,10 +367,10 @@ export function parseLayouts(raw: string | null): StoredLayouts | null {
   const { active, layouts } = parsed as { active?: unknown; layouts?: unknown };
   if (!Array.isArray(layouts)) return null;
   const valid = layouts.filter(validLayout).map((layout) => ({
+    ...layout,
     // Old layouts predate the presets; the spans themselves are still valid.
     tiling:
       layout.tiling && TILINGS.includes(layout.tiling) ? layout.tiling : ("grid" as Tiling),
-    ...layout,
     // Filling beats rejecting: a key added in a later build must not throw
     // every saved layout away.
     sync: Object.fromEntries(
