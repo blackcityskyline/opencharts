@@ -155,6 +155,42 @@ describe("NewsBubbles primitive", () => {
     primitive.destroy();
   });
 
+  it("ignores clicks far above the bubble row", () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const clicks: { handler?: (param: unknown) => void } = {};
+    const primitive = new NewsBubbles({
+      events: [event({ ts: 1_060, title: "CPI" })],
+      timeZone: "UTC",
+      colors: COLORS,
+    });
+    attach(primitive, fakeChart(host, clicks));
+    const context = {
+      scale: () => undefined,
+      beginPath: () => undefined,
+      arc: () => undefined,
+      fill: () => undefined,
+      fillText: () => undefined,
+    };
+    const scope = {
+      context,
+      mediaSize: { width: 400, height: 300 },
+      bitmapSize: { width: 400, height: 300 },
+      horizontalPixelRatio: 1,
+      verticalPixelRatio: 1,
+    };
+    primitive
+      .paneViews()[0]!
+      .renderer()!
+      .draw({ useBitmapCoordinateSpace: (callback: (value: unknown) => void) => callback(scope) } as never);
+
+    clicks.handler!({ point: { x: 20, y: 200 } });
+    expect(document.querySelector('[data-testid="news-popover"]')).toBeNull();
+    clicks.handler!({ point: { x: 20, y: 291 } });
+    expect(document.querySelector('[data-testid="news-popover"]')).toBeTruthy();
+    primitive.destroy();
+  });
+
   it("says more than one event when a minute merged", () => {
     const host = document.createElement("div");
     document.body.appendChild(host);
