@@ -127,7 +127,7 @@ describe("spread readout", () => {
         })}
       />,
     );
-    expect(screen.getByText("0.0000001")).toBeTruthy();
+    expect(screen.getAllByText("0.0000001")).toHaveLength(2);
   });
 
   it("converts quote differences with a pip-sized unit", () => {
