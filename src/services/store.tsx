@@ -37,6 +37,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   mfaPending: null,
 
   login: async (email, password) => {
+    stopTokenRefresh();
     const data = await api.login(email, password);
     // Check if MFA is required
     if ("mfaRequired" in data && data.mfaRequired) {
@@ -61,9 +62,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       mfaPending: null,
     });
     wsClient.connect(data.accessToken);
+    startTokenRefresh();
   },
 
   googleLogin: async (credential, firmSlug) => {
+    stopTokenRefresh();
     const BASE = import.meta.env.VITE_API_URL || "";
     const res = await fetch(`${BASE}/api/auth/google`, {
       method: "POST",
@@ -73,6 +76,19 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     const json = await res.json().catch(() => null);
     if (!res.ok) throw new Error(json?.error?.message || "Google login failed");
     const data = json?.data ?? json;
+    const validUser =
+      data?.user &&
+      typeof data.user === "object" &&
+      (typeof data.user.id === "string" || typeof data.user.id === "number");
+    if (
+      typeof data?.accessToken !== "string" ||
+      data.accessToken.length === 0 ||
+      typeof data?.refreshToken !== "string" ||
+      data.refreshToken.length === 0 ||
+      !validUser
+    ) {
+      throw new Error("Google login returned an invalid session");
+    }
     safeStorage.setItem("access_token", data.accessToken);
     safeStorage.setItem("refresh_token", data.refreshToken);
     safeStorage.setItem("user", JSON.stringify(data.user));
@@ -85,9 +101,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       mfaPending: null,
     });
     wsClient.connect(data.accessToken);
+    startTokenRefresh();
   },
 
   demoLogin: async () => {
+    stopTokenRefresh();
     // Clear any stale account selection from a previous session
     safeStorage.removeItem("active_account");
     // Force dark mode for demo
@@ -105,9 +123,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       mfaPending: null,
     });
     wsClient.connect(data.accessToken);
+    startTokenRefresh();
   },
 
   completeMfa: async (code) => {
+    stopTokenRefresh();
     const pending = get().mfaPending;
     if (!pending) throw new Error("No MFA pending");
     const data = await api.completeMfaLogin(pending.mfaToken, code);
@@ -121,6 +141,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       mfaPending: null,
     });
     wsClient.connect(data.accessToken);
+    startTokenRefresh();
   },
 
   cancelMfa: () => {
@@ -128,6 +149,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   logout: () => {
+    stopTokenRefresh();
     // AUTH-VULN-06/07: Send refresh token to server for proper revocation
     const rt = safeStorage.getItem("refresh_token");
     api.logout(rt || undefined).catch(() => {});
@@ -148,15 +170,17 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     // rather than waiting for the scheduler (which floors at 60s and won't help
     // a token that's already dead after the phone was locked).
     if (rt && isTokenStale(token)) {
+      const epoch = refreshEpoch;
       try {
         const result = await api.refreshToken(rt);
+        if (epoch !== refreshEpoch) return;
         safeStorage.setItem("access_token", result.accessToken);
         safeStorage.setItem("refresh_token", result.refreshToken);
         set({ accessToken: result.accessToken, refreshToken: result.refreshToken });
         wsClient.connect(result.accessToken);
         startTokenRefresh();
       } catch {
-        get().logout();
+        if (epoch === refreshEpoch) get().logout();
       }
       return;
     }
@@ -167,6 +191,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
 // Silent token refresh - refresh 60s before expiry
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+/** Invalidates an in-flight refresh when the session ends or changes. */
+let refreshEpoch = 0;
 
 function isTokenStale(token: string, thresholdMs = 5 * 60 * 1000): boolean {
   try {
@@ -198,6 +224,7 @@ function getTokenExpiresIn(token: string): number {
 
 function startTokenRefresh() {
   stopTokenRefresh();
+  const epoch = refreshEpoch;
 
   let retries = 0;
   const MAX_RETRIES = 3;
@@ -207,6 +234,7 @@ function startTokenRefresh() {
     if (!rt) return;
     try {
       const result = await api.refreshToken(rt);
+      if (epoch !== refreshEpoch) return;
       retries = 0; // reset on success
       safeStorage.setItem("access_token", result.accessToken);
       safeStorage.setItem("refresh_token", result.refreshToken);
@@ -219,6 +247,7 @@ function startTokenRefresh() {
       const nextDelay = getTokenExpiresIn(result.accessToken);
       refreshTimer = setTimeout(doRefresh, nextDelay);
     } catch {
+      if (epoch !== refreshEpoch) return;
       retries++;
       if (retries <= MAX_RETRIES) {
         // Retry after a short backoff instead of logging out immediately
@@ -238,6 +267,7 @@ function startTokenRefresh() {
 }
 
 function stopTokenRefresh() {
+  refreshEpoch += 1;
   if (refreshTimer) {
     clearTimeout(refreshTimer);
     refreshTimer = null;
@@ -391,7 +421,9 @@ export const useTradingStore = create<TradingState>((set, get) => ({
   },
 
   loadAccounts: async () => {
+    const userId = useAuthStore.getState().user?.id ?? null;
     const accounts = await api.getMyAccounts();
+    if ((useAuthStore.getState().user?.id ?? null) !== userId) return;
     set({ accounts });
     const currentId = get().activeAccountId;
     // Auto-select first account if none selected OR if current selection isn't in the list
@@ -415,14 +447,20 @@ export const useTradingStore = create<TradingState>((set, get) => ({
   loadPositions: async () => {
     const id = get().activeAccountId;
     if (!id) return;
+    const userId = useAuthStore.getState().user?.id ?? null;
     const positions = await api.getPositions(id);
+    if (get().activeAccountId !== id) return;
+    if ((useAuthStore.getState().user?.id ?? null) !== userId) return;
     set({ positions });
   },
 
   loadOrders: async () => {
     const id = get().activeAccountId;
     if (!id) return;
+    const userId = useAuthStore.getState().user?.id ?? null;
     const orders = await api.getOrders(id);
+    if (get().activeAccountId !== id) return;
+    if ((useAuthStore.getState().user?.id ?? null) !== userId) return;
     set({ orders });
   },
 
@@ -440,18 +478,21 @@ export const useTradingStore = create<TradingState>((set, get) => ({
   updateTick: (symbolName, bid, ask, timestamp) => {
     // 1. Check pending buffer (same-frame dedup with timestamp awareness)
     const pending = _pendingTicks.get(symbolName);
-    if (pending && pending.bid === bid && pending.ask === ask && pending.timestamp >= timestamp)
-      return;
-    // 2. When buffer is empty, also check committed state (cross-RAF dedup — prevents redundant flush)
-    if (!pending) {
+    if (pending) {
+      if (pending.timestamp > timestamp) return;
+      if (pending.bid === bid && pending.ask === ask && pending.timestamp >= timestamp) return;
+    } else {
+      // 2. When buffer is empty, also check committed state (cross-RAF dedup — prevents redundant flush)
       const committed = get().ticks[symbolName];
-      if (
-        committed &&
-        committed.bid === bid &&
-        committed.ask === ask &&
-        committed.timestamp >= timestamp
-      )
-        return;
+      if (committed) {
+        if (committed.timestamp > timestamp) return;
+        if (
+          committed.bid === bid &&
+          committed.ask === ask &&
+          committed.timestamp >= timestamp
+        )
+          return;
+      }
     }
     // 3. Resolve symbol-correct decimal precision (cached after first hit)
     if (!_symbolDecimals.has(symbolName)) {
@@ -480,17 +521,20 @@ export const useTradingStore = create<TradingState>((set, get) => ({
 
   updateLiveTick: (symbolName, bid, ask, timestamp) => {
     const pending = _pendingLiveTicks.get(symbolName);
-    if (pending && pending.bid === bid && pending.ask === ask && pending.timestamp >= timestamp)
-      return;
-    if (!pending) {
+    if (pending) {
+      if (pending.timestamp > timestamp) return;
+      if (pending.bid === bid && pending.ask === ask && pending.timestamp >= timestamp) return;
+    } else {
       const committed = get().liveTicks[symbolName];
-      if (
-        committed &&
-        committed.bid === bid &&
-        committed.ask === ask &&
-        committed.timestamp >= timestamp
-      )
-        return;
+      if (committed) {
+        if (committed.timestamp > timestamp) return;
+        if (
+          committed.bid === bid &&
+          committed.ask === ask &&
+          committed.timestamp >= timestamp
+        )
+          return;
+      }
     }
     if (!_symbolDecimals.has(symbolName)) {
       const sym = get().symbols.find((s) => s.name === symbolName);
