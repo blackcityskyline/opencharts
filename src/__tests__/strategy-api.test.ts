@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { runStrategy } from "../sdk/strategy/run.ts";
 import type { StrategyRunConfig, StrategyStep, StrategySymbolSpec } from "../sdk/strategy/types.ts";
 
@@ -831,6 +831,33 @@ describe("strategy api (56.5)", () => {
     );
     expect(report.ok).toBe(true);
     expect(report.logs.slice(0, 2)).toEqual(["p:1.1", "p:1.101"]);
+  });
+
+  it("guards plot, log and mark loops with the step budget", () => {
+    const loops = [
+      'c.plot("x", Number.NaN)',
+      'c.log("x")',
+      'c.mark({ shape: "circle", position: "aboveBar" })',
+    ];
+    let now = 0;
+    const spy = vi.spyOn(performance, "now").mockImplementation(() => {
+      const value = now;
+      now += 10;
+      return value;
+    });
+    try {
+      for (const call of loops) {
+        now = 0;
+        const report = runStrategy(
+          strategy(`test.guard-${call.length}`, `onStep(c) { for (let i = 0; i < 100; i += 1) ${call}; },`),
+          config({ stepBudgetMs: 50 }),
+        );
+        expect(report.ok, call).toBe(false);
+        expect(report.error?.kind, call).toBe("budget");
+      }
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("cancels an intent queued on the last step instead of leaving it working", () => {
