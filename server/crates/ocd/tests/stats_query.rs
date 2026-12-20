@@ -808,3 +808,73 @@ async fn a_range_wider_than_ten_years_is_refused_before_reading() {
     let message = report["error"]["message"].as_str().unwrap_or("");
     assert!(message.contains("10 years"), "{message}");
 }
+
+/// 70.29 (1): true range of the first bar of a window is measured against the
+/// close of the last archive bar before the window, not high minus low.
+#[tokio::test]
+async fn the_first_bar_of_a_window_uses_the_previous_close() {
+    let pool = db::open_memory().await.expect("db");
+    let state = AppState::new(pool.clone(), "secret");
+    state.interest().set_source_instruments(
+        SourceId::Oanda,
+        &[Instrument {
+            market_hours: None,
+            name: "EUR_USD".to_owned(),
+            kind: "CURRENCY".to_owned(),
+            display_name: "EUR/USD".to_owned(),
+            display_precision: 5,
+            quote_currency: String::new(),
+            margin_rate: 0.02,
+        }],
+    );
+    let bars = vec![
+        Candle {
+            time: midnight("2026-03-23") - 60,
+            open: 1.1,
+            high: 1.100_2,
+            low: 1.099_8,
+            close: 1.1,
+            volume: 1.0,
+        },
+        Candle {
+            time: midnight("2026-03-23"),
+            open: 1.2,
+            high: 1.200_2,
+            low: 1.199_8,
+            close: 1.200_1,
+            volume: 1.0,
+        },
+    ];
+    Archive::new(pool)
+        .write_m1("oanda", "EURUSD", TICK, &bars)
+        .await
+        .expect("seed");
+    let token = login(&state).await;
+    let response = call(
+        &state,
+        request(
+            Method::POST,
+            "/api/stats/query",
+            Some(json!({
+                "symbols": [SYMBOL],
+                "from": "2026-03-23",
+                "to": "2026-03-24",
+                "timezone": "UTC",
+                "metric": "true_range",
+                "unit": "price",
+                "group_by": "day",
+                "aggregates": ["max", "count"],
+            })),
+            Some(&token),
+        ),
+    )
+    .await;
+    let status = response.status();
+    let report = json(response).await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    let groups = report["groups"].as_array().expect("groups");
+    assert_eq!(groups.len(), 1, "{report}");
+    assert_eq!(groups[0]["buckets"], 1);
+    let max = groups[0]["aggregates"]["max"].as_f64().expect("max");
+    assert!(close(max, 0.100_2), "previous close gap, got {max}");
+}
