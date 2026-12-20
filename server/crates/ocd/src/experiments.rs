@@ -342,26 +342,35 @@ impl Store {
                 if !valid_run_id(&id) {
                     continue;
                 }
-                let run_path = entry.path().join("run.json");
-                let Ok(text) = fs::read_to_string(&run_path) else {
-                    continue;
-                };
-                let Ok(mut run) = serde_json::from_str::<Value>(&text) else {
-                    continue;
-                };
-                if run["userId"].as_i64().is_some() {
+                // The summary is the tiny file `list` reads; checking it first
+                // keeps startup cheap for the multi-megabyte run.json files.
+                let summary_path = entry.path().join("summary.json");
+                let mut summary = fs::read_to_string(&summary_path)
+                    .ok()
+                    .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+                if summary
+                    .as_ref()
+                    .is_some_and(|value| value["userId"].as_i64().is_some())
+                {
                     continue;
                 }
-                run["userId"] = json!(owner_id);
-                fs::write(
-                    &run_path,
-                    serde_json::to_vec_pretty(&run).map_err(|error| error.to_string())?,
-                )
-                .map_err(|error| error.to_string())?;
-                changed.push(format!("{RUNS}/{id}/run.json"));
-                let summary_path = entry.path().join("summary.json");
-                if let Ok(text) = fs::read_to_string(&summary_path) {
-                    if let Ok(mut summary) = serde_json::from_str::<Value>(&text) {
+                let run_path = entry.path().join("run.json");
+                if let Ok(text) = fs::read_to_string(&run_path) {
+                    if let Ok(mut run) = serde_json::from_str::<Value>(&text) {
+                        if run["userId"].as_i64().is_none() {
+                            run["userId"] = json!(owner_id);
+                            fs::write(
+                                &run_path,
+                                serde_json::to_vec_pretty(&run)
+                                    .map_err(|error| error.to_string())?,
+                            )
+                            .map_err(|error| error.to_string())?;
+                            changed.push(format!("{RUNS}/{id}/run.json"));
+                        }
+                    }
+                }
+                if let Some(mut summary) = summary.take() {
+                    if summary["userId"].as_i64().is_none() {
                         summary["userId"] = json!(owner_id);
                         fs::write(
                             &summary_path,
@@ -394,11 +403,25 @@ impl Store {
                 }
                 let dest_dir = self.root.join(STRATEGIES).join(owner_id.to_string());
                 fs::create_dir_all(&dest_dir).map_err(|error| error.to_string())?;
-                let dest = dest_dir.join(path.file_name().expect("file name"));
+                let mut dest = dest_dir.join(path.file_name().expect("file name"));
                 if dest.exists() {
-                    return Err(format!(
-                        "legacy strategy `{name}` collides with the owner's own file"
-                    ));
+                    // Never overwrite the owner's current file and never
+                    // abort the whole move: keep the old source beside it.
+                    let mut round = 1;
+                    loop {
+                        let suffix = if round == 1 {
+                            "-legacy".to_owned()
+                        } else {
+                            format!("-legacy-{round}")
+                        };
+                        let stem: String = name.chars().take(64 - suffix.len()).collect();
+                        let candidate = dest_dir.join(format!("{stem}{suffix}.js"));
+                        if !candidate.exists() {
+                            dest = candidate;
+                            break;
+                        }
+                        round += 1;
+                    }
                 }
                 fs::rename(&path, &dest).map_err(|error| error.to_string())?;
                 moved = true;
