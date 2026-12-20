@@ -509,17 +509,20 @@ export function placeOrder(input: PlaceOrderArgs): Order {
   orders.unshift(order);
   publishOrder("OrderPlaced", order);
 
+  const requireMargin = (price: number) => {
+    const required = marginFor(symbol.name, qty, price);
+    if (required <= account.freeMargin) return;
+    order.status = "REJECTED";
+    order.updatedAt = new Date().toISOString();
+    publishOrder("OrderRejected", order);
+    throw new EngineError(
+      "INSUFFICIENT_MARGIN",
+      `Order needs ${required.toFixed(2)} margin, only ${account.freeMargin.toFixed(2)} free`,
+    );
+  };
+
   if (orderType === "MARKET") {
-    const required = marginFor(symbol.name, qty, market);
-    if (required > account.freeMargin) {
-      order.status = "REJECTED";
-      order.updatedAt = new Date().toISOString();
-      publishOrder("OrderRejected", order);
-      throw new EngineError(
-        "INSUFFICIENT_MARGIN",
-        `Order needs ${required.toFixed(2)} margin, only ${account.freeMargin.toFixed(2)} free`,
-      );
-    }
+    requireMargin(market);
     fillOrder(order, market);
     settle();
     return { ...order };
@@ -530,6 +533,7 @@ export function placeOrder(input: PlaceOrderArgs): Order {
   if (limit != null && (side === "BUY" ? market <= limit : market >= limit)) {
     // Marketable on arrival — fill straight away at the better of the two.
     const fillPrice = side === "BUY" ? Math.min(market, limit) : Math.max(market, limit);
+    requireMargin(fillPrice);
     fillOrder(order, fillPrice);
     settle();
   }
@@ -546,18 +550,24 @@ export function modifyOrder(orderId: string, mods: OrderModifications): Order {
   const symbol = requireSymbol(order.symbolName);
   const market = lastPrice.get(order.symbolName) ?? order.price ?? order.stopPrice ?? 0;
 
-  if (mods.quantity !== undefined) order.quantity = requireQuantity(mods.quantity);
+  const quantity = mods.quantity !== undefined ? requireQuantity(mods.quantity) : order.quantity;
+  let price = order.price;
   if (mods.price !== undefined && order.type === "LIMIT") {
-    order.price = toTick(requirePrice(mods.price, "Limit price"), symbol.tickSize);
+    price = toTick(requirePrice(mods.price, "Limit price"), symbol.tickSize);
   }
+  let stopPrice = order.stopPrice;
   if (mods.stopPrice !== undefined && order.type === "STOP") {
-    order.stopPrice = toTick(requirePrice(mods.stopPrice, "Stop price"), symbol.tickSize);
+    stopPrice = toTick(requirePrice(mods.stopPrice, "Stop price"), symbol.tickSize);
   }
 
-  const reference = order.price ?? order.stopPrice ?? market;
+  const reference = price ?? stopPrice ?? market;
   const takeProfit = mods.takeProfit !== undefined ? mods.takeProfit : order.takeProfit;
   const stopLoss = mods.stopLoss !== undefined ? mods.stopLoss : order.stopLoss;
   validateProtection(order.side, reference, takeProfit, stopLoss);
+
+  order.quantity = quantity;
+  order.price = price;
+  order.stopPrice = stopPrice;
   order.takeProfit = takeProfit;
   order.stopLoss = stopLoss;
 
@@ -627,6 +637,10 @@ function fillTriggered(symbolName: string, price: number): boolean {
           : Math.max(price, order.price)
         : price;
     fillOrder(order, fillPrice);
+    // Reserve the new position's margin before checking the next order on
+    // this same tick; otherwise two orders each pass against the old free
+    // margin and the account ends up over-levered.
+    recomputeEquity();
     filledAny = true;
   }
   return filledAny;
