@@ -1445,6 +1445,30 @@ mod tests {
     }
 
     #[test]
+    fn the_indicator_cache_is_bounded_and_evicts_the_oldest_key() {
+        let cache = IndicatorCache::default();
+        let total = 40u32;
+        for index in 0..total {
+            let key = IndicatorCache::key("sma", &index.to_string(), "EURUSD", 1, 2);
+            cache.get_or_compute(key, || {
+                vec![CachedSeries {
+                    name: "sma".into(),
+                    values: vec![index as f64],
+                }]
+            });
+        }
+        assert!(
+            cache.len() <= 32,
+            "cache grew to {} entries",
+            cache.len()
+        );
+        let oldest = IndicatorCache::key("sma", "0", "EURUSD", 1, 2);
+        let newest = IndicatorCache::key("sma", "39", "EURUSD", 1, 2);
+        assert!(cache.get(&oldest).is_none(), "oldest entry should be evicted");
+        assert!(cache.get(&newest).is_some(), "newest entry should remain");
+    }
+
+    #[test]
     fn the_cache_computes_once_per_key() {
         let cache = IndicatorCache::default();
         let key = IndicatorCache::key("ema", "20", "EURUSD", 1, 2);
