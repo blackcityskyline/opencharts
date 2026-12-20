@@ -3522,6 +3522,23 @@ This section measures it, changes the rules, then reviews the written code modul
   sign-in as another user the first screen shows the previous user's cached layouts; key the cache by user id and clear it on
   sign-out. Red test for each in its own commit; reviewer (read-only, not the author) on (2). — `fix: window true range, per-user labs, per-user settings cache`
 
+- [ ] **70.30** Shrink 1, duplicated test setup (baseline finding 2 of `docs/spikes/shrink-baseline.md`: 2 410 duplicated lines
+  with tests, 359 without; the three order-route test files share a 73-line and a 59-line block). One shared test helper module
+  per crate for the repeated setup (app, accounts, tokens, fake venue), every duplicated block of 8 lines or more that `jscpd`
+  reports in `tests/` replaced by it. Accepted only when **tests net lines are below zero** and the count of tests and
+  assertions is not lower (the report prints both before and after); no assertion removed or weakened. Report: lines before and
+  after, `jscpd` duplicated lines before and after. — `refactor(tests): shared setup instead of copies`
+- [ ] **70.31** Shrink 2, one venue parser for `binance.rs` and `bybit.rs` (baseline finding 4: three shared blocks of 23 to 30
+  lines, both near 1 000 lines). Move what is the same into one module, keep what differs per venue; the existing tests of both
+  stay and pass unchanged. Accepted only when **production net lines are below zero** and `jscpd` duplicated lines between the
+  two files fall. Reviewer (read-only, not the author) answers in writing: could this be done with less code. —
+  `refactor(ocd): one venue parser`
+- [ ] **70.32** Shrink 3, `openapi.rs::protected_routes` (baseline finding 3: one function of 1 219 lines). Turn the route
+  admission table into data read by one loop, with a test of the table's shape (every route has a method, a path, an access
+  class and a capability row; no duplicate path and method). Accepted only when **production net lines are below zero**, the
+  OpenAPI output of a fixed request is byte-identical before and after (a golden test), and no route changes access class.
+  Reviewer on the access classes. — `refactor(ocd): route table as data`
+
 ## 71. Bug intake through GitHub issues (owner's decision, 2026-12-17)
 
 Issues are for **bugs found in use and in the test round**. Planned work stays in this roadmap. Nothing here lets one agent
