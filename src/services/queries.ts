@@ -291,7 +291,7 @@ export function useUpdateJournalEntry() {
       rating?: number;
       tags?: string[];
       notes?: string;
-    }) => api.updateJournalEntry(id, data),
+    }) => api.updateJournalEntry(id, data, accountId),
     onSuccess: (_d, vars) => qc.invalidateQueries({ queryKey: ["journal", vars.accountId] }),
   });
 }
@@ -299,7 +299,8 @@ export function useUpdateJournalEntry() {
 export function useDeleteJournalEntry() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ id }: { id: string; accountId: string }) => api.deleteJournalEntry(id),
+    mutationFn: ({ id, accountId }: { id: string; accountId: string }) =>
+      api.deleteJournalEntry(id, accountId),
     onSuccess: (_d, vars) => qc.invalidateQueries({ queryKey: ["journal", vars.accountId] }),
   });
 }

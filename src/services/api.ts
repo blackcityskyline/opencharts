@@ -76,9 +76,21 @@ async function writeJSON(key: string, value: unknown): Promise<void> {
   try {
     await storage.set(key, JSON.stringify(value));
   } catch {
-    // A full or unavailable store must not break the interaction that
-    // triggered the write; the value simply does not persist.
+    // Callers that report success (journal entries) must not lie about a
+    // failed write; drawings catch this and keep their local copy.
+    throw new ApiError("Could not save data to storage", 500, "STORAGE_WRITE_FAILED");
   }
+}
+
+/** Journal read-modify-writes share one key; serialize them so concurrent saves do not drop entries. */
+let journalChain: Promise<void> = Promise.resolve();
+function journalSerial<T>(run: () => Promise<T>): Promise<T> {
+  const result = journalChain.then(run, run);
+  journalChain = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  return result;
 }
 
 const DRAW_KEY = (symbol: string) => `oc_drawings_${symbol}`;
@@ -282,8 +294,8 @@ export const api = {
   getMyAccounts: async (): Promise<Account[]> => trading().getAccounts(),
   getAccountMetrics: async (accountId: string): Promise<AccountMetricsResponse> => {
     const accounts = await trading().getAccounts();
-    const account = accounts.find((a) => a.id === accountId) ?? accounts[0];
-    if (!account) throw new ApiError("No trading account available", 404, "NO_ACCOUNT");
+    const account = accounts.find((a) => a.id === accountId);
+    if (!account) throw new ApiError("Account not found", 404, "ACCOUNT_NOT_FOUND");
     return metricsFrom(account);
   },
 
@@ -328,71 +340,81 @@ export const api = {
   getJournalEntries: async (
     accountId: string,
     opts?: { limit?: number; symbol?: string },
-  ): Promise<JournalEntriesResponse> => {
-    const all = await readJSON<JournalEntry[]>(JOURNAL_KEY, []);
-    let entries = (Array.isArray(all) ? all : []).filter((e) => e.accountId === accountId);
-    if (opts?.symbol) entries = entries.filter((e) => e.symbolName === opts.symbol);
-    const total = entries.length;
-    if (opts?.limit != null && opts.limit > 0) entries = entries.slice(0, opts.limit);
-    return { entries, total };
-  },
-  createJournalEntry: async (data: CreateJournalEntryInput): Promise<JournalEntry> => {
-    const entry: JournalEntry = {
-      id: uid(),
-      accountId: data.accountId,
-      positionId: data.positionId ?? null,
-      symbolName: data.symbolName ?? null,
-      side: data.side ?? null,
-      entryPrice: data.entryPrice ?? null,
-      exitPrice: data.exitPrice ?? null,
-      pnl: data.pnl ?? null,
-      emotion: data.emotion ?? null,
-      setupType: null,
-      rating: data.rating ?? null,
-      tags: data.tags ?? [],
-      notes: data.notes ?? "",
-      createdAt: new Date().toISOString(),
-    };
-    const all = await readJSON<JournalEntry[]>(JOURNAL_KEY, []);
-    await writeJSON(JOURNAL_KEY, [entry, ...(Array.isArray(all) ? all : [])]);
-    return entry;
-  },
+  ): Promise<JournalEntriesResponse> =>
+    journalSerial(async () => {
+      const all = await readJSON<JournalEntry[]>(JOURNAL_KEY, []);
+      let entries = (Array.isArray(all) ? all : []).filter((e) => e.accountId === accountId);
+      if (opts?.symbol) entries = entries.filter((e) => e.symbolName === opts.symbol);
+      const total = entries.length;
+      if (opts?.limit != null && opts.limit > 0) entries = entries.slice(0, opts.limit);
+      return { entries, total };
+    }),
+  createJournalEntry: async (data: CreateJournalEntryInput): Promise<JournalEntry> =>
+    journalSerial(async () => {
+      const entry: JournalEntry = {
+        id: uid(),
+        accountId: data.accountId,
+        positionId: data.positionId ?? null,
+        symbolName: data.symbolName ?? null,
+        side: data.side ?? null,
+        entryPrice: data.entryPrice ?? null,
+        exitPrice: data.exitPrice ?? null,
+        pnl: data.pnl ?? null,
+        emotion: data.emotion ?? null,
+        setupType: null,
+        rating: data.rating ?? null,
+        tags: data.tags ?? [],
+        notes: data.notes ?? "",
+        createdAt: new Date().toISOString(),
+      };
+      const all = await readJSON<JournalEntry[]>(JOURNAL_KEY, []);
+      await writeJSON(JOURNAL_KEY, [entry, ...(Array.isArray(all) ? all : [])]);
+      return entry;
+    }),
   updateJournalEntry: async (
     id: string,
     data: UpdateJournalEntryInput,
-  ): Promise<JournalEntry | null> => {
-    const all = await readJSON<JournalEntry[]>(JOURNAL_KEY, []);
-    const list = Array.isArray(all) ? [...all] : [];
-    const idx = list.findIndex((e) => e.id === id);
-    if (idx < 0) return null;
-    const updated: JournalEntry = {
-      ...list[idx]!,
-      ...(data.emotion !== undefined ? { emotion: data.emotion } : {}),
-      ...(data.rating !== undefined ? { rating: data.rating } : {}),
-      ...(data.tags !== undefined ? { tags: data.tags } : {}),
-      ...(data.notes !== undefined ? { notes: data.notes } : {}),
-    };
-    list[idx] = updated;
-    await writeJSON(JOURNAL_KEY, list);
-    return updated;
-  },
-  deleteJournalEntry: async (id: string) => {
-    const all = await readJSON<JournalEntry[]>(JOURNAL_KEY, []);
-    const list = Array.isArray(all) ? all : [];
-    await writeJSON(
-      JOURNAL_KEY,
-      list.filter((e) => e.id !== id),
-    );
-    return { success: true };
-  },
+    accountId?: string,
+  ): Promise<JournalEntry | null> =>
+    journalSerial(async () => {
+      const all = await readJSON<JournalEntry[]>(JOURNAL_KEY, []);
+      const list = Array.isArray(all) ? [...all] : [];
+      const idx = list.findIndex((e) => e.id === id);
+      if (idx < 0) return null;
+      if (accountId !== undefined && list[idx]?.accountId !== accountId) return null;
+      const updated: JournalEntry = {
+        ...list[idx]!,
+        ...(data.emotion !== undefined ? { emotion: data.emotion } : {}),
+        ...(data.rating !== undefined ? { rating: data.rating } : {}),
+        ...(data.tags !== undefined ? { tags: data.tags } : {}),
+        ...(data.notes !== undefined ? { notes: data.notes } : {}),
+      };
+      list[idx] = updated;
+      await writeJSON(JOURNAL_KEY, list);
+      return updated;
+    }),
+  deleteJournalEntry: async (id: string, accountId?: string) =>
+    journalSerial(async () => {
+      const all = await readJSON<JournalEntry[]>(JOURNAL_KEY, []);
+      const list = Array.isArray(all) ? all : [];
+      const target = list.find((e) => e.id === id);
+      if (!target || (accountId !== undefined && target.accountId !== accountId)) {
+        return { success: false };
+      }
+      await writeJSON(
+        JOURNAL_KEY,
+        list.filter((e) => e.id !== id),
+      );
+      return { success: true };
+    }),
 
   // ── Session replay ──
   // Built on top of `marketData.getCandles`, so replay works against any
   // adapter rather than needing one of its own.
-  replayGetSession: (_accountId: string, sessionDate: string, symbol?: string) =>
-    replay.getSession(sessionDate, symbol),
-  replayStart: (_accountId: string, sessionDate: string, speed = 1, symbol?: string) =>
-    replay.start(sessionDate, speed, symbol),
+  replayGetSession: (accountId: string, sessionDate: string, symbol?: string) =>
+    replay.getSession(sessionDate, symbol, accountId),
+  replayStart: (accountId: string, sessionDate: string, speed = 1, symbol?: string) =>
+    replay.start(sessionDate, speed, symbol, accountId),
   replayPause: (_accountId: string, _sessionDate: string) => {
     replay.pause();
     return Promise.resolve({ success: true });

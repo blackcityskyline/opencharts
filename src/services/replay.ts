@@ -42,6 +42,8 @@ type SessionState = {
   speed: number;
   cursorTimestamp: number | null;
   sessionDate: string;
+  symbol: string;
+  accountId?: string;
 };
 
 let session: SessionState | null = null;
@@ -68,6 +70,20 @@ function dayBounds(sessionDate: string): { startMs: number; endMs: number } {
   return { startMs, endMs: startMs + 24 * 60 * 60 * 1000 };
 }
 
+function sameSession(
+  state: SessionState | null,
+  sessionDate: string,
+  symbol: string,
+  accountId?: string,
+): state is SessionState {
+  return (
+    state != null &&
+    state.sessionDate === sessionDate &&
+    state.symbol === symbol &&
+    state.accountId === accountId
+  );
+}
+
 export async function getSession(
   sessionDate: string,
   symbol: string = DEFAULT_SYMBOL,
@@ -75,6 +91,9 @@ export async function getSession(
 ): Promise<ReplaySessionPayload> {
   const adapter = getAdapter();
   const { startMs, endMs } = dayBounds(sessionDate);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) {
+    throw new Error("Invalid session date");
+  }
 
   const bars = await adapter.marketData.getCandles({
     symbol,
@@ -124,13 +143,14 @@ export async function getSession(
     }
   }
 
+  const active = sameSession(session, sessionDate, symbol, accountId) ? session : null;
   return {
     replaySession: {
-      id: session?.id ?? uid(),
-      status: session?.status ?? "IDLE",
-      speed: session?.speed ?? 1,
+      id: active?.id ?? uid(),
+      status: active?.status ?? "IDLE",
+      speed: active?.speed ?? 1,
       cursorTimestamp:
-        session?.cursorTimestamp != null ? new Date(session.cursorTimestamp).toISOString() : null,
+        active?.cursorTimestamp != null ? new Date(active.cursorTimestamp).toISOString() : null,
       sessionDate,
     },
     tickBuffer,
@@ -149,6 +169,7 @@ export async function start(
   symbol: string = DEFAULT_SYMBOL,
   accountId?: string,
 ): Promise<{ speed: number; seed: null }> {
+  if (!Number.isFinite(speed) || speed <= 0) throw new Error("Invalid replay speed");
   const payload = await getSession(sessionDate, symbol, accountId);
   const buffer = payload.tickBuffer;
   // Always leave at least one bar after the cursor; on a session with fewer
@@ -156,7 +177,15 @@ export async function start(
   const first =
     buffer.length > 0 ? (buffer[Math.max(0, Math.min(WARMUP_BARS, buffer.length - 2))]?.t ?? null) : null;
 
-  session = { id: uid(), status: "PLAYING", speed, cursorTimestamp: first, sessionDate };
+  session = {
+    id: uid(),
+    status: "PLAYING",
+    speed,
+    cursorTimestamp: first,
+    sessionDate,
+    symbol,
+    accountId,
+  };
   emit("started", { speed, ...(first != null ? { cursorTimestamp: first } : {}) });
   return { speed, seed: null };
 }
@@ -180,6 +209,7 @@ export function stop(): void {
 }
 
 export function setSpeed(speed: number): { speed: number } {
+  if (!Number.isFinite(speed) || speed <= 0) throw new Error("Invalid replay speed");
   if (session) session.speed = speed;
   emit("speed", { speed });
   return { speed };
@@ -187,7 +217,8 @@ export function setSpeed(speed: number): { speed: number } {
 
 export function seek(timestamp: string | number): { cursorTimestamp: string } {
   const ms = typeof timestamp === "number" ? timestamp : Date.parse(timestamp);
-  if (session && Number.isFinite(ms)) session.cursorTimestamp = ms;
+  if (!Number.isFinite(ms)) throw new Error("Invalid replay timestamp");
+  if (session) session.cursorTimestamp = ms;
   emit("seek", { cursorTimestamp: ms });
   return { cursorTimestamp: new Date(ms).toISOString() };
 }
