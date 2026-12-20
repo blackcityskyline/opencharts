@@ -157,28 +157,28 @@ impl ResourceHub {
         let _ = self.events.send(event);
     }
 
-    pub(crate) fn subscribe(&self, token_id: &str, uri: &str) {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, HashSet<String>>> {
         self.subscriptions
             .lock()
-            .expect("resource subscriptions lock")
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    pub(crate) fn subscribe(&self, token_id: &str, uri: &str) {
+        self.lock()
             .entry(token_id.to_owned())
             .or_default()
             .insert(uri.to_owned());
     }
 
     pub(crate) fn unsubscribe(&self, token_id: &str, uri: &str) {
-        self.subscriptions
-            .lock()
-            .expect("resource subscriptions lock")
+        self.lock()
             .entry(token_id.to_owned())
             .or_default()
             .remove(uri);
     }
 
     pub fn is_subscribed(&self, token_id: &str, uri: &str) -> bool {
-        self.subscriptions
-            .lock()
-            .expect("resource subscriptions lock")
+        self.lock()
             .get(token_id)
             .is_some_and(|uris| uris.contains(uri))
     }
@@ -186,9 +186,7 @@ impl ResourceHub {
     /// Whether this token subscribed to anything at all: `list_changed` goes
     /// to every listening client, not only one that named a URI.
     pub fn has_any(&self, token_id: &str) -> bool {
-        self.subscriptions
-            .lock()
-            .expect("resource subscriptions lock")
+        self.lock()
             .get(token_id)
             .is_some_and(|uris| !uris.is_empty())
     }
@@ -259,6 +257,8 @@ fn target_of(uri: &str) -> Option<Target> {
 /// An id is one path segment of printable characters.
 pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty()
+        && id != "."
+        && id != ".."
         && id.len() <= 128
         && id
             .bytes()
@@ -451,13 +451,17 @@ pub(crate) async fn list(state: &AppState, token: &TokenRow) -> Result<Value, Va
                 (false, true) => format!("(account_id IN ({marks}) OR account_id IS NULL)"),
                 (false, false) => format!("account_id IN ({marks})"),
             };
+            let owner_id = crate::users::resolve_owner_id(&state.pool).await;
+            let effective = token.user_id.or(owner_id);
             let sql = format!(
-                "SELECT id, symbol FROM trades WHERE {filter}                  ORDER BY opened_at DESC, id DESC LIMIT 50"
+                "SELECT id, symbol FROM trades WHERE {filter} \
+                 AND COALESCE(user_id, ?) IS ? ORDER BY opened_at DESC, id DESC LIMIT 50"
             );
             let mut query = sqlx::query_as(&sql);
             for id in &ids {
                 query = query.bind(id);
             }
+            query = query.bind(owner_id).bind(effective);
             query.fetch_all(state.reader()).await.map_err(internal)?
         };
         for (id, symbol) in trades {
@@ -469,9 +473,11 @@ pub(crate) async fn list(state: &AppState, token: &TokenRow) -> Result<Value, Va
             }));
         }
         let labs: Vec<(String, String)> = sqlx::query_as(
-            "SELECT id, label FROM accounts WHERE lab_owner = ? ORDER BY created_at, id",
+            "SELECT id, label FROM accounts WHERE lab_owner = ? AND user_id IS ? \
+             ORDER BY created_at, id",
         )
         .bind(&token.id)
+        .bind(token.user_id)
         .fetch_all(state.reader())
         .await
         .map_err(internal)?;
@@ -555,10 +561,9 @@ async fn trade_visible(state: &AppState, token: &TokenRow, id: &str) -> Result<(
             .fetch_optional(state.reader())
             .await
             .map_err(ApiError::internal)?;
+    let owner_id = crate::users::resolve_owner_id(&state.pool).await;
     let account = match row {
-        Some((account, user_id))
-            if user_id.is_none() || token.user_id.is_none() || user_id == token.user_id =>
-        {
+        Some((account, user_id)) if user_id.or(owner_id) == token.user_id.or(owner_id) => {
             Some(account)
         }
         Some(_) => None,

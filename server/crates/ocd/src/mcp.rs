@@ -308,6 +308,132 @@ async fn tools_list(state: &AppState, token: &TokenRow) -> Result<Value, Value> 
     Ok(json!({ "tools": listed }))
 }
 
+/// Validate tool arguments against the JSON Schema advertised by `tools/list`.
+/// The schemas are the small subset used in `capabilities.rs`; null is treated
+/// as an omitted optional value so existing callers that send null still work.
+fn validate_schema(schema: &Value, value: &Value, path: &str) -> Result<(), String> {
+    if value.is_null() {
+        return Ok(());
+    }
+    if let Some(kind) = schema.get("type").and_then(Value::as_str) {
+        match kind {
+            "object" => {
+                let Some(object) = value.as_object() else {
+                    return Err(format!("`{path}` must be an object"));
+                };
+                if let Some(required) = schema.get("required").and_then(Value::as_array) {
+                    for key in required.iter().filter_map(Value::as_str) {
+                        if !object.contains_key(key) {
+                            return Err(format!("`{key}` is required"));
+                        }
+                    }
+                }
+                if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
+                    for (key, property) in properties {
+                        if let Some(item) = object.get(key) {
+                            if !item.is_null() {
+                                validate_schema(property, item, key)?;
+                            }
+                        }
+                    }
+                    if schema.get("additionalProperties") == Some(&Value::Bool(false)) {
+                        for key in object.keys() {
+                            if !properties.contains_key(key) {
+                                return Err(format!("unknown argument `{key}`"));
+                            }
+                        }
+                    }
+                } else if schema.get("additionalProperties") == Some(&Value::Bool(false))
+                    && !object.is_empty()
+                {
+                    return Err(format!("`{path}` takes no arguments"));
+                }
+            }
+            "array" => {
+                let Some(array) = value.as_array() else {
+                    return Err(format!("`{path}` must be an array"));
+                };
+                if let Some(min) = schema.get("minItems").and_then(Value::as_u64) {
+                    if (array.len() as u64) < min {
+                        return Err(format!("`{path}` needs at least {min} items"));
+                    }
+                }
+                if let Some(max) = schema.get("maxItems").and_then(Value::as_u64) {
+                    if (array.len() as u64) > max {
+                        return Err(format!("`{path}` allows at most {max} items"));
+                    }
+                }
+                if let Some(items) = schema.get("items") {
+                    for item in array {
+                        if !item.is_null() {
+                            validate_schema(items, item, path)?;
+                        }
+                    }
+                }
+            }
+            "string" => {
+                let Some(text) = value.as_str() else {
+                    return Err(format!("`{path}` must be a string"));
+                };
+                if let Some(min) = schema.get("minLength").and_then(Value::as_u64) {
+                    if (text.chars().count() as u64) < min {
+                        return Err(format!("`{path}` is too short"));
+                    }
+                }
+                if let Some(max) = schema.get("maxLength").and_then(Value::as_u64) {
+                    if (text.chars().count() as u64) > max {
+                        return Err(format!("`{path}` is too long"));
+                    }
+                }
+            }
+            "number" => {
+                if !value.is_number() {
+                    return Err(format!("`{path}` must be a number"));
+                }
+            }
+            "integer" => {
+                if !(value.is_i64() || value.is_u64()) {
+                    return Err(format!("`{path}` must be an integer"));
+                }
+            }
+            "boolean" => {
+                if !value.is_boolean() {
+                    return Err(format!("`{path}` must be a boolean"));
+                }
+            }
+            "null" => {}
+            _ => {}
+        }
+    }
+    if let Some(options) = schema.get("enum").and_then(Value::as_array) {
+        if !options.contains(value) {
+            let allowed = options
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!(
+                "unknown {path} {value}; expected one of {allowed}"
+            ));
+        }
+    }
+    if let Some(options) = schema.get("anyOf").and_then(Value::as_array) {
+        if !options.iter().any(|option| validate_schema(option, value, path).is_ok()) {
+            return Err(format!("`{path}` does not match any allowed shape"));
+        }
+    }
+    if let Some(options) = schema.get("oneOf").and_then(Value::as_array) {
+        let matches = options
+            .iter()
+            .filter(|option| validate_schema(option, value, path).is_ok())
+            .count();
+        if matches != 1 {
+            return Err(format!("`{path}` must match exactly one allowed shape"));
+        }
+    }
+    Ok(())
+}
+
 async fn call_tool(state: &AppState, token: &TokenRow, params: &Value) -> Result<Value, Value> {
     let Some(name) = params.get("name").and_then(Value::as_str) else {
         return Err(rpc_error(-32602, "`params.name` is required".to_owned()));
@@ -333,7 +459,10 @@ async fn call_tool(state: &AppState, token: &TokenRow, params: &Value) -> Result
         return Ok(crate::agents::refuse(state, token, name, &args, &error).await);
     }
 
-    let outcome = execute(state, token, name, &args, tool.max_output_bytes).await;
+    let outcome = match validate_schema(&(tool.input_schema)(), &args, "arguments") {
+        Ok(()) => execute(state, token, name, &args, tool.max_output_bytes).await,
+        Err(problem) => Err(bad(format!("invalid arguments: {problem}"))),
+    };
     let result = match outcome {
         Ok(reply) => reply,
         Err(error) => {
@@ -1068,7 +1197,8 @@ async fn attachment_get(
             "no such attachment",
         ));
     };
-    if owner != token.user_id {
+    let owner_id = crate::users::resolve_owner_id(&state.pool).await;
+    if owner.or(owner_id) != token.user_id.or(owner_id) {
         return Err(ApiError::new(
             StatusCode::NOT_FOUND,
             "not_found",
@@ -1150,13 +1280,16 @@ async fn armed_alerts_for(
     symbol: Option<&str>,
 ) -> Result<Value, ApiError> {
     // 69.3: only the caller's drawings — another user's armed lines never list.
+    // A legacy token with no user_id is the owner, not a global reader.
+    let owner_id = crate::users::resolve_owner_id(&state.pool).await;
+    let effective = user_id.or(owner_id);
     let rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT key, value FROM kv \
-         WHERE key LIKE ? AND deleted = 0 AND (? IS NULL OR user_id = ?) ORDER BY key",
+         WHERE key LIKE ? AND deleted = 0 AND COALESCE(user_id, ?) IS ? ORDER BY key",
     )
     .bind(format!("{DRAWINGS}%"))
-    .bind(user_id)
-    .bind(user_id)
+    .bind(owner_id)
+    .bind(effective)
     .fetch_all(&state.pool)
     .await
     .map_err(ApiError::internal)?;
@@ -1544,6 +1677,9 @@ pub(crate) fn order_propose_schema() -> Value {
             "note".to_owned(),
             json!({ "type": "string", "description": "Why this trade; shown to the owner" }),
         );
+    }
+    if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
+        required.retain(|key| key != "idempotencyKey");
     }
     schema
 }
