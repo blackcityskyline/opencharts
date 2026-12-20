@@ -85,6 +85,10 @@ export class TaSet implements TaRegistry {
     this.instances.push(instance);
   }
 
+  clear(): void {
+    this.instances.length = 0;
+  }
+
   checkpoint(): void {
     for (const instance of this.instances) instance.checkpoint();
   }

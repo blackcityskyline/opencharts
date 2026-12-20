@@ -575,13 +575,18 @@ export class Runner {
     this.timeframe = options.timeframe ?? "";
     this.tickSize = options.tickSize ?? 0;
     this.ta = createTa(this.taSet);
+    this.initSetup();
+  }
+
+  private initSetup(): void {
     // setup draws and reads inputs; give it the full-run budget.
     this.fuel = this.limits.fuel;
     this.deadline = Date.now() + this.limits.runMs;
+    this.setupState = {};
     try {
       this.setupState = this.runSetup() ?? {};
     } catch (error) {
-      this.fail("runtime", error, undefined);
+      this.fail(error instanceof LimitError ? "limit" : "runtime", error, undefined);
     }
     // What setup created is permanent, not the forming bar's to undo.
     this.frameUndo = [];
@@ -602,9 +607,13 @@ export class Runner {
     if (this.failed) return this.snapshot();
     if (candles.length > this.limits.maxBars) {
       this.reset();
+      if (this.failed) return this.snapshot();
       candles = candles.slice(-this.limits.maxBars);
     }
-    if (candles.length < this.committed) this.reset();
+    if (candles.length < this.committed) {
+      this.reset();
+      if (this.failed) return this.snapshot();
+    }
     this.alerts = [];
 
     const closedTarget = forming ? Math.max(0, candles.length - 1) : candles.length;
@@ -644,6 +653,9 @@ export class Runner {
 
   private reset(): void {
     for (const series of Object.values(this.series)) series.truncate(0);
+    this.taSet.clear();
+    this.htfs.length = 0;
+    this.vars.length = 0;
     this.committed = 0;
     this.formingOpen = false;
     this.committedPlots.clear();
@@ -651,6 +663,26 @@ export class Runner {
     this.alerts = [];
     this.framePlots.clear();
     this.frameLogs = [];
+    this.closeQueue.clear();
+    this.alerted.clear();
+    this.alertBar = -1;
+    this.hlines = [];
+    this.hlineKeys.clear();
+    this.markers = [];
+    this.boxes = [];
+    this.lines = [];
+    this.labels = [];
+    this.backgrounds.clear();
+    this.warnings = [];
+    this.frameUndo = [];
+    this.previousBaseTime = Number.NaN;
+    this.barSpan = 0;
+    this.currentTime = Number.NaN;
+    this.runningIndex = 0;
+    this.runningForming = false;
+    this.failed = false;
+    this.error = undefined;
+    this.initSetup();
   }
 
   private tryStartBar(bar: Candle, closed: boolean, index: number): boolean {
