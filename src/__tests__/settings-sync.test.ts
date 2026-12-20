@@ -399,6 +399,8 @@ describe("settings sync (69.5)", () => {
     expect(sync.cached("layouts")).toBeUndefined();
     expect(storage.getItem("oc_settings_cache_v1:1")).toBeNull();
     expect(storage.getItem("oc_settings_base_v1:1")).toBeNull();
+    expect(storage.getItem("oc_chart_layouts")).toBeNull();
+    expect(storage.getItem("oc_settings_imported_v1")).toBeNull();
   });
 
   it("coalesces a burst of saves into one write", async () => {

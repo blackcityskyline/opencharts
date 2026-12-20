@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { settingsSync } from "@/lib/settings-sync";
-import { beginSession, sessionExpired } from "@/ocd/session";
+import { beginSession, sessionExpired, clearUserLocalData } from "@/ocd/session";
+import { keyForId, registerCommand, setKey, unregisterCommand } from "@/lib/commands";
 
 const USER_KEYS = [
   "oc_indicators",
@@ -52,5 +53,27 @@ describe("ocd session user data isolation", () => {
     localStorage.setItem("oc_indicators", "user-two");
     beginSession(2);
     expect(localStorage.getItem("oc_indicators")).toBe("user-two");
+  });
+
+  it("drops in-memory hotkey remaps and legacy sync markers on sign-out", () => {
+    const id = "test.session.hotkey";
+    registerCommand({ id, title: "Session test", run: () => {}, defaultKey: "ctrl+alt+shift+f12" });
+    try {
+      expect(setKey(id, "ctrl+alt+shift+f11")).toBe(true);
+      expect(keyForId(id)).toBe("ctrl+alt+shift+f11");
+      beginSession(1);
+      localStorage.setItem("oc_chart_layouts", "old-user-value");
+      localStorage.setItem("oc_settings_imported_v1", "1");
+
+      sessionExpired();
+
+      expect(keyForId(id)).toBe("ctrl+alt+shift+f12");
+      expect(localStorage.getItem("oc_chart_layouts")).toBeNull();
+      expect(localStorage.getItem("oc_commands_keymap")).toBeNull();
+      expect(localStorage.getItem("oc_settings_imported_v1")).toBeNull();
+      expect(clearUserLocalData).toBeTypeOf("function");
+    } finally {
+      unregisterCommand(id);
+    }
   });
 });
