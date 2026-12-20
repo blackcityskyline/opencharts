@@ -166,6 +166,9 @@ pub struct Signals {
     done: AtomicU32,
     total: AtomicU32,
     cancel: AtomicBool,
+    /// Test hook: pause a run at a progress tick until the test cancels it.
+    #[cfg(test)]
+    progress_hook: Mutex<Option<Box<dyn Fn(u32, u32) + Send>>>,
 }
 
 impl Signals {
@@ -180,6 +183,15 @@ impl Signals {
     fn tick(&self, done: u32, total: u32) {
         self.done.store(done, Ordering::Relaxed);
         self.total.store(total, Ordering::Relaxed);
+        #[cfg(test)]
+        if let Some(hook) = self
+            .progress_hook
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .as_ref()
+        {
+            hook(done, total);
+        }
     }
 }
 
@@ -1058,31 +1070,47 @@ mod tests {
 
     #[test]
     fn a_cancel_lands_inside_the_run_and_keeps_the_report() {
-        // Long enough that the watcher thread is scheduled under a loaded test
-        // run: with 4 000 steps the whole run could finish before it woke, and
-        // the failure then looks like a cancel bug.
         let job = request(20_000, OPEN_ONCE);
         let signals = Arc::new(Signals::default());
-        // Cancel as soon as the host reports progress: a running job must stop
-        // inside the chunk, not after the last step.
-        let watcher = {
+        // Pause the run at the first progress tick after the start, then
+        // cancel: the host must stop inside the run, without a scheduling race.
+        let (seen_tx, seen_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel();
+        let paused = Arc::new(AtomicBool::new(false));
+        {
+            let mut hook = signals
+                .progress_hook
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            let paused = paused.clone();
+            *hook = Some(Box::new(move |done, _| {
+                // The host reports the final count once more after cancelling,
+                // so pause on the first tick at the boundary only.
+                if done == PROGRESS_EVERY && !paused.swap(true, Ordering::Relaxed) {
+                    seen_tx.send(()).expect("test is waiting");
+                    go_rx.recv().expect("test releases the run");
+                }
+            }));
+        }
+        let worker = {
             let signals = signals.clone();
             std::thread::spawn(move || {
-                while signals.done() == 0 {
-                    std::thread::yield_now();
-                }
-                signals.cancel();
+                evaluate(
+                    &job,
+                    20_000,
+                    signals,
+                    &IndicatorCache::default(),
+                    DEFAULT_MEMORY_CAP,
+                )
             })
         };
-        let (report, cancelled) = evaluate(
-            &job,
-            20_000,
-            signals.clone(),
-            &IndicatorCache::default(),
-            DEFAULT_MEMORY_CAP,
-        )
-        .expect("host run");
-        watcher.join().unwrap();
+        seen_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the run reached a progress tick");
+        assert_eq!(signals.done(), PROGRESS_EVERY, "the run is mid-flight");
+        signals.cancel();
+        go_tx.send(()).expect("the run is waiting");
+        let (report, cancelled) = worker.join().expect("worker").expect("host run");
         assert!(cancelled);
         assert_eq!(report["cancelled"], json!(true));
         assert_eq!(
@@ -1093,6 +1121,11 @@ mod tests {
         assert!(
             (signals.done() as usize) < 20_000,
             "cancel must stop before the last step, not after"
+        );
+        assert_eq!(
+            signals.done(),
+            PROGRESS_EVERY,
+            "cancel stops at the progress tick, not after more steps"
         );
         assert!(
             signals.done() > 0,
