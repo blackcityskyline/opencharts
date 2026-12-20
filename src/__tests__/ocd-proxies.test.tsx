@@ -140,6 +140,21 @@ describe("Settings → Proxies", () => {
     await screen.findByText(/type the host/);
   });
 
+  it("rejects a port above 65535 before calling the server", async () => {
+    const server = installServer();
+    render(<ProxiesPanel />);
+    await screen.findByText("No proxy yet.");
+    await userEvent.click(screen.getByRole("button", { name: /Add proxy/ }));
+    await userEvent.type(screen.getByLabelText("Proxy name"), "bad");
+    await userEvent.type(screen.getByLabelText("Proxy host"), "127.0.0.1");
+    await userEvent.clear(screen.getByLabelText("Proxy port"));
+    await userEvent.type(screen.getByLabelText("Proxy port"), "70000");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await screen.findByText(/between 1 and 65535/);
+    expect(server.bodies).toHaveLength(0);
+  });
+
   it("shows the class and time of a failed test", async () => {
     const server = installServer([{ ...EXISTING }]);
     server.report = {
