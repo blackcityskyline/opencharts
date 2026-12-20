@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   DeclarationError,
   Runner,
@@ -112,6 +112,29 @@ describe("limits and errors are values", () => {
     expect(result.ok).toBe(false);
     expect(result.error?.kind).toBe("limit");
     expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  it("reports a time-budget failure before a bar starts and keeps the snapshot", () => {
+    let now = 10_000;
+    const spy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const script: ScriptDeclaration = {
+        id: "test.start-bar-limit",
+        name: "Start bar limit",
+        plots: { v: {} },
+        bar(c) {
+          c.plot("v", c.close.at(0));
+          if (c.i === 0) now += 10_000;
+        },
+      };
+      const result = new Runner(script, { limits: { runMs: 100 } }).run(synthetic(3));
+      expect(result.ok).toBe(false);
+      expect(result.error?.kind).toBe("limit");
+      expect(result.error?.bar).toBe(1);
+      expect(result.plots.v).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("reports the bar of a throwing script", () => {
