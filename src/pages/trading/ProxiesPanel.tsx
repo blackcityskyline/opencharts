@@ -78,7 +78,8 @@ export function ProxiesPanel({
   };
 
   const submit = async () => {
-    if (!Number.isInteger(Number(form.port)) || Number(form.port) <= 0) {
+    const port = Number(form.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
       setError("the port must be a whole number between 1 and 65535");
       return;
     }
