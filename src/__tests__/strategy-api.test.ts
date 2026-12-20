@@ -877,6 +877,19 @@ describe("strategy api (56.5)", () => {
     expect(report.logs).toContain(`1.101:20:${STEPS[1]!.time}`);
   });
 
+  it("reports an unknown declared timeframe instead of throwing", () => {
+    const run = () =>
+      runStrategy(
+        strategy("test.bad-timeframe", `onStep(c) {}`, `timeframes: ["H9"], `),
+        config(),
+      );
+    expect(run).not.toThrow();
+    const report = run();
+    expect(report.ok).toBe(false);
+    expect(report.error?.kind).toBe("compile");
+    expect(report.error?.message).toMatch(/unknown timeframe H9/i);
+  });
+
   it("cancels an intent queued on the last step instead of leaving it working", () => {
     const report = runStrategy(
       strategy(
