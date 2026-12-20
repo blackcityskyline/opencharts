@@ -3354,7 +3354,7 @@ This section measures it, changes the rules, then reviews the written code modul
   — `refactor: sweep batch D`
 - [x] **70.8** Sweep batch E, backtest and research: `backtest.rs`, `experiments.rs`, `robustness.rs`, `stats.rs`, `stats_registry.rs`,
   `pricing.rs`, `oc-core` `stats`, `indicators`, `strategy` parts. By 70.3.
-- [ ] **70.9** Sweep batch F, agent surface: `mcp.rs`, `mcp_prompts.rs`, `mcp_resources.rs`, `openapi.rs`, `ocd-cli`, `journal*.rs`,
+- [x] **70.9** Sweep batch F, agent surface: `mcp.rs`, `mcp_prompts.rs`, `mcp_resources.rs`, `openapi.rs`, `ocd-cli`, `journal*.rs`,
   `backup.rs`, `db.rs`, `config.rs`, `wiring.rs`. By 70.3.
 - [ ] **70.10** Sweep batch G, frontend chart: `src/pages/trading/`, `src/lib/chart-plugins/`, `src/hooks/useChart*`. By 70.3.
 - [ ] **70.11** Sweep batch H, frontend shell: `src/terminal/`, `src/pages/` outside trading, `src/services/`, settings, account,
