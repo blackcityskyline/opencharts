@@ -83,10 +83,10 @@ store instead of a second scientific-notation parser).
 | 25 | `src/__tests__` | weak-test | minor | Additional lifecycle/edge cases remain untested (overlay drag/destroy lifecycle, grid sync commands/drag-end persistence, WatchForm invalid-input variants, CalendarPanel error/empty UI). Existing red tests cover every fixed path; no assertion was weakened or removed. | **kept** — non-blocking |
 | 26 | `utils.ts` / `services/store.tsx` | duplicated | nit | Two scientific-notation decimal parsers existed after the tick-size fix. | **fixed** `b1603c3` |
 
-Counts by kind: data-bug 19 (18 fixed, 1 open with #23), security 4 (3
-fixed, 1 open), resource 1 (fixed), duplicated 1 (fixed), weak-test 2 (both
-kept). By severity: major 12 (all fixed), medium 1 (open), minor 11 (all
-fixed/kept), nit 2 (1 fixed, 1 kept).
+Counts by kind (primary kind per row): data-bug 19 (all fixed), security 3
+(2 fixed, 1 open), resource 1 (fixed), duplicated 1 (fixed), weak-test 2
+(both kept). By severity: major 11 (all fixed), medium 1 (open), minor 12
+(11 fixed, 1 kept), nit 2 (1 fixed, 1 kept).
 
 ## Deliberately kept / open
 
