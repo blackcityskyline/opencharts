@@ -293,6 +293,14 @@ async fn the_account_is_part_of_the_idempotency_key() {
     .execute(&state.pool)
     .await
     .expect("account");
+    sqlx::query(
+        "INSERT INTO accounts (id, label, platform, mode, group_name, tags, policy_note, \
+         created_at, user_id) VALUES ('other', 'Other', 'oanda', 'demo', 'Prop', '[]', '', 1, ?)",
+    )
+    .bind(owner_id)
+    .execute(&state.pool)
+    .await
+    .expect("other account");
 
     for (index, account) in ["acc", "acc", "other"].iter().enumerate() {
         let (status, report) = post(

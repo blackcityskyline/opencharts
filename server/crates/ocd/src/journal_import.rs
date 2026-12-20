@@ -193,9 +193,31 @@ fn parse_side(raw: &str) -> Option<&'static str> {
 }
 
 fn decimal_places(raw: &str) -> u32 {
-    let raw = raw.trim();
-    let fraction = raw.split(['.', ',']).nth(1).unwrap_or_default();
-    fraction.trim_end_matches('0').len() as u32
+    let raw = raw.trim().trim_start_matches(['+', '-']);
+    let (mantissa, exponent) = match raw.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => {
+            let Ok(exponent) = exponent.parse::<i32>() else {
+                return 0;
+            };
+            (mantissa, exponent)
+        }
+        None => (raw, 0),
+    };
+    let fraction = mantissa
+        .split(['.', ','])
+        .nth(1)
+        .unwrap_or_default()
+        .trim_end_matches('0');
+    let places = fraction.len() as i32 - exponent;
+    places.clamp(0, 12) as u32
+}
+
+/// A finite number from a CSV cell; `NaN` and `inf` are not prices or money.
+fn finite(raw: &str) -> Option<f64> {
+    raw.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())
 }
 
 /// A price-only CSV has no symbol spec, so the tick size is the finest
@@ -204,6 +226,10 @@ fn tick_size(entry: &str, exit: &str) -> f64 {
     let places = decimal_places(entry).max(decimal_places(exit)).clamp(0, 8);
     10f64.powi(-(places as i32))
 }
+
+/// Bounds on one import: rows read and row errors kept in the reply.
+const MAX_IMPORT_ROWS: usize = 20_000;
+const MAX_ERRORS: usize = 200;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -231,6 +257,9 @@ pub async fn preview(
     let mut rows = parse_csv(&body.csv);
     if rows.len() < 2 {
         return Err(bad("a CSV needs a header row and at least one data row"));
+    }
+    if rows.len() > MAX_IMPORT_ROWS + 1 {
+        return Err(bad("the CSV has too many rows"));
     }
     let headers = rows.remove(0);
     let shape = shape_of(&headers);
@@ -283,6 +312,15 @@ pub struct Report {
     pub preset: bool,
 }
 
+impl Report {
+    fn fail(&mut self, row: usize, message: String) {
+        self.failed += 1;
+        if self.errors.len() < MAX_ERRORS {
+            self.errors.push(RowError { row, message });
+        }
+    }
+}
+
 /// `POST /api/journal/import`.
 pub async fn import(
     State(state): State<AppState>,
@@ -299,24 +337,23 @@ pub async fn import(
     if rows.len() < 2 {
         return Err(bad("a CSV needs a header row and at least one data row"));
     }
+    if rows.len() > MAX_IMPORT_ROWS + 1 {
+        return Err(bad("the CSV has too many rows"));
+    }
     let headers = rows.remove(0);
     let shape = shape_of(&headers);
     let account = body.account_id.unwrap_or_default();
     if !account.is_empty() {
         let owner: Option<Option<i64>> =
-            sqlx::query_scalar("SELECT user_id FROM accounts WHERE id = ?")
+            sqlx::query_scalar("SELECT user_id FROM accounts WHERE id = ? AND lab_owner IS NULL")
                 .bind(&account)
                 .fetch_optional(&state.pool)
                 .await
                 .map_err(ApiError::internal)?;
-        match owner {
-            // Another user's existing account is refused; a name with no row
-            // (or a legacy unowned one) imports as it always did — the key
-            // includes the account either way.
-            Some(Some(row_user)) if row_user != user_id => {
-                return Err(bad("that account is not yours"))
-            }
-            _ => {}
+        // An import names an existing account of the caller; a missing row or
+        // another user's account is refused instead of attaching orphan rows.
+        if owner.flatten() != Some(user_id) {
+            return Err(bad("that account is not yours"));
         }
     }
     let fields = mapping.fields();
@@ -368,64 +405,36 @@ pub async fn import(
         let commission_raw = cell(index("commission"));
 
         let Some(opened_at) = parse_time(&time_raw) else {
-            report.failed += 1;
-            report.errors.push(RowError {
-                row: line,
-                message: format!("cannot read the time `{time_raw}`"),
-            });
+            report.fail(line, format!("cannot read the time `{time_raw}`"));
             continue;
         };
         if symbol.is_empty() {
-            report.failed += 1;
-            report.errors.push(RowError {
-                row: line,
-                message: "missing symbol".to_owned(),
-            });
+            report.fail(line, "missing symbol".to_owned());
             continue;
         }
         let Some(side) = parse_side(&side_raw) else {
-            report.failed += 1;
-            report.errors.push(RowError {
-                row: line,
-                message: format!("cannot read the side `{side_raw}`"),
-            });
+            report.fail(line, format!("cannot read the side `{side_raw}`"));
             continue;
         };
-        let Ok(lots) = lots_raw.parse::<f64>() else {
-            report.failed += 1;
-            report.errors.push(RowError {
-                row: line,
-                message: format!("cannot read the lots `{lots_raw}`"),
-            });
+        let Some(lots) = finite(&lots_raw) else {
+            report.fail(line, format!("cannot read the lots `{lots_raw}`"));
             continue;
         };
         if lots <= 0.0 {
-            report.failed += 1;
-            report.errors.push(RowError {
-                row: line,
-                message: "lots must be positive".to_owned(),
-            });
+            report.fail(line, "lots must be positive".to_owned());
             continue;
         }
-        let Ok(entry) = entry_raw.parse::<f64>() else {
-            report.failed += 1;
-            report.errors.push(RowError {
-                row: line,
-                message: format!("cannot read the entry `{entry_raw}`"),
-            });
+        let Some(entry) = finite(&entry_raw).filter(|price| *price > 0.0) else {
+            report.fail(line, format!("cannot read the entry `{entry_raw}`"));
             continue;
         };
         let exit = if exit_raw.is_empty() {
             None
         } else {
-            match exit_raw.parse::<f64>() {
-                Ok(exit) => Some(exit),
-                Err(_) => {
-                    report.failed += 1;
-                    report.errors.push(RowError {
-                        row: line,
-                        message: format!("cannot read the exit `{exit_raw}`"),
-                    });
+            match finite(&exit_raw).filter(|price| *price > 0.0) {
+                Some(exit) => Some(exit),
+                None => {
+                    report.fail(line, format!("cannot read the exit `{exit_raw}`"));
                     continue;
                 }
             }
@@ -436,11 +445,7 @@ pub async fn import(
             match parse_time(&closed_raw) {
                 Some(closed_at) => Some(closed_at),
                 None => {
-                    report.failed += 1;
-                    report.errors.push(RowError {
-                        row: line,
-                        message: format!("cannot read the close time `{closed_raw}`"),
-                    });
+                    report.fail(line, format!("cannot read the close time `{closed_raw}`"));
                     continue;
                 }
             }
@@ -448,14 +453,10 @@ pub async fn import(
         let pnl = if pnl_raw.is_empty() {
             None
         } else {
-            match pnl_raw.parse::<f64>() {
-                Ok(pnl) => Some(pnl),
-                Err(_) => {
-                    report.failed += 1;
-                    report.errors.push(RowError {
-                        row: line,
-                        message: format!("cannot read the pnl `{pnl_raw}`"),
-                    });
+            match finite(&pnl_raw) {
+                Some(pnl) => Some(pnl),
+                None => {
+                    report.fail(line, format!("cannot read the pnl `{pnl_raw}`"));
                     continue;
                 }
             }
@@ -463,14 +464,10 @@ pub async fn import(
         let commission = if commission_raw.is_empty() {
             0.0
         } else {
-            match commission_raw.parse::<f64>() {
-                Ok(commission) => commission,
-                Err(_) => {
-                    report.failed += 1;
-                    report.errors.push(RowError {
-                        row: line,
-                        message: format!("cannot read the commission `{commission_raw}`"),
-                    });
+            match finite(&commission_raw) {
+                Some(commission) => commission,
+                None => {
+                    report.fail(line, format!("cannot read the commission `{commission_raw}`"));
                     continue;
                 }
             }
@@ -544,11 +541,7 @@ pub async fn import(
         .execute(&mut *transaction)
         .await;
         if let Err(error) = result {
-            report.failed += 1;
-            report.errors.push(RowError {
-                row: line,
-                message: format!("not stored: {error}"),
-            });
+            report.fail(line, format!("not stored: {error}"));
             continue;
         }
         sqlx::query(
