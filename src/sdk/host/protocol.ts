@@ -71,6 +71,26 @@ export function invalidRun(value: unknown): string | null {
   return null;
 }
 
+const MAX_PLOTS = 32;
+const MAX_LOGS = 200;
+const MAX_WARNINGS = 21;
+
+function finite(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function optionalString(value: unknown): boolean {
+  return value === undefined || typeof value === "string";
+}
+
+function optionalFinite(value: unknown): boolean {
+  return value === undefined || finite(value);
+}
+
+function optionalBoolean(value: unknown): boolean {
+  return value === undefined || typeof value === "boolean";
+}
+
 function points(value: unknown, limit: number): boolean {
   return (
     Array.isArray(value) &&
@@ -78,14 +98,102 @@ function points(value: unknown, limit: number): boolean {
     value.every(
       (point) =>
         isRecord(point) &&
-        typeof point.time === "number" &&
-        (typeof point.value === "number" || point.value === undefined),
+        finite(point.time) &&
+        finite(point.value) &&
+        optionalString(point.color),
     )
   );
 }
 
-function objects(value: unknown, limit: number): boolean {
-  return Array.isArray(value) && value.length <= limit && value.every(isRecord);
+function objects(value: unknown, limit: number, check: (item: Record<string, unknown>) => boolean): boolean {
+  return Array.isArray(value) && value.length <= limit && value.every((item) => isRecord(item) && check(item));
+}
+
+function stringList(value: unknown, limit: number): boolean {
+  return (
+    Array.isArray(value) &&
+    value.length <= limit &&
+    value.every((item) => typeof item === "string" && item.length <= 200)
+  );
+}
+
+function isHLine(value: Record<string, unknown>): boolean {
+  return (
+    finite(value.price) &&
+    optionalString(value.color) &&
+    optionalString(value.title) &&
+    optionalString(value.lineStyle)
+  );
+}
+
+function isMarker(value: Record<string, unknown>): boolean {
+  return (
+    finite(value.time) &&
+    typeof value.shape === "string" &&
+    typeof value.position === "string" &&
+    optionalString(value.color) &&
+    optionalString(value.text) &&
+    optionalFinite(value.size)
+  );
+}
+
+function isBox(value: Record<string, unknown>): boolean {
+  return (
+    finite(value.time1) &&
+    finite(value.price1) &&
+    finite(value.time2) &&
+    finite(value.price2) &&
+    optionalString(value.color) &&
+    optionalString(value.borderColor) &&
+    optionalString(value.text) &&
+    optionalBoolean(value.extendRight)
+  );
+}
+
+function isLine(value: Record<string, unknown>): boolean {
+  return (
+    finite(value.time1) &&
+    finite(value.price1) &&
+    finite(value.time2) &&
+    finite(value.price2) &&
+    optionalString(value.color) &&
+    optionalFinite(value.width) &&
+    optionalString(value.lineStyle) &&
+    optionalBoolean(value.extendRight)
+  );
+}
+
+function isLabel(value: Record<string, unknown>): boolean {
+  return (
+    finite(value.time) &&
+    finite(value.price) &&
+    typeof value.text === "string" &&
+    optionalString(value.color) &&
+    optionalString(value.position)
+  );
+}
+
+function isAlert(value: Record<string, unknown>): boolean {
+  return (
+    typeof value.key === "string" &&
+    typeof value.message === "string" &&
+    finite(value.time) &&
+    finite(value.bar)
+  );
+}
+
+function backgrounds(value: unknown): boolean {
+  return (
+    Array.isArray(value) &&
+    value.length <= MAX_CANDLES &&
+    value.every(
+      (entry) =>
+        Array.isArray(entry) &&
+        entry.length === 2 &&
+        finite(entry[0]) &&
+        typeof entry[1] === "string",
+    )
+  );
 }
 
 function isPlotDeclaration(value: unknown): boolean {
@@ -113,27 +221,42 @@ export function isScriptResult(value: unknown): value is ScriptResult {
   if (!isRecord(value)) return false;
   if (typeof value.ok !== "boolean") return false;
   if (!isRecord(value.plots)) return false;
+  const plotKeys = Object.keys(value.plots);
+  if (plotKeys.length > MAX_PLOTS) return false;
   if (value.plotDeclarations !== undefined) {
     if (
       !isRecord(value.plotDeclarations) ||
+      Object.keys(value.plotDeclarations).length > MAX_PLOTS ||
       !Object.values(value.plotDeclarations).every(isPlotDeclaration)
     ) {
       return false;
     }
   }
-  for (const list of Object.values(value.plots)) {
-    if (!points(list, MAX_CANDLES)) return false;
+  for (const key of plotKeys) {
+    if (!points(value.plots[key], MAX_CANDLES)) return false;
   }
-  if (!objects(value.hlines, 1000) || !objects(value.markers, 2000)) return false;
-  if (!objects(value.boxes, 500) || !objects(value.lines, 500) || !objects(value.labels, 500)) {
+  if (!objects(value.hlines, 1000, isHLine) || !objects(value.markers, 2000, isMarker)) {
     return false;
   }
-  if (!Array.isArray(value.bg) || value.bg.length > MAX_CANDLES) return false;
-  if (!objects(value.alerts, 1000) || !Array.isArray(value.logs) || !Array.isArray(value.warnings)) {
+  if (
+    !objects(value.boxes, 500, isBox) ||
+    !objects(value.lines, 500, isLine) ||
+    !objects(value.labels, 500, isLabel)
+  ) {
     return false;
   }
-  return (
-    value.error === undefined ||
-    (isRecord(value.error) && typeof value.error.message === "string")
-  );
+  if (!backgrounds(value.bg)) return false;
+  if (!objects(value.alerts, 1000, isAlert)) return false;
+  if (!stringList(value.logs, MAX_LOGS) || !stringList(value.warnings, MAX_WARNINGS)) return false;
+  if (value.error !== undefined) {
+    if (
+      !isRecord(value.error) ||
+      !["compile", "runtime", "limit", "host"].includes(String(value.error.kind)) ||
+      typeof value.error.message !== "string" ||
+      !optionalFinite(value.error.bar)
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
