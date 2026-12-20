@@ -77,9 +77,10 @@ COOKIE=""
 if [[ -z $PASSWORD ]]; then
   ok "login skipped: open network, no password given"
 else
-  LOGIN_JSON=$(node -e 'process.stdout.write(JSON.stringify({ password: process.argv[1] }))' "$PASSWORD")
+  LOGIN_JSON=$(printf '%s' "$PASSWORD" | node -e 'let body="";process.stdin.on("data",(chunk)=>(body+=chunk)).on("end",()=>process.stdout.write(JSON.stringify({ password: body })))')
+  printf '%s' "$LOGIN_JSON" > "$TMP/login-body.json"
   code=$("${CURL[@]}" -o "$TMP/login.json" -w '%{http_code}' -c "$JAR" \
-    -H 'content-type: application/json' -d "$LOGIN_JSON" "$BASE/api/login")
+    -H 'content-type: application/json' --data-binary @"$TMP/login-body.json" "$BASE/api/login")
   COOKIE=$(awk '$6 == "ocd_session" { print $6"="$7 }' "$JAR")
   if [[ $code == 200 && -n $COOKIE ]]; then
     ok "login (200 + session cookie)"
@@ -93,9 +94,11 @@ fi
 # 3–6. Symbols, candles, two sockets, the per-source state and the kv fan-out.
 # Node 22+ carries a global WebSocket; the LAN certificate is accepted by
 # turning its verification off, exactly like curl -k above.
+printf '%s' "$COOKIE" > "$TMP/session-cookie"
 NODE_TLS_REJECT_UNAUTHORIZED=$([[ $INSECURE == 1 ]] && echo 0 || echo 1) \
-  node --no-warnings - "$BASE" "$COOKIE" <<'JS'
-const [base, cookie] = process.argv.slice(2);
+  node --no-warnings - "$BASE" "$TMP/session-cookie" <<'JS'
+const [base, cookieFile] = process.argv.slice(2);
+const cookie = cookieFile ? (await import("node:fs")).readFileSync(cookieFile, "utf8") : "";
 let failed = false;
 const ok = (text) => console.log(`ok    ${text}`);
 const fail = (text) => {
@@ -324,7 +327,7 @@ try {
   const kvDeadline = Date.now() + 10_000;
   for (;;) {
     const message = await kvSocket.next(Math.max(1_000, kvDeadline - Date.now()));
-    if (message.t === "kv" && message.key === key) break;
+    if (message.t === "kv" && message.key === key && message.value === value) break;
   }
   ok(`kv round trip: ${key} delivered to a second socket`);
 
@@ -351,7 +354,11 @@ else
       -d "$wrong" "$BASE/api/login")")
   done
   joined="${codes[*]}"
-  if [[ ${codes[5]} == 429 ]]; then
+  first_five_ok=1
+  for i in 0 1 2 3 4; do
+    [[ ${codes[$i]} == 429 ]] && first_five_ok=0
+  done
+  if [[ $first_five_ok == 1 && ${codes[5]} == 429 ]]; then
     ok "lockout: ${joined} (this IP stays locked for 60 s)"
   else
     fail "lockout: ${joined}"
