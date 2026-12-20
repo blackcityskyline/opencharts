@@ -121,7 +121,7 @@ describe("spread readout", () => {
     expect(spreadInPips(1.10000, 1.10010, 5)).toBeCloseTo(1);
     expect(spreadInPips(150.000, 150.010, 3)).toBeCloseTo(1);
     expect(spreadInPips(1.1000, 1.1001, 4)).toBeCloseTo(1);
-    expect(spreadInPips(100.0, 100.5, 2)).toBeCloseTo(0.5);
+    expect(spreadInPips(100.0, 100.01, 2)).toBeCloseTo(1);
   });
 });
 

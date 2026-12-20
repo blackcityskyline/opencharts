@@ -59,6 +59,16 @@ function round1(n: number): number {
   return Math.round(n * 10) / 10;
 }
 
+/**
+ * Spread in pips. Five- and three-decimal FX quotes (EURUSD 1.10000, USDJPY
+ * 150.000) price one pip at the preceding decimal, so their point precision is
+ * one digit finer than the pip; other instruments use the quote precision.
+ */
+export function spreadInPips(bid: number, ask: number, priceDigits: number): number {
+  const pipDigits = priceDigits === 5 || priceDigits === 3 ? priceDigits - 1 : priceDigits;
+  return (ask - bid) * 10 ** pipDigits;
+}
+
 /** Get the minMove for lightweight-charts priceFormat from pip digits */
 export function getMinMove(pipDigits: number): number {
   return Number((1 / Math.pow(10, pipDigits)).toFixed(pipDigits + 1));

@@ -65,7 +65,7 @@ import {
 } from "./timeframe-favorites.ts";
 import { ScrollHint } from "../../components/ScrollHint.tsx";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
-import { getPipDigits } from "./utils.ts";
+import { getPipDigits, spreadInPips } from "./utils.ts";
 
 // Menus, the picker and the trading guard are opened from the toolbar; keeping
 // them out of the entry chunk is 47.1, the toolbar itself stays eager.
@@ -189,7 +189,7 @@ export function ChartToolbar({
   // by contractSize which produced a meaningless quote-currency-per-lot number
   // (e.g. 9 pips on GBPJPY rendered as "900").
   const spread = tick
-    ? ((tick.ask - tick.bid) * 10 ** getPipDigits(symbolInfo, selectedSymbol)).toFixed(1)
+    ? spreadInPips(tick.bid, tick.ask, getPipDigits(symbolInfo, selectedSymbol)).toFixed(1)
     : "--";
 
   return (

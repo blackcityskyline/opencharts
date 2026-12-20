@@ -112,6 +112,7 @@ import {
   formatCountdown,
   getCandleBucketTime,
   getMinMove,
+  spreadInPips,
   toUnixMs,
   toUnixSeconds,
 } from "./utils.ts";
@@ -1080,7 +1081,7 @@ function OhlcvLegendRow({ legend, pipDigits }: { legend: OhlcvLegend; pipDigits:
 function BidAskRow({ tick, pipDigits }: { tick: TickData; pipDigits: number }) {
   // A tick with no price is not a price of zero (28.4).
   const live = Number.isFinite(tick.bid) && Number.isFinite(tick.ask) && tick.bid > 0 && tick.ask > 0;
-  const spread = live ? ((tick.ask - tick.bid) * 10 ** pipDigits).toFixed(1) : "—";
+  const spread = live ? spreadInPips(tick.bid, tick.ask, pipDigits).toFixed(1) : "—";
   return (
     <div className="flex items-center gap-2 text-xs font-mono">
       <span className="text-muted-foreground/50">Bid</span>
