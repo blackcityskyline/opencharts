@@ -213,16 +213,20 @@ async fn read_m1(
     from: i64,
     to: i64,
 ) -> Result<(u32, Vec<Bar>), ApiError> {
-    let (decimals, raw) = read_raw(state, archive, symbol, &[(from, to)]).await?;
+    let (decimals, raw) = read_raw(state, archive, symbol, &[(from, to)], false).await?;
     Ok((decimals, decode(&raw, decimals)))
 }
 
-/// The rows of the spans the spec can want, oldest span first.
+/// The rows of the spans the spec can want, oldest span first. With
+/// `with_previous`, each span also carries the stored bar just before it so
+/// `true_range` has the previous chronological close across window gaps; the
+/// context bars are de-duplicated against loaded spans before returning.
 async fn read_raw(
     state: &AppState,
     archive: &Archive,
     symbol: &str,
     windows: &[(i64, i64)],
+    with_previous: bool,
 ) -> Result<(u32, Vec<RawBar>), ApiError> {
     let Some((source, _native, id)) = state.interest().entry(symbol) else {
         return Err(bad(format!("unknown symbol {symbol:?}")));
@@ -232,12 +236,25 @@ async fn read_raw(
     debug_assert_eq!(key_source, source.venue());
     let mut bars = Vec::new();
     for &(from, to) in windows {
+        if with_previous {
+            if let Some(previous) = archive
+                .read_tick_before(key_source, key, from)
+                .await
+                .map_err(ApiError::internal)?
+            {
+                bars.push(previous);
+            }
+        }
         bars.extend(
             archive
                 .read_ticks(key_source, key, from, to)
                 .await
                 .map_err(ApiError::internal)?,
         );
+    }
+    if with_previous {
+        bars.sort_by_key(|bar| bar.ts);
+        bars.dedup_by_key(|bar| bar.ts);
     }
     Ok((decimals, bars))
 }
@@ -410,7 +427,7 @@ pub(crate) async fn run(state: &AppState, body: QueryBody) -> Result<QueryReport
     let mut raw = Vec::new();
     let mut rows = 0;
     for symbol in &body.symbols {
-        let (decimals, bars) = read_raw(state, &archive, symbol, &windows).await?;
+        let (decimals, bars) = read_raw(state, &archive, symbol, &windows, true).await?;
         rows += bars.len();
         raw.push((symbol.clone(), decimals, bars));
     }

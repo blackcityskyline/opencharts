@@ -352,6 +352,37 @@ impl Archive {
         Ok(bars)
     }
 
+    /// The newest M1 row strictly before `ts`, if any.
+    pub async fn read_tick_before(
+        &self,
+        source: &str,
+        symbol: &str,
+        ts: i64,
+    ) -> Result<Option<RawBar>, sqlx::Error> {
+        use sqlx::Row;
+        let row = sqlx::query(
+            "SELECT ts, open, high, low, close, volume FROM archive_candles
+             WHERE source = ? AND symbol = ? AND ts < ?
+             ORDER BY ts DESC LIMIT 1",
+        )
+        .bind(source)
+        .bind(symbol)
+        .bind(ts)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        Ok(Some(RawBar {
+            ts: row.try_get("ts")?,
+            open: row.try_get("open")?,
+            high: row.try_get("high")?,
+            low: row.try_get("low")?,
+            close: row.try_get("close")?,
+            volume: row.try_get("volume")?,
+        }))
+    }
+
     /// The tick size the first stored row of this symbol was written with.
     pub async fn tick_size(&self, source: &str, symbol: &str) -> Result<String, sqlx::Error> {
         let row: Option<(String,)> = sqlx::query_as(
