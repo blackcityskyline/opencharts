@@ -83,6 +83,22 @@ pub struct QueryBody {
     pub user_id: Option<i64>,
 }
 
+/// A statistics request may span at most ten years: `windows` and
+/// `skipped_hours` walk each local date, so an open-ended range is a cheap way
+/// to hold a worker thread for minutes.
+const MAX_RANGE_DAYS: i64 = 3660;
+const MAX_RANGE_ERROR: &str = "the range is wider than 10 years";
+
+fn check_span(from: NaiveDate, to: NaiveDate) -> Result<(), ApiError> {
+    if to <= from {
+        return Err(bad("`to` must be after `from`"));
+    }
+    if (to - from).num_days() > MAX_RANGE_DAYS {
+        return Err(bad(MAX_RANGE_ERROR));
+    }
+    Ok(())
+}
+
 fn utc() -> String {
     "UTC".to_owned()
 }
@@ -279,9 +295,7 @@ pub async fn query(
 pub(crate) async fn spec_of(state: &AppState, body: &QueryBody) -> Result<Spec, ApiError> {
     let from = date(&body.from, "from")?;
     let to = date(&body.to, "to")?;
-    if to <= from {
-        return Err(bad("`to` must be after `from`"));
-    }
+    check_span(from, to)?;
     if body.symbols.is_empty() {
         return Err(bad("`symbols` is empty"));
     }
@@ -544,9 +558,7 @@ pub async fn range(
 async fn range_report(state: &AppState, query: RangeQuery) -> Result<RangeReport, ApiError> {
     let from = date(&query.from, "from")?;
     let to = date(&query.to, "to")?;
-    if to <= from {
-        return Err(bad("`to` must be after `from`"));
-    }
+    check_span(from, to)?;
     if query.bucket != "hour" {
         return Err(bad("`bucket` must be hour"));
     }
