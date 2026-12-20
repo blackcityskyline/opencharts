@@ -725,6 +725,48 @@ describe("strategy api (56.5)", () => {
     expect(runStrategy(OPEN_ONCE, config()).ok).toBe(true);
   });
 
+  it("fills a gapped-through stop at the open, not at the unreachable stop", () => {
+    const gapped: StrategyStep[] = [
+      bar(0, 1.1, 1.101, 1.099, 1.1),
+      bar(1, 1.1005, 1.102, 1.0995, 1.101),
+      bar(2, 1.09, 1.091, 1.089, 1.09),
+    ];
+    const long = runStrategy(
+      strategy(
+        "test.gap-stop-long",
+        `init(c) { c.state.n = 0; },
+         onStep(c) {
+           c.state.n += 1;
+           if (c.state.n === 1) c.order({ side: "long", type: "market", size: 1, stop: 1.095 });
+         },`,
+      ),
+      config({ steps: gapped, costs: { spread: 0 } }),
+    );
+    const stop = long.events.find((event) => event.kind === "stopHit");
+    if (stop?.kind !== "stopHit") throw new Error("no stop");
+    expect(stop.price).toBeCloseTo(1.09, 10);
+
+    const shortGapped: StrategyStep[] = [
+      bar(0, 1.1, 1.101, 1.099, 1.1),
+      bar(1, 1.1005, 1.102, 1.0995, 1.101),
+      bar(2, 1.112, 1.113, 1.111, 1.112),
+    ];
+    const short = runStrategy(
+      strategy(
+        "test.gap-stop-short",
+        `init(c) { c.state.n = 0; },
+         onStep(c) {
+           c.state.n += 1;
+           if (c.state.n === 1) c.order({ side: "short", type: "market", size: 1, stop: 1.106 });
+         },`,
+      ),
+      config({ steps: shortGapped, costs: { spread: 0 } }),
+    );
+    const shortStop = short.events.find((event) => event.kind === "stopHit");
+    if (shortStop?.kind !== "stopHit") throw new Error("no stop");
+    expect(shortStop.price).toBeCloseTo(1.112, 10);
+  });
+
   it("cancels an intent queued on the last step instead of leaving it working", () => {
     const report = runStrategy(
       strategy(
