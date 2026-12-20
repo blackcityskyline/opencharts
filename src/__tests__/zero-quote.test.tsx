@@ -92,4 +92,9 @@ describe("the legend never prints a zero for a quote it does not have", () => {
     expect(screen.getByText("1.10000")).toBeInTheDocument();
     expect(screen.getByText("1.20000")).toBeInTheDocument();
   });
+
+  it("shows the spread in pips, not price points", () => {
+    header({ bid: 1.1, ask: 1.1001, timestamp: 1 });
+    expect(screen.getByText("1.0")).toBeInTheDocument();
+  });
 });
