@@ -297,7 +297,6 @@ fn verify_refuses_an_edited_database() {
     );
 }
 
-
 fn sealed(path: &Path) {
     let blob = ocd_cli::key::seal(PASSPHRASE, &[3_u8; 32]).expect("seal");
     fs::write(path, blob).expect("key");
@@ -357,7 +356,12 @@ fn restore_verifies_every_source_before_writing_the_destination() {
         force: false,
     })
     .expect_err("a corrupt database must fail before writing");
-    assert!(error.to_string().contains("does not match its manifest hash"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("does not match its manifest hash"),
+        "{error}"
+    );
     let written = fs::read_dir(&to)
         .map(|mut entries| entries.next().is_some())
         .unwrap_or(false);
@@ -433,5 +437,8 @@ fn restore_rejects_a_lab_archive_that_no_longer_matches_its_hash() {
     let written = fs::read_dir(&to)
         .map(|mut entries| entries.next().is_some())
         .unwrap_or(false);
-    assert!(!written, "the lab archive was extracted before verification");
+    assert!(
+        !written,
+        "the lab archive was extracted before verification"
+    );
 }

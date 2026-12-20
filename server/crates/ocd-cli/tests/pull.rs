@@ -233,9 +233,13 @@ fn retention_keeps_fourteen_days_and_eight_weeks() {
         })
         .collect();
     for day in &days {
-        let dir = root.join(format!("{day}T00-00-00Z"));
+        let stamp = format!("{day}T00-00-00Z");
+        let dir = root.join(&stamp);
         fs::create_dir_all(&dir).expect("dir");
-        fs::write(dir.join("manifest.json"), "{}").expect("manifest");
+        let manifest = format!(
+            r#"{{"createdAt":"{stamp}","schemaVersion":30,"ocdVersion":"0.1.0","withArchive":false,"bytes":0,"files":[]}}"#
+        );
+        fs::write(dir.join("manifest.json"), manifest).expect("manifest");
     }
 
     let (kept, removed) = backup::retention(&root).expect("retention");
@@ -319,7 +323,6 @@ fn a_manifest_that_points_outside_the_backup_dir_is_refused() {
     }
 }
 
-
 /// The manifest is the completion mark: it must not appear until the key is
 /// safely sealed beside it.
 #[test]
@@ -356,7 +359,9 @@ fn a_pull_does_not_follow_a_symlink_at_a_partial_name() {
 
     backup::pull(&options).expect("pull");
     assert_eq!(fs::read(&victim).expect("victim"), b"untouched");
-    assert!(!fs::symlink_metadata(snapshot.join("ocd.sqlite")).expect("db").is_symlink());
+    assert!(!fs::symlink_metadata(snapshot.join("ocd.sqlite"))
+        .expect("db")
+        .is_symlink());
     assert_eq!(
         fs::read(snapshot.join("ocd.sqlite")).expect("db"),
         b"a database snapshot"

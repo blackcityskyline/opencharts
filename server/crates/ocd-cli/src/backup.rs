@@ -9,9 +9,10 @@
 use std::{
     collections::HashSet,
     fmt, fs,
+    io::Read,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 use chrono::NaiveDate;
@@ -147,6 +148,116 @@ impl Ssh {
     fn cat(&self, path: &str) -> Result<Vec<u8>, PullError> {
         self.run(&format!("cat {}", quote(path)))
     }
+
+    /// Stream one remote file into its verified final name. Nothing larger
+    /// than a chunk is held in memory; a failure removes the partial file.
+    fn receive(
+        &self,
+        remote_path: &str,
+        local: &Path,
+        expected: &str,
+        name: &str,
+    ) -> Result<(), PullError> {
+        let file_name = local
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("file");
+        let partial = local.with_file_name(format!("{file_name}.partial"));
+        remove_partial(&partial)?;
+
+        let mut child = Command::new(&self.binary)
+            .arg(&self.target)
+            .arg(format!("cat {}", quote(remote_path)))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| {
+                PullError::Unreachable(format!("cannot run `{}`: {error}", self.binary))
+            })?;
+        let mut stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| PullError::Unreachable("ssh produced no stdout pipe".to_owned()))?;
+        let mut output = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&partial)?;
+        let mut hasher = Sha256::new();
+        let mut buffer = vec![0_u8; 64 * 1024];
+        let transfer = (|| -> Result<(), PullError> {
+            loop {
+                let read = stdout.read(&mut buffer)?;
+                if read == 0 {
+                    break;
+                }
+                hasher.update(&buffer[..read]);
+                use std::io::Write;
+                output.write_all(&buffer[..read])?;
+            }
+            output.sync_all()?;
+            Ok(())
+        })();
+        drop(stdout);
+        drop(output);
+        if let Err(error) = transfer {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = fs::remove_file(&partial);
+            return Err(error);
+        }
+        let finished = child.wait_with_output().map_err(|error| {
+            PullError::Unreachable(format!("cannot wait for `{}`: {error}", self.binary))
+        });
+        let finished = match finished {
+            Ok(output) => output,
+            Err(error) => {
+                let _ = fs::remove_file(&partial);
+                return Err(error);
+            }
+        };
+        if !finished.status.success() {
+            let _ = fs::remove_file(&partial);
+            let stderr = String::from_utf8_lossy(&finished.stderr);
+            let line = stderr
+                .lines()
+                .find(|line| !line.trim().is_empty())
+                .unwrap_or("no error output")
+                .trim();
+            return Err(PullError::Unreachable(line.to_owned()));
+        }
+        let found: String = hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        if found != expected {
+            let _ = fs::remove_file(&partial);
+            return Err(PullError::Mismatch {
+                file: name.to_owned(),
+                expected: expected.to_owned(),
+                found,
+            });
+        }
+        if let Err(error) = fs::rename(&partial, local) {
+            let _ = fs::remove_file(&partial);
+            return Err(error.into());
+        }
+        Ok(())
+    }
+}
+
+/// A stale or hostile `.partial` is ours to replace, never to follow.
+fn remove_partial(partial: &Path) -> Result<(), PullError> {
+    match fs::symlink_metadata(partial) {
+        Ok(metadata) if metadata.file_type().is_dir() => Err(PullError::Io(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            format!("{} is a directory", partial.display()),
+        ))),
+        Ok(_) => Ok(fs::remove_file(partial)?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// One pull's settings.
@@ -239,8 +350,12 @@ pub fn pull(options: &Options) -> Result<Outcome, PullError> {
         // The snapshot itself is copied to a `.partial` first: an interrupted
         // transfer never looks like a finished file, and the next run resumes
         // by finding it missing (or by checking the hash).
-        let bytes = options.ssh.cat(&format!("{remote}/{}", file.name))?;
-        write_verified(&local, &bytes, &file.sha256, &file.name)?;
+        options.ssh.receive(
+            &format!("{remote}/{}", file.name),
+            &local,
+            &file.sha256,
+            &file.name,
+        )?;
         fetched += 1;
     }
 
@@ -253,8 +368,12 @@ pub fn pull(options: &Options) -> Result<Outcome, PullError> {
             skipped += 1;
             continue;
         }
-        let bytes = options.ssh.cat(&format!("{remote}/{}", entry.name))?;
-        write_verified(&local, &bytes, &entry.sha256, &entry.name)?;
+        options.ssh.receive(
+            &format!("{remote}/{}", entry.name),
+            &local,
+            &entry.sha256,
+            &entry.name,
+        )?;
         fetched += 1;
     }
 
@@ -270,18 +389,14 @@ pub fn pull(options: &Options) -> Result<Outcome, PullError> {
             skipped += 1;
             continue;
         }
-        let bytes = options
-            .ssh
-            .cat(&format!("{}/{}", options.remote_dir, attachment.name))?;
-        write_verified(&sealed, &bytes, &attachment.sha256, &attachment.name)?;
+        options.ssh.receive(
+            &format!("{}/{}", options.remote_dir, attachment.name),
+            &sealed,
+            &attachment.sha256,
+            &attachment.name,
+        )?;
         fetched += 1;
     }
-
-    // The manifest goes last: a directory carrying one is complete.
-    fs::write(
-        dir.join("manifest.json"),
-        serde_json::to_vec_pretty(&manifest).expect("the manifest serialises"),
-    )?;
 
     let sealed_key = fs::read(&options.key_file)
         .map(|blob| key::looks_sealed(&blob))
@@ -306,6 +421,13 @@ pub fn pull(options: &Options) -> Result<Outcome, PullError> {
         }
     };
 
+    // The manifest goes last: a directory carrying one is complete only when
+    // the key is sealed too.
+    fs::write(
+        dir.join("manifest.json"),
+        serde_json::to_vec_pretty(&manifest).expect("the manifest serialises"),
+    )?;
+
     let (kept, removed) = retention(&options.local)?;
     Ok(Outcome {
         snapshot: manifest.created_at,
@@ -318,24 +440,8 @@ pub fn pull(options: &Options) -> Result<Outcome, PullError> {
     })
 }
 
-/// `2026-12-11T08-00-00Z`, and nothing else: it names a directory under the
-/// laptop's backup root.
-pub(crate) fn valid_stamp(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    bytes.len() >= 20
-        && bytes.len() <= 40
-        && name.ends_with('Z')
-        && bytes[4] == b'-'
-        && bytes[7] == b'-'
-        && bytes[10] == b'T'
-        && bytes[13] == b'-'
-        && bytes.iter().enumerate().all(|(index, byte)| {
-            matches!(index, 4 | 7 | 10 | 13)
-                || (index == bytes.len() - 1)
-                || byte.is_ascii_digit()
-                || *byte == b'-'
-        })
-}
+/// Shared with the box: `2026-12-11T08-00-00Z` and an optional `-2` suffix.
+pub(crate) use ocd::backup::valid_stamp;
 
 /// A database file: a bare name in the snapshot directory, hashed with sha256.
 /// An attachment is the same check; its path lives on the box and is only read
@@ -359,42 +465,27 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), std::io::Er
         .and_then(|name| name.to_str())
         .unwrap_or("master.key");
     let partial = path.with_file_name(format!("{name}.partial"));
+    remove_partial(&partial).map_err(|error| match error {
+        PullError::Io(error) => error,
+        other => std::io::Error::new(std::io::ErrorKind::Other, other.to_string()),
+    })?;
     let mut file = fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(0o600)
         .open(&partial)?;
     file.write_all(bytes)?;
     file.sync_all()?;
     drop(file);
-    fs::rename(&partial, path)?;
+    if let Err(error) = fs::rename(&partial, path) {
+        let _ = fs::remove_file(&partial);
+        return Err(error);
+    }
     Ok(())
 }
 
 fn already(path: &Path, sha256: &str) -> Result<bool, PullError> {
     Ok(path.is_file() && hash(path)? == sha256)
-}
-
-/// Write `bytes` where `path` is expected, but only after the hash matches:
-/// a wrong or truncated transfer leaves no file behind.
-fn write_verified(path: &Path, bytes: &[u8], expected: &str, name: &str) -> Result<(), PullError> {
-    let found = hash_of(bytes);
-    if found != expected {
-        return Err(PullError::Mismatch {
-            file: name.to_owned(),
-            expected: expected.to_owned(),
-            found,
-        });
-    }
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("file");
-    let partial = path.with_file_name(format!("{name}.partial"));
-    fs::write(&partial, bytes)?;
-    fs::rename(&partial, path)?;
-    Ok(())
 }
 
 /// Streamed in 64 KiB chunks: a database can be larger than the machine's
@@ -416,13 +507,6 @@ pub(crate) fn hash(path: &Path) -> Result<String, std::io::Error> {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect())
-}
-
-pub(crate) fn hash_of(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
 }
 
 /// Quoted for the remote shell: the paths are ours, but a space in a data
@@ -499,9 +583,19 @@ pub fn retention(local: &Path) -> Result<(Vec<String>, Vec<String>), PullError> 
     Ok((kept, removed))
 }
 
-/// A snapshot is complete when its manifest is there: the pull writes it last.
+/// A snapshot is complete when its own valid manifest is there: the pull
+/// writes it last, and foreign directories are never counted or removed.
 fn is_complete(path: &Path) -> bool {
-    path.join("manifest.json").is_file()
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if !valid_stamp(name) {
+        return false;
+    }
+    fs::read(path.join("manifest.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Manifest>(&bytes).ok())
+        .is_some_and(|manifest| manifest.created_at == name)
 }
 
 /// `2026-12-11T08-00-00Z` → (`2026-12-11`, the ISO week of that day). An
@@ -513,7 +607,6 @@ fn day_and_week(name: &str) -> (String, String) {
         .unwrap_or_else(|_| day.clone());
     (day, week)
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -551,15 +644,21 @@ mod tests {
         fs::write(good.join("manifest.json"), manifest("2026-01-01T00-00-00Z")).expect("manifest");
         let foreign = root.join("not-a-stamp");
         fs::create_dir_all(&foreign).expect("foreign");
-        fs::write(foreign.join("manifest.json"), manifest("2026-01-01T00-00-00Z"))
-            .expect("manifest");
+        fs::write(
+            foreign.join("manifest.json"),
+            manifest("2026-01-01T00-00-00Z"),
+        )
+        .expect("manifest");
         let broken = root.join("2026-01-02T00-00-00Z");
         fs::create_dir_all(&broken).expect("broken");
         fs::write(broken.join("manifest.json"), "{}").expect("manifest");
         let mismatched = root.join("2026-01-03T00-00-00Z");
         fs::create_dir_all(&mismatched).expect("mismatched");
-        fs::write(mismatched.join("manifest.json"), manifest("2026-01-04T00-00-00Z"))
-            .expect("manifest");
+        fs::write(
+            mismatched.join("manifest.json"),
+            manifest("2026-01-04T00-00-00Z"),
+        )
+        .expect("manifest");
 
         let (kept, removed) = retention(&root).expect("retention");
         assert_eq!(kept, vec!["2026-01-01T00-00-00Z".to_owned()]);

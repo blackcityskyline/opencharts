@@ -5,9 +5,12 @@
 use std::{
     future::Future,
     io::{BufRead, Write},
+    time::Duration,
 };
 
 use serde_json::{json, Value};
+
+const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
 pub struct Client {
     http: reqwest::Client,
@@ -21,8 +24,13 @@ impl Client {
         if !url.ends_with("/mcp") {
             url.push_str("/mcp");
         }
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(60))
+            .build()
+            .expect("the HTTP client builds");
         Self {
-            http: reqwest::Client::new(),
+            http,
             url,
             token: token.to_owned(),
         }
@@ -30,7 +38,7 @@ impl Client {
 
     /// One JSON-RPC request. `None` is the box's 202 for a notification.
     async fn rpc(&self, payload: &Value) -> Result<Option<Value>, String> {
-        let response = self
+        let mut response = self
             .http
             .post(&self.url)
             .bearer_auth(&self.token)
@@ -39,18 +47,44 @@ impl Client {
             .await
             .map_err(|error| format!("cannot reach {}: {error}", self.url))?;
         let status = response.status();
-        let text = response
-            .text()
+        if response
+            .content_length()
+            .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
+        {
+            return Err(format!(
+                "{}: response is too large (limit {MAX_RESPONSE_BYTES} bytes)",
+                self.url
+            ));
+        }
+        let mut raw = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
             .await
-            .map_err(|error| format!("cannot read {}: {error}", self.url))?;
+            .map_err(|error| format!("cannot read {}: {error}", self.url))?
+        {
+            if raw.len() + chunk.len() > MAX_RESPONSE_BYTES {
+                return Err(format!(
+                    "{}: response is too large (limit {MAX_RESPONSE_BYTES} bytes)",
+                    self.url
+                ));
+            }
+            raw.extend_from_slice(&chunk);
+        }
+        let text = String::from_utf8_lossy(&raw);
+        if !status.is_success() {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return Err(format!("{}: HTTP {}", status.as_u16(), self.url));
+            }
+            let detail = serde_json::from_str::<Value>(trimmed)
+                .unwrap_or_else(|_| Value::String(trimmed.to_owned()));
+            return Err(format!("{}: {detail}", status.as_u16()));
+        }
         if text.trim().is_empty() {
             return Ok(None);
         }
         let value: Value =
             serde_json::from_str(&text).map_err(|error| format!("{}: {error}", self.url))?;
-        if !status.is_success() {
-            return Err(format!("{}: {value}", status.as_u16()));
-        }
         Ok(Some(value))
     }
 
@@ -76,12 +110,18 @@ impl Client {
         let text = result["content"]
             .as_array()
             .and_then(|items| items.iter().find_map(|item| item["text"].as_str()));
+        if result["isError"] == json!(true) {
+            let detail = text
+                .map(str::to_owned)
+                .unwrap_or_else(|| result.to_string());
+            return Err(format!("{name}: {detail}"));
+        }
         match text {
-            Some(text) if result["isError"] != json!(true) => {
+            Some(text) => {
                 serde_json::from_str(text).map_err(|error| format!("{name}: {error}: {text}"))
             }
-            // An image tool or a failed tool: hand back what there is.
-            _ => Ok(result.clone()),
+            // An image tool: hand back what there is.
+            None => Ok(result.clone()),
         }
     }
 
@@ -137,7 +177,6 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
         .block_on(future)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,8 +222,8 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"boom"}],"isError":true}}"#,
         ));
         let client = Client::new(&url, "token");
-        let error = block_on(client.call("nope", json!({})))
-            .expect_err("isError must fail the command");
+        let error =
+            block_on(client.call("nope", json!({}))).expect_err("isError must fail the command");
         assert!(error.contains("boom"), "{error}");
     }
 
@@ -198,6 +237,9 @@ mod tests {
         let client = Client::new(&url, "token");
         let error = block_on(client.rpc(&json!({ "jsonrpc": "2.0", "id": 1 })))
             .expect_err("a reply over the limit must be refused");
-        assert!(error.contains("large") || error.contains("limit"), "{error}");
+        assert!(
+            error.contains("large") || error.contains("limit"),
+            "{error}"
+        );
     }
 }

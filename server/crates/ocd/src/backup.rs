@@ -291,7 +291,11 @@ fn hash(path: &Path) -> Result<String, BackupError> {
 fn stamp_of(seconds: i64) -> Result<String, BackupError> {
     DateTime::from_timestamp(seconds, 0)
         .map(|moment| moment.format("%Y-%m-%dT%H-%M-%SZ").to_string())
-        .ok_or_else(|| error(format!("the clock returned an out-of-range timestamp: {seconds}")))
+        .ok_or_else(|| {
+            error(format!(
+                "the clock returned an out-of-range timestamp: {seconds}"
+            ))
+        })
 }
 
 /// Two snapshots in one second get `<stamp>-2`, `-3`, …: one directory per
@@ -357,7 +361,7 @@ fn is_stamp(path: &Path) -> bool {
 
 /// `2026-12-11T08-00-00Z`, optionally `-2`, `-3`, ... for a second snapshot in
 /// the same second. Anything else is a foreign directory, never pruned or shown.
-fn valid_stamp(name: &str) -> bool {
+pub fn valid_stamp(name: &str) -> bool {
     if !name.is_ascii() || name.len() < 20 {
         return false;
     }
@@ -436,6 +440,9 @@ pub fn status_of(data_dir: &Path) -> Result<serde_json::Value, BackupError> {
                 .and_then(|name| name.to_str())
                 .unwrap_or_default()
                 .to_owned();
+            if manifest.created_at != name {
+                continue;
+            }
             let replace = newest
                 .as_ref()
                 .is_none_or(|(_, kept, _)| order_of(&path) > order_of(kept));
