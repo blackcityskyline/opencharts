@@ -1,5 +1,5 @@
 import { Search, Star, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { cn } from "../../lib/utils.ts";
 import {
   filterSymbols,
@@ -35,6 +35,17 @@ export function SymbolSearchDialog({
   const rows = useMemo(() => filterSymbols(symbols, tab, query), [symbols, tab, query]);
   const [watchlist, toggleWatchlist] = useWatchlistFavorites();
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setQuery("");
+      onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const close = () => {
@@ -62,7 +73,6 @@ export function SymbolSearchDialog({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Escape") close();
               if (e.key === "Enter" && rows[0]) choose(rows[0].name);
             }}
             className="flex-1 bg-transparent text-base outline-none placeholder:text-muted-foreground"
