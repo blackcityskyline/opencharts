@@ -1000,6 +1000,86 @@ mod tests {
     }
 
     #[test]
+    fn backfill_keeps_a_colliding_legacy_strategy_under_a_new_name() {
+        let dir = scratch();
+        let store = Store::new(&dir);
+        store.ensure().unwrap();
+        store
+            .save_strategy(1, "scalp", "strategy({ id: 'owned', name: 'scalp' });")
+            .unwrap();
+        fs::write(
+            dir.join("strategies/scalp.js"),
+            "strategy({ id: 'legacy', name: 'scalp' });",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("strategies/other.js"),
+            "strategy({ id: 'other', name: 'other' });",
+        )
+        .unwrap();
+        store.git(&["add", "--", STRATEGIES]).unwrap();
+        store
+            .git(&["commit", "-q", "-m", "legacy strategies", "--", STRATEGIES])
+            .unwrap();
+
+        store.backfill_owner(1).unwrap();
+
+        assert!(
+            store.strategy(1, "scalp").unwrap().contains("id: 'owned'"),
+            "the owner's current strategy must stay in place"
+        );
+        assert_eq!(
+            store.strategy(1, "scalp-legacy").as_deref(),
+            Some("strategy({ id: 'legacy', name: 'scalp' });"),
+            "the colliding legacy file must stay reachable under a free name"
+        );
+        assert!(
+            store.strategy(1, "other").is_some(),
+            "a collision must not stop the rest of the backfill"
+        );
+        assert!(!dir.join("strategies/scalp.js").exists());
+        assert!(!dir.join("strategies/other.js").exists());
+        assert_eq!(
+            store.git(&["status", "--porcelain"]).unwrap(),
+            "",
+            "the backfill commits its moves"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backfill_repairs_a_run_whose_summary_lost_its_owner() {
+        let dir = scratch();
+        let store = Store::new(&dir);
+        let request = job();
+        let answer = json!({
+            "ok": true, "fills": [], "orders": [], "trades": [], "account": { "balance": 1 }
+        });
+        let id = store.record(Some(1), &request, &answer).unwrap();
+        let summary_path = dir.join(RUNS).join(&id).join("summary.json");
+        let mut summary: Value =
+            serde_json::from_str(&fs::read_to_string(&summary_path).unwrap()).unwrap();
+        summary.as_object_mut().unwrap().remove("userId");
+        fs::write(&summary_path, serde_json::to_vec_pretty(&summary).unwrap()).unwrap();
+
+        store.backfill_owner(1).unwrap();
+
+        let listed = store.list(1);
+        assert!(
+            listed.iter().any(|run| run["id"] == json!(id)),
+            "the repaired run is listed: {listed:?}"
+        );
+        let repaired = store.get(1, &id).expect("run.json already has its owner");
+        assert_eq!(repaired["userId"], json!(1));
+        assert_eq!(
+            store.git(&["status", "--porcelain"]).unwrap(),
+            "",
+            "the repair commits the summary"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_same_run_hashes_the_same_and_a_rerun_returns_its_inputs() {
         let dir = scratch();
         let store = Store::new(&dir);
