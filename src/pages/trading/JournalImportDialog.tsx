@@ -7,7 +7,7 @@
  * mapping is saved per file shape by the server on every import.
  */
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { X } from "lucide-react";
 import { ocdBaseUrl } from "../../ocd/alerts.ts";
 import {
@@ -58,28 +58,34 @@ export function JournalImportDialog({
   const [report, setReport] = useState<ImportReport | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const operation = useRef(0);
 
   const pick = async (file: File | undefined): Promise<void> => {
     if (!file) return;
+    const seq = ++operation.current;
     setBusy(true);
     setError(null);
     setReport(null);
+    setPreview(null);
     try {
       const text = await readText(file);
       const answer = await journalApi.previewImport(text, baseUrl);
+      if (seq !== operation.current) return;
       setCsv(text);
       setPreview(answer);
       setMapping(answer.mapping);
     } catch (problem) {
+      if (seq !== operation.current) return;
       setError(problem instanceof Error ? problem.message : "cannot read the CSV");
       setPreview(null);
     } finally {
-      setBusy(false);
+      if (seq === operation.current) setBusy(false);
     }
   };
 
   const run = async (): Promise<void> => {
     if (!preview) return;
+    const seq = ++operation.current;
     setBusy(true);
     setError(null);
     try {
@@ -87,12 +93,14 @@ export function JournalImportDialog({
         accountId ? { csv, mapping, accountId } : { csv, mapping },
         baseUrl,
       );
+      if (seq !== operation.current) return;
       setReport(answer);
       if (answer.imported > 0) onImported();
     } catch (problem) {
+      if (seq !== operation.current) return;
       setError(problem instanceof Error ? problem.message : "import failed");
     } finally {
-      setBusy(false);
+      if (seq === operation.current) setBusy(false);
     }
   };
 
