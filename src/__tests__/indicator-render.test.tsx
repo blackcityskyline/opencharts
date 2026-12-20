@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createInstance } from "../lib/indicator-plugins/instances.ts";
 import type { IndicatorInstance } from "../lib/indicator-plugins/types.ts";
 import { useIndicators } from "../pages/trading/useIndicators.ts";
+import { toast } from "../services/toast.ts";
 
 /**
  * The renderer is the one place every indicator passes through, so it is worth
@@ -255,5 +256,49 @@ describe("indicator renderer", () => {
     const { chart, created } = mount([{ uid: "x", type: "NOPE", params: {} }]);
     expect(created).toHaveLength(0);
     expect(chart.addPane).not.toHaveBeenCalled();
+  });
+  it("keys alerts per instance so two indicators may share an alert id", () => {
+    const toasts: string[] = [];
+    const stop = toast.subscribe((entry) => toasts.push(entry.title));
+    const alert = {
+      id: "shared",
+      condition: "greater" as const,
+      value: -1e9,
+      interval: "",
+      expiration: null,
+      message: "",
+    };
+    const first = createInstance("TT_EMA")!;
+    const second = createInstance("TT_EMA")!;
+    mount([
+      { ...first, uid: "a", alerts: [alert] },
+      { ...second, uid: "b", alerts: [alert] },
+    ]);
+    stop();
+    expect(toasts).toHaveLength(2);
+  });
+
+  it("forgets fired alerts when their indicator is removed", () => {
+    const toasts: string[] = [];
+    const stop = toast.subscribe((entry) => toasts.push(entry.title));
+    const instance: IndicatorInstance = {
+      ...createInstance("TT_EMA")!,
+      uid: "a",
+      alerts: [
+        {
+          id: "al",
+          condition: "greater",
+          value: -1e9,
+          interval: "",
+          expiration: null,
+          message: "",
+        },
+      ],
+    };
+    const { rerender } = mount([instance]);
+    rerender({ active: [] });
+    rerender({ active: [instance] });
+    stop();
+    expect(toasts).toHaveLength(2);
   });
 });
