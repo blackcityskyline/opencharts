@@ -564,6 +564,7 @@ pub async fn revoke(
     // 51.6: a revoked agent leaves no half-live trading permission behind. Its
     // drafts cannot be confirmed later by the owner either — the agent that
     // proposed them is gone.
+    state.resources.revoke(&id);
     for statement in [
         "DELETE FROM agent_modes WHERE token_id = ?",
         "DELETE FROM order_drafts WHERE token_id = ?",

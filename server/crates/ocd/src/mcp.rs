@@ -412,13 +412,14 @@ fn validate_schema(schema: &Value, value: &Value, path: &str) -> Result<(), Stri
                 .filter_map(Value::as_str)
                 .collect::<Vec<_>>()
                 .join(", ");
-            return Err(format!(
-                "unknown {path} {value}; expected one of {allowed}"
-            ));
+            return Err(format!("unknown {path} {value}; expected one of {allowed}"));
         }
     }
     if let Some(options) = schema.get("anyOf").and_then(Value::as_array) {
-        if !options.iter().any(|option| validate_schema(option, value, path).is_ok()) {
+        if !options
+            .iter()
+            .any(|option| validate_schema(option, value, path).is_ok())
+        {
             return Err(format!("`{path}` does not match any allowed shape"));
         }
     }
@@ -1163,7 +1164,11 @@ pub(crate) async fn trade_visible(
     // lab is never visible; an accountless trade is the owner's.
     let visible = match account {
         Some(account) => crate::agents::account_visible(state, token, account).await?,
-        None => token.allowed_accounts.is_empty(),
+        None => {
+            crate::agents::visible_accounts(state, token)
+                .await?
+                .unassigned
+        }
     };
     if visible {
         Ok(())
@@ -1322,12 +1327,20 @@ async fn armed_alerts_for(
     Ok(json!({ "alerts": alerts, "truncated": truncated }))
 }
 
-async fn drawings_of(
-    state: &AppState,
-    user_id: Option<i64>,
-    symbol: &str,
-) -> Result<Vec<Value>, ApiError> {
-    let value = crate::kv::get_value(&state.pool, user_id, &format!("{DRAWINGS}{symbol}"))
+/// A legacy token minted before users existed acts for the owner, so its
+/// drawings are stored under the owner's row (the row the UI reads), never
+/// under NULL or a made-up id.
+async fn drawing_owner(state: &AppState, user_id: Option<i64>) -> Result<i64, ApiError> {
+    match user_id {
+        Some(id) => Ok(id),
+        None => crate::users::resolve_owner_id(&state.pool)
+            .await
+            .ok_or_else(ApiError::unauthorized),
+    }
+}
+
+async fn drawings_of(state: &AppState, user_id: i64, symbol: &str) -> Result<Vec<Value>, ApiError> {
+    let value = crate::kv::get_value(&state.pool, Some(user_id), &format!("{DRAWINGS}{symbol}"))
         .await
         .map_err(ApiError::internal)?;
     Ok(value
@@ -1338,7 +1351,7 @@ async fn drawings_of(
 
 async fn write_drawings(
     state: &AppState,
-    user_id: Option<i64>,
+    user_id: i64,
     symbol: &str,
     rows: &[Value],
 ) -> Result<(), ApiError> {
@@ -1347,7 +1360,7 @@ async fn write_drawings(
     let now = crate::now_seconds();
     let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
     let current: Option<(i64,)> =
-        sqlx::query_as("SELECT rev FROM kv WHERE user_id IS ? AND key = ?")
+        sqlx::query_as("SELECT rev FROM kv WHERE user_id = ? AND key = ?")
             .bind(user_id)
             .bind(&key)
             .fetch_optional(&mut *tx)
@@ -1357,7 +1370,7 @@ async fn write_drawings(
         Some((rev,)) => {
             sqlx::query(
                 "UPDATE kv SET value = ?, rev = ?, updated_at = ?, deleted = 0 \
-                 WHERE user_id IS ? AND key = ?",
+                 WHERE user_id = ? AND key = ?",
             )
             .bind(&value)
             .bind(rev + 1)
@@ -1384,14 +1397,6 @@ async fn write_drawings(
         }
     };
     tx.commit().await.map_err(ApiError::internal)?;
-    // A legacy token with no owner stamped yet announces as the owner, the
-    // same fallback its scoped read uses.
-    let user_id = match user_id {
-        Some(id) => id,
-        None => crate::users::resolve_owner_id(&state.pool)
-            .await
-            .unwrap_or(0),
-    };
     state.announce(crate::ServerEvent::Kv {
         key: key.clone(),
         rev,
@@ -1413,7 +1418,8 @@ async fn alerts_create(
         .get("price")
         .and_then(Value::as_f64)
         .ok_or_else(|| bad("`price` is required"))?;
-    let mut rows = drawings_of(state, token.user_id, &symbol).await?;
+    let user_id = drawing_owner(state, token.user_id).await?;
+    let mut rows = drawings_of(state, user_id, &symbol).await?;
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_nanos())
@@ -1430,7 +1436,7 @@ async fn alerts_create(
         "alertEnabled": true,
         "alertMessage": args.get("message").and_then(Value::as_str),
     }));
-    write_drawings(state, token.user_id, &symbol, &rows).await?;
+    write_drawings(state, user_id, &symbol, &rows).await?;
     Ok(Reply::Data(
         json!({ "created": true, "symbol": symbol, "id": id, "truncated": false }),
     ))
@@ -1443,12 +1449,13 @@ async fn alerts_delete(
 ) -> Result<Reply, ApiError> {
     let symbol = required(args, "symbol")?.to_owned();
     let id = required(args, "id")?;
-    let mut rows = drawings_of(state, token.user_id, &symbol).await?;
+    let user_id = drawing_owner(state, token.user_id).await?;
+    let mut rows = drawings_of(state, user_id, &symbol).await?;
     let before = rows.len();
     rows.retain(|row| row.get("id").and_then(Value::as_str) != Some(id));
     let deleted = rows.len() != before;
     if deleted {
-        write_drawings(state, token.user_id, &symbol, &rows).await?;
+        write_drawings(state, user_id, &symbol, &rows).await?;
     }
     Ok(Reply::Data(
         json!({ "deleted": deleted, "symbol": symbol, "id": id, "truncated": false }),

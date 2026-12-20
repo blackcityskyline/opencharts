@@ -122,6 +122,9 @@ pub enum ResourceEvent {
     /// The set returned by `resources/list` changed (an object was added or
     /// removed).
     ListChanged,
+    /// The token was revoked: its open stream must end and its subscriptions
+    /// are dropped.
+    Revoked(String),
 }
 
 /// Per-token subscriptions and the one broadcast channel behind them.
@@ -171,10 +174,21 @@ impl ResourceHub {
     }
 
     pub(crate) fn unsubscribe(&self, token_id: &str, uri: &str) {
-        self.lock()
-            .entry(token_id.to_owned())
-            .or_default()
-            .remove(uri);
+        let mut map = self.lock();
+        if let Some(uris) = map.get_mut(token_id) {
+            uris.remove(uri);
+            if uris.is_empty() {
+                map.remove(token_id);
+            }
+        }
+    }
+
+    /// Drop every subscription of a revoked token and end its open streams.
+    pub(crate) fn revoke(&self, token_id: &str) {
+        self.lock().remove(token_id);
+        let _ = self
+            .events
+            .send(ResourceEvent::Revoked(token_id.to_owned()));
     }
 
     pub fn is_subscribed(&self, token_id: &str, uri: &str) -> bool {
@@ -872,6 +886,11 @@ pub(crate) async fn stream(State(state): State<AppState>, headers: HeaderMap) ->
                             return Some((Ok::<_, Infallible>(event), (receiver, hub, token_id)));
                         }
                     }
+                    Ok(ResourceEvent::Revoked(id)) => {
+                        if id == token_id {
+                            return None;
+                        }
+                    }
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => return None,
                 }
@@ -950,5 +969,16 @@ mod tests {
         assert!(!hub.has_any("token-b"));
         hub.unsubscribe("token-a", STRATEGY_URI);
         assert!(!hub.has_any("token-a"));
+        hub.subscribe("token-c", STRATEGY_URI);
+        hub.revoke("token-c");
+        assert!(!hub.is_subscribed("token-c", STRATEGY_URI));
+        // The revocation event is visible to an existing receiver.
+        let mut rx = hub.receiver();
+        hub.subscribe("token-d", STRATEGY_URI);
+        hub.revoke("token-d");
+        match rx.try_recv().expect("event") {
+            ResourceEvent::Revoked(id) => assert_eq!(id, "token-d"),
+            other => panic!("unexpected event {other:?}"),
+        }
     }
 }
