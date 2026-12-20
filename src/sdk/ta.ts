@@ -74,7 +74,8 @@ export abstract class TaSeries {
 }
 
 function revisionOf(source: Source): number {
-  return typeof source === "number" ? 0 : source.length;
+  // A scalar source is re-read every bar, so it always counts as a new revision.
+  return typeof source === "number" ? Number.NaN : source.length;
 }
 
 /** The set of indicators one script run advances, in creation order. */
