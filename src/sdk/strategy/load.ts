@@ -45,7 +45,11 @@ export function validateStrategy(declaration: unknown): string[] {
       errors.push("timeframes must be a non-empty array");
     } else {
       for (const tf of declaration.timeframes) {
-        if (typeof tf !== "string" || !tf.trim()) errors.push("a timeframe must be a string");
+        if (typeof tf !== "string" || !tf.trim()) {
+          errors.push("a timeframe must be a string");
+        } else if (TIMEFRAME_SECONDS[normalizeTimeframe(tf)] === undefined) {
+          errors.push(`unknown timeframe ${tf}`);
+        }
       }
     }
   }
@@ -91,6 +95,16 @@ export function loadStrategy(source: string): StrategyDeclaration {
   const errors = validateStrategy(loaded);
   if (errors.length > 0) throw new StrategyDeclarationError(errors.join("; "));
   return loaded;
+}
+
+export function normalizeTimeframe(value: string): string {
+  const upper = value.trim().toUpperCase();
+  const aliases: Record<string, string> = {
+    M1: "1m", M3: "3m", M5: "5m", M15: "15m", M30: "30m",
+    H1: "1h", H2: "2h", H4: "4h", H6: "6h", H12: "12h",
+    D1: "1d", W1: "1w", MN1: "1M",
+  };
+  return aliases[upper] ?? value;
 }
 
 /** Seconds per declared timeframe; the step is the finest data. */

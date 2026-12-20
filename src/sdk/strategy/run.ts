@@ -12,7 +12,7 @@ import { sizePosition } from "../../lib/sizing.ts";
 import { Stepper, type Bar } from "../../lib/stepper.ts";
 import { Series } from "../series.ts";
 import { createTa, TaSet, type Ta } from "../ta.ts";
-import { loadStrategy, resolveStrategyInputs, timeframeSeconds } from "./load.ts";
+import { loadStrategy, normalizeTimeframe, resolveStrategyInputs, timeframeSeconds } from "./load.ts";
 import type {
   CalendarEvent,
   Intent,
@@ -619,16 +619,6 @@ export class PaperPort implements StrategyExecutionPort {
   }
 }
 
-function normalizeTimeframe(value: string): string {
-  const upper = value.trim().toUpperCase();
-  const aliases: Record<string, string> = {
-    M1: "1m", M3: "3m", M5: "5m", M15: "15m", M30: "30m",
-    H1: "1h", H2: "2h", H4: "4h", H6: "6h", H12: "12h",
-    D1: "1d", W1: "1w", MN1: "1M",
-  };
-  return aliases[upper] ?? value;
-}
-
 /** A value JSON keeps exactly: finite numbers, strings, booleans, null, arrays, plain objects. */
 function isJsonValue(value: unknown, seen = new Set<unknown>()): boolean {
   if (value === null) return true;
@@ -718,10 +708,7 @@ export function runStrategy(source: string, config: StrategyRunConfig): Strategy
 
   const timeframes = (declaration.timeframes ?? []).map(normalizeTimeframe);
   const steppers = new Map<string, Stepper>();
-  for (const tf of timeframes) {
-    steppers.set(tf, new Stepper(config.stepSeconds, timeframeSeconds(tf), 100_000, config.anchor));
-  }
-  const stepStepper = new Stepper(config.stepSeconds, config.stepSeconds, 100_000, config.anchor);
+  let stepStepper!: Stepper;
 
   interface ExtraSymbol {
     steps: readonly StrategyStep[];
@@ -730,19 +717,6 @@ export function runStrategy(source: string, config: StrategyRunConfig): Strategy
     steppers: Map<string, Stepper>;
   }
   const extraSymbols = new Map<string, ExtraSymbol>();
-  for (const [symbol, steps] of Object.entries(config.symbols ?? {})) {
-    if (symbol === config.symbol || steps.length === 0) continue;
-    const series = new Map<string, Stepper>();
-    for (const tf of timeframes) {
-      series.set(tf, new Stepper(config.stepSeconds, timeframeSeconds(tf), 100_000, config.anchor));
-    }
-    extraSymbols.set(symbol, {
-      steps,
-      index: 0,
-      stepStepper: new Stepper(config.stepSeconds, config.stepSeconds, 100_000, config.anchor),
-      steppers: series,
-    });
-  }
 
   let cursor: number | null = null;
   let pending: Intent[] = [];
@@ -1272,6 +1246,24 @@ export function runStrategy(source: string, config: StrategyRunConfig): Strategy
   };
 
   try {
+    for (const tf of timeframes) {
+      steppers.set(tf, new Stepper(config.stepSeconds, timeframeSeconds(tf), 100_000, config.anchor));
+    }
+    stepStepper = new Stepper(config.stepSeconds, config.stepSeconds, 100_000, config.anchor);
+    for (const [symbol, steps] of Object.entries(config.symbols ?? {})) {
+      if (symbol === config.symbol || steps.length === 0) continue;
+      const series = new Map<string, Stepper>();
+      for (const tf of timeframes) {
+        series.set(tf, new Stepper(config.stepSeconds, timeframeSeconds(tf), 100_000, config.anchor));
+      }
+      extraSymbols.set(symbol, {
+        steps,
+        index: 0,
+        stepStepper: new Stepper(config.stepSeconds, config.stepSeconds, 100_000, config.anchor),
+        steppers: series,
+      });
+    }
+
     if (declaration.init) declaration.init(context);
 
     const total = config.steps.length;
