@@ -20,6 +20,7 @@ import {
   makeInfoClient,
   parseArgs,
   parseDay,
+  requireFiniteNumber,
   resolveBuilderAddress,
   resolveNetwork,
 } from "./lib.ts";
@@ -33,14 +34,15 @@ async function main(): Promise<void> {
   const from = parseDay(fromStr);
   const toStr = flagStr(args, "to");
   const to = toStr ? parseDay(toStr) : defaultRange().to;
-  const threshold = Number(flagStr(args, "threshold") ?? "0.01");
+  const threshold = requireFiniteNumber(flagStr(args, "threshold") ?? "0.01", "--threshold");
+  if (threshold < 0) fail("--threshold must be non-negative");
 
   const res = await fetchBuilderRange(builder, dayRange(from, to), network);
   const csvTotal = res.rows.reduce((s, r) => s + r.fee, 0);
 
   const info = await makeInfoClient(network);
   const ref = await info.referral({ user: builder });
-  const apiTotal = Number(ref.builderRewards);
+  const apiTotal = requireFiniteNumber(ref.builderRewards, "API builderRewards");
 
   const d = computeDrift(csvTotal, apiTotal, threshold);
   console.log(`CSV total (${res.rows.length} fills, ${res.missingDays.length} empty days): ${csvTotal.toFixed(4)} USDC`);

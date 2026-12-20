@@ -243,10 +243,28 @@ export interface Drift {
 }
 
 export function computeDrift(csvTotal: number, apiTotal: number, threshold = 0.01): Drift {
+  if (!Number.isFinite(csvTotal) || !Number.isFinite(apiTotal) || !Number.isFinite(threshold)) {
+    return { csvTotal, apiTotal, diff: csvTotal - apiTotal, ratio: Number.NaN, flagged: true };
+  }
   const diff = csvTotal - apiTotal;
   const denom = Math.max(Math.abs(csvTotal), Math.abs(apiTotal));
   const ratio = denom === 0 ? 0 : Math.abs(diff) / denom;
   return { csvTotal, apiTotal, diff, ratio, flagged: ratio > threshold };
+}
+
+/** Parse a required finite number or throw before it can drive a check or a live action. */
+export function requireFiniteNumber(value: unknown, label: string): number {
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value === "boolean" ||
+    (typeof value === "string" && value.trim() === "")
+  ) {
+    throw new Error(`${label} is missing or unparsable`);
+  }
+  const n = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(n)) throw new Error(`${label} is not a finite number: ${String(value)}`);
+  return n;
 }
 
 // ---------- args / env ----------

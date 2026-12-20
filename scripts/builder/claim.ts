@@ -8,7 +8,7 @@
  * refuses to run without it. Use a dedicated key (see docs/OPERATIONS.md).
  */
 import { privateKeyToAccount } from "viem/accounts";
-import { fail, makeInfoClient, parseArgs, redact, resolveNetwork } from "./lib.ts";
+import { fail, makeInfoClient, parseArgs, requireFiniteNumber, resolveNetwork } from "./lib.ts";
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
@@ -42,7 +42,8 @@ async function main(): Promise<void> {
   console.log(
     `before: unclaimed=${before.unclaimed} claimed=${before.claimed} builderRewards=${before.builder} perpsValue=${before.value}`,
   );
-  if (Number(before.unclaimed) <= 0) {
+  const unclaimed = requireFiniteNumber(before.unclaimed, "unclaimedRewards");
+  if (unclaimed <= 0) {
     console.log("nothing to claim");
     return;
   }
