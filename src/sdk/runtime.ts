@@ -627,7 +627,7 @@ export class Runner {
     }
 
     while (this.committed < closedTarget) {
-      this.startBar(candles[this.committed]!, true);
+      if (!this.tryStartBar(candles[this.committed]!, true, this.committed)) return this.snapshot();
       this.runBar(false, this.committed);
       if (this.failed) return this.snapshot();
       this.commitFrame();
@@ -635,7 +635,7 @@ export class Runner {
     }
 
     if (forming && this.committed < candles.length) {
-      this.startBar(candles[this.committed]!, false);
+      if (!this.tryStartBar(candles[this.committed]!, false, this.committed)) return this.snapshot();
       this.runBar(true, this.committed);
       this.formingOpen = !this.failed;
     }
@@ -651,6 +651,16 @@ export class Runner {
     this.alerts = [];
     this.framePlots.clear();
     this.frameLogs = [];
+  }
+
+  private tryStartBar(bar: Candle, closed: boolean, index: number): boolean {
+    try {
+      this.startBar(bar, closed);
+      return true;
+    } catch (error) {
+      this.fail(error instanceof LimitError ? "limit" : "runtime", error, index);
+      return false;
+    }
   }
 
   private startBar(bar: Candle, closed = true): void {
