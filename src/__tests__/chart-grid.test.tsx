@@ -5,6 +5,7 @@ import { listCommands } from "@/lib/commands";
 import { safeStorage } from "@/lib/safe-storage";
 import type { DrawingLine } from "@/pages/trading/constants";
 import { api } from "@/services/api";
+import { useAuthStore } from "@/services/store.tsx";
 
 // The real ChartPanel needs a canvas; the grid's contract is which props each
 // cell gets, so the panel is replaced by a probe that renders them.
@@ -111,6 +112,9 @@ beforeAll(() => {
 describe("chart grid drawings per symbol (61.18)", () => {
   beforeEach(() => {
     safeStorage.removeItem(LAYOUTS_KEY);
+    safeStorage.removeItem(`${LAYOUTS_KEY}:u1`);
+    safeStorage.removeItem(`${LAYOUTS_KEY}:u2`);
+    useAuthStore.setState({ user: null });
     vi.spyOn(api.chartDrawings, "list").mockImplementation(async (symbol: string) =>
       symbol === "EURUSD" ? [line("e1")] : [line("g1")],
     );
@@ -122,6 +126,9 @@ describe("chart grid drawings per symbol (61.18)", () => {
   });
 
   afterEach(() => {
+    useAuthStore.setState({ user: null });
+    safeStorage.removeItem(`${LAYOUTS_KEY}:u1`);
+    safeStorage.removeItem(`${LAYOUTS_KEY}:u2`);
     vi.restoreAllMocks();
   });
 
@@ -231,6 +238,50 @@ describe("chart grid drawings per symbol (61.18)", () => {
     const cols = persisted.layouts[0]!.cols;
     expect(cols[0]!).toBeGreaterThan(0.5);
     expect(cols[0]! + cols[1]!).toBeCloseTo(1);
+    view.unmount();
+  });
+});
+
+describe("chart grid layout scope", () => {
+  beforeEach(() => {
+    useAuthStore.setState({ user: null });
+    safeStorage.removeItem(LAYOUTS_KEY);
+    safeStorage.removeItem(`${LAYOUTS_KEY}:u1`);
+    safeStorage.removeItem(`${LAYOUTS_KEY}:u2`);
+    vi.spyOn(api.chartDrawings, "list").mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    useAuthStore.setState({ user: null });
+    safeStorage.removeItem(LAYOUTS_KEY);
+    safeStorage.removeItem(`${LAYOUTS_KEY}:u1`);
+    safeStorage.removeItem(`${LAYOUTS_KEY}:u2`);
+    vi.restoreAllMocks();
+  });
+
+  it("keeps each signed-in user's layouts separate", async () => {
+    const u1 = layoutWith(["EURUSD", "GBPUSD"]);
+    const u2 = { ...layoutWith(["EURUSD", "GBPUSD", "USDJPY"]), name: "two" };
+    safeStorage.setItem(
+      `${LAYOUTS_KEY}:u1`,
+      serializeLayouts({ active: "desk", layouts: [u1] }),
+    );
+    safeStorage.setItem(`${LAYOUTS_KEY}:u2`, serializeLayouts({ active: "two", layouts: [u2] }));
+    useAuthStore.setState({ user: { id: "u1" } as never });
+
+    const view = render(<Harness />);
+    await waitFor(() => expect(cells()).toHaveLength(2));
+    expect(cells()[1]).toHaveAttribute("data-symbol", "GBPUSD");
+    expect(safeStorage.getItem(LAYOUTS_KEY)).toBeNull();
+    expect(JSON.parse(safeStorage.getItem(`${LAYOUTS_KEY}:u1`)!).active).toBe("desk");
+
+    act(() => {
+      useAuthStore.setState({ user: { id: "u2" } as never });
+    });
+    await waitFor(() => expect(cells()).toHaveLength(3));
+    expect(cells()[2]).toHaveAttribute("data-symbol", "USDJPY");
+    expect(JSON.parse(safeStorage.getItem(`${LAYOUTS_KEY}:u1`)!).active).toBe("desk");
+    expect(JSON.parse(safeStorage.getItem(`${LAYOUTS_KEY}:u2`)!).active).toBe("two");
     view.unmount();
   });
 });
