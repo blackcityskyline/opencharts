@@ -37,20 +37,15 @@ if (expectedBundle !== actualBundle) {
   console.error("stale: server/assets/strategy-host.js — run npm run bundle:strategy-host");
 }
 
-// The fixture generator writes the file; run it and compare, restoring the
-// committed file when the run is only a check.
+// Render the fixture in memory, exactly as the generator would, and compare.
+// A check must never rewrite a tracked file.
 const fixturePath = resolve(root, "server/fixtures/indicators/cases.json");
 const before = readFileSync(fixturePath, "utf8");
-const { execFileSync } = await import("node:child_process");
-execFileSync(process.execPath, [resolve(root, "scripts/gen-indicator-fixtures.mjs")], {
-  stdio: "ignore",
-});
-const after = readFileSync(fixturePath, "utf8");
+const { indicatorFixtureText } = await import("./gen-indicator-fixtures.mjs");
+const after = await indicatorFixtureText();
 if (before !== after) {
   stale = true;
   console.error("stale: server/fixtures/indicators/cases.json — run npm run gen:indicator-fixtures");
-  const { writeFileSync } = await import("node:fs");
-  writeFileSync(fixturePath, before);
 }
 
 if (stale) process.exit(1);

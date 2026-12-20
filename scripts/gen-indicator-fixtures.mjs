@@ -12,7 +12,7 @@
 import { build } from "esbuild";
 import { writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -50,62 +50,71 @@ function bars(count) {
   return out;
 }
 
-const bundled = await build({
-  stdin: {
-    contents: `export * from ${JSON.stringify(resolve(root, "src/lib/indicators.ts"))};`,
-    loader: "ts",
-    resolveDir: root,
-  },
-  bundle: true,
-  format: "esm",
-  write: false,
-  logLevel: "warning",
-});
-const mod = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`);
+export async function indicatorFixtureText() {
+  const bundled = await build({
+    stdin: {
+      contents: `export * from ${JSON.stringify(resolve(root, "src/lib/indicators.ts"))};`,
+      loader: "ts",
+      resolveDir: root,
+    },
+    bundle: true,
+    format: "esm",
+    write: false,
+    logLevel: "warning",
+  });
+  const mod = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`);
 
-const CANDLES = bars(120);
+  const CANDLES = bars(120);
 
-/** A `IndicatorPoint[]` as a full-length column, `null` in the warm-up. */
-function column(points) {
-  const byTime = new Map(points.map((p) => [p.time, p.value]));
-  return CANDLES.map((c) => (byTime.has(c.time) ? byTime.get(c.time) : null));
+  /** A `IndicatorPoint[]` as a full-length column, `null` in the warm-up. */
+  function column(points) {
+    const byTime = new Map(points.map((p) => [p.time, p.value]));
+    return CANDLES.map((c) => (byTime.has(c.time) ? byTime.get(c.time) : null));
+  }
+
+  const cases = [
+    { id: "SMA", params: { period: 20 }, series: { sma: column(mod.sma(CANDLES, 20)) } },
+    { id: "SMA", params: { period: 5 }, series: { sma: column(mod.sma(CANDLES, 5)) } },
+    { id: "EMA", params: { period: 20 }, series: { ema: column(mod.ema(CANDLES, 20)) } },
+    { id: "RSI", params: { period: 14 }, series: { rsi: column(mod.rsi(CANDLES, 14)) } },
+    { id: "ATR", params: { period: 14 }, series: { atr: column(mod.atr(CANDLES, 14)) } },
+    {
+      id: "MACD",
+      params: { fast: 12, slow: 26, signal: 9 },
+      series: {
+        macd: column(mod.macd(CANDLES, 12, 26, 9).macd),
+        signal: column(mod.macd(CANDLES, 12, 26, 9).signal),
+        histogram: column(mod.macd(CANDLES, 12, 26, 9).histogram),
+      },
+    },
+    {
+      id: "BOLLINGER",
+      params: { period: 20, stdDev: 2 },
+      series: {
+        upper: column(mod.bollingerBands(CANDLES, 20, 2).upper),
+        middle: column(mod.bollingerBands(CANDLES, 20, 2).middle),
+        lower: column(mod.bollingerBands(CANDLES, 20, 2).lower),
+      },
+    },
+    {
+      id: "STOCHASTIC",
+      params: { k: 14, d: 3 },
+      series: {
+        k: column(mod.stochastic(CANDLES, 14, 3).k),
+        d: column(mod.stochastic(CANDLES, 14, 3).d),
+      },
+    },
+    { id: "VWAP", params: {}, series: { vwap: column(mod.vwap(CANDLES)) } },
+  ];
+  return `${JSON.stringify({ bars: CANDLES, cases }, null, 1)}\n`;
 }
 
-const cases = [
-  { id: "SMA", params: { period: 20 }, series: { sma: column(mod.sma(CANDLES, 20)) } },
-  { id: "SMA", params: { period: 5 }, series: { sma: column(mod.sma(CANDLES, 5)) } },
-  { id: "EMA", params: { period: 20 }, series: { ema: column(mod.ema(CANDLES, 20)) } },
-  { id: "RSI", params: { period: 14 }, series: { rsi: column(mod.rsi(CANDLES, 14)) } },
-  { id: "ATR", params: { period: 14 }, series: { atr: column(mod.atr(CANDLES, 14)) } },
-  {
-    id: "MACD",
-    params: { fast: 12, slow: 26, signal: 9 },
-    series: {
-      macd: column(mod.macd(CANDLES, 12, 26, 9).macd),
-      signal: column(mod.macd(CANDLES, 12, 26, 9).signal),
-      histogram: column(mod.macd(CANDLES, 12, 26, 9).histogram),
-    },
-  },
-  {
-    id: "BOLLINGER",
-    params: { period: 20, stdDev: 2 },
-    series: {
-      upper: column(mod.bollingerBands(CANDLES, 20, 2).upper),
-      middle: column(mod.bollingerBands(CANDLES, 20, 2).middle),
-      lower: column(mod.bollingerBands(CANDLES, 20, 2).lower),
-    },
-  },
-  {
-    id: "STOCHASTIC",
-    params: { k: 14, d: 3 },
-    series: {
-      k: column(mod.stochastic(CANDLES, 14, 3).k),
-      d: column(mod.stochastic(CANDLES, 14, 3).d),
-    },
-  },
-  { id: "VWAP", params: {}, series: { vwap: column(mod.vwap(CANDLES)) } },
-];
-
 const out = resolve(root, "server/fixtures/indicators/cases.json");
-writeFileSync(out, `${JSON.stringify({ bars: CANDLES, cases }, null, 1)}\n`);
-console.log(`${cases.length} cases, ${CANDLES.length} bars → ${out}`);
+async function main() {
+  const text = await indicatorFixtureText();
+  writeFileSync(out, text);
+  const parsed = JSON.parse(text);
+  console.log(`${parsed.cases.length} cases, ${parsed.bars.length} bars → ${out}`);
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) main();
