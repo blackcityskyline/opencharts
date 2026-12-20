@@ -61,33 +61,70 @@ export function TradeDetailDrawer({
   const [setup, setSetup] = useState("");
   const [lightbox, setLightbox] = useState<JournalAttachment | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [loadedTradeId, setLoadedTradeId] = useState<string | null>(null);
   // The paste handler may fire twice for one gesture in some browsers.
   const lastPaste = useRef(0);
+  const activeTrade = useRef(tradeId);
+  const loadSeq = useRef(0);
+  const patchSeq = useRef(0);
+  const uploadSeq = useRef(0);
+  const pendingNote = useRef<{
+    tradeId: string;
+    note: string;
+    savedNote: string;
+    baseUrl: string;
+  } | null>(null);
 
-  const load = async (): Promise<void> => {
-    if (!tradeId) return;
-    const next = await journalApi.detail(tradeId, baseUrl);
-    setDetail(next);
+  useEffect(() => {
+    activeTrade.current = tradeId;
+  }, [tradeId]);
+
+  const applyDetail = (next: JournalDetail): void => {
     const newest = next.notes[next.notes.length - 1];
+    setDetail(next);
     setNote(newest?.bodyMd ?? "");
     setSavedNote(newest?.bodyMd ?? "");
     setUndoNote("");
     setSetup(next.setup ?? "");
   };
 
+  const load = async (id: string): Promise<void> => {
+    const seq = ++loadSeq.current;
+    const next = await journalApi.detail(id, baseUrl);
+    if (seq !== loadSeq.current || activeTrade.current !== id) return;
+    applyDetail(next);
+  };
+
   useEffect(() => {
-    if (!tradeId) return;
+    loadSeq.current += 1;
+    patchSeq.current += 1;
+    uploadSeq.current += 1;
+    if (!tradeId) {
+      setDetail(null);
+      setLoadedTradeId(null);
+      setLoading(false);
+      setError(null);
+      setUploading(false);
+      return;
+    }
     let cancelled = false;
+    setDetail(null);
+    setLoadedTradeId(null);
+    setLoading(true);
+    setError(null);
+    setUploading(false);
+    setNote("");
+    setSavedNote("");
+    setUndoNote("");
+    setSetup("");
+    setTagDraft("");
+    setLightbox(null);
     journalApi
       .detail(tradeId, baseUrl)
       .then((next) => {
         if (cancelled) return;
-        const newest = next.notes[next.notes.length - 1];
-        setDetail(next);
-        setNote(newest?.bodyMd ?? "");
-        setSavedNote(newest?.bodyMd ?? "");
-        setUndoNote("");
-        setSetup(next.setup ?? "");
+        applyDetail(next);
+        setLoadedTradeId(tradeId);
       })
       .catch((problem: unknown) => {
         if (cancelled) return;
@@ -109,48 +146,78 @@ export function TradeDetailDrawer({
 
   // Autosave: one note row per settled edit, debounced so a burst is one save.
   useEffect(() => {
-    if (!tradeId || note === savedNote) return;
+    if (!tradeId || loadedTradeId !== tradeId || note === savedNote) return;
+    const pending = { tradeId, note, savedNote, baseUrl };
+    pendingNote.current = pending;
     const timer = window.setTimeout(() => {
+      if (pendingNote.current === pending) pendingNote.current = null;
       void journalApi
-        .addNote(tradeId, note, baseUrl)
+        .addNote(pending.tradeId, pending.note, pending.baseUrl)
         .then((created) => {
-          setUndoNote(savedNote);
-          setSavedNote(note);
+          if (activeTrade.current !== pending.tradeId) return;
+          setUndoNote(pending.savedNote);
+          setSavedNote(pending.note);
           setDetail((current) =>
-            current ? { ...current, notes: [...current.notes, created] } : current,
+            current && current.id === pending.tradeId
+              ? { ...current, notes: [...current.notes, created] }
+              : current,
           );
         })
-        .catch((problem: unknown) =>
-          setError(problem instanceof Error ? problem.message : "note not saved"),
-        );
+        .catch((problem: unknown) => {
+          if (activeTrade.current !== pending.tradeId) return;
+          setError(problem instanceof Error ? problem.message : "note not saved");
+        });
     }, noteDebounceMs);
     return () => window.clearTimeout(timer);
-  }, [note, savedNote, tradeId, baseUrl, noteDebounceMs]);
+  }, [note, savedNote, tradeId, baseUrl, noteDebounceMs, loadedTradeId]);
+
+  // A pending debounce belongs to the trade that was open: flush it on switch
+  // or unmount rather than dropping the typed note.
+  useEffect(() => {
+    return () => {
+      const pending = pendingNote.current;
+      pendingNote.current = null;
+      if (!pending) return;
+      void journalApi
+        .addNote(pending.tradeId, pending.note, pending.baseUrl)
+        .catch(() => {});
+    };
+  }, [tradeId, baseUrl]);
 
   const patch = (body: Parameters<typeof journalApi.patch>[1]): void => {
-    if (!tradeId) return;
+    const id = tradeId;
+    if (!id) return;
+    const seq = ++patchSeq.current;
     void journalApi
-      .patch(tradeId, body, baseUrl)
-      .then(setDetail)
-      .catch((problem: unknown) =>
-        setError(problem instanceof Error ? problem.message : "not saved"),
-      );
+      .patch(id, body, baseUrl)
+      .then((next) => {
+        if (seq !== patchSeq.current || activeTrade.current !== id) return;
+        setDetail(next);
+      })
+      .catch((problem: unknown) => {
+        if (seq !== patchSeq.current || activeTrade.current !== id) return;
+        setError(problem instanceof Error ? problem.message : "not saved");
+      });
   };
 
   const upload = async (files: FileList | File[] | null): Promise<void> => {
-    if (!tradeId || !files) return;
+    const id = tradeId;
+    if (!id || !files) return;
     const images = [...files].filter((file) => file.type.startsWith("image/"));
     if (images.length === 0) return;
+    const seq = ++uploadSeq.current;
     setUploading(true);
     try {
       for (const file of images) {
-        await journalApi.uploadAttachment(tradeId, file, baseUrl);
+        await journalApi.uploadAttachment(id, file, baseUrl);
       }
-      await load();
+      if (activeTrade.current === id) await load(id);
     } catch (problem) {
-      setError(problem instanceof Error ? problem.message : "upload failed");
+      if (seq === uploadSeq.current && activeTrade.current === id) {
+        setError(problem instanceof Error ? problem.message : "upload failed");
+      }
     } finally {
-      setUploading(false);
+      if (seq === uploadSeq.current && activeTrade.current === id) setUploading(false);
     }
   };
 
@@ -167,15 +234,29 @@ export function TradeDetailDrawer({
     setTagDraft("");
   };
 
+  const togglePin = (attachment: JournalAttachment): void => {
+    const id = tradeId;
+    if (!id) return;
+    void journalApi
+      .patchAttachment(attachment.id, { pinned: !attachment.pinned }, baseUrl)
+      .then(() => (activeTrade.current === id ? load(id) : undefined))
+      .catch((problem: unknown) => {
+        if (activeTrade.current !== id) return;
+        setError(problem instanceof Error ? problem.message : "pin not saved");
+      });
+  };
+
   const removeAttachment = (attachment: JournalAttachment): void => {
-    if (!tradeId) return;
+    const id = tradeId;
+    if (!id) return;
     if (!confirm("Delete this screenshot?")) return;
     void journalApi
       .deleteAttachment(attachment.id, baseUrl)
-      .then(() => load())
-      .catch((problem: unknown) =>
-        setError(problem instanceof Error ? problem.message : "delete failed"),
-      );
+      .then(() => (activeTrade.current === id ? load(id) : undefined))
+      .catch((problem: unknown) => {
+        if (activeTrade.current !== id) return;
+        setError(problem instanceof Error ? problem.message : "delete failed");
+      });
   };
 
   if (!tradeId) return null;
@@ -402,12 +483,7 @@ export function TradeDetailDrawer({
                       <button
                         type="button"
                         aria-label={`${attachment.pinned ? "Unpin" : "Pin"} screenshot`}
-                        onClick={() =>
-                          void journalApi
-                            .patchAttachment(attachment.id, { pinned: !attachment.pinned }, baseUrl)
-                            .then(() => load())
-                            .catch(() => {})
-                        }
+                        onClick={() => togglePin(attachment)}
                         className="text-[10px] text-white"
                       >
                         {attachment.pinned ? "unpin" : "pin"}
