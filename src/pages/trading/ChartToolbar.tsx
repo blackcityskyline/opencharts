@@ -48,6 +48,7 @@ import { cn, formatNumber } from "../../lib/utils.ts";
 import { onKvChange } from "../../ocd/sync.ts";
 import { addCustomInterval, loadCustomIntervals, saveCustomIntervals, CUSTOM_INTERVALS_KEY } from "./custom-intervals.ts";
 import {
+  tickSizeDecimals,
   type DrawingLine,
   type DrawingTool,
   type IntervalUnit,

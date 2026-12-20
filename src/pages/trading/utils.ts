@@ -3,6 +3,19 @@ import type { CandleData } from "../../lib/indicators.ts";
 import { KNOWN_CURRENCIES, timeframeMeta } from "./constants.ts";
 import type { Timeframe } from "./constants.ts";
 
+/** Decimal places needed to represent a positive tick size. */
+export function tickSizeDecimals(tickSize: number | string): number {
+  const value = typeof tickSize === "number" ? tickSize : Number(tickSize);
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  let decimals = 0;
+  let scaled = value;
+  while (decimals < 12 && Math.abs(scaled - Math.round(scaled)) > 1e-9) {
+    scaled *= 10;
+    decimals += 1;
+  }
+  return decimals;
+}
+
 /** Derive pip (decimal) precision from symbolInfo.tickSize or symbol name */
 export function getPipDigits(
   symbolInfo?: { tickSize?: number | string },
@@ -10,10 +23,7 @@ export function getPipDigits(
 ): number {
   const symbolDecimals = _symbolNameDecimals(symbolName);
   if (symbolInfo?.tickSize) {
-    const s = String(symbolInfo.tickSize);
-    const tickDecimals = s.includes(".")
-      ? s.split(".")[1]!.replace(/0+$/, "").length || s.split(".")[1]!.length
-      : 0;
+    const tickDecimals = tickSizeDecimals(symbolInfo.tickSize);
     // Use the higher of tick-derived or symbol-name-derived so forex pairs
     // (tickSize=0.0001) still show 5 decimal places instead of 4.
     return Math.max(tickDecimals, symbolDecimals, 2);
