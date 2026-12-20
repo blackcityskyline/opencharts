@@ -211,6 +211,29 @@ describe("execution", () => {
     expect(result.plots.value?.at(-1)?.value).toBeCloseTo(synthetic(5).at(-1)!.close * 2, 9);
   });
 
+  it("resets derived state and outputs when history is rewound", () => {
+    const script: ScriptDeclaration = {
+      id: "test.reset",
+      name: "Reset",
+      plots: { v: {} },
+      setup(c) {
+        return { line: c.ta!.sma(c.close, 2), count: c.var(0) };
+      },
+      bar(c, state) {
+        const count = state.count as { value: number };
+        count.value += 1;
+        c.mark({ shape: "circle", position: "aboveBar", text: String(count.value) });
+        c.hline(200 + c.i);
+        c.plot("v", (state.line as Series).at(0));
+      },
+    };
+    const fresh = new Runner(script).run(synthetic(3));
+    const runner = new Runner(script);
+    runner.run(synthetic(5));
+    const reused = runner.run(synthetic(3));
+    expect(reused).toEqual(fresh);
+  });
+
   it("keeps setup-only members out of bar", () => {
     const script: ScriptDeclaration = {
       id: "test.scope",
