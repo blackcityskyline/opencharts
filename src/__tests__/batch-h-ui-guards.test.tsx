@@ -1,0 +1,219 @@
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const ws = vi.hoisted(() => {
+  const handlers = new Map<string, (event: unknown) => void>();
+  return {
+    handlers,
+    wsClient: {
+      state: "connected",
+      subscribe(channel: string, handler: (event: unknown) => void) {
+        handlers.set(channel, handler);
+        return () => handlers.delete(channel);
+      },
+      onStateChange() {
+        return () => {};
+      },
+      setSymbolInterest() {},
+      subscribeAccounts() {},
+      connect() {},
+      disconnect() {},
+      reauthenticate() {},
+      setAccountInterest() {},
+    },
+  };
+});
+
+vi.mock("@/services/ws", () => ({ wsClient: ws.wsClient }));
+vi.mock("@/ocd/interest", () => ({ useSymbolInterest: () => {} }));
+
+import { MarketDataBridge } from "@/components/MarketDataBridge";
+import { MobileTradingPanel } from "@/components/MobileTradingPanel";
+import { OrderModifyDialog } from "@/components/trading-dialogs/OrderModifyDialog";
+import { PositionModifyDialog } from "@/components/trading-dialogs/PositionModifyDialog";
+import { TradeJournalPanel } from "@/components/trading-dialogs/TradeJournalPanel";
+import { useAuthStore, useTradingStore } from "@/services/store";
+import { api } from "@/services/api";
+
+beforeEach(() => {
+  ws.handlers.clear();
+  useAuthStore.setState({ user: { id: "u1" } as never });
+  useTradingStore.setState({ replayVersion: 0, isReplaying: false });
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+    cb(0);
+    return 1;
+  });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  useAuthStore.setState({ user: null });
+  useTradingStore.setState({ replayVersion: 0, isReplaying: false });
+});
+
+function renderBridge() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MarketDataBridge />
+    </QueryClientProvider>,
+  );
+}
+
+describe("replay websocket ownership", () => {
+  it("ignores replay events for another user and when no user is signed in", async () => {
+    renderBridge();
+    const handler = ws.handlers.get("market-data")!;
+    expect(handler).toBeTypeOf("function");
+
+    act(() => {
+      handler({ eventType: "ReplayStateChanged", action: "started", userId: "u2" });
+    });
+    expect(useTradingStore.getState().replayVersion).toBe(0);
+    expect(useTradingStore.getState().isReplaying).toBe(false);
+
+    useAuthStore.setState({ user: null });
+    act(() => {
+      handler({ eventType: "ReplayStateChanged", action: "started", userId: "u1" });
+    });
+    expect(useTradingStore.getState().replayVersion).toBe(0);
+
+    useAuthStore.setState({ user: { id: "u1" } as never });
+    await waitFor(() => expect(ws.handlers.get("market-data")).toBeTruthy());
+    act(() => {
+      ws.handlers.get("market-data")!({
+        eventType: "ReplayStateChanged",
+        action: "started",
+        userId: "u1",
+        speed: 2,
+      });
+    });
+    expect(useTradingStore.getState().replayVersion).toBe(1);
+    expect(useTradingStore.getState().isReplaying).toBe(true);
+  });
+});
+
+describe("mobile order validation", () => {
+  it("refuses empty, zero or non-finite values instead of coercing them", () => {
+    const onPlaceOrder = vi.fn();
+    render(
+      <MobileTradingPanel
+        symbol="EURUSD"
+        bid={1.1}
+        ask={1.1002}
+        positions={[]}
+        onPlaceOrder={onPlaceOrder}
+      />,
+    );
+
+    const lotInput = screen.getByDisplayValue("0.1") as HTMLInputElement;
+    fireEvent.change(lotInput, { target: { value: "0" } });
+    fireEvent.click(screen.getByRole("button", { name: /BUY/ }));
+    expect(onPlaceOrder).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent(/quantity|lot/i);
+
+    fireEvent.change(lotInput, { target: { value: "0.25" } });
+    fireEvent.click(screen.getByRole("button", { name: "LIMIT" }));
+    fireEvent.click(screen.getByRole("button", { name: /BUY/ }));
+    expect(onPlaceOrder).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent(/price/i);
+
+    const priceInput = screen.getByPlaceholderText("1.10000") as HTMLInputElement;
+    fireEvent.change(priceInput, { target: { value: "-1" } });
+    fireEvent.click(screen.getByRole("button", { name: /BUY/ }));
+    expect(onPlaceOrder).not.toHaveBeenCalled();
+
+    fireEvent.change(priceInput, { target: { value: "1.105" } });
+    fireEvent.click(screen.getByRole("button", { name: /BUY/ }));
+    expect(onPlaceOrder).toHaveBeenCalledWith(
+      expect.objectContaining({ side: "BUY", quantity: 0.25, type: "LIMIT", price: 1.105 }),
+    );
+  });
+});
+
+describe("modify dialog validation", () => {
+  it("refuses a non-finite or negative take profit / stop loss without calling the API", async () => {
+    const modifyOrder = vi.spyOn(api, "modifyOrder").mockResolvedValue(undefined as never);
+    const { container, rerender } = render(
+      <OrderModifyDialog
+        order={{
+          id: "o1",
+          symbolName: "EURUSD",
+          side: "BUY",
+          type: "LIMIT",
+          quantity: 1,
+          price: 1.1,
+          takeProfit: null,
+          stopLoss: null,
+        }}
+        onClose={() => {}}
+        onSaved={() => {}}
+      />,
+    );
+    const inputs = container.querySelectorAll('input[type="number"]');
+    fireEvent.change(inputs[2]!, { target: { value: "-1" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save Changes/i }));
+    expect(modifyOrder).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent(/take profit/i);
+
+    fireEvent.change(inputs[2]!, { target: { value: "1.2" } });
+    fireEvent.change(inputs[3]!, { target: { value: "0" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save Changes/i }));
+    expect(modifyOrder).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent(/stop loss/i);
+
+    rerender(
+      <PositionModifyDialog
+        position={{
+          id: "p1",
+          symbolName: "EURUSD",
+          side: "LONG",
+          quantity: 1,
+          entryPrice: 1.1,
+          stopLoss: null,
+          takeProfit: null,
+          openedAt: "2026-01-01T00:00:00Z",
+        }}
+        onClose={() => {}}
+        onSaved={() => {}}
+      />,
+    );
+    const modifyPosition = vi.spyOn(api, "modifyPosition").mockResolvedValue(undefined as never);
+    const posInputs = document.querySelectorAll('input[type="number"]');
+    fireEvent.change(posInputs[0]!, { target: { value: "-1" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save Changes/i }));
+    expect(modifyPosition).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent(/take profit/i);
+  });
+});
+
+describe("journal input validation", () => {
+  it("does not store non-finite journal numbers", () => {
+    const onCreateEntry = vi.fn();
+    const { container } = render(
+      <TradeJournalPanel
+        entries={[]}
+        isLoading={false}
+        accountId="acc-1"
+        onCreateEntry={onCreateEntry}
+        onUpdateEntry={vi.fn()}
+        onDeleteEntry={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /New/ }));
+    const inputs = container.querySelectorAll('input[type="number"]');
+    fireEvent.change(inputs[0]!, { target: { value: "-5" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save Entry/ }));
+    expect(onCreateEntry).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent(/entry/i);
+
+    fireEvent.change(inputs[0]!, { target: { value: "1.1" } });
+    fireEvent.change(inputs[2]!, { target: { value: "-25.5" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save Entry/ }));
+    expect(onCreateEntry).toHaveBeenCalledWith(
+      expect.objectContaining({ entryPrice: 1.1, pnl: -25.5 }),
+    );
+  });
+});

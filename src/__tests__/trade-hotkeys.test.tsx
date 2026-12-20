@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TradeHotkeys } from "@/components/trading/TradeHotkeys";
 import { dispatchKey, resetCommands } from "@/lib/commands";
 import { getTradeConfirm, subscribeTradeConfirm } from "@/lib/trade-confirm";
-import { writeTradingPrefs } from "@/lib/trading-prefs";
+import { readTradingPrefs, writeTradingPrefs } from "@/lib/trading-prefs";
 import type { TradingState, TradingStore } from "@/lib/trading-store";
 import { clearUnprotectedFills, getUnprotectedFills } from "@/lib/trade-actions";
 import { toast } from "@/services/toast";
@@ -292,6 +292,32 @@ describe("trade hotkeys", () => {
       dispatchKey(new KeyboardEvent("keydown", { key: "Enter" }));
     });
     expect(calls).toHaveLength(0);
+  });
+
+  it("treats a sell-side position as short when reversing", async () => {
+    const calls = stubFetch();
+    renderHotkeys(
+      fakeStore(
+        state({
+          positions: { paper: [position({ side: "sell", entry: 1.1, stop: 1.12 })] },
+        }),
+      ),
+    );
+
+    await press("r");
+    const order = calls[1]!;
+    expect(order.body).toMatchObject({ symbol: "EURUSD", side: "buy", lots: 2 });
+  });
+
+  it("falls back to the default share when partialPct is out of range", async () => {
+    writeTradingPrefs({ partialPct: 150 });
+    expect(readTradingPrefs().partialPct).toBe(50);
+
+    const calls = stubFetch();
+    renderHotkeys(fakeStore(state({ positions: { paper: [position()] } })));
+
+    await press("C", true);
+    expect(calls[0]!.body).toEqual({ lots: 1 });
   });
 
   it("steps the risk value and writes it down", async () => {
