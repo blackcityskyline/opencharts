@@ -541,16 +541,19 @@ pub async fn get(
 /// numbers must match the record's `resultHash`; a diff is the run's answer.
 pub async fn rerun(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
+    auth: Option<axum::Extension<crate::auth::AuthInfo>>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Result<axum::Json<Value>, crate::auth::ApiError> {
     use axum::http::StatusCode;
+    let user_id =
+        crate::auth::acting_user(&state, auth.as_ref().map(|axum::Extension(info)| info)).await?;
     let request = state
         .lab()
         .rerun(&id)
         .map_err(|error| crate::auth::ApiError::new(StatusCode::NOT_FOUND, "no_run", error))?;
     let job = state
         .backtest()
-        .submit(request, None)
+        .submit(request, Some(user_id))
         .map_err(|refused| refused.api_error())?;
     Ok(axum::Json(json!({ "id": job })))
 }

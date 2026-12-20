@@ -158,9 +158,12 @@ pub fn sweep_plan(config: &Value, variants: &[Value]) -> Result<Vec<Value>, Stri
 /// ids. The caller polls them like any other job.
 pub async fn sweep(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
+    auth: Option<axum::Extension<crate::auth::AuthInfo>>,
     axum::Json(body): axum::Json<Value>,
 ) -> Result<axum::Json<Value>, crate::auth::ApiError> {
     use axum::http::StatusCode;
+    let user_id =
+        crate::auth::acting_user(&state, auth.as_ref().map(|axum::Extension(info)| info)).await?;
     let source = body["source"]
         .as_str()
         .ok_or_else(|| bad(StatusCode::BAD_REQUEST, "`source` is required"))?;
@@ -193,14 +196,14 @@ pub async fn sweep(
                 source: source.to_owned(),
                 config: plan,
             },
-            None,
+            Some(user_id),
         ) {
             Ok(job) => ids.push(job),
             Err(refused) => {
                 // All or nothing: a partial queue would record runs claiming the
                 // full trial counter and hide the refusal from the caller.
                 for id in &ids {
-                    state.backtest().cancel(id, None);
+                    state.backtest().cancel(id, Some(user_id));
                 }
                 return Err(refused.api_error());
             }
@@ -245,9 +248,12 @@ pub async fn split_route(
 /// for it. The tuning jobs of a sweep never received these steps.
 pub async fn holdout(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
+    auth: Option<axum::Extension<crate::auth::AuthInfo>>,
     axum::Json(body): axum::Json<Value>,
 ) -> Result<axum::Json<Value>, crate::auth::ApiError> {
     use axum::http::StatusCode;
+    let user_id =
+        crate::auth::acting_user(&state, auth.as_ref().map(|axum::Extension(info)| info)).await?;
     let source = body["source"]
         .as_str()
         .ok_or_else(|| bad(StatusCode::BAD_REQUEST, "`source` is required"))?;
@@ -278,7 +284,7 @@ pub async fn holdout(
                 source: source.to_owned(),
                 config,
             },
-            None,
+            Some(user_id),
         )
         .map_err(|refused| refused.api_error())?;
     Ok(axum::Json(json!({ "id": job, "trials": trials })))
