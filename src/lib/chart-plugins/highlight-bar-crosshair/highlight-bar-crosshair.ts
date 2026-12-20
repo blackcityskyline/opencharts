@@ -151,7 +151,7 @@ export class CrosshairHighlightPrimitive implements ISeriesPrimitive<Time> {
   private _onMouseMove(param: MouseEventParams) {
     const chart = this.chart();
     const logical = param.logical;
-    if (!logical || !chart) {
+    if (logical == null || !chart) {
       this.setData({
         x: 0,
         visible: false,
