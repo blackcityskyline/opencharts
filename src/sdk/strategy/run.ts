@@ -822,6 +822,10 @@ export function runStrategy(source: string, config: StrategyRunConfig): Strategy
     if (intent.side !== "long" && intent.side !== "short") return "invalid_order";
     if (!["market", "limit", "stop", "stopLimit"].includes(intent.type)) return "invalid_order";
     if (!Number.isFinite(intent.lots) || intent.lots <= 0) return "invalid_order";
+    if (intent.price !== undefined && !Number.isFinite(intent.price)) return "invalid_order";
+    if (intent.limit !== undefined && !Number.isFinite(intent.limit)) return "invalid_order";
+    if (intent.stop !== undefined && !Number.isFinite(intent.stop)) return "invalid_order";
+    if (intent.take !== undefined && !Number.isFinite(intent.take)) return "invalid_order";
     if (intent.type === "limit" || intent.type === "stop") {
       if (!Number.isFinite(intent.price ?? Number.NaN)) return "invalid_order";
     }
@@ -868,8 +872,9 @@ export function runStrategy(source: string, config: StrategyRunConfig): Strategy
       const price = intent.price ?? stepSeries.close.at(0);
       const required = (intent.lots * config.spec.contractSize * price) / config.leverage;
       const free = account.equity - account.marginUsed - queuedMargin;
-      if (!Number.isFinite(required)) return null;
-      if (required > free + 1e-9) return "margin";
+      if (!Number.isFinite(required) || !Number.isFinite(free) || required > free + 1e-9) {
+        return "margin";
+      }
     }
     return null;
   };
@@ -1207,14 +1212,22 @@ export function runStrategy(source: string, config: StrategyRunConfig): Strategy
         reject("invalid_order", `modify: ${id} is not a position or a working order`, id);
         return;
       }
-      if (values.price !== undefined && !Number.isFinite(values.price)) {
-        reject("invalid_order", "modify: price must be finite", id);
+      if (
+        (values.price !== undefined && !Number.isFinite(values.price)) ||
+        (values.stop !== undefined && !Number.isFinite(values.stop)) ||
+        (values.take !== undefined && !Number.isFinite(values.take))
+      ) {
+        reject("invalid_order", "modify: price, stop and take must be finite", id);
         return;
       }
       pending.push({ kind: "modify", positionId: id, ...values });
     },
     breakEven(positionId, options) {
       guard();
+      if (options?.offsetTicks !== undefined && !Number.isFinite(options.offsetTicks)) {
+        reject("invalid_order", "breakEven: offsetTicks must be finite");
+        return;
+      }
       pending.push({ kind: "breakEven", positionId, offsetTicks: options?.offsetTicks });
     },
     trail(positionId, options) {
