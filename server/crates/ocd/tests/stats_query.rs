@@ -764,3 +764,47 @@ async fn too_many_cells_are_truncated_not_served_whole() {
     assert_eq!(report["cells"], 9_996, "833 rows × twelve columns");
     assert_eq!(report["groups"].as_array().unwrap().len(), 833);
 }
+
+/// 70.8 reviewer: an open-ended date range must be refused up front, not walked
+/// one local day per SQL query (and once more in skipped_hours).
+#[tokio::test]
+async fn a_range_wider_than_ten_years_is_refused_before_reading() {
+    let (state, _bars) = seeded().await;
+    let token = login(&state).await;
+    let response = call(
+        &state,
+        request(
+            Method::POST,
+            "/api/stats/query",
+            Some(json!({
+                "symbols": [SYMBOL],
+                "from": "2000-01-01",
+                "to": "2100-01-01",
+                "metric": "range",
+                "group_by": "day"
+            })),
+            Some(&token),
+        ),
+    )
+    .await;
+    let status = response.status();
+    let report = json(response).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{report}");
+    let message = report["error"]["message"].as_str().unwrap_or("");
+    assert!(message.contains("10 years"), "{message}");
+
+    let response = call(
+        &state,
+        request(
+            Method::GET,
+            "/api/stats/range?symbols=EURUSD&from=2000-01-01&to=2100-01-01&session=london&tz=Europe/London",
+            None,
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let report = json(response).await;
+    let message = report["error"]["message"].as_str().unwrap_or("");
+    assert!(message.contains("10 years"), "{message}");
+}
