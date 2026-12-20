@@ -47,6 +47,8 @@ describe("news overlay markers", () => {
       },
     );
     const container = document.createElement("div");
+    container.getBoundingClientRect = () =>
+      ({ width: 200, height: 300, top: 0, left: 0, right: 200, bottom: 300 }) as DOMRect;
     document.body.appendChild(container);
     const containerRef = { current: container };
     const first = fakeChart(40);
