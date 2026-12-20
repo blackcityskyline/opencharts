@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { WatchForm } from "@/pages/trading/WatchForm";
+import { parseWatch } from "@/ocd/liveness";
 import { lastTickLabel } from "@/ocd/sources";
 
 /**
@@ -69,6 +70,23 @@ describe("the liveness form", () => {
       heartbeatUrl: "https://hc-ping.com/y",
       sourceTimeoutSeconds: 60,
       conversionTtlSeconds: 240,
+    });
+  });
+});
+
+describe("watch settings parsing", () => {
+  it("rejects non-numeric, infinite and non-positive values", () => {
+    expect(
+      parseWatch(JSON.stringify({ sourceTimeoutSeconds: "300", conversionTtlSeconds: 1e309 })),
+    ).toEqual({
+      heartbeatUrl: "",
+      sourceTimeoutSeconds: 120,
+      conversionTtlSeconds: 120,
+    });
+    expect(parseWatch(JSON.stringify({ sourceTimeoutSeconds: null, conversionTtlSeconds: -5 }))).toEqual({
+      heartbeatUrl: "",
+      sourceTimeoutSeconds: 120,
+      conversionTtlSeconds: 120,
     });
   });
 });
