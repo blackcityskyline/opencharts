@@ -40,6 +40,8 @@ export function useNewsOverlay(
   selectedSymbol: string,
   isDark: boolean,
   chartData: CandlestickData<Time>[],
+  /** Bumped when the chart instance is recreated. */
+  chartEpoch = 0,
 ): UseNewsOverlayReturn {
   const [newsConfig, setNewsConfig] = useState<NewsOverlayConfig>(() => {
     const saved = safeStorage.getItem("newsOverlayConfig");
@@ -215,7 +217,7 @@ export function useNewsOverlay(
     };
     // chartRef/containerRef are stable refs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [calendarEvents, newsConfig, isDark, chartData]);
+  }, [calendarEvents, newsConfig, isDark, chartData, chartEpoch]);
 
   // Close news popup when clicking elsewhere
   useEffect(() => {

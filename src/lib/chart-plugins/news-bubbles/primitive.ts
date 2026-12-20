@@ -145,6 +145,7 @@ export class NewsBubbles implements ISeriesPrimitive<Time> {
   }
 
   destroy(): void {
+    this.chartApi?.unsubscribeClick(this.handleClick);
     this.closePopover();
     this.chartApi = undefined;
   }

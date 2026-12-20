@@ -645,7 +645,7 @@ export function useIndicators(
     overlayMarkersRef.current?.setMarkers(overlayMarkers);
     // Refs and ctx are derived from the deps; the instance list is the trigger.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chartRef, chartData, volumeData, instances, isDark, timeframe, scriptsTick]);
+  }, [chartRef, chartData, volumeData, instances, isDark, timeframe, scriptsTick, chartEpoch]);
 
   return anchors;
 }

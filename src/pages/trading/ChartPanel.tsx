@@ -1434,7 +1434,13 @@ export function ChartPanel({
     () => mergeChartColors(chartThemeFor(chartPrefs.themeId, isDark).colors, chartPrefs),
     [isDark, chartPrefs],
   );
-  useNewsBubbles({ seriesRef: candleSeriesRef, isDark, colors, symbol: selectedSymbol });
+  useNewsBubbles({
+    seriesRef: candleSeriesRef,
+    isDark,
+    colors,
+    symbol: selectedSymbol,
+    chartEpoch,
+  });
 
   // Scroll-loaded history is tagged with the view it belongs to, so a symbol
   // or timeframe change drops it during render rather than from a reset effect
@@ -1629,7 +1635,7 @@ export function ChartPanel({
     setShowNewsConfigDialog,
     newsPopup,
     setNewsPopup,
-  } = useNewsOverlay(containerRef, chartRef, selectedSymbol, isDark, chartData);
+  } = useNewsOverlay(containerRef, chartRef, selectedSymbol, isDark, chartData, chartEpoch);
 
   const dragPrice = useSlTpDrag(
     containerRef,
@@ -2507,7 +2513,7 @@ export function ChartPanel({
       { isDark, timeframe, symbolCategory },
       chartPluginsRef.current,
     );
-  }, [activePlugins, isDark, selectedSymbol, timeframe, symbolCategory]);
+  }, [activePlugins, isDark, selectedSymbol, timeframe, symbolCategory, chartEpoch]);
 
   // ── Live bid/ask price tracking lines ──────────────────────
   // applyBidAskLines moves the existing price lines in-place (applyOptions) or
@@ -2560,6 +2566,7 @@ export function ChartPanel({
     symbolInfo,
     colors,
     chartPrefs.overlayPositionsOnChart,
+    chartEpoch,
   ]);
 
   return (

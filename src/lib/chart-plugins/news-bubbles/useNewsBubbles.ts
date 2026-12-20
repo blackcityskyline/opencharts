@@ -23,9 +23,17 @@ export interface UseNewsBubblesOptions {
   isDark: boolean;
   colors: ChartColors;
   symbol: string;
+  /** Bumped when the chart (and its series) is recreated. */
+  chartEpoch?: number;
 }
 
-export function useNewsBubbles({ seriesRef, isDark, colors, symbol }: UseNewsBubblesOptions): void {
+export function useNewsBubbles({
+  seriesRef,
+  isDark,
+  colors,
+  symbol,
+  chartEpoch = 0,
+}: UseNewsBubblesOptions): void {
   const prefs = useChartPreferences();
   const enabled = prefs.calendarEnabled && prefs.calendarShowOnChart;
   const state = useSyncExternalStore(calendarStore.subscribe, calendarStore.getSnapshot);
@@ -91,5 +99,5 @@ export function useNewsBubbles({ seriesRef, isDark, colors, symbol }: UseNewsBub
       }
       primitive.destroy();
     };
-  }, [seriesRef, enabled, state.events, timeZone, bubbleColors, isDark]);
+  }, [seriesRef, enabled, state.events, timeZone, bubbleColors, isDark, chartEpoch]);
 }
