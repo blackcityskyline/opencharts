@@ -767,6 +767,34 @@ describe("strategy api (56.5)", () => {
     expect(shortStop.price).toBeCloseTo(1.112, 10);
   });
 
+  it("refuses non-finite prices, stops and takes instead of failing open", () => {
+    const report = runStrategy(
+      strategy(
+        "test.nan-fields",
+        `init(c) { c.state.n = 0; },
+         onOrderEvent(c, e) { if (e.kind === "filled" && e.positionId) c.state.pos = e.positionId; },
+         onStep(c) {
+           c.state.n += 1;
+           if (c.state.n === 1) {
+             c.order({ side: "long", type: "market", size: 1, stop: Number.NaN });
+             c.order({ side: "long", type: "market", size: 1, take: Number.POSITIVE_INFINITY });
+             c.order({ side: "long", type: "market", size: 1, price: Number.NaN });
+             c.order({ side: "long", type: "market", size: 1, stop: 1.095 });
+           }
+           if (c.state.n === 3 && c.state.pos) {
+             c.modify(c.state.pos, { stop: Number.NaN });
+             c.modify(c.state.pos, { take: Number.POSITIVE_INFINITY });
+           }
+         },`,
+      ),
+      config({ leverage: 10, costs: { spread: 0 } }),
+    );
+    expect(report.refusals.invalid_order).toBe(5);
+    expect(report.fills).toHaveLength(1);
+    expect(report.fills[0]!.price).toBeCloseTo(STEPS[1]!.open, 10);
+    expect(report.account.positions[0]!.stop).toBeCloseTo(1.095, 10);
+  });
+
   it("cancels an intent queued on the last step instead of leaving it working", () => {
     const report = runStrategy(
       strategy(
