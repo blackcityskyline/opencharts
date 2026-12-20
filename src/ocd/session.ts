@@ -8,6 +8,7 @@
 
 import { resetOcdStorageState } from "../../examples/ocd-adapter/ocd-storage.ts";
 import { settingsSync } from "../lib/settings-sync.ts";
+import { reloadKeymap } from "../lib/commands.ts";
 
 type Listener = () => void;
 const listeners = new Set<Listener>();
@@ -57,6 +58,7 @@ export function clearUserLocalData(): void {
     // Storage blocked: nothing cached to clear.
   }
   resetOcdStorageState();
+  reloadKeymap();
 }
 
 /**

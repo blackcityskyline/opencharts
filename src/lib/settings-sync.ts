@@ -229,9 +229,14 @@ export class SettingsSync {
         this.storage.removeItem(CACHE_KEY);
         this.storage.removeItem(BASE_KEY);
       }
+      for (const legacy of this.legacy.values()) {
+        this.storage.removeItem(legacy.legacyKey);
+      }
+      this.storage.removeItem(IMPORTED_KEY);
     } catch {
       // Storage disabled: memory is cleared anyway.
     }
+    this.legacy.clear();
     this.userId = null;
   }
 
