@@ -1040,6 +1040,21 @@ mod tests {
     }
 
     #[test]
+    fn the_cell_cap_holds_when_one_group_has_more_columns_than_the_cap() {
+        let mut spec = spec("2026-01-07", "2026-01-08", GroupBy::ClockHour, Tz::UTC);
+        spec.aggregates = vec![Aggregate::Mean; CELL_CAP + 2];
+        spec.with_days = true;
+        let report = query(&[one_day()], &spec).expect("query");
+        assert!(
+            report.cells <= CELL_CAP,
+            "{} cells exceed the {CELL_CAP} cap",
+            report.cells
+        );
+        assert_eq!(report.groups.len(), 0, "a group wider than the cap cannot fit");
+        assert!(report.truncated, "the dropped group must be reported as truncated");
+    }
+
+    #[test]
     fn windows_are_a_disjoint_superset_of_a_year_of_wednesdays() {
         let london =
             Session::new("london", "London", "08:00", "17:00", "Europe/London").expect("session");
