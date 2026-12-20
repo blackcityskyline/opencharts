@@ -1085,3 +1085,105 @@ async fn trading_and_agent_guards_enforce_per_user_switches() {
     assert_eq!(refused.status(), StatusCode::FORBIDDEN);
     assert!(text(refused).await.contains("kill_switch"));
 }
+
+/// 70.8 reviewer: sweep, holdout and rerun once submitted with `user_id=None`,
+/// which no HTTP caller could ever list, fetch or cancel. They belong to the
+/// acting user like a direct `/api/backtest/jobs` submission.
+#[tokio::test]
+async fn sweep_holdout_and_rerun_jobs_belong_to_the_caller() {
+    let lab = std::env::temp_dir().join(format!("ocd-sweep-owner-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&lab);
+    std::env::set_var("OCD_LAB_DIR", &lab);
+    let pool = db::open_memory().await.unwrap();
+    let state = AppState::new(pool.clone(), "secret");
+    let owner = login(&state, "owner", "secret").await;
+    ocd::users::create_user(&pool, "second", "pw2")
+        .await
+        .expect("second user");
+    let second = login(&state, "second", "pw2").await;
+
+    let source = "strategy({ id: 's', name: 's' });";
+    let step = json!({
+        "time": 1_700_000_040, "open": 1.1, "high": 1.1, "low": 1.1,
+        "close": 1.1, "volume": 1.0
+    });
+    let config = json!({ "symbol": "EURUSD", "stepSeconds": 60, "steps": [step] });
+
+    let sweep = call(
+        &state,
+        request(
+            Method::POST,
+            "/api/backtest/sweeps",
+            Some(json!({ "source": source, "config": config, "variants": [{ "period": 10 }] })),
+            Some(&owner),
+        ),
+    )
+    .await;
+    let status = sweep.status();
+    let body = json_body(sweep).await;
+    assert_eq!(status, StatusCode::OK, "sweep: {body}");
+    let sweep_job = body["jobs"][0].as_str().expect("job id").to_owned();
+
+    let holdout = call(
+        &state,
+        request(
+            Method::POST,
+            "/api/backtest/holdout",
+            Some(json!({ "source": source, "config": {}, "steps": [step] })),
+            Some(&owner),
+        ),
+    )
+    .await;
+    let status = holdout.status();
+    let body = json_body(holdout).await;
+    assert_eq!(status, StatusCode::OK, "holdout: {body}");
+    let holdout_job = body["id"].as_str().expect("job id").to_owned();
+
+    let job_request = ocd::backtest::JobRequest {
+        source: source.to_owned(),
+        config: config.clone(),
+    };
+    let report = json!({ "ok": true, "fills": [], "orders": [], "trades": [], "account": {} });
+    let run_id = state.lab().record(&job_request, &report).expect("record");
+    let rerun = call(
+        &state,
+        request(
+            Method::POST,
+            &format!("/api/backtest/runs/{run_id}/rerun"),
+            None,
+            Some(&owner),
+        ),
+    )
+    .await;
+    let status = rerun.status();
+    let body = json_body(rerun).await;
+    assert_eq!(status, StatusCode::OK, "rerun: {body}");
+    let rerun_job = body["id"].as_str().expect("job id").to_owned();
+
+    for job in [&sweep_job, &holdout_job, &rerun_job] {
+        let own = call(
+            &state,
+            request(
+                Method::GET,
+                &format!("/api/backtest/jobs/{job}"),
+                None,
+                Some(&owner),
+            ),
+        )
+        .await;
+        assert_eq!(own.status(), StatusCode::OK, "owner job {job}");
+        let other = call(
+            &state,
+            request(
+                Method::GET,
+                &format!("/api/backtest/jobs/{job}"),
+                None,
+                Some(&second),
+            ),
+        )
+        .await;
+        assert_eq!(other.status(), StatusCode::NOT_FOUND, "second user job {job}");
+    }
+    std::env::remove_var("OCD_LAB_DIR");
+    let _ = std::fs::remove_dir_all(&lab);
+}
