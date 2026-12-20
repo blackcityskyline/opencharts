@@ -43,6 +43,26 @@ export interface TooltipPrimitiveOptions {
   topOffset: number;
 }
 
+export interface PriceDeltaSummary {
+  topLine: string;
+  bottomLine: string;
+  positive: boolean;
+}
+
+export function priceDeltaSummary(firstPrice: number, secondPrice: number): PriceDeltaSummary {
+  const priceChange = secondPrice - firstPrice;
+  const positive = priceChange >= 0;
+  const pctChange = firstPrice === 0 ? null : (100 * priceChange) / firstPrice;
+  return {
+    topLine: (positive ? "+" : "") + priceChange.toFixed(2),
+    bottomLine:
+      pctChange === null || !Number.isFinite(pctChange)
+        ? "n/a"
+        : (positive ? "+" : "") + pctChange.toFixed(2) + "%",
+    positive,
+  };
+}
+
 export interface ActiveRange {
   from: number;
   to: number;
@@ -250,17 +270,15 @@ export class DeltaTooltipPrimitive implements ISeriesPrimitive<Time> {
       const correctOrder = priceValues[1]![1]! > priceValues[0]![1]!;
       const firstPrice = correctOrder ? priceValues[0]![0]! : priceValues[1]![0]!;
       const secondPrice = correctOrder ? priceValues[1]![0]! : priceValues[0]![0]!;
-      const priceChange = secondPrice - firstPrice;
-      const pctChange = (100 * priceChange) / firstPrice;
-      const positive = priceChange >= 0;
-      deltaContent.deltaTopLine = (positive ? "+" : "") + priceChange.toFixed(2);
-      deltaContent.deltaBottomLine = (positive ? "+" : "") + pctChange.toFixed(2) + "%";
-      deltaContent.deltaBackgroundColor = positive ? "rgb(4,153,129, 0.2)" : "rgb(239,83,80, 0.2)";
-      deltaContent.deltaTextColor = positive ? "rgb(4,153,129)" : "rgb(239,83,80)";
+      const summary = priceDeltaSummary(firstPrice, secondPrice);
+      deltaContent.deltaTopLine = summary.topLine;
+      deltaContent.deltaBottomLine = summary.bottomLine;
+      deltaContent.deltaBackgroundColor = summary.positive ? "rgb(4,153,129, 0.2)" : "rgb(239,83,80, 0.2)";
+      deltaContent.deltaTextColor = summary.positive ? "rgb(4,153,129)" : "rgb(239,83,80)";
       this._activeRange.fire({
         from: priceValues[correctOrder ? 0 : 1]![1]! + 1,
         to: priceValues[correctOrder ? 1 : 0]![1]! + 1,
-        positive,
+        positive: summary.positive,
       });
     } else {
       deltaContent.deltaTopLine = "";
