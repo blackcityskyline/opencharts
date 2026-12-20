@@ -3357,7 +3357,7 @@ This section measures it, changes the rules, then reviews the written code modul
 - [x] **70.9** Sweep batch F, agent surface: `mcp.rs`, `mcp_prompts.rs`, `mcp_resources.rs`, `openapi.rs`, `ocd-cli`, `journal*.rs`,
   `backup.rs`, `db.rs`, `config.rs`, `wiring.rs`. By 70.3.
 - [x] **70.10** Sweep batch G, frontend chart: `src/pages/trading/`, `src/lib/chart-plugins/`, `src/hooks/useChart*`. By 70.3.
-- [ ] **70.11** Sweep batch H, frontend shell: `src/terminal/`, `src/pages/` outside trading, `src/services/`, settings, account,
+- [x] **70.11** Sweep batch H, frontend shell: `src/terminal/`, `src/pages/` outside trading, `src/services/`, settings, account,
   hotkeys, panels, `src/ocd/`. By 70.3.
 - [ ] **70.12** Sweep batch I, SDK and tooling: `src/sdk/`, `scripts/`, `server/fixtures/`, CI files, `deploy/`. By 70.3.
 - [ ] **70.13** Sweep batch J, the tests themselves: tests that cannot fail (assert on a value the test itself set), duplicated
