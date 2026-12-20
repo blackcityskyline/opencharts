@@ -1059,6 +1059,22 @@ mod tests {
     }
 
     #[test]
+    fn a_tick_must_be_finite_positive_and_uncrossed() {
+        for (bid, ask) in [
+            ("NaN", "1.2"),
+            ("1.2", "inf"),
+            ("0", "1.2"),
+            ("1.2", "0"),
+            ("1.3", "1.2"),
+        ] {
+            let line = format!(
+                r#"{{"type":"PRICE","instrument":"EUR_USD","bids":[{{"price":"{bid}"}}],"asks":[{{"price":"{ask}"}}]}}"#
+            );
+            assert_eq!(parse_line(&line), None, "bid={bid} ask={ask}");
+        }
+    }
+
+    #[test]
     fn interest_unions_the_base_and_every_tab() {
         let interest = Interest::default();
         interest.set_instruments(&[
