@@ -137,6 +137,34 @@ describe("limits and errors are values", () => {
     }
   });
 
+  it("charges setup TA calls and derived steps against the fuel budget", () => {
+    const taLoop: ScriptDeclaration = {
+      id: "test.setup-ta-fuel",
+      name: "Setup TA fuel",
+      setup(c) {
+        for (let index = 0; index < 100; index += 1) c.ta!.sma(c.close, 5);
+      },
+      bar() {},
+    };
+    const loopResult = new Runner(taLoop, { limits: { fuel: 50 } }).run(synthetic(2));
+    expect(loopResult.ok).toBe(false);
+    expect(loopResult.error?.kind).toBe("limit");
+    expect(loopResult.error?.message).toMatch(/operation budget/);
+
+    const derived: ScriptDeclaration = {
+      id: "test.derive-fuel",
+      name: "Derive fuel",
+      setup(c) {
+        c.derive((bar) => bar.close.at(0));
+        return {};
+      },
+      bar() {},
+    };
+    const derivedResult = new Runner(derived, { limits: { fuel: 0 } }).run(synthetic(2));
+    expect(derivedResult.ok).toBe(false);
+    expect(derivedResult.error?.kind).toBe("limit");
+  });
+
   it("reports the bar of a throwing script", () => {
     const script: ScriptDeclaration = {
       id: "test.throw",
