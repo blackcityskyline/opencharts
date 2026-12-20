@@ -31,6 +31,35 @@ describe("deploy guards (54.1)", () => {
     expect(root).toContain("try_files $uri $uri/ /index.html");
   });
 
+  it("nginx sends the browser security headers on the shell, assets and sandbox", () => {
+    const security = [
+      'add_header Referrer-Policy "no-referrer" always;',
+      'add_header X-Content-Type-Options "nosniff" always;',
+      'add_header Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=(), interest-cohort=()" always;',
+      'add_header Strict-Transport-Security "max-age=63072000; includeSubDomains" always;',
+      'add_header Cross-Origin-Opener-Policy "same-origin-allow-popups" always;',
+    ];
+    const location = (name: string): string => {
+      const start = nginx.indexOf(`location ${name} {`);
+      expect(start, `location ${name}`).toBeGreaterThan(-1);
+      return nginx.slice(start, nginx.indexOf("}", start));
+    };
+    const root = location("/");
+    const assets = location("/assets/");
+    const sandbox = location("/sandbox/");
+    for (const block of [root, assets]) {
+      expect(block).toContain("add_header Content-Security-Policy \"frame-ancestors 'none'\" always;");
+      expect(block).toContain('add_header X-Frame-Options "DENY" always;');
+      for (const header of security) expect(block).toContain(header);
+    }
+    expect(sandbox).toContain("frame-ancestors 'self'");
+    for (const header of security) expect(sandbox).toContain(header);
+    // The proxied locations define no add_header of their own, so the TLS
+    // server block's headers reach /api, /mcp and /ws too.
+    expect(nginx).toContain("add_header Content-Security-Policy \"frame-ancestors 'none'\" always;");
+    expect(nginx).toContain('add_header X-Frame-Options "DENY" always;');
+  });
+
   it("smoke keeps the password and session cookie out of process arguments", () => {
     expect(smoke).not.toContain('process.argv[1] }))\' "$PASSWORD"');
     expect(smoke).not.toContain('-d "$LOGIN_JSON"');
