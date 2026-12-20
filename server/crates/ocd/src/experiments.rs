@@ -961,13 +961,19 @@ fn valid_run_id(id: &str) -> bool {
 
 /// A unique scratch directory for the tests, without a `tempfile` dependency.
 #[cfg(test)]
-fn scratch() -> PathBuf {
+pub(crate) fn scratch() -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("the clock")
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("ocd-lab-{}-{stamp}", std::process::id()));
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "ocd-lab-{}-{stamp}-{seq}",
+        std::process::id()
+    ));
     fs::create_dir_all(&dir).expect("scratch");
     dir
 }

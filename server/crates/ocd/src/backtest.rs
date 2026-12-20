@@ -1356,8 +1356,7 @@ mod tests {
     /// The 56.8 promise: a run's record re-runs to the same result hash.
     #[test]
     fn a_recorded_run_reruns_to_the_same_result_hash() {
-        let scratch = std::env::temp_dir().join(format!("ocd-rerun-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&scratch);
+        let scratch = crate::experiments::scratch();
         let store = crate::experiments::Store::new(&scratch);
         let recorder_store = store.clone();
         let service = Service::new(DEFAULT_MEMORY_CAP).with_recorder(Arc::new(
