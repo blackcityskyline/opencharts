@@ -955,6 +955,161 @@ mod tests {
         assert!(error.contains("spec.contractSize"), "{error}");
     }
 
+    fn import_run() -> Value {
+        json!({
+            "config": {
+                "spec": { "tickSize": 0.00001, "contractSize": 100000.0 },
+                "costs": { "commissionPerLot": 2.0 },
+            },
+            "trades": [{
+                "symbol": "EURUSD", "side": "long", "lots": 0.5,
+                "entry": 1.1, "exit": 1.106, "openedAt": 100, "closedAt": 200,
+            }],
+        })
+    }
+
+    async fn insert_account(pool: &sqlx::SqlitePool, id: &str, user_id: Option<i64>) {
+        sqlx::query(
+            "INSERT INTO accounts (id, label, platform, mode, created_at, user_id) \
+             VALUES (?, ?, 'paper', 'demo', 1, ?)",
+        )
+        .bind(id)
+        .bind(id)
+        .bind(user_id)
+        .execute(pool)
+        .await
+        .expect("account");
+    }
+
+    #[tokio::test]
+    async fn import_refuses_a_missing_or_foreign_account() {
+        let pool = crate::db::open_memory().await.expect("db");
+        let owner = crate::users::ensure_owner(&pool, "owner")
+            .await
+            .expect("owner");
+        let other = crate::users::create_user(&pool, "other", "pw")
+            .await
+            .expect("user");
+        insert_account(&pool, "mine", Some(owner)).await;
+        insert_account(&pool, "theirs", Some(other)).await;
+        insert_account(&pool, "legacy", None).await;
+        let run = import_run();
+        for account in ["missing", "theirs", "legacy"] {
+            let error = import(&pool, "run1", account, owner, &run)
+                .await
+                .expect_err("foreign or missing account");
+            assert!(
+                error.contains("account"),
+                "{account}: expected an account error, got {error}"
+            );
+        }
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM trades")
+            .fetch_one(&pool)
+            .await
+            .expect("count");
+        assert_eq!(count, 0, "a refused import writes no rows");
+        assert_eq!(
+            import(&pool, "run1", "mine", owner, &run)
+                .await
+                .expect("own account"),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn import_ids_do_not_collide_between_users() {
+        let pool = crate::db::open_memory().await.expect("db");
+        let owner = crate::users::ensure_owner(&pool, "owner")
+            .await
+            .expect("owner");
+        let other = crate::users::create_user(&pool, "other", "pw")
+            .await
+            .expect("user");
+        insert_account(&pool, "mine", Some(owner)).await;
+        insert_account(&pool, "theirs", Some(other)).await;
+        let run = import_run();
+        assert_eq!(
+            import(&pool, "run1", "mine", owner, &run)
+                .await
+                .expect("owner import"),
+            1
+        );
+        assert_eq!(
+            import(&pool, "run1", "theirs", other, &run)
+                .await
+                .expect("other import"),
+            1,
+            "another user importing the same run id must get its own row"
+        );
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM trades")
+            .fetch_one(&pool)
+            .await
+            .expect("count");
+        assert_eq!(count, 2);
+    }
+
+    #[tokio::test]
+    async fn import_refuses_a_run_without_a_valid_contract_spec() {
+        let pool = crate::db::open_memory().await.expect("db");
+        let owner = crate::users::ensure_owner(&pool, "owner")
+            .await
+            .expect("owner");
+        insert_account(&pool, "mine", Some(owner)).await;
+        let mut missing_contract = import_run();
+        missing_contract["config"]["spec"]
+            .as_object_mut()
+            .unwrap()
+            .remove("contractSize");
+        let mut missing_tick = import_run();
+        missing_tick["config"]["spec"]
+            .as_object_mut()
+            .unwrap()
+            .remove("tickSize");
+        let mut zero_tick = import_run();
+        zero_tick["config"]["spec"]["tickSize"] = json!(0.0);
+        let mut negative_contract = import_run();
+        negative_contract["config"]["spec"]["contractSize"] = json!(-1.0);
+        for (run, needle) in [
+            (missing_contract, "contractSize"),
+            (missing_tick, "tickSize"),
+            (zero_tick, "tickSize"),
+            (negative_contract, "contractSize"),
+        ] {
+            let error = import(&pool, "run1", "mine", owner, &run)
+                .await
+                .expect_err("bad spec");
+            assert!(error.contains(needle), "{needle}: got {error}");
+        }
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM trades")
+            .fetch_one(&pool)
+            .await
+            .expect("count");
+        assert_eq!(count, 0);
+    }
+
+    #[tokio::test]
+    async fn import_skips_a_price_that_overflows_its_tick_cast() {
+        let pool = crate::db::open_memory().await.expect("db");
+        let owner = crate::users::ensure_owner(&pool, "owner")
+            .await
+            .expect("owner");
+        insert_account(&pool, "mine", Some(owner)).await;
+        let mut run = import_run();
+        run["trades"][0]["entry"] = json!(1e20);
+        run["trades"][0]["exit"] = json!(1e20);
+        assert_eq!(
+            import(&pool, "run1", "mine", owner, &run)
+                .await
+                .expect("bad price is skipped, not saturated"),
+            0
+        );
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM trades")
+            .fetch_one(&pool)
+            .await
+            .expect("count");
+        assert_eq!(count, 0);
+    }
+
     fn job_hash(source: &str) -> String {
         sha256_hex(source.as_bytes())
     }
