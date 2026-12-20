@@ -3352,7 +3352,7 @@ This section measures it, changes the rules, then reviews the written code modul
   — `refactor: sweep batch C`
 - [x] **70.7** Sweep batch D, alerts and delivery: `alerts.rs`, `notifier.rs`, `webpush.rs`, `ws.rs`, `ui_bridge.rs`, `captures.rs`. By 70.3.
   — `refactor: sweep batch D`
-- [ ] **70.8** Sweep batch E, backtest and research: `backtest.rs`, `experiments.rs`, `robustness.rs`, `stats.rs`, `stats_registry.rs`,
+- [x] **70.8** Sweep batch E, backtest and research: `backtest.rs`, `experiments.rs`, `robustness.rs`, `stats.rs`, `stats_registry.rs`,
   `pricing.rs`, `oc-core` `stats`, `indicators`, `strategy` parts. By 70.3.
 - [ ] **70.9** Sweep batch F, agent surface: `mcp.rs`, `mcp_prompts.rs`, `mcp_resources.rs`, `openapi.rs`, `ocd-cli`, `journal*.rs`,
   `backup.rs`, `db.rs`, `config.rs`, `wiring.rs`. By 70.3.
