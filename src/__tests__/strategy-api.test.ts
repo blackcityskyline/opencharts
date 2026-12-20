@@ -815,6 +815,24 @@ describe("strategy api (56.5)", () => {
     expect(mutated.fills).toEqual(baseline.fills);
   });
 
+  it("hides the backing array of c.series from scripts", () => {
+    const report = runStrategy(
+      strategy(
+        "test.series-readonly",
+        `onStep(c) {
+           c.state.n = (c.state.n || 0) + 1;
+           try { c.series("close").values.push(999); } catch (error) {}
+           try { c.series("close").push(999); } catch (error) {}
+           try { c.series("close").truncate(0); } catch (error) {}
+           c.log("p:" + c.price);
+         },`,
+      ),
+      config(),
+    );
+    expect(report.ok).toBe(true);
+    expect(report.logs.slice(0, 2)).toEqual(["p:1.1", "p:1.101"]);
+  });
+
   it("cancels an intent queued on the last step instead of leaving it working", () => {
     const report = runStrategy(
       strategy(
