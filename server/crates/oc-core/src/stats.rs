@@ -457,14 +457,23 @@ fn next_day(date: NaiveDate) -> NaiveDate {
 /// span a superset of the day.
 fn local_midnight(tz: Tz, date: NaiveDate) -> i64 {
     let midnight = date.and_hms_opt(0, 0, 0).expect("midnight");
-    match tz.from_local_datetime(&midnight) {
-        chrono::LocalResult::Single(at) => at.timestamp(),
-        chrono::LocalResult::Ambiguous(earlier, _) => earlier.timestamp(),
-        chrono::LocalResult::None => (midnight + chrono::Duration::hours(1))
-            .and_utc()
-            .with_timezone(&tz)
-            .timestamp(),
+    // Walk local minutes from midnight until the zone resolves one. A DST gap
+    // is minutes or hours (30 min on Lord Howe, a whole skipped day in Samoa),
+    // so a bounded minute scan finds the first existing local instant without
+    // guessing the gap size.
+    let limit = midnight + chrono::Duration::days(2);
+    let mut candidate = midnight;
+    while candidate < limit {
+        match tz.from_local_datetime(&candidate) {
+            chrono::LocalResult::Single(at) => return at.timestamp(),
+            chrono::LocalResult::Ambiguous(earlier, _) => return earlier.timestamp(),
+            chrono::LocalResult::None => {
+                candidate += chrono::Duration::minutes(1);
+            }
+        }
     }
+    // Every real zone resolves within a day of local time.
+    midnight.and_utc().timestamp()
 }
 
 fn group_key(
