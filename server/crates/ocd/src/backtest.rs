@@ -1367,6 +1367,31 @@ mod tests {
     }
 
     #[test]
+    fn finished_jobs_do_not_fill_the_queue_and_the_oldest_prune() {
+        let service = Service::new(DEFAULT_MEMORY_CAP);
+        for _ in 0..MAX_QUEUE {
+            let id = service.submit(request(1, OPEN_ONCE), None).unwrap();
+            let (taken, _, _, _) = service.take().expect("the job starts");
+            assert_eq!(taken, id);
+            service.finish(&id, Ok((json!({ "ok": true }), false)), None);
+        }
+        let id = service
+            .submit(request(1, OPEN_ONCE), None)
+            .expect("finished jobs are retained history, not queue capacity");
+        let (taken, _, _, _) = service.take().expect("the new job starts");
+        assert_eq!(taken, id);
+        service.finish(&id, Ok((json!({ "ok": true }), false)), None);
+
+        for _ in 0..(KEEP + 2) {
+            let id = service.submit(request(1, OPEN_ONCE), None).unwrap();
+            let (taken, _, _, _) = service.take().expect("the job starts");
+            assert_eq!(taken, id);
+            service.finish(&id, Ok((json!({ "ok": true }), false)), None);
+        }
+        assert_eq!(service.list(None).len(), KEEP, "only the newest finished jobs stay");
+    }
+
+    #[test]
     fn the_cache_computes_once_per_key() {
         let cache = IndicatorCache::default();
         let key = IndicatorCache::key("ema", "20", "EURUSD", 1, 2);
