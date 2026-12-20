@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IChartApi, ISeriesApi, SeriesType } from "lightweight-charts";
 
 import { MagicEntryOverlay } from "@/lib/chart-plugins/magic-entry/overlay";
+import { resolveEntry, type ResolveCtx } from "@/lib/chart-plugins/drawing-tools/resolve";
 import {
   armTrade,
   getTradeState,
@@ -110,6 +111,32 @@ describe("magic entry overlay", () => {
     expect(intents[0]?.lots).toBeGreaterThan(0);
     expect(overlay.shown()).toHaveLength(0);
     expect(detach).toHaveBeenCalled();
+  });
+
+  it("resolves the staged position to visible x coordinates on the chart", () => {
+    createSeries({});
+    armTrade("market");
+    at(1.19);
+    const drawing = overlay.shown()[0]!;
+    expect(drawing.time).toBeUndefined();
+    expect(drawing.time2).toBeUndefined();
+
+    const data = Array.from({ length: 20 }, (_, index) => ({ time: 1_000 + index * 60 }));
+    const chart = {
+      timeScale: () => ({
+        timeToCoordinate: (time: number) => ((time - 1_000) / 60) * 10,
+        logicalToCoordinate: (logical: number) => logical * 10,
+      }),
+    } as unknown as IChartApi;
+    const series = {
+      priceToCoordinate: (price: number) => priceToY(price),
+      priceFormatter: () => ({ format: (price: number) => price.toFixed(5) }),
+    } as unknown as ISeriesApi<SeriesType>;
+    const ctx: ResolveCtx = { chart, series, intervalSec: 60, data };
+    const resolved = resolveEntry(drawing, ctx, "normal");
+    expect(resolved.x1).not.toBeNull();
+    expect(resolved.x2).not.toBeNull();
+    expect(resolved.x2!).toBeGreaterThan(resolved.x1!);
   });
 
   it("takes the three prices of a limit flow", () => {

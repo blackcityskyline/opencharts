@@ -194,6 +194,65 @@ describe("dragging positions on the chart", () => {
     expect(modify).toHaveBeenCalledWith("a", "p1", { stop: 1.098 });
   });
 
+  it("keeps other-symbol positions when switching symbol back and forth", () => {
+    const series = {
+      coordinateToPrice: (y: number) => 1.2 - y / 10_000,
+      priceToCoordinate: (price: number) => priceToY(price),
+      attachPrimitive: vi.fn(),
+      detachPrimitive: vi.fn(),
+    } as unknown as ISeriesApi<SeriesType>;
+    const positions = [
+      { id: "p1", accountId: "a", symbol: "EURUSD", side: "buy", lots: 0.2, entry: 1.1, stop: 1.095, take: 1.11 },
+      { id: "p2", accountId: "a", symbol: "GBPUSD", side: "sell", lots: 0.1, entry: 1.3, stop: 1.31, take: 1.28 },
+    ];
+    overlay = new PositionsOverlay({
+      chart: {} as IChartApi,
+      series,
+      container,
+      symbol: "EURUSD",
+      modify: vi.fn(),
+      spec: SPEC,
+    });
+    overlay.setLines(positions, []);
+    expect(overlay.shown().map((line) => line.id)).toEqual(["pos-a-p1"]);
+
+    overlay.setSymbol("GBPUSD");
+    expect(overlay.shown().map((line) => line.id)).toEqual(["pos-a-p2"]);
+
+    overlay.setSymbol("EURUSD");
+    expect(overlay.shown().map((line) => line.id)).toEqual(["pos-a-p1"]);
+  });
+
+  it("reports an asynchronous modify rejection through onError", async () => {
+    const onError = vi.fn();
+    const series = {
+      coordinateToPrice: (y: number) => 1.2 - y / 10_000,
+      priceToCoordinate: (price: number) => priceToY(price),
+      attachPrimitive: vi.fn(),
+      detachPrimitive: vi.fn(),
+    } as unknown as ISeriesApi<SeriesType>;
+    overlay = new PositionsOverlay({
+      chart: {} as IChartApi,
+      series,
+      container,
+      symbol: "EURUSD",
+      modify: () => Promise.reject(new Error("modify denied")),
+      onError,
+      spec: SPEC,
+    });
+    overlay.setLines(
+      [{ id: "p1", accountId: "a", symbol: "EURUSD", side: "buy", lots: 0.2, entry: 1.1, stop: 1.095, take: 1.11 }],
+      [],
+    );
+
+    pointer("pointerdown", 1.095);
+    pointer("pointerup", 1.098);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(onError).toHaveBeenCalledWith("modify denied");
+  });
+
   it("restores the lines from the positions after a reload", () => {
     create(vi.fn());
     const first = overlay!.shown()[0];
