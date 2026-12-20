@@ -684,6 +684,7 @@ export function runStrategy(source: string, config: StrategyRunConfig): Strategy
   }
 
   const port = config.port ?? new PaperPort(config);
+  const publicSpec = Object.freeze({ ...config.spec });
   const limits = config.limits ?? {};
   const state: Record<string, unknown> = config.state ? { ...config.state } : {};
   const stateBytes = config.stateBytes ?? DEFAULT_STATE_BYTES;
@@ -1040,7 +1041,7 @@ export function runStrategy(source: string, config: StrategyRunConfig): Strategy
     },
     step: config.stepSeconds,
     symbol: config.symbol,
-    spec: config.spec,
+    spec: publicSpec,
     inputs,
     get account() {
       guard();
