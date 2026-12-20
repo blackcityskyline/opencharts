@@ -109,14 +109,14 @@ export function PositionsTable({
             <td className={p.side === "LONG" ? "text-buy" : "text-sell"}>{p.side}</td>
             <td className="font-mono">{p.quantity}</td>
             <td className="font-mono">{formatNumber(p.entryPrice, 5)}</td>
-            <td className="font-mono">{p.currentPrice ? formatNumber(p.currentPrice, 5) : "--"}</td>
+            <td className="font-mono">{p.currentPrice != null ? formatNumber(p.currentPrice, 5) : "--"}</td>
             <td className={cn("font-mono font-semibold", pnlClass(p.unrealizedPnl))}>
               {p.unrealizedPnl >= 0 ? "+" : ""}
               {formatCurrency(p.unrealizedPnl)}
             </td>
             {showLiq && (
               <td className="font-mono text-warning" data-testid="liq-price">
-                {p.liquidationPx ? formatNumber(p.liquidationPx, 5) : "--"}
+                {p.liquidationPx != null ? formatNumber(p.liquidationPx, 5) : "--"}
               </td>
             )}
             {showFunding && (
@@ -127,14 +127,14 @@ export function PositionsTable({
             {showMargin && (
               <td className="capitalize" data-testid="margin-mode">
                 {p.marginMode ?? "--"}
-                {p.leverage ? ` ${p.leverage}x` : ""}
+                {p.leverage != null ? ` ${p.leverage}x` : ""}
               </td>
             )}
             <td className="font-mono text-sell">
-              {p.stopLoss ? formatNumber(p.stopLoss, 5) : "--"}
+              {p.stopLoss != null ? formatNumber(p.stopLoss, 5) : "--"}
             </td>
             <td className="font-mono text-buy">
-              {p.takeProfit ? formatNumber(p.takeProfit, 5) : "--"}
+              {p.takeProfit != null ? formatNumber(p.takeProfit, 5) : "--"}
             </td>
             <td className="text-muted-foreground">{formatDate(p.openedAt)}</td>
             <td>
@@ -152,8 +152,13 @@ export function PositionsTable({
                     className="w-16 h-5 text-[10px] rounded border border-border bg-background px-1 font-mono"
                     autoFocus
                     onKeyDown={(e) => {
-                      if (e.key === "Enter") handlePartialSubmit(p.id, p.quantity);
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        handlePartialSubmit(p.id, p.quantity);
+                      }
                       if (e.key === "Escape") {
+                        e.stopPropagation();
                         setPartialCloseId(null);
                         setPartialQty("");
                       }

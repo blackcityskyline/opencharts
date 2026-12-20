@@ -71,17 +71,17 @@ export function OrdersTable({
             <td>{o.type}</td>
             <td className="font-mono">{o.quantity}</td>
             <td className="font-mono">
-              {o.price
+              {o.price != null
                 ? formatNumber(o.price, 5)
-                : o.stopPrice
+                : o.stopPrice != null
                   ? formatNumber(o.stopPrice, 5)
                   : "MKT"}
             </td>
             <td className="font-mono text-sell">
-              {o.stopLoss ? formatNumber(o.stopLoss, 5) : "--"}
+              {o.stopLoss != null ? formatNumber(o.stopLoss, 5) : "--"}
             </td>
             <td className="font-mono text-buy">
-              {o.takeProfit ? formatNumber(o.takeProfit, 5) : "--"}
+              {o.takeProfit != null ? formatNumber(o.takeProfit, 5) : "--"}
             </td>
             <td>{o.status}</td>
             <td className="text-muted-foreground">{formatDate(o.createdAt)}</td>
