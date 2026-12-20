@@ -1054,25 +1054,31 @@ async fn attachment_get(
 ) -> Result<Reply, ApiError> {
     let id = required(args, "id")?;
     // 51.5: the attachment is visible only if its trade's account is.
-    let row: Option<(String, String, Option<String>)> = sqlx::query_as(
-        "SELECT a.path, a.mime, t.account_id FROM attachments a          JOIN trades t ON t.id = a.trade_id WHERE a.id = ?",
+    let row: Option<(String, String, Option<String>, Option<i64>)> = sqlx::query_as(
+        "SELECT a.path, a.mime, t.account_id, t.user_id FROM attachments a          JOIN trades t ON t.id = a.trade_id WHERE a.id = ?",
     )
     .bind(id)
     .fetch_optional(&state.pool)
     .await
     .map_err(ApiError::internal)?;
-    let Some((relative, mime, account)) = row else {
+    let Some((relative, mime, account, owner)) = row else {
         return Err(ApiError::new(
             StatusCode::NOT_FOUND,
             "not_found",
             "no such attachment",
         ));
     };
-    trade_visible(state, token, account.as_deref()).await?;
-    if relative.contains("..") {
-        return Err(bad("attachment path is not safe"));
+    if owner != token.user_id {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "no such attachment",
+        ));
     }
-    let bytes = std::fs::read(state.data_dir().join(&relative)).map_err(|error| {
+    trade_visible(state, token, account.as_deref()).await?;
+    let full = crate::journal_attachments::safe_attachment_path(&state.data_dir(), &relative)
+        .map_err(|_| bad("attachment path is not safe"))?;
+    let bytes = std::fs::read(full).map_err(|error| {
         tracing::error!(%error, path = %relative, "attachment file");
         ApiError::new(
             StatusCode::NOT_FOUND,

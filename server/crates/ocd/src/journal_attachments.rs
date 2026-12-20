@@ -4,7 +4,7 @@
 //! decided by the first bytes, not by the content type. Files live under
 //! `OCD_DATA_DIR/attachments/yyyy/mm/` and go away with their row.
 
-use std::path::PathBuf;
+use std::path::{Component, Path as FsPath, PathBuf};
 
 use axum::{
     body::{to_bytes, Bytes},
@@ -34,6 +34,25 @@ async fn handler_user(
 
 fn not_found() -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such attachment")
+}
+
+/// Resolve a stored relative path strictly under the data directory.
+pub(crate) fn safe_attachment_path(data_dir: &std::path::Path, relative: &str) -> Result<PathBuf, ApiError> {
+    let path = FsPath::new(relative);
+    if path.is_absolute() {
+        return Err(ApiError::internal("attachment path is not safe"));
+    }
+    let mut clean = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(part) => clean.push(part),
+            _ => return Err(ApiError::internal("attachment path is not safe")),
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        return Err(ApiError::internal("attachment path is not safe"));
+    }
+    Ok(data_dir.join(clean))
 }
 
 /// Magic bytes only: a text file renamed `.png` is not a PNG.
@@ -86,7 +105,19 @@ async fn body_bytes(request: Request) -> Result<Bytes, ApiError> {
         .map_err(|error| bad(error.to_string()))?
     {
         if field.file_name().is_some() || field.name() == Some("file") {
-            return field.bytes().await.map_err(|error| bad(error.to_string()));
+            let mut field = field;
+            let mut bytes = Vec::new();
+            while let Some(chunk) = field
+                .chunk()
+                .await
+                .map_err(|error| bad(error.to_string()))?
+            {
+                if bytes.len() + chunk.len() > MAX_BYTES {
+                    return Err(bad("the file is larger than 10 MB"));
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            return Ok(Bytes::from(bytes));
         }
     }
     Err(bad("the multipart body has no file part"))
@@ -136,7 +167,15 @@ async fn evict(state: &AppState, user_id: i64, mut bytes: i64) -> Result<usize, 
             .execute(&state.pool)
             .await
             .map_err(ApiError::internal)?;
-        let full = state.data_dir().join(&path);
+        let full = match safe_attachment_path(&state.data_dir(), &path) {
+            Ok(full) => full,
+            Err(_) => {
+                tracing::warn!(%path, "refusing to remove an unsafe attachment path");
+                bytes -= size;
+                removed += 1;
+                continue;
+            }
+        };
         if let Err(error) = std::fs::remove_file(&full) {
             tracing::warn!(path = %full.display(), %error, "attachment file removal");
         }
@@ -207,6 +246,18 @@ async fn save_attachment(
         .taken_at
         .or(query.taken_at)
         .unwrap_or_else(now_seconds);
+    // The file belongs to the trade's user: that is whose budget it counts
+    // against (69.11). A trade without an owner cannot hold one, so check
+    // before writing anything to disk.
+    let user_id: Option<i64> = sqlx::query_scalar("SELECT user_id FROM trades WHERE id = ?")
+        .bind(trade_id)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(ApiError::internal)?
+        .flatten();
+    let Some(user_id) = user_id else {
+        return Err(ApiError::internal("the trade has no owner"));
+    };
     let id: String = sqlx::query_scalar("SELECT lower(hex(randomblob(16)))")
         .fetch_one(&state.pool)
         .await
@@ -223,20 +274,9 @@ async fn save_attachment(
             .format("%m"),
         id,
     );
-    std::fs::write(state.data_dir().join(&relative), bytes).map_err(ApiError::internal)?;
-
-    // The file belongs to the trade's user: that is whose budget it counts
-    // against (69.11). A trade without an owner cannot hold one.
-    let user_id: Option<i64> = sqlx::query_scalar("SELECT user_id FROM trades WHERE id = ?")
-        .bind(trade_id)
-        .fetch_optional(&state.pool)
-        .await
-        .map_err(ApiError::internal)?
-        .flatten();
-    let Some(user_id) = user_id else {
-        return Err(ApiError::internal("the trade has no owner"));
-    };
-    sqlx::query(
+    let full = safe_attachment_path(&state.data_dir(), &relative)?;
+    std::fs::write(&full, bytes).map_err(ApiError::internal)?;
+    let inserted = sqlx::query(
         "INSERT INTO attachments (id, trade_id, kind, path, tf, taken_at, mime, bytes, caption, \
          pinned, capture_id, fidelity, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)",
     )
@@ -253,8 +293,13 @@ async fn save_attachment(
     .bind(fidelity)
     .bind(user_id)
     .execute(&state.pool)
-    .await
-    .map_err(ApiError::internal)?;
+    .await;
+    if let Err(error) = inserted {
+        if let Err(remove) = std::fs::remove_file(&full) {
+            tracing::warn!(path = %full.display(), %remove, "orphan attachment cleanup");
+        }
+        return Err(ApiError::internal(error));
+    }
 
     let total = total_bytes(state, user_id).await?;
     evict(state, user_id, total).await?;
@@ -413,12 +458,10 @@ pub async fn download(
     let Some((relative, mime)) = row else {
         return Err(not_found());
     };
-    // The path is server-generated; refuse anything that still looks like a
-    // traversal instead of trusting the row.
-    if relative.contains("..") {
-        return Err(ApiError::internal("attachment path is not safe"));
-    }
-    let bytes = std::fs::read(state.data_dir().join(&relative)).map_err(|error| {
+    // The path is server-generated; refuse anything that still escapes the
+    // data directory instead of trusting the row.
+    let full = safe_attachment_path(&state.data_dir(), &relative)?;
+    let bytes = std::fs::read(full).map_err(|error| {
         tracing::error!(%error, path = %relative, "attachment file");
         ApiError::new(
             StatusCode::NOT_FOUND,
@@ -515,8 +558,13 @@ pub async fn delete(
         .execute(&state.pool)
         .await
         .map_err(ApiError::internal)?;
-    if let Err(error) = std::fs::remove_file(state.data_dir().join(&relative)) {
-        tracing::warn!(%error, path = %relative, "attachment file removal");
+    match safe_attachment_path(&state.data_dir(), &relative) {
+        Ok(full) => {
+            if let Err(error) = std::fs::remove_file(full) {
+                tracing::warn!(%error, path = %relative, "attachment file removal");
+            }
+        }
+        Err(_) => tracing::warn!(path = %relative, "refusing to remove an unsafe attachment path"),
     }
     if let Some(trade) = trade {
         state.resource_changed(crate::mcp_resources::trade_uri(&trade));
