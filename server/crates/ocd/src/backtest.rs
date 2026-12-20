@@ -1254,6 +1254,36 @@ mod tests {
     }
 
     #[test]
+    fn the_indicator_cache_does_not_serve_another_jobs_bars() {
+        let service = Service::new(DEFAULT_MEMORY_CAP);
+        let mut first = request(40, "");
+        first.config["indicators"] = json!([{ "id": "SMA", "params": { "period": 5 } }]);
+        let mut second = request(40, "");
+        for step in second.config["steps"].as_array_mut().unwrap() {
+            step["close"] = json!(2.1);
+        }
+        second.config["indicators"] = json!([{ "id": "SMA", "params": { "period": 5 } }]);
+        service.prefill_indicators(&mut first);
+        service.prefill_indicators(&mut second);
+        let last = |job: &JobRequest| {
+            job.config["indicators"]["SMA"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap()
+                .as_f64()
+                .unwrap()
+        };
+        assert!((last(&first) - 1.1).abs() < 1e-9);
+        assert!(
+            (last(&second) - 2.1).abs() < 1e-9,
+            "second job got the first job's series: {}",
+            last(&second)
+        );
+        assert_eq!(service.cache.computed(), 2, "different bars need a recompute");
+    }
+
+    #[test]
     fn a_posted_config_cannot_raise_the_runs_own_ceilings() {
         let job = {
             let mut job = request(
