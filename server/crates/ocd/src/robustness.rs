@@ -174,19 +174,29 @@ pub async fn sweep(
     let plans =
         sweep_plan(&config, variants).map_err(|message| bad(StatusCode::BAD_REQUEST, message))?;
     // The queue holds every queued job's config at once, so the whole sweep
-    // must fit the box, not one job at a time.
-    let bytes = serde_json::to_vec(&config)
-        .map_err(|error| bad(StatusCode::BAD_REQUEST, error.to_string()))?
-        .len();
+    // must fit the box, not one job at a time. The estimate is the same one
+    // `backtest::Service::submit` uses per job, including its per-step memory.
+    let steps = config["steps"]
+        .as_array()
+        .map(Vec::len)
+        .unwrap_or(0);
     let cap = state.backtest().cap();
-    if bytes.saturating_mul(plans.len()) > cap {
+    let mut total = 0usize;
+    for plan in &plans {
+        let json = serde_json::to_vec(plan)
+            .map_err(|error| bad(StatusCode::BAD_REQUEST, error.to_string()))?
+            .len();
+        let bytes = steps
+            .saturating_mul(crate::backtest::BYTES_PER_STEP)
+            .saturating_add(source.len())
+            .saturating_add(json);
+        total = total.saturating_add(bytes);
+    }
+    if total > cap {
         return Err(crate::auth::ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             "sweep_too_large",
-            format!(
-                "the sweep needs {} bytes, the memory cap is {cap}",
-                bytes.saturating_mul(plans.len())
-            ),
+            format!("the sweep needs {total} bytes, the memory cap is {cap}"),
         ));
     }
     let mut ids = Vec::with_capacity(plans.len());
