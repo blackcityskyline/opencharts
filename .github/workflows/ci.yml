@@ -22,6 +22,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
@@ -69,6 +71,14 @@ jobs:
       - name: Check venue fixture age
         run: npm run check:fixtures
 
+      # Generated host bundle and indicator fixture must match src/.
+      - name: Check generated artifacts
+        run: npm run check:generated
+
+      # 61.1: every colour in components and pages comes from the token file.
+      - name: Check design tokens
+        run: npm run check:tokens
+
       # 68.1: no private network address, demo login, ctid or the password-login phrase
       # in a tracked file; history is not rewritten, this stops the next copy.
       - name: Check infrastructure identifiers
@@ -79,6 +89,17 @@ jobs:
       # elsewhere bypasses the owner's route.
       - name: Check outbound factory
         run: npm run check:outbound
+
+      # The deployed bundle uses the ocd-backed OANDA adapter, so a compile
+      # error only in that variant must fail here and not on the box.
+      - name: Build (ocd market data)
+        run: npm run build
+        env:
+          VITE_ADAPTER: oanda
+          VITE_OCD: "1"
+
+      - name: Check deployed payload
+        run: npm run check:size
 
       # The npm package is a separate build from the demo; build it too so a
       # packaging regression fails here, not in an integrator's install. The
@@ -102,6 +123,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       # Cache the registry and the target dir only: the Rust toolchain ships
       # with the runner image, and the lockfile hash rolls the cache.
@@ -149,6 +172,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/cache@v4
         with:
@@ -178,6 +203,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:

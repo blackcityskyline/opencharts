@@ -3,9 +3,9 @@ name: Deploy demo
 # Publishes the terminal to GitHub Pages so the README can link a live demo.
 # Requires Pages to be enabled once, in Settings → Pages → Source: GitHub Actions.
 
+# Disabled in this fork (AGENTS.md): upstream's Pages demo needs their
+# repository settings. Keep manual dispatch only so a push never publishes it.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -26,6 +26,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
