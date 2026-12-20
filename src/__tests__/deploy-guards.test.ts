@@ -11,7 +11,8 @@ import { join } from "node:path";
 import nginx from "../../deploy/nginx.conf?raw";
 import smoke from "../../scripts/smoke.sh?raw";
 
-const workflowDir = join(process.cwd(), ".github/workflows");
+const runtime = globalThis as unknown as { process: { cwd(): string } };
+const workflowDir = join(runtime.process.cwd(), ".github/workflows");
 const workflows = Object.fromEntries(
   readdirSync(workflowDir)
     .filter((name: string) => name.endsWith(".yml"))

@@ -8,7 +8,10 @@ import { statSync, utimesSync } from "node:fs";
 // @ts-expect-error node builtins are untyped in the app tsconfig
 import { join } from "node:path";
 
-const fixture = join(process.cwd(), "server/fixtures/indicators/cases.json");
+const runtime = globalThis as unknown as {
+  process: { cwd(): string; execPath: string };
+};
+const fixture = join(runtime.process.cwd(), "server/fixtures/indicators/cases.json");
 
 describe("check:generated", () => {
   it("compares the indicator fixture in memory without rewriting the file", () => {
@@ -16,7 +19,7 @@ describe("check:generated", () => {
     const old = new Date("2000-01-01T00:00:00Z");
     utimesSync(fixture, old, old);
     try {
-      execFileSync(process.execPath, ["scripts/check-generated.mjs"], { encoding: "utf8" });
+      execFileSync(runtime.process.execPath, ["scripts/check-generated.mjs"], { encoding: "utf8" });
       expect(statSync(fixture).mtimeMs).toBe(old.getTime());
     } finally {
       utimesSync(fixture, original.atime, original.mtime);
