@@ -230,4 +230,14 @@ describe("Settings → Calendar", () => {
     await user.tab();
     expect(getChartPreferencesFromStorage().calendarCurrencies).toEqual(["EUR", "USD"]);
   });
+
+  it("refreshes the currency draft when the stored preference changes", () => {
+    const view = render(<CalendarTab prefs={{ ...getChartPreferencesFromStorage(), calendarCurrencies: ["EUR"] }} />);
+    const input = screen.getByLabelText("Calendar currencies") as HTMLInputElement;
+    expect(input.value).toBe("EUR");
+    view.rerender(
+      <CalendarTab prefs={{ ...getChartPreferencesFromStorage(), calendarCurrencies: ["GBP", "JPY"] }} />,
+    );
+    expect(input.value).toBe("GBP, JPY");
+  });
 });
