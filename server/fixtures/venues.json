@@ -1,5 +1,5 @@
 {
-  "note": "54.3 — capture date of every venue response replayed by the contract tests. `scripts/check-venue-fixtures.mjs` warns (not fails) past 90 days; re-record and update the date.",
+  "note": "54.3 \u2014 capture date of every venue response replayed by the contract tests. `scripts/check-venue-fixtures.mjs` warns (not fails) past 90 days; re-record and update the date.",
   "fixtures": {
     "binance-perp-bookticker.json": "2026-12-06",
     "binance-perp-exchangeinfo.json": "2026-12-06",
@@ -23,6 +23,11 @@
     "ctrader/symbols-by-id-res.json": "2026-12-10",
     "ctrader/symbols-res.json": "2026-12-10",
     "ctrader/trendbars-res.json": "2026-12-10",
-    "oanda-eurusd-m15.json": "2026-12-06"
+    "oanda-eurusd-m15.json": "2026-12-06",
+    "archive/btcusdt-m1.json": "2026-12-09",
+    "archive/btcusdt-m5.json": "2026-12-09",
+    "calendar/ff_calendar_dec2026_trimmed.html": "2026-12-10",
+    "calendar/ff_calendar_thisweek.json": "2026-12-10",
+    "sdk/btcusdt-5m.json": "2026-12-07"
   }
 }

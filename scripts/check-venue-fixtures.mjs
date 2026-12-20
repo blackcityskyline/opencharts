@@ -35,8 +35,18 @@ export function fixtureFiles(dir = FIXTURES) {
   for (const name of readdirSync(dir)) {
     if (/^(binance|bybit|oanda)-.*\.json$/.test(name)) out.push(name);
   }
-  for (const name of readdirSync(resolve(dir, "ctrader"))) {
-    if (name.endsWith(".json")) out.push(`ctrader/${name}`);
+  const nested = [
+    ["ctrader", /\.json$/],
+    ["archive", /\.json$/],
+    ["calendar", /\.(json|html)$/],
+    ["sdk", /\.json$/],
+  ];
+  for (const [subdir, pattern] of nested) {
+    const path = resolve(dir, subdir);
+    if (!existsSync(path)) continue;
+    for (const name of readdirSync(path)) {
+      if (pattern.test(name)) out.push(`${subdir}/${name}`);
+    }
   }
   return out.sort();
 }
