@@ -447,3 +447,63 @@ describe("read models", () => {
     expect(engine.getPositions()[0]?.quantity).toBe(1);
   });
 });
+
+describe("margin and atomic modifications", () => {
+  it("rejects a marketable limit that exceeds free margin", () => {
+    engine.mark(SYMBOL, 50_000);
+    // 200 lots need $100,000 margin at 100x — the whole balance. At 201 the
+    // order cannot be covered and must not open a position.
+    expect(() =>
+      engine.placeOrder({
+        accountId: "demo",
+        symbol: SYMBOL,
+        side: "BUY",
+        type: "LIMIT",
+        quantity: 201,
+        price: 50_001,
+      }),
+    ).toThrow(/margin/i);
+    expect(engine.getPositions()).toHaveLength(0);
+  });
+
+  it("reserves margin between pending orders filled on the same tick", () => {
+    engine.mark(SYMBOL, 50_000);
+    // Two resting buy limits both trigger at 49_000. Each needs ~$980 at 100x,
+    // but together they exceed the $100,000 account after the first fill; the
+    // second must be rejected rather than filled into negative free margin.
+    for (const price of [49_000, 49_001]) {
+      engine.placeOrder({
+        accountId: "demo",
+        symbol: SYMBOL,
+        side: "BUY",
+        type: "LIMIT",
+        quantity: 103,
+        price,
+      });
+    }
+    engine.mark(SYMBOL, 48_900);
+    const open = engine.getPositions();
+    expect(open.length).toBeLessThanOrEqual(1);
+    const account = engine.getAccount();
+    expect(account.freeMargin).toBeGreaterThanOrEqual(0);
+  });
+
+  it("leaves an order untouched when a combined modification is refused", () => {
+    engine.mark(SYMBOL, 50_000);
+    const order = engine.placeOrder({
+      accountId: "demo",
+      symbol: SYMBOL,
+      side: "BUY",
+      type: "LIMIT",
+      quantity: 1,
+      price: 49_000,
+      stopLoss: 48_000,
+    });
+    expect(() =>
+      engine.modifyOrder(order.id, { quantity: 5, stopLoss: 51_000 }),
+    ).toThrow(/Stop-loss/);
+    const [stored] = engine.getOrders();
+    expect(stored?.quantity).toBe(1);
+    expect(stored?.status).toBe("PENDING");
+  });
+});
