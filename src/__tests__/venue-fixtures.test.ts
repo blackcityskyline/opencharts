@@ -61,6 +61,21 @@ describe("venue fixture ages (54.3)", () => {
     expect(warnings.some((warning) => warning.includes("binance-spot-klines.json"))).toBe(true);
   });
 
+  it("tracks the archive, calendar and sdk captures too", () => {
+    const manifest = JSON.parse(manifestRaw) as { fixtures: Record<string, string> };
+    const files = fixtureFiles();
+    for (const path of [
+      "archive/btcusdt-m1.json",
+      "archive/btcusdt-m5.json",
+      "calendar/ff_calendar_dec2026_trimmed.html",
+      "calendar/ff_calendar_thisweek.json",
+      "sdk/btcusdt-5m.json",
+    ]) {
+      expect(files, path).toContain(path);
+      expect(manifest.fixtures[path], `${path} capture date`).toBeTruthy();
+    }
+  });
+
   it("every committed venue fixture has a capture date and none is missing", () => {
     const manifest = JSON.parse(manifestRaw) as { fixtures: Record<string, string> };
     const { warnings } = evaluate(manifest, "2026-12-12");
