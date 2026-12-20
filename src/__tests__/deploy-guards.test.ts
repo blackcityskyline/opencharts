@@ -3,9 +3,20 @@
 //! these tests read the files and fail if the fix is reverted. They are text
 //! pins on purpose: the defect was the line, and there is no smaller seam.
 import { describe, expect, it } from "vitest";
+// @ts-expect-error node builtins are untyped in the app tsconfig
+import { readFileSync, readdirSync } from "node:fs";
+// @ts-expect-error node builtins are untyped in the app tsconfig
+import { join } from "node:path";
 
 import nginx from "../../deploy/nginx.conf?raw";
 import smoke from "../../scripts/smoke.sh?raw";
+
+const workflowDir = join(process.cwd(), ".github/workflows");
+const workflows = Object.fromEntries(
+  readdirSync(workflowDir)
+    .filter((name: string) => name.endsWith(".yml"))
+    .map((name: string) => [name, readFileSync(join(workflowDir, name), "utf8")]),
+);
 
 describe("deploy guards (54.1)", () => {
   it("the ctrader smoke check matches the symbol id, not the venue name", () => {
@@ -58,6 +69,22 @@ describe("deploy guards (54.1)", () => {
     // server block's headers reach /api, /mcp and /ws too.
     expect(nginx).toContain("add_header Content-Security-Policy \"frame-ancestors 'none'\" always;");
     expect(nginx).toContain('add_header X-Frame-Options "DENY" always;');
+  });
+
+  it("workflows never leave the checkout token on disk and CI runs the generated artefact gates", () => {
+    for (const [name, text] of Object.entries(workflows)) {
+      const checkouts = text.match(/uses: actions\/checkout@/g)?.length ?? 0;
+      const guarded = text.match(/persist-credentials: false/g)?.length ?? 0;
+      expect.soft(guarded, `${name} persists credentials`).toBeGreaterThanOrEqual(checkouts);
+      expect.soft(text, `${name} persists credentials on purpose`).not.toContain("persist-credentials: true");
+    }
+    const ci = workflows["ci.yml"] as string;
+    expect(ci).toContain("npm run check:generated");
+    expect(ci).toContain("npm run check:tokens");
+    expect(ci).toContain("VITE_ADAPTER: oanda");
+    expect(ci).toContain('VITE_OCD: "1"');
+    const demo = workflows["deploy-demo.yml"] as string;
+    expect(demo, "upstream demo workflow runs on push").not.toMatch(/^\s{2}push:/m);
   });
 
   it("smoke keeps the password and session cookie out of process arguments", () => {
