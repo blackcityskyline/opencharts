@@ -17,7 +17,6 @@ function rows(text) {
       .split("|")
       .slice(1, -1)
       .map((cell) => cell.trim());
-    if (cells.length !== 3) continue;
     // Separator row and header row.
     if (cells.every((cell) => /^:?-+:?$/.test(cell))) continue;
     if (cells[0] === "#") continue;
@@ -36,8 +35,12 @@ export function check(path) {
   const entries = rows(text);
   const issues = [];
   for (const { line, cells } of entries) {
-    const [id, defect, pin] = cells;
     const at = `${path}:${line}`;
+    if (cells.length !== 3) {
+      issues.push(`${at}: expected 3 cells, got ${cells.length}`);
+      continue;
+    }
+    const [id, defect, pin] = cells;
     if (!id || !defect) {
       issues.push(`${at}: the row needs an id and a defect`);
       continue;

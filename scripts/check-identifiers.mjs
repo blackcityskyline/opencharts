@@ -18,7 +18,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, existsSync } from "node:fs";
 import { join, dirname, relative, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const ALLOW = join(ROOT, "scripts", "identifiers-allow.txt");
@@ -118,7 +118,7 @@ export function scanTree(root = ROOT, allowed = allowList()) {
   return problems;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   if (process.argv.includes("--stdin")) {
     const report = stdinReport(readFileSync(0, "utf8"));
     if (report) {

@@ -22,6 +22,7 @@ export function ageDays(captured, today = new Date()) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(captured)) return null;
   const then = Date.parse(`${captured}T00:00:00Z`);
   if (!Number.isFinite(then)) return null;
+  if (new Date(then).toISOString().slice(0, 10) !== captured) return null;
   const now = Date.parse(
     typeof today === "string" ? `${today}T00:00:00Z` : today.toISOString().slice(0, 10) + "T00:00:00Z",
   );
@@ -32,9 +33,7 @@ export function ageDays(captured, today = new Date()) {
 export function fixtureFiles(dir = FIXTURES) {
   const out = [];
   for (const name of readdirSync(dir)) {
-    if (dir === FIXTURES) {
-      if (/^(binance|bybit|oanda)-.*\.json$/.test(name)) out.push(name);
-    }
+    if (/^(binance|bybit|oanda)-.*\.json$/.test(name)) out.push(name);
   }
   for (const name of readdirSync(resolve(dir, "ctrader"))) {
     if (name.endsWith(".json")) out.push(`ctrader/${name}`);
@@ -46,7 +45,8 @@ export function fixtureFiles(dir = FIXTURES) {
  * Rows to print and warnings to emit. Pure apart from the existence check, so
  * the test drives it with a manifest and a fixed date.
  */
-export function evaluate(manifest, today, files = fixtureFiles(), dir = FIXTURES) {
+export function evaluate(manifest, today, files, dir = FIXTURES) {
+  const allFiles = files ?? fixtureFiles(dir);
   const rows = [];
   const warnings = [];
   const entries = Object.entries(manifest.fixtures ?? {});
@@ -62,7 +62,7 @@ export function evaluate(manifest, today, files = fixtureFiles(), dir = FIXTURES
     }
   }
   const listed = new Set(entries.map(([path]) => path));
-  for (const path of files) {
+  for (const path of allFiles) {
     if (!listed.has(path)) warnings.push(`${path} is not in venues.json, so its age is unknown`);
   }
   return { rows, warnings };

@@ -17,12 +17,7 @@ const LITERAL = /#[0-9a-fA-F]{3,8}\b/g;
 
 function sources(dir) {
   const found = [];
-  let entries;
-  try {
-    entries = readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return found;
-  }
+  const entries = readdirSync(dir, { withFileTypes: true });
   for (const entry of entries) {
     const path = join(dir, entry.name);
     if (entry.isDirectory()) found.push(...sources(path));
