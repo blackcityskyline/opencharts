@@ -12,7 +12,7 @@ use std::{
 use axum::{
     body::{to_bytes, Body},
     extract::ConnectInfo,
-    http::{header, Method, Request},
+    http::{header, Method, Request, StatusCode},
     response::Response,
 };
 use ocd::{app, backup, db, AppState};
@@ -64,9 +64,11 @@ async fn seed(pool: &sqlx::SqlitePool, data_dir: &Path) {
     let path = "attachments/2026/03/shot.png";
     fs::create_dir_all(data_dir.join("attachments/2026/03")).expect("attachment dir");
     fs::write(data_dir.join(path), b"png bytes").expect("attachment file");
+    fs::create_dir_all(data_dir.join("lab")).expect("lab dir");
+    fs::write(data_dir.join("lab/strategy.js"), b"strategy({});").expect("lab file");
     sqlx::query(
         "INSERT INTO attachments (id, trade_id, kind, path, mime, bytes) \
-         VALUES ('a1', 't1', 'upload', ?, 'image/png', 9)",
+         VALUES ('a1', 't1', 'upload', ?, 'image/png', 999)",
     )
     .bind(path)
     .execute(pool)
@@ -147,6 +149,19 @@ async fn a_snapshot_is_consistent_under_a_running_writer() {
     assert_eq!(entry.name, "ocd.sqlite");
     assert_eq!(entry.bytes, fs::metadata(&copy).expect("metadata").len());
     assert_eq!(entry.sha256, copied);
+    assert_eq!(manifest.lab.len(), 1, "the lab archive is indexed");
+    assert_eq!(
+        manifest.bytes,
+        entry.bytes + manifest.lab[0].bytes,
+        "the total is the database plus the lab archive"
+    );
+    assert_eq!(
+        manifest.attachments[0].bytes,
+        fs::metadata(data_dir.join("attachments/2026/03/shot.png"))
+            .expect("attachment metadata")
+            .len(),
+        "the attachment size comes from the file, not the stale row"
+    );
     let migrated: i64 =
         sqlx::query_scalar("SELECT COALESCE(MAX(version), 0) FROM _sqlx_migrations")
             .fetch_one(&check.read)
@@ -351,5 +366,59 @@ async fn the_status_endpoint_reports_the_newest_snapshot_age() {
     assert_eq!(status["last"]["name"], fresh.manifest.created_at);
     assert!(status["ageSeconds"].as_i64().expect("age") <= 5, "{status}");
     assert_eq!(status["stale"], json!(false));
+
+    // Two snapshots in one second are valid names too; the suffix is part of
+    // the directory name. A foreign directory is never counted.
+    let suffix = backups.join("2099-01-01T00-00-00Z-2");
+    fs::create_dir_all(&suffix).expect("suffix snapshot");
+    fs::write(
+        suffix.join("manifest.json"),
+        json!({"createdAt": "2099-01-01T00-00-00Z-2", "bytes": 7}).to_string(),
+    )
+    .expect("suffix manifest");
+    let foreign = backups.join("abcd-ef-ghTij-kl-mnZ");
+    fs::create_dir_all(&foreign).expect("foreign");
+    fs::write(
+        foreign.join("manifest.json"),
+        json!({"createdAt": "2099-01-01T00-00-00Z", "bytes": 1}).to_string(),
+    )
+    .expect("foreign manifest");
+    let status = body_json(
+        call(
+            &state,
+            request(
+                Method::GET,
+                "/api/admin/backup/status",
+                None,
+                Some(&session),
+            ),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status["last"]["name"], "2099-01-01T00-00-00Z-2", "{status}");
+
+    // The snapshot route reads the running database's own path, not a
+    // process-wide OCD_DB variable that may point somewhere else.
+    let route_state = AppState::new(db::open(&db_path).await.expect("open").write, "secret");
+    let route_session = login(&route_state).await;
+    std::env::set_var("OCD_DB", root.join("elsewhere.sqlite"));
+    let response = call(
+        &route_state,
+        request(
+            Method::POST,
+            "/api/admin/backup",
+            None,
+            Some(&route_session),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let created = body_json(response).await;
+    assert!(
+        created["dir"].as_str().expect("dir").starts_with(&data.display().to_string()),
+        "{created}"
+    );
+    std::env::remove_var("OCD_DB");
     std::env::remove_var("OCD_DATA_DIR");
 }

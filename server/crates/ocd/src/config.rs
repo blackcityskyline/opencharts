@@ -189,6 +189,7 @@ mod tests {
         // prints when it dumps the config.
         let dump = format!("{config:?}");
         assert!(!dump.contains("token\""), "{dump}");
+        assert!(!dump.contains("secret"), "the password leaked: {dump}");
         assert!(dump.contains("<redacted>"), "{dump}");
 
         assert!(Config::from_lookup(|key| match key {
@@ -217,6 +218,23 @@ mod tests {
         })
         .unwrap();
         assert_eq!(config.conversion_ttl_secs, 300);
+    }
+
+    #[test]
+    fn malformed_numeric_settings_are_refused_not_defaulted() {
+        for (key, value) in [
+            ("OCD_TRADING_IDLE_SECS", "soon"),
+            ("OCD_TRADING_IDLE_SECS", "0"),
+            ("OCD_CONVERSION_TTL_SECS", "-5"),
+            ("OCD_CONVERSION_TTL_SECS", "1.5"),
+        ] {
+            let result = Config::from_lookup(|name| match name {
+                "OCD_PASSWORD" => Some("secret".to_owned()),
+                other if other == key => Some(value.to_owned()),
+                _ => None,
+            });
+            assert!(result.is_err(), "{key}={value} must not silently default");
+        }
     }
 
     #[test]

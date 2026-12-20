@@ -721,6 +721,39 @@ async fn a_changed_token_is_used_on_the_next_request() {
         mock.tokens().last().map(String::as_str),
         Some("Bearer new-token")
     );
+
+    // Disabling the last OANDA row clears the live client too: a removed
+    // source must not keep serving candles through its old credentials.
+    let response = call(
+        &state,
+        request(
+            Method::PATCH,
+            &format!("/api/sources/{id}"),
+            Some(json!({ "enabled": false })),
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    feeds.poll(&state, &config).await;
+    assert!(state.oanda().is_none(), "a disabled OANDA row left its client live");
+    assert!(state.source(ocd::source::SourceId::Oanda).is_none());
+}
+
+#[tokio::test]
+async fn a_failed_source_query_does_not_fall_back_to_environment_feeds() {
+    let (state, _store) = state().await;
+    owner_id(&state).await;
+    let config = Config::from_lookup(|key| (key == "OCD_PASSWORD").then(|| "secret".to_owned()))
+        .expect("config");
+    let mut feeds = wiring::Feeds::new();
+    sqlx::query("DROP TABLE sources")
+        .execute(&state.pool)
+        .await
+        .expect("drop sources");
+    let installed = feeds.poll(&state, &config).await;
+    assert!(installed.is_empty(), "the failed query installed env feeds: {installed:?}");
+    assert_eq!(feeds.running(), 0);
 }
 
 /// A wrong key is a fact, not a transient fault: the row says `auth failed` and
