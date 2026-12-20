@@ -604,10 +604,7 @@ async fn render(
             trade_visible(state, token, &id).await?;
             let view = journal_api::get_trade(
                 State(state.clone()),
-                Some(axum::Extension(
-                    crate::auth::AuthInfo::api_token_named(token.id.clone())
-                        .with_user_id(token.user_id),
-                )),
+                Some(mcp::token_auth(token)),
                 axum::extract::Path(id),
             )
             .await?
@@ -650,10 +647,7 @@ async fn render(
             account_visible(state, token, &id).await?;
             let view = accounts::get_one(
                 State(state.clone()),
-                Some(axum::Extension(
-                    crate::auth::AuthInfo::api_token_named(token.id.clone())
-                        .with_user_id(token.user_id),
-                )),
+                Some(mcp::token_auth(token)),
                 axum::extract::Path(id),
             )
             .await?
@@ -693,10 +687,7 @@ async fn render(
             mcp::lab_owned(state, token, &id).await?;
             let view = lab_api::get(
                 State(state.clone()),
-                Some(axum::Extension(
-                    crate::auth::AuthInfo::api_token_named(token.id.clone())
-                        .with_user_id(token.user_id),
-                )),
+                Some(mcp::token_auth(token)),
                 axum::extract::Path(id),
             )
             .await?

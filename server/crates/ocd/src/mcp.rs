@@ -1935,7 +1935,7 @@ async fn lab_create(state: &AppState, token: &TokenRow, args: &Value) -> Result<
     ))
 }
 
-fn token_auth(token: &TokenRow) -> axum::Extension<crate::auth::AuthInfo> {
+pub(crate) fn token_auth(token: &TokenRow) -> axum::Extension<crate::auth::AuthInfo> {
     axum::Extension(
         crate::auth::AuthInfo::api_token_named(token.id.clone()).with_user_id(token.user_id),
     )
