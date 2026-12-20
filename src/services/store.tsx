@@ -5,6 +5,7 @@ import type { Account, Order, Position, Symbol, User } from "./schemas.ts";
 import { safeStorage } from "../lib/safe-storage.ts";
 import { userData } from "../lib/user-data.ts";
 import { parseInterval, timeframeMeta, type Timeframe } from "../pages/trading/constants.ts";
+import { tickSizeDecimals } from "../pages/trading/utils.ts";
 
 type LoginMfaResponse = {
   mfaRequired: true;
@@ -272,12 +273,7 @@ let _liveTickRafId: number | null = null;
 const _symbolDecimals = new Map<string, number>();
 function _pipDecimals(tickSize?: number | null): number {
   if (!tickSize || !Number.isFinite(tickSize) || tickSize <= 0) return 5;
-  // toFixed(20) normalises exponent notation (1e-7 → "0.00000010000000000000")
-  // that String() would otherwise hand back with no decimal point at all.
-  const fixed = tickSize.toFixed(20).replace(/0+$/, "");
-  const dot = fixed.indexOf(".");
-  if (dot < 0) return 0;
-  return Math.min(10, fixed.length - dot - 1);
+  return Math.min(10, tickSizeDecimals(tickSize));
 }
 
 interface TradingState {
