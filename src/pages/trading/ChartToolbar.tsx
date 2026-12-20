@@ -48,7 +48,6 @@ import { cn, formatNumber } from "../../lib/utils.ts";
 import { onKvChange } from "../../ocd/sync.ts";
 import { addCustomInterval, loadCustomIntervals, saveCustomIntervals, CUSTOM_INTERVALS_KEY } from "./custom-intervals.ts";
 import {
-  tickSizeDecimals,
   type DrawingLine,
   type DrawingTool,
   type IntervalUnit,
@@ -66,7 +65,7 @@ import {
 } from "./timeframe-favorites.ts";
 import { ScrollHint } from "../../components/ScrollHint.tsx";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
-import { getPipDigits, spreadInPips } from "./utils.ts";
+import { getPipDigits, spreadInPips, tickSizeDecimals } from "./utils.ts";
 
 // Menus, the picker and the trading guard are opened from the toolbar; keeping
 // them out of the entry chunk is 47.1, the toolbar itself stays eager.
@@ -225,14 +224,14 @@ export function ChartToolbar({
           <span className="inline-flex items-center gap-1 px-1 md:px-1.5 py-0.5 rounded bg-buy/15 text-buy font-mono font-bold text-[12px] md:text-[13px] tabular-nums tracking-tight">
             {formatNumber(
               tick.bid,
-              symbolInfo?.tickSize ? String(symbolInfo.tickSize).split(".")[1]?.length || 2 : 5,
+              symbolInfo?.tickSize ? tickSizeDecimals(symbolInfo.tickSize) || 2 : 5,
             )}
           </span>
           <span className="text-muted-foreground text-xs font-medium">/</span>
           <span className="inline-flex items-center gap-1 px-1 md:px-1.5 py-0.5 rounded bg-sell/15 text-sell font-mono font-bold text-[12px] md:text-[13px] tabular-nums tracking-tight">
             {formatNumber(
               tick.ask,
-              symbolInfo?.tickSize ? String(symbolInfo.tickSize).split(".")[1]?.length || 2 : 5,
+              symbolInfo?.tickSize ? tickSizeDecimals(symbolInfo.tickSize) || 2 : 5,
             )}
           </span>
           <span className="text-muted-foreground text-xs font-medium ml-0.5 hidden md:inline">
