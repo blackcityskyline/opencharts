@@ -860,6 +860,23 @@ describe("strategy api (56.5)", () => {
     }
   });
 
+  it("shows the current step's data inside onOrderEvent", () => {
+    const report = runStrategy(
+      strategy(
+        "test.order-event-data",
+        `onStep(c) {
+           c.state.n = (c.state.n || 0) + 1;
+           if (c.state.n === 1) c.order({ side: "long", type: "market", size: 1 });
+         },
+         onOrderEvent(c, e) {
+           if (e.kind === "filled") c.log(c.price + ":" + c.indicator("SMA") + ":" + c.now);
+         },`,
+      ),
+      config({ indicators: { SMA: [10, 20, 30] } }),
+    );
+    expect(report.logs).toContain(`1.101:20:${STEPS[1]!.time}`);
+  });
+
   it("cancels an intent queued on the last step instead of leaving it working", () => {
     const report = runStrategy(
       strategy(
