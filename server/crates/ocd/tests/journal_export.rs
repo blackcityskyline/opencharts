@@ -66,6 +66,43 @@ struct HeaderMapLite {
     disposition: String,
 }
 
+/// Entry names from the zip central directory, validating each length field
+/// against the bytes around it.
+fn zip_names(bytes: &[u8]) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut at = 0;
+    while at + 46 <= bytes.len() {
+        if &bytes[at..at + 4] != b"PK\x01\x02" {
+            at += 1;
+            continue;
+        }
+        let name_len = u16::from_le_bytes([bytes[at + 28], bytes[at + 29]]) as usize;
+        let extra_len = u16::from_le_bytes([bytes[at + 30], bytes[at + 31]]) as usize;
+        let comment_len = u16::from_le_bytes([bytes[at + 32], bytes[at + 33]]) as usize;
+        let end = at + 46 + name_len;
+        assert!(end <= bytes.len(), "truncated zip central directory");
+        names.push(String::from_utf8_lossy(&bytes[at + 46..end]).into_owned());
+        at = end + extra_len + comment_len;
+    }
+    names
+}
+
+async fn stored_trade(state: &AppState, symbol: &str) -> String {
+    let id = format!("t-{}", symbol.len());
+    sqlx::query(
+        "INSERT INTO trades (id, account_id, symbol, side, opened_at, closed_at, status, \
+         tick_size, lots_total, entry_avg, exit_avg, gross, net, source, created_at, \
+         updated_at) VALUES (?, 'acc', ?, 'buy', 1700000000, 1700100000, 'closed', \
+         '0.0001', 1.0, 11000, 11010, 10, 10, 'manual', 1700000000, 1700000000)",
+    )
+    .bind(&id)
+    .bind(symbol)
+    .execute(&state.pool)
+    .await
+    .expect("trade row");
+    id
+}
+
 async fn login(state: &AppState) -> String {
     let response = call(
         state,
@@ -215,6 +252,72 @@ async fn the_zip_holds_the_markdown_the_assets_and_no_secrets() {
     // The step's security check: zero hits for either marker.
     assert!(!text.contains("TOPSECRET-CREDENTIAL"));
     assert!(!text.contains("PIN-HASH-MARKER"));
+
+    // An attachment row whose path escapes the data dir must not be read.
+    let outside = root.parent().expect("tmp").join("ocd-export-outside.png");
+    std::fs::write(&outside, b"OUTSIDE-SECRET").expect("outside file");
+    sqlx::query(
+        "INSERT INTO attachments (id, trade_id, kind, path, tf, taken_at, mime, bytes, caption, \
+         pinned, fidelity) VALUES ('a2', ?, 'upload', '../ocd-export-outside.png', NULL, \
+         1_700_000_001, 'image/png', 14, NULL, 0, 'full')",
+    )
+    .bind(&id)
+    .execute(&state.pool)
+    .await
+    .expect("unsafe attachment");
+    let escapable = call(
+        &state,
+        request(
+            Method::POST,
+            "/api/journal/export",
+            Some(
+                json!({ "format": "obsidian", "filters": {} })
+                    .to_string()
+                    .into_bytes(),
+            ),
+            Some(&session),
+        ),
+    )
+    .await;
+    let (_, _, escaped_bytes) = body(escapable).await;
+    let escaped_text = String::from_utf8_lossy(&escaped_bytes);
+    assert!(!escaped_text.contains("OUTSIDE-SECRET"), "export escaped data dir");
+    assert!(!escaped_text.contains("ocd-export-outside.png"), "unsafe attachment included");
+
+    // A controlled symbol cannot inject path parts or unbounded names into the
+    // zip; every central-directory name stays a safe short breadcrumb.
+    let evil = stored_trade(&state, &format!("../{}evil", "X".repeat(70_000))).await;
+    let exported = call(
+        &state,
+        request(
+            Method::POST,
+            "/api/journal/export",
+            Some(
+                json!({ "format": "obsidian", "filters": { "symbol": format!("../{}evil", "X".repeat(70_000)) } })
+                    .to_string()
+                    .into_bytes(),
+            ),
+            Some(&session),
+        ),
+    )
+    .await;
+    let (status, _, evil_bytes) = body(exported).await;
+    assert_eq!(status, StatusCode::OK);
+    let names = zip_names(&evil_bytes);
+    assert!(!names.is_empty(), "zip has entries");
+    for name in &names {
+        assert!(name.len() <= 160, "oversized zip entry: {} bytes", name.len());
+        assert!(!name.starts_with('/'), "{name}");
+        assert!(!name.contains(".."), "{name}");
+        assert!(!name.contains('\\'), "{name}");
+        assert!(!name.chars().any(|c| c.is_control()), "{name:?}");
+    }
+    sqlx::query("DELETE FROM trades WHERE id = ?")
+        .bind(&evil)
+        .execute(&state.pool)
+        .await
+        .expect("cleanup evil trade");
+    let _ = std::fs::remove_file(&outside);
 
     std::env::remove_var("OCD_DATA_DIR");
     let _ = std::fs::remove_dir_all(&root);

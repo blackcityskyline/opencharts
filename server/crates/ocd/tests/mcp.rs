@@ -1537,6 +1537,83 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
     .await;
     assert_eq!(after.status(), StatusCode::UNAUTHORIZED);
 
+    // A revoked token's open resource stream ends and its subscriptions are
+    // gone: no notification can reach it after the session that minted it is
+    // gone.
+    let streamed = mint(&state, "streamed", json!(["read", "journal"])).await;
+    let streamed_id: String =
+        sqlx::query_scalar("SELECT id FROM api_tokens WHERE label = 'streamed'")
+            .fetch_one(&state.pool)
+            .await
+            .expect("streamed id");
+    let stream = call(&state, request(Method::GET, "/mcp", None, Some(&streamed))).await;
+    assert_eq!(stream.status(), StatusCode::OK);
+    let mut stream_events = stream.into_body().into_data_stream();
+    let subscribed = mcp(
+        &state,
+        &streamed,
+        rpc(
+            52,
+            "resources/subscribe",
+            json!({ "uri": "ocd://strategy/rules" }),
+        ),
+    )
+    .await;
+    assert_eq!(subscribed["result"], json!({}), "{subscribed}");
+    let cookie = login(&state).await;
+    let revoked_stream = call(
+        &state,
+        Request::builder()
+            .method(Method::DELETE)
+            .uri(format!("/api/api-tokens/{streamed_id}"))
+            .header(header::COOKIE, format!("ocd_session={cookie}"))
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(revoked_stream.status(), StatusCode::OK);
+    let ended = timeout(Duration::from_secs(2), stream_events.next())
+        .await
+        .expect("the stream must close when its token is revoked");
+    assert!(ended.is_none(), "a revoked token kept its stream: {ended:?}");
+
+    // A legacy token without a user id acts for the owner, so its drawings are
+    // stored under the owner's id (the id the UI reads), never under NULL.
+    let legacy = mint(&state, "legacy", json!(["read", "journal"])).await;
+    sqlx::query("UPDATE api_tokens SET user_id = NULL WHERE label = 'legacy'")
+        .execute(&state.pool)
+        .await
+        .expect("legacy token");
+    let created = data(
+        &tool(
+            &state,
+            &legacy,
+            "alerts_create",
+            json!({ "symbol": "EURUSD", "price": 1.2, "message": "legacy" }),
+        )
+        .await,
+    );
+    let legacy_id = created["id"].as_str().expect("legacy alert id").to_owned();
+    let stored: (Option<i64>,) =
+        sqlx::query_as("SELECT user_id FROM kv WHERE key = 'oc_drawings_EURUSD' AND deleted = 0")
+            .fetch_one(&state.pool)
+            .await
+            .expect("drawing row");
+    assert_eq!(
+        stored.0,
+        Some(accounts_owner),
+        "legacy drawings must be stored under the owner"
+    );
+    let _ = data(
+        &tool(
+            &state,
+            &legacy,
+            "alerts_delete",
+            json!({ "symbol": "EURUSD", "id": legacy_id }),
+        )
+        .await,
+    );
+
     std::env::remove_var("OCD_DATA_DIR");
     let _ = std::fs::remove_dir_all(root);
 }

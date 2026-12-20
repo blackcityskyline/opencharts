@@ -594,5 +594,20 @@ mod tests {
         assert_eq!(csv_text("+cmd|' /C calc'!A0"), "'+cmd|' /C calc'!A0");
         assert_eq!(csv_text("-42"), "'-42");
         assert_eq!(csv_text("@SUM(A1)"), "'@SUM(A1)");
+        // Leading whitespace before a formula trigger is still a formula.
+        assert_eq!(csv_text(" =SUM(A1)"), "' =SUM(A1)");
+        assert_eq!(csv_text("\n=SUM(A1)"), "\"'\n=SUM(A1)");
+    }
+
+    #[test]
+    fn obsidian_filenames_are_safe_breadcrumbs() {
+        let mut trade = sample();
+        trade.symbol = "../EVIL\n../x".to_owned();
+        let name = filename(&trade);
+        assert!(!name.contains('/'), "{name}");
+        assert!(!name.contains('\\'), "{name}");
+        assert!(!name.contains('\n'), "{name}");
+        assert!(!name.contains(".."), "{name}");
+        assert!(name.ends_with(".md"), "{name}");
     }
 }
