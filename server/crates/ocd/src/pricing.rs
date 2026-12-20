@@ -606,6 +606,10 @@ impl PriceSource for OandaPricing {
     }
 }
 
+/// A pricing message is a small JSON object; a stream that sends a megabyte
+/// without a newline is not a price, and buffering it would grow forever.
+const MAX_LINE_BYTES: usize = 64 * 1024;
+
 async fn read_lines(mut response: reqwest::Response, sender: mpsc::Sender<Result<String, String>>) {
     let mut buffer = String::new();
     loop {
@@ -613,6 +617,12 @@ async fn read_lines(mut response: reqwest::Response, sender: mpsc::Sender<Result
             Ok(Some(chunk)) => {
                 buffer.push_str(&String::from_utf8_lossy(&chunk));
                 while let Some(position) = buffer.find('\n') {
+                    if position + 1 > MAX_LINE_BYTES {
+                        let _ = sender
+                            .send(Err("OANDA pricing stream: line too long".to_owned()))
+                            .await;
+                        return;
+                    }
                     let line: String = buffer.drain(..=position).collect();
                     let line = line.trim();
                     if line.is_empty() {
@@ -621,6 +631,12 @@ async fn read_lines(mut response: reqwest::Response, sender: mpsc::Sender<Result
                     if sender.send(Ok(line.to_owned())).await.is_err() {
                         return;
                     }
+                }
+                if buffer.len() > MAX_LINE_BYTES {
+                    let _ = sender
+                        .send(Err("OANDA pricing stream: line too long".to_owned()))
+                        .await;
+                    return;
                 }
             }
             Ok(None) => break,
@@ -662,6 +678,9 @@ pub fn parse_line(line: &str) -> Option<Tick> {
     let instrument = message.instrument?;
     let bid = message.bids?.first()?.price.parse::<f64>().ok()?;
     let ask = message.asks?.first()?.price.parse::<f64>().ok()?;
+    if !(bid.is_finite() && ask.is_finite() && bid > 0.0 && ask > 0.0 && bid <= ask) {
+        return None;
+    }
     Some(Tick {
         instrument,
         bid,
