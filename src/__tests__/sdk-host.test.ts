@@ -56,6 +56,27 @@ describe("the wire format is validated before anything runs", () => {
     expect(isScriptResult({ ...result, plots: { line: [{ time: "1", value: 1 }] } })).toBe(false);
     expect(isScriptResult({ ...result, boxes: new Array(501).fill({}) })).toBe(false);
   });
+
+  it("rejects hostile result payloads with missing, non-finite or uncapped fields", () => {
+    const result = run(valid.source).result!;
+    expect(isScriptResult(result)).toBe(true);
+    expect(isScriptResult({ ...result, logs: new Array(201).fill("x") })).toBe(false);
+    expect(isScriptResult({ ...result, logs: [1] })).toBe(false);
+    expect(isScriptResult({ ...result, warnings: new Array(25).fill("x") })).toBe(false);
+    expect(isScriptResult({ ...result, warnings: [null] })).toBe(false);
+    const plots = Object.fromEntries(Array.from({ length: 33 }, (_v, i) => [`p${i}`, []]));
+    expect(isScriptResult({ ...result, plots })).toBe(false);
+    expect(isScriptResult({ ...result, plots: { line: [{ time: 1 }] } })).toBe(false);
+    expect(isScriptResult({ ...result, plots: { line: [{ time: 1, value: Number.NaN }] } })).toBe(false);
+    expect(isScriptResult({ ...result, plots: { line: [{ time: 1, value: Number.POSITIVE_INFINITY }] } })).toBe(false);
+    expect(isScriptResult({ ...result, plots: { line: [{ time: Number.NaN, value: 1 }] } })).toBe(false);
+    expect(isScriptResult({ ...result, hlines: [{}] })).toBe(false);
+    expect(isScriptResult({ ...result, hlines: [{ price: "1" }] })).toBe(false);
+    expect(isScriptResult({ ...result, markers: [{}] })).toBe(false);
+    expect(isScriptResult({ ...result, alerts: [{}] })).toBe(false);
+    expect(isScriptResult({ ...result, bg: [[1]] })).toBe(false);
+    expect(isScriptResult({ ...result, error: { kind: "boom", message: "x" } })).toBe(false);
+  });
 });
 
 describe("a run is one message and one result, never an exception", () => {
