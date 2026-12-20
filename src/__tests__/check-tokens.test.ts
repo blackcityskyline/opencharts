@@ -15,4 +15,8 @@ describe("colour token gate (61.1)", () => {
   it("passes every real component and page", () => {
     expect(scan()).toEqual([]);
   });
+
+  it("fails when a configured source root is missing", () => {
+    expect(() => scan(["scripts/fixtures/no-such-token-root"])).toThrow();
+  });
 });

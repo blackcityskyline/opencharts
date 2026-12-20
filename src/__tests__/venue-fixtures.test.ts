@@ -2,15 +2,39 @@
 // warning by design, so the logic is pinned here: 90 days is the threshold and
 // every fixture in the tree must be listed.
 import { describe, expect, it } from "vitest";
+// @ts-expect-error node builtins are untyped in the app tsconfig
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+// @ts-expect-error node builtins are untyped in the app tsconfig
+import { tmpdir } from "node:os";
+// @ts-expect-error node builtins are untyped in the app tsconfig
+import { join } from "node:path";
 
 import manifestRaw from "../../server/fixtures/venues.json?raw";
-import { ageDays, evaluate } from "../../scripts/check-venue-fixtures.mjs";
+import { ageDays, evaluate, fixtureFiles } from "../../scripts/check-venue-fixtures.mjs";
 
 describe("venue fixture ages (54.3)", () => {
   it("counts whole days and rejects a malformed date", () => {
     expect(ageDays("2026-12-06", "2026-12-12")).toBe(6);
     expect(ageDays("2026-12-06", "2026-03-01")).toBeLessThan(0);
     expect(ageDays("6 December", "2026-12-12")).toBe(null);
+    expect(ageDays("2026-02-30", "2026-03-02")).toBe(null);
+  });
+
+  it("uses a custom fixture root for both listing and evaluation", () => {
+    const dir = mkdtempSync(join(tmpdir(), "oc-venue-"));
+    try {
+      writeFileSync(join(dir, "binance-spot-klines.json"), "{}");
+      mkdirSync(join(dir, "ctrader"));
+      writeFileSync(join(dir, "ctrader", "a.json"), "{}");
+      expect(fixtureFiles(dir)).toEqual(["binance-spot-klines.json", "ctrader/a.json"]);
+      const { warnings } = evaluate({ fixtures: {} }, "2026-12-12", undefined, dir);
+      expect(warnings.sort()).toEqual([
+        "binance-spot-klines.json is not in venues.json, so its age is unknown",
+        "ctrader/a.json is not in venues.json, so its age is unknown",
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("warns past ninety days but never throws", () => {
