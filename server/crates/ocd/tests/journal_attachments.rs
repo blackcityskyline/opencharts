@@ -195,6 +195,64 @@ async fn attachments_are_typed_stored_evicted_and_deleted_together() {
     .await;
     assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
 
+    // A stored path must stay under the data dir even if the row is corrupted:
+    // an absolute path is not followed out of it.
+    let absolute = stored[0].to_str().unwrap().to_owned();
+    sqlx::query(
+        "INSERT INTO attachments (id, trade_id, kind, path, mime, bytes, pinned, user_id) \
+         VALUES ('abs-1', ?, 'upload', ?, 'image/png', 1, 0, \
+         (SELECT user_id FROM trades WHERE id = ?))",
+    )
+    .bind(&first)
+    .bind(&absolute)
+    .bind(&first)
+    .execute(&state.pool)
+    .await
+    .expect("absolute row");
+    let escaped = call(
+        &state,
+        request(
+            Method::GET,
+            "/api/journal/attachments/abs-1",
+            Vec::new(),
+            Some(&session),
+        ),
+    )
+    .await;
+    assert_eq!(
+        escaped.status(),
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "an absolute stored path was served"
+    );
+
+    // A trade with no owner cannot hold a file; nothing is written for it.
+    sqlx::query(
+        "INSERT INTO trades (id, symbol, side, opened_at, status, tick_size, lots_total, \
+         entry_avg, gross, commission, swap, net, source, created_at, updated_at, user_id) \
+         VALUES ('no-owner', 'EURUSD', 'buy', 2, 'open', '0.0001', 1.0, 11000, 0, 0, 0, 0, \
+         'manual', 1, 1, NULL)",
+    )
+    .execute(&state.pool)
+    .await
+    .expect("unowned trade");
+    let before = files_under(&root).len();
+    let orphan = call(
+        &state,
+        request(
+            Method::POST,
+            "/api/journal/trades/no-owner/attachments",
+            png(),
+            Some(&session),
+        ),
+    )
+    .await;
+    assert!(orphan.status().is_client_error() || orphan.status().is_server_error());
+    assert_eq!(
+        files_under(&root).len(),
+        before,
+        "the refused upload left an orphan file"
+    );
+
     // PATCH sets the caption and pin.
     let pinned = call(
         &state,
