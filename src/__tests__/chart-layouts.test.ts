@@ -90,6 +90,10 @@ describe("chart layout data", () => {
     const parsed = parseLayouts(JSON.stringify({ active: "desk", layouts: [withoutPreset] }));
     expect(parsed?.layouts[0]!.tiling).toBe("grid");
     expect(parsed?.layouts[0]!.cells.length).toBe(3);
+    const unknown = parseLayouts(
+      JSON.stringify({ active: "desk", layouts: [{ ...old, tiling: "nonsense" }] }),
+    );
+    expect(unknown?.layouts[0]!.tiling).toBe("grid");
   });
 
   it("resizes a gutter without collapsing a cell", () => {
