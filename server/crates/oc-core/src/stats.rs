@@ -681,8 +681,14 @@ pub fn query(symbols: &[SymbolBars], spec: &Spec) -> Result<Report, String> {
             .push((*date, value));
     }
 
-    let mut groups: Vec<GroupRow> = by_group
+    let columns = aggregates.len().max(1) + if spec.with_days { 2 } else { 0 };
+    // When the columns alone exceed the cap no group fits; `cap` is then zero,
+    // not one, so the response can never carry more than CELL_CAP cells.
+    let cap = CELL_CAP / columns;
+    let truncated = by_group.len() > cap;
+    let groups: Vec<GroupRow> = by_group
         .into_iter()
+        .take(cap)
         .map(|(key, mut values)| {
             values.sort_by(|left, right| left.1.total_cmp(&right.1).then(left.0.cmp(&right.0)));
             let extreme = |first: bool| {
@@ -715,10 +721,6 @@ pub fn query(symbols: &[SymbolBars], spec: &Spec) -> Result<Report, String> {
         0
     };
 
-    let columns = aggregates.len().max(1) + if spec.with_days { 2 } else { 0 };
-    let cap = (CELL_CAP / columns).max(1);
-    let truncated = groups.len() > cap;
-    groups.truncate(cap);
     Ok(Report {
         cells: groups.len() * columns,
         groups,
