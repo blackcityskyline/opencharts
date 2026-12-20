@@ -108,6 +108,34 @@ it("renders the saved list for a test screenshot of the visible chart", async ()
   expect(screen.getByAltText("1h capture")).toBeTruthy();
 });
 
+it("revokes preview object URLs when the tab unmounts", async () => {
+  window.localStorage.setItem(
+    JOURNAL_SETTINGS_KEY,
+    JSON.stringify({
+      autoShots: true,
+      tfs: ["5m", "1h"],
+      events: ["entry"],
+      window: 60,
+      timezone: "UTC",
+    }),
+  );
+  const create = vi.fn().mockReturnValueOnce("blob:5m").mockReturnValueOnce("blob:1h");
+  const revoke = vi.fn();
+  URL.createObjectURL = create;
+  URL.revokeObjectURL = revoke;
+  fetchCaptureCandles.mockResolvedValue([
+    { time: 1_700_000_000, open: 1, high: 1, low: 1, close: 1.2, volume: 1 },
+  ]);
+  renderTradeImage.mockResolvedValue(new Blob(["png"], { type: "image/png" }));
+
+  const view = render(<JournalTab symbol="EURUSD" />);
+  await userEvent.click(screen.getByRole("button", { name: "Take test screenshots of the current chart" }));
+  await screen.findByAltText("5m capture");
+  view.unmount();
+  expect(revoke).toHaveBeenCalledWith("blob:5m");
+  expect(revoke).toHaveBeenCalledWith("blob:1h");
+});
+
 it("normalises the input grammar", () => {
   expect(normalizeTimeframe("5")).toBe("5m");
   expect(normalizeTimeframe("5m")).toBe("5m");
