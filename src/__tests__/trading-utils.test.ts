@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { formatCountdown, hexToHslTriplet } from "../pages/trading/utils.ts";
+import {
+  formatCountdown,
+  getPipDigits,
+  hexToHslTriplet,
+  tickSizeDecimals,
+} from "../pages/trading/utils.ts";
 
 /**
  * The panels are painted from `--card` / `--background`, which are `hsl()`
@@ -44,5 +49,16 @@ describe("formatCountdown", () => {
     expect(formatCountdown(86_400)).toBe("1d 00h");
     expect(formatCountdown(86_400 + 5 * 3600 + 59)).toBe("1d 05h");
     expect(formatCountdown(6 * 86_400 + 23 * 3600)).toBe("6d 23h");
+  });
+});
+
+describe("tick size decimals", () => {
+  it("handles tiny tick sizes that stringify in scientific notation", () => {
+    expect(tickSizeDecimals(1e-7)).toBe(7);
+    expect(tickSizeDecimals(0.0001)).toBe(4);
+    expect(tickSizeDecimals(0.05)).toBe(2);
+    expect(tickSizeDecimals(100)).toBe(0);
+    expect(getPipDigits({ tickSize: 1e-7 }, "EURUSD")).toBe(7);
+    expect(getPipDigits({ tickSize: "1e-7" }, "EURUSD")).toBe(7);
   });
 });

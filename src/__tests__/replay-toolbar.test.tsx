@@ -117,6 +117,19 @@ describe("spread readout", () => {
     expect(screen.getByText(/Sprd:/).textContent).toContain("1.0");
   });
 
+  it("formats tiny-quote prices from a scientific-notation tick size", () => {
+    render(
+      <ChartToolbar
+        {...props({
+          selectedSymbol: "PEPE",
+          tick: { bid: 1.2345678e-7, ask: 1.2345688e-7, timestamp: 1 },
+          symbolInfo: { tickSize: 1e-7 },
+        })}
+      />,
+    );
+    expect(screen.getByText("0.0000001")).toBeTruthy();
+  });
+
   it("converts quote differences with a pip-sized unit", () => {
     expect(spreadInPips(1.10000, 1.10010, 5)).toBeCloseTo(1);
     expect(spreadInPips(150.000, 150.010, 3)).toBeCloseTo(1);
