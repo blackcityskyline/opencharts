@@ -170,3 +170,131 @@ it("renders the fills and the context fields", async () => {
   expect(screen.getByText(/london · weekday 2/)).toBeTruthy();
   expect(screen.getByText("$298.00")).toBeTruthy();
 });
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+
+it("clears the old trade while loading and ignores a stale reply after switching", async () => {
+  const t1 = deferred<Response>();
+  const t2 = deferred<Response>();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "http://ocd.test");
+      if ((init.method ?? "GET") !== "GET") return json({});
+      if (url.pathname === "/api/journal/tags") return json([]);
+      if (url.pathname === "/api/journal/trades/t1") return t1.promise;
+      if (url.pathname === "/api/journal/trades/t2") return t2.promise;
+      return json({}, 404);
+    }),
+  );
+  const view = render(
+    <TradeDetailDrawer tradeId="t1" onClose={() => {}} baseUrl="http://ocd.test" />,
+  );
+  expect(screen.getByText("Loading trade…")).toBeTruthy();
+
+  view.rerender(
+    <TradeDetailDrawer tradeId="t2" onClose={() => {}} baseUrl="http://ocd.test" />,
+  );
+  t2.resolve(json({ ...DETAIL, id: "t2", symbol: "GBPUSD", side: "sell" }));
+  expect(await screen.findByText("GBPUSD sell")).toBeTruthy();
+
+  t1.resolve(json({ ...DETAIL, id: "t1", symbol: "EURUSD", side: "buy" }));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(screen.getByText("GBPUSD sell")).toBeTruthy();
+  expect(screen.queryByText("EURUSD buy")).toBeNull();
+});
+
+it("flushes a pending note for the old trade when the drawer switches", async () => {
+  const calls = install({ ...DETAIL, notes: [] });
+  const view = render(
+    <TradeDetailDrawer
+      tradeId="t1"
+      onClose={() => {}}
+      baseUrl="http://ocd.test"
+      noteDebounceMs={1000}
+    />,
+  );
+  const note = (await screen.findByLabelText("Note")) as HTMLTextAreaElement;
+  fireEvent.change(note, { target: { value: "typed before switch" } });
+
+  view.rerender(
+    <TradeDetailDrawer
+      tradeId="t2"
+      onClose={() => {}}
+      baseUrl="http://ocd.test"
+      noteDebounceMs={1000}
+    />,
+  );
+  await waitFor(() =>
+    expect(calls.posts.some((url) => url.pathname.endsWith("/trades/t1/notes"))).toBe(true),
+  );
+  const index = calls.posts.findIndex((url) => url.pathname.endsWith("/trades/t1/notes"));
+  expect(JSON.parse(String(calls.bodies[index]))).toEqual({ bodyMd: "typed before switch" });
+});
+
+it("keeps the latest patch reply when an earlier one resolves last", async () => {
+  const patch1 = deferred<Response>();
+  const patch2 = deferred<Response>();
+  let patchCount = 0;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "http://ocd.test");
+      const method = init.method ?? "GET";
+      if (method === "PATCH" && url.pathname === "/api/journal/trades/t1") {
+        patchCount += 1;
+        return patchCount === 1 ? patch1.promise : patch2.promise;
+      }
+      if (method === "GET" && url.pathname === "/api/journal/tags") return json([]);
+      if (method === "GET" && url.pathname === "/api/journal/trades/t1") return json(DETAIL);
+      return json({}, 404);
+    }),
+  );
+  render(
+    <TradeDetailDrawer tradeId="t1" onClose={() => {}} baseUrl="http://ocd.test" />,
+  );
+  await screen.findByDisplayValue("Breakout");
+
+  fireEvent.click(screen.getByLabelText("Rate 5"));
+  fireEvent.click(screen.getByLabelText("Star trade"));
+  patch2.resolve(json({ ...DETAIL, rating: 4, starred: true }));
+  await screen.findByLabelText("Unstar trade");
+  patch1.resolve(json({ ...DETAIL, rating: 5, starred: false }));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(screen.getByLabelText("Unstar trade")).toBeTruthy();
+});
+
+it("reports a pin failure instead of swallowing it", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input), "http://ocd.test");
+      const method = init.method ?? "GET";
+      if (method === "GET" && url.pathname === "/api/journal/tags") return json([]);
+      if (method === "GET" && url.pathname === "/api/journal/trades/t1") {
+        return json({ ...DETAIL, attachments: [ATTACHMENT] });
+      }
+      if (method === "PATCH" && url.pathname.endsWith("/attachments/a1")) {
+        return json({ error: { message: "pin not saved" } }, 500);
+      }
+      return json({}, 404);
+    }),
+  );
+  render(
+    <TradeDetailDrawer tradeId="t1" onClose={() => {}} baseUrl="http://ocd.test" />,
+  );
+  await userEvent.click(await screen.findByLabelText("Pin screenshot"));
+  expect(await screen.findByRole("alert")).toHaveTextContent("pin not saved");
+});
