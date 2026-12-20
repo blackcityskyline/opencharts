@@ -4,6 +4,7 @@ import type { PlaceOrderInput } from "../services/schemas.ts";
 import { getChartPreferencesFromStorage, updateChartPreferences } from "../hooks/useChartPreferences.ts";
 import { useAlertLog } from "../ocd/alerts.ts";
 import { useTradingStore } from "../services/store.tsx";
+import { toast } from "../services/toast.ts";
 import { useTerminal } from "../terminal/use-terminal.ts";
 import { BottomPanel } from "./trading/BottomPanel.tsx";
 import { OPEN_CHART_SETTINGS } from "./trading/ChartPanel.tsx";
@@ -707,10 +708,15 @@ export function TradingPage() {
               alerts={alertLog}
               positions={positions || []}
               onPlaceOrder={(order) => {
+                if (!activeAccountId) {
+                  toast.warning("No Account", "Select an account before placing orders");
+                  return;
+                }
+                const accountId = activeAccountId;
                 if (oneClick) {
                   void submitOrderDirect({
                     ...order,
-                    accountId: activeAccountId!,
+                    accountId,
                   } as PlaceOrderInput)
                     .then(onOrderSuccess)
                     .catch(() => {
@@ -720,12 +726,12 @@ export function TradingPage() {
                   return;
                 }
                 setConfirmOrder({
-                  ...(order as PlaceOrderInput),
-                  accountId: activeAccountId!,
+                  ...order,
+                  accountId,
                   _submit: () =>
                     submitOrderDirect({
                       ...order,
-                      accountId: activeAccountId!,
+                      accountId,
                     } as PlaceOrderInput),
                 });
                 setMobilePanelOpen(false);

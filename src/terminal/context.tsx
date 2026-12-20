@@ -398,6 +398,18 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
     queryClient.invalidateQueries({ queryKey: ["positions", activeAccountId] });
   }, [activeAccountId, queryClient]);
 
+  const requireTradingReady = useCallback((): string | null => {
+    if (!activeAccountId) {
+      toast.warning("No Account", "Select an account first");
+      return null;
+    }
+    if (!isFeedConnected) {
+      toast.warning("No Data Feed", "Cannot trade while disconnected from the data feed");
+      return null;
+    }
+    return activeAccountId;
+  }, [activeAccountId, isFeedConnected]);
+
   // Single submit path for the flows that bypass the usePlaceOrder mutation.
   // Toasts the reason and rethrows so callers can skip their success effects.
   const submitOrderDirect = useCallback(
@@ -418,6 +430,13 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
         toast.success("Paper Order Filled", `${input.side} ${input.quantity} ${input.symbol} @ ${price}`);
         return result.order;
       }
+      const accountId = requireTradingReady();
+      if (!accountId) throw new Error("Trading is not ready");
+      if (input.accountId !== accountId) {
+        const reason = "Order account does not match the active account";
+        toast.error("Order Failed", reason);
+        throw new Error(reason);
+      }
       try {
         const order = await api.placeOrder(input);
         invalidateTrading();
@@ -427,7 +446,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
         throw err;
       }
     },
-    [invalidateTrading],
+    [invalidateTrading, requireTradingReady],
   );
 
   const modifyPositionLevels = useCallback(
@@ -464,12 +483,19 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
   // stray right-click can never place one directly.
   const quickOrder = useCallback(
     (side: "BUY" | "SELL", type: "LIMIT" | "STOP", price: number) => {
-      if (!activeAccountId) {
-        toast.warning("No Account", "Select an account before placing orders");
-        return;
+      let accountId: string | null;
+      if (useTradingStore.getState().isReplaying) {
+        accountId = activeAccountId;
+        if (!accountId) {
+          toast.warning("No Account", "Select an account before placing orders");
+          return;
+        }
+      } else {
+        accountId = requireTradingReady();
+        if (!accountId) return;
       }
       const input: PlaceOrderInput = {
-        accountId: activeAccountId,
+        accountId,
         symbol: selectedSymbol,
         side,
         type,
@@ -478,7 +504,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
       };
       setConfirmOrder({ ...input, _submit: () => submitOrderDirect(input) });
     },
-    [activeAccountId, selectedSymbol, submitOrderDirect],
+    [activeAccountId, requireTradingReady, selectedSymbol, submitOrderDirect],
   );
 
   // ── Candles: small first paint, deeper history a beat later
@@ -587,18 +613,6 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
   const closePositionMutation = useClosePosition();
   const closeAllMutation = useCloseAllPositions();
   const cancelOrderMutation = useCancelOrder();
-
-  const requireTradingReady = useCallback((): string | null => {
-    if (!activeAccountId) {
-      toast.warning("No Account", "Select an account first");
-      return null;
-    }
-    if (!isFeedConnected) {
-      toast.warning("No Data Feed", "Cannot trade while disconnected from the data feed");
-      return null;
-    }
-    return activeAccountId;
-  }, [activeAccountId, isFeedConnected]);
 
   const closePosition = useCallback(
     (positionId: string, quantity?: number) => {
