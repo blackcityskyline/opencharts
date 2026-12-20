@@ -61,7 +61,9 @@ export class CalendarStore {
     // The component re-renders every second for its countdown; an equal query
     // must not re-issue the request.
     if (same && (this.state.loading || this.state.fetchedAt !== null)) return;
-    this.state = { ...this.state, query, loading: true, error: null };
+    this.state = same
+      ? { ...this.state, query, loading: true, error: null }
+      : { query, events: [], loading: true, error: null, fetchedAt: null };
     this.emit();
     void this.read(query);
   }
