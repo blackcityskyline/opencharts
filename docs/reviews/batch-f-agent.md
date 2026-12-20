@@ -21,7 +21,9 @@ Docs: this file and the roadmap tick.
 
 Commits: red tests and fixes below; cleanup `e90d2b5 refactor: sweep batch F`
 (merged the duplicated token `AuthInfo` construction in `mcp_resources` onto
-`mcp::token_auth`); formatting `e55988b style: format batch F modules`.
+`mcp::token_auth`); formatting `e55988b style: format batch F modules`;
+clippy gate fix `92adc36` (used `std::io::Error::other` in the CLI backup
+partial-file guard, one line shorter).
 
 ## Bug fixes (each its own red test first, own commit)
 
