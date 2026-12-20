@@ -411,6 +411,7 @@ class Derived extends TaSeries {
     registry: TaRegistry,
     private readonly compute: (c: ScriptContext) => number,
     private readonly context: () => ScriptContext,
+    private readonly guard: () => void,
   ) {
     super(registry);
   }
@@ -421,6 +422,7 @@ class Derived extends TaSeries {
   }
 
   protected step(): number {
+    this.guard();
     const value = Number(this.compute(this.context()));
     return Number.isFinite(value) ? value : Number.NaN;
   }
@@ -574,7 +576,16 @@ export class Runner {
     this.symbol = options.symbol ?? "";
     this.timeframe = options.timeframe ?? "";
     this.tickSize = options.tickSize ?? 0;
-    this.ta = createTa(this.taSet);
+    this.ta = new Proxy(createTa(this.taSet), {
+      get: (target, property, receiver) => {
+        const value = Reflect.get(target, property, receiver);
+        if (typeof value !== "function") return value;
+        return (...args: unknown[]) => {
+          this.check(1);
+          return (value as (...input: unknown[]) => unknown).apply(target, args);
+        };
+      },
+    }) as Ta;
     this.initSetup();
   }
 
@@ -880,8 +891,11 @@ export class Runner {
       },
       derive: (fn: (c: ScriptContext) => number): Series => {
         if (barMode) throw new Error("c.derive is only available in setup");
-        return new Derived(this.taSet, fn, () =>
-          this.context(true, this.runningForming, this.runningIndex),
+        return new Derived(
+          this.taSet,
+          fn,
+          () => this.context(true, this.runningForming, this.runningIndex),
+          () => this.check(1),
         ).output;
       },
       plot: (key: string, value: number, opts?: { color?: string }): void => {
