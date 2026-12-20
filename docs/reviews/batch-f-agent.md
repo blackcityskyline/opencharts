@@ -12,7 +12,7 @@ fix. Batch F covers `mcp.rs`, `mcp_prompts.rs`, `mcp_resources.rs`,
 | Batch files | Production | Tests |
 |---|---|---|
 | before | 11 339 | 7 818 |
-| after | 12 124 (+785) | 8 951 (+1 133) |
+| after | 12 123 (+784) | 8 951 (+1 133) |
 
 Production counts every line before the first `#[cfg(test)]` across the listed
 `ocd` modules and `ocd-cli/src`; tests count module test sections plus the
@@ -74,10 +74,10 @@ nit 1 (fixed).
 
 ## Budget
 
-Batch F's touched modules total 12 124 production lines against the 1 500-line
+Batch F's touched modules total 12 123 production lines against the 1 500-line
 budget; the roadmap batch names the whole agent surface (`mcp*`, `openapi`,
 `ocd-cli`, `journal*`, backup/config/wiring), which is already 11 339 lines
-before the sweep. The net production change is +785 lines, inside the budget.
+before the sweep. The net production change is +784 lines, inside the budget.
 No smaller split matches the roadmap's batch boundary.
 
 ## Gate
