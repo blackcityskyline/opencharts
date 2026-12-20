@@ -126,6 +126,26 @@ describe("reconcile drift", () => {
     expect(computeDrift(0, 0)).toMatchObject({ ratio: 0, flagged: false });
     expect(computeDrift(0, 5).flagged).toBe(true);
   });
+  it("fails closed on a non-finite total or threshold", () => {
+    expect(computeDrift(100, Number.NaN).flagged).toBe(true);
+    expect(computeDrift(Number.NaN, 100).flagged).toBe(true);
+    expect(computeDrift(100, 100, Number.NaN).flagged).toBe(true);
+  });
+});
+
+describe("reward amount parsing", () => {
+  it("refuses malformed values before a claim or reconciliation", async () => {
+    const mod = (await import("../../../scripts/builder/lib")) as unknown as {
+      requireFiniteNumber?: (value: unknown, label: string) => number;
+    };
+    expect(typeof mod.requireFiniteNumber).toBe("function");
+    const parse = mod.requireFiniteNumber!;
+    expect(parse("1.25", "unclaimedRewards")).toBe(1.25);
+    expect(() => parse("not-a-number", "unclaimedRewards")).toThrow(/unclaimedRewards/);
+    expect(() => parse(Number.NaN, "API builderRewards")).toThrow(/builderRewards/);
+    expect(() => parse("", "threshold")).toThrow(/threshold/);
+    expect(() => parse(undefined, "unclaimedRewards")).toThrow(/unclaimedRewards/);
+  });
 });
 
 describe("health checks", () => {
