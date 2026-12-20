@@ -30,4 +30,17 @@ describe("deploy guards (54.1)", () => {
     expect(root).toContain('add_header Cache-Control "no-cache"');
     expect(root).toContain("try_files $uri $uri/ /index.html");
   });
+
+  it("smoke keeps the password and session cookie out of process arguments", () => {
+    expect(smoke).not.toContain('process.argv[1] }))\' "$PASSWORD"');
+    expect(smoke).not.toContain('-d "$LOGIN_JSON"');
+    expect(smoke).not.toContain('node --no-warnings - "$BASE" "$COOKIE"');
+    expect(smoke).toContain('--data-binary @"$TMP/login-body.json"');
+    expect(smoke).toContain('"$TMP/session-cookie"');
+  });
+
+  it("smoke checks the kv value and the real lockout transition", () => {
+    expect(smoke).toContain('message.t === "kv" && message.key === key && message.value === value');
+    expect(smoke).toContain("first_five_ok == 1 && ${codes[5]} == 429");
+  });
 });
