@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { settingsSync } from "../lib/settings-sync.ts";
 import { toast } from "@/services/toast.ts";
 import { onServerAlert } from "./alerts.ts";
-import { guardUnauthorizedResponses, onSessionExpired } from "./session.ts";
+import { beginSession, guardUnauthorizedResponses, onSessionExpired } from "./session.ts";
 import { startOcdSync } from "./sync.ts";
 
 /**
@@ -52,7 +51,6 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
   useEffect(() => {
     const restore = guardUnauthorizedResponses();
     const off = onSessionExpired(() => {
-      settingsSync.clear();
       stopSync.current?.();
       stopSync.current = null;
       setStatus("login");
@@ -87,7 +85,7 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
           return;
         }
         const userId = userIdOf(body);
-        if (userId !== null) settingsSync.setUser(userId);
+        if (userId !== null) beginSession(userId);
         await enter();
       } catch {
         if (!cancelled) setStatus("offline");
@@ -122,7 +120,7 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
       } | null;
       if (response.ok) {
         const userId = userIdOf(body);
-        if (userId !== null) settingsSync.setUser(userId);
+        if (userId !== null) beginSession(userId);
         setPassword("");
         await enter();
         return;

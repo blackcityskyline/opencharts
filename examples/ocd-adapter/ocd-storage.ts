@@ -53,6 +53,18 @@ const MISSING_TTL_MS = 60_000;
 const missingUntil = new Map<string, number>();
 
 /**
+ * Bumped when the signed-in user changes or signs out. Storage instances from
+ * the previous session must not write their cached/queued values back after
+ * the cache was cleared (70.11).
+ */
+let storageEpoch = 0;
+
+export function resetOcdStorageState(): void {
+  storageEpoch += 1;
+  missingUntil.clear();
+}
+
+/**
  * Writes for one key run one after another.
  *
  * Two writers can be in flight at once (the mount upload and the click, a
@@ -256,6 +268,8 @@ function rowId(value: unknown): string | undefined {
 
 export function createOcdStorage(baseUrl = ""): StorageDriver {
   const url = (key: string) => `${baseUrl}/api/kv/${encodeURIComponent(key)}`;
+  const epoch = storageEpoch;
+  const current = () => epoch === storageEpoch;
 
   async function putOnce(
     key: string,
@@ -271,6 +285,7 @@ export function createOcdStorage(baseUrl = ""): StorageDriver {
       });
       if (response.status === 409) {
         const body = (await response.json()) as ConflictBody;
+        if (!current()) return new Error("ocd: session changed");
         if (body.current) {
           writeCache(key, body.current.value, body.current.rev);
         } else {
@@ -282,6 +297,7 @@ export function createOcdStorage(baseUrl = ""): StorageDriver {
       }
       if (!response.ok) return new Error(`ocd: PUT ${key} → ${response.status}`);
       const body = (await response.json()) as PutReply;
+      if (!current()) return new Error("ocd: session changed");
       return body;
     } catch (error) {
       return error instanceof Error ? error : new Error(String(error));
@@ -295,6 +311,7 @@ export function createOcdStorage(baseUrl = ""): StorageDriver {
       if (response.status === 404) return null;
       if (!response.ok) return new Error(`ocd: GET ${key} → ${response.status}`);
       const record = (await response.json()) as KvRecord;
+      if (!current()) return new Error("ocd: session changed");
       writeCache(key, record.value, record.rev);
       return record;
     } catch (error) {
@@ -330,6 +347,7 @@ export function createOcdStorage(baseUrl = ""): StorageDriver {
         continue;
       }
       if (result instanceof Error) return false;
+      if (!current()) return false;
       writeCache(key, payload, result.rev);
       safeStorage.removeItem(deletedKey(key));
       return true;
@@ -354,7 +372,7 @@ export function createOcdStorage(baseUrl = ""): StorageDriver {
           baseRev = body.current.rev;
           continue;
         }
-        return response.ok || response.status === 404;
+        return current() && (response.ok || response.status === 404);
       } catch {
         return false;
       }
@@ -363,9 +381,11 @@ export function createOcdStorage(baseUrl = ""): StorageDriver {
   }
 
   async function flush(): Promise<void> {
+    if (!current()) return;
     // Failed entries stay queued; delivered ones remove themselves, so the
     // snapshot is never written back over a newer entry (24.1).
     for (const entry of readQueue()) {
+      if (!current()) return;
       const done = await serialized(entry.key, () =>
         entry.op === "set" ? syncSet(entry.key, entry.value) : syncRemove(entry.key),
       );
@@ -375,10 +395,12 @@ export function createOcdStorage(baseUrl = ""): StorageDriver {
 
   return {
     async get(key) {
+      if (!current()) return null;
       if (isMissing(key)) return null;
       await flush();
       try {
         const response = await fetch(url(key), { credentials: "include" });
+        if (!current()) return null;
         if (response.status === 404) {
           forget(key);
           missingUntil.set(key, Date.now() + MISSING_TTL_MS);
@@ -386,16 +408,18 @@ export function createOcdStorage(baseUrl = ""): StorageDriver {
         }
         if (!response.ok) throw new Error(`ocd: GET ${key} → ${response.status}`);
         const record = (await response.json()) as KvRecord;
+        if (!current()) return null;
         const fresh = writeCache(key, record.value, record.rev);
         missingUntil.delete(key);
         // A stale answer must not step back over a newer local write.
         return fresh ? record.value : (safeStorage.getItem(cacheKey(key)) ?? record.value);
       } catch {
-        return safeStorage.getItem(cacheKey(key));
+        return current() ? safeStorage.getItem(cacheKey(key)) : null;
       }
     },
 
     async set(key, value) {
+      if (!current()) return;
       forgetMissing(key);
       // The new value is newer than anything queued for this key: drop it
       // before the network attempt, or a later flush would send it anyway.
@@ -404,19 +428,20 @@ export function createOcdStorage(baseUrl = ""): StorageDriver {
       rememberDeleted(key, safeStorage.getItem(cacheKey(key)), value);
       writeCache(key, value);
       await serialized(key, async () => {
-        if (!(await syncSet(key, value))) {
+        if (!(await syncSet(key, value)) && current()) {
           enqueue({ op: "set", key, value });
         }
       });
     },
 
     async remove(key) {
+      if (!current()) return;
       forgetMissing(key);
       const baseRev = readRev(key);
       dropQueued(key);
       forget(key);
       await serialized(key, async () => {
-        if (!(await syncRemove(key, baseRev))) {
+        if (!(await syncRemove(key, baseRev)) && current()) {
           enqueue({ op: "remove", key });
         }
       });

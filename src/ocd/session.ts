@@ -6,10 +6,74 @@
  * again; the socket uses the same signal after a 4401 close.
  */
 
+import { resetOcdStorageState } from "../../examples/ocd-adapter/ocd-storage.ts";
 import { settingsSync } from "../lib/settings-sync.ts";
 
 type Listener = () => void;
 const listeners = new Set<Listener>();
+
+const SESSION_USER_KEY = "ocd.session_user";
+/** Per-user settings caches are already keyed by user id; settingsSync owns them. */
+const SETTINGS_KEY_PREFIXES = ["oc_settings_cache_v1", "oc_settings_base_v1"];
+
+function readSessionUser(): string | null {
+  try {
+    return window.localStorage.getItem(SESSION_USER_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionUser(userId: string): void {
+  try {
+    window.localStorage.setItem(SESSION_USER_KEY, userId);
+  } catch {
+    // Storage disabled: cleanup still runs on expiry; the marker only sharpens
+    // the user-switch check.
+  }
+}
+
+/**
+ * Drop every piece of per-user browser state that is not keyed by user id.
+ * Called on sign-out and when a different user signs in on the same device
+ * (70.11). Per-user settings caches are removed through settingsSync.clear().
+ */
+export function clearUserLocalData(): void {
+  try {
+    const store = window.localStorage;
+    const keys: string[] = [];
+    for (let index = 0; index < store.length; index += 1) {
+      const key = store.key(index);
+      if (
+        key &&
+        key !== SESSION_USER_KEY &&
+        !SETTINGS_KEY_PREFIXES.some((prefix) => key === prefix || key.startsWith(`${prefix}:`))
+      ) {
+        keys.push(key);
+      }
+    }
+    for (const key of keys) store.removeItem(key);
+  } catch {
+    // Storage blocked: nothing cached to clear.
+  }
+  resetOcdStorageState();
+}
+
+/**
+ * Bind the browser to the signed-in user. A different user on the same device
+ * starts without the previous user's drawings, settings cache or queued
+ * writes; the same user keeps their offline cache and queue.
+ */
+export function beginSession(userId: string | number | null): void {
+  const next = userId == null ? null : String(userId);
+  const previous = readSessionUser();
+  if (next !== null && previous !== null && previous !== next) {
+    settingsSync.clear();
+    clearUserLocalData();
+  }
+  if (next !== null) writeSessionUser(next);
+  settingsSync.setUser(next);
+}
 
 export function onSessionExpired(listener: Listener): () => void {
   listeners.add(listener);
@@ -21,6 +85,12 @@ export function onSessionExpired(listener: Listener): () => void {
 /** The server no longer accepts this session. */
 export function sessionExpired(): void {
   settingsSync.clear();
+  clearUserLocalData();
+  try {
+    window.localStorage.removeItem(SESSION_USER_KEY);
+  } catch {
+    // Storage disabled: the marker was never persisted.
+  }
   for (const listener of [...listeners]) {
     try {
       listener();
