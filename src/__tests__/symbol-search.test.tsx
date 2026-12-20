@@ -116,4 +116,21 @@ describe("symbol picker panel", () => {
     fireEvent.keyDown(screen.getByPlaceholderText("Search symbols..."), { key: "Escape" });
     expect(onClose).toHaveBeenCalled();
   });
+
+  it("closes on Escape after focus leaves the search box", () => {
+    const onClose = vi.fn();
+    render(
+      <SymbolSearchDialog
+        open
+        symbols={SYMBOLS}
+        selectedSymbol="EUR_USD"
+        onSelect={() => undefined}
+        onClose={onClose}
+      />,
+    );
+    const tab = within(screen.getByRole("tablist")).getByRole("tab", { name: "Crypto" });
+    tab.focus();
+    fireEvent.keyDown(tab, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });
