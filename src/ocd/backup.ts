@@ -22,7 +22,6 @@ export interface BackupStatus {
   stale: boolean;
 }
 
-export const STALE_AFTER_SECONDS = 3 * 24 * 60 * 60;
 
 export async function fetchBackupStatus(baseUrl = ocdBaseUrl()): Promise<BackupStatus> {
   const response = await fetch(`${baseUrl}/api/admin/backup/status`, {

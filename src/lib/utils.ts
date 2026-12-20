@@ -30,17 +30,6 @@ export function formatDate(date: string | Date): string {
   }).format(new Date(date));
 }
 
-export function formatDateFull(date: string | Date): string {
-  return new Intl.DateTimeFormat("en-US", {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  }).format(new Date(date));
-}
-
 export function pnlClass(value: number): string {
   if (value > 0) return "text-success";
   if (value < 0) return "text-destructive";
