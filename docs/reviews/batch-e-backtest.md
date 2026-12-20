@@ -57,23 +57,21 @@ batch).
 | 11 | `ocd/pricing.rs:parse_line` | data-bug | major | Non-finite, zero and crossed quotes became ticks. | **fixed** `418e59a` |
 | 12 | `ocd/backtest.rs:IndicatorCache` | resource | major | Shared indicator cache had no size bound. | **fixed** `1e1427d` |
 | 13 | `ocd/robustness.rs:351-373` | resource | major | Monte Carlo shuffles blocked the async worker. | **fixed** `fe3ad1d` |
-| 14 | `oc-core/stats.rs:624-635` | data-bug | major | `true_range` for the first bar of a fetched/filtered window uses high−low instead of the previous chronological close across window gaps; fixing needs archive context reads and de-duplication. | **open** — recorded; not a money/security blocker. |
-| 15 | `ocd/experiments.rs:508-610` | security | minor | Lab run list/get/report/rerun/strategy are one shared store with no per-user filter; writes are owner-gated and the code notes per-user labs are future work. | **open** — batch F reviews the MCP read paths too; needs per-user lab storage. |
+| 14 | `oc-core/stats.rs:624-635` | data-bug | major | `true_range` for the first bar of a fetched/filtered window uses high−low instead of the previous chronological close across window gaps; fixing needs archive context reads and de-duplication. | **fixed** `83a9d66`, `6109c21` |
+| 15 | `ocd/experiments.rs:508-610` | security | minor | Lab run list/get/report/rerun/strategy are one shared store with no per-user filter; writes are owner-gated and the code notes per-user labs are future work. | **fixed** `75411e1`, `2d3443e`, `2cdbe33` |
 | 16 | `oc-core/indicators.rs:58-77` | duplicated | nit | `Params::for_indicator` returned every field unchanged. | **fixed** `1b4a8c0` (removed) |
 | 17 | `ocd/backtest.rs` tests | weak-test | minor | Import tests did not cover foreign/missing accounts or non-finite spec; queue test did not check finished-job exhaustion; cache test did not check differing bars. | **fixed** by the red tests above. |
 | 18 | `ocd/experiments.rs` tests | weak-test | minor | No test for spec-less or overflow import rows beyond the new fixture. | **kept** — new import test covers tick/contract/overflow; malformed run JSON is rejected by the same guards. |
 
-Counts by kind: security 5 (4 fixed, 1 open), resource 6 (all fixed),
-data-bug 5 (4 fixed, 1 open), duplicated 1 (fixed), weak-test 2 (1 fixed,
-1 kept). By severity: blocker 4 (all fixed), major 10 (9 fixed, 1 open),
-minor 3 (1 fixed, 1 open, 1 kept), nit 1 (fixed).
+Counts by kind: security 5 (all fixed), resource 6 (all fixed),
+data-bug 5 (all fixed), duplicated 1 (fixed), weak-test 2 (1 fixed,
+1 kept). By severity: blocker 4 (all fixed), major 10 (all fixed),
+minor 3 (2 fixed, 1 kept), nit 1 (fixed).
 
 ## Deliberately kept / open
 
-- `true_range` at a filtered-window boundary is real but non-blocking; the fix
-  needs previous-bar context from the archive without duplicating bars.
-- The shared lab store is owner-write only; per-user reads belong with the
-  later accounts/lab split.
+- None of the former open rows: `true_range` and the shared lab store were
+  closed by step 70.29 (`83a9d66`/`6109c21`, `75411e1`/`2d3443e`/`2cdbe33`).
 
 ## Budget
 

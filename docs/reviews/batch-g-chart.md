@@ -78,22 +78,20 @@ store instead of a second scientific-notation parser).
 | 20 | `ocd/calendar-store.ts` | data-bug | minor | New query kept old events during load/error. | **fixed** `1ddef81` |
 | 21 | `ChartSettingsDialog.tsx` | resource | minor | Screenshot preview object URLs leaked on replace/unmount. | **fixed** `212ac1c` |
 | 22 | `useIndicators.ts` | data-bug/resource | minor | Alert fired state collided across instances and grew without bound. | **fixed** `81dcb6f` |
-| 23 | `settings-sync.ts` | security | medium | `settingsSync` caches namespaces (`layouts`, `panels`, `hotkeys`) globally on the device; local layouts belong to the signed-in user but the sync fallback/cache is not owner-keyed and can show cached previous-account data until bootstrap refreshes. Sync is enabled only for OCD single-session builds; an owner-aware cache reset belongs with account/session work. | **open** — recorded, non-blocking for this batch |
+| 23 | `settings-sync.ts` | security | medium | `settingsSync` caches namespaces (`layouts`, `panels`, `hotkeys`) globally on the device; local layouts belong to the signed-in user but the sync fallback/cache is not owner-keyed and can show cached previous-account data until bootstrap refreshes. Sync is enabled only for OCD single-session builds; an owner-aware cache reset belongs with account/session work. | **fixed** `c74c3bb`, `4d968a5` |
 | 24 | chart guard review | weak-test | nit | Reviewer noted a possible misplaced/unreachable `chart` guard; every `!chart` guard in the touched chart files was checked and is reachable on pre-mount/unmount or a missing series. No dead guard found. | **kept** — no change |
 | 25 | `src/__tests__` | weak-test | minor | Additional lifecycle/edge cases remain untested (overlay drag/destroy lifecycle, grid sync commands/drag-end persistence, WatchForm invalid-input variants, CalendarPanel error/empty UI). Existing red tests cover every fixed path; no assertion was weakened or removed. | **kept** — non-blocking |
 | 26 | `utils.ts` / `services/store.tsx` | duplicated | nit | Two scientific-notation decimal parsers existed after the tick-size fix. | **fixed** `b1603c3` |
 
 Counts by kind (primary kind per row): data-bug 19 (all fixed), security 3
-(2 fixed, 1 open), resource 1 (fixed), duplicated 1 (fixed), weak-test 2
-(both kept). By severity: major 11 (all fixed), medium 1 (open), minor 12
+(all fixed), resource 1 (fixed), duplicated 1 (fixed), weak-test 2
+(both kept). By severity: major 11 (all fixed), medium 1 (fixed), minor 12
 (11 fixed, 1 kept), nit 2 (1 fixed, 1 kept).
 
 ## Deliberately kept / open
 
-- `settingsSync` namespace cache invalidation across accounts is the one
-  medium risk; local storage for layouts/prefs/news is per user and tested, but
-  the sync singleton is still shared. Reset/scope it when the owner/session
-  changes, outside this 70.3 batch.
+- `settingsSync` namespace cache invalidation across accounts was fixed by
+  step 70.29 (`c74c3bb`, `4d968a5`).
 - The reviewer's weak-test list above is non-blocking; new tests pin the races,
   account scoping, zero values, precision, hit-testing and cleanup paths.
 - No existing assertion was removed or weakened. Four commits are fixture/test
