@@ -107,7 +107,7 @@ pub async fn create(
         )));
     }
     fs::create_dir_all(out)?;
-    let stamp = stamp_of(crate::now_seconds());
+    let stamp = stamp_of(crate::now_seconds())?;
     let dir = claim_dir(out, &stamp)?;
     // The directory is the snapshot: anything after this point that fails
     // removes it, so the pull never sees a timestamp with a short manifest.
@@ -124,7 +124,9 @@ pub async fn create(
             return Err(error);
         }
     };
-    prune(out, &dir)?;
+    if let Err(prune_error) = prune(out, &dir) {
+        tracing::warn!(%prune_error, "pruning old snapshots failed");
+    }
     Ok(Snapshot { dir, manifest })
 }
 
@@ -182,25 +184,35 @@ async fn write(
     // One file for the whole repository: a pull copies one file per ssh
     // command, and a git repo is many loose objects.
     let lab = pack_lab(data_dir, dir)?;
-    let bytes = fs::metadata(&copy)?.len() + lab.iter().map(|entry| entry.bytes).sum::<u64>();
+    let db_bytes = fs::metadata(&copy)?.len();
+    let bytes = db_bytes + lab.iter().map(|entry| entry.bytes).sum::<u64>();
     let files = vec![FileEntry {
         name: name.to_owned(),
-        bytes,
+        bytes: db_bytes,
         sha256: hash(&copy)?,
     }];
     let attachments = attachments
         .into_iter()
-        .filter_map(|(path, recorded)| match hash(&data_dir.join(&path)) {
-            Ok(sha256) => Some(FileEntry {
-                name: path,
-                bytes: recorded.max(0) as u64,
-                sha256,
-            }),
-            Err(_) => {
-                // The row outlived its file (42.6 evicts by hand too): the
-                // index lists what the pull can actually copy.
-                tracing::warn!(path, "an attachment file is missing from the store");
-                None
+        .filter_map(|(path, _recorded)| {
+            let full = data_dir.join(&path);
+            match fs::metadata(&full) {
+                Ok(metadata) => match hash(&full) {
+                    Ok(sha256) => Some(FileEntry {
+                        name: path,
+                        bytes: metadata.len(),
+                        sha256,
+                    }),
+                    Err(error) => {
+                        tracing::warn!(path, %error, "an attachment file cannot be read");
+                        None
+                    }
+                },
+                Err(error) => {
+                    // The row outlived its file (42.6 evicts by hand too): the
+                    // index lists what the pull can actually copy.
+                    tracing::warn!(path, %error, "an attachment file is missing from the store");
+                    None
+                }
             }
         })
         .collect();
@@ -276,10 +288,10 @@ fn hash(path: &Path) -> Result<String, BackupError> {
 }
 
 /// `2026-12-11T08-00-00Z`: fixed width and UTC, so names sort as time.
-fn stamp_of(seconds: i64) -> String {
+fn stamp_of(seconds: i64) -> Result<String, BackupError> {
     DateTime::from_timestamp(seconds, 0)
         .map(|moment| moment.format("%Y-%m-%dT%H-%M-%SZ").to_string())
-        .unwrap_or_else(|| format!("{seconds}"))
+        .ok_or_else(|| error(format!("the clock returned an out-of-range timestamp: {seconds}")))
 }
 
 /// Two snapshots in one second get `<stamp>-2`, `-3`, …: one directory per
@@ -340,15 +352,41 @@ fn order_of(path: &Path) -> (String, i64) {
 fn is_stamp(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
-        .is_some_and(|name| {
-            let bytes = name.as_bytes();
-            name.ends_with('Z')
-                && bytes.len() >= 20
-                && bytes[4] == b'-'
-                && bytes[7] == b'-'
-                && bytes[10] == b'T'
-                && bytes[13] == b'-'
-        })
+        .is_some_and(valid_stamp)
+}
+
+/// `2026-12-11T08-00-00Z`, optionally `-2`, `-3`, ... for a second snapshot in
+/// the same second. Anything else is a foreign directory, never pruned or shown.
+fn valid_stamp(name: &str) -> bool {
+    if !name.is_ascii() || name.len() < 20 {
+        return false;
+    }
+    let bytes = name.as_bytes();
+    if bytes[19] != b'Z' {
+        return false;
+    }
+    let base = &name[..19];
+    if !base.bytes().enumerate().all(|(index, byte)| match index {
+        4 | 7 | 13 | 16 => byte == b'-',
+        10 => byte == b'T',
+        _ => byte.is_ascii_digit(),
+    }) {
+        return false;
+    }
+    if chrono::NaiveDateTime::parse_from_str(base, "%Y-%m-%dT%H-%M-%S").is_err() {
+        return false;
+    }
+    let rest = &name[20..];
+    if rest.is_empty() {
+        return true;
+    }
+    let Some(suffix) = rest.strip_prefix('-') else {
+        return false;
+    };
+    !suffix.is_empty()
+        && !suffix.starts_with('0')
+        && suffix.bytes().all(|byte| byte.is_ascii_digit())
+        && suffix.parse::<u64>().is_ok_and(|round| round >= 2)
 }
 
 /// The answer both the route and the CLI print: where the snapshot is and
@@ -442,30 +480,35 @@ fn age_seconds(stamp: &str, now: i64) -> i64 {
 }
 
 /// `GET /api/admin/backup/status` (docs/ROADMAP.md → 53.4).
-pub async fn status_route() -> Result<axum::Json<serde_json::Value>, ApiError> {
-    let data_dir = PathBuf::from(
-        std::env::var("OCD_DATA_DIR")
-            .ok()
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| "/data".to_owned()),
-    );
-    let status = status_of(&data_dir).map_err(|error| ApiError::internal(error.0))?;
+pub async fn status_route(
+    axum::extract::State(state): axum::extract::State<AppState>,
+) -> Result<axum::Json<serde_json::Value>, ApiError> {
+    let status = status_of(&state.data_dir()).map_err(|error| ApiError::internal(error.0))?;
     Ok(axum::Json(status))
 }
 
+/// The running pool's own database file, not a process-wide `OCD_DB` that a
+/// test or a restart may have changed.
+async fn database_path(pool: &Pool) -> Result<PathBuf, BackupError> {
+    let rows: Vec<(i64, String, String)> = sqlx::query_as("PRAGMA database_list")
+        .fetch_all(pool)
+        .await?;
+    rows.into_iter()
+        .find_map(|(_, name, file)| {
+            (name == "main" && !file.is_empty()).then(|| PathBuf::from(file))
+        })
+        .ok_or_else(|| error("the running database has no file on disk"))
+}
+
 /// `POST /api/admin/backup?withArchive=true`: a snapshot from the running
-/// server. The path comes from the environment at call time, like every other
-/// setting, so a test can point it at a temp directory.
+/// server.
 pub async fn route(
     axum::extract::State(state): axum::extract::State<AppState>,
     axum::extract::Query(query): axum::extract::Query<BackupQuery>,
 ) -> Result<axum::Json<serde_json::Value>, ApiError> {
-    let db = PathBuf::from(
-        std::env::var("OCD_DB")
-            .ok()
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| "/data/ocd.sqlite".to_owned()),
-    );
+    let db = database_path(&state.pool)
+        .await
+        .map_err(|error| ApiError::internal(error.0))?;
     let data_dir = state.data_dir();
     let snapshot = create(
         &db,

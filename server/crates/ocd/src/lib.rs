@@ -588,6 +588,10 @@ impl AppState {
         self.add_source(Arc::new(source::OandaSource::new(client)));
     }
 
+    pub fn clear_oanda(&self) {
+        *self.oanda.lock().expect("oanda lock") = None;
+    }
+
     /// Point the cTrader handshake at a local fake (tests only).
     pub fn set_ctrader_url(&self, url: impl Into<String>) {
         *self.ctrader_url.lock().expect("ctrader lock") = Some(url.into());

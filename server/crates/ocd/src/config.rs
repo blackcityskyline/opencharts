@@ -6,7 +6,7 @@ use oc_core::sessions::{Sessions, DEFAULT_SESSIONS};
 
 use crate::oanda::{Credentials, OandaEnv};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Config {
     pub bind: String,
     pub db: PathBuf,
@@ -32,6 +32,40 @@ pub struct Config {
     pub conversion_ttl_secs: i64,
     /// `OCD_CALENDAR=off` turns the economic calendar job off; on by default.
     pub calendar: bool,
+}
+
+impl fmt::Debug for Config {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Config")
+            .field("bind", &self.bind)
+            .field("db", &self.db)
+            .field("password", &"<redacted>")
+            .field("symbols", &self.symbols)
+            .field("oanda", &self.oanda)
+            .field("crypto_symbols", &self.crypto_symbols)
+            .field("sessions", &self.sessions)
+            .field("master_key", &self.master_key)
+            .field("trading_idle_secs", &self.trading_idle_secs)
+            .field("conversion_ttl_secs", &self.conversion_ttl_secs)
+            .field("calendar", &self.calendar)
+            .finish()
+    }
+}
+
+fn positive_seconds(
+    lookup: &impl Fn(&str) -> Option<String>,
+    key: &str,
+    default: i64,
+    message: &'static str,
+) -> Result<i64, ConfigError> {
+    match lookup(key).filter(|value| !value.is_empty()) {
+        None => Ok(default),
+        Some(value) => value
+            .parse::<i64>()
+            .ok()
+            .filter(|seconds| *seconds > 0)
+            .ok_or(ConfigError(message)),
+    }
 }
 
 /// BTC, ETH and SOL on all four venues: the always-on crypto set. TON is
@@ -108,14 +142,18 @@ impl Config {
             master_key: lookup("OCD_MASTER_KEY_FILE")
                 .filter(|value| !value.is_empty())
                 .map(PathBuf::from),
-            trading_idle_secs: lookup("OCD_TRADING_IDLE_SECS")
-                .and_then(|value| value.parse::<i64>().ok())
-                .filter(|seconds| *seconds > 0)
-                .unwrap_or(900),
-            conversion_ttl_secs: lookup("OCD_CONVERSION_TTL_SECS")
-                .and_then(|value| value.parse::<i64>().ok())
-                .filter(|seconds| *seconds > 0)
-                .unwrap_or(120),
+            trading_idle_secs: positive_seconds(
+                &lookup,
+                "OCD_TRADING_IDLE_SECS",
+                900,
+                "OCD_TRADING_IDLE_SECS must be a positive integer",
+            )?,
+            conversion_ttl_secs: positive_seconds(
+                &lookup,
+                "OCD_CONVERSION_TTL_SECS",
+                120,
+                "OCD_CONVERSION_TTL_SECS must be a positive integer",
+            )?,
             calendar: lookup("OCD_CALENDAR").as_deref() != Some("off"),
         })
     }

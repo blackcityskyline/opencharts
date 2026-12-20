@@ -252,9 +252,13 @@ impl Feeds {
     /// rows that exist but are disabled are respected and start nothing.
     pub async fn poll(&mut self, state: &AppState, config: &Config) -> Vec<SourceId> {
         let all = match crate::users::resolve_owner_id(state.reader()).await {
-            Some(owner_id) => crate::sources::rows(state.reader(), owner_id)
-                .await
-                .unwrap_or_default(),
+            Some(owner_id) => match crate::sources::rows(state.reader(), owner_id).await {
+                Ok(rows) => rows,
+                Err(error) => {
+                    tracing::warn!(%error, "reading source rows failed; keeping the running feeds");
+                    return self.installed(state);
+                }
+            },
             None => Vec::new(),
         };
         let enabled: Vec<SourceRow> = all.iter().filter(|row| row.enabled).cloned().collect();
@@ -345,12 +349,15 @@ impl Feeds {
         let markets: Vec<Arc<dyn MarketSource>> =
             wired.iter().map(|wired| wired.market.clone()).collect();
         state.replace_sources(markets);
-        if let Some(client) = oanda {
-            let client = match self.oanda_base.as_deref() {
-                Some(base) => client.with_base(base),
-                None => client,
-            };
-            state.set_oanda(client);
+        match oanda {
+            Some(client) => {
+                let client = match self.oanda_base.as_deref() {
+                    Some(base) => client.with_base(base),
+                    None => client,
+                };
+                state.set_oanda(client);
+            }
+            None => state.clear_oanda(),
         }
 
         let owner_id = crate::users::resolve_owner_id(&state.pool)
