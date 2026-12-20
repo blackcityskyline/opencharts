@@ -367,10 +367,14 @@ pub async fn monte_carlo_route(
             "the run has no closed trades to reorder",
         ));
     }
-    // Inline on the async worker: a hundred thousand rounds of a large run
-    // would hold it for minutes.
+    // Reordering a large run for 10 000 rounds is CPU-bound; keep it off the
+    // async worker so other requests do not wait behind the shuffles.
     let rounds = body.rounds.clamp(1, 10_000);
-    Ok(axum::Json(monte_carlo(&nets, body.seed, rounds)))
+    let seed = body.seed;
+    let result = tokio::task::spawn_blocking(move || monte_carlo(&nets, seed, rounds))
+        .await
+        .map_err(|error| crate::auth::ApiError::internal(error.to_string()))?;
+    Ok(axum::Json(result))
 }
 
 fn bad(status: axum::http::StatusCode, message: impl Into<String>) -> crate::auth::ApiError {
