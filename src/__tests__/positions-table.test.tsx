@@ -28,7 +28,7 @@ describe("positions and orders tables", () => {
         onClose={() => undefined}
       />,
     );
-    expect(screen.getByText("0.00000")).toBeTruthy();
+    expect(screen.getAllByText("0.00000")).toHaveLength(4);
     expect(screen.getByTestId("liq-price").textContent).toBe("0.00000");
     expect(screen.getByTestId("margin-mode").textContent).toBe("isolated 0x");
   });
@@ -53,7 +53,7 @@ describe("positions and orders tables", () => {
         onCancel={() => undefined}
       />,
     );
-    expect(screen.getByText("0.00000")).toBeTruthy();
+    expect(screen.getAllByText("0.00000")).toHaveLength(3);
     expect(screen.queryByText("MKT")).toBeNull();
   });
 
