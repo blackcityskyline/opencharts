@@ -1,5 +1,6 @@
 # Synced to the repository by .github/workflows/labels.yml on a push to main.
 - bug
+- enhancement
 - money
 - security
 - ui

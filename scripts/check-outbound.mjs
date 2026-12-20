@@ -15,8 +15,12 @@ const PATTERNS = [
     why: "a reqwest client built directly",
   },
   {
-    re: /(?<![\w.])(?:connect_async\w*|client_async\w*|reqwest::get)\s*\(/g,
+    re: /(?<![\w.])(?:connect_async\w*|client_async\w*)\s*\(/g,
     why: "a websocket dialled directly",
+  },
+  {
+    re: /(?<![\w.])reqwest::get\s*\(/g,
+    why: "a reqwest client built directly",
   },
 ];
 

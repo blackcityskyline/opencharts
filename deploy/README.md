@@ -24,9 +24,14 @@ Ports `3001` (HTTP) and `3443` (HTTPS) must be free. The first run also needs
 ~/opencharts/deploy/deploy.sh
 ```
 
-Pulls the source, fast-forwards `~/opencharts-site` to `deploy`, and (re)starts
-the `nginx:alpine` container. Static files are mounted read-only, so a pull is
-usually enough on its own.
+Fetches `origin/main` and `origin/deploy`, mirrors both into `~/opencharts` and
+`~/opencharts-site` with `reset --hard` (CI force-pushes `deploy` and upstream
+merges rewrite history), pulls both images and re-creates the compose project:
+`opencharts-web` (`nginx:1.27-alpine`) serves the static files and proxies
+`/api/`, `/ws` and `/mcp` to `opencharts-api`
+(`ghcr.io/blackcityskyline/ocd:latest`, built by `server-image.yml`). The API
+keeps its SQLite data and master key in the `ocd-data` volume. Static files are
+mounted read-only.
 
 The same files are served on `http://<ip>:3001` and `https://<ip>:3443`. Use the
 HTTPS URL for the clipboard: Copy image only works in a secure context. The
@@ -35,18 +40,17 @@ and re-run the script after a LAN address change; see `docs/OPERATIONS.md` §8.
 
 ## Secrets
 
-Repo → Settings → Secrets and variables → Actions:
-
-- `OANDA_TOKEN` — practice token from <https://hub.oanda.com/tpa/personal_token>
-- `OANDA_ACCOUNT_ID` — e.g. `101-004-41184509-001`
-
-Both end up in the browser bundle by design (Vite bakes `VITE_*` at build time).
-That is acceptable for a practice account only.
+The deployment build sets `VITE_ADAPTER=oanda` and `VITE_OCD=1`: market data
+and the OANDA/cTrader credentials live in the server, not the browser bundle.
+On the host, copy `deploy/.env.api.example` to `deploy/.env.api` (git-ignored,
+mode 0600) and fill `OCD_PASSWORD` plus any feed credentials such as
+`OANDA_TOKEN` and `OANDA_ACCOUNT_ID`. Never commit that file.
 
 ## Swap adapters
 
-`VITE_ADAPTER=oanda` is set in the workflow. For demo data, drop that line and
-rebuild. Default FX watchlist is `VITE_OANDA_SYMBOLS` (see the adapter).
+`VITE_ADAPTER=oanda` and `VITE_OCD=1` are set in `.github/workflows/deploy.yml`.
+For the demo build, drop them and rebuild. The server's symbol list is
+`OCD_SYMBOLS` in `deploy/.env.api` (see `deploy/.env.api.example`).
 
 ## Pulling upstream
 

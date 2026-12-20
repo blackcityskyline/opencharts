@@ -8,7 +8,7 @@
  * of 56.7 plugs its own port in behind the same interface.
  */
 
-import { sizePosition } from "../../lib/sizing.ts";
+import { sizePosition, stepDecimals } from "../../lib/sizing.ts";
 import { Stepper, type Bar } from "../../lib/stepper.ts";
 import { Series } from "../series.ts";
 import { createTa, TaSet, type Ta } from "../ta.ts";
@@ -103,18 +103,8 @@ function freezeAccount(account: StrategyAccount): StrategyAccount {
   });
 }
 
-function lotDecimals(step: number): number {
-  let decimals = 0;
-  let scaled = step;
-  while (decimals < 8 && Math.abs(Math.round(scaled) - scaled) > 1e-9) {
-    scaled *= 10;
-    decimals += 1;
-  }
-  return decimals;
-}
-
 function quantize(value: number, step: number): number {
-  const scale = 10 ** lotDecimals(step);
+  const scale = 10 ** stepDecimals(step);
   return Math.round(value * scale) / scale;
 }
 

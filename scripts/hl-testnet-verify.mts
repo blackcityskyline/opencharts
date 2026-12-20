@@ -460,8 +460,6 @@ interface Ctx {
   info: ReturnType<typeof createInfoClient>;
   sdkInfo: ReturnType<typeof createInfoApi>;
 }
-const touchedCoins = new Set<string>();
-
 type RawFill = { coin: string; px: string; sz: string; oid: number; time: number; fee?: string; builderFee?: string; dir?: string; closedPnl?: string; crossed?: boolean };
 async function fillsSince(user: string, sinceMs: number, oid?: number, waitMs = 12_000): Promise<RawFill[]> {
   const until = Date.now() + waitMs;
@@ -694,7 +692,6 @@ async function main(): Promise<void> {
       const mid = await midOf(ctx, "BTC", "");
       const qty = sizeFor(mid, m.szDecimals, args.notional);
       btcSz = qty;
-      touchedCoins.add("BTC");
       const t0 = Date.now();
       const order = await trading.placeOrder({ accountId: user, symbol: "BTC", side: "BUY", type: "MARKET", quantity: qty });
       r.data("order", order);
@@ -766,7 +763,6 @@ async function main(): Promise<void> {
       const mid = await midOf(ctx, "BTC", "");
       const qty = sizeFor(mid, m.szDecimals, args.notional);
       const farPx = Number(formatPx(mid * 0.8, m.szDecimals));
-      touchedCoins.add("BTC");
       const placed = await trading.placeOrder({ accountId: user, symbol: "BTC", side: "BUY", type: "LIMIT", quantity: qty, price: farPx });
       r.info(`resting Gtc buy ${qty} @ ${farPx} (mid ${mid}): status=${placed.status} id=${placed.id}`);
       if (placed.status !== "PENDING") r.fail(`expected a resting order, got ${placed.status}`);
@@ -831,7 +827,6 @@ async function main(): Promise<void> {
           return;
         }
         r.info(`using ${chosen.symbol} (${chosen.category}) assetId=${chosen.assetId} mid=${mid} onlyIsolated=${chosen.onlyIsolated} marginMode=${chosen.marginMode ?? "-"}`);
-        touchedCoins.add(chosen.symbol);
         const qty = sizeFor(mid, chosen.szDecimals, args.notional);
         const t0 = Date.now();
         let order;
@@ -878,7 +873,6 @@ async function main(): Promise<void> {
       if (!m) throw new Error("BTC market missing");
       const mid = await midOf(ctx, "BTC", "");
       const qty = sizeFor(mid, m.szDecimals, 5);
-      touchedCoins.add("BTC");
       const o = await rawOrder(liveAgent.account, { a: m.assetId, b: true, p: slippagePx(mid, true, 0.03, m.szDecimals), s: formatSz(qty, m.szDecimals), r: false, t: { limit: { tif: "Ioc" } } }, builder);
       const text = textOf(o);
       findings.minOrderValueErrorRaw = text;

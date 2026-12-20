@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         Thanks for reporting. If this is a security issue, please use a
-        [security advisory](https://github.com/dylanpersonguy/OpenCharts/security/advisories/new)
+        [security advisory](https://github.com/blackcityskyline/opencharts/security/advisories/new)
         instead of a public issue. Never paste secrets, addresses, logins or
         account ids here.
 
