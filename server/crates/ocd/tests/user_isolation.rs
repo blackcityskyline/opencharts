@@ -1255,3 +1255,149 @@ async fn a_manual_trade_freezes_only_its_owners_chart_state() {
         "the second user's frozen chart state leaked the owner's drawings: {detail}"
     );
 }
+
+async fn create_journal_token(state: &AppState, session: &str, unlock: &str, label: &str) -> String {
+    let mut token = request(
+        Method::POST,
+        "/api/api-tokens",
+        Some(json!({ "label": label, "scopes": ["read", "journal"] })),
+        Some(session),
+    );
+    token.headers_mut().append(
+        header::COOKIE,
+        format!("ocd_trading={unlock}").parse().expect("cookie"),
+    );
+    let response = call(state, token).await;
+    let status = response.status();
+    let body = json_body(response).await;
+    assert_eq!(status, StatusCode::OK, "create token: {body}");
+    body["token"].as_str().expect("token").to_owned()
+}
+
+async fn mcp_call(state: &AppState, bearer: &str, method: &str, params: Value) -> Value {
+    let response = call(
+        state,
+        with_header(
+            request(
+                Method::POST,
+                "/mcp",
+                Some(json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params })),
+                None,
+            ),
+            "authorization",
+            &format!("Bearer {bearer}"),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    json_body(response).await
+}
+
+#[tokio::test]
+async fn mcp_resources_and_alerts_keep_to_the_tokens_owner() {
+    let pool = db::open_memory().await.unwrap();
+    let state = AppState::new(pool.clone(), "secret");
+    let owner = login(&state, "owner", "secret").await;
+    let second_id = ocd::users::create_user(&pool, "second", "pw2")
+        .await
+        .expect("second user");
+    let second = login(&state, "second", "pw2").await;
+    let (owner_id,): (i64,) = sqlx::query_as("SELECT id FROM users WHERE name = 'owner'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    for (id, symbol, user) in [
+        ("owner-trade", "EURUSD", owner_id),
+        ("second-trade", "GBPUSD", second_id),
+    ] {
+        sqlx::query(
+            "INSERT INTO trades (id, symbol, side, opened_at, status, tick_size, lots_total, \
+             entry_avg, source, created_at, updated_at, user_id) \
+             VALUES (?, ?, 'buy', 1, 'open', '0.0001', 1.0, 11000, 'manual', 1, 1, ?)",
+        )
+        .bind(id)
+        .bind(symbol)
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    // Armed alerts for both users, stored as drawings with an alert enabled.
+    for (user, symbol, id) in [
+        (owner_id, "EURUSD", "owner-alert"),
+        (second_id, "GBPUSD", "second-alert"),
+    ] {
+        let value = json!([{ "id": id, "type": "horizontal", "price": 1.1, "alertEnabled": true }]);
+        sqlx::query(
+            "INSERT INTO kv (user_id, key, value, rev, updated_at, deleted) \
+             VALUES (?, ?, ?, 1, 1, 0)",
+        )
+        .bind(user)
+        .bind(format!("oc_drawings_{symbol}"))
+        .bind(value.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let owner_unlock = set_pin_and_unlock(&state, &owner, "111111").await;
+    let second_unlock = set_pin_and_unlock(&state, &second, "222222").await;
+    let second_token = create_journal_token(&state, &second, &second_unlock, "second bot").await;
+    let owner_token = create_journal_token(&state, &owner, &owner_unlock, "owner bot").await;
+
+    let listed = mcp_call(&state, &second_token, "resources/list", json!({})).await;
+    let uris: Vec<&str> = listed["result"]["resources"]
+        .as_array()
+        .expect("resources")
+        .iter()
+        .filter_map(|row| row["uri"].as_str())
+        .collect();
+    assert!(
+        !uris.contains(&"ocd://journal/trade/owner-trade"),
+        "the second user listed the owner's trade: {listed}"
+    );
+    assert!(
+        uris.contains(&"ocd://journal/trade/second-trade"),
+        "the second user's own trade is listed: {listed}"
+    );
+
+    let alerts = mcp_call(
+        &state,
+        &owner_token,
+        "tools/call",
+        json!({ "name": "alerts_list", "arguments": {} }),
+    )
+    .await;
+    let text = alerts["result"]["content"][0]["text"].as_str().expect("text");
+    assert!(text.contains("owner-alert"), "{alerts}");
+    assert!(!text.contains("second-alert"), "{alerts}");
+
+    // A legacy token without a stamped user is still the owner's, not global:
+    // it must not list the second user's trade or read the second user's alert.
+    sqlx::query("UPDATE api_tokens SET user_id = NULL WHERE label = 'owner bot'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let legacy_list = mcp_call(&state, &owner_token, "resources/list", json!({})).await;
+    let legacy_uris: Vec<&str> = legacy_list["result"]["resources"]
+        .as_array()
+        .expect("resources")
+        .iter()
+        .filter_map(|row| row["uri"].as_str())
+        .collect();
+    assert!(
+        !legacy_uris.contains(&"ocd://journal/trade/second-trade"),
+        "a userless token listed another user's trade: {legacy_list}"
+    );
+    let legacy_alerts = mcp_call(
+        &state,
+        &owner_token,
+        "tools/call",
+        json!({ "name": "alerts_list", "arguments": {} }),
+    )
+    .await;
+    let legacy_text = legacy_alerts["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text");
+    assert!(!legacy_text.contains("second-alert"), "{legacy_alerts}");
+}

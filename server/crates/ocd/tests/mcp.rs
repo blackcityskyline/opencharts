@@ -829,6 +829,21 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
         "{calendar}"
     );
 
+    // Arguments are checked against the tool's input schema before execution:
+    // an enum value outside the schema is refused and nothing is written.
+    let bad_kind = tool(
+        &state,
+        &full,
+        "alerts_create",
+        json!({ "symbol": "EURUSD", "price": 1.1, "kind": "trendline" }),
+    )
+    .await;
+    assert_eq!(bad_kind["result"]["isError"], true, "{bad_kind}");
+    assert!(bad_kind["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text")
+        .contains("kind"), "{bad_kind}");
+
     // Alerts: create, list, delete, list again.
     let created = data(
         &tool(
