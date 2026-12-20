@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OcdLoginGate } from "@/ocd/LoginGate";
+import { settingsSync } from "@/lib/settings-sync";
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -114,6 +115,68 @@ describe("ocd login gate", () => {
     });
 
     expect(await screen.findByLabelText("Password")).toBeInTheDocument();
+  });
+
+  it("keys the settings cache by the session user and clears it on sign-out", async () => {
+    localStorage.setItem(
+      "oc_settings_cache_v1:1",
+      JSON.stringify({ layouts: { rev: 1, doc: { active: "user-one" } } }),
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (input) =>
+        String(input).endsWith("/api/me")
+          ? jsonResponse(200, { ok: true, user_id: 1 })
+          : jsonResponse(401, { error: { code: "unauthorized" } }),
+      ),
+    );
+
+    render(
+      <OcdLoginGate baseUrl="http://ocd.test">
+        <div>terminal</div>
+      </OcdLoginGate>,
+    );
+    expect(await screen.findByText("terminal")).toBeInTheDocument();
+    expect(settingsSync.cached("layouts")?.doc).toEqual({ active: "user-one" });
+
+    await act(async () => {
+      await window.fetch("http://ocd.test/api/kv/oc_indicators");
+    });
+
+    expect(await screen.findByLabelText("Password")).toBeInTheDocument();
+    expect(settingsSync.cached("layouts")).toBeUndefined();
+    expect(localStorage.getItem("oc_settings_cache_v1:1")).toBeNull();
+    settingsSync.clear();
+    localStorage.clear();
+  });
+
+  it("reads the signed-in user's settings cache after login", async () => {
+    localStorage.setItem(
+      "oc_settings_cache_v1:2",
+      JSON.stringify({ layouts: { rev: 1, doc: { active: "user-two" } } }),
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(jsonResponse(401, { error: { code: "unauthorized" } }))
+        .mockResolvedValueOnce(jsonResponse(200, { ok: true, user_id: 2 })),
+    );
+
+    render(
+      <OcdLoginGate baseUrl="http://ocd.test">
+        <div>terminal</div>
+      </OcdLoginGate>,
+    );
+    fireEvent.change(await screen.findByLabelText("Password"), {
+      target: { value: "secret" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Log in" }));
+
+    expect(await screen.findByText("terminal")).toBeInTheDocument();
+    expect(settingsSync.cached("layouts")?.doc).toEqual({ active: "user-two" });
+    settingsSync.clear();
+    localStorage.clear();
   });
 
   it("says when the server cannot be reached", async () => {

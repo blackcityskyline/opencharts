@@ -375,6 +375,32 @@ describe("settings sync (69.5)", () => {
     expect(sync.cached("theme")?.doc).toEqual({ a: 3, b: 1, remote: 9 });
   });
 
+  it("keys the cache by user id and clears it on sign-out", async () => {
+    const storage = new MemoryStorage();
+    const server = new FakeServer();
+    const sync = new SettingsSync(server, storage);
+    sync.setUser("1");
+    await sync.bootstrap([legacyLayouts]);
+    sync.save("layouts", { active: "user-one" });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(sync.cached("layouts")?.doc).toEqual({ active: "user-one" });
+
+    // Same device, another account: the first user's cached document must not
+    // be read, while the first user's own cache survives on disk.
+    const other = new SettingsSync(server, storage);
+    other.setUser("2");
+    expect(other.cached("layouts")).toBeUndefined();
+    const returning = new SettingsSync(server, storage);
+    returning.setUser("1");
+    expect(returning.cached("layouts")?.doc).toEqual({ active: "user-one" });
+
+    // Signing out removes the active user's cache from memory and storage.
+    sync.clear();
+    expect(sync.cached("layouts")).toBeUndefined();
+    expect(storage.getItem("oc_settings_cache_v1:1")).toBeNull();
+    expect(storage.getItem("oc_settings_base_v1:1")).toBeNull();
+  });
+
   it("coalesces a burst of saves into one write", async () => {
     const storage = new MemoryStorage();
     const server = new FakeServer();

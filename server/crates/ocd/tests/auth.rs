@@ -214,6 +214,20 @@ async fn a_login_binds_the_session_to_its_user() {
 }
 
 #[tokio::test]
+async fn login_reports_the_users_id() {
+    let state = state().await;
+    let response = login(&state, "secret").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let (owner_id,): (i64,) = sqlx::query_as("SELECT id FROM users WHERE name = ?")
+        .bind(ocd::sources::owner())
+        .fetch_one(&state.pool)
+        .await
+        .expect("owner row");
+    let body = json_body(response).await;
+    assert_eq!(body["user_id"], json!(owner_id));
+}
+
+#[tokio::test]
 async fn a_bound_hash_replaces_the_configured_password() {
     let state = state().await;
     // The stored hash, once bound, is the only password that proves the
