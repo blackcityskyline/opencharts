@@ -565,15 +565,20 @@ mod tests {
             "a missing user must not overwrite another user's metric"
         );
         assert!(
-            saved(&state, None, &json!({ "action": "remove", "name": "mysaved" }))
-                .await
-                .is_err(),
+            saved(
+                &state,
+                None,
+                &json!({ "action": "remove", "name": "mysaved" })
+            )
+            .await
+            .is_err(),
             "a missing user must not remove another user's saved query"
         );
-        let still: String = sqlx::query_scalar("SELECT description FROM saved_queries WHERE name = 'mysaved'")
-            .fetch_one(&pool)
-            .await
-            .expect("row");
+        let still: String =
+            sqlx::query_scalar("SELECT description FROM saved_queries WHERE name = 'mysaved'")
+                .fetch_one(&pool)
+                .await
+                .expect("row");
         assert_eq!(still, "mine");
     }
 

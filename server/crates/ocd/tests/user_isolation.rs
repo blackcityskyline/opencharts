@@ -1182,7 +1182,11 @@ async fn sweep_holdout_and_rerun_jobs_belong_to_the_caller() {
             ),
         )
         .await;
-        assert_eq!(other.status(), StatusCode::NOT_FOUND, "second user job {job}");
+        assert_eq!(
+            other.status(),
+            StatusCode::NOT_FOUND,
+            "second user job {job}"
+        );
     }
     std::env::remove_var("OCD_LAB_DIR");
     let _ = std::fs::remove_dir_all(&lab);

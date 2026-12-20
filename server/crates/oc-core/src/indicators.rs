@@ -55,27 +55,6 @@ impl Default for Params {
     }
 }
 
-impl Params {
-    /// The periods an indicator actually reads, with its own defaults filled in.
-    fn for_indicator(self, kind: Indicator) -> Params {
-        match kind {
-            Indicator::Sma | Indicator::Ema | Indicator::Bollinger => Params {
-                period: self.period,
-                std_dev: self.std_dev,
-                ..self
-            },
-            Indicator::Rsi | Indicator::Atr => self,
-            Indicator::Macd => self,
-            Indicator::Stochastic => Params {
-                k: self.k,
-                d: self.d,
-                ..self
-            },
-            Indicator::Vwap => self,
-        }
-    }
-}
-
 impl Indicator {
     /// Exact id: `MACD` is accelerated, `macd-2` is not.
     pub fn parse(id: &str) -> Option<Self> {
@@ -127,8 +106,7 @@ pub fn accelerated() -> &'static [Indicator] {
 }
 
 /// One column per output of `kind`, each `bars.len()` long, NaN in the warm-up.
-pub fn compute(kind: Indicator, bars: &[Bar], params: Params) -> Vec<Vec<f64>> {
-    let p = params.for_indicator(kind);
+pub fn compute(kind: Indicator, bars: &[Bar], p: Params) -> Vec<Vec<f64>> {
     match kind {
         Indicator::Sma => vec![sma(bars, p.period)],
         Indicator::Ema => vec![ema(bars, p.period)],

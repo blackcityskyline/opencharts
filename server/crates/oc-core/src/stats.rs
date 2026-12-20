@@ -977,7 +977,11 @@ mod tests {
             .expect("instant")
             .timestamp();
         assert_eq!(spans[0].1, end);
-        assert_eq!((spans[0].1 - spans[0].0) / 3_600, 23, "the local day has 23 hours");
+        assert_eq!(
+            (spans[0].1 - spans[0].0) / 3_600,
+            23,
+            "the local day has 23 hours"
+        );
     }
 
     #[test]
@@ -1052,8 +1056,15 @@ mod tests {
             "{} cells exceed the {CELL_CAP} cap",
             report.cells
         );
-        assert_eq!(report.groups.len(), 0, "a group wider than the cap cannot fit");
-        assert!(report.truncated, "the dropped group must be reported as truncated");
+        assert_eq!(
+            report.groups.len(),
+            0,
+            "a group wider than the cap cannot fit"
+        );
+        assert!(
+            report.truncated,
+            "the dropped group must be reported as truncated"
+        );
     }
 
     #[test]

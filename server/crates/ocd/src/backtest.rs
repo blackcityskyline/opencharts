@@ -310,7 +310,13 @@ impl Service {
         // Capacity check, id choice and push share one lock: two concurrent
         // submits cannot both see the last slot and exceed MAX_QUEUE.
         let mut inner = self.lock();
-        if inner.jobs.iter().filter(|job| !job.state.finished()).count() >= MAX_QUEUE {
+        if inner
+            .jobs
+            .iter()
+            .filter(|job| !job.state.finished())
+            .count()
+            >= MAX_QUEUE
+        {
             return Err(Refused::QueueFull);
         }
         if bytes > self.cap {
@@ -1310,7 +1316,11 @@ mod tests {
             "second job got the first job's series: {}",
             last(&second)
         );
-        assert_eq!(service.cache.computed(), 2, "different bars need a recompute");
+        assert_eq!(
+            service.cache.computed(),
+            2,
+            "different bars need a recompute"
+        );
     }
 
     #[test]
@@ -1465,7 +1475,11 @@ mod tests {
             assert_eq!(taken, id);
             service.finish(&id, Ok((json!({ "ok": true }), false)), None);
         }
-        assert_eq!(service.list(None).len(), KEEP, "only the newest finished jobs stay");
+        assert_eq!(
+            service.list(None).len(),
+            KEEP,
+            "only the newest finished jobs stay"
+        );
     }
 
     #[test]
@@ -1481,14 +1495,13 @@ mod tests {
                 }]
             });
         }
-        assert!(
-            cache.len() <= 32,
-            "cache grew to {} entries",
-            cache.len()
-        );
+        assert!(cache.len() <= 32, "cache grew to {} entries", cache.len());
         let oldest = IndicatorCache::key("sma", "0", "EURUSD", 1, 2);
         let newest = IndicatorCache::key("sma", "39", "EURUSD", 1, 2);
-        assert!(cache.get(&oldest).is_none(), "oldest entry should be evicted");
+        assert!(
+            cache.get(&oldest).is_none(),
+            "oldest entry should be evicted"
+        );
         assert!(cache.get(&newest).is_some(), "newest entry should remain");
     }
 

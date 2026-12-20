@@ -688,9 +688,7 @@ pub async fn import(
         ));
     };
     if !(tick.is_finite() && tick > 0.0) {
-        return Err(format!(
-            "run `{run_id}` has no usable config.spec.tickSize"
-        ));
+        return Err(format!("run `{run_id}` has no usable config.spec.tickSize"));
     }
     let Some(contract) = run["config"]["spec"]["contractSize"].as_f64() else {
         return Err(format!(

@@ -176,10 +176,7 @@ pub async fn sweep(
     // The queue holds every queued job's config at once, so the whole sweep
     // must fit the box, not one job at a time. The estimate is the same one
     // `backtest::Service::submit` uses per job, including its per-step memory.
-    let steps = config["steps"]
-        .as_array()
-        .map(Vec::len)
-        .unwrap_or(0);
+    let steps = config["steps"].as_array().map(Vec::len).unwrap_or(0);
     let cap = state.backtest().cap();
     let mut total = 0usize;
     for plan in &plans {
