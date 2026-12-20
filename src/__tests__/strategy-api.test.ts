@@ -795,6 +795,26 @@ describe("strategy api (56.5)", () => {
     expect(report.account.positions[0]!.stop).toBeCloseTo(1.095, 10);
   });
 
+  it("does not let a script mutate the symbol spec used by validation and P&L", () => {
+    const body = (mutate: boolean): string => strategy(
+      mutate ? "test.spec-frozen" : "test.spec-clean",
+      `init(c) { ${mutate ? "try { c.spec.contractSize = 1; } catch (error) {}" : ""} },
+       onStep(c) {
+         c.state.n = (c.state.n || 0) + 1;
+         if (c.state.n === 1) {
+           c.log("spec:" + c.spec.contractSize);
+           c.order({ side: "long", type: "market", size: 1 });
+         }
+         if (c.state.n === 4) c.closeAll();
+       },`,
+    );
+    const baseline = runStrategy(body(false), config({ spec: { ...SPEC }, costs: { spread: 0 } }));
+    const mutated = runStrategy(body(true), config({ spec: { ...SPEC }, costs: { spread: 0 } }));
+    expect(mutated.logs).toContain("spec:100000");
+    expect(mutated.account.balance).toBeCloseTo(baseline.account.balance, 6);
+    expect(mutated.fills).toEqual(baseline.fills);
+  });
+
   it("cancels an intent queued on the last step instead of leaving it working", () => {
     const report = runStrategy(
       strategy(
