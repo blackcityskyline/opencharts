@@ -171,9 +171,52 @@ describe("NewsBubbles primitive", () => {
     );
     primitive.destroy();
   });
+  it("unsubscribes its click handler in destroy even without detached", () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const clicks: { handler?: (param: unknown) => void } = {};
+    const chart = fakeChart(host, clicks);
+    const primitive = new NewsBubbles({
+      events: [event({ ts: 1_060, title: "CPI" })],
+      timeZone: "UTC",
+      colors: COLORS,
+    });
+    attach(primitive, chart);
+    primitive.destroy();
+    expect((chart as unknown as { unsubscribeClick: ReturnType<typeof vi.fn> }).unsubscribeClick).toHaveBeenCalledTimes(1);
+    expect(clicks.handler).toBeDefined();
+  });
 });
 
 describe("the layer's off switch", () => {
+  it("reattaches bubbles to the new series when the chart is recreated", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ events: [] }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+      ),
+    );
+    const first = { attachPrimitive: vi.fn(), detachPrimitive: vi.fn() };
+    const second = { attachPrimitive: vi.fn(), detachPrimitive: vi.fn() };
+    const seriesRef = { current: first as never };
+    const base = { seriesRef, isDark: true, colors: {} as never, symbol: "EURUSD" };
+    const view = renderHook(
+      ({ chartEpoch }: { chartEpoch: number }) =>
+        useNewsBubbles({ ...base, chartEpoch }),
+      { initialProps: { chartEpoch: 0 } },
+    );
+    await waitFor(() => expect(first.attachPrimitive).toHaveBeenCalled());
+
+    seriesRef.current = second as never;
+    view.rerender({ chartEpoch: 1 });
+    await waitFor(() => expect(second.attachPrimitive).toHaveBeenCalled());
+    expect(first.detachPrimitive).toHaveBeenCalled();
+    view.unmount();
+  });
   it("attaches nothing unless Show on chart is on", async () => {
     vi.stubGlobal(
       "fetch",

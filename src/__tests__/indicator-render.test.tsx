@@ -227,6 +227,30 @@ describe("indicator renderer", () => {
     expect(line!.options.lineWidth).toBe(3);
   });
 
+  it("repaints indicator markers when the chart is recreated", () => {
+    const first = fakeChart();
+    const second = fakeChart();
+    const chartRef = { current: first.chart as unknown as IChartApi };
+    const candleRef = { current: first.candles as unknown as ISeriesApi<"Candlestick"> };
+    const active = [createInstance("TT_FRACTALS")!];
+    const volumes: never[] = [];
+    const { rerender } = renderHook(
+      ({ epoch }: { epoch: number }) =>
+        useIndicators(chartRef, candleRef, walk, active, true, epoch, "15m", volumes),
+      { initialProps: { epoch: 0 } },
+    );
+    const before = markerApis.length;
+
+    chartRef.current = second.chart as unknown as IChartApi;
+    candleRef.current = second.candles as unknown as ISeriesApi<"Candlestick">;
+    rerender({ epoch: 1 });
+
+    const fresh = markerApis.slice(before).find((api) => api.series === second.candles);
+    expect(fresh).toBeDefined();
+    const markers = fresh!.setMarkers.mock.calls.at(-1)?.[0] as unknown[] | undefined;
+    expect(markers?.length ?? 0).toBeGreaterThan(0);
+  });
+
   it("ignores an id that no plugin claims, instead of throwing", () => {
     const { chart, created } = mount([{ uid: "x", type: "NOPE", params: {} }]);
     expect(created).toHaveLength(0);
