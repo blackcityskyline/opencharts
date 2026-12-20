@@ -1083,6 +1083,7 @@ export function runStrategy(source: string, config: StrategyRunConfig): Strategy
       return index >= 0 && index < column.length ? column[index]! : Number.NaN;
     },
     log(text: string) {
+      guard();
       if (logs.length >= maxLogLines) return;
       logs.push(String(text).slice(0, 200));
     },
@@ -1260,10 +1261,12 @@ export function runStrategy(source: string, config: StrategyRunConfig): Strategy
       pending.push({ kind: "exitAt", positionId, time });
     },
     plot(key, value, options) {
+      guard();
       if (!Number.isFinite(value)) return;
       (plots[key] ??= []).push({ time: cursor ?? 0, value, color: options?.color });
     },
     mark(options) {
+      guard();
       markers.push({ ...options, time: cursor ?? 0 } as StrategyMarker);
     },
   };
