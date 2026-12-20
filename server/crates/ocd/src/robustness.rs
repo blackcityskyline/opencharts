@@ -377,6 +377,22 @@ mod tests {
             .collect()
     }
 
+    #[tokio::test]
+    async fn a_sweep_must_fit_the_memory_cap_including_steps() {
+        let pool = crate::db::open_memory().await.expect("db");
+        let state = crate::AppState::new(pool, "secret");
+        let steps: Vec<Value> = (0..60_000).map(|i| json!({ "time": i })).collect();
+        let body = json!({
+            "source": "strategy({ id: 's', name: 's' });",
+            "config": { "symbol": "EURUSD", "steps": steps },
+            "variants": [{}, {}],
+        });
+        let error = sweep(axum::extract::State(state), None, axum::Json(body))
+            .await
+            .expect_err("two 108 MB jobs exceed the 192 MB cap");
+        assert_eq!(error.parts().0, "sweep_too_large");
+    }
+
     #[test]
     fn the_holdout_is_the_tail_and_never_leaves_the_split() {
         let (tuning, holdout) = split(&steps(10), 0.2);
