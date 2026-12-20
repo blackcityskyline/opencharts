@@ -270,7 +270,13 @@ function makeHistoryLoader(
     state.fetchFromMs = 0;
     // Read the timeframe from a ref: the chart (and this subscription) persists
     // across TF changes, so the loader must always fetch the *current* TF.
-    fetchOlderRange(symbol, timeframeRef.current, toMs, state, onLoaded);
+    const timeframe = timeframeRef.current;
+    fetchOlderRange(symbol, timeframe, toMs, state, (bars) => {
+      // A response that lands after the user switched timeframe belongs to the
+      // old view and must never be prepended to the new one.
+      if (timeframeRef.current !== timeframe) return;
+      onLoaded(bars);
+    });
   };
 }
 
@@ -2162,6 +2168,7 @@ export function ChartPanel({
       // Clear per-chart state so it doesn't bleed into the recreated chart
       // (theme toggle also destroys/recreates the chart instance).
       lastCandleRef.current = null;
+      lastLoadKeyRef.current = "";
       legendVolRef.current = 0;
       liveCandleTsRef.current = 0;
       loadMoreRef.current = {
@@ -2416,7 +2423,7 @@ export function ChartPanel({
     liveCandleTsRef.current = 0;
     replayBufferedLive(buffered, chartData, ctx);
     return scheduleStaleRefetch(chartData, ctx);
-  }, [chartData, volumeData, selectedSymbol, timeframe, makeRtCtx]);
+  }, [chartData, volumeData, selectedSymbol, timeframe, makeRtCtx, chartEpoch]);
 
   // ── Real-time candle updates ──────────────────────────
 
