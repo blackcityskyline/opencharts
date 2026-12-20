@@ -787,7 +787,7 @@ describe("strategy api (56.5)", () => {
            }
          },`,
       ),
-      config({ leverage: 10, costs: { spread: 0 } }),
+      config({ leverage: 20, costs: { spread: 0 } }),
     );
     expect(report.refusals.invalid_order).toBe(5);
     expect(report.fills).toHaveLength(1);
