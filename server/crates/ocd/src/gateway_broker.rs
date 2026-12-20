@@ -63,10 +63,11 @@ impl std::fmt::Debug for GatewayCredentials {
     }
 }
 
-/// 70.27 (4): the hello carries the gateway token, so plaintext `ws://` is
-/// allowed only to loopback or a network the owner listed in `OCD_OPEN_NETS`
-/// (ZeroTier and other private ranges), and a URL with embedded credentials is
-/// never accepted. The messages never echo the URL or its token.
+/// 70.27 (4) / 70.28: the hello carries the gateway token, so plaintext `ws://`
+/// is allowed only to loopback or a host the owner listed in
+/// `OCD_GATEWAY_PLAIN_NETS` (not `OCD_OPEN_NETS`, which only grants login-free
+/// clients). A URL with embedded credentials is never accepted. The messages
+/// never echo the URL or its token.
 pub(crate) fn validate_gateway_url(
     url: &str,
     allowed_nets: &str,
@@ -106,7 +107,7 @@ pub(crate) fn validate_gateway_url(
             } else {
                 Err((
                     "insecure_gateway_url",
-                    "ws:// is allowed only to loopback or a private network in OCD_OPEN_NETS; use wss://",
+                    "ws:// is allowed only to loopback or a network in OCD_GATEWAY_PLAIN_NETS; use wss://",
                 ))
             }
         }
@@ -596,8 +597,8 @@ impl GatewayBroker {
         Self::open_with_nets(credentials, route, timeout, label, unknown_store, "").await
     }
 
-    /// The same open with the owner's trusted plaintext networks
-    /// (`OCD_OPEN_NETS`); loopback is always allowed for `ws://`.
+    /// The same open with the owner's plaintext gateway networks
+    /// (`OCD_GATEWAY_PLAIN_NETS`); loopback is always allowed for `ws://`.
     pub async fn open_with_nets(
         credentials: &GatewayCredentials,
         route: &Route,

@@ -175,6 +175,8 @@ pub struct AppState {
     pub(crate) trusted_proxies: Arc<str>,
     /// Client networks that need no cookie (`OCD_OPEN_NETS`), empty by default.
     pub(crate) open_nets: Arc<str>,
+    /// Hosts allowed plaintext `ws://` gateway URLs (`OCD_GATEWAY_PLAIN_NETS`).
+    pub(crate) gateway_plain_nets: Arc<str>,
     /// When `POST /api/notify/test` last ran, for its 10 s cooldown.
     pub(crate) last_test_notification: Arc<Mutex<i64>>,
     /// A `/ws` socket that sends nothing for this long is dropped.
@@ -328,6 +330,9 @@ impl AppState {
                 .unwrap_or_else(|_| auth::DEFAULT_TRUSTED_PROXIES.to_owned())
                 .into(),
             open_nets: std::env::var("OCD_OPEN_NETS").unwrap_or_default().into(),
+            gateway_plain_nets: std::env::var("OCD_GATEWAY_PLAIN_NETS")
+                .unwrap_or_default()
+                .into(),
             last_test_notification: Arc::new(Mutex::new(0)),
             ws_idle: Duration::from_secs(60),
             notifiers: Arc::new(Vec::new()),

@@ -863,7 +863,7 @@ pub async fn create(
                 body.platform.trim(),
                 &body.mode,
                 credential,
-                &state.open_nets,
+                &state.gateway_plain_nets,
             )?;
             Some(
                 store
@@ -1064,7 +1064,7 @@ pub async fn patch(
         let store = state
             .secrets()
             .ok_or_else(|| bad("the secret store is not configured (OCD_MASTER_KEY_FILE)"))?;
-        let text = credential_text(&platform, &mode, credential, &state.open_nets)?;
+        let text = credential_text(&platform, &mode, credential, &state.gateway_plain_nets)?;
         let fresh = store
             .put(Some(user_id), &text)
             .await
@@ -1418,7 +1418,7 @@ async fn gateway_test(
         std::time::Duration::from_secs(10),
         &account.mode,
         None,
-        &state.open_nets,
+        &state.gateway_plain_nets,
     )
     .await
     {

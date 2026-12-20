@@ -288,6 +288,7 @@ being read at every start.
 | `OCD_PASSWORD` | login password; server refuses to start without it |
 | `OCD_TRUSTED_PROXIES` | CIDR list whose `X-Real-IP` is honoured; default loopback + docker/private ranges |
 | `OCD_OPEN_NETS` | CIDR list that needs no login; empty by default (29.3). Only private ranges the owner trusts, never `0.0.0.0/0` |
+| `OCD_GATEWAY_PLAIN_NETS` | CIDR list whose hosts may receive a plaintext `ws://` gateway URL; empty by default (70.28). Used only by the gateway URL check, not login; loopback is always allowed and `wss://` needs neither |
 | `OCD_OWNER` | the single user's name on source rows, default `owner` (50.7). One password, one owner; real users later are a login change |
 | `OANDA_TOKEN`, `OANDA_ACCOUNT_ID`, `OANDA_ENV` | `practice` only; refuse `live` |
 | `OCD_SYMBOLS` | symbols to stream 24/7 (OANDA form, `EUR_USD,XAU_USD,…`) |
@@ -334,7 +335,8 @@ client never sees the login form. Outside those CIDRs nothing changes —
 password, cookie, rate limit. The accepted risk is that any device on the trusted
 networks can read and change drawings, fire test notifications and use the
 market-data proxy; the list therefore holds only the LAN and ZeroTier ranges and
-is never `0.0.0.0/0`.
+is never `0.0.0.0/0`. Plaintext `ws://` broker gateway URLs never use this list: they are checked against
+`OCD_GATEWAY_PLAIN_NETS` (loopback always allowed, `wss://` needs neither).
 
 Because there is no SameSite cookie to lean on for those clients, a same-origin
 guard replaces it: `PUT`/`POST`/`DELETE` are refused with

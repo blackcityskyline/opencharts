@@ -933,6 +933,9 @@ function AccountsTab({ baseUrl }: { baseUrl: string }) {
 
   return (
     <div className="space-y-2 pt-2">
+      <p className="text-[11px] text-muted-foreground">
+        {"Plain-text ws:// gateway accounts use OCD_GATEWAY_PLAIN_NETS; OCD_OPEN_NETS only decides which clients skip the login. wss:// needs neither."}
+      </p>
       {accounts === null ? (
         <p className="text-xs text-muted-foreground">Loading…</p>
       ) : accounts.length === 0 ? (

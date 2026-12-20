@@ -502,7 +502,7 @@ async fn open_gateway(state: &AppState, account: &StoredAccount) -> Result<Adapt
             state.pool.clone(),
             account.id.clone(),
         )),
-        &state.open_nets,
+        &state.gateway_plain_nets,
     )
     .await
     .map_err(broker_error)?;
