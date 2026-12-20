@@ -35,6 +35,36 @@ describe("plots, levels, markers and backgrounds", () => {
     expect(result.markers).toHaveLength(30);
     expect(result.markers[0]?.time).toBe(synthetic(30)[0]!.time);
   });
+
+  it("caps hlines at 1000 and rolls back a forming-bar hline", () => {
+    const many: ScriptDeclaration = {
+      id: "test.hline-cap",
+      name: "Hline cap",
+      bar(c) {
+        if (c.i === 0) {
+          for (let index = 0; index <= 1000; index += 1) c.hline(100 + index);
+        }
+      },
+    };
+    const result = new Runner(many).run(synthetic(1));
+    expect(result.hlines).toHaveLength(1000);
+    expect(result.hlines[0]?.price).toBe(101);
+    expect(result.warnings.join(" ")).toMatch(/hlines limit 1000/);
+
+    const formingHline: ScriptDeclaration = {
+      id: "test.hline-rollback",
+      name: "Hline rollback",
+      bar(c) {
+        if (c.isForming && c.close.at(0) > 50) c.hline(5);
+      },
+    };
+    const candles = synthetic(3);
+    const runner = new Runner(formingHline, { live: true });
+    expect(runner.run(candles, true).hlines).toHaveLength(1);
+    const changed = candles.slice();
+    changed[2] = { ...changed[2]!, close: 1 };
+    expect(runner.run(changed, true).hlines).toEqual([]);
+  });
 });
 
 describe("drawings and their caps", () => {
