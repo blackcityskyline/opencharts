@@ -283,6 +283,7 @@ export function useUpdateJournalEntry() {
   return useMutation({
     mutationFn: ({
       id,
+      accountId,
       ...data
     }: {
       id: string;

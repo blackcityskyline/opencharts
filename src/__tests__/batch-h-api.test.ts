@@ -73,7 +73,13 @@ describe("session replay guards", () => {
 
   it("passes the account to the adapter when reading closed trades", async () => {
     const demo = createDemoAdapter();
-    const getClosed = vi.fn(async () => ({ data: [], total: 0, page: 1, pageSize: 50 }));
+    const getClosed = vi.fn(async () => ({
+      data: [],
+      total: 0,
+      page: 1,
+      pageSize: 50,
+      totalPages: 0,
+    }));
     restoreFns.push(
       setAdapter({
         ...demo,
