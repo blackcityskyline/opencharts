@@ -77,7 +77,7 @@ describe("the liveness form", () => {
 describe("watch settings parsing", () => {
   it("rejects non-numeric, infinite and non-positive values", () => {
     expect(
-      parseWatch(JSON.stringify({ sourceTimeoutSeconds: "300", conversionTtlSeconds: 1e309 })),
+      parseWatch('{"sourceTimeoutSeconds":"300","conversionTtlSeconds":1e309}'),
     ).toEqual({
       heartbeatUrl: "",
       sourceTimeoutSeconds: 120,

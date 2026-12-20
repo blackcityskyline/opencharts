@@ -313,6 +313,8 @@ export function useChartPreferences(): ChartPreferences {
   const [prefs, setPrefs] = useState<ChartPreferences>(() => getChartPreferencesFromStorage());
 
   useEffect(() => {
+    // Switching account must not keep painting the previous user's chart prefs.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setPrefs(getChartPreferencesFromStorage());
     const refresh = () => setPrefs(getChartPreferencesFromStorage());
     window.addEventListener("storage", refresh);

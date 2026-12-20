@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { IChartApi, ISeriesApi, SeriesType } from "lightweight-charts";
+import type { IChartApi, ISeriesApi, SeriesType, Time } from "lightweight-charts";
 
 import { MagicEntryOverlay } from "@/lib/chart-plugins/magic-entry/overlay";
 import { resolveEntry, type ResolveCtx } from "@/lib/chart-plugins/drawing-tools/resolve";
@@ -121,7 +121,7 @@ describe("magic entry overlay", () => {
     expect(drawing.time).toBeUndefined();
     expect(drawing.time2).toBeUndefined();
 
-    const data = Array.from({ length: 20 }, (_, index) => ({ time: 1_000 + index * 60 }));
+    const data = Array.from({ length: 20 }, (_, index) => ({ time: (1_000 + index * 60) as Time }));
     const chart = {
       timeScale: () => ({
         timeToCoordinate: (time: number) => ((time - 1_000) / 60) * 10,

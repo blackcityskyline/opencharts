@@ -63,7 +63,7 @@ export function TradeDetailDrawer({
   const [uploading, setUploading] = useState(false);
   const [loadedTradeId, setLoadedTradeId] = useState<string | null>(null);
   // The paste handler may fire twice for one gesture in some browsers.
-  const lastPaste = useRef(0);
+  const lastPaste = useRef(Number.NEGATIVE_INFINITY);
   const activeTrade = useRef(tradeId);
   const loadSeq = useRef(0);
   const patchSeq = useRef(0);
@@ -95,6 +95,9 @@ export function TradeDetailDrawer({
     applyDetail(next);
   };
 
+  // Resetting the drawer synchronously on a trade switch is intentional: the
+  // old trade must disappear in the same render as the new loading state.
+  /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
     loadSeq.current += 1;
     patchSeq.current += 1;
@@ -143,6 +146,7 @@ export function TradeDetailDrawer({
       cancelled = true;
     };
   }, [tradeId, baseUrl]);
+  /* eslint-enable react-hooks/set-state-in-effect */
 
   // Autosave: one note row per settled edit, debounced so a burst is one save.
   useEffect(() => {
@@ -283,9 +287,8 @@ export function TradeDetailDrawer({
       <div
         className="min-h-0 flex-1 overflow-y-auto px-3 py-2"
         onPaste={(event) => {
-          const now = Date.now();
-          if (now - lastPaste.current < 100) return;
-          lastPaste.current = now;
+          if (event.timeStamp - lastPaste.current < 100) return;
+          lastPaste.current = event.timeStamp;
           void upload(event.clipboardData?.files ?? null);
         }}
         onDragOver={(event) => event.preventDefault()}

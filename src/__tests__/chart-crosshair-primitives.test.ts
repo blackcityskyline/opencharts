@@ -58,7 +58,7 @@ describe("crosshair primitives at logical index zero", () => {
       series: {} as never,
       requestUpdate: () => undefined,
     } as unknown as SeriesAttachedParameter<Time>);
-    slot.current!({ logical: 0 as never } as MouseEventParams<Time>);
+    slot.current!({ logical: 0 as never } as unknown as MouseEventParams<Time>);
     expect(primitive._data.visible).toBe(true);
     expect(primitive._data.x).toBe(0);
     primitive.detached();

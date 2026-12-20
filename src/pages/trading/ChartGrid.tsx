@@ -20,7 +20,6 @@ import {
   deleteLayout,
   fr,
   gutters,
-  LAYOUTS_KEY,
   layoutsStorageKey,
   makeLayout,
   parseLayouts,
@@ -526,9 +525,11 @@ function viewOf(layout: ChartLayout, symbol: string, timeframe: Timeframe): Char
 export function ChartGrid(props: ChartPanelProps) {
   const userId = useAuthStore((state) => state.user?.id);
   const userIdRef = useRef(userId);
-  userIdRef.current = userId;
   const propsRef = useRef(props);
-  propsRef.current = props;
+  useEffect(() => {
+    userIdRef.current = userId;
+    propsRef.current = props;
+  }, [userId, props]);
   const [scopedStore, setScopedStore] = useState<{
     userId: string | undefined;
     store: StoredLayouts;
@@ -624,7 +625,7 @@ export function ChartGrid(props: ChartPanelProps) {
         ? prev.layouts.map((entry) => (entry.name === next.name ? next : entry))
         : [...prev.layouts, next],
     }));
-  }, []);
+  }, [setStore]);
 
   const onSelect = useCallback(
     (index: number, patch: Partial<Pick<LayoutCell, "symbol" | "timeframe">>) => {
@@ -649,7 +650,7 @@ export function ChartGrid(props: ChartPanelProps) {
         };
       });
     },
-    [],
+    [setStore],
   );
 
   // ── Crosshair and visible-range sync ───────────────────────────────
@@ -834,7 +835,7 @@ export function ChartGrid(props: ChartPanelProps) {
     return () => {
       for (const command of commands) unregisterCommand(command.id);
     };
-  }, [replaceLayout, layout.sync]);
+  }, [replaceLayout, layout.sync, setStore]);
 
   // A gutter drag changes the pair of unit fractions it sits between. The
   // splitter coalesces moves into one frame (61.18); this writes on that frame.
@@ -849,7 +850,7 @@ export function ChartGrid(props: ChartPanelProps) {
         layouts: prev.layouts.map((entry) => (entry.name === next.name ? next : entry)),
       };
     });
-  }, []);
+  }, [setStore]);
 
   // Cells grouped by symbol (61.18): one drawings instance per symbol, the
   // terminal's own for the primary one.

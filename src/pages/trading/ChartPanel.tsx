@@ -2425,6 +2425,7 @@ export function ChartPanel({
     }
 
     scrollOrFit(chartRef.current, chartData.length);
+    // eslint-disable-next-line react-hooks/immutability
     lastLoadKeyRef.current = loadKey;
     // eslint-disable-next-line react-hooks/immutability
     liveCandleTsRef.current = 0;

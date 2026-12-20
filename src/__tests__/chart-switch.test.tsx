@@ -70,7 +70,25 @@ vi.mock("lightweight-charts", async (importOriginal) => {
     moveTo: vi.fn(),
   });
   const createChart = () => {
-    const timeScale = {
+    const timeScale: {
+      applyOptions: ReturnType<typeof vi.fn>;
+      width: () => number;
+      fitContent: ReturnType<typeof vi.fn>;
+      scrollToRealTime: ReturnType<typeof vi.fn>;
+      scrollToPosition: ReturnType<typeof vi.fn>;
+      setVisibleLogicalRange: ReturnType<typeof vi.fn>;
+      getVisibleLogicalRange: () => null;
+      rangeHandler?: (range: { from: number; to: number }) => void;
+      subscribeVisibleLogicalRangeChange: ReturnType<typeof vi.fn>;
+      subscribeVisibleTimeRangeChange: ReturnType<typeof vi.fn>;
+      unsubscribeVisibleTimeRangeChange: ReturnType<typeof vi.fn>;
+      getVisibleRange: () => null;
+      setVisibleRange: ReturnType<typeof vi.fn>;
+      unsubscribeVisibleLogicalRangeChange: ReturnType<typeof vi.fn>;
+      timeToCoordinate: () => null;
+      logicalToCoordinate: () => null;
+      coordinateToLogical: () => null;
+    } = {
       applyOptions: vi.fn(),
       width: () => 800,
       fitContent: vi.fn(),

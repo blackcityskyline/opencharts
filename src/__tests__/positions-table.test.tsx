@@ -19,7 +19,7 @@ describe("positions and orders tables", () => {
             unrealizedPnl: 0,
             stopLoss: 0,
             takeProfit: 0,
-            openedAt: 0,
+            openedAt: "2026-01-01T00:00:00Z",
             liquidationPx: 0,
             marginMode: "isolated",
             leverage: 0,
@@ -47,7 +47,7 @@ describe("positions and orders tables", () => {
             stopLoss: 0,
             takeProfit: 0,
             status: "working",
-            createdAt: 0,
+            createdAt: "2026-01-01T00:00:00Z",
           },
         ]}
         onCancel={() => undefined}
@@ -70,7 +70,7 @@ describe("positions and orders tables", () => {
             quantity: 2,
             entryPrice: 1,
             unrealizedPnl: 0,
-            openedAt: 0,
+            openedAt: "2026-01-01T00:00:00Z",
           },
         ]}
         onClose={() => undefined}

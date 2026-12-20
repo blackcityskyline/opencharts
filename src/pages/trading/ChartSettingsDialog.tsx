@@ -560,10 +560,17 @@ export function NotificationTest() {
 export function CalendarTab({ prefs }: { prefs: ChartPreferences }) {
   const set = updateChartPreferences;
   const savedCurrencies = prefs.calendarCurrencies.join(", ");
-  const [draft, setDraft] = useState(() => savedCurrencies);
-  useEffect(() => {
-    setDraft(savedCurrencies);
-  }, [savedCurrencies]);
+  const [draftState, setDraftState] = useState({
+    saved: savedCurrencies,
+    value: savedCurrencies,
+  });
+  let draft = draftState.value;
+  if (draftState.saved !== savedCurrencies) {
+    draft = savedCurrencies;
+    setDraftState({ saved: savedCurrencies, value: savedCurrencies });
+  }
+  const setDraft = (value: string) =>
+    setDraftState({ saved: savedCurrencies, value });
 
   const saveCurrencies = () => {
     const currencies = draft

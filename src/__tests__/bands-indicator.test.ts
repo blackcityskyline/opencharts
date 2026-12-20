@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { Logical } from "lightweight-charts";
 
 import { BandsIndicator } from "../lib/chart-plugins/bands-indicator/bands-indicator.ts";
 import { ClosestTimeIndexFinder } from "../lib/chart-plugins/helpers/closest-index.ts";
@@ -20,7 +21,7 @@ function attach(indicator: BandsIndicator, data: unknown[]) {
     chart: { timeScale: () => timeScale } as never,
     series: series as never,
     requestUpdate: () => {},
-  });
+  } as never);
   return series;
 }
 
@@ -28,8 +29,8 @@ describe("bands indicator empty and invalid data", () => {
   it("returns no autoscale range for an empty series", () => {
     const indicator = new BandsIndicator();
     attach(indicator, []);
-    expect(() => indicator.autoscaleInfo(0, 10)).not.toThrow();
-    expect(indicator.autoscaleInfo(0, 10)).toBeNull();
+    expect(() => indicator.autoscaleInfo(0 as Logical, 10 as Logical)).not.toThrow();
+    expect(indicator.autoscaleInfo(0 as Logical, 10 as Logical)).toBeNull();
   });
 
   it("ignores non-finite prices", () => {
@@ -38,7 +39,7 @@ describe("bands indicator empty and invalid data", () => {
       { time: 1, close: Number.NaN },
       { time: 2, value: Number.POSITIVE_INFINITY },
     ]);
-    expect(indicator.autoscaleInfo(0, 10)).toBeNull();
+    expect(indicator.autoscaleInfo(0 as Logical, 10 as Logical)).toBeNull();
   });
 
   it("draws nothing instead of crashing on an empty pane view", () => {
