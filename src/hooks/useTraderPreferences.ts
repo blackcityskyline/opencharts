@@ -23,9 +23,7 @@ function parsePrefs(raw: string | null): TraderPrefs {
 }
 
 export function readTraderPrefs(userId?: string | null): TraderPrefs {
-  const scoped = parsePrefs(userData.get(getTraderPrefsStorageKey(userId)));
-  if (Object.keys(scoped).length > 0) return scoped;
-  return parsePrefs(userData.get(LEGACY_TRADER_PREFS_KEY));
+  return parsePrefs(userData.get(getTraderPrefsStorageKey(userId)));
 }
 
 export function writeTraderPrefs(prefs: TraderPrefs, userId?: string | null): void {

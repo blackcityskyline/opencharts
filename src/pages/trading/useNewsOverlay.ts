@@ -4,6 +4,7 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useCallback,
   type RefObject,
   type Dispatch,
   type SetStateAction,
@@ -12,7 +13,8 @@ import type { IChartApi, CandlestickData, Time } from "lightweight-charts";
 import { useEconomicCalendar, type EconomicCalendarEvent } from "../../services/queries.ts";
 import { type NewsOverlayConfig } from "./constants.ts";
 import { extractCurrencies } from "./utils.ts";
-import { safeStorage } from "../../lib/safe-storage.ts";
+import { userData } from "../../lib/user-data.ts";
+import { useAuthStore } from "../../services/store.tsx";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
 
 // ── Types ────────────────────────────────────────────────────
@@ -32,6 +34,48 @@ export interface UseNewsOverlayReturn {
   setNewsPopup: Dispatch<SetStateAction<NewsPopupState | null>>;
 }
 
+export function newsConfigStorageKey(userId?: string | null): string {
+  return userId ? `newsOverlayConfig:${userId}` : "newsOverlayConfig";
+}
+
+function defaultNewsOverlayConfig(): NewsOverlayConfig {
+  return {
+    enabled: true,
+    lineColor: TOKENS.newsHigh,
+    showPast: true,
+    showFuture: true,
+    showHigh: true,
+    showMedium: false,
+    showLow: false,
+  };
+}
+
+function readNewsOverlayConfig(userId?: string | null): NewsOverlayConfig {
+  const fallback = defaultNewsOverlayConfig();
+  const raw = userData.get(newsConfigStorageKey(userId));
+  if (!raw) return fallback;
+  try {
+    const parsed = JSON.parse(raw) as Partial<NewsOverlayConfig> | null;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return fallback;
+    const bool = (key: keyof NewsOverlayConfig, value: boolean): boolean =>
+      typeof parsed[key] === "boolean" ? (parsed[key] as boolean) : value;
+    return {
+      enabled: bool("enabled", fallback.enabled),
+      lineColor:
+        typeof parsed.lineColor === "string" && /^#[0-9a-f]{6}$/i.test(parsed.lineColor)
+          ? parsed.lineColor
+          : fallback.lineColor,
+      showPast: bool("showPast", fallback.showPast),
+      showFuture: bool("showFuture", fallback.showFuture),
+      showHigh: bool("showHigh", fallback.showHigh),
+      showMedium: bool("showMedium", fallback.showMedium),
+      showLow: bool("showLow", fallback.showLow),
+    };
+  } catch {
+    return fallback;
+  }
+}
+
 // ── Hook ─────────────────────────────────────────────────────
 
 export function useNewsOverlay(
@@ -43,32 +87,34 @@ export function useNewsOverlay(
   /** Bumped when the chart instance is recreated. */
   chartEpoch = 0,
 ): UseNewsOverlayReturn {
-  const [newsConfig, setNewsConfig] = useState<NewsOverlayConfig>(() => {
-    const saved = safeStorage.getItem("newsOverlayConfig");
-    if (saved)
-      try {
-        return JSON.parse(saved) as NewsOverlayConfig;
-      } catch {
-        /* ignore */
-      }
-    return {
-      enabled: true,
-      lineColor: TOKENS.newsHigh,
-      showPast: true,
-      showFuture: true,
-      showHigh: true,
-      showMedium: false,
-      showLow: false,
-    } satisfies NewsOverlayConfig;
-  });
+  const userId = useAuthStore((s) => s.user?.id);
+  const [storedConfig, setStoredConfig] = useState<{
+    userId: string | undefined;
+    config: NewsOverlayConfig;
+  }>(() => ({ userId, config: readNewsOverlayConfig(userId) }));
+  const newsConfig =
+    storedConfig.userId === userId ? storedConfig.config : readNewsOverlayConfig(userId);
+  const setNewsConfig = useCallback<Dispatch<SetStateAction<NewsOverlayConfig>>>(
+    (update) => {
+      setStoredConfig((previous) => {
+        const current =
+          previous.userId === userId ? previous.config : readNewsOverlayConfig(userId);
+        const next =
+          typeof update === "function"
+            ? (update as (config: NewsOverlayConfig) => NewsOverlayConfig)(current)
+            : update;
+        return { userId, config: next };
+      });
+    },
+    [userId],
+  );
+  useEffect(() => {
+    if (storedConfig.userId !== userId) return;
+    userData.set(newsConfigStorageKey(userId), JSON.stringify(storedConfig.config));
+  }, [storedConfig, userId]);
   const [showNewsConfigDialog, setShowNewsConfigDialog] = useState(false);
   const [newsPopup, setNewsPopup] = useState<NewsPopupState | null>(null);
   const newsMarkersRef = useRef<HTMLDivElement[]>([]);
-
-  // Persist news config
-  useEffect(() => {
-    safeStorage.setItem("newsOverlayConfig", JSON.stringify(newsConfig));
-  }, [newsConfig]);
 
   // Past/future filtering needs a clock. Keep it in state on a one-minute
   // cadence rather than reading Date.now() inside the memo: render stays pure

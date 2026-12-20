@@ -313,6 +313,7 @@ export function useChartPreferences(): ChartPreferences {
   const [prefs, setPrefs] = useState<ChartPreferences>(() => getChartPreferencesFromStorage());
 
   useEffect(() => {
+    setPrefs(getChartPreferencesFromStorage());
     const refresh = () => setPrefs(getChartPreferencesFromStorage());
     window.addEventListener("storage", refresh);
     window.addEventListener(CHART_PREFS_UPDATED_EVENT, refresh);
