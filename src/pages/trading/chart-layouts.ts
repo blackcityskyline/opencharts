@@ -304,6 +304,11 @@ export function fr(values: number[]): string {
 
 export const LAYOUTS_KEY = "oc_chart_layouts";
 
+/** Device cache key for a user's layouts; anonymous/demo uses the legacy key. */
+export function layoutsStorageKey(userId?: string | null): string {
+  return userId ? `${LAYOUTS_KEY}:${userId}` : LAYOUTS_KEY;
+}
+
 export interface StoredLayouts {
   active: string;
   layouts: ChartLayout[];

@@ -12,7 +12,7 @@ import { settingsSync } from "../../lib/settings-sync.ts";
 import { registerCommand, unregisterCommand } from "../../lib/commands.ts";
 import { safeStorage } from "../../lib/safe-storage.ts";
 import { useCandles } from "../../services/queries.ts";
-import { useTradingStore } from "../../services/store.tsx";
+import { useAuthStore, useTradingStore } from "../../services/store.tsx";
 import { broadcastCrosshair, broadcastRange, type SyncChart } from "./chart-sync.ts";
 import { ChartPanel, type ChartPanelProps } from "./ChartPanel.tsx";
 import {
@@ -21,6 +21,7 @@ import {
   fr,
   gutters,
   LAYOUTS_KEY,
+  layoutsStorageKey,
   makeLayout,
   parseLayouts,
   renameLayout,
@@ -52,15 +53,15 @@ import { getPipDigits } from "./utils.ts";
 
 const DEFAULT_LAYOUT = "default";
 
-function loadLayouts(base: ChartPanelProps): StoredLayouts {
-  // 69.5: the legacy key is the synchronous cache — the settings bootstrap
-  // writes the server's document back into it before the grid mounts, and a
+function loadLayouts(base: ChartPanelProps, userId?: string): StoredLayouts {
+  // 69.5: the scoped local key is the synchronous cache — the settings
+  // bootstrap writes the server's document back before the grid mounts, and a
   // stale in-memory cache must never shadow a newer local write. The sync
-  // cache stands in only when the legacy key has nothing.
+  // cache stands in only when the local cache has nothing.
+  const local = parseLayouts(safeStorage.getItem(layoutsStorageKey(userId)));
+  if (local) return local;
   const synced = settingsSync.cached("layouts")?.doc;
-  const parsed =
-    parseLayouts(safeStorage.getItem(LAYOUTS_KEY)) ??
-    parseLayouts(synced !== undefined ? JSON.stringify(synced) : null);
+  const parsed = parseLayouts(synced !== undefined ? JSON.stringify(synced) : null);
   if (parsed) return parsed;
   return {
     active: DEFAULT_LAYOUT,
@@ -523,7 +524,37 @@ function viewOf(layout: ChartLayout, symbol: string, timeframe: Timeframe): Char
 }
 
 export function ChartGrid(props: ChartPanelProps) {
-  const [store, setStore] = useState<StoredLayouts>(() => loadLayouts(props));
+  const userId = useAuthStore((state) => state.user?.id);
+  const userIdRef = useRef(userId);
+  userIdRef.current = userId;
+  const propsRef = useRef(props);
+  propsRef.current = props;
+  const [scopedStore, setScopedStore] = useState<{
+    userId: string | undefined;
+    store: StoredLayouts;
+  }>(() => ({ userId, store: loadLayouts(props, userId) }));
+  const store =
+    scopedStore.userId === userId ? scopedStore.store : loadLayouts(props, userId);
+  const setStore = useCallback(
+    (update: StoredLayouts | ((prev: StoredLayouts) => StoredLayouts)): void => {
+      setScopedStore((previous) => {
+        const currentUser = userIdRef.current;
+        const base =
+          previous.userId === currentUser
+            ? previous.store
+            : loadLayouts(propsRef.current, currentUser);
+        const next = typeof update === "function" ? update(base) : update;
+        return { userId: currentUser, store: next };
+      });
+    },
+    [],
+  );
+  // Switching users reloads that user's layouts and makes their document the
+  // one the save effects persist next.
+  useEffect(() => {
+    if (scopedStore.userId === userId) return;
+    setScopedStore({ userId, store: loadLayouts(propsRef.current, userId) });
+  }, [scopedStore.userId, userId]);
   const stored = store.layouts.find((entry) => entry.name === store.active) ?? store.layouts[0]!;
   const { selectedSymbol, timeframe } = props;
   const layout = useMemo(
@@ -540,12 +571,13 @@ export function ChartGrid(props: ChartPanelProps) {
   // pointer is down, and the layout is persisted when the drag ends.
   const draggingRef = useRef(false);
   useEffect(() => {
+    if (scopedStore.userId !== userId) return;
     if (!draggingRef.current) {
-      safeStorage.setItem(LAYOUTS_KEY, serializeLayouts(store));
+      safeStorage.setItem(layoutsStorageKey(userId), serializeLayouts(store));
       // 69.5: the same change syncs to the account (debounced inside).
       settingsSync.save("layouts", store);
     }
-  }, [store]);
+  }, [store, userId, scopedStore.userId]);
   const onDragStart = useCallback(() => {
     draggingRef.current = true;
   }, []);
@@ -563,7 +595,7 @@ export function ChartGrid(props: ChartPanelProps) {
           JSON.stringify(prev) === JSON.stringify(remote) ? prev : remote,
         );
       }),
-    [],
+    [setStore],
   );
 
   const storeRef = useRef(store);
@@ -577,7 +609,8 @@ export function ChartGrid(props: ChartPanelProps) {
   // dragged one.
   const onDragEnd = useCallback(() => {
     draggingRef.current = false;
-    safeStorage.setItem(LAYOUTS_KEY, serializeLayouts(storeRef.current));
+    const currentUser = userIdRef.current;
+    safeStorage.setItem(layoutsStorageKey(currentUser), serializeLayouts(storeRef.current));
     // The save effect skipped every frame while the drag was live, and no
     // store change follows pointer-up: the account learns the layout here
     // (69.8), or the next start's bootstrap would put the old one back.
