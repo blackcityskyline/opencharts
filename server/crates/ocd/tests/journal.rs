@@ -266,6 +266,7 @@ async fn each_filter_narrows_the_list() {
         ("group=prop", 4),
         ("from=2000&to=3000", 2),
         ("starred=true", 1),
+        ("starred=false", 4),
     ] {
         let body = list(&state, &session, query).await;
         assert_eq!(body["total"], total, "query `{query}`: {body}");

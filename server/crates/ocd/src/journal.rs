@@ -1619,6 +1619,54 @@ mod view_state_tests {
     }
 
     #[tokio::test]
+    async fn manual_trades_refuse_non_finite_numbers_and_roll_back() {
+        let service = service().await;
+        let fill = |price: f64, lots: f64| Fill {
+            ts: 1_000,
+            kind: FillKind::Entry,
+            side: Side::Buy,
+            price,
+            lots,
+            gross: None,
+            commission: 0.0,
+            swap: 0.0,
+            costs_unknown: false,
+            entry_time_unknown: false,
+        };
+        let manual = |price: f64, lots: f64, tick: f64| ManualTrade {
+            account_id: None,
+            symbol: "EURUSD".to_owned(),
+            tick_size: tick,
+            tick_value: 10.0,
+            contract_size: 100_000.0,
+            fills: vec![fill(price, lots)],
+            initial_stop: None,
+            setup: None,
+            tags: Vec::new(),
+            user_id: None,
+        };
+        assert!(service.add_manual(&manual(f64::NAN, 1.0, 0.0001)).await.is_err());
+        assert!(service.add_manual(&manual(1.1, f64::INFINITY, 0.0001)).await.is_err());
+        assert!(service.add_manual(&manual(1.1, 1.0, f64::NAN)).await.is_err());
+        assert!(service.add_manual(&manual(-1.1, 1.0, 0.0001)).await.is_err());
+
+        // A failure while writing a fill leaves no half trade behind.
+        sqlx::query(
+            "CREATE TRIGGER fail_fill BEFORE INSERT ON trade_fills \
+             BEGIN SELECT RAISE(ABORT, 'boom'); END",
+        )
+        .execute(&service.pool)
+        .await
+        .expect("trigger");
+        assert!(service.add_manual(&manual(1.1, 1.0, 0.0001)).await.is_err());
+        let trades: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM trades")
+            .fetch_one(&service.pool)
+            .await
+            .expect("count");
+        assert_eq!(trades, 0, "the failed insert rolled back the trade row");
+    }
+
+    #[tokio::test]
     async fn a_state_over_256_kb_is_cut_and_flagged() {
         let service = service().await;
         let drawings: Vec<Value> = (0..4_000)

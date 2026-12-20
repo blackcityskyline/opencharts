@@ -1191,3 +1191,67 @@ async fn sweep_holdout_and_rerun_jobs_belong_to_the_caller() {
     std::env::remove_var("OCD_LAB_DIR");
     let _ = std::fs::remove_dir_all(&lab);
 }
+
+#[tokio::test]
+async fn a_manual_trade_freezes_only_its_owners_chart_state() {
+    let pool = db::open_memory().await.unwrap();
+    let state = AppState::new(pool.clone(), "secret");
+    let owner_token = login(&state, "owner", "secret").await;
+    ocd::users::create_user(&pool, "second", "pw2")
+        .await
+        .expect("second user");
+    let put = call(
+        &state,
+        request(
+            Method::PUT,
+            "/api/kv/oc_drawings_EURUSD",
+            Some(json!({ "value": format!("[{{\"id\":\"{MARKER}\"}}]") })),
+            Some(&owner_token),
+        ),
+    )
+    .await;
+    assert_eq!(put.status(), StatusCode::OK, "{}", text(put).await);
+    let second_token = login(&state, "second", "pw2").await;
+    let created = call(
+        &state,
+        request(
+            Method::POST,
+            "/api/journal/trades",
+            Some(json!({
+                "symbol": "EURUSD",
+                "tickSize": 0.0001,
+                "tickValue": 10.0,
+                "contractSize": 100000.0,
+                "fills": [{
+                    "ts": 1000, "kind": "entry", "side": "buy",
+                    "price": 1.1, "lots": 1.0, "commission": 0.0
+                }],
+            })),
+            Some(&second_token),
+        ),
+    )
+    .await;
+    let status = created.status();
+    let body = text(created).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let created: Value = serde_json::from_str(&body).expect("json");
+    let id = created["trade"]["id"]
+        .as_str()
+        .or_else(|| created["id"].as_str())
+        .expect("trade id");
+    let detail = call(
+        &state,
+        request(
+            Method::GET,
+            &format!("/api/journal/trades/{id}"),
+            None,
+            Some(&second_token),
+        ),
+    )
+    .await;
+    let detail = text(detail).await;
+    assert!(
+        !detail.contains(MARKER),
+        "the second user's frozen chart state leaked the owner's drawings: {detail}"
+    );
+}
