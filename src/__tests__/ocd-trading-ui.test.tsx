@@ -570,6 +570,18 @@ describe("the cTrader account form (50.2)", () => {
 });
 
 describe("the settings dialog stays reachable", () => {
+  it("names the plaintext gateway network setting and wss", async () => {
+    installServer();
+    const user = userEvent.setup();
+    render(<TradingGuard baseUrl="http://ocd.test" />);
+
+    await screen.findByRole("button", { name: "Trading locked" });
+    await user.click(screen.getByRole("button", { name: "Trading settings" }));
+    expect(
+      await screen.findByText(/OCD_GATEWAY_PLAIN_NETS.*OCD_OPEN_NETS.*wss:\/\/ needs neither/),
+    ).toBeTruthy();
+  });
+
   it("opens from the header and closes again", async () => {
     installServer();
     const user = userEvent.setup();

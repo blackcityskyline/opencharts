@@ -800,6 +800,22 @@ fn request(method: Method, uri: &str, body: Option<Value>, cookie: Option<&str>)
     request
 }
 
+fn request_as_peer(
+    peer: &str,
+    method: Method,
+    uri: &str,
+    body: Option<Value>,
+    cookie: Option<&str>,
+) -> Request<Body> {
+    let mut request = request(method, uri, body, cookie);
+    request.extensions_mut().insert(ConnectInfo(
+        format!("{peer}:40000")
+            .parse::<SocketAddr>()
+            .expect("peer address"),
+    ));
+    request
+}
+
 async fn call(state: &AppState, request: Request<Body>) -> Response {
     app(state.clone()).oneshot(request).await.expect("router")
 }
@@ -2352,12 +2368,51 @@ async fn gateway_ws_url_requires_loopback_or_owner_private_network_and_no_embedd
         );
     }
 
-    let allowed_pool = db::open_memory().await.expect("db");
-    let allowed_store = Arc::new(SecretStore::for_tests([14_u8; 32], allowed_pool.clone()));
     let cidr = format!("{}.{}.{}.{}/16", 172, 25, 0, 0);
-    let allowed = AppState::new(allowed_pool, "secret")
-        .with_secrets(Some(allowed_store))
-        .with_open_nets(cidr);
+    let open_pool = db::open_memory().await.expect("db");
+    let open_store = Arc::new(SecretStore::for_tests([14_u8; 32], open_pool.clone()));
+    let open_only = AppState::new(open_pool, "secret")
+        .with_secrets(Some(open_store))
+        .with_open_nets(cidr.clone());
+    let session = login(&open_only).await;
+    let cookie = format!("ocd_session={session}");
+    let created = call(
+        &open_only,
+        request(
+            Method::POST,
+            "/api/accounts",
+            Some(json!({
+                "label": "MT5 open-nets-only url",
+                "platform": "mt5",
+                "mode": "demo",
+                "tradingEnabled": true,
+                "credential": {
+                    "url": format!("ws://{private}:5000"),
+                    "token": "gw-token",
+                    "account": "gw-1"
+                }
+            })),
+            Some(&cookie),
+        ),
+    )
+    .await;
+    let status = created.status();
+    let body_text = text(created).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "OCD_OPEN_NETS must not allow a plaintext gateway: {body_text}"
+    );
+    assert!(
+        body_text.contains("insecure_gateway_url"),
+        "expected insecure_gateway_url: {body_text}"
+    );
+
+    let allowed_pool = db::open_memory().await.expect("db");
+    let allowed_store = Arc::new(SecretStore::for_tests([15_u8; 32], allowed_pool.clone()));
+    std::env::set_var("OCD_GATEWAY_PLAIN_NETS", &cidr);
+    let allowed = AppState::new(allowed_pool, "secret").with_secrets(Some(allowed_store));
+    std::env::remove_var("OCD_GATEWAY_PLAIN_NETS");
     let session = login(&allowed).await;
     let cookie = format!("ocd_session={session}");
     let created = call(
@@ -2366,7 +2421,7 @@ async fn gateway_ws_url_requires_loopback_or_owner_private_network_and_no_embedd
             Method::POST,
             "/api/accounts",
             Some(json!({
-                "label": "MT5 private url",
+                "label": "MT5 plain gateway url",
                 "platform": "mt5",
                 "mode": "demo",
                 "tradingEnabled": true,
@@ -2385,7 +2440,51 @@ async fn gateway_ws_url_requires_loopback_or_owner_private_network_and_no_embedd
     assert_eq!(
         status,
         StatusCode::OK,
-        "a configured private network is allowed: {body_text}"
+        "OCD_GATEWAY_PLAIN_NETS allows the plaintext gateway: {body_text}"
+    );
+
+    let client = call(
+        &allowed,
+        request_as_peer(&private, Method::GET, "/api/me", None, None),
+    )
+    .await;
+    assert_eq!(
+        client.status(),
+        StatusCode::UNAUTHORIZED,
+        "a client on OCD_GATEWAY_PLAIN_NETS still needs a cookie"
+    );
+
+    let loopback_pool = db::open_memory().await.expect("db");
+    let loopback_store = Arc::new(SecretStore::for_tests([16_u8; 32], loopback_pool.clone()));
+    let loopback = AppState::new(loopback_pool, "secret").with_secrets(Some(loopback_store));
+    let session = login(&loopback).await;
+    let cookie = format!("ocd_session={session}");
+    let created = call(
+        &loopback,
+        request(
+            Method::POST,
+            "/api/accounts",
+            Some(json!({
+                "label": "MT5 loopback url",
+                "platform": "mt5",
+                "mode": "demo",
+                "tradingEnabled": true,
+                "credential": {
+                    "url": "ws://127.0.0.1:5000",
+                    "token": "gw-token",
+                    "account": "gw-1"
+                }
+            })),
+            Some(&cookie),
+        ),
+    )
+    .await;
+    let status = created.status();
+    let body_text = text(created).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "loopback stays allowed without either network setting: {body_text}"
     );
 }
 
