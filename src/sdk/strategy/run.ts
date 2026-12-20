@@ -585,7 +585,8 @@ export class PaperPort implements StrategyExecutionPort {
       if (position.stop !== undefined) {
         const hit = long ? step.low <= position.stop : step.high >= position.stop;
         if (hit) {
-          events.push(this.closePosition(position, position.lots, position.stop, step.time, "stopHit"));
+          const fill = long ? Math.min(step.open, position.stop) : Math.max(step.open, position.stop);
+          events.push(this.closePosition(position, position.lots, fill, step.time, "stopHit"));
           continue;
         }
       }
