@@ -220,8 +220,10 @@ fn a_snapshot_goes_box_to_laptop_to_a_starting_server() {
         "{again:?}"
     );
     // A leftover WAL from the directory being replaced must not be replayed
-    // into the restored database.
+    // into the restored database, and unrelated stale files do not survive
+    // a forced restore either.
     fs::write(restored.join("ocd.sqlite-wal"), b"stale").expect("stale wal");
+    fs::write(restored.join("stale.txt"), b"old").expect("stale file");
     ocd_cli::restore::restore(&ocd_cli::restore::Options {
         snapshot: snapshot.clone(),
         to: restored.clone(),
@@ -234,6 +236,10 @@ fn a_snapshot_goes_box_to_laptop_to_a_starting_server() {
     assert!(
         !restored.join("ocd.sqlite-wal").exists(),
         "a stale wal is removed, not replayed"
+    );
+    assert!(
+        !restored.join("stale.txt").exists(),
+        "a forced restore replaces the destination instead of mixing old files in"
     );
 
     // A damaged attachment in the store fails `verify`, so the CLI's
@@ -289,4 +295,143 @@ fn verify_refuses_an_edited_database() {
             .contains("does not match its manifest hash"),
         "{error}"
     );
+}
+
+
+fn sealed(path: &Path) {
+    let blob = ocd_cli::key::seal(PASSPHRASE, &[3_u8; 32]).expect("seal");
+    fs::write(path, blob).expect("key");
+}
+
+fn hash_of(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn sha256_tarball() -> bool {
+    std::process::Command::new("tar")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+/// Every source is checked before the destination is touched: a corrupt second
+/// database must not leave the first one copied into a fresh directory.
+#[test]
+fn restore_verifies_every_source_before_writing_the_destination() {
+    let _guard = ENV.lock().expect("env lock");
+    let root = temp("preflight");
+    let snapshot = root.join("snapshot");
+    fs::create_dir_all(&snapshot).expect("snapshot");
+    let one = b"first database bytes";
+    let two = b"second database bytes";
+    fs::write(snapshot.join("one.sqlite"), one).expect("one");
+    fs::write(snapshot.join("two.sqlite"), two).expect("two");
+    let manifest = serde_json::json!({
+        "createdAt": "2026-12-11T00-00-00Z",
+        "schemaVersion": 30,
+        "ocdVersion": "0.1.0",
+        "withArchive": false,
+        "bytes": (one.len() + two.len()) as u64,
+        "files": [
+            {"name": "one.sqlite", "bytes": one.len() as u64, "sha256": hash_of(one)},
+            {"name": "two.sqlite", "bytes": two.len() as u64, "sha256": "0".repeat(64)}
+        ]
+    });
+    fs::write(snapshot.join("manifest.json"), manifest.to_string()).expect("manifest");
+    let key_file = root.join("master.key.enc");
+    sealed(&key_file);
+    let store = root.join("store");
+    fs::create_dir_all(&store).expect("store");
+    let to = root.join("restored");
+
+    let error = ocd_cli::restore::restore(&ocd_cli::restore::Options {
+        snapshot,
+        to: to.clone(),
+        store,
+        key_file,
+        passphrase: Some(PASSPHRASE.to_owned()),
+        force: false,
+    })
+    .expect_err("a corrupt database must fail before writing");
+    assert!(error.to_string().contains("does not match its manifest hash"), "{error}");
+    let written = fs::read_dir(&to)
+        .map(|mut entries| entries.next().is_some())
+        .unwrap_or(false);
+    assert!(!written, "a failed preflight wrote into the destination");
+}
+
+/// `restore` verifies the lab archive hash too, before calling `tar`.
+#[test]
+fn restore_rejects_a_lab_archive_that_no_longer_matches_its_hash() {
+    let _guard = ENV.lock().expect("env lock");
+    if !sha256_tarball() {
+        return;
+    }
+    let root = temp("lab-hash");
+    let snapshot = root.join("snapshot");
+    fs::create_dir_all(&snapshot).expect("snapshot");
+    let db = root.join("source.sqlite");
+    let pools = run(ocd::db::open(&db)).expect("db");
+    let snapshot_db = snapshot.join("ocd.sqlite");
+    run(async {
+        sqlx::query("VACUUM INTO ?")
+            .bind(snapshot_db.to_str().expect("utf8"))
+            .execute(&pools.write)
+            .await
+            .expect("vacuum");
+        pools.read.close().await;
+        pools.write.close().await;
+    });
+    let db_bytes = fs::read(&snapshot_db).expect("db bytes");
+    let lab = root.join("boxlab");
+    fs::create_dir_all(lab.join("lab/strategies")).expect("lab");
+    fs::write(lab.join("lab/strategies/a.js"), b"strategy({});").expect("lab file");
+    let archive = snapshot.join("lab.tar");
+    let status = std::process::Command::new("tar")
+        .arg("-cf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(&lab)
+        .arg("lab")
+        .status()
+        .expect("tar");
+    assert!(status.success());
+    let manifest = serde_json::json!({
+        "createdAt": "2026-12-11T00-00-00Z",
+        "schemaVersion": 30,
+        "ocdVersion": "0.1.0",
+        "withArchive": false,
+        "bytes": (db_bytes.len() + 1) as u64,
+        "files": [
+            {"name": "ocd.sqlite", "bytes": db_bytes.len() as u64, "sha256": hash_of(&db_bytes)}
+        ],
+        "lab": [
+            {"name": "lab.tar", "bytes": 1, "sha256": "0".repeat(64)}
+        ]
+    });
+    fs::write(snapshot.join("manifest.json"), manifest.to_string()).expect("manifest");
+    let key_file = root.join("master.key.enc");
+    sealed(&key_file);
+    let store = root.join("store");
+    fs::create_dir_all(&store).expect("store");
+    let to = root.join("restored");
+
+    let error = ocd_cli::restore::restore(&ocd_cli::restore::Options {
+        snapshot,
+        to: to.clone(),
+        store,
+        key_file,
+        passphrase: Some(PASSPHRASE.to_owned()),
+        force: false,
+    })
+    .expect_err("a lab archive with the wrong hash must not be extracted");
+    assert!(error.to_string().contains("lab.tar"), "{error}");
+    let written = fs::read_dir(&to)
+        .map(|mut entries| entries.next().is_some())
+        .unwrap_or(false);
+    assert!(!written, "the lab archive was extracted before verification");
 }

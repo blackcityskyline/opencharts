@@ -318,3 +318,47 @@ fn a_manifest_that_points_outside_the_backup_dir_is_refused() {
         assert!(!root.join("laptop/2026-12-11T00-00-00Z").exists());
     }
 }
+
+
+/// The manifest is the completion mark: it must not appear until the key is
+/// safely sealed beside it.
+#[test]
+fn a_pull_does_not_mark_a_snapshot_complete_before_the_key_is_sealed() {
+    let _serial = serial();
+    let root = temp("key-order");
+    let boxed = prepare(&root, false);
+    fs::remove_file(root.join("master.key")).expect("remove key so the fetch fails");
+    let (ssh, ocd) = fake(&boxed, "2026-12-11T00-00-00Z");
+    let options = options(&boxed, ssh, ocd);
+    backup::pull(&options).expect_err("the key fetch failed");
+    let snapshot = options.local.join("2026-12-11T00-00-00Z");
+    assert!(
+        !snapshot.join("manifest.json").exists(),
+        "a snapshot without its key is not complete"
+    );
+    assert!(!options.key_file.exists());
+}
+
+/// A symlink left at a `.partial` name must not redirect the pull into an
+/// unrelated file.
+#[test]
+fn a_pull_does_not_follow_a_symlink_at_a_partial_name() {
+    let _serial = serial();
+    let root = temp("partial-symlink");
+    let boxed = prepare(&root, false);
+    let (ssh, ocd) = fake(&boxed, "2026-12-11T00-00-00Z");
+    let options = options(&boxed, ssh, ocd);
+    let snapshot = options.local.join("2026-12-11T00-00-00Z");
+    fs::create_dir_all(&snapshot).expect("snapshot dir");
+    let victim = root.join("victim");
+    fs::write(&victim, b"untouched").expect("victim");
+    std::os::unix::fs::symlink(&victim, snapshot.join("ocd.sqlite.partial")).expect("symlink");
+
+    backup::pull(&options).expect("pull");
+    assert_eq!(fs::read(&victim).expect("victim"), b"untouched");
+    assert!(!fs::symlink_metadata(snapshot.join("ocd.sqlite")).expect("db").is_symlink());
+    assert_eq!(
+        fs::read(snapshot.join("ocd.sqlite")).expect("db"),
+        b"a database snapshot"
+    );
+}

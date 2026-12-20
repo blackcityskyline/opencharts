@@ -513,3 +513,76 @@ fn day_and_week(name: &str) -> (String, String) {
         .unwrap_or_else(|_| day.clone());
     (day, week)
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn valid_stamp_is_exact_and_accepts_a_second_suffix() {
+        assert!(valid_stamp("2026-12-11T00-00-00Z"));
+        assert!(valid_stamp("2026-12-11T00-00-00Z-2"));
+        for bad in [
+            "2026-12-11T00-00-00Z-1",
+            "2026-12-11T00-00-00Z-0",
+            "2026-12-11T00-00-00Z-02",
+            "2026-12-11T00-00-00Z-x",
+            "2026-12-11T00-00-00-00-00Z",
+            "2026-13-11T00-00-00Z",
+            "../2026-12-11T00-00-00Z",
+        ] {
+            assert!(!valid_stamp(bad), "{bad} was accepted");
+        }
+    }
+
+    #[test]
+    fn retention_ignores_foreign_and_incomplete_directories() {
+        let root = std::env::temp_dir().join(format!("ocd-retention-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("root");
+        let manifest = |created: &str| {
+            format!(
+                r#"{{"createdAt":"{created}","schemaVersion":30,"ocdVersion":"0.1.0","withArchive":false,"bytes":1,"files":[]}}"#
+            )
+        };
+        let good = root.join("2026-01-01T00-00-00Z");
+        fs::create_dir_all(&good).expect("good");
+        fs::write(good.join("manifest.json"), manifest("2026-01-01T00-00-00Z")).expect("manifest");
+        let foreign = root.join("not-a-stamp");
+        fs::create_dir_all(&foreign).expect("foreign");
+        fs::write(foreign.join("manifest.json"), manifest("2026-01-01T00-00-00Z"))
+            .expect("manifest");
+        let broken = root.join("2026-01-02T00-00-00Z");
+        fs::create_dir_all(&broken).expect("broken");
+        fs::write(broken.join("manifest.json"), "{}").expect("manifest");
+        let mismatched = root.join("2026-01-03T00-00-00Z");
+        fs::create_dir_all(&mismatched).expect("mismatched");
+        fs::write(mismatched.join("manifest.json"), manifest("2026-01-04T00-00-00Z"))
+            .expect("manifest");
+
+        let (kept, removed) = retention(&root).expect("retention");
+        assert_eq!(kept, vec!["2026-01-01T00-00-00Z".to_owned()]);
+        assert!(removed.is_empty(), "{removed:?}");
+        for path in [&foreign, &broken, &mismatched] {
+            assert!(path.is_dir(), "{} was touched", path.display());
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn write_private_does_not_follow_a_partial_symlink() {
+        let root = std::env::temp_dir().join(format!("ocd-keywrite-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("root");
+        let victim = root.join("victim");
+        fs::write(&victim, b"untouched").expect("victim");
+        let key = root.join("master.key");
+        std::os::unix::fs::symlink(&victim, root.join("master.key.partial")).expect("symlink");
+        write_private(&key, b"secret").expect("write");
+        assert_eq!(fs::read(&victim).expect("victim"), b"untouched");
+        assert!(!fs::symlink_metadata(&key).expect("key").is_symlink());
+        assert_eq!(fs::read(&key).expect("key"), b"secret");
+        let _ = fs::remove_dir_all(&root);
+    }
+}

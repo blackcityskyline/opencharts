@@ -136,3 +136,68 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
         .expect("a runtime")
         .block_on(future)
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+    };
+
+    fn serve(response: Vec<u8>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("addr");
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut request = [0_u8; 4096];
+            let _ = stream.read(&mut request);
+            let _ = stream.write_all(&response);
+            let _ = stream.flush();
+        });
+        format!("http://{address}")
+    }
+
+    fn answer(status: &str, body: &str) -> Vec<u8> {
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn an_empty_error_reply_is_an_error_not_a_notification() {
+        let url = serve(answer("500 Internal Server Error", ""));
+        let client = Client::new(&url, "token");
+        let error = block_on(client.rpc(&json!({ "jsonrpc": "2.0", "id": 1 })))
+            .expect_err("an empty 500 must not look like a notification");
+        assert!(error.contains("500"), "{error}");
+    }
+
+    #[test]
+    fn a_tool_error_reply_is_an_error_not_a_result() {
+        let url = serve(answer(
+            "200 OK",
+            r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"boom"}],"isError":true}}"#,
+        ));
+        let client = Client::new(&url, "token");
+        let error = block_on(client.call("nope", json!({})))
+            .expect_err("isError must fail the command");
+        assert!(error.contains("boom"), "{error}");
+    }
+
+    #[test]
+    fn an_oversized_reply_is_refused() {
+        let body = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"result":{{"content":[{{"type":"text","text":"ok"}}],"pad":"{}"}}}}"#,
+            "x".repeat(9 * 1024 * 1024)
+        );
+        let url = serve(answer("200 OK", &body));
+        let client = Client::new(&url, "token");
+        let error = block_on(client.rpc(&json!({ "jsonrpc": "2.0", "id": 1 })))
+            .expect_err("a reply over the limit must be refused");
+        assert!(error.contains("large") || error.contains("limit"), "{error}");
+    }
+}
