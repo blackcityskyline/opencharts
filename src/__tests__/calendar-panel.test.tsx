@@ -173,6 +173,24 @@ describe("calendar store and view helpers", () => {
     await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
   });
 
+  it("clears old events when the query changes and the new read fails", async () => {
+    let fail = false;
+    const load = vi.fn(async () => {
+      if (fail) throw new Error("calendar down");
+      return EVENTS;
+    });
+    const store = new CalendarStore(load);
+    const query = { from: 1_796_800_000, to: 1_796_990_000, currencies: ["EUR", "USD"] };
+    store.setQuery(query);
+    await waitFor(() => expect(store.getSnapshot().events).toHaveLength(4));
+
+    fail = true;
+    store.setQuery({ ...query, to: 1_796_990_001, currencies: ["GBP"] });
+    await waitFor(() => expect(store.getSnapshot().error).toBe("calendar down"));
+    expect(store.getSnapshot().events).toEqual([]);
+    expect(store.getSnapshot().query?.currencies).toEqual(["GBP"]);
+  });
+
   it("finds the next high impact inside the currency filter", () => {
     const next = nextHighImpact(EVENTS, Math.floor(NOW / 1000), ["EUR", "USD"]);
     expect(next?.id).toBe("cpi");
