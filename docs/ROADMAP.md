@@ -3466,7 +3466,7 @@ This section measures it, changes the rules, then reviews the written code modul
   fails when a new one has no cleanup or no entry in an explicit "kept on purpose" list (the journal's `trades` stay by design).
   Red test first. — `fix(ocd): delete the rows of a deleted account`
 
-- [ ] **70.26** cTrader adapter findings of the planner's code review of `ctrader_broker.rs` (2026-12-19, verified in `main` 7869c33).
+- [x] **70.26** cTrader adapter findings of the planner's code review of `ctrader_broker.rs` (2026-12-19, verified in `main` 7869c33).
   (1) **Amend must not clear the other level:** `modify` sends only the fields in the patch to `AMEND_POSITION_SLTP` and
   `AMEND_ORDER`; the venue documents no "kept when omitted" rule for stop or take (only for the guaranteed-stop flag), and the
   usual behaviour of this message is that a level left out is removed, so moving the take could silently delete the stop. Always
@@ -3484,7 +3484,7 @@ This section measures it, changes the rules, then reviews the written code modul
   mark that trade's entry time as unknown instead of showing a zero hold time. Red test for each in its own commit; reviewer
   (read-only, not the author) on (1) and (2). — `fix(ocd): cTrader amend keeps both levels, deal window, write errors`
 
-- [ ] **70.27** Gateway adapter findings of the planner's code review of 72.3 (2026-12-19, verified in `main` 294a07c).
+- [x] **70.27** Gateway adapter findings of the planner's code review of 72.3 (2026-12-19, verified in `main` 294a07c).
   (1) **The gateway attests real or demo (must-fix before 72.4):** `hello` accounts carry only the accounting mode, so the live
   guard of `open_gateway` (`account.mode != "demo"`) trusts the owner's label alone; an MT5 account labelled demo that is real
   money would be writable. Add `environment` (`demo`, `live`, `contest`; required) to the hello account in
@@ -3501,6 +3501,15 @@ This section measures it, changes the rules, then reviews the written code modul
   hello sends the token; refuse `ws://` unless the host is loopback or in the private ranges of the owner's setting (ZeroTier
   included), name the error, and never accept a URL with credentials embedded in it. Red test for each in its own commit;
   reviewer (read-only, not the author) on (1) and (3). — `fix(ocd): gateway environment, filled lots, deals on reconnect, wss`
+
+- [ ] **70.28** The plaintext gateway networks are their own setting (found by the planner's review of 70.27 (4), 2026-12-20).
+  `validate_gateway_url` allows `ws://` to the hosts in `OCD_OPEN_NETS`, but that setting means "a client from these networks needs
+  no cookie" (`auth::nets_contain`, `ws.rs`, `lib.rs`): to use `ws://` over ZeroTier the owner would have to add the ZeroTier
+  network to it, and then every host on that network, the Windows gateway host included, is signed in to ocd without a login.
+  Add `OCD_GATEWAY_PLAIN_NETS` (empty by default, same CIDR syntax) used only by `validate_gateway_url`; `OCD_OPEN_NETS` is no
+  longer read there; the settings page of the account says which of the two is in force and that `wss://` needs neither. Tests:
+  a `ws://` host inside `OCD_OPEN_NETS` only is refused; inside `OCD_GATEWAY_PLAIN_NETS` it is accepted and the client of that
+  network still needs a cookie; loopback stays accepted. Red test first. — `fix(ocd): separate network setting for plaintext gateways`
 
 ## 71. Bug intake through GitHub issues (owner's decision, 2026-12-17)
 
