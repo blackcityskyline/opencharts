@@ -904,6 +904,13 @@ export function JournalTab({
   const [previews, setPreviews] = useState<Array<{ tf: string; url: string }> | null>(null);
   const [busy, setBusy] = useState(false);
 
+  useEffect(() => {
+    if (!previews) return;
+    return () => {
+      for (const shot of previews) URL.revokeObjectURL(shot.url);
+    };
+  }, [previews]);
+
   const problems = rows.map((row, index) => timeframeProblem(row, rows, index));
   const valid =
     rows.length >= 1 &&
@@ -957,13 +964,13 @@ export function JournalTab({
     setNotice(null);
     // The button runs the saved list, not the unsaved draft.
     const saved = readJournalSettings();
+    const shots: Array<{ tf: string; url: string }> = [];
     try {
       const [{ renderTradeImage }, { fetchCaptureCandles }] = await Promise.all([
         import("../../lib/trade-capture.ts"),
         import("../../ocd/captures.ts"),
       ]);
       const now = Math.floor(Date.now() / 1000);
-      const shots: Array<{ tf: string; url: string }> = [];
       for (const tf of saved.tfs) {
         const bars = await fetchCaptureCandles(baseUrl, symbol, tf, now, saved.window + 5);
         const last = bars[bars.length - 1];
@@ -983,6 +990,7 @@ export function JournalTab({
       }
       setPreviews(shots);
     } catch (error) {
+      for (const shot of shots) URL.revokeObjectURL(shot.url);
       setNotice(error instanceof Error ? error.message : String(error));
     } finally {
       setBusy(false);
@@ -990,7 +998,6 @@ export function JournalTab({
   };
 
   const closePreviews = () => {
-    for (const shot of previews ?? []) URL.revokeObjectURL(shot.url);
     setPreviews(null);
   };
 
