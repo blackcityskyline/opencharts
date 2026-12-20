@@ -78,15 +78,21 @@ impl JournalService {
     /// the chart type, the chart theme and the timezone. Read once from the kv
     /// store, so a later edit on the live chart cannot change the copy.
     pub async fn view_state(&self, symbol: &str) -> Value {
+        self.view_state_for(symbol, None).await
+    }
+
+    /// The same state for the owner of the trade being written; `None` keeps
+    /// the legacy owner-plus-unassigned scope.
+    async fn view_state_for(&self, symbol: &str, user_id: Option<i64>) -> Value {
         let drawings = self
-            .kv_json(&format!("oc_drawings_{symbol}"))
+            .kv_json(user_id, &format!("oc_drawings_{symbol}"))
             .await
             .unwrap_or_else(|| json!([]));
         let indicators = self
-            .kv_json("oc_indicators")
+            .kv_json(user_id, "oc_indicators")
             .await
             .unwrap_or_else(|| json!([]));
-        let prefs = self.chart_prefs().await;
+        let prefs = self.chart_prefs(user_id).await;
         let text = |key: &str| prefs.get(key).and_then(Value::as_str).map(str::to_owned);
         let mut state = json!({
             "symbol": symbol,
@@ -103,8 +109,8 @@ impl JournalService {
         state
     }
 
-    async fn kv_json(&self, key: &str) -> Option<Value> {
-        let raw = crate::kv::get_value(&self.pool, None, key)
+    async fn kv_json(&self, user_id: Option<i64>, key: &str) -> Option<Value> {
+        let raw = crate::kv::get_value(&self.pool, user_id, key)
             .await
             .ok()
             .flatten()?;
@@ -112,8 +118,8 @@ impl JournalService {
     }
 
     /// `trader_prefs`: the chart preferences of 42.7, stored as JSON text.
-    async fn chart_prefs(&self) -> serde_json::Map<String, Value> {
-        crate::kv::get_value(&self.pool, None, "trader_prefs")
+    async fn chart_prefs(&self, user_id: Option<i64>) -> serde_json::Map<String, Value> {
+        crate::kv::get_value(&self.pool, user_id, "trader_prefs")
             .await
             .ok()
             .flatten()
@@ -122,8 +128,13 @@ impl JournalService {
     }
 
     /// Store the state once, at the trade's first write.
-    async fn freeze_view_state(&self, trade_id: &str, symbol: &str) -> Result<(), String> {
-        let state = self.view_state(symbol).await.to_string();
+    async fn freeze_view_state(
+        &self,
+        trade_id: &str,
+        symbol: &str,
+        user_id: Option<i64>,
+    ) -> Result<(), String> {
+        let state = self.view_state_for(symbol, user_id).await.to_string();
         sqlx::query("UPDATE trades SET view_state = ? WHERE id = ? AND view_state IS NULL")
             .bind(state)
             .bind(trade_id)
@@ -444,7 +455,7 @@ impl JournalService {
             .await?
             .ok_or_else(|| "the trade row vanished after insert".to_owned())?;
         // 42.7: frozen at entry; a failure here must not lose the trade.
-        if let Err(error) = self.freeze_view_state(&row.id, symbol).await {
+        if let Err(error) = self.freeze_view_state(&row.id, symbol, user_id).await {
             tracing::warn!(%error, "view state capture");
         }
         self.notify_capture(&row.id, "entry").await;
@@ -651,8 +662,30 @@ impl JournalService {
         if input.symbol.trim().is_empty() {
             return Err("a trade needs a symbol".to_owned());
         }
-        if spec.tick_size <= 0.0 || spec.tick_value <= 0.0 {
-            return Err("the symbol needs a positive tick size and tick value".to_owned());
+        if !spec.tick_size.is_finite()
+            || !spec.tick_value.is_finite()
+            || !spec.contract_size.is_finite()
+            || spec.tick_size <= 0.0
+            || spec.tick_value <= 0.0
+            || spec.contract_size <= 0.0
+        {
+            return Err("the symbol needs a positive finite tick size, tick value and contract size".to_owned());
+        }
+        if input.initial_stop.is_some_and(|stop| !stop.is_finite() || stop <= 0.0) {
+            return Err("the initial stop must be a positive finite price".to_owned());
+        }
+        for fill in &input.fills {
+            let finite = |value: f64| value.is_finite();
+            if !finite(fill.price)
+                || fill.price <= 0.0
+                || !finite(fill.lots)
+                || fill.lots <= 0.0
+                || !finite(fill.commission)
+                || !finite(fill.swap)
+                || fill.gross.is_some_and(|gross| !finite(gross))
+            {
+                return Err("every fill needs a positive finite price and lots and finite costs".to_owned());
+            }
         }
         let built = build_trade(&input.fills, &spec, input.initial_stop)?;
         let id: String = sqlx::query_scalar("SELECT lower(hex(randomblob(16)))")
@@ -669,6 +702,11 @@ impl JournalService {
                 None => crate::users::resolve_owner_id(&self.pool).await,
             },
         };
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|error| error.to_string())?;
         sqlx::query(
             "INSERT INTO trades (id, account_id, external_ref, symbol, side, opened_at, \
              closed_at, status, tick_size, lots_total, entry_avg, exit_avg, initial_stop, \
@@ -708,7 +746,7 @@ impl JournalService {
         .bind(now)
         .bind(now)
         .bind(user_id)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(|error| error.to_string())?;
 
@@ -729,18 +767,19 @@ impl JournalService {
             .bind(fill.swap)
             .bind(i64::from(fill.entry_time_unknown))
             .bind(user_id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .map_err(|error| error.to_string())?;
         }
-        if let Err(error) = self.freeze_view_state(&id, &input.symbol).await {
+        self.set_tags_on(&mut tx, &id, &input.tags, user_id).await?;
+        tx.commit().await.map_err(|error| error.to_string())?;
+        if let Err(error) = self.freeze_view_state(&id, &input.symbol, user_id).await {
             tracing::warn!(%error, "view state capture");
         }
         self.notify_capture(&id, "entry").await;
         if built.closed_at.is_some() {
             self.notify_capture(&id, "exit").await;
         }
-        self.set_tags(&id, &input.tags).await?;
         if let Err(error) = self.refresh_trade(&id, None).await {
             tracing::warn!(%error, "trade context refresh");
         }
@@ -787,7 +826,12 @@ impl JournalService {
         let side: String = row.get(1);
         let opened_at: i64 = row.get(2);
         let closed_at: Option<i64> = row.get(3);
-        let tick: f64 = row.get::<String, _>(4).parse().unwrap_or(1e-5);
+        let tick: f64 = row
+            .get::<String, _>(4)
+            .parse()
+            .ok()
+            .filter(|tick: &f64| tick.is_finite() && *tick > 0.0)
+            .ok_or_else(|| "the trade has an invalid tick size".to_owned())?;
         let account_id: Option<String> = row.get(6);
         // A closed trade imported without a close time, or a trade whose entry
         // time is unknown, has no window to scan; MAE/MFE stay absent instead
@@ -886,9 +930,25 @@ impl JournalService {
 
     pub(crate) async fn set_tags(&self, trade_id: &str, names: &[String]) -> Result<(), String> {
         let user_id = self.trade_user(trade_id).await;
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|error| error.to_string())?;
+        self.set_tags_on(&mut tx, trade_id, names, user_id).await?;
+        tx.commit().await.map_err(|error| error.to_string())
+    }
+
+    async fn set_tags_on(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        trade_id: &str,
+        names: &[String],
+        user_id: Option<i64>,
+    ) -> Result<(), String> {
         sqlx::query("DELETE FROM trade_tags WHERE trade_id = ?")
             .bind(trade_id)
-            .execute(&self.pool)
+            .execute(&mut **tx)
             .await
             .map_err(|error| error.to_string())?;
         for name in names {
@@ -901,13 +961,13 @@ impl JournalService {
                     sqlx::query_scalar("SELECT id FROM tags WHERE name = ? AND user_id = ?")
                         .bind(name)
                         .bind(user_id)
-                        .fetch_optional(&self.pool)
+                        .fetch_optional(&mut **tx)
                         .await
                         .map_err(|error| error.to_string())?
                 }
                 None => sqlx::query_scalar("SELECT id FROM tags WHERE name = ?")
                     .bind(name)
-                    .fetch_optional(&self.pool)
+                    .fetch_optional(&mut **tx)
                     .await
                     .map_err(|error| error.to_string())?,
             };
@@ -915,7 +975,7 @@ impl JournalService {
                 Some(id) => id,
                 None => {
                     let id: String = sqlx::query_scalar("SELECT lower(hex(randomblob(16)))")
-                        .fetch_one(&self.pool)
+                        .fetch_one(&mut **tx)
                         .await
                         .map_err(|error| error.to_string())?;
                     sqlx::query(
@@ -924,16 +984,16 @@ impl JournalService {
                     .bind(&id)
                     .bind(name)
                     .bind(user_id)
-                        .execute(&self.pool)
-                        .await
-                        .map_err(|error| error.to_string())?;
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(|error| error.to_string())?;
                     id
                 }
             };
             sqlx::query("INSERT OR IGNORE INTO trade_tags (trade_id, tag_id) VALUES (?, ?)")
                 .bind(trade_id)
                 .bind(&tag_id)
-                .execute(&self.pool)
+                .execute(&mut **tx)
                 .await
                 .map_err(|error| error.to_string())?;
         }

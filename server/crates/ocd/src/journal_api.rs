@@ -229,8 +229,14 @@ async fn tags_of(pool: &SqlitePool, trade: &str) -> Result<Vec<TagView>, ApiErro
         .collect())
 }
 
-fn tick_size(row: &sqlx::sqlite::SqliteRow) -> f64 {
-    row.get::<String, _>("tick_size").parse().unwrap_or(1e-5)
+fn tick_size(row: &sqlx::sqlite::SqliteRow) -> Result<f64, ApiError> {
+    let raw: String = row.try_get("tick_size").map_err(ApiError::internal)?;
+    let value: f64 = raw
+        .parse()
+        .ok()
+        .filter(|value: &f64| value.is_finite() && *value > 0.0)
+        .ok_or_else(|| ApiError::internal("the trade has an invalid tick size"))?;
+    Ok(value)
 }
 
 async fn load(
@@ -256,7 +262,7 @@ async fn load(
     let Some(row) = row else {
         return Ok(None);
     };
-    let mut view = trade_view(&row, tick_size(&row));
+    let mut view = trade_view(&row, tick_size(&row)?);
     view.tags = tags_of(pool, id).await?;
     Ok(Some(view))
 }
@@ -410,8 +416,10 @@ pub(crate) fn where_of(query: &TradeQuery) -> Result<(String, Vec<String>), ApiE
         clauses.push("setup = ?".to_owned());
         binds.push(setup.clone());
     }
-    if query.starred == Some(true) {
-        clauses.push("starred = 1".to_owned());
+    match query.starred {
+        Some(true) => clauses.push("starred = 1".to_owned()),
+        Some(false) => clauses.push("starred = 0".to_owned()),
+        None => {}
     }
 
     let where_sql = if clauses.is_empty() {
@@ -468,7 +476,7 @@ pub async fn list_trades(
 
     let mut trades = Vec::with_capacity(rows.len());
     for row in rows {
-        let mut view = trade_view(&row, tick_size(&row));
+        let mut view = trade_view(&row, tick_size(&row)?);
         view.tags = tags_of(state.reader(), &view.id).await?;
         trades.push(view);
     }
@@ -491,14 +499,15 @@ pub async fn get_trade(
         return Err(not_found());
     };
     // The row's own tick size is what the fills were stored at.
-    let tick_size: f64 =
-        sqlx::query_scalar::<_, String>("SELECT tick_size FROM trades WHERE id = ?")
-            .bind(&id)
-            .fetch_one(&state.pool)
-            .await
-            .map_err(ApiError::internal)?
-            .parse()
-            .unwrap_or(1e-5);
+    let tick_size: f64 = sqlx::query_scalar::<_, String>("SELECT tick_size FROM trades WHERE id = ?")
+        .bind(&id)
+        .fetch_one(&state.pool)
+        .await
+        .map_err(ApiError::internal)?
+        .parse()
+        .ok()
+        .filter(|tick: &f64| tick.is_finite() && *tick > 0.0)
+        .ok_or_else(|| ApiError::internal("the trade has an invalid tick size"))?;
     let fills = sqlx::query(
         "SELECT ts, kind, side, price, lots, gross, commission, swap FROM trade_fills \
          WHERE trade_id = ? ORDER BY ts, id",
@@ -615,23 +624,41 @@ pub async fn stats(
         .map_err(ApiError::internal)?;
 
     // account id → timezone, for hour/month grouping.
-    let accounts: std::collections::HashMap<String, String> =
-        sqlx::query_as("SELECT id, timezone FROM accounts")
+    let accounts: std::collections::HashMap<String, String> = match query.user_id {
+        Some(user_id) => sqlx::query_as("SELECT id, timezone FROM accounts WHERE user_id = ?")
+            .bind(user_id)
             .fetch_all(state.reader())
             .await
             .map_err(ApiError::internal)?
             .into_iter()
-            .collect();
+            .collect(),
+        None => sqlx::query_as("SELECT id, timezone FROM accounts")
+            .fetch_all(state.reader())
+            .await
+            .map_err(ApiError::internal)?
+            .into_iter()
+            .collect(),
+    };
     let tags: std::collections::HashMap<String, Vec<String>> = if group_by == Some("tag") {
         let mut map: std::collections::HashMap<String, Vec<String>> =
             std::collections::HashMap::new();
-        for row in sqlx::query(
-            "SELECT tt.trade_id, t.name FROM trade_tags tt JOIN tags t ON t.id = tt.tag_id",
-        )
-        .fetch_all(state.reader())
-        .await
-        .map_err(ApiError::internal)?
-        {
+        let rows = match query.user_id {
+            Some(user_id) => sqlx::query(
+                "SELECT tt.trade_id, t.name FROM trade_tags tt JOIN tags t ON t.id = tt.tag_id \
+                 WHERE t.user_id = ?",
+            )
+            .bind(user_id)
+            .fetch_all(state.reader())
+            .await
+            .map_err(ApiError::internal)?,
+            None => sqlx::query(
+                "SELECT tt.trade_id, t.name FROM trade_tags tt JOIN tags t ON t.id = tt.tag_id",
+            )
+            .fetch_all(state.reader())
+            .await
+            .map_err(ApiError::internal)?,
+        };
+        for row in rows {
             map.entry(row.get::<String, _>(0))
                 .or_default()
                 .push(row.get::<String, _>(1));
@@ -951,41 +978,69 @@ pub async fn create_tag(
     if name.is_empty() {
         return Err(bad("a tag needs a name"));
     }
-    let existing: Option<TagView> =
-        sqlx::query("SELECT id, name, color FROM tags WHERE name = ? AND user_id = ?")
-            .bind(name)
-            .bind(user_id)
-            .fetch_optional(&state.pool)
-            .await
-            .map_err(ApiError::internal)?
-            .map(|row| TagView {
-                id: row.get(0),
-                name: row.get(1),
-                color: row.get(2),
-            });
-    if let Some(tag) = existing {
-        return Ok((StatusCode::OK, Json(tag)));
+    if name.chars().count() > 64 {
+        return Err(bad("a tag name is at most 64 characters"));
     }
-    let id: String = sqlx::query_scalar("SELECT lower(hex(randomblob(16)))")
-        .fetch_one(&state.pool)
+    let mut conn = state.pool.acquire().await.map_err(ApiError::internal)?;
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut *conn)
         .await
         .map_err(ApiError::internal)?;
-    sqlx::query("INSERT INTO tags (id, name, color, user_id) VALUES (?, ?, ?, ?)")
-        .bind(&id)
-        .bind(name)
-        .bind(&body.color)
-        .bind(user_id)
-        .execute(&state.pool)
-        .await
-        .map_err(ApiError::internal)?;
-    Ok((
-        StatusCode::CREATED,
-        Json(TagView {
-            id,
-            name: name.to_owned(),
-            color: body.color,
-        }),
-    ))
+    let outcome: Result<Option<(StatusCode, TagView)>, ApiError> = async {
+        let existing: Option<TagView> =
+            sqlx::query("SELECT id, name, color FROM tags WHERE name = ? AND user_id = ?")
+                .bind(name)
+                .bind(user_id)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(ApiError::internal)?
+                .map(|row| TagView {
+                    id: row.get(0),
+                    name: row.get(1),
+                    color: row.get(2),
+                });
+        if let Some(tag) = existing {
+            return Ok(Some((StatusCode::OK, tag)));
+        }
+        let id: String = sqlx::query_scalar("SELECT lower(hex(randomblob(16)))")
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(ApiError::internal)?;
+        sqlx::query("INSERT INTO tags (id, name, color, user_id) VALUES (?, ?, ?, ?)")
+            .bind(&id)
+            .bind(name)
+            .bind(&body.color)
+            .bind(user_id)
+            .execute(&mut *conn)
+            .await
+            .map_err(ApiError::internal)?;
+        Ok(Some((
+            StatusCode::CREATED,
+            TagView {
+                id,
+                name: name.to_owned(),
+                color: body.color.clone(),
+            },
+        )))
+    }
+    .await;
+    match outcome {
+        Ok(Some((status, tag))) => {
+            sqlx::query("COMMIT")
+                .execute(&mut *conn)
+                .await
+                .map_err(ApiError::internal)?;
+            Ok((status, Json(tag)))
+        }
+        Ok(None) => {
+            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+            Err(bad("could not create the tag"))
+        }
+        Err(error) => {
+            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+            Err(error)
+        }
+    }
 }
 
 /// `DELETE /api/journal/tags/:id`.
