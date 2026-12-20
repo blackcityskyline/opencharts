@@ -3,15 +3,34 @@ import { handleUiRequest, type UiDeps } from "../ocd/ui-bridge.ts";
 import type { DrawingLine } from "../pages/trading/constants.ts";
 
 function deps(overrides: Partial<UiDeps> = {}): UiDeps {
+  const drawings: Array<{
+    id: string;
+    type: string;
+    price: number;
+    origin: string | null;
+  }> = [];
   return {
-    state: () => ({ symbol: "EURUSD", timeframe: "1h" }),
+    state: () => ({ symbol: "EURUSD", timeframe: "1h", drawings }),
     setSymbol: vi.fn(),
     setTimeframe: vi.fn(),
     addIndicator: vi.fn(),
     removeIndicator: vi.fn(),
-    addDrawing: vi.fn(),
-    updateDrawing: vi.fn(),
-    removeDrawing: vi.fn(),
+    addDrawing: vi.fn((drawing: DrawingLine) => {
+      drawings.push({
+        id: drawing.id,
+        type: drawing.type,
+        price: drawing.price,
+        origin: drawing.origin ?? null,
+      });
+    }),
+    updateDrawing: vi.fn((id: string, patch: { price?: number; time?: number }) => {
+      const found = drawings.find((drawing) => drawing.id === id);
+      if (found && patch.price !== undefined) found.price = patch.price;
+    }),
+    removeDrawing: vi.fn((id: string) => {
+      const index = drawings.findIndex((drawing) => drawing.id === id);
+      if (index >= 0) drawings.splice(index, 1);
+    }),
     applyLayout: vi.fn(() => true),
     replay: vi.fn(),
     createAlert: vi.fn(),
@@ -85,6 +104,64 @@ describe("the tab's ui bridge (51.9)", () => {
       fake,
     );
     expect(fake.removeDrawing).toHaveBeenCalledWith(drawing.id, "agent:Claude");
+  });
+
+  it("refuses to move or remove the owner's or another agent's drawing", async () => {
+    const fake = deps({
+      state: () => ({
+        symbol: "EURUSD",
+        timeframe: "1h",
+        drawings: [
+          { id: "owner-1", type: "horizontal", price: 1.1, origin: null },
+          { id: "other-1", type: "horizontal", price: 1.2, origin: "agent:Other" },
+        ],
+      }),
+    });
+    await expect(
+      handleUiRequest(
+        {
+          op: "command",
+          command: "chart.drawing.move",
+          params: { id: "owner-1", price: 1.3, agent: "agent:Claude" },
+        },
+        fake,
+      ),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    await expect(
+      handleUiRequest(
+        {
+          op: "command",
+          command: "chart.drawing.remove",
+          params: { id: "other-1", agent: "agent:Claude" },
+        },
+        fake,
+      ),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    await expect(
+      handleUiRequest(
+        {
+          op: "command",
+          command: "chart.drawing.remove",
+          params: { id: "other-1" },
+        },
+        fake,
+      ),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    expect(fake.removeDrawing).not.toHaveBeenCalled();
+    expect(fake.updateDrawing).not.toHaveBeenCalled();
+  });
+
+  it("passes the agent identity through alert creation", async () => {
+    const fake = deps();
+    await handleUiRequest(
+      {
+        op: "command",
+        command: "chart.alert.create",
+        params: { price: 1.1, message: "up", agent: "agent:Claude" },
+      },
+      fake,
+    );
+    expect(fake.createAlert).toHaveBeenCalledWith(1.1, "up", "agent:Claude");
   });
 
   it("runs a money command through the registry and refuses the unknown", async () => {

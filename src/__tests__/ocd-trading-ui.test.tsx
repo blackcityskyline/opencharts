@@ -501,6 +501,41 @@ describe("the cTrader account form (50.2)", () => {
     await waitFor(() => expect(server.accounts).toHaveLength(0));
   });
 
+  it("deletes an abandoned test draft on unmount but keeps a saved account", async () => {
+    const server = installServer();
+    const user = userEvent.setup();
+    const view = render(<TradingGuard baseUrl="http://ocd.test" />);
+    await screen.findByRole("button", { name: "Trading locked" });
+    await user.click(screen.getByRole("button", { name: "Trading settings" }));
+    await user.click(screen.getByRole("button", { name: "Add account" }));
+    await user.type(screen.getByLabelText("Label"), "Draft");
+    await user.selectOptions(screen.getByLabelText("Platform"), "ctrader");
+    await user.type(screen.getByLabelText("Client ID"), "app-1");
+    await user.click(screen.getByRole("button", { name: "Test" }));
+    await screen.findByText(/2 accounts visible/);
+    expect(server.accounts).toHaveLength(1);
+
+    view.unmount();
+    await waitFor(() => expect(server.accounts).toHaveLength(0));
+
+    const second = render(<TradingGuard baseUrl="http://ocd.test" />);
+    await screen.findByRole("button", { name: "Trading locked" });
+    await user.click(screen.getByRole("button", { name: "Trading settings" }));
+    await user.click(screen.getByRole("button", { name: "Add account" }));
+    await user.type(screen.getByLabelText("Label"), "Saved");
+    await user.selectOptions(screen.getByLabelText("Platform"), "ctrader");
+    await user.type(screen.getByLabelText("Client ID"), "app-2");
+    await user.click(screen.getByRole("button", { name: "Test" }));
+    await screen.findByText(/2 accounts visible/);
+    await user.click(screen.getByRole("button", { name: "Save account" }));
+    await screen.findByText("Saved");
+    expect(server.accounts).toHaveLength(1);
+
+    second.unmount();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(server.accounts).toHaveLength(1);
+  });
+
   it("connects through cTrader instead of a pasted token", async () => {
     const server = installServer();
     const user = userEvent.setup();

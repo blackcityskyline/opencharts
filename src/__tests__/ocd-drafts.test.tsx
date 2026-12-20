@@ -89,6 +89,14 @@ function installServer() {
       server.unlocked = true;
       return json({ ok: true, idleSecs: 900 });
     }
+    if (url.endsWith("/api/trading/pin")) {
+      if (server.pinSet && body.currentPin !== server.pin) {
+        return json({ error: { message: "wrong current PIN" } }, 401);
+      }
+      server.pin = String(body.pin);
+      server.pinSet = true;
+      return json({ ok: true });
+    }
     if (url.endsWith("/api/trading/drafts") && method === "GET") {
       return json({ drafts: server.drafts });
     }
@@ -205,6 +213,26 @@ describe("agent drafts", () => {
     );
     expect(server.confirms).toEqual([]);
     toasts.stop();
+  });
+
+  it("asks to unlock with the PIN after setting the first one", async () => {
+    const server = installServer();
+    server.pinSet = false;
+    server.live = true;
+    server.drafts = [draft({ accountId: "live-1", accountLabel: "Live" })];
+    const user = await openDrafts();
+
+    await user.click(await screen.findByRole("button", { name: "Review" }));
+    await user.click(screen.getByRole("button", { name: "Confirm" }));
+
+    await user.type(await screen.findByLabelText("PIN"), "654321");
+    await user.click(screen.getByRole("button", { name: "Set PIN" }));
+
+    // The guard now knows a PIN exists: ask to unlock instead of setting it again.
+    await user.type(await screen.findByLabelText("PIN"), "654321");
+    await user.click(await screen.findByRole("button", { name: "Unlock" }));
+
+    await waitFor(() => expect(server.confirms).toEqual(["d1"]));
   });
 
   it("asks for the PIN before confirming on a live account", async () => {
