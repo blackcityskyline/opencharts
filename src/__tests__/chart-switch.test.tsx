@@ -21,6 +21,11 @@ const chart = vi.hoisted(() => ({
   series: [] as Array<{
     setData: ReturnType<typeof vi.fn>;
     update: ReturnType<typeof vi.fn>;
+    data: () => unknown[];
+  }>,
+  timeScales: [] as Array<{
+    rangeHandler?: (range: { from: number; to: number }) => void;
+    subscribeVisibleLogicalRangeChange: ReturnType<typeof vi.fn>;
   }>,
 }));
 
@@ -28,12 +33,23 @@ vi.mock("lightweight-charts", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
   const scale = () => ({ applyOptions: vi.fn(), width: () => 0, options: () => ({}) });
   const series = () => {
-    const created = { setData: vi.fn(), update: vi.fn() };
+    let bars: unknown[] = [];
+    const created = {
+      setData: vi.fn((next: unknown[]) => {
+        bars = next;
+      }),
+      update: vi.fn(),
+      data: () => bars,
+    };
     chart.series.push(created);
     return {
       ...created,
+      barsInLogicalRange: vi.fn(() => ({ barsBefore: 0, barsAfter: 0 })),
       applyOptions: vi.fn(),
       priceScale: scale,
+      priceToCoordinate: (price: number) => price * 100,
+      coordinateToPrice: (y: number) => y / 100,
+      priceFormatter: () => ({ format: (price: number) => price.toFixed(5) }),
       createPriceLine: vi.fn(() => ({})),
       removePriceLine: vi.fn(),
       attachPrimitive: vi.fn(),
@@ -54,6 +70,27 @@ vi.mock("lightweight-charts", async (importOriginal) => {
     moveTo: vi.fn(),
   });
   const createChart = () => {
+    const timeScale = {
+      applyOptions: vi.fn(),
+      width: () => 800,
+      fitContent: vi.fn(),
+      scrollToRealTime: vi.fn(),
+      scrollToPosition: vi.fn(),
+      setVisibleLogicalRange: vi.fn(),
+      getVisibleLogicalRange: () => null,
+      subscribeVisibleLogicalRangeChange: vi.fn((handler: (range: { from: number; to: number }) => void) => {
+        timeScale.rangeHandler = handler;
+      }),
+      subscribeVisibleTimeRangeChange: vi.fn(),
+      unsubscribeVisibleTimeRangeChange: vi.fn(),
+      getVisibleRange: () => null,
+      setVisibleRange: vi.fn(),
+      unsubscribeVisibleLogicalRangeChange: vi.fn(),
+      timeToCoordinate: () => null,
+      logicalToCoordinate: () => null,
+      coordinateToLogical: () => null,
+    };
+    chart.timeScales.push(timeScale as (typeof chart.timeScales)[number]);
     const target = {
       addSeries: vi.fn(series),
       addPane: vi.fn(pane),
@@ -71,24 +108,7 @@ vi.mock("lightweight-charts", async (importOriginal) => {
       unsubscribeCrosshairMove: vi.fn(),
       subscribeDblClick: vi.fn(),
       unsubscribeDblClick: vi.fn(),
-      timeScale: () => ({
-        applyOptions: vi.fn(),
-        width: () => 800,
-        fitContent: vi.fn(),
-        scrollToRealTime: vi.fn(),
-        scrollToPosition: vi.fn(),
-        setVisibleLogicalRange: vi.fn(),
-        getVisibleLogicalRange: () => null,
-        subscribeVisibleLogicalRangeChange: vi.fn(),
-        subscribeVisibleTimeRangeChange: vi.fn(),
-        unsubscribeVisibleTimeRangeChange: vi.fn(),
-        getVisibleRange: () => null,
-        setVisibleRange: vi.fn(),
-        unsubscribeVisibleLogicalRangeChange: vi.fn(),
-        timeToCoordinate: () => null,
-        logicalToCoordinate: () => null,
-        coordinateToLogical: () => null,
-      }),
+      timeScale: () => timeScale,
     };
     return new Proxy(target, {
       get: (object, property) =>
@@ -116,6 +136,11 @@ const hourCandles: Candle[] = [
 
 /** One resolve handle per requested timeframe. */
 const pending = new Map<string, (candles: Candle[]) => void>();
+/** Scroll-back history requests (`fromMs`/`toMs`), held until the test resolves them. */
+const pendingHistory: Array<{
+  timeframe: string;
+  resolve: (candles: Candle[]) => void;
+}> = [];
 
 function installAdapter(reads?: string[]) {
   const demo = createDemoAdapter();
@@ -138,7 +163,11 @@ function installAdapter(reads?: string[]) {
       supportedIntervals: ["1m", "5m", "1h"],
       getCandles: (request) =>
         new Promise<Candle[]>((resolve) => {
-          pending.set(request.timeframe, resolve);
+          if (request.fromMs != null || request.toMs != null) {
+            pendingHistory.push({ timeframe: request.timeframe, resolve });
+          } else {
+            pending.set(request.timeframe, resolve);
+          }
         }),
     },
   });
@@ -162,7 +191,9 @@ beforeEach(() => {
     dispatchEvent: () => false,
   }));
   chart.series.length = 0;
+  chart.timeScales.length = 0;
   pending.clear();
+  pendingHistory.length = 0;
   installAdapter();
 });
 
@@ -175,10 +206,12 @@ function Harness({
   timeframe,
   tick,
   limit,
+  pipDigits = 5,
 }: {
   timeframe: Timeframe;
   tick?: { bid: number; ask: number; timestamp: number };
   limit?: number;
+  pipDigits?: number;
 }) {
   const { data: candles = [] } = useCandles(SYMBOL, timeframe, limit);
   return (
@@ -193,7 +226,7 @@ function Harness({
       onAddDrawing={() => {}}
       positions={[]}
       orders={[]}
-      pipDigits={5}
+      pipDigits={pipDigits}
       tick={tick}
     />
   );
@@ -249,6 +282,75 @@ describe("a timeframe switch never shows the previous timeframe's bar", () => {
     pending.get("1h")!(hourCandles);
     await waitFor(() => expect(screen.getByText("240.00000")).toBeInTheDocument());
     expect(screen.getByText("200.00000")).toBeInTheDocument();
+  });
+
+  it("drops scroll-back bars fetched for the previous timeframe", async () => {
+    const { rerender, wrap } = renderHarness(<Harness timeframe="5m" />);
+    await waitFor(() => expect(pending.has("5m")).toBe(true));
+    pending.get("5m")!(fiveMinuteCandles);
+    await waitFor(() => expect(screen.getByText("110.00000")).toBeInTheDocument());
+
+    const scale = chart.timeScales.at(-1)!;
+    expect(scale.rangeHandler).toBeTypeOf("function");
+    act(() => scale.rangeHandler!({ from: 0, to: 5 }));
+    await waitFor(() => expect(pendingHistory.some((row) => row.timeframe === "5m")).toBe(true));
+
+    // Switch to 1h and paint its data while the 5m history request is in flight.
+    rerender(wrap(<Harness timeframe="1h" />));
+    await waitFor(() => expect(pending.has("1h")).toBe(true));
+    pending.get("1h")!(hourCandles);
+    await waitFor(() => expect(screen.getByText("240.00000")).toBeInTheDocument());
+
+    const stale: Candle = {
+      time: 1_699_990_000,
+      open: 55,
+      high: 55,
+      low: 55,
+      close: 55,
+      volume: 1,
+    };
+    pendingHistory.find((row) => row.timeframe === "5m")!.resolve([stale]);
+
+    // Let the state update settle; the stale bar must never reach the series.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    const mixed = chart.series.some((series) =>
+      series.setData.mock.calls.some(
+        ([bars]) =>
+          Array.isArray(bars) &&
+          bars.some((bar) => (bar as { open?: number }).open === stale.open),
+      ),
+    );
+    expect(mixed).toBe(false);
+  });
+
+  it("repaints the new candle series when the chart is recreated", async () => {
+    const { rerender, wrap } = renderHarness(<Harness timeframe="5m" pipDigits={5} />);
+    await waitFor(() => expect(pending.has("5m")).toBe(true));
+    pending.get("5m")!(fiveMinuteCandles);
+    await waitFor(() => expect(screen.getByText("110.00000")).toBeInTheDocument());
+
+    const scaleCount = chart.timeScales.length;
+    const seriesCount = chart.series.length;
+    // Precision changes rebuild the chart without changing the loaded view.
+    rerender(wrap(<Harness timeframe="5m" pipDigits={4} />));
+    await waitFor(() => expect(chart.timeScales.length).toBeGreaterThan(scaleCount));
+
+    const fresh = chart.series.slice(seriesCount);
+    expect(fresh.length).toBeGreaterThan(0);
+    await waitFor(() =>
+      expect(
+        fresh.some((series) =>
+          series.setData.mock.calls.some(
+            ([bars]) =>
+              Array.isArray(bars) &&
+              bars.length > 0 &&
+              "open" in (bars[0] as object),
+          ),
+        ),
+      ).toBe(true),
+    );
   });
 
   it("reads drawing defaults once, not on every tick", async () => {
