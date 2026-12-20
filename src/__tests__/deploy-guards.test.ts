@@ -78,6 +78,9 @@ describe("deploy guards (54.1)", () => {
       const guarded = text.match(/persist-credentials: false/g)?.length ?? 0;
       expect.soft(guarded, `${name} persists credentials`).toBeGreaterThanOrEqual(checkouts);
       expect.soft(text, `${name} persists credentials on purpose`).not.toContain("persist-credentials: true");
+      for (const match of text.matchAll(/uses:\s+([^@\s]+)@([^\s#]+)/g)) {
+        expect.soft(match[2], `${name} ${match[1]} must be pinned to a commit`).toMatch(/^[0-9a-f]{40}$/);
+      }
     }
     const ci = workflows["ci.yml"] as string;
     expect(ci).toContain("npm run check:generated");
