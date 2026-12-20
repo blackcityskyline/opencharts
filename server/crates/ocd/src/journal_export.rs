@@ -16,6 +16,7 @@ use axum::{
 };
 use serde::Deserialize;
 use sqlx::Row;
+use std::collections::{HashMap, HashSet};
 
 use crate::{
     auth::ApiError,
@@ -87,7 +88,9 @@ fn number(value: Option<f64>) -> String {
 /// Excel and LibreOffice render it as text; numeric columns never go through
 /// here, so a negative number stays a number (43.1).
 fn csv_text(value: &str) -> String {
-    let neutralised = if value.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+    let trimmed = value.trim_start_matches([' ', '\t', '\r', '\n']);
+    let starts_control = value.starts_with(['\t', '\r', '\n']);
+    let neutralised = if starts_control || trimmed.starts_with(['=', '+', '-', '@']) {
         format!("'{value}")
     } else {
         value.to_owned()
@@ -171,13 +174,42 @@ fn markdown(trade: &ExportTrade, assets: &[String]) -> String {
     out
 }
 
+/// One safe path component for a zip entry or Obsidian link: no separators,
+/// no `..`, no control characters, and a bounded length. Characters outside
+/// the safe set collapse into `_`; dots are kept only inside a name so an
+/// extension like `.png` survives.
+fn safe_component(value: &str, max: usize) -> String {
+    let mut out = String::new();
+    for ch in value.chars() {
+        if out.len() >= max {
+            break;
+        }
+        let mapped = if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
+            ch
+        } else if ch == '.' && !out.is_empty() && !out.ends_with('.') && !out.ends_with('_') {
+            '.'
+        } else if out.ends_with('_') || out.is_empty() {
+            continue;
+        } else {
+            '_'
+        };
+        out.push(mapped);
+    }
+    let trimmed = out.trim_matches(|ch| ch == '_' || ch == '.').to_owned();
+    if trimmed.is_empty() {
+        "file".to_owned()
+    } else {
+        trimmed
+    }
+}
+
 fn filename(trade: &ExportTrade) -> String {
     format!(
-        "{}{} {} {}.md",
+        "{} {} {} {}.md",
         stamp(trade.opened_at),
-        "",
-        trade.symbol,
-        trade.side
+        safe_component(&trade.symbol, 40),
+        safe_component(&trade.side, 12),
+        safe_component(&trade.id, 40)
     )
 }
 
@@ -254,16 +286,35 @@ fn crc32(data: &[u8]) -> u32 {
     !crc
 }
 
+/// Exports are held in memory once; refuse anything larger instead of
+/// growing without bound. `ponytail: bounded in-memory zip, stream it if real
+/// journals outgrow 64 MiB`.
+const MAX_EXPORT_BYTES: usize = 64 * 1024 * 1024;
+
+fn too_large(message: &str) -> ApiError {
+    ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "too_large", message)
+}
+
 /// A store-only zip (no compression): the exports are small and every unzip
 /// accepts it without a compression dependency.
-fn zip(files: &[(String, Vec<u8>)]) -> Vec<u8> {
+fn zip(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>, ApiError> {
+    let count = u16::try_from(files.len())
+        .map_err(|_| too_large("too many files in one journal export"))?;
+    let total: usize = files.iter().map(|(_, data)| data.len()).sum();
+    if total > MAX_EXPORT_BYTES {
+        return Err(too_large("the journal export is too large; filter it"));
+    }
     let mut out: Vec<u8> = Vec::new();
     let mut central: Vec<u8> = Vec::new();
     for (name, data) in files {
-        let offset = out.len() as u32;
+        let offset =
+            u32::try_from(out.len()).map_err(|_| too_large("the journal export is too large"))?;
         let crc = crc32(data);
-        let size = data.len() as u32;
+        let size =
+            u32::try_from(data.len()).map_err(|_| too_large("the journal export is too large"))?;
         let name = name.as_bytes();
+        let name_len = u16::try_from(name.len())
+            .map_err(|_| too_large("a journal export entry name is too long"))?;
         out.extend_from_slice(&0x0403_4B50_u32.to_le_bytes());
         out.extend_from_slice(&20_u16.to_le_bytes());
         out.extend_from_slice(&0x0800_u16.to_le_bytes());
@@ -273,7 +324,7 @@ fn zip(files: &[(String, Vec<u8>)]) -> Vec<u8> {
         out.extend_from_slice(&crc.to_le_bytes());
         out.extend_from_slice(&size.to_le_bytes());
         out.extend_from_slice(&size.to_le_bytes());
-        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&name_len.to_le_bytes());
         out.extend_from_slice(&0_u16.to_le_bytes());
         out.extend_from_slice(name);
         out.extend_from_slice(data);
@@ -288,7 +339,7 @@ fn zip(files: &[(String, Vec<u8>)]) -> Vec<u8> {
         central.extend_from_slice(&crc.to_le_bytes());
         central.extend_from_slice(&size.to_le_bytes());
         central.extend_from_slice(&size.to_le_bytes());
-        central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        central.extend_from_slice(&name_len.to_le_bytes());
         central.extend_from_slice(&0_u16.to_le_bytes());
         central.extend_from_slice(&0_u16.to_le_bytes());
         central.extend_from_slice(&0_u16.to_le_bytes());
@@ -297,17 +348,20 @@ fn zip(files: &[(String, Vec<u8>)]) -> Vec<u8> {
         central.extend_from_slice(&offset.to_le_bytes());
         central.extend_from_slice(name);
     }
-    let cd_offset = out.len() as u32;
+    let cd_offset =
+        u32::try_from(out.len()).map_err(|_| too_large("the journal export is too large"))?;
+    let central_len =
+        u32::try_from(central.len()).map_err(|_| too_large("the journal export is too large"))?;
     out.extend_from_slice(&central);
     out.extend_from_slice(&0x0605_4B50_u32.to_le_bytes());
     out.extend_from_slice(&0_u16.to_le_bytes());
     out.extend_from_slice(&0_u16.to_le_bytes());
-    out.extend_from_slice(&(files.len() as u16).to_le_bytes());
-    out.extend_from_slice(&(files.len() as u16).to_le_bytes());
-    out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&central_len.to_le_bytes());
     out.extend_from_slice(&cd_offset.to_le_bytes());
     out.extend_from_slice(&0_u16.to_le_bytes());
-    out
+    Ok(out)
 }
 
 async fn load(state: &AppState, query: &TradeQuery) -> Result<Vec<ExportTrade>, ApiError> {
@@ -327,43 +381,92 @@ async fn load(state: &AppState, query: &TradeQuery) -> Result<Vec<ExportTrade>, 
         .await
         .map_err(ApiError::internal)?;
 
+    // One query per relation instead of three per trade.
+    let mut tags: HashMap<String, Vec<String>> = HashMap::new();
+    for (trade_id, name) in sqlx::query_as::<_, (String, String)>(
+        "SELECT tt.trade_id, t.name FROM trade_tags tt \
+         JOIN tags t ON t.id = tt.tag_id JOIN trades tr ON tr.id = tt.trade_id \
+         WHERE tr.user_id = ? ORDER BY tt.trade_id, t.name",
+    )
+    .bind(query.user_id)
+    .fetch_all(state.reader())
+    .await
+    .map_err(ApiError::internal)?
+    {
+        tags.entry(trade_id).or_default().push(name);
+    }
+    let mut notes: HashMap<String, Vec<String>> = HashMap::new();
+    for (trade_id, body) in sqlx::query_as::<_, (String, String)>(
+        "SELECT n.trade_id, n.body_md FROM notes n JOIN trades tr ON tr.id = n.trade_id \
+         WHERE tr.user_id = ? ORDER BY n.trade_id, n.ts, n.id",
+    )
+    .bind(query.user_id)
+    .fetch_all(state.reader())
+    .await
+    .map_err(ApiError::internal)?
+    {
+        notes.entry(trade_id).or_default().push(body);
+    }
+    let mut attachments: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    for (attachment_id, path, trade_id) in sqlx::query_as::<_, (String, String, String)>(
+        "SELECT a.id, a.path, a.trade_id FROM attachments a \
+         JOIN trades tr ON tr.id = a.trade_id WHERE tr.user_id = ? AND a.trade_id IS NOT NULL \
+         UNION \
+         SELECT a.id, a.path, tc.trade_id FROM attachments a \
+         JOIN trade_captures tc ON tc.request_id = a.capture_id \
+         JOIN trades tr ON tr.id = tc.trade_id WHERE tr.user_id = ? \
+         ORDER BY 3, 1",
+    )
+    .bind(query.user_id)
+    .bind(query.user_id)
+    .fetch_all(state.reader())
+    .await
+    .map_err(ApiError::internal)?
+    {
+        if seen.insert((trade_id.clone(), attachment_id.clone())) {
+            attachments
+                .entry(trade_id)
+                .or_default()
+                .push((attachment_id, path));
+        }
+    }
+
+    let mut total_bytes: usize = 0;
     let mut trades = Vec::with_capacity(rows.len());
     for row in rows {
         let tick: f64 = row.get::<String, _>("tick_size").parse().unwrap_or(1e-5);
         let price = |ticks: Option<i64>| ticks.map(|ticks| ticks as f64 * tick);
         let id: String = row.get("id");
-        let tags: Vec<String> = sqlx::query_scalar(
-            "SELECT t.name FROM tags t JOIN trade_tags tt ON tt.tag_id = t.id \
-             WHERE tt.trade_id = ? ORDER BY t.name",
-        )
-        .bind(&id)
-        .fetch_all(state.reader())
-        .await
-        .map_err(ApiError::internal)?;
-        let notes: Vec<String> =
-            sqlx::query_scalar("SELECT body_md FROM notes WHERE trade_id = ? ORDER BY ts, id")
-                .bind(&id)
-                .fetch_all(state.reader())
-                .await
-                .map_err(ApiError::internal)?;
-        let attachment_rows = sqlx::query(
-            "SELECT a.id, a.path FROM attachments a \
-             LEFT JOIN trade_captures tc ON tc.request_id = a.capture_id \
-             WHERE a.trade_id = ? OR tc.trade_id = ? GROUP BY a.id ORDER BY a.taken_at, a.id",
-        )
-        .bind(&id)
-        .bind(&id)
-        .fetch_all(state.reader())
-        .await
-        .map_err(ApiError::internal)?;
-        let mut attachments = Vec::new();
-        for attachment in attachment_rows {
-            let path: String = attachment.get("path");
-            let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
-            match std::fs::read(state.data_dir().join(&path)) {
-                Ok(bytes) => attachments.push((name, bytes)),
+        let mut files = Vec::new();
+        for (attachment_id, path) in attachments.remove(&id).unwrap_or_default() {
+            let full =
+                match crate::journal_attachments::safe_attachment_path(&state.data_dir(), &path) {
+                    Ok(full) => full,
+                    Err(_) => {
+                        tracing::warn!(%path, "export: attachment path is not safe");
+                        continue;
+                    }
+                };
+            let metadata = match std::fs::metadata(&full) {
+                Ok(metadata) => metadata,
                 Err(error) => {
                     tracing::warn!(%error, %path, "export: attachment file missing");
+                    continue;
+                }
+            };
+            let size = usize::try_from(metadata.len()).unwrap_or(usize::MAX);
+            if total_bytes.saturating_add(size) > MAX_EXPORT_BYTES {
+                return Err(too_large("the journal export is too large; filter it"));
+            }
+            match std::fs::read(&full) {
+                Ok(bytes) => {
+                    total_bytes = total_bytes.saturating_add(bytes.len());
+                    let raw = path.rsplit('/').next().unwrap_or("attachment");
+                    files.push((safe_component(raw, 96), bytes));
+                }
+                Err(error) => {
+                    tracing::warn!(%error, %path, attachment_id = %attachment_id, "export: attachment unreadable");
                 }
             }
         }
@@ -391,9 +494,9 @@ async fn load(state: &AppState, query: &TradeQuery) -> Result<Vec<ExportTrade>, 
             rating: row.get("rating"),
             starred: row.get::<i64, _>("starred") != 0,
             source: row.get("source"),
-            tags,
-            notes,
-            attachments,
+            tags: tags.remove(&id).unwrap_or_default(),
+            notes: notes.remove(&id).unwrap_or_default(),
+            attachments: files,
             id,
         });
     }
@@ -488,11 +591,14 @@ pub async fn export(
         .await
         .map_err(ApiError::internal)?;
         for (ns, doc) in docs {
-            files.push((format!("settings/{ns}.json"), doc.into_bytes()));
+            files.push((
+                format!("settings/{}.json", safe_component(&ns, 64)),
+                doc.into_bytes(),
+            ));
         }
     }
 
-    let bytes = zip(&files);
+    let bytes = zip(&files)?;
     let mut headers = HeaderMap::new();
     headers.insert(
         header::CONTENT_TYPE,
@@ -512,7 +618,7 @@ mod tests {
 
     #[test]
     fn the_zip_has_a_local_header_and_a_central_directory() {
-        let bytes = zip(&[("a.txt".to_owned(), b"hello".to_vec())]);
+        let bytes = zip(&[("a.txt".to_owned(), b"hello".to_vec())]).expect("zip");
         assert_eq!(&bytes[..4], &[0x50, 0x4b, 0x03, 0x04]);
         assert!(bytes.windows(4).any(|window| window == b"PK\x01\x02"));
         assert_eq!(&bytes[bytes.len() - 22..bytes.len() - 18], b"PK\x05\x06");
@@ -596,7 +702,7 @@ mod tests {
         assert_eq!(csv_text("@SUM(A1)"), "'@SUM(A1)");
         // Leading whitespace before a formula trigger is still a formula.
         assert_eq!(csv_text(" =SUM(A1)"), "' =SUM(A1)");
-        assert_eq!(csv_text("\n=SUM(A1)"), "\"'\n=SUM(A1)");
+        assert_eq!(csv_text("\n=SUM(A1)"), "\"'\n=SUM(A1)\"");
     }
 
     #[test]
