@@ -109,6 +109,17 @@ describe("the fixture", () => {
   });
 });
 
+describe("ta scalar sources", () => {
+  it("advances an indicator built on a scalar source", () => {
+    const out = drive(bars.slice(0, 4), (_c, ta) => ta.sma(5, 3));
+    expect(out.length).toBe(4);
+    expect(Number.isNaN(out.at(3))).toBe(true);
+    expect(Number.isNaN(out.at(2))).toBe(true);
+    expect(out.at(1)).toBe(5);
+    expect(out.at(0)).toBe(5);
+  });
+});
+
 describe("ta matches src/lib/indicators.ts on the fixture", () => {
   it("sma", () => {
     const out = drive(bars, (c, ta) => ta.sma(c.close, 20));
