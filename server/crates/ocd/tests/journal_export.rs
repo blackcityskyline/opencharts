@@ -281,8 +281,14 @@ async fn the_zip_holds_the_markdown_the_assets_and_no_secrets() {
     .await;
     let (_, _, escaped_bytes) = body(escapable).await;
     let escaped_text = String::from_utf8_lossy(&escaped_bytes);
-    assert!(!escaped_text.contains("OUTSIDE-SECRET"), "export escaped data dir");
-    assert!(!escaped_text.contains("ocd-export-outside.png"), "unsafe attachment included");
+    assert!(
+        !escaped_text.contains("OUTSIDE-SECRET"),
+        "export escaped data dir"
+    );
+    assert!(
+        !escaped_text.contains("ocd-export-outside.png"),
+        "unsafe attachment included"
+    );
 
     // A controlled symbol cannot inject path parts or unbounded names into the
     // zip; every central-directory name stays a safe short breadcrumb.
@@ -306,7 +312,11 @@ async fn the_zip_holds_the_markdown_the_assets_and_no_secrets() {
     let names = zip_names(&evil_bytes);
     assert!(!names.is_empty(), "zip has entries");
     for name in &names {
-        assert!(name.len() <= 160, "oversized zip entry: {} bytes", name.len());
+        assert!(
+            name.len() <= 160,
+            "oversized zip entry: {} bytes",
+            name.len()
+        );
         assert!(!name.starts_with('/'), "{name}");
         assert!(!name.contains(".."), "{name}");
         assert!(!name.contains('\\'), "{name}");

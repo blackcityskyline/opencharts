@@ -839,10 +839,13 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
     )
     .await;
     assert_eq!(bad_kind["result"]["isError"], true, "{bad_kind}");
-    assert!(bad_kind["result"]["content"][0]["text"]
-        .as_str()
-        .expect("text")
-        .contains("kind"), "{bad_kind}");
+    assert!(
+        bad_kind["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text")
+            .contains("kind"),
+        "{bad_kind}"
+    );
 
     // Alerts: create, list, delete, list again.
     let created = data(
@@ -1575,7 +1578,10 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
     let ended = timeout(Duration::from_secs(2), stream_events.next())
         .await
         .expect("the stream must close when its token is revoked");
-    assert!(ended.is_none(), "a revoked token kept its stream: {ended:?}");
+    assert!(
+        ended.is_none(),
+        "a revoked token kept its stream: {ended:?}"
+    );
 
     // A legacy token without a user id acts for the owner, so its drawings are
     // stored under the owner's id (the id the UI reads), never under NULL.

@@ -416,7 +416,10 @@ async fn the_status_endpoint_reports_the_newest_snapshot_age() {
     assert_eq!(response.status(), StatusCode::OK);
     let created = body_json(response).await;
     assert!(
-        created["dir"].as_str().expect("dir").starts_with(&data.display().to_string()),
+        created["dir"]
+            .as_str()
+            .expect("dir")
+            .starts_with(&data.display().to_string()),
         "{created}"
     );
     std::env::remove_var("OCD_DB");

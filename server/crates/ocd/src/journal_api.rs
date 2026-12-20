@@ -499,15 +499,16 @@ pub async fn get_trade(
         return Err(not_found());
     };
     // The row's own tick size is what the fills were stored at.
-    let tick_size: f64 = sqlx::query_scalar::<_, String>("SELECT tick_size FROM trades WHERE id = ?")
-        .bind(&id)
-        .fetch_one(&state.pool)
-        .await
-        .map_err(ApiError::internal)?
-        .parse()
-        .ok()
-        .filter(|tick: &f64| tick.is_finite() && *tick > 0.0)
-        .ok_or_else(|| ApiError::internal("the trade has an invalid tick size"))?;
+    let tick_size: f64 =
+        sqlx::query_scalar::<_, String>("SELECT tick_size FROM trades WHERE id = ?")
+            .bind(&id)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(ApiError::internal)?
+            .parse()
+            .ok()
+            .filter(|tick: &f64| tick.is_finite() && *tick > 0.0)
+            .ok_or_else(|| ApiError::internal("the trade has an invalid tick size"))?;
     let fills = sqlx::query(
         "SELECT ts, kind, side, price, lots, gross, commission, swap FROM trade_fills \
          WHERE trade_id = ? ORDER BY ts, id",

@@ -669,9 +669,15 @@ impl JournalService {
             || spec.tick_value <= 0.0
             || spec.contract_size <= 0.0
         {
-            return Err("the symbol needs a positive finite tick size, tick value and contract size".to_owned());
+            return Err(
+                "the symbol needs a positive finite tick size, tick value and contract size"
+                    .to_owned(),
+            );
         }
-        if input.initial_stop.is_some_and(|stop| !stop.is_finite() || stop <= 0.0) {
+        if input
+            .initial_stop
+            .is_some_and(|stop| !stop.is_finite() || stop <= 0.0)
+        {
             return Err("the initial stop must be a positive finite price".to_owned());
         }
         for fill in &input.fills {
@@ -684,7 +690,9 @@ impl JournalService {
                 || !finite(fill.swap)
                 || fill.gross.is_some_and(|gross| !finite(gross))
             {
-                return Err("every fill needs a positive finite price and lots and finite costs".to_owned());
+                return Err(
+                    "every fill needs a positive finite price and lots and finite costs".to_owned(),
+                );
             }
         }
         let built = build_trade(&input.fills, &spec, input.initial_stop)?;
@@ -702,11 +710,7 @@ impl JournalService {
                 None => crate::users::resolve_owner_id(&self.pool).await,
             },
         };
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|error| error.to_string())?;
+        let mut tx = self.pool.begin().await.map_err(|error| error.to_string())?;
         sqlx::query(
             "INSERT INTO trades (id, account_id, external_ref, symbol, side, opened_at, \
              closed_at, status, tick_size, lots_total, entry_avg, exit_avg, initial_stop, \
@@ -930,11 +934,7 @@ impl JournalService {
 
     pub(crate) async fn set_tags(&self, trade_id: &str, names: &[String]) -> Result<(), String> {
         let user_id = self.trade_user(trade_id).await;
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|error| error.to_string())?;
+        let mut tx = self.pool.begin().await.map_err(|error| error.to_string())?;
         self.set_tags_on(&mut tx, trade_id, names, user_id).await?;
         tx.commit().await.map_err(|error| error.to_string())
     }
@@ -1705,10 +1705,22 @@ mod view_state_tests {
             tags: Vec::new(),
             user_id: None,
         };
-        assert!(service.add_manual(&manual(f64::NAN, 1.0, 0.0001)).await.is_err());
-        assert!(service.add_manual(&manual(1.1, f64::INFINITY, 0.0001)).await.is_err());
-        assert!(service.add_manual(&manual(1.1, 1.0, f64::NAN)).await.is_err());
-        assert!(service.add_manual(&manual(-1.1, 1.0, 0.0001)).await.is_err());
+        assert!(service
+            .add_manual(&manual(f64::NAN, 1.0, 0.0001))
+            .await
+            .is_err());
+        assert!(service
+            .add_manual(&manual(1.1, f64::INFINITY, 0.0001))
+            .await
+            .is_err());
+        assert!(service
+            .add_manual(&manual(1.1, 1.0, f64::NAN))
+            .await
+            .is_err());
+        assert!(service
+            .add_manual(&manual(-1.1, 1.0, 0.0001))
+            .await
+            .is_err());
 
         // A failure while writing a fill leaves no half trade behind.
         sqlx::query(

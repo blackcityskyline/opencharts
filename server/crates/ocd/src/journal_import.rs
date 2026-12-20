@@ -467,7 +467,10 @@ pub async fn import(
             match finite(&commission_raw) {
                 Some(commission) => commission,
                 None => {
-                    report.fail(line, format!("cannot read the commission `{commission_raw}`"));
+                    report.fail(
+                        line,
+                        format!("cannot read the commission `{commission_raw}`"),
+                    );
                     continue;
                 }
             }

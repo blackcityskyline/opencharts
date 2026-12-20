@@ -37,7 +37,10 @@ fn not_found() -> ApiError {
 }
 
 /// Resolve a stored relative path strictly under the data directory.
-pub(crate) fn safe_attachment_path(data_dir: &std::path::Path, relative: &str) -> Result<PathBuf, ApiError> {
+pub(crate) fn safe_attachment_path(
+    data_dir: &std::path::Path,
+    relative: &str,
+) -> Result<PathBuf, ApiError> {
     let path = FsPath::new(relative);
     if path.is_absolute() {
         return Err(ApiError::internal("attachment path is not safe"));

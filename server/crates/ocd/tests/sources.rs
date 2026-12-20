@@ -736,7 +736,10 @@ async fn a_changed_token_is_used_on_the_next_request() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     feeds.poll(&state, &config).await;
-    assert!(state.oanda().is_none(), "a disabled OANDA row left its client live");
+    assert!(
+        state.oanda().is_none(),
+        "a disabled OANDA row left its client live"
+    );
     assert!(state.source(ocd::source::SourceId::Oanda).is_none());
 }
 
@@ -752,7 +755,10 @@ async fn a_failed_source_query_does_not_fall_back_to_environment_feeds() {
         .await
         .expect("drop sources");
     let installed = feeds.poll(&state, &config).await;
-    assert!(installed.is_empty(), "the failed query installed env feeds: {installed:?}");
+    assert!(
+        installed.is_empty(),
+        "the failed query installed env feeds: {installed:?}"
+    );
     assert_eq!(feeds.running(), 0);
 }
 

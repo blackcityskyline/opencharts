@@ -410,11 +410,13 @@ async fn import_refuses_a_foreign_or_missing_account_and_bad_numbers() {
     .await;
     let entry = list["trades"][0]["entryAvg"].as_f64().expect("entry");
     assert!((entry - 0.00001).abs() < 1e-12, "{list}");
-    let owner_accounts: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM trades WHERE user_id = ?")
-            .bind(owner_id)
-            .fetch_one(&state.pool)
-            .await
-            .expect("count");
-    assert_eq!(owner_accounts, 1, "the four rows: one imported, three refused");
+    let owner_accounts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM trades WHERE user_id = ?")
+        .bind(owner_id)
+        .fetch_one(&state.pool)
+        .await
+        .expect("count");
+    assert_eq!(
+        owner_accounts, 1,
+        "the four rows: one imported, three refused"
+    );
 }

@@ -1256,7 +1256,12 @@ async fn a_manual_trade_freezes_only_its_owners_chart_state() {
     );
 }
 
-async fn create_journal_token(state: &AppState, session: &str, unlock: &str, label: &str) -> String {
+async fn create_journal_token(
+    state: &AppState,
+    session: &str,
+    unlock: &str,
+    label: &str,
+) -> String {
     let mut token = request(
         Method::POST,
         "/api/api-tokens",
@@ -1368,7 +1373,9 @@ async fn mcp_resources_and_alerts_keep_to_the_tokens_owner() {
         json!({ "name": "alerts_list", "arguments": {} }),
     )
     .await;
-    let text = alerts["result"]["content"][0]["text"].as_str().expect("text");
+    let text = alerts["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text");
     assert!(text.contains("owner-alert"), "{alerts}");
     assert!(!text.contains("second-alert"), "{alerts}");
 
