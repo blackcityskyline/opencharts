@@ -6,6 +6,8 @@
  * again; the socket uses the same signal after a 4401 close.
  */
 
+import { settingsSync } from "../lib/settings-sync.ts";
+
 type Listener = () => void;
 const listeners = new Set<Listener>();
 
@@ -18,6 +20,7 @@ export function onSessionExpired(listener: Listener): () => void {
 
 /** The server no longer accepts this session. */
 export function sessionExpired(): void {
+  settingsSync.clear();
   for (const listener of [...listeners]) {
     try {
       listener();

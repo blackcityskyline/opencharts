@@ -368,7 +368,11 @@ pub async fn login(
     let cookie = format!(
         "{COOKIE}={token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age={SESSION_SECONDS}"
     );
-    Ok(([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true }))).into_response())
+    Ok((
+        [(header::SET_COOKIE, cookie)],
+        Json(json!({ "ok": true, "user_id": user_id })),
+    )
+        .into_response())
 }
 
 pub async fn logout(

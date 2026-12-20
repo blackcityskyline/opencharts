@@ -81,6 +81,11 @@ const BASE_KEY = "oc_settings_base_v1";
 const IMPORTED_KEY = "oc_settings_imported_v1";
 const SAVE_DEBOUNCE_MS = 250;
 
+/** Anonymous/demo keeps the legacy key; a signed-in user gets one key each. */
+function scopedKey(prefix: string, userId: string | null): string {
+  return userId == null ? prefix : `${prefix}:${userId}`;
+}
+
 interface CacheFile {
   [ns: string]: SettingsEntry<unknown> | undefined;
 }
@@ -178,6 +183,9 @@ export class SettingsSync {
   /** Documents this device edited but could not send yet (offline). */
   private dirty = new Set<string>();
   private listeners = new Set<(ns: string) => void>();
+  private userId: string | null = null;
+  /** Bumped whenever the active user or session changes; stale work is dropped. */
+  private epoch = 0;
 
   constructor(
     private transport: SettingsTransport,
@@ -190,15 +198,65 @@ export class SettingsSync {
     this.enabled = enabled;
   }
 
+  /**
+   * Bind the sync to the session's user (70.29): the namespace cache and the
+   * merge base are stored under `key:<user id>`, so a second account on the
+   * same device never reads the previous account's documents.
+   */
+  setUser(userId: string | number | null): void {
+    const next = userId == null ? null : String(userId);
+    if (next === this.userId) return;
+    this.epoch += 1;
+    this.resetRuntime();
+    this.userId = next;
+    this.cache = {};
+    this.base.clear();
+    this.loadCache();
+  }
+
+  /** Sign-out: drop the active user's cache and in-flight sync state. */
+  clear(): void {
+    const userId = this.userId;
+    this.epoch += 1;
+    this.resetRuntime();
+    this.cache = {};
+    this.base.clear();
+    try {
+      this.storage.removeItem(scopedKey(CACHE_KEY, userId));
+      this.storage.removeItem(scopedKey(BASE_KEY, userId));
+      if (userId != null) {
+        // Purge the pre-user global cache too; its owner is unknown.
+        this.storage.removeItem(CACHE_KEY);
+        this.storage.removeItem(BASE_KEY);
+      }
+    } catch {
+      // Storage disabled: memory is cleared anyway.
+    }
+    this.userId = null;
+  }
+
+  private resetRuntime(): void {
+    for (const timer of this.timers.values()) clearTimeout(timer);
+    this.timers.clear();
+    this.pending.clear();
+    this.dirty.clear();
+    this.generations.clear();
+    this.booted = null;
+  }
+
+  private scoped(prefix: string): string {
+    return scopedKey(prefix, this.userId);
+  }
+
   private loadCache(): void {
     try {
-      const raw = this.storage.getItem(CACHE_KEY);
+      const raw = this.storage.getItem(this.scoped(CACHE_KEY));
       this.cache = raw ? (JSON.parse(raw) as CacheFile) : {};
     } catch {
       this.cache = {};
     }
     try {
-      const raw = this.storage.getItem(BASE_KEY);
+      const raw = this.storage.getItem(this.scoped(BASE_KEY));
       const stored = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
       this.base = new Map(Object.entries(stored));
     } catch {
@@ -208,7 +266,7 @@ export class SettingsSync {
 
   private persistCache(): void {
     try {
-      this.storage.setItem(CACHE_KEY, JSON.stringify(this.cache));
+      this.storage.setItem(this.scoped(CACHE_KEY), JSON.stringify(this.cache));
     } catch {
       // A full store must not break the app; the server copy still exists.
     }
@@ -216,7 +274,7 @@ export class SettingsSync {
 
   private persistBase(): void {
     try {
-      this.storage.setItem(BASE_KEY, JSON.stringify(Object.fromEntries(this.base)));
+      this.storage.setItem(this.scoped(BASE_KEY), JSON.stringify(Object.fromEntries(this.base)));
     } catch {
       // A full store must not break the app; the server copy still exists.
     }
@@ -235,12 +293,14 @@ export class SettingsSync {
    */
   async refresh(ns: string): Promise<void> {
     if (!this.enabled || this.timers.has(ns) || this.pending.has(ns)) return;
+    const epoch = this.epoch;
     let server: SettingsEntry | null;
     try {
       server = await this.transport.get(ns);
     } catch {
       return; // Offline: the cache stands.
     }
+    if (epoch !== this.epoch) return;
     // A local save started while the GET was in flight; leave its optimistic
     // document alone and let its flush land.
     if (this.timers.has(ns) || this.pending.has(ns)) return;
@@ -267,6 +327,7 @@ export class SettingsSync {
       if (JSON.stringify(merged) !== JSON.stringify(server.doc)) {
         try {
           const rev = await this.transport.put(ns, merged, server.rev);
+          if (epoch !== this.epoch) return;
           this.base.set(ns, merged);
           if (this.timers.has(ns) || this.pending.has(ns)) {
             // A newer local edit arrived during the merge: advance the rev
@@ -328,6 +389,7 @@ export class SettingsSync {
   }
 
   private async runBootstrap(legacy: LegacyNamespace[]): Promise<void> {
+    const epoch = this.epoch;
     const imported = this.storage.getItem(IMPORTED_KEY) === "1";
     // The import flag is earned per namespace: set only when every one
     // resolved (server answered, or its import landed). A dead network on
@@ -338,11 +400,13 @@ export class SettingsSync {
       try {
         server = await this.transport.get(item.ns);
       } catch {
+        if (epoch !== this.epoch) return;
         allResolved = false;
         const cached = this.cache[item.ns];
         if (cached) item.writeLegacy(this.storage, cached.doc);
         continue;
       }
+      if (epoch !== this.epoch) return;
       const cached = this.cache[item.ns];
       if (server) {
         const unsent =
@@ -354,9 +418,11 @@ export class SettingsSync {
           // (it was offline): push it now instead of overwriting it.
           try {
             const rev = await this.transport.put(item.ns, cached.doc, server.rev);
+            if (epoch !== this.epoch) return;
             this.cache[item.ns] = { rev, doc: cached.doc };
             this.base.set(item.ns, cached.doc);
           } catch {
+            if (epoch !== this.epoch) return;
             this.cache[item.ns] = server;
             this.base.set(item.ns, server.doc);
           }
@@ -372,10 +438,12 @@ export class SettingsSync {
         if (local !== undefined) {
           try {
             const rev = await this.transport.put(item.ns, local, null);
+            if (epoch !== this.epoch) return;
             this.cache[item.ns] = { rev, doc: local };
             this.base.set(item.ns, local);
             continue;
           } catch {
+            if (epoch !== this.epoch) return;
             // Offline or refused: import retries next start.
             allResolved = false;
             continue;
@@ -384,6 +452,7 @@ export class SettingsSync {
       }
       if (cached) item.writeLegacy(this.storage, cached.doc);
     }
+    if (epoch !== this.epoch) return;
     if (!imported && allResolved) {
       try {
         this.storage.setItem(IMPORTED_KEY, "1");
@@ -448,6 +517,7 @@ export class SettingsSync {
   private async flush(ns: string): Promise<void> {
     const pending = this.pending.get(ns);
     if (!pending) return;
+    const epoch = this.epoch;
     const { generation } = pending;
     let doc = pending.doc;
     let baseRev = pending.baseRev;
@@ -467,6 +537,7 @@ export class SettingsSync {
         // Never synced: read before the first write so an existing server
         // document is merged, not overwritten with a null base.
         const server = await this.transport.get(ns);
+        if (epoch !== this.epoch) return;
         if (server) {
           doc = mergeDocs(server.doc, doc, pending.baseDoc);
           baseRev = server.rev;
@@ -474,6 +545,7 @@ export class SettingsSync {
         }
       }
       const rev = await this.transport.put(ns, doc, baseRev === 0 ? null : baseRev);
+      if (epoch !== this.epoch) return;
       this.landed(ns, generation, rev, doc);
       return;
     } catch (error) {
@@ -481,9 +553,11 @@ export class SettingsSync {
         const merged = mergeDocs(error.doc, doc, mergeBase);
         try {
           const rev = await this.transport.put(ns, merged, error.rev === 0 ? null : error.rev);
+          if (epoch !== this.epoch) return;
           this.landed(ns, generation, rev, merged);
           return;
         } catch {
+          if (epoch !== this.epoch) return;
           // Still refused (or offline): keep the merged local document and
           // the rev we now know; the next change retries from there.
           if (this.generations.get(ns) === generation) {
@@ -492,8 +566,10 @@ export class SettingsSync {
           }
         }
       } else if (this.generations.get(ns) === generation) {
+        if (epoch !== this.epoch) return;
         this.pending.delete(ns);
       }
+      if (epoch !== this.epoch) return;
       // Any other failure (offline) keeps the local cache; the value stays
       // in the caller's own store and the next change retries.
       this.dirty.add(ns);

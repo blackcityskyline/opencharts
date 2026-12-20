@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { settingsSync } from "../lib/settings-sync.ts";
 import { toast } from "@/services/toast.ts";
 import { onServerAlert } from "./alerts.ts";
 import { guardUnauthorizedResponses, onSessionExpired } from "./session.ts";
@@ -15,6 +16,12 @@ import { startOcdSync } from "./sync.ts";
  */
 
 type Status = "checking" | "syncing" | "ready" | "login" | "offline";
+
+function userIdOf(body: unknown): string | number | null {
+  if (!body || typeof body !== "object") return null;
+  const value = (body as { user_id?: unknown }).user_id;
+  return typeof value === "number" || typeof value === "string" ? value : null;
+}
 
 export interface OcdLoginGateProps {
   children: ReactNode;
@@ -45,6 +52,7 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
   useEffect(() => {
     const restore = guardUnauthorizedResponses();
     const off = onSessionExpired(() => {
+      settingsSync.clear();
       stopSync.current?.();
       stopSync.current = null;
       setStatus("login");
@@ -72,11 +80,14 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
     void (async () => {
       try {
         const response = await fetch(`${baseUrl}/api/me`, { credentials: "include" });
+        const body = (await response.json().catch(() => null)) as unknown;
         if (cancelled) return;
         if (!response.ok) {
           setStatus("login");
           return;
         }
+        const userId = userIdOf(body);
+        if (userId !== null) settingsSync.setUser(userId);
         await enter();
       } catch {
         if (!cancelled) setStatus("offline");
@@ -105,14 +116,17 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ password }),
       });
+      const body = (await response.json().catch(() => null)) as {
+        error?: { message?: string };
+        user_id?: unknown;
+      } | null;
       if (response.ok) {
+        const userId = userIdOf(body);
+        if (userId !== null) settingsSync.setUser(userId);
         setPassword("");
         await enter();
         return;
       }
-      const body = (await response.json().catch(() => null)) as {
-        error?: { message?: string };
-      } | null;
       setError(body?.error?.message ?? "Login failed");
     } catch {
       setError("Server unreachable");

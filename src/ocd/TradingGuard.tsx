@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from
 import { Lock, LockOpen, OctagonX, Settings } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { settingsSync } from "../lib/settings-sync.ts";
 import { toast } from "@/services/toast.ts";
 import { HARNESS_TLS_NOTE, harnessSnippets } from "./harness-snippets";
 import { listProxies, type ProxyProfile } from "./proxies.ts";
@@ -348,7 +349,8 @@ export function AccountTab({
     try {
       await accountApi.revoke(baseUrl, id);
       if (info?.sessions.find((session) => session.id === id)?.current) {
-        // This very session is gone; the app is logged out now.
+        // This very session is gone; clear its cached settings before reload.
+        settingsSync.clear();
         window.location.reload();
         return;
       }
