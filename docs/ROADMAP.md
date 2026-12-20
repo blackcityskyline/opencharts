@@ -3511,6 +3511,17 @@ This section measures it, changes the rules, then reviews the written code modul
   a `ws://` host inside `OCD_OPEN_NETS` only is refused; inside `OCD_GATEWAY_PLAIN_NETS` it is accepted and the client of that
   network still needs a cookie; loopback stays accepted. Red test first. — `fix(ocd): separate network setting for plaintext gateways`
 
+- [ ] **70.29** Open findings of sweep batches E and G that the sweep left (planner's review of the reports, 2026-12-20; see
+  `docs/reviews/batch-e-backtest.md` rows 14, 15 and `batch-g-chart.md` row 23). (1) `true_range` of the first bar of a window uses
+  high minus low instead of the previous chronological close (`oc-core/stats.rs:624-635`); the report calls it "not a blocker" but
+  its own table rates it major: every ATR-based stop, size and filter of a backtest on a window that starts mid-history is off
+  on its first bars. Read the one bar before the window from the archive and use it; a test on a window with a gap up. (2) Lab runs,
+  reports and strategies are one shared store with no per-user read filter (`experiments.rs:508-610`); give the rows an owner,
+  filter every read by it and by token (MCP included), backfill existing rows to the owner. A test with two users. (3)
+  `settingsSync` keeps its namespace cache (`layouts`, `panels`, `hotkeys`) per device, not per user: after a sign-out and a
+  sign-in as another user the first screen shows the previous user's cached layouts; key the cache by user id and clear it on
+  sign-out. Red test for each in its own commit; reviewer (read-only, not the author) on (2). — `fix: window true range, per-user labs, per-user settings cache`
+
 ## 71. Bug intake through GitHub issues (owner's decision, 2026-12-17)
 
 Issues are for **bugs found in use and in the test round**. Planned work stays in this roadmap. Nothing here lets one agent
