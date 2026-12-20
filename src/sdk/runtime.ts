@@ -545,7 +545,6 @@ export class Runner {
   private alerted = new Set<string>();
   private alertBar = -1;
   private hlines: HLine[] = [];
-  private hlineKeys = new Set<string>();
   private markers: Marker[] = [];
   private boxes: Box[] = [];
   private lines: LineShape[] = [];
@@ -678,7 +677,6 @@ export class Runner {
     this.alerted.clear();
     this.alertBar = -1;
     this.hlines = [];
-    this.hlineKeys.clear();
     this.markers = [];
     this.boxes = [];
     this.lines = [];
@@ -908,10 +906,11 @@ export class Runner {
       },
       hline: (price: number, opts?: Omit<HLine, "price">): void => {
         this.check(1);
-        const key = `${price}|${opts?.title ?? ""}`;
-        if (this.hlineKeys.has(key)) return;
-        this.hlineKeys.add(key);
-        this.hlines.push({ price, ...opts });
+        const title = opts?.title ?? "";
+        if (this.hlines.some((line) => line.price === price && (line.title ?? "") === title)) {
+          return;
+        }
+        this.cap(this.hlines, { price, ...opts }, 1000, "hlines");
       },
       bg: (color: string): void => {
         this.check(1);
