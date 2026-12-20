@@ -9,6 +9,7 @@ export class ClosestTimeIndexFinder<T extends { time: number }> {
   }
 
   public findClosestIndex(target: number, direction: SearchDirection): number {
+    if (this.numbers.length === 0) return 0;
     const cacheKey = `${target}:${direction}`;
     if (this.cache.has(cacheKey)) {
       return this.cache.get(cacheKey) as number;

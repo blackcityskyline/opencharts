@@ -33,6 +33,7 @@ class BandsIndicatorPaneRenderer implements IPrimitivePaneRenderer {
   draw() {}
   drawBackground(target: CanvasRenderingTarget2D) {
     const points: BandRendererData[] = this._viewData.data;
+    if (points.length === 0) return;
     target.useBitmapCoordinateSpace((scope) => {
       const ctx = scope.context;
       ctx.scale(scope.horizontalPixelRatio, scope.verticalPixelRatio);
@@ -105,8 +106,10 @@ interface BandData {
 }
 
 function extractPrice(dataPoint: SeriesDataItemTypeMap[SeriesType]): number | undefined {
-  if ((dataPoint as BarData).close !== undefined) return (dataPoint as BarData).close;
-  if ((dataPoint as LineData).value !== undefined) return (dataPoint as LineData).value;
+  const close = (dataPoint as BarData).close;
+  if (typeof close === "number" && Number.isFinite(close)) return close;
+  const value = (dataPoint as LineData).value;
+  if (typeof value === "number" && Number.isFinite(value)) return value;
   return undefined;
 }
 
@@ -151,13 +154,10 @@ export class BandsIndicator extends PluginBase implements ISeriesPrimitive<Time>
     this.dataUpdated("full");
   }
 
-  dataUpdated(scope: DataChangedScope) {
+  dataUpdated(_scope: DataChangedScope) {
     // plugin base has fired a data changed event
     this._seriesData = cloneReadonly(this.series.data());
     this.calculateBands();
-    if (scope === "full") {
-      this._timeIndices = new ClosestTimeIndexFinder(this._seriesData as { time: number }[]);
-    }
   }
 
   _minValue: number = Number.POSITIVE_INFINITY;
@@ -184,9 +184,13 @@ export class BandsIndicator extends PluginBase implements ISeriesPrimitive<Time>
     bandData.length = index;
     this._bandsData = bandData;
     this._upperLower = new UpperLowerInRange(this._bandsData, 4);
+    this._timeIndices = new ClosestTimeIndexFinder(
+      this._bandsData as unknown as { time: number }[],
+    );
   }
 
-  autoscaleInfo(startTimePoint: Logical, endTimePoint: Logical): AutoscaleInfo {
+  autoscaleInfo(startTimePoint: Logical, endTimePoint: Logical): AutoscaleInfo | null {
+    if (this._bandsData.length === 0) return null;
     const ts = this.chart.timeScale();
     const startTime = (ts.coordinateToTime(ts.logicalToCoordinate(startTimePoint) ?? 0) ??
       0) as number;
@@ -195,6 +199,9 @@ export class BandsIndicator extends PluginBase implements ISeriesPrimitive<Time>
     const startIndex = this._timeIndices.findClosestIndex(startTime, "left");
     const endIndex = this._timeIndices.findClosestIndex(endTime, "right");
     const range = this._upperLower.getMinMax(startIndex, endIndex);
+    if (!range || !Number.isFinite(range.lower) || !Number.isFinite(range.upper)) {
+      return null;
+    }
     return {
       priceRange: {
         minValue: range.lower,
