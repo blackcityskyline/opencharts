@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import type { IChartApi } from "lightweight-charts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -17,6 +17,7 @@ vi.mock("../services/queries.ts", () => ({
 }));
 
 import { useNewsOverlay } from "../pages/trading/useNewsOverlay.ts";
+import { useAuthStore } from "../services/store.tsx";
 
 function fakeChart(x: number) {
   const timeToCoordinate = vi.fn(() => x);
@@ -33,6 +34,7 @@ function fakeChart(x: number) {
 }
 
 afterEach(() => {
+  useAuthStore.setState({ user: null });
   localStorage.clear();
   vi.unstubAllGlobals();
 });
@@ -70,6 +72,65 @@ describe("news overlay markers", () => {
     view.rerender({ epoch: 1 });
     await waitFor(() => expect(second.timeToCoordinate).toHaveBeenCalled());
     expect(container.querySelector('[title="CPI m/m (USD)"]')).toBeTruthy();
+    view.unmount();
+  });
+});
+
+describe("news overlay preferences", () => {
+  it("keeps each signed-in user's config separate", () => {
+    const container = document.createElement("div");
+    const containerRef = { current: container };
+    const chartRef = { current: null };
+    useAuthStore.setState({ user: { id: "u1" } as never });
+    const first = renderHook(() =>
+      useNewsOverlay(containerRef, chartRef, "EURUSD", true, []),
+    );
+    act(() => {
+      first.result.current.setNewsConfig((config) => ({
+        ...config,
+        showMedium: true,
+        lineColor: "#123456",
+      }));
+    });
+    first.unmount();
+
+    useAuthStore.setState({ user: { id: "u2" } as never });
+    const second = renderHook(() =>
+      useNewsOverlay(containerRef, chartRef, "EURUSD", true, []),
+    );
+    expect(second.result.current.newsConfig.showMedium).toBe(false);
+    expect(second.result.current.newsConfig.lineColor).not.toBe("#123456");
+    second.unmount();
+  });
+
+  it("validates stored fields and falls back to safe defaults", () => {
+    const container = document.createElement("div");
+    const containerRef = { current: container };
+    const chartRef = { current: null };
+    localStorage.setItem(
+      "newsOverlayConfig",
+      JSON.stringify({
+        enabled: "yes",
+        lineColor: "red",
+        showPast: false,
+        showFuture: true,
+        showHigh: "no",
+        showMedium: true,
+        showLow: 1,
+      }),
+    );
+    const view = renderHook(() =>
+      useNewsOverlay(containerRef, chartRef, "EURUSD", true, []),
+    );
+    expect(view.result.current.newsConfig).toMatchObject({
+      enabled: true,
+      lineColor: "#ef4444",
+      showPast: false,
+      showFuture: true,
+      showHigh: true,
+      showMedium: true,
+      showLow: false,
+    });
     view.unmount();
   });
 });
