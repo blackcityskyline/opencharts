@@ -85,6 +85,30 @@ function optionalNumber(
 /** One agent drawing; the id is local and the tag is what the owner sees. */
 const DRAWING_KINDS = ["horizontal", "trendline", "rectangle"] as const;
 
+interface DrawingRef {
+  id?: unknown;
+  origin?: unknown;
+}
+
+/** Only the agent that created a drawing may move or remove it; the owner's are off limits. */
+function ownedAgent(
+  id: string,
+  params: Record<string, unknown>,
+  deps: UiDeps,
+): string {
+  const agent = agentOf(params);
+  const state = deps.state() as { drawings?: unknown };
+  const drawings = Array.isArray(state.drawings) ? (state.drawings as DrawingRef[]) : [];
+  const target = drawings.find((entry) => entry && entry.id === id);
+  if (!target) {
+    throw fail("unknown_drawing", `no drawing ${JSON.stringify(id)}`);
+  }
+  if (!agent || target.origin !== agent) {
+    throw fail("forbidden", "an agent may only change its own drawings");
+  }
+  return agent;
+}
+
 function drawing(params: Record<string, unknown>): DrawingLine {
   const type = text(params, "type");
   if (!(DRAWING_KINDS as readonly string[]).includes(type)) {
@@ -158,12 +182,16 @@ export async function handleUiRequest(
       if (Object.keys(patch).length === 0) {
         throw fail("bad_params", "give `price` or `time` to move");
       }
-      deps.updateDrawing(id, patch, agentOf(params));
+      const agent = ownedAgent(id, params, deps);
+      deps.updateDrawing(id, patch, agent);
       return { applied: true };
     }
-    case "chart.drawing.remove":
-      deps.removeDrawing(text(params, "id"), agentOf(params));
+    case "chart.drawing.remove": {
+      const id = text(params, "id");
+      const agent = ownedAgent(id, params, deps);
+      deps.removeDrawing(id, agent);
       return { applied: true };
+    }
     case "chart.layout":
       if (!deps.applyLayout(text(params, "layout"))) {
         throw fail(

@@ -126,7 +126,7 @@ export function UiBridge() {
           await api.replaySeek(accountId, date, new Date(next).toISOString());
         }
       },
-      createAlert: (price, message) =>
+      createAlert: (price, message, agent) =>
         terminal.addDrawing({
           id: `agent-alert-${Date.now().toString(36)}`,
           type: "horizontal",
@@ -134,7 +134,7 @@ export function UiBridge() {
           color: "#f0b90b",
           alertEnabled: true,
           alertMessage: message,
-          origin: "agent:mcp",
+          origin: agent ?? "agent:mcp",
         }),
       runCommand: (id, params) => {
         const command = listCommands().find((candidate) => candidate.id === id);

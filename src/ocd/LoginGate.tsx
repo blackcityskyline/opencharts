@@ -37,6 +37,8 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
   const [attempt, setAttempt] = useState(0);
   const stopSync = useRef<(() => void) | null>(null);
   const mounted = useRef(true);
+  // Bumped when a session ends; async sync/login work from before is stale.
+  const sessionEpoch = useRef(0);
 
   useEffect(() => {
     mounted.current = true;
@@ -51,6 +53,7 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
   useEffect(() => {
     const restore = guardUnauthorizedResponses();
     const off = onSessionExpired(() => {
+      sessionEpoch.current += 1;
       stopSync.current?.();
       stopSync.current = null;
       setStatus("login");
@@ -63,32 +66,33 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
 
   // Sync first, then mount the terminal: the provider writes keys on mount,
   // and a blind write would overwrite the server (23.6).
-  const enter = useCallback(async () => {
+  const enter = useCallback(async (epoch: number) => {
     setStatus("syncing");
     if (import.meta.env.VITE_OCD === "1") {
       const sync = startOcdSync(baseUrl);
       stopSync.current = sync.stop;
       await sync.ready;
     }
-    if (mounted.current) setStatus("ready");
+    if (mounted.current && sessionEpoch.current === epoch) setStatus("ready");
   }, [baseUrl]);
 
   useEffect(() => {
     let cancelled = false;
+    const epoch = ++sessionEpoch.current;
     void (async () => {
       try {
         const response = await fetch(`${baseUrl}/api/me`, { credentials: "include" });
         const body = (await response.json().catch(() => null)) as unknown;
-        if (cancelled) return;
+        if (cancelled || sessionEpoch.current !== epoch) return;
         if (!response.ok) {
           setStatus("login");
           return;
         }
         const userId = userIdOf(body);
         if (userId !== null) beginSession(userId);
-        await enter();
+        await enter(epoch);
       } catch {
-        if (!cancelled) setStatus("offline");
+        if (!cancelled && sessionEpoch.current === epoch) setStatus("offline");
       }
     })();
     return () => {
@@ -107,6 +111,7 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
     event.preventDefault();
     setBusy(true);
     setError(null);
+    const epoch = ++sessionEpoch.current;
     try {
       const response = await fetch(`${baseUrl}/api/login`, {
         method: "POST",
@@ -118,11 +123,12 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
         error?: { message?: string };
         user_id?: unknown;
       } | null;
+      if (sessionEpoch.current !== epoch) return;
       if (response.ok) {
         const userId = userIdOf(body);
         if (userId !== null) beginSession(userId);
         setPassword("");
-        await enter();
+        await enter(epoch);
         return;
       }
       setError(body?.error?.message ?? "Login failed");

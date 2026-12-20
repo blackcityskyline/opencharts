@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Lock, LockOpen, OctagonX, Settings } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -724,7 +724,10 @@ function DraftsTab({
           onDone={async () => {
             const draft = unlocking;
             setUnlocking(null);
-            if (draft) void resolve(draft, "confirm");
+            if (draft) {
+              await onChanged();
+              await resolve(draft, "confirm");
+            }
           }}
         />
       )}
@@ -1108,6 +1111,8 @@ function NewAccountForm({
   // A test needs a stored account: the first one creates a draft that Save
   // promotes and Cancel deletes, so testing never leaves a stray row.
   const [draftId, setDraftId] = useState<string | null>(null);
+  const draftRef = useRef<string | null>(null);
+  const unmountedRef = useRef(false);
   const [traders, setTraders] = useState<TraderAccount[] | null>(null);
   const [redirectUri, setRedirectUri] = useState("");
   const [error, setError] = useState("");
@@ -1115,6 +1120,16 @@ function NewAccountForm({
 
   const isCtrader = platform === "ctrader";
   const environment = ctrader.environment;
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      const orphan = draftRef.current;
+      draftRef.current = null;
+      if (orphan) void accountsApi.remove(baseUrl, orphan).catch(() => {});
+    };
+  }, [baseUrl]);
 
   /** The credential as the server wants it, or `undefined` for "no change". */
   function typedCredential(): CtraderFields | string | undefined {
@@ -1131,7 +1146,7 @@ function NewAccountForm({
     setBusy(true);
     setError("");
     try {
-      let id = account?.id ?? draftId;
+      let id = account?.id ?? draftRef.current;
       if (!id) {
         const created = await accountsApi.create(baseUrl, {
           label: label.trim() || platform,
@@ -1139,10 +1154,16 @@ function NewAccountForm({
           mode: environment,
           credential: { ...ctrader, login: ctrader.login?.trim() || undefined },
         });
+        if (unmountedRef.current) {
+          void accountsApi.remove(baseUrl, created.id).catch(() => {});
+          return;
+        }
         id = created.id;
+        draftRef.current = id;
         setDraftId(id);
       }
       const result = await accountsApi.test(baseUrl, id);
+      if (unmountedRef.current) return;
       if (!result.ok) {
         setError(result.error ?? "cTrader refused the credentials");
         return;
@@ -1153,9 +1174,9 @@ function NewAccountForm({
         setCtrader((current) => ({ ...current, login: String(list[0]?.traderLogin) }));
       }
     } catch (problem) {
-      setError(messageOf(problem));
+      if (!unmountedRef.current) setError(messageOf(problem));
     } finally {
-      setBusy(false);
+      if (!unmountedRef.current) setBusy(false);
     }
   }
 
@@ -1190,6 +1211,8 @@ function NewAccountForm({
           label: label.trim(),
           ...(isCtrader && picked ? { login: picked } : {}),
         });
+        draftRef.current = null;
+        setDraftId(null);
       } else {
         await accountsApi.create(baseUrl, {
           label: label.trim(),
@@ -1211,9 +1234,12 @@ function NewAccountForm({
   }
 
   async function cancel() {
-    if (draftId) {
+    const orphan = draftRef.current;
+    draftRef.current = null;
+    setDraftId(null);
+    if (orphan) {
       try {
-        await accountsApi.remove(baseUrl, draftId);
+        await accountsApi.remove(baseUrl, orphan);
       } catch {
         // A draft the server already dropped is not an error to the owner.
       }
