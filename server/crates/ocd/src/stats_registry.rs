@@ -517,6 +517,62 @@ mod tests {
         assert_eq!(measures, fields);
     }
 
+    #[tokio::test]
+    async fn a_missing_user_does_not_see_or_edit_every_users_registry() {
+        let pool = crate::db::open_memory().await.expect("db");
+        let owner = crate::users::ensure_owner(&pool, "owner")
+            .await
+            .expect("owner");
+        sqlx::query(
+            "INSERT INTO named_metrics (name, description, metric, unit, aggregates, \
+             created_at, updated_at, user_id) VALUES ('mine', 'mine', 'range', 'price', '[\"mean\"]', 1, 1, ?)",
+        )
+        .bind(owner)
+        .execute(&pool)
+        .await
+        .expect("metric");
+        let query = r#"{"symbols":["EURUSD"],"from":"2026-01-01","to":"2026-02-01","metric":"range","group_by":"day"}"#;
+        sqlx::query(
+            "INSERT INTO saved_queries (name, description, query, created_at, updated_at, user_id) \
+             VALUES ('mysaved', 'mine', ?, 1, 1, ?)",
+        )
+        .bind(query)
+        .bind(owner)
+        .execute(&pool)
+        .await
+        .expect("saved");
+        assert!(
+            named_rows(&pool, None).await.expect("rows").is_empty(),
+            "a missing user must not list every user's named metrics"
+        );
+        assert!(
+            saved_rows(&pool, None).await.expect("rows").is_empty(),
+            "a missing user must not list every user's saved queries"
+        );
+        let state = AppState::new(pool.clone(), "secret");
+        assert!(
+            metric_define(
+                &state,
+                None,
+                &json!({ "name": "mine", "metric": "range", "unit": "price", "aggregates": ["mean"] }),
+            )
+            .await
+            .is_err(),
+            "a missing user must not overwrite another user's metric"
+        );
+        assert!(
+            saved(&state, None, &json!({ "action": "remove", "name": "mysaved" }))
+                .await
+                .is_err(),
+            "a missing user must not remove another user's saved query"
+        );
+        let still: String = sqlx::query_scalar("SELECT description FROM saved_queries WHERE name = 'mysaved'")
+            .fetch_one(&pool)
+            .await
+            .expect("row");
+        assert_eq!(still, "mine");
+    }
+
     #[test]
     fn a_stored_name_is_an_identifier_not_a_statement() {
         assert!(identifier("london_open_volatility"));
