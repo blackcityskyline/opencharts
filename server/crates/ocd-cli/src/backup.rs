@@ -250,8 +250,7 @@ impl Ssh {
 /// A stale or hostile `.partial` is ours to replace, never to follow.
 fn remove_partial(partial: &Path) -> Result<(), PullError> {
     match fs::symlink_metadata(partial) {
-        Ok(metadata) if metadata.file_type().is_dir() => Err(PullError::Io(std::io::Error::new(
-            std::io::ErrorKind::Other,
+        Ok(metadata) if metadata.file_type().is_dir() => Err(PullError::Io(std::io::Error::other(
             format!("{} is a directory", partial.display()),
         ))),
         Ok(_) => Ok(fs::remove_file(partial)?),
@@ -467,7 +466,7 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), std::io::Er
     let partial = path.with_file_name(format!("{name}.partial"));
     remove_partial(&partial).map_err(|error| match error {
         PullError::Io(error) => error,
-        other => std::io::Error::new(std::io::ErrorKind::Other, other.to_string()),
+        other => std::io::Error::other(other.to_string()),
     })?;
     let mut file = fs::OpenOptions::new()
         .write(true)
