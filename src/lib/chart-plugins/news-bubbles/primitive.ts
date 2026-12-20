@@ -50,12 +50,17 @@ interface Layout {
 }
 
 class BubbleRenderer implements IPrimitivePaneRenderer {
-  constructor(private readonly layout: Layout, private readonly options: NewsBubbleOptions) {}
+  constructor(
+    private readonly layout: Layout,
+    private readonly options: NewsBubbleOptions,
+    private readonly onHeight: (height: number) => void,
+  ) {}
 
   draw(target: CanvasRenderingTarget2D): void {
     const { points, capped } = this.layout;
     if (points.length === 0) return;
     target.useBitmapCoordinateSpace((scope) => {
+      this.onHeight(scope.mediaSize.height);
       const ctx = scope.context;
       ctx.scale(scope.horizontalPixelRatio, scope.verticalPixelRatio);
       const y = scope.mediaSize.height - 9;
@@ -99,7 +104,9 @@ class BubbleView implements IPrimitivePaneView {
   }
 
   renderer(): IPrimitivePaneRenderer {
-    return new BubbleRenderer(this.source.layout(), this.source.options);
+    return new BubbleRenderer(this.source.layout(), this.source.options, (height) => {
+      this.source._height = height;
+    });
   }
 
   zOrder(): PrimitivePaneViewZOrder {
@@ -113,6 +120,7 @@ export class NewsBubbles implements ISeriesPrimitive<Time> {
   private requestUpdate: (() => void) | undefined;
   private views = [new BubbleView(this)];
   private popover: HTMLDivElement | undefined;
+  _height = 0;
 
   constructor(options: NewsBubbleOptions) {
     this.options = options;
@@ -174,7 +182,11 @@ export class NewsBubbles implements ISeriesPrimitive<Time> {
       return;
     }
     const nearest = this.layout()
-      .points.filter((entry) => Math.abs(entry.x - point.x) <= 6)
+      .points.filter(
+        (entry) =>
+          Math.abs(entry.x - point.x) <= 6 &&
+          (this._height <= 0 || Math.abs(point.y - (this._height - 9)) <= 10),
+      )
       .sort((a, b) => Math.abs(a.x - point.x) - Math.abs(b.x - point.x))[0];
     if (!nearest) {
       this.closePopover();
