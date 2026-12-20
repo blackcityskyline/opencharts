@@ -333,3 +333,80 @@ broken,EURUSD,buy,1.0,1.10000,1.12000,300,0\n";
     .await;
     assert_eq!(list["total"], 1);
 }
+
+#[tokio::test]
+async fn import_refuses_a_foreign_or_missing_account_and_bad_numbers() {
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    let session = login(&state).await;
+    let owner_id: i64 = sqlx::query_scalar("SELECT id FROM users ORDER BY id LIMIT 1")
+        .fetch_one(&state.pool)
+        .await
+        .expect("owner");
+    ocd::users::create_user(&state.pool, "second", "pw2")
+        .await
+        .expect("second user");
+    let second_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE name = 'second'")
+        .fetch_one(&state.pool)
+        .await
+        .expect("second");
+    sqlx::query(
+        "INSERT INTO accounts (id, label, platform, mode, group_name, tags, policy_note, \
+         created_at, user_id) VALUES ('theirs', 'Theirs', 'oanda', 'demo', 'Prop', '[]', '', 1, ?)",
+    )
+    .bind(second_id)
+    .execute(&state.pool)
+    .await
+    .expect("foreign account");
+
+    for account in ["missing", "theirs"] {
+        let (status, report) = post(
+            &state,
+            "/api/journal/import",
+            json!({ "csv": GENERIC, "mapping": mapping(), "accountId": account }),
+            &session,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{account}: {report}");
+    }
+
+    // NaN and infinity are not numbers; neither is a negative price.
+    let csv = "time,symbol,side,lots,entry,exit,pnl,commission\n\
+2023-11-14 22:13:20,EURUSD,buy,NaN,1.10000,1.12000,300,0\n\
+2023-11-14 22:13:20,EURUSD,buy,1.0,inf,1.12000,300,0\n\
+2023-11-14 22:13:20,EURUSD,buy,1.0,-1.10000,1.12000,300,0\n\
+2023-11-14 22:13:20,EURUSD,buy,1.0,1e-5,1.12000,300,0\n";
+    let (status, report) = post(
+        &state,
+        "/api/journal/import",
+        json!({ "csv": csv, "mapping": mapping() }),
+        &session,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["failed"], 3, "{report}");
+    assert_eq!(report["imported"], 1, "{report}");
+
+    // Scientific notation says how many decimals the tick has.
+    let (_, list) = json(
+        call(
+            &state,
+            request(
+                Method::GET,
+                "/api/journal/trades?source=import&limit=1",
+                None,
+                Some(&session),
+            ),
+        )
+        .await,
+    )
+    .await;
+    let entry = list["trades"][0]["entryAvg"].as_f64().expect("entry");
+    assert!((entry - 0.00001).abs() < 1e-12, "{list}");
+    let owner_accounts: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM trades WHERE user_id = ?")
+            .bind(owner_id)
+            .fetch_one(&state.pool)
+            .await
+            .expect("count");
+    assert_eq!(owner_accounts, 1, "the four rows: one imported, three refused");
+}
