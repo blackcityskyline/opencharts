@@ -67,7 +67,8 @@ export function TradeHotkeys({
 
     const closeRows = async (rows: TradingPosition[], half: boolean, title: string) => {
       if (rows.length === 0) return;
-      const share = readTradingPrefs().partialPct / 100;
+      const pct = readTradingPrefs().partialPct;
+      const share = (Number.isFinite(pct) && pct > 0 && pct <= 100 ? pct : 50) / 100;
       try {
         for (const row of rows) {
           await closePosition(row.accountId, row.id, half ? share * row.lots : null);
@@ -81,7 +82,8 @@ export function TradeHotkeys({
     /** Close and flip the same lots, with the old stop mirrored around entry. */
     const reverseRow = async (row: TradingPosition) => {
       if (row.stop == null) throw new Error(`no stop on ${row.symbol}: a reversal needs one`);
-      const long = row.side !== "short";
+      const side = row.side.trim().toLowerCase();
+      const long = side !== "short" && side !== "sell";
       const stop = long ? row.entry + (row.entry - row.stop) : row.entry - (row.stop - row.entry);
       const leg: SizedLeg = {
         account: row.accountId,

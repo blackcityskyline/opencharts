@@ -71,11 +71,12 @@ export function MobileTradingPanel({
   const spread = spreadProp ?? ask - bid;
   const [activeTab, setActiveTab] = useState<Tab>("order");
   const [orderType, setOrderType] = useState<"MARKET" | "LIMIT" | "STOP">("MARKET");
-  const [quantity, setQuantity] = useState(0.1);
+  const [quantity, setQuantity] = useState("0.1");
   const [limitPrice, setLimitPrice] = useState<string>("");
   const [stopLoss, setStopLoss] = useState<string>("");
   const [takeProfit, setTakeProfit] = useState<string>("");
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   // Swipe tracking
   const touchStartX = useRef(0);
@@ -100,14 +101,45 @@ export function MobileTradingPanel({
   );
 
   const handleOrder = (side: "BUY" | "SELL") => {
+    const qty = Number(quantity);
+    if (!quantity.trim() || !Number.isFinite(qty) || qty <= 0) {
+      setError("Enter a positive quantity");
+      return;
+    }
+    let price: number | undefined;
+    if (orderType !== "MARKET") {
+      price = Number(limitPrice);
+      if (!limitPrice.trim() || !Number.isFinite(price) || price <= 0) {
+        setError(`Enter a positive ${orderType === "LIMIT" ? "limit" : "stop"} price`);
+        return;
+      }
+    }
+    const parseLevel = (raw: string, label: string): number | undefined => {
+      if (!raw.trim()) return undefined;
+      const value = Number(raw);
+      if (!Number.isFinite(value) || value <= 0) {
+        throw new Error(`${label} must be a positive number`);
+      }
+      return value;
+    };
+    let sl: number | undefined;
+    let tp: number | undefined;
+    try {
+      sl = parseLevel(stopLoss, "Stop loss");
+      tp = parseLevel(takeProfit, "Take profit");
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "Invalid value");
+      return;
+    }
+    setError(null);
     onPlaceOrder({
       side,
-      quantity,
+      quantity: qty,
       type: orderType,
       symbol,
-      price: orderType !== "MARKET" && limitPrice ? Number(limitPrice) : undefined,
-      stopLoss: stopLoss ? Number(stopLoss) : undefined,
-      takeProfit: takeProfit ? Number(takeProfit) : undefined,
+      price,
+      stopLoss: sl,
+      takeProfit: tp,
     });
   };
 
@@ -195,10 +227,10 @@ export function MobileTradingPanel({
               {LOT_PRESETS.map((lot) => (
                 <button
                   key={lot}
-                  onClick={() => setQuantity(lot)}
+                  onClick={() => { setQuantity(String(lot)); setError(null); }}
                   className={cn(
                     "py-2.5 rounded-lg text-xs font-mono font-medium transition active:scale-95",
-                    quantity === lot
+                    Number(quantity) === lot
                       ? "bg-violet-600 text-white ring-1 ring-violet-400"
                       : "bg-slate-800 text-slate-300",
                   )}
@@ -213,7 +245,7 @@ export function MobileTradingPanel({
               step="0.01"
               min="0.01"
               value={quantity}
-              onChange={(e) => setQuantity(Number(e.target.value) || 0.01)}
+              onChange={(e) => { setQuantity(e.target.value); setError(null); }}
               className="w-full mt-2 px-3 py-2 bg-slate-800 border border-slate-600 rounded-lg text-white text-sm font-mono text-center focus:ring-2 focus:ring-violet-500"
             />
           </div>
@@ -251,6 +283,12 @@ export function MobileTradingPanel({
                 />
               </div>
             </div>
+          )}
+
+          {error && (
+            <p role="alert" className="text-xs text-red-400">
+              {error}
+            </p>
           )}
 
           {/* BUY / SELL buttons — large touch targets */}

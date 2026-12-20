@@ -200,7 +200,7 @@ export function MarketDataBridge() {
         });
       } else if (wsEvent.eventType === "ReplayStateChanged") {
         const currentUserId = useAuthStore.getState().user?.id;
-        if (wsEvent.userId && currentUserId && wsEvent.userId !== currentUserId) return;
+        if (wsEvent.userId && wsEvent.userId !== currentUserId) return;
         onReplayStateChanged(wsEvent.action || "started", {
           speed: wsEvent.speed,
           cursorTimestamp: wsEvent.cursorTimestamp,

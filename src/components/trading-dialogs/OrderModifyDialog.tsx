@@ -5,6 +5,7 @@ import { cn, formatNumber } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { X, SlidersHorizontal } from "lucide-react";
 import { useInstrumentLabels } from "../../hooks/useInstrumentLabels.ts";
+import { parseProtectionLevel } from "./validation.ts";
 
 interface OrderModifyDialogProps {
   order: {
@@ -42,10 +43,32 @@ export function OrderModifyDialog({ order, onClose, onSaved, tick }: OrderModify
   const [tp, setTp] = useState(() => (order?.takeProfit != null ? String(order.takeProfit) : ""));
   const [sl, setSl] = useState(() => (order?.stopLoss != null ? String(order.stopLoss) : ""));
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   if (!order) return null;
 
   const handleSave = async () => {
+    setError(null);
+    const newPrice = Number(price);
+    const newQty = Number(quantity);
+    if (price.trim() && (!Number.isFinite(newPrice) || newPrice <= 0)) {
+      setError("Price must be a positive number");
+      return;
+    }
+    if (quantity.trim() && (!Number.isFinite(newQty) || newQty <= 0)) {
+      setError("Quantity must be a positive number");
+      return;
+    }
+    const tpLevel = parseProtectionLevel(tp, "Take profit");
+    if (!tpLevel.ok) {
+      setError(tpLevel.error);
+      return;
+    }
+    const slLevel = parseProtectionLevel(sl, "Stop loss");
+    if (!slLevel.ok) {
+      setError(slLevel.error);
+      return;
+    }
     setSaving(true);
     try {
       const modifications: {
@@ -54,18 +77,16 @@ export function OrderModifyDialog({ order, onClose, onSaved, tick }: OrderModify
         takeProfit?: number | null;
         stopLoss?: number | null;
       } = {};
-      const newPrice = parseFloat(price);
-      const newQty = parseFloat(quantity);
-      const newTp = tp ? parseFloat(tp) : null;
-      const newSl = sl ? parseFloat(sl) : null;
 
-      if (!isNaN(newPrice) && newPrice > 0) modifications.price = newPrice;
-      if (!isNaN(newQty) && newQty > 0 && newQty !== order.quantity)
+      if (price.trim() && Number.isFinite(newPrice) && newPrice > 0) modifications.price = newPrice;
+      if (quantity.trim() && Number.isFinite(newQty) && newQty > 0 && newQty !== order.quantity)
         modifications.quantity = newQty;
-      if (tp !== "" && newTp !== order.takeProfit) modifications.takeProfit = newTp;
-      if (sl !== "" && newSl !== order.stopLoss) modifications.stopLoss = newSl;
-      if (tp === "" && order.takeProfit != null) modifications.takeProfit = null;
-      if (sl === "" && order.stopLoss != null) modifications.stopLoss = null;
+      if (tp.trim() && tpLevel.value != null && tpLevel.value !== order.takeProfit)
+        modifications.takeProfit = tpLevel.value;
+      if (sl.trim() && slLevel.value != null && slLevel.value !== order.stopLoss)
+        modifications.stopLoss = slLevel.value;
+      if (!tp.trim() && order.takeProfit != null) modifications.takeProfit = null;
+      if (!sl.trim() && order.stopLoss != null) modifications.stopLoss = null;
 
       if (Object.keys(modifications).length === 0) {
         toast.info("No Changes", "No modifications to apply");
@@ -163,6 +184,12 @@ export function OrderModifyDialog({ order, onClose, onSaved, tick }: OrderModify
                 />
               </div>
             </div>
+
+            {error && (
+              <p role="alert" className="text-[11px] text-red-500">
+                {error}
+              </p>
+            )}
 
             {tick && (
               <div className="text-[10px] text-muted-foreground flex gap-3">

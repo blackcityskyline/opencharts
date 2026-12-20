@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { cn, formatCurrency, formatNumber, formatDate } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { BookOpen, Star, Pencil, Trash2, Plus } from "lucide-react";
@@ -61,8 +61,12 @@ export function TradeJournalPanel({
   const [rating, setRating] = useState(0);
   const [tags, setTags] = useState("");
   const [notes, setNotes] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const submittingRef = useRef(false);
 
-  const resetForm = () => {
+  const resetForm = (keepGuard = false) => {
+    if (!keepGuard) submittingRef.current = false;
+    setError(null);
     setSymbolName("");
     setSide("BUY");
     setEntryPrice("");
@@ -77,6 +81,7 @@ export function TradeJournalPanel({
   };
 
   const startEdit = (entry: JournalEntry) => {
+    submittingRef.current = false;
     setEditingId(entry.id);
     setSymbolName(entry.symbolName || "");
     setSide((entry.side as "BUY" | "SELL") || "BUY");
@@ -91,7 +96,8 @@ export function TradeJournalPanel({
   };
 
   const handleSubmit = () => {
-    if (!accountId) return;
+    if (!accountId || submittingRef.current) return;
+    setError(null);
     const data: Partial<JournalEntry> & { notes: string; tags: string[] } = {
       notes,
       emotion: emotion || undefined,
@@ -105,17 +111,38 @@ export function TradeJournalPanel({
     };
 
     if (editingId) {
+      submittingRef.current = true;
       onUpdateEntry(editingId, data);
     } else {
-      data.accountId = accountId;
-      data.symbolName = symbolName || undefined;
-      data.side = side;
-      data.entryPrice = entryPrice ? parseFloat(entryPrice) : undefined;
-      data.exitPrice = exitPrice ? parseFloat(exitPrice) : undefined;
-      data.pnl = pnl ? parseFloat(pnl) : undefined;
+      const parsePrice = (raw: string, label: string): number | undefined => {
+        if (!raw.trim()) return undefined;
+        const value = Number(raw);
+        if (!Number.isFinite(value) || value <= 0) {
+          throw new Error(`${label} must be a positive number`);
+        }
+        return value;
+      };
+      const parsePnl = (raw: string): number | undefined => {
+        if (!raw.trim()) return undefined;
+        const value = Number(raw);
+        if (!Number.isFinite(value)) throw new Error("P&L must be a finite number");
+        return value;
+      };
+      try {
+        data.accountId = accountId;
+        data.symbolName = symbolName || undefined;
+        data.side = side;
+        data.entryPrice = parsePrice(entryPrice, "Entry price");
+        data.exitPrice = parsePrice(exitPrice, "Exit price");
+        data.pnl = parsePnl(pnl);
+      } catch (problem) {
+        setError(problem instanceof Error ? problem.message : "Invalid value");
+        return;
+      }
+      submittingRef.current = true;
       onCreateEntry(data);
     }
-    resetForm();
+    resetForm(true);
   };
 
   if (isLoading) {
@@ -257,8 +284,13 @@ export function TradeJournalPanel({
               placeholder="What happened? What did you learn?"
             />
           </div>
+          {error && (
+            <p role="alert" className="text-[11px] text-red-500">
+              {error}
+            </p>
+          )}
           <div className="flex gap-1">
-            <Button size="sm" variant="outline" className="text-[10px] h-6" onClick={resetForm}>
+            <Button size="sm" variant="outline" className="text-[10px] h-6" onClick={() => resetForm()}>
               Cancel
             </Button>
             <Button size="sm" className="text-[10px] h-6" onClick={handleSubmit}>

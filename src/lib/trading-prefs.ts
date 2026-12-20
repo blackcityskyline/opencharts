@@ -62,6 +62,9 @@ export function readTradingPrefs(): TradingPrefs {
   }
   if (!Number.isFinite(prefs.riskValue) || prefs.riskValue < 0) prefs.riskValue = DEFAULT_PREFS.riskValue;
   if (!Number.isFinite(prefs.step) || prefs.step <= 0) prefs.step = defaultStep(prefs.riskMode);
+  if (!Number.isFinite(prefs.partialPct) || prefs.partialPct <= 0 || prefs.partialPct > 100) {
+    prefs.partialPct = DEFAULT_PREFS.partialPct;
+  }
   return prefs;
 }
 

@@ -4,6 +4,7 @@ import { toast } from "../../services/toast";
 import { cn, formatCurrency, formatNumber } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { useInstrumentLabels } from "../../hooks/useInstrumentLabels.ts";
+import { parseProtectionLevel } from "./validation.ts";
 import {
   X,
   TrendingUp,
@@ -57,6 +58,7 @@ export function PositionModifyDialog({
   const [partialQty, setPartialQty] = useState("");
   const [saving, setSaving] = useState(false);
   const [activeTab, setActiveTab] = useState<"modify" | "partial">("modify");
+  const [error, setError] = useState<string | null>(null);
 
   if (!position) return null;
 
@@ -76,18 +78,29 @@ export function PositionModifyDialog({
       toast.error("No Data Feed", "Cannot modify positions while disconnected from the data feed");
       return;
     }
+    setError(null);
+    const tpLevel = parseProtectionLevel(tp, "Take profit");
+    if (!tpLevel.ok) {
+      setError(tpLevel.error);
+      return;
+    }
+    const slLevel = parseProtectionLevel(sl, "Stop loss");
+    if (!slLevel.ok) {
+      setError(slLevel.error);
+      return;
+    }
     const mods: { takeProfit?: number | null; stopLoss?: number | null } = {};
     // Empty string means "remove this level". Non-empty means "set to this value".
     // We only send the field if it actually changed from the persisted value.
-    if (tp === "" && position.takeProfit != null) {
+    if (tpLevel.value === null && position.takeProfit != null) {
       mods.takeProfit = null; // removal
-    } else if (tp !== "" && parseFloat(tp) !== position.takeProfit) {
-      mods.takeProfit = parseFloat(tp);
+    } else if (tpLevel.value !== null && tpLevel.value !== position.takeProfit) {
+      mods.takeProfit = tpLevel.value;
     }
-    if (sl === "" && position.stopLoss != null) {
+    if (slLevel.value === null && position.stopLoss != null) {
       mods.stopLoss = null; // removal
-    } else if (sl !== "" && parseFloat(sl) !== position.stopLoss) {
-      mods.stopLoss = parseFloat(sl);
+    } else if (slLevel.value !== null && slLevel.value !== position.stopLoss) {
+      mods.stopLoss = slLevel.value;
     }
     if (Object.keys(mods).length === 0) {
       toast.info("No Changes", "No modifications to apply");
@@ -382,6 +395,12 @@ export function PositionModifyDialog({
                       1:{riskReward.toFixed(2)}
                     </span>
                   </div>
+                )}
+
+                {error && (
+                  <p role="alert" className="text-[11px] text-red-500">
+                    {error}
+                  </p>
                 )}
 
                 <Button
