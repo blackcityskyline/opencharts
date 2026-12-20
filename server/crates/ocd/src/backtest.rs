@@ -40,7 +40,8 @@ const HOST_BUNDLE: &str = include_str!("../../../assets/strategy-host.js");
 /// data at a time, and one running job, is the budget a pass may use.
 pub const DEFAULT_MEMORY_CAP: usize = 192 * 1024 * 1024;
 
-/// Jobs the queue holds; each keeps its own config in RAM.
+/// Active jobs the queue holds (queued or running); each keeps its own config
+/// in RAM. Finished jobs keep only their report snapshot, bounded by `KEEP`.
 pub const MAX_QUEUE: usize = 32;
 
 /// One strategy step as measured, not as it looks in JSON: the parsed object,
@@ -306,7 +307,10 @@ impl Service {
         if steps == 0 {
             return Err(Refused::NoSteps);
         }
-        if self.lock().jobs.len() >= MAX_QUEUE {
+        // Capacity check, id choice and push share one lock: two concurrent
+        // submits cannot both see the last slot and exceed MAX_QUEUE.
+        let mut inner = self.lock();
+        if inner.jobs.iter().filter(|job| !job.state.finished()).count() >= MAX_QUEUE {
             return Err(Refused::QueueFull);
         }
         if bytes > self.cap {
@@ -316,7 +320,6 @@ impl Service {
             });
         }
         let id = format!("bt{}", crate::now_seconds());
-        let mut inner = self.lock();
         let id = unique_id(&inner, id);
         inner.jobs.push(Job {
             id: id.clone(),
@@ -430,6 +433,12 @@ impl Service {
                 job.error = Some(error);
             }
         }
+        // A finished job is never taken again: its request and config can be
+        // large (steps, source), so release them and keep only the snapshot.
+        job.request = JobRequest {
+            source: String::new(),
+            config: Value::Null,
+        };
         // Retention: a finished job keeps its report until KEEP newer ones
         // exist, so `GET` after a sweep stays bounded.
         let finished: Vec<usize> = inner
