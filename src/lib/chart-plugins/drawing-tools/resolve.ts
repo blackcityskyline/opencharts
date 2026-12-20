@@ -120,13 +120,32 @@ export function xToTime(ctx: ResolveCtx, x: number): number | null {
 
 // ── Drawing resolution ───────────────────────────────────────────────────────
 
+/** Overlay position tools carry no anchor times; span the last bars visible. */
+function positionAnchorTimes(
+  d: DrawingLine,
+  ctx: ResolveCtx,
+): { time: number | undefined; time2: number | undefined } {
+  if (d.type !== "position" || (d.time != null && d.time2 != null)) {
+    return { time: d.time, time2: d.time2 };
+  }
+  const { data, intervalSec } = ctx;
+  if (data.length === 0) return { time: d.time, time2: d.time2 };
+  const first = Math.max(0, data.length - 20);
+  const firstTime = data[first]!.time as number;
+  const lastTime = data[data.length - 1]!.time as number;
+  const time = d.time ?? firstTime;
+  const time2 = d.time2 ?? (lastTime > time ? lastTime : time + Math.max(intervalSec, 1));
+  return { time, time2 };
+}
+
 /** Convert a drawing's data-space anchors into pane pixel coordinates. */
 export function resolveEntry(d: DrawingLine, ctx: ResolveCtx, state: EntryState): ResolvedEntry {
+  const anchors = positionAnchorTimes(d, ctx);
   const entry: ResolvedEntry = {
     d,
-    x1: d.time != null ? timeToX(ctx, d.time) : null,
+    x1: anchors.time != null ? timeToX(ctx, anchors.time) : null,
     y1: Number.isFinite(d.price) ? ctx.series.priceToCoordinate(d.price) : null,
-    x2: d.time2 != null ? timeToX(ctx, d.time2) : null,
+    x2: anchors.time2 != null ? timeToX(ctx, anchors.time2) : null,
     y2: d.price2 != null ? ctx.series.priceToCoordinate(d.price2) : null,
     state,
   };

@@ -92,6 +92,8 @@ export class PositionsOverlay {
   private symbol: string;
   private positions: OverlayPosition[] = [];
   private orders: OverlayOrder[] = [];
+  private allPositions: OverlayPosition[] = [];
+  private allOrders: OverlayOrder[] = [];
   private drawings: DrawingLine[] = [];
   private drag: Drag | null = null;
   private dragStart: { price?: number | null; stop?: number | null; lots: number } | null = null;
@@ -116,16 +118,20 @@ export class PositionsOverlay {
   /** The chart is kept and the symbol changes under it. */
   setSymbol(symbol: string): void {
     this.symbol = symbol;
-    this.setLines(this.positions, this.orders);
+    this.applySymbolFilter();
   }
 
   /** Called by the panel on every store change and on a reload. */
   setLines(positions: OverlayPosition[], orders: OverlayOrder[]): void {
-    this.positions = positions;
-    this.orders = orders;
+    this.allPositions = positions;
+    this.allOrders = orders;
+    this.applySymbolFilter();
+  }
+
+  private applySymbolFilter(): void {
     const onSymbol = (row: { symbol: string }) => row.symbol === this.symbol;
-    this.positions = positions.filter(onSymbol);
-    this.orders = orders.filter(onSymbol);
+    this.positions = this.allPositions.filter(onSymbol);
+    this.orders = this.allOrders.filter(onSymbol);
     this.redraw();
   }
 
@@ -250,10 +256,16 @@ export class PositionsOverlay {
         if (Number.isFinite(lots) && lots > 0) patch.lots = Number(lots.toFixed(6));
       }
     }
-    try {
-      void this.options.modify(drag.account, drag.id, patch);
-    } catch (error) {
+    const report = (error: unknown): void => {
       this.options.onError?.(error instanceof Error ? error.message : String(error));
+    };
+    try {
+      const result = this.options.modify(drag.account, drag.id, patch);
+      if (result && typeof (result as Promise<unknown>).catch === "function") {
+        void (result as Promise<unknown>).catch(report);
+      }
+    } catch (error) {
+      report(error);
     }
     this.redraw();
   };
