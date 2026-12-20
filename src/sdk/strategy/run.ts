@@ -979,15 +979,15 @@ export function runStrategy(source: string, config: StrategyRunConfig): Strategy
   const readOnlySeries = (name: keyof typeof stepSeries): Series => {
     let view = readOnly.get(name);
     if (!view) {
-      view = new Proxy(stepSeries[name], {
-        get(target, property, receiver) {
-          if (property === "push" || property === "truncate") {
-            throw new Error(`${String(property)} is host-only`);
-          }
-          const value = Reflect.get(target, property, receiver);
-          return typeof value === "function" ? value.bind(target) : value;
+      const series = stepSeries[name];
+      view = Object.freeze({
+        get length() {
+          return series.length;
         },
-      });
+        at: (k = 0) => series.at(k),
+        min: (n = series.length) => series.min(n),
+        max: (n = series.length) => series.max(n),
+      }) as unknown as Series;
       readOnly.set(name, view);
     }
     return view;
