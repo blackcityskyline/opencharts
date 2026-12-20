@@ -538,6 +538,11 @@ impl Service {
             _ => return,
         };
         let symbol = request.config["symbol"].as_str().unwrap_or("").to_owned();
+        // The cache key's "source" is the bar data itself: two jobs over the
+        // same symbol and time range can carry different prices.
+        let input = crate::experiments::sha256_hex(
+            &serde_json::to_vec(&request.config["steps"]).unwrap_or_default(),
+        );
         let mut columns = serde_json::Map::new();
         for entry in requested {
             let Some(id) = entry["id"].as_str() else {
@@ -548,10 +553,11 @@ impl Service {
             };
             let raw_params = entry.get("params").cloned().unwrap_or_default();
             let params = indicator_params(&raw_params);
-            // The cached thing is the indicator's output over one range, so the
-            // key is the indicator and its input, not the strategy text.
+            // The cached thing is the indicator's output over one data set, so
+            // the key includes the indicator and the input bars, not the
+            // strategy text.
             let key = IndicatorCache::key(
-                &format!("{id}:close"),
+                &format!("{id}:{input}"),
                 &raw_params.to_string(),
                 &symbol,
                 from,
