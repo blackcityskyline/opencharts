@@ -12,7 +12,9 @@ import { createBinancePaperAdapter } from "../../examples/binance-adapter/binanc
  * Trading checks stay off: the example pairs the live feed with the local
  * paper engine, and the engine is already covered elsewhere.
  */
-if (import.meta.env?.OC_LIVE_TESTS === "1" || import.meta.env?.VITE_LIVE_TESTS === "1") {
+const liveEnv = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process
+  ?.env;
+if (liveEnv?.OC_LIVE_TESTS === "1" || import.meta.env?.VITE_LIVE_TESTS === "1") {
   runAdapterConformance("binance (live)", () => createBinancePaperAdapter({ symbols: ["BTCUSD"] }), {
     symbol: "BTCUSD",
     timeframe: "1m",
