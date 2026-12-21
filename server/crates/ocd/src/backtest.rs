@@ -160,6 +160,9 @@ pub struct Snapshot {
     pub record_error: Option<String>,
 }
 
+#[cfg(test)]
+type ProgressHook = Box<dyn Fn(u32, u32) + Send>;
+
 /// The shared flag and counter a running evaluation reads.
 #[derive(Default)]
 pub struct Signals {
@@ -168,7 +171,7 @@ pub struct Signals {
     cancel: AtomicBool,
     /// Test hook: pause a run at a progress tick until the test cancels it.
     #[cfg(test)]
-    progress_hook: Mutex<Option<Box<dyn Fn(u32, u32) + Send>>>,
+    progress_hook: Mutex<Option<ProgressHook>>,
 }
 
 impl Signals {
@@ -194,6 +197,8 @@ impl Signals {
         }
     }
 }
+
+type TakenJob = (String, Option<i64>, JobRequest, Arc<Signals>, u32);
 
 struct Job {
     id: String,
@@ -400,7 +405,7 @@ impl Service {
 
     /// Marks the next queued job running and hands out its work. At most one
     /// job is ever out, which is what keeps the memory cap meaningful.
-    fn take(&self) -> Option<(String, Option<i64>, JobRequest, Arc<Signals>, u32)> {
+    fn take(&self) -> Option<TakenJob> {
         let mut inner = self.lock();
         if inner.running.is_some() {
             return None;

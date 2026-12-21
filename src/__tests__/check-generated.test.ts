@@ -3,7 +3,6 @@
 import { describe, expect, it } from "vitest";
 // @ts-expect-error node builtins are untyped in the app tsconfig
 import { execFileSync } from "node:child_process";
-// @ts-expect-error node builtins are untyped in the app tsconfig
 import {
   cpSync,
   mkdirSync,
@@ -12,6 +11,7 @@ import {
   statSync,
   symlinkSync,
   utimesSync,
+  // @ts-expect-error node builtins are untyped in the app tsconfig
 } from "node:fs";
 // @ts-expect-error node builtins are untyped in the app tsconfig
 import { tmpdir } from "node:os";
