@@ -619,7 +619,9 @@ describe("modifyPosition (TP/SL)", () => {
     const { world, exchange, make } = makeEnv();
     world.positions[""] = [{ coin: "BTC", szi: "-0.5" }];
     await expect(make().modifyPosition("BTC", { takeProfit: 70000 })).rejects.toThrow(/below/);
-    await make().modifyPosition("BTC", { takeProfit: 60000, stopLoss: 70000 }).catch(() => undefined);
+    await expect(
+      make().modifyPosition("BTC", { takeProfit: 60000, stopLoss: 70000 }),
+    ).resolves.toMatchObject({ id: "BTC" });
     const wires = ((exchange.order.mock.calls[0] as unknown[])[0] as { orders: Array<Record<string, unknown>> }).orders;
     expect(wires.map((w) => w.b)).toEqual([true, true]); // shorts exit by buying
   });

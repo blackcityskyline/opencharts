@@ -182,7 +182,7 @@ afterEach(() => {
 it("says so when the lab has no account yet", async () => {
   install({ rows: [] });
   render(<LabPanel baseUrl="http://ocd.test" />);
-  expect(await screen.findByText(/No lab accounts yet/)).toBeTruthy();
+  expect(await screen.findByText(/No lab accounts yet/)).toBeInTheDocument();
 });
 
 it("shows the account, its curve, drawdown, stats and the swap note", async () => {
@@ -202,32 +202,36 @@ it("shows the account, its curve, drawdown, stats and the swap note", async () =
   });
   const { container } = render(<LabPanel baseUrl="http://ocd.test" />);
 
-  expect((await screen.findAllByText("London breakout")).length).toBeGreaterThan(0);
-  expect(screen.getAllByText(/DD/).length).toBeGreaterThan(0);
-  expect((await screen.findAllByText("EURUSD")).length).toBeGreaterThan(0);
+  const list = await screen.findByRole("list", { name: "Lab accounts" });
+  expect(await within(list).findByText("London breakout")).toBeInTheDocument();
+  expect(within(list).getByText("DD $90.00")).toBeInTheDocument();
+  expect(await within(screen.getByRole("table", { name: "Open positions" })).findByText("EURUSD"))
+    .toBeInTheDocument();
   // 52.7: a result must never read as swap-inclusive.
-  expect(screen.getByText("swap: not charged")).toBeTruthy();
+  expect(screen.getByText("swap: not charged")).toBeInTheDocument();
   // 70.16: the card names every cost feature that is on.
   const features = container.querySelector("[data-cost-features]")!;
-  expect(features.textContent).toContain("conversion: live cross");
-  expect(features.textContent).toContain("margin: 30x");
-  expect(features.textContent).toContain("unpriced: EURGBP");
-  expect(container.querySelectorAll("polyline").length).toBeGreaterThan(0);
-  await waitFor(() => expect(screen.getByText("66.7%")).toBeTruthy());
+  expect(features).toHaveTextContent("conversion: live cross");
+  expect(features).toHaveTextContent("margin: 30x");
+  expect(features).toHaveTextContent("unpriced: EURGBP");
+  const curve = screen.getByLabelText("Equity curve");
+  expect(curve.querySelector("polyline")?.getAttribute("points")).toMatch(/\d/);
+  await waitFor(() => expect(screen.getByText("66.7%")).toBeInTheDocument());
 });
 
 it("updates live when a fill lands for an account on screen", async () => {
   const rows: Row[] = [{ equity: 10_000, account: account("a1", "London breakout") }];
   install({ rows });
   render(<LabPanel baseUrl="http://ocd.test" />);
-  expect((await screen.findAllByText("$10000.00")).length).toBeGreaterThan(0);
+  const list = await screen.findByRole("list", { name: "Lab accounts" });
+  expect(await within(list).findByText("$10000.00")).toBeInTheDocument();
 
   rows[0]!.equity = 10_090;
   act(() => {
     for (const listener of trades) listener({ account: "a1" });
   });
 
-  await waitFor(() => expect(screen.getAllByText("$10090.00").length).toBeGreaterThan(0));
+  await waitFor(() => expect(within(list).getByText("$10090.00")).toBeInTheDocument());
 });
 
 it("compares two accounts on one curve normalized to their starting equity", async () => {
@@ -276,8 +280,10 @@ it("keeps a finished account in History, read-only, and clones the settings", as
   });
   render(<LabPanel baseUrl="http://ocd.test" />);
 
-  expect(await screen.findByText("History")).toBeTruthy();
-  expect((await screen.findAllByText("Second")).length).toBeGreaterThan(0);
+  expect(await screen.findByText("History")).toBeInTheDocument();
+  expect(
+    await within(screen.getByRole("list", { name: "Lab accounts" })).findByText("Second"),
+  ).toBeInTheDocument();
 
   // A finished account has no Finish button; a live one does. The first
   // account's goal text is only in its detail, so it is the "detail loaded"
@@ -289,8 +295,8 @@ it("keeps a finished account in History, read-only, and clones the settings", as
   expect(screen.queryByRole("button", { name: "Finish" })).toBeNull();
 
   await userEvent.click(screen.getAllByRole("button", { name: /First/ })[0]!);
-  expect(await screen.findByText("does the London breakout hold")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Finish" })).toBeTruthy();
+  expect(await screen.findByText("does the London breakout hold")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Finish" })).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Clone" }));
   const form = screen.getByLabelText("Clone account");
   await userEvent.click(within(form).getByLabelText("copy the goal text"));

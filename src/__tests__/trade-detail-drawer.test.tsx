@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -137,11 +137,12 @@ it("uploads one image for one paste gesture", async () => {
   fireEvent.paste(note, { clipboardData: { files: [file] } });
   fireEvent.paste(note, { clipboardData: { files: [file] } });
 
-  await waitFor(() =>
-    expect(calls.posts.filter((url) => url.pathname.endsWith("/attachments"))).toHaveLength(1),
-  );
-  await new Promise((resolve) => setTimeout(resolve, 150));
-  expect(calls.posts.filter((url) => url.pathname.endsWith("/attachments"))).toHaveLength(1);
+  const uploads = () => calls.posts.filter((url) => url.pathname.endsWith("/attachments"));
+  await waitFor(() => expect(uploads()).toHaveLength(1));
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(uploads()).toHaveLength(1);
 });
 
 it("asks before deleting a screenshot", async () => {
@@ -165,10 +166,10 @@ it("renders the fills and the context fields", async () => {
   install({ ...DETAIL });
   render(<TradeDetailDrawer tradeId="t1" onClose={() => {}} baseUrl="http://ocd.test" />);
 
-  expect(await screen.findByDisplayValue("Breakout")).toBeTruthy();
-  expect(screen.getByText("entry")).toBeTruthy();
-  expect(screen.getByText(/london · weekday 2/)).toBeTruthy();
-  expect(screen.getByText("$298.00")).toBeTruthy();
+  expect(await screen.findByDisplayValue("Breakout")).toHaveValue("Breakout");
+  expect(screen.getByText("entry")).toBeInTheDocument();
+  expect(screen.getByText(/london · weekday 2/)).toBeInTheDocument();
+  expect(screen.getByText("$298.00")).toBeInTheDocument();
 });
 
 function deferred<T>() {
@@ -202,17 +203,19 @@ it("clears the old trade while loading and ignores a stale reply after switching
   const view = render(
     <TradeDetailDrawer tradeId="t1" onClose={() => {}} baseUrl="http://ocd.test" />,
   );
-  expect(screen.getByText("Loading trade…")).toBeTruthy();
+  expect(screen.getByText("Loading trade…")).toBeInTheDocument();
 
   view.rerender(
     <TradeDetailDrawer tradeId="t2" onClose={() => {}} baseUrl="http://ocd.test" />,
   );
   t2.resolve(json({ ...DETAIL, id: "t2", symbol: "GBPUSD", side: "sell" }));
-  expect(await screen.findByText("GBPUSD sell")).toBeTruthy();
+  expect(await screen.findByText("GBPUSD sell")).toBeInTheDocument();
 
   t1.resolve(json({ ...DETAIL, id: "t1", symbol: "EURUSD", side: "buy" }));
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  expect(screen.getByText("GBPUSD sell")).toBeTruthy();
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(screen.getByText("GBPUSD sell")).toBeInTheDocument();
   expect(screen.queryByText("EURUSD buy")).toBeNull();
 });
 
@@ -272,8 +275,10 @@ it("keeps the latest patch reply when an earlier one resolves last", async () =>
   patch2.resolve(json({ ...DETAIL, rating: 4, starred: true }));
   await screen.findByLabelText("Unstar trade");
   patch1.resolve(json({ ...DETAIL, rating: 5, starred: false }));
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  expect(screen.getByLabelText("Unstar trade")).toBeTruthy();
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(screen.getByLabelText("Unstar trade")).toBeInTheDocument();
 });
 
 it("reports a pin failure instead of swallowing it", async () => {

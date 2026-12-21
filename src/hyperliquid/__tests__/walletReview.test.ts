@@ -266,7 +266,7 @@ describe("setup flow", () => {
       ensureChain: () => Promise.resolve(ARB_SEPOLIA),
       exchangeFactory: () => ({ approveAgent, approveBuilderFee: vi.fn() }) as never,
     };
-    await approveAgentStep(deps).catch(() => undefined);
+    await expect(approveAgentStep(deps)).resolves.toBeUndefined();
     expect(hlSession.getState().agent).toBeNull();
   });
   it("when the key cannot be stored persistently, the session still works and is flagged volatile", async () => {
@@ -287,8 +287,12 @@ describe("setup flow", () => {
       extraAgents: vi.fn(() => Promise.resolve(registered)),
       maxBuilderFee: vi.fn().mockResolvedValue(0),
     } as unknown as HlInfoApi;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     const approveAgent = vi.fn(async (p: { agentAddress: `0x${string}`; agentName: string }) => {
-      await new Promise((r) => setTimeout(r, 20));
+      await gate;
       registered = [{ address: p.agentAddress, name: p.agentName, validUntil: null }];
     });
     const deps: SetupDeps = {
@@ -298,7 +302,10 @@ describe("setup flow", () => {
       ensureChain: () => Promise.resolve(ARB_SEPOLIA),
       exchangeFactory: () => ({ approveAgent, approveBuilderFee: vi.fn() }) as never,
     };
-    await Promise.all([enableTrading(deps), enableTrading(deps)]);
+    const both = Promise.all([enableTrading(deps), enableTrading(deps)]);
+    await vi.waitFor(() => expect(approveAgent).toHaveBeenCalledTimes(1));
+    release();
+    await both;
     expect(approveAgent).toHaveBeenCalledTimes(1);
   });
 });

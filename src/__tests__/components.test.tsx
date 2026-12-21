@@ -115,7 +115,6 @@ describe("OrderPanel", () => {
     await waitFor(() => expect(onConfirmOrder).toHaveBeenCalledTimes(1));
     const order = onConfirmOrder.mock.calls[0]![0];
     expect(order).toMatchObject({ symbol: "BTCUSD", side: "BUY", type: "MARKET", quantity: 0.1 });
-    expect(typeof order._submit).toBe("function");
   });
 
   it("disables the submit button when no account is selected", () => {

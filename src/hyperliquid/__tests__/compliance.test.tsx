@@ -284,6 +284,7 @@ describe("ComplianceGate", () => {
       </ComplianceGate>,
     );
     expect(await screen.findByText(/not available in your region/i)).toBeInTheDocument();
+    expect(screen.queryByText("app")).toBeNull();
   });
 
   it("fails open only when explicitly configured", async () => {
@@ -297,6 +298,7 @@ describe("ComplianceGate", () => {
       </ComplianceGate>,
     );
     expect(await screen.findByText("app")).toBeInTheDocument();
+    expect(screen.queryByText(/not available in your region/i)).toBeNull();
   });
 
   it("applies VITE_BLOCKED_COUNTRIES to the endpoint's country", async () => {

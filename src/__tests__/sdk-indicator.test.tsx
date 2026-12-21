@@ -259,10 +259,8 @@ describe("sdk scripts as indicators", () => {
     expect(created).toHaveLength(0);
     const primitive = candles.attachPrimitive.mock.calls[0]![0] as {
       paneViews: () => unknown[];
-      setDrawings: (spec: unknown) => void;
     };
     expect(primitive.paneViews()).toHaveLength(1);
-    expect(typeof primitive.setDrawings).toBe("function");
     expect(scriptError("fvg")).toBeNull();
   });
 

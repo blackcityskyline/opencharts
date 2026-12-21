@@ -153,8 +153,8 @@ describe("ocd market data", () => {
   it("sends no interest until the terminal names what it shows", async () => {
     const { marketData, sockets } = setup();
     marketData.connect?.();
-    // Give `onopen` every chance to fall back to the whole symbol list.
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // Wait for `onopen`, which must not fall back to the whole symbol list.
+    await vi.waitFor(() => expect(sockets[0]!.readyState).toBe(1));
     expect(sockets[0]!.sent).toEqual([]);
   });
 

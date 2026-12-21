@@ -240,7 +240,7 @@ afterEach(() => {
 describe("an added indicator is never overwritten", () => {
   it(
     "writes the new list once and never a list without it",
-    { timeout: 60_000 },
+    { timeout: 15_000 },
     async () => {
       vi.stubEnv("VITE_OCD", "1");
       vi.stubEnv("VITE_ADAPTER", "oanda");
@@ -258,17 +258,21 @@ describe("an added indicator is never overwritten", () => {
       const menu = await screen.findByRole(
         "button",
         { name: "Indicators" },
-        { timeout: 30_000 },
+        { timeout: 5_000 },
       );
+      const getsBefore = server.gets;
       fireEvent.click(menu);
-      fireEvent.click(await screen.findByText("Simple Moving Average", {}, { timeout: 15_000 }));
+      fireEvent.click(await screen.findByText("Simple Moving Average", {}, { timeout: 5_000 }));
 
-      // The kv event comes back after the write; give the stale writer every
-      // chance to fire, then look at what the server actually received.
+      // Wait for the PUT, then for the kv echo to fetch the key back: after
+      // that round trip any stale writer queued behind the click has fired.
       await vi.waitFor(() => expect(server.puts.length).toBeGreaterThan(0), {
-        timeout: 20_000,
+        timeout: 5_000,
       });
-      await new Promise((resolve) => setTimeout(resolve, 2_000));
+      await vi.waitFor(() => expect(server.gets).toBeGreaterThan(getsBefore), {
+        timeout: 5_000,
+      });
+      await Promise.resolve();
 
       const sent = values();
       expect(sent.some((value) => value.includes("SMA"))).toBe(true);

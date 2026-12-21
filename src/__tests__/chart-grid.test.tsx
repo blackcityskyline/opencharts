@@ -226,9 +226,10 @@ describe("chart grid drawings per symbol (61.18)", () => {
     pointer("pointerdown", 500);
     pointer("pointermove", 560);
     pointer("pointermove", 620);
-    // Frames may pass during the drag, but nothing is persisted yet.
+    // Wait for one frame so the batcher applies the moves mid-drag; the host
+    // must still withhold persistence until pointer-up.
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     });
     expect(layoutWrites()).toHaveLength(0);
 

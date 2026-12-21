@@ -93,8 +93,7 @@ describe("auth token refresh lifecycle", () => {
 
     useAuthStore.getState().logout();
     resolveRefresh({ accessToken: "NEW-ACCESS", refreshToken: "NEW-REFRESH" });
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(useAuthStore.getState().accessToken).toBeNull();
     expect(localStorage.getItem("access_token")).toBeNull();

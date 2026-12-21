@@ -64,7 +64,7 @@ describe("news overlay markers", () => {
     );
 
     await waitFor(() =>
-      expect(container.querySelectorAll("div").length).toBeGreaterThan(0),
+      expect(container.querySelector('[title="CPI m/m (USD)"]')).not.toBeNull(),
     );
     expect(first.timeToCoordinate).toHaveBeenCalled();
 

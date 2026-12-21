@@ -33,7 +33,14 @@ describe("built-in source seeds", () => {
       expect(reply.result?.error).toBeUndefined();
       expect(reply.result?.ok).toBe(true);
       const result = reply.result!;
-      expect(Object.values(result.plots).some((points) => points.length > 0) || result.markers.length > 0).toBe(true);
+      if (id === "TT_FRACTALS") {
+        expect(Object.values(result.plots).flat()).toHaveLength(0);
+        expect(result.markers.length).toBeGreaterThan(0);
+      } else {
+        expect(
+          Object.values(result.plots).reduce((count, points) => count + points.length, 0),
+        ).toBeGreaterThan(0);
+      }
     },
   );
 });

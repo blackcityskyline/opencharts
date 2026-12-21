@@ -72,8 +72,8 @@ describe("one upstream frame yields exactly one event (no N-fold fan-out)", () =
 
   it("candle: two charted timeframes, one frame -> one candle event", async () => {
     const { md, ws, events } = await started(["BTC"]);
-    await md.getCandles({ symbol: "BTC", timeframe: "1m", limit: 5 }).catch(() => undefined);
-    await md.getCandles({ symbol: "BTC", timeframe: "5m", limit: 5 }).catch(() => undefined);
+    await expect(md.getCandles({ symbol: "BTC", timeframe: "1m", limit: 5 })).resolves.toEqual([]);
+    await expect(md.getCandles({ symbol: "BTC", timeframe: "5m", limit: 5 })).resolves.toEqual([]);
     ws.push({
       channel: "candle",
       data: { t: 1_700_000_100_000, T: 1_700_000_159_999, s: "BTC", i: "1m", o: "1", c: "2", h: "3", l: "1", v: "1", n: 1 },
@@ -102,7 +102,7 @@ describe("candle mapping", () => {
   });
   it("accepts a candle frame delivered as a one-element array", async () => {
     const { md, ws, events } = await started(["BTC"]);
-    await md.getCandles({ symbol: "BTC", timeframe: "1m", limit: 5 }).catch(() => undefined);
+    await expect(md.getCandles({ symbol: "BTC", timeframe: "1m", limit: 5 })).resolves.toEqual([]);
     ws.push({ channel: "candle", data: [{ ...base, T: base.t + 59_999 }] });
     expect(events.filter((e) => e.type === "candle")).toHaveLength(1);
   });

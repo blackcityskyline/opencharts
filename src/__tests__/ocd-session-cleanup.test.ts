@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { settingsSync } from "@/lib/settings-sync";
-import { beginSession, sessionExpired, clearUserLocalData } from "@/ocd/session";
+import { beginSession, sessionExpired } from "@/ocd/session";
 import { keyForId, registerCommand, setKey, unregisterCommand } from "@/lib/commands";
 
 const USER_KEYS = [
@@ -71,7 +71,6 @@ describe("ocd session user data isolation", () => {
       expect(localStorage.getItem("oc_chart_layouts")).toBeNull();
       expect(localStorage.getItem("oc_commands_keymap")).toBeNull();
       expect(localStorage.getItem("oc_settings_imported_v1")).toBeNull();
-      expect(clearUserLocalData).toBeTypeOf("function");
     } finally {
       unregisterCommand(id);
     }

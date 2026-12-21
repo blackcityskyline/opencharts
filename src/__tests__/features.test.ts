@@ -178,10 +178,13 @@ describe("session replay", () => {
   });
 
   it("ignores transport calls with no active session", () => {
+    const events: unknown[] = [];
+    subscribeChannel("market-data", (event) => events.push(event));
     expect(() => {
       replay.pause();
       replay.resume();
       replay.patchSession({ cursorTimestamp: Date.now() });
     }).not.toThrow();
+    expect(events).toEqual([]);
   });
 });

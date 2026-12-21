@@ -196,16 +196,33 @@ describe("indicator renderer", () => {
     const { candles } = mount([createInstance("TT_FRACTALS")!]);
     const api = markerApis.find((a) => a.series === candles);
     expect(api).toBeDefined();
-    const markers = api!.setMarkers.mock.calls.at(-1)?.[0] as { shape: string }[];
+    const markers = api!.setMarkers.mock.calls.at(-1)?.[0] as Array<{
+      time: number;
+      position: string;
+      shape: string;
+    }>;
     expect(markers.length).toBeGreaterThan(0);
-    expect(["arrowDown", "arrowUp"]).toContain(markers[0]!.shape);
+    for (const marker of markers) {
+      expect(Number.isFinite(marker.time)).toBe(true);
+      expect(["aboveBar", "belowBar"]).toContain(marker.position);
+      expect(["arrowDown", "arrowUp"]).toContain(marker.shape);
+    }
   });
 
   it("keeps a pane indicator's markers inside its own pane", () => {
-    const { created } = mount([createInstance("TT_RSI_DIV")!]);
-    const api = markerApis.find((a) => a.series === created[0]);
-    expect(api).toBeDefined();
-    expect(api!.setMarkers).toHaveBeenCalled();
+    const instance = createInstance("TT_RSI_DIV")!;
+    const { created, candles } = mount([
+      { ...instance, params: { ...instance.params, period: 5 } },
+    ]);
+    expect(created[0]!.paneIndex).toBe(1);
+    const paneApi = markerApis.find((api) => api.series === created[0]);
+    expect(paneApi).toBeDefined();
+    const markers = paneApi!.setMarkers.mock.calls.at(-1)?.[0] as Array<{ time: number }>;
+    expect(markers.length).toBeGreaterThan(0);
+    const candleApi = markerApis.find((api) => api.series === candles);
+    for (const call of candleApi?.setMarkers.mock.calls ?? []) {
+      expect(call[0]).toEqual([]);
+    }
   });
 
   it("removes the series and the pane when an indicator is toggled off", () => {

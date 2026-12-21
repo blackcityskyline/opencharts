@@ -137,7 +137,7 @@ describe("leverage is never changed on a guess", () => {
     const { world, exchange, make } = makeEnv();
     world.failDex.add(""); // clearinghouseState throws
     // the order itself is not blocked by the leverage step; it just must not overwrite leverage
-    await make().placeOrder(input()).catch(() => undefined);
+    await expect(make().placeOrder(input())).resolves.toMatchObject({ status: "FILLED" });
     expect(exchange.updateLeverage).not.toHaveBeenCalled();
   });
 

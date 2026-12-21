@@ -133,12 +133,29 @@ describe("blocked-address guard", () => {
     expect(modifyOrder).not.toHaveBeenCalled();
   });
 
-  it("passes through for allowed or unscreened wallets", async () => {
-    const placeOrder = vi.fn(async () => ({ id: "1" }) as never);
-    const t = { placeOrder, modifyOrder: vi.fn() } as unknown as Parameters<typeof guardBlockedAddress>[0];
-    guardBlockedAddress(t, () => A);
-    await expect(t.placeOrder({} as never)).resolves.toEqual({ id: "1" });
-    expect(placeOrder).toHaveBeenCalledOnce();
+  it("passes through for allowed and unscreened wallets", async () => {
+    const unscreenedPlace = vi.fn(async () => ({ id: "1" }) as never);
+    const unscreened = {
+      placeOrder: unscreenedPlace,
+      modifyOrder: vi.fn(async () => ({ id: "2" }) as never),
+    } as unknown as Parameters<typeof guardBlockedAddress>[0];
+    guardBlockedAddress(unscreened, () => A);
+    await expect(unscreened.placeOrder({} as never)).resolves.toEqual({ id: "1" });
+    expect(unscreenedPlace).toHaveBeenCalledOnce();
+
+    setAddressScreener({ screen: () => Promise.resolve({ allowed: true }) });
+    expect(await screenAddress(A)).toEqual({ allowed: true });
+    const allowedPlace = vi.fn(async () => ({ id: "3" }) as never);
+    const allowedModify = vi.fn(async () => ({ id: "4" }) as never);
+    const allowed = {
+      placeOrder: allowedPlace,
+      modifyOrder: allowedModify,
+    } as unknown as Parameters<typeof guardBlockedAddress>[0];
+    guardBlockedAddress(allowed, () => A);
+    await expect(allowed.placeOrder({} as never)).resolves.toEqual({ id: "3" });
+    await expect(allowed.modifyOrder("1", {} as never)).resolves.toEqual({ id: "4" });
+    expect(allowedPlace).toHaveBeenCalledOnce();
+    expect(allowedModify).toHaveBeenCalledOnce();
   });
 });
 

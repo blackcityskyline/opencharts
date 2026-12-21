@@ -329,9 +329,9 @@ describe("a timeframe switch never shows the previous timeframe's bar", () => {
     };
     pendingHistory.find((row) => row.timeframe === "5m")!.resolve([stale]);
 
-    // Let the state update settle; the stale bar must never reach the series.
+    // Flush the resolved stale request; the bar must never reach the series.
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await new Promise((resolve) => setTimeout(resolve, 0));
     });
     const mixed = chart.series.some((series) =>
       series.setData.mock.calls.some(
