@@ -29,8 +29,6 @@ use tokio_tungstenite::{
     tungstenite::{handshake::server::Request, Message},
 };
 
-/// Captures `tracing` output so a test can assert a warning was logged.
-
 /// A fake venue: records each handshake's path and every text frame the client
 /// sends, answers with whatever `reply` returns, and remembers when the client
 /// closed a connection.
