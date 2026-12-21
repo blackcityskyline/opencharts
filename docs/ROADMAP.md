@@ -3366,7 +3366,7 @@ This section measures it, changes the rules, then reviews the written code modul
 - [x] **70.14** Ratchet in CI: the baseline numbers of 70.1 are written to `scripts/shrink-budget.json`; CI fails when the count of
   unused exports, duplicate blocks or unused dependencies grows beyond the budget, and the budget is lowered by hand after a
   sweep, never raised without a line in the commit that says why. — `ci: shrink ratchet`
-- [ ] **70.15** Repeat 70.1 after the last batch and write the delta (lines, duplicates, dead exports, bugs found by the sweep) in
+- [x] **70.15** Repeat 70.1 after the last batch and write the delta (lines, duplicates, dead exports, bugs found by the sweep) in
   `docs/spikes/shrink-result.md`. The planner reads it against the baseline. — `docs(spikes): shrink result`
 - [x] **70.16** Wire the execution model into production (open blocker items 1, 4 and 6 of `docs/reviews/batch-a-money.md`; the model of 56.6
   exists in `oc-core` and its fixtures pass, but nothing in production sets conversion, leverage or the execution spec, so the
