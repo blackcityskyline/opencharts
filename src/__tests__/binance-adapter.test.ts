@@ -13,6 +13,20 @@ const KLINE: BinanceKline = [
   1_700_000_040_000, "42000.10", "42100.50", "41950.00", "42050.25", "12.5", 0,
 ];
 
+class FakeSocket {
+  static instances: FakeSocket[] = [];
+  static last: FakeSocket | null = null;
+  onopen: (() => void) | null = null;
+  onmessage: ((e: { data: string }) => void) | null = null;
+  onclose: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  close = vi.fn();
+  constructor(public url = "") {
+    FakeSocket.last = this;
+    FakeSocket.instances.push(this);
+  }
+}
+
 describe("binance symbol mapping", () => {
   it("maps display names to Binance pairs and back", () => {
     expect(toBinancePair("BTCUSD")).toBe("BTCUSDT");
@@ -108,18 +122,8 @@ describe("createBinanceMarketData", () => {
   });
 
   it("delivers ticks from socket frames and stops after unsubscribe", async () => {
-    const sockets: FakeSocket[] = [];
-    class FakeSocket {
-      onopen: (() => void) | null = null;
-      onmessage: ((e: { data: string }) => void) | null = null;
-      onclose: (() => void) | null = null;
-      onerror: (() => void) | null = null;
-      close = vi.fn();
-      constructor(public url: string) {
-        sockets.push(this);
-      }
-    }
-
+    FakeSocket.instances = [];
+    const sockets = FakeSocket.instances;
     const source = createBinanceMarketData({
       symbols: ["BTCUSD"],
       webSocketImpl: FakeSocket as unknown as typeof WebSocket,
@@ -145,17 +149,6 @@ describe("createBinanceMarketData", () => {
   });
 
   it("ignores malformed frames without tearing down the stream", () => {
-    class FakeSocket {
-      onopen: (() => void) | null = null;
-      onmessage: ((e: { data: string }) => void) | null = null;
-      onclose: (() => void) | null = null;
-      onerror: (() => void) | null = null;
-      close = vi.fn();
-      static last: FakeSocket | null = null;
-      constructor() {
-        FakeSocket.last = this;
-      }
-    }
     const source = createBinanceMarketData({
       symbols: ["BTCUSD"],
       webSocketImpl: FakeSocket as unknown as typeof WebSocket,
@@ -166,17 +159,6 @@ describe("createBinanceMarketData", () => {
   });
 
   it("tracks connection state through the socket lifecycle", () => {
-    class FakeSocket {
-      onopen: (() => void) | null = null;
-      onmessage: (() => void) | null = null;
-      onclose: (() => void) | null = null;
-      onerror: (() => void) | null = null;
-      close = vi.fn();
-      static last: FakeSocket | null = null;
-      constructor() {
-        FakeSocket.last = this;
-      }
-    }
     const source = createBinanceMarketData({
       symbols: ["BTCUSD"],
       webSocketImpl: FakeSocket as unknown as typeof WebSocket,
