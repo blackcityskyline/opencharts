@@ -2,6 +2,8 @@
 // present, growth by even one line fails, and the parsers count what the
 // baseline counted.
 // @ts-expect-error node builtins are untyped in the app tsconfig
+import { execFileSync } from "node:child_process";
+// @ts-expect-error node builtins are untyped in the app tsconfig
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 // @ts-expect-error node builtins are untyped in the app tsconfig
 import { tmpdir } from "node:os";
@@ -59,6 +61,22 @@ describe("shrink ratchet (70.14)", () => {
       mkdirSync(join(root, "server/crates/x/tests"), { recursive: true });
       writeFileSync(join(root, "server/crates/x/tests/t.rs"), "1\n2\n");
       expect(countLines(root)).toEqual({ production_lines: 8, test_lines: 2 });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("does not count git-ignored files or hidden tool dirs", () => {
+    const root = mkdtempSync(join(tmpdir(), "oc-shrink-ignored-"));
+    try {
+      execFileSync("git", ["init", "-q"], { cwd: root });
+      writeFileSync(join(root, ".gitignore"), "ignored.ts\n.opencode/\n");
+      mkdirSync(join(root, "src"), { recursive: true });
+      writeFileSync(join(root, "src/kept.ts"), "a\nb\n");
+      writeFileSync(join(root, "ignored.ts"), "x\ny\nz\n");
+      mkdirSync(join(root, ".opencode/plugins"), { recursive: true });
+      writeFileSync(join(root, ".opencode/plugins/plugin.js"), "p\n");
+      expect(countLines(root)).toEqual({ production_lines: 2, test_lines: 0 });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
