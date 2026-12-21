@@ -1,16 +1,9 @@
 import { describe, expect, it } from "vitest";
-import fixture from "../../server/fixtures/sdk/btcusdt-5m.json";
 import { Runner, type Candle, type ScriptDeclaration } from "../sdk/runtime";
 import { ema } from "../lib/indicators";
+import { sdkBars } from "./sdkFixture";
 
-const bars: Candle[] = fixture.map((row) => ({
-  time: row.time,
-  open: Number(row.open),
-  high: Number(row.high),
-  low: Number(row.low),
-  close: Number(row.close),
-  volume: Number(row.volume),
-}));
+const bars: Candle[] = sdkBars();
 const HOUR = 3600;
 const FIVE = 300;
 
@@ -53,7 +46,6 @@ function script(forming: boolean): ScriptDeclaration {
   };
 }
 
-const htfs = hourly(bars);
 const bt = hourly(bars);
 
 /** The last hourly bar that had closed by the close of 5m bar `index`. */
@@ -92,7 +84,6 @@ describe("higher timeframes", () => {
       compared++;
     }
     expect(compared).toBeGreaterThan(1000);
-    void htfs;
   });
 
   it("with forming:true the current hour repaints and is not the closed value", () => {

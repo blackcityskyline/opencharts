@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import fixture from "../../server/fixtures/sdk/btcusdt-5m.json";
 import emaCrossSource from "../../examples/sdk/ema-cross.js?raw";
 import rsiSource from "../../examples/sdk/rsi.js?raw";
 import bollingerSource from "../../examples/sdk/bollinger.js?raw";
@@ -12,15 +11,9 @@ import fvgGolden from "../sdk/__golden__/fvg.json";
 import fractalsGolden from "../sdk/__golden__/fractals.json";
 import { loadScript, Runner, type Candle, type ScriptResult } from "../sdk/runtime";
 import { bollingerBands, ema, rsi, type CandleData } from "../lib/indicators";
+import { sdkBars } from "./sdkFixture";
 
-const bars: Candle[] = fixture.map((row) => ({
-  time: row.time,
-  open: Number(row.open),
-  high: Number(row.high),
-  low: Number(row.low),
-  close: Number(row.close),
-  volume: Number(row.volume),
-}));
+const bars: Candle[] = sdkBars();
 const candles: CandleData[] = bars;
 
 function run(source: string): ScriptResult {

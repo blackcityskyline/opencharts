@@ -1,17 +1,10 @@
 import { describe, expect, it } from "vitest";
-import fixture from "../../server/fixtures/sdk/btcusdt-5m.json";
 import { Runner, type AlertFrequency, type Candle, type ScriptDeclaration } from "../sdk/runtime";
 import { ema, type CandleData } from "../lib/indicators";
 import { Series } from "../sdk/series";
+import { sdkBars } from "./sdkFixture";
 
-const bars: Candle[] = fixture.map((row) => ({
-  time: row.time,
-  open: Number(row.open),
-  high: Number(row.high),
-  low: Number(row.low),
-  close: Number(row.close),
-  volume: Number(row.volume),
-}));
+const bars: Candle[] = sdkBars();
 const candles: CandleData[] = bars;
 
 function crossScript(freq: AlertFrequency): ScriptDeclaration {

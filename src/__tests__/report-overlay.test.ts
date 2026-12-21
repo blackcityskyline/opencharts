@@ -15,32 +15,33 @@ describe("run report on the chart (56.9)", () => {
     const listen = (event: Event) => events.push(event as CustomEvent);
     window.addEventListener(REPORT_TRADES_EVENT, listen);
     window.addEventListener(REPORT_FOCUS_EVENT, listen);
+    try {
+      showReportTrades("EUR_USD", [
+        {
+          symbol: "EURUSD",
+          side: "long",
+          lots: 0.5,
+          entry: 1.1,
+          exit: 1.106,
+          openedAt: 1_700_000_000,
+          closedAt: 1_700_000_600,
+          net: 299,
+        },
+      ]);
+      focusReportTrade(0);
 
-    showReportTrades("EUR_USD", [
-      {
-        symbol: "EURUSD",
-        side: "long",
-        lots: 0.5,
-        entry: 1.1,
-        exit: 1.106,
-        openedAt: 1_700_000_000,
-        closedAt: 1_700_000_600,
-        net: 299,
-      },
-    ]);
-    focusReportTrade(0);
+      expect(events[0]!.type).toBe(REPORT_TRADES_EVENT);
+      expect(events[0]!.detail.trades).toHaveLength(1);
+      expect(events[1]!.type).toBe(REPORT_FOCUS_EVENT);
+      expect(events[1]!.detail.index).toBe(0);
 
-    expect(events[0]!.type).toBe(REPORT_TRADES_EVENT);
-    expect(events[0]!.detail.trades).toHaveLength(1);
-    expect(events[1]!.type).toBe(REPORT_FOCUS_EVENT);
-    expect(events[1]!.detail.index).toBe(0);
-
-    clearReportTrades();
-    expect(events[2]!.detail.symbol).toBe("");
-    expect(events[2]!.detail.trades).toEqual([]);
-
-    window.removeEventListener(REPORT_TRADES_EVENT, listen);
-    window.removeEventListener(REPORT_FOCUS_EVENT, listen);
+      clearReportTrades();
+      expect(events[2]!.detail.symbol).toBe("");
+      expect(events[2]!.detail.trades).toEqual([]);
+    } finally {
+      window.removeEventListener(REPORT_TRADES_EVENT, listen);
+      window.removeEventListener(REPORT_FOCUS_EVENT, listen);
+    }
   });
 
   it("treats the feed's underscore form as the chart's symbol", () => {

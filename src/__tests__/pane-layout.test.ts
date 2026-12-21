@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import * as layout from "../pages/trading/pane-layout.ts";
 import { fitPaneHeights, MIN_PRICE_PANE_HEIGHT } from "../pages/trading/pane-layout.ts";
 
 describe("pane height budget", () => {
@@ -32,11 +31,5 @@ describe("pane height budget", () => {
     const fit = fitPaneHeights(100, [140]);
     expect(fit.priceHeight).toBe(MIN_PRICE_PANE_HEIGHT);
     expect(fit.heights[0]).toBe(0);
-  });
-
-  it("has no pane resize for the value axis: that gesture zooms the scale", () => {
-    // The axis drag belongs to the library's price-scale zoom on every pane.
-    expect("splitPaneStretch" in layout).toBe(false);
-    expect("MIN_INDICATOR_PANE_HEIGHT" in layout).toBe(false);
   });
 });

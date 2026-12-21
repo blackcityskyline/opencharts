@@ -38,9 +38,11 @@ describe("formatHlPrice", () => {
     expect(formatHlPrice(0, 2)).toBe("0");
   });
   it("always satisfies HL's rule for random prices", () => {
+    let seed = 20261221;
+    const next = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32;
     for (let i = 0; i < 500; i++) {
       const sz = i % 6;
-      const px = Math.exp(Math.random() * 20 - 8);
+      const px = Math.exp(next() * 20 - 8);
       const out = formatHlPrice(px, sz);
       if (out.includes(".")) {
         const [int = "", dec = ""] = out.split(".");

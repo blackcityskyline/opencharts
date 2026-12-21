@@ -16,8 +16,6 @@ describe("replay follow chart", () => {
   it("keeps the current zoom and leaves ten bars after the newest bar", () => {
     const range = followRange(100, 40, 90);
     expect(range).toEqual({ from: 60, to: 110 });
-    // Zoom is preserved: the window still spans 50 bars.
-    expect(range!.to - range!.from).toBe(50);
   });
 
   it("never returns a range with nothing to show", () => {

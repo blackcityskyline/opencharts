@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import fixture from "../../server/fixtures/sdk/btcusdt-5m.json";
 import nginx from "../../deploy/nginx.conf?raw";
 import hostHtml from "../../public/sandbox/host.html?raw";
 import { SANDBOX_CSP } from "../hyperliquid/compliance/csp";
@@ -12,15 +11,9 @@ import {
 } from "../sdk/host/protocol";
 import { handleRun, startWorker } from "../sdk/host/worker";
 import type { Candle } from "../sdk/runtime";
+import { sdkBars } from "./sdkFixture";
 
-const candles: Candle[] = fixture.slice(0, 200).map((row) => ({
-  time: row.time,
-  open: Number(row.open),
-  high: Number(row.high),
-  low: Number(row.low),
-  close: Number(row.close),
-  volume: Number(row.volume),
-}));
+const candles: Candle[] = sdkBars(200);
 
 function script(body: string): string {
   return `indicator({ id: "e2e", name: "E2E", plots: { line: {} }, bar(c) { ${body} } });`;
