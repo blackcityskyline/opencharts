@@ -1610,7 +1610,7 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
         Some(accounts_owner),
         "legacy drawings must be stored under the owner"
     );
-    let _ = data(
+    let deleted = data(
         &tool(
             &state,
             &legacy,
@@ -1619,6 +1619,7 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
         )
         .await,
     );
+    assert_eq!(deleted["deleted"], true);
 
     std::env::remove_var("OCD_DATA_DIR");
     let _ = std::fs::remove_dir_all(root);

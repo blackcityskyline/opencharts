@@ -2102,14 +2102,14 @@ fn the_captured_symbols_and_trendbars_scale_into_candles() {
         let candle = bar.to_candle(eurusd.digits);
         assert!(candle.low > 0.0, "{candle:?}");
         assert!(candle.open >= candle.low, "{candle:?}");
-        assert!(candle.high >= candle.high.min(candle.open), "{candle:?}");
+        assert!(candle.high >= candle.open, "{candle:?}");
         assert!(candle.close >= candle.low, "{candle:?}");
         assert!(candle.high >= candle.open.max(candle.close), "{candle:?}");
         // Rounded to the symbol's digits, so 31.5 can compare with OANDA.
         let scaled = candle.close * 10_f64.powi(eurusd.digits as i32);
         assert!((scaled - scaled.round()).abs() < 1e-6, "{candle:?}");
         assert_eq!(candle.time % 60, 0);
-        assert!(candle.volume >= 0);
+        assert!(candle.volume > 0.0, "{candle:?}");
     }
 }
 
@@ -3227,10 +3227,17 @@ async fn a_refused_order_is_an_error_with_the_venues_code() {
         "{events:?}"
     );
     // A refused key is not remembered: the retry really asks again.
-    let _ = on_wire(&broker, |adapter| {
+    let retry = on_wire(&broker, |adapter| {
         adapter.place("4242", &order_intent(OrderType::Market, None), "key-b")
     })
     .await;
+    match retry {
+        Err(BrokerError::Rejected(reason)) => {
+            assert!(reason.contains("TRADING_DISABLED"), "{reason}");
+            assert!(reason.contains("the market is closed"), "{reason}");
+        }
+        other => panic!("retry was not refused: {other:?}"),
+    }
     assert_eq!(fake.order_bodies(2106).len(), 2);
 }
 

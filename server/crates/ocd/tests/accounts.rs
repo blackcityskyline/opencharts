@@ -650,7 +650,7 @@ async fn a_live_accounts_route_change_needs_the_pin_and_is_audited() {
 async fn a_credential_swap_under_a_route_needs_the_pin() {
     let state = state().await;
     let token = login(&state).await;
-    let _ = call(
+    let pin = call(
         &state,
         request(
             Method::POST,
@@ -660,6 +660,7 @@ async fn a_credential_swap_under_a_route_needs_the_pin() {
         ),
     )
     .await;
+    assert_eq!(pin.status(), StatusCode::OK);
     let proxy = body(
         call(
             &state,

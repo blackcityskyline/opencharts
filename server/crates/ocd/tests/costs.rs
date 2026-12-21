@@ -519,7 +519,7 @@ async fn a_profile_is_a_session_setting_and_a_used_one_cannot_be_deleted() {
     assert_eq!(in_use.status(), StatusCode::CONFLICT);
 
     // Once the account is back on its own cost model the profile can go.
-    let _ = call(
+    let reset = call(
         &state,
         request(
             Method::PATCH,
@@ -529,6 +529,7 @@ async fn a_profile_is_a_session_setting_and_a_used_one_cannot_be_deleted() {
         ),
     )
     .await;
+    assert_eq!(reset.status(), StatusCode::OK);
     let deleted = call(
         &state,
         request(

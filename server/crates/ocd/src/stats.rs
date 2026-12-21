@@ -679,7 +679,12 @@ mod tests {
         state.test_read_delay_ms.store(500, Ordering::Relaxed);
         match query(State(state.clone()), None, body()).await {
             Ok(_) => panic!("the slow read must answer 503"),
-            Err(error) => assert_eq!(error.parts().0, "query_too_slow"),
+            Err(error) => {
+                let (code, message, status) = error.parts();
+                assert_eq!(code, "query_too_slow");
+                assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+                assert!(message.contains("50"), "{message}");
+            }
         }
 
         // The connection the dropped future held is back in the pool. Give

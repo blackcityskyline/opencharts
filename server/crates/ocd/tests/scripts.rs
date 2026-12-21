@@ -436,7 +436,7 @@ async fn the_size_cap_comes_from_settings_and_pruning_keeps_named_and_applied() 
     .await;
     assert_eq!(too_big.0, StatusCode::PAYLOAD_TOO_LARGE, "{}", too_big.1);
 
-    let _ = script_call(
+    let pruned = script_call(
         &state,
         &token,
         Method::PUT,
@@ -444,6 +444,7 @@ async fn the_size_cap_comes_from_settings_and_pruning_keeps_named_and_applied() 
         Some(json!({ "value": json!({ "scriptMaxVersions": 3 }).to_string() })),
     )
     .await;
+    assert_eq!(pruned.0, StatusCode::OK, "{}", pruned.1);
     let created = create_script(&state, &token, "Pruned", "v1").await;
     let id = created["id"].as_str().expect("id").to_owned();
     for (parent, source) in [(1, "v2"), (2, "v3"), (3, "v4")] {

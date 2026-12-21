@@ -473,7 +473,7 @@ async fn the_archive_set_starts_jobs_and_purge_drops_rows() {
     assert_eq!(rows.0, 60, "a removed symbol keeps its rows");
 
     // Re-add it and purge: rows and ranges go, the set stays empty.
-    let _ = call(
+    let readded = call(
         &state,
         request(
             Method::PUT,
@@ -483,6 +483,14 @@ async fn the_archive_set_starts_jobs_and_purge_drops_rows() {
         ),
     )
     .await;
+    assert_eq!(readded.status(), StatusCode::OK);
+    assert_eq!(
+        json(readded).await["symbols"]
+            .as_array()
+            .expect("symbols")
+            .len(),
+        1
+    );
     let response = call(
         &state,
         request(

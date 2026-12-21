@@ -248,8 +248,6 @@ fn retention_keeps_fourteen_days_and_eight_weeks() {
     }
 
     let (kept, removed) = backup::retention(&root).expect("retention");
-    // Four months of dailies: the 14 newest days plus the last snapshot of
-    // each of the 8 weeks that sit behind them.
     // Eight months of dailies. The 14 newest days fill 3 of the 8 weekly
     // buckets; the five weeks behind the daily window add one snapshot each.
     let weeks: std::collections::HashSet<String> = kept
