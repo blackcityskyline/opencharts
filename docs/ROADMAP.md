@@ -3539,6 +3539,17 @@ This section measures it, changes the rules, then reviews the written code modul
   OpenAPI output of a fixed request is byte-identical before and after (a golden test), and no route changes access class.
   Reviewer on the access classes. — `refactor(ocd): route table as data`
 
+- [ ] **70.33** The ratchet must not fail every feature step (planner's review of 70.14, 2026-12-22). 70.14 asked for a ratchet on
+  unused exports, duplicate blocks and unused dependencies; `scripts/shrink-budget.json` also holds `production_lines` and
+  `test_lines` ceilings set at the current tree, so any step that adds a feature goes red until the ceiling is raised by hand,
+  and a ceiling raised on every step stops meaning anything. Keep the hard ceilings for jscpd clones and duplicated lines, knip
+  exports, types, issue files, unlisted and duplicate dependencies, and machete; make the two line counts **report only**:
+  `check:shrink` prints them with the delta to the baseline and to the previous run but does not fail on them. Replace the line
+  ceilings by a rule in `docs/PIPELINE.md`: a step that adds more than 400 production lines without a new feature says why
+  (already rule 70.2 (3)); the report of every step prints the net production and tests lines. Tests: the check stays red when a
+  duplicated block or an unused export is added (the existing bypass tests), and stays green when 50 lines of used, unique
+  code are added. Reviewer (read-only, not the author). — `ci: shrink ratchet on quality, not on line count`
+
 ## 71. Bug intake through GitHub issues (owner's decision, 2026-12-17)
 
 Issues are for **bugs found in use and in the test round**. Planned work stays in this roadmap. Nothing here lets one agent
