@@ -15,9 +15,9 @@ fix); the named-flake commits below fix the test cause directly.
 
 | Batch scope | Before | After |
 |---|---|---|
-| Production (test seams and inline test modules, 7 files) | 10 576 | 10 666 (+90) |
+| Production (test seams and inline test modules, 7 files) | 10 576 | 10 671 (+95) |
 | Tests (54 changed files) | 29 824 | 29 907 (+83) |
-| Docs | — | this file + roadmap tick |
+| Docs (2 changed files) | 3 648 | 3 856 (+208) |
 
 Production covers the changed `server/crates/*/src/*.rs` files
 (`backtest.rs`, `stats.rs`, `archive.rs`, `experiments.rs`,
@@ -43,6 +43,7 @@ Commits:
 | `9a7db6a` | event fences instead of silence windows; remove dead test seams |
 | `09a7970` | frontend sleeps to deterministic fences; tighten weak assertions |
 | `933156b` | `refactor: sweep batch J` — share the Binance test `FakeSocket` |
+| `4bc4121` | gate follow-up: name the backtest tuple types for clippy; move the `node:fs` type directive for tsc |
 
 Cleanup commit `933156b refactor: sweep batch J`:
 
