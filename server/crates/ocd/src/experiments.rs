@@ -970,10 +970,7 @@ pub(crate) fn scratch() -> PathBuf {
         .expect("the clock")
         .as_nanos();
     let seq = NEXT.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "ocd-lab-{}-{stamp}-{seq}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("ocd-lab-{}-{stamp}-{seq}", std::process::id()));
     fs::create_dir_all(&dir).expect("scratch");
     dir
 }

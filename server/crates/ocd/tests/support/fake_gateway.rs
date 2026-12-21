@@ -5,8 +5,6 @@
 //! dropped answers, timeouts and a wrong protocol version. Terminal logins and
 //! passwords stay in this process and are never put into a frame.
 
-#![allow(dead_code)]
-
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -42,7 +40,6 @@ enum Control {
 enum NextPlace {
     Reply,
     Timeout { deliver: bool },
-    Drop { deliver: bool },
 }
 
 #[derive(Clone)]
@@ -77,7 +74,6 @@ struct State {
     close_costs: Option<(Option<f64>, Option<f64>)>,
     fill_price_override: Option<f64>,
     non_finite_next_place: bool,
-    refuse: Option<String>,
     /// One-shot answer override for a method: `(method, result payload)`.
     result_overrides: Vec<(String, Value)>,
     /// One-shot raw answer override for a method; `{id}` is replaced by the
@@ -154,7 +150,6 @@ impl FakeGateway {
             close_costs: None,
             fill_price_override: None,
             non_finite_next_place: false,
-            refuse: None,
             result_overrides: Vec::new(),
             raw_overrides: Vec::new(),
             echo_token_on_auth: false,
@@ -253,10 +248,6 @@ impl FakeGateway {
         self.state.lock().expect("state").next_place = NextPlace::Timeout { deliver };
     }
 
-    pub fn drop_next_place(&self, deliver: bool) {
-        self.state.lock().expect("state").next_place = NextPlace::Drop { deliver };
-    }
-
     pub fn drop_connections(&self) {
         let _ = self
             .state
@@ -289,10 +280,6 @@ impl FakeGateway {
 
     pub fn non_finite_next_place(&self) {
         self.state.lock().expect("state").non_finite_next_place = true;
-    }
-
-    pub fn refuse_next_place(&self, reason: &str) {
-        self.state.lock().expect("state").refuse = Some(reason.to_owned());
     }
 
     /// Close a position on the venue side without the adapter seeing the
@@ -408,10 +395,6 @@ async fn converse(mut socket: WebSocket, fake: FakeGateway) {
                     Action::Reply(value) => send(&mut socket, &state, value.to_string()).await,
                     Action::Raw(text) => send(&mut socket, &state, text).await,
                     Action::None => {}
-                    Action::Close => {
-                        let _ = socket.send(Message::Close(None)).await;
-                        break;
-                    }
                 }
             }
             control_message = control.recv() => {
@@ -433,7 +416,6 @@ enum Action {
     Reply(Value),
     Raw(String),
     None,
-    Close,
 }
 
 fn ok(id: u64, result: Value) -> Action {
@@ -525,9 +507,6 @@ fn handle(state: &Arc<Mutex<State>>, method: &str, id: u64, params: &Value) -> A
 
 fn handle_place(state: &Arc<Mutex<State>>, id: u64, params: &Value) -> Action {
     let mut s = state.lock().expect("state");
-    if let Some(reason) = s.refuse.take() {
-        return ok(id, json!({ "outcome": "rejected", "reason": reason }));
-    }
     let key = params
         .get("client_id")
         .and_then(Value::as_str)
@@ -545,7 +524,7 @@ fn handle_place(state: &Arc<Mutex<State>>, id: u64, params: &Value) -> Action {
         );
     }
     let next = s.next_place;
-    if matches!(next, NextPlace::Timeout { .. } | NextPlace::Drop { .. }) {
+    if matches!(next, NextPlace::Timeout { .. }) {
         s.next_place = NextPlace::Reply;
     }
     if s.non_finite_next_place {
@@ -594,7 +573,7 @@ fn handle_place(state: &Arc<Mutex<State>>, id: u64, params: &Value) -> Action {
         .unwrap_or("market")
         .to_owned();
     let ts = now();
-    let mut result = if kind == "market" {
+    let result = if kind == "market" {
         let mode = s.accounts[0].mode;
         let fill =
             s.fill_price_override
@@ -751,12 +730,8 @@ fn handle_place(state: &Arc<Mutex<State>>, id: u64, params: &Value) -> Action {
         reply.insert("order".to_owned(), order);
         Value::Object(reply)
     };
-    if let Some(obj) = result.as_object_mut() {
-        if let Some(order) = obj.get("order") {
-            s.seen
-                .insert(key.clone(), (intent, Value::Object(obj.clone())));
-            let _ = order;
-        }
+    if result.get("order").is_some() {
+        s.seen.insert(key.clone(), (intent, result.clone()));
     }
     match next {
         NextPlace::Reply => ok(id, result),
@@ -781,12 +756,6 @@ fn handle_place(state: &Arc<Mutex<State>>, id: u64, params: &Value) -> Action {
                 s.seen.remove(&key);
             }
             Action::None
-        }
-        NextPlace::Drop { deliver } => {
-            if !deliver {
-                s.seen.remove(&key);
-            }
-            Action::Close
         }
     }
 }

@@ -181,8 +181,7 @@ async fn the_zip_holds_the_markdown_the_assets_and_no_secrets() {
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("attachments/2023/11")).expect("dirs");
     std::fs::write(root.join("attachments/2023/11/shot.png"), b"\x89PNG fake").expect("png");
-    let state = AppState::new(db::open_memory().await.expect("db"), "secret")
-        .with_data_dir(&root);
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret").with_data_dir(&root);
     let session = login(&state).await;
     sqlx::query("INSERT INTO secrets (id, nonce, ciphertext, created_at) VALUES ('sec-1', x'00', 'TOPSECRET-CREDENTIAL', 1)")
         .execute(&state.pool)

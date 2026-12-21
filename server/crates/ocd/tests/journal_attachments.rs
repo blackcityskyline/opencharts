@@ -81,7 +81,7 @@ fn png() -> Vec<u8> {
     bytes
 }
 
-async fn trade(state: &AppState, session: &str, starred: bool, opened: i64) -> String {
+async fn trade(state: &AppState, _session: &str, starred: bool, opened: i64) -> String {
     let owner_id: i64 = sqlx::query_scalar("SELECT id FROM users ORDER BY id LIMIT 1")
         .fetch_one(&state.pool)
         .await
@@ -99,7 +99,6 @@ async fn trade(state: &AppState, session: &str, starred: bool, opened: i64) -> S
     .execute(&state.pool)
     .await
     .expect("trade");
-    let _ = session;
     format!("trade-{opened}")
 }
 

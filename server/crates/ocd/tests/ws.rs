@@ -388,12 +388,20 @@ async fn a_settings_write_reaches_the_users_sockets() {
         .await
         .expect("router");
     assert_eq!(refused.status(), StatusCode::CONFLICT);
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+    // Fence the silence with a real event on the same ordered channel: any
+    // announcement from the refused write arrives before this fence.
+    state.announce(ServerEvent::Kv {
+        key: "settings-fence".to_owned(),
+        rev: 99,
+        user_id: 1,
+    });
     loop {
-        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
-        let Ok(message) = timeout(left, first.next_text()).await else {
+        let message = timeout(Duration::from_secs(5), first.next_text())
+            .await
+            .expect("the fence arrived");
+        if message["t"] == "kv" && message["key"] == "settings-fence" {
             break;
-        };
+        }
         assert_ne!(
             message["t"], "settings.changed",
             "a refused write announced itself: {message}"
@@ -433,14 +441,25 @@ async fn a_settings_write_stays_with_its_user() {
     };
     assert_eq!(heard["ns"], "layouts");
 
-    // His socket may still be told about the upstream state; what it must
-    // never hear is the owner's namespace.
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(700);
+    // Fence his socket with an event addressed to him; the owner's settings
+    // write would have arrived before it had the filter leaked.
+    let second_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE name = 'second'")
+        .fetch_one(&state.pool)
+        .await
+        .expect("second user");
+    std::mem::drop(owner);
+    state.announce(ServerEvent::Kv {
+        key: "other-user-fence".to_owned(),
+        rev: 7,
+        user_id: second_id,
+    });
     loop {
-        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
-        let Ok(message) = timeout(left, other.next_text()).await else {
+        let message = timeout(Duration::from_secs(5), other.next_text())
+            .await
+            .expect("the fence arrived");
+        if message["t"] == "kv" && message["key"] == "other-user-fence" {
             break;
-        };
+        }
         assert_ne!(
             message["t"], "settings.changed",
             "the other user heard a settings write: {message}"

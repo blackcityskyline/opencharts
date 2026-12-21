@@ -357,7 +357,7 @@ async fn the_backup_routes_are_owner_only_and_storage_stays_user_scoped() {
 async fn an_encoded_key_cannot_smuggle_an_admin_write_past_the_table() {
     // `require` classifies the raw URI, so `oc%5Fwatch` reads as an ordinary
     // `journal` key there while the handler writes the real `oc_watch` row.
-    let (state, token, id) = state_with_token(json!(["read", "journal"]), 0).await;
+    let (state, token, _) = state_with_token(json!(["read", "journal"]), 0).await;
     for uri in ["/api/kv/oc%5Fwatch", "/api/kv/oc%5Fproxy"] {
         let mut request = request(&Method::PUT, uri, None, Some(&token));
         *request.body_mut() = Body::from(json!({ "value": "{}" }).to_string());
@@ -375,7 +375,6 @@ async fn an_encoded_key_cannot_smuggle_an_admin_write_past_the_table() {
             .await
             .expect("kv rows");
     assert_eq!(rows, 0, "nothing was written under the real key");
-    let _ = id;
 }
 
 #[tokio::test]

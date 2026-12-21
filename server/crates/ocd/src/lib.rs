@@ -583,9 +583,8 @@ impl AppState {
     pub fn with_lab_dir(mut self, dir: impl Into<std::path::PathBuf>) -> Self {
         let lab = experiments::Store::new(dir);
         let recorder_lab = lab.clone();
-        let recorder: backtest::Recorder = Arc::new(move |user_id, request, report| {
-            recorder_lab.record(user_id, request, report)
-        });
+        let recorder: backtest::Recorder =
+            Arc::new(move |user_id, request, report| recorder_lab.record(user_id, request, report));
         self.lab = lab;
         self.backtest = Arc::new(
             backtest::Service::new(backtest::memory_cap_from_env()).with_recorder(recorder),

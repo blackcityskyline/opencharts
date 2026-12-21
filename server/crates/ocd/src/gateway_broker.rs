@@ -2230,7 +2230,7 @@ mod deadline_tests {
             tokio::spawn(async move {
                 let _guard = shared.writer.lock().await;
                 let _ = locked.send(());
-                tokio::time::sleep(Duration::from_millis(400)).await;
+                tokio::time::sleep(Duration::from_secs(2)).await;
             })
         };
         ready.await.expect("lock held");
@@ -2242,8 +2242,10 @@ mod deadline_tests {
             matches!(result, Err(BrokerError::UnknownOutcome(_))),
             "{result:?}"
         );
+        // The holder keeps the lock for two seconds; a 50 ms deadline that
+        // waits much longer than a second means the deadline was ignored.
         assert!(
-            elapsed < Duration::from_millis(250),
+            elapsed < Duration::from_secs(1),
             "waited {elapsed:?} for the writer lock"
         );
     }

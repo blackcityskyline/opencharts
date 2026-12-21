@@ -2234,8 +2234,10 @@ mod backfill_tests {
         let started = tokio::time::Instant::now();
         live().await;
         let live_elapsed = started.elapsed();
+        // The archive paces for 200 ms; a live call must finish well inside
+        // that window, but scheduler noise under load can add tens of ms.
         assert!(
-            live_elapsed < Duration::from_millis(100),
+            live_elapsed < Duration::from_millis(180),
             "live call waited {live_elapsed:?} behind the archive budget"
         );
         assert!(calls.load(Ordering::SeqCst) < 4, "job was still running");

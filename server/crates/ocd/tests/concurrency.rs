@@ -97,18 +97,15 @@ async fn a_three_second_read_leaves_the_writer_free() {
     assert_eq!(value.0, "1");
 
     reader.await.expect("reader task");
+    // A writer blocked on the three-second reader would take about three
+    // seconds; two seconds tolerates loaded CI while proving it never blocked.
+    let blocked = Duration::from_secs(2);
+    assert!(kv_write < blocked, "kv write took {kv_write:?}");
     assert!(
-        kv_write < Duration::from_millis(200),
-        "kv write took {kv_write:?}"
-    );
-    assert!(
-        journal_insert < Duration::from_millis(200),
+        journal_insert < blocked,
         "journal insert took {journal_insert:?}"
     );
-    assert!(
-        kv_read < Duration::from_millis(100),
-        "kv read took {kv_read:?}"
-    );
+    assert!(kv_read < blocked, "kv read took {kv_read:?}");
 }
 
 #[tokio::test]

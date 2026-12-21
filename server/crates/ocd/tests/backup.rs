@@ -318,8 +318,7 @@ async fn the_status_endpoint_reports_the_newest_snapshot_age() {
     .expect("manifest");
     // Newer by name, but half-written: no manifest, so not a backup.
     fs::create_dir_all(backups.join("2021-01-01T00-00-00Z")).expect("half snapshot");
-    let state = AppState::new(db::open_memory().await.expect("db"), "secret")
-        .with_data_dir(&data);
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret").with_data_dir(&data);
     let session = login(&state).await;
     let stale = body_json(
         call(
@@ -399,8 +398,8 @@ async fn the_status_endpoint_reports_the_newest_snapshot_age() {
 
     // The snapshot route reads the running database's own path, not a
     // process-wide OCD_DB variable that may point somewhere else.
-    let route_state = AppState::new(db::open(&db_path).await.expect("open").write, "secret")
-        .with_data_dir(&data);
+    let route_state =
+        AppState::new(db::open(&db_path).await.expect("open").write, "secret").with_data_dir(&data);
     let route_session = login(&route_state).await;
     std::env::set_var("OCD_DB", root.join("elsewhere.sqlite"));
     let response = call(

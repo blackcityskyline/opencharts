@@ -2109,7 +2109,7 @@ fn the_captured_symbols_and_trendbars_scale_into_candles() {
         let scaled = candle.close * 10_f64.powi(eurusd.digits as i32);
         assert!((scaled - scaled.round()).abs() < 1e-6, "{candle:?}");
         assert_eq!(candle.time % 60, 0);
-        assert!(candle.volume > 0.0, "{candle:?}");
+        assert!(candle.volume > 0, "{candle:?}");
     }
 }
 
@@ -5038,7 +5038,6 @@ async fn a_lost_protection_amend_keeps_the_order_known_and_retries_without_a_dup
         1,
         "a retry amended protection again"
     );
-    let _ = intent;
 }
 
 /// 70.24 (6) reviewer: if the protection amend cannot be sent after the fill,

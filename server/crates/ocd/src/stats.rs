@@ -694,7 +694,10 @@ mod tests {
         let recovered = state
             .clone()
             .with_query_timeout(std::time::Duration::from_secs(5));
-        assert!(query(State(recovered), None, body()).await.is_ok(), "fast read");
+        assert!(
+            query(State(recovered), None, body()).await.is_ok(),
+            "fast read"
+        );
     }
 
     #[test]

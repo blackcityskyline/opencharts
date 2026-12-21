@@ -510,7 +510,6 @@ async fn a_live_draft_needs_the_pin_to_confirm() {
     let state = state().await;
     let session = login(&state).await;
     let unlock = pin_and_unlock(&state, &session).await;
-    let account = paper(&state, &session).await;
     quote(&state, "EURUSD", 1.1000, 1.1002);
     let owner_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE name = ?")
         .bind(ocd::sources::owner())
@@ -561,7 +560,6 @@ async fn a_live_draft_needs_the_pin_to_confirm() {
     let (status, capped) = resolve(&state, &session, &id, "confirm", "live-2", Some(&unlock)).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{capped}");
     assert_eq!(capped["error"]["code"], "max_open_lots", "{capped}");
-    let _ = account;
 }
 
 #[tokio::test]
