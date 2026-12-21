@@ -29,7 +29,8 @@ export const METRIC_KEYS = [
   "jscpd_production_duplicated_lines",
   "jscpd_all_clones",
   "jscpd_all_duplicated_lines",
-  "knip_files",
+  "knip_issue_files",
+  "knip_unused_files",
   "knip_exports",
   "knip_types",
   "knip_unlisted_dependencies",
@@ -37,10 +38,22 @@ export const METRIC_KEYS = [
   "machete_unused_dependencies",
 ];
 
-const SKIP_DIRS = new Set(["node_modules", "target", ".git", "dist", "dist-lib", "coverage"]);
+export const JSCPD_FORMATS = "rust,typescript,javascript";
 
-/** Files under `dir` whose path ends with one of `suffixes`, sorted, skipping build dirs. */
-function files(dir, suffixes) {
+const CODE_EXTENSIONS = [".rs", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"];
+const SKIP_ROOTS = new Set(["node_modules", ".git", "dist", "dist-lib", "coverage"]);
+
+function skipped(rel) {
+  const first = rel.split("/")[0];
+  return (
+    SKIP_ROOTS.has(first) ||
+    rel === "server/target" ||
+    rel.startsWith("server/target/")
+  );
+}
+
+/** Code files under `root`, build output excluded by path, not by basename at every depth. */
+function codeFiles(root, dir = root) {
   let entries;
   try {
     entries = readdirSync(dir, { withFileTypes: true });
@@ -50,10 +63,14 @@ function files(dir, suffixes) {
   const found = [];
   for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
     const path = join(dir, entry.name);
+    const rel = relative(root, path).split(sep).join("/");
     if (entry.isDirectory()) {
-      if (!SKIP_DIRS.has(entry.name)) found.push(...files(path, suffixes));
-    } else if (entry.isFile() && suffixes.some((suffix) => entry.name.endsWith(suffix))) {
-      found.push(path);
+      if (!skipped(rel)) found.push(...codeFiles(root, path));
+    } else if (
+      entry.isFile() &&
+      CODE_EXTENSIONS.some((suffix) => entry.name.endsWith(suffix))
+    ) {
+      found.push({ path, rel });
     }
   }
   return found;
@@ -68,47 +85,40 @@ function splitLines(text) {
 }
 
 /**
- * Production and test lines by the 70.1 method: Rust under `server/` with a
- * file under `tests/` or the first inline `#[cfg(test)]` treated as tests;
- * TS files under `src/` and `server/` with `.test.` or `__tests__` as tests.
+ * Production and test lines over all code files in the repository: Rust files
+ * under `tests/` or from the first inline `#[cfg(test)]` are tests; JS/TS
+ * files under `__tests__`, named `.test.`/`.spec.` or under `e2e/` are tests.
+ * Only top-level build output and `server/target` are skipped.
  */
 export function countLines(root = ".") {
-  let rustProduction = 0;
-  let rustTest = 0;
-  for (const path of files(join(root, "server"), [".rs"])) {
-    const rel = relative(root, path).split(sep).join("/");
+  let production = 0;
+  let test = 0;
+  for (const { path, rel } of codeFiles(root)) {
     const lines = splitLines(readFileSync(path, "utf8"));
-    if (rel.includes("/tests/")) {
-      rustTest += lines.length;
-      continue;
-    }
-    let cut = lines.length;
-    for (let i = 0; i < lines.length; i += 1) {
-      if (/^\s*#\[cfg\(test\)\]/.test(lines[i])) {
-        cut = i;
-        break;
+    if (rel.endsWith(".rs")) {
+      if (/(^|\/)tests\//.test(rel)) {
+        test += lines.length;
+        continue;
       }
-    }
-    rustProduction += cut;
-    rustTest += lines.length - cut;
-  }
-  let tsProduction = 0;
-  let tsTest = 0;
-  for (const base of ["src", "server"]) {
-    for (const path of files(join(root, base), [".ts", ".tsx"])) {
-      const rel = relative(root, path).split(sep).join("/");
-      const lines = splitLines(readFileSync(path, "utf8")).length;
-      if (rel.includes("/__tests__/") || rel.endsWith(".test.ts") || rel.endsWith(".test.tsx")) {
-        tsTest += lines;
-      } else {
-        tsProduction += lines;
+      let cut = lines.length;
+      for (let i = 0; i < lines.length; i += 1) {
+        if (/^\s*#\[cfg\(test\)\]/.test(lines[i])) {
+          cut = i;
+          break;
+        }
       }
+      production += cut;
+      test += lines.length - cut;
+    } else {
+      const isTest =
+        rel.split("/").includes("__tests__") ||
+        /\.(?:test|spec)\.[^/]+$/.test(rel) ||
+        rel.startsWith("e2e/");
+      if (isTest) test += lines.length;
+      else production += lines.length;
     }
   }
-  return {
-    production_lines: rustProduction + tsProduction,
-    test_lines: rustTest + tsTest,
-  };
+  return { production_lines: production, test_lines: test };
 }
 
 function entries(issues, key) {
@@ -123,10 +133,12 @@ function entries(issues, key) {
 /** Normalise `knip --reporter json` into the baseline's counted numbers. */
 export function knipMetrics(report) {
   const issues = Array.isArray(report?.issues) ? report.issues : [];
+  const unusedFiles = Array.isArray(report?.files) ? report.files.length : 0;
   return {
-    // knip's JSON `files` list is unused files; the baseline's 175 "files it
-    // cannot reach ... 162 under src" is the list of files with issues.
-    knip_files: issues.length,
+    // The baseline's 175 "files it cannot reach ... 162 under src" is the
+    // list of files with any issue; `report.files` is the smaller unused-files list.
+    knip_issue_files: issues.length,
+    knip_unused_files: unusedFiles,
     knip_exports: entries(issues, "exports"),
     knip_types: entries(issues, "types"),
     knip_unlisted_dependencies: entries(issues, "unlisted"),
@@ -182,7 +194,7 @@ function jscpdReport(root, ignoreTests) {
       "--min-tokens",
       "80",
       "--format",
-      "rust,typescript",
+      JSCPD_FORMATS,
       "--reporters",
       "json",
       "--noTips",
@@ -190,7 +202,10 @@ function jscpdReport(root, ignoreTests) {
       out,
     ];
     if (ignoreTests) {
-      args.push("--ignore", "**/tests/**,**/__tests__/**,**/*.test.ts,**/*.test.tsx");
+      args.push(
+        "--ignore",
+        "**/tests/**,**/__tests__/**,**/*.test.ts,**/*.test.tsx,**/*.spec.ts,**/e2e/**",
+      );
     }
     args.push(".");
     run("npx", args, { root });

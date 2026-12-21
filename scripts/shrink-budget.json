@@ -8,7 +8,7 @@
     "jscpd_production_duplicated_lines": 359,
     "jscpd_all_clones": 110,
     "jscpd_all_duplicated_lines": 2410,
-    "knip_files": 175,
+    "knip_issue_files": 175,
     "knip_exports": 148,
     "knip_types": 216,
     "knip_unlisted_dependencies": 4,
@@ -16,18 +16,19 @@
     "machete_unused_dependencies": 0
   },
   "ceiling": {
-    "production_lines": 120206,
-    "test_lines": 84566,
+    "production_lines": 126608,
+    "test_lines": 87016,
     "jscpd_production_clones": 17,
     "jscpd_production_duplicated_lines": 282,
     "jscpd_all_clones": 18,
     "jscpd_all_duplicated_lines": 293,
-    "knip_files": 175,
+    "knip_issue_files": 175,
+    "knip_unused_files": 22,
     "knip_exports": 151,
     "knip_types": 220,
     "knip_unlisted_dependencies": 4,
     "knip_duplicate_dependencies": 1,
     "machete_unused_dependencies": 0
   },
-  "note": "Ceiling is the tree after 70.30-70.32 (a750010), plus the 85 test lines of the 70.14 ratchet test. Lower by hand after a sweep; never raise without a line in the commit saying why."
+  "note": "Baseline is the 70.1 report (Rust server plus TS src). After the 70.14 reviewer found that countLines ignored examples/, scripts/ and .js/.mjs, the ratchet counts every production code file under the repository (rs, ts, tsx, js, jsx, mjs, cjs, mts, cts) and jscpd also scans javascript; ceiling is the current tree after 70.30-70.32 plus the 70.14 files. Lower by hand after a sweep; never raise without a line in the commit saying why. Baseline's 175 'files it cannot reach' is knip_issue_files; current knip_unused_files is 22."
 }

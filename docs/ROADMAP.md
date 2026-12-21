@@ -3363,7 +3363,7 @@ This section measures it, changes the rules, then reviews the written code modul
 - [x] **70.13** Sweep batch J, the tests themselves: tests that cannot fail (assert on a value the test itself set), duplicated
   fixtures, snapshot noise, tests of removed behaviour, flaky tests named in reports (`backtest::tests::a_recorded_run_reruns`,
   `a_cancel_lands`, `stats::tests::the_budget_answers_503`, `ocd-cli pull` ETXTBSY): fix the cause, not the retry. By 70.3.
-- [ ] **70.14** Ratchet in CI: the baseline numbers of 70.1 are written to `scripts/shrink-budget.json`; CI fails when the count of
+- [x] **70.14** Ratchet in CI: the baseline numbers of 70.1 are written to `scripts/shrink-budget.json`; CI fails when the count of
   unused exports, duplicate blocks or unused dependencies grows beyond the budget, and the budget is lowered by hand after a
   sweep, never raised without a line in the commit that says why. — `ci: shrink ratchet`
 - [ ] **70.15** Repeat 70.1 after the last batch and write the delta (lines, duplicates, dead exports, bugs found by the sweep) in
