@@ -3528,7 +3528,7 @@ This section measures it, changes the rules, then reviews the written code modul
   reports in `tests/` replaced by it. Accepted only when **tests net lines are below zero** and the count of tests and
   assertions is not lower (the report prints both before and after); no assertion removed or weakened. Report: lines before and
   after, `jscpd` duplicated lines before and after. — `refactor(tests): shared setup instead of copies`
-- [ ] **70.31** Shrink 2, one venue parser for `binance.rs` and `bybit.rs` (baseline finding 4: three shared blocks of 23 to 30
+- [x] **70.31** Shrink 2, one venue parser for `binance.rs` and `bybit.rs` (baseline finding 4: three shared blocks of 23 to 30
   lines, both near 1 000 lines). Move what is the same into one module, keep what differs per venue; the existing tests of both
   stay and pass unchanged. Accepted only when **production net lines are below zero** and `jscpd` duplicated lines between the
   two files fall. Reviewer (read-only, not the author) answers in writing: could this be done with less code. —

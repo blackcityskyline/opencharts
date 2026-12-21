@@ -13,10 +13,12 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
+pub use crate::venue::decimals;
 use crate::{
     oanda::{Candle, CandleRequest, Instrument, Symbol},
     pricing::{self, BoxFuture, LineFeed, PriceSource, Tick},
     source::{MarketSource, SourceId},
+    venue::{crypto_instrument, crypto_symbols, kline, number, RestClient, VenueFuture},
 };
 
 pub const BASE: &str = "https://api.bybit.com";
@@ -44,11 +46,10 @@ impl BybitMarket {
         }
     }
 
-    /// Perpetual ids carry `.P` (`bybit:BTCUSDT.P`).
-    fn suffix(self) -> &'static str {
+    fn source_id(self) -> SourceId {
         match self {
-            Self::Spot => "",
-            Self::Linear => ".P",
+            Self::Spot => SourceId::BybitSpot,
+            Self::Linear => SourceId::BybitLinear,
         }
     }
 
@@ -65,20 +66,6 @@ impl BybitMarket {
         match self {
             Self::Spot => SPOT_STREAM,
             Self::Linear => LINEAR_STREAM,
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Spot => "Bybit spot",
-            Self::Linear => "Bybit linear",
-        }
-    }
-
-    fn source_id(self) -> SourceId {
-        match self {
-            Self::Spot => SourceId::BybitSpot,
-            Self::Linear => SourceId::BybitLinear,
         }
     }
 }
@@ -106,15 +93,6 @@ pub fn interval(timeframe: &str) -> Option<&'static str> {
         "1M" => "M",
         _ => return None,
     })
-}
-
-/// Decimal places in Bybit's fixed-point string (`0.10` → 1).
-pub fn decimals(tick_size: &str) -> u32 {
-    let trimmed = tick_size.trim_end_matches('0');
-    trimmed
-        .split_once('.')
-        .map(|(_, fraction)| fraction.len() as u32)
-        .unwrap_or(0)
 }
 
 #[derive(Debug, Deserialize)]
@@ -181,14 +159,14 @@ fn parse_page(body: &str, market: BybitMarket) -> Result<(Vec<Instrument>, Strin
         .list
         .into_iter()
         .filter(|instrument| tradable(instrument, market))
-        .map(|instrument| Instrument {
-            market_hours: None,
-            name: instrument.symbol,
-            kind: "CRYPTO".to_owned(),
-            display_name: format!("{}/{}", instrument.base_coin, instrument.quote_coin),
-            display_precision: decimals(&instrument.price_filter.tick_size),
-            quote_currency: instrument.quote_coin,
-            margin_rate: 1.0,
+        .map(|instrument| {
+            let precision = decimals(&instrument.price_filter.tick_size);
+            crypto_instrument(
+                instrument.symbol,
+                instrument.base_coin,
+                instrument.quote_coin,
+                precision,
+            )
         })
         .collect();
     Ok((parsed, instruments.next_page_cursor))
@@ -201,54 +179,13 @@ fn parse_instruments(body: &str, market: BybitMarket) -> Result<Vec<Instrument>,
 
 /// The terminal `Symbol` for a Bybit instrument.
 pub fn symbols(instruments: &[Instrument], market: BybitMarket) -> Vec<Symbol> {
-    let mut symbols: Vec<Symbol> = instruments
-        .iter()
-        .map(|instrument| {
-            let tick = 10f64.powi(-(instrument.display_precision as i32));
-            let id = format!("bybit:{}{}", instrument.name, market.suffix());
-            Symbol {
-                id: id.clone(),
-                name: id,
-                display_name: Some(instrument.display_name.clone()),
-                category: "CRYPTO".to_owned(),
-                contract_size: 1.0,
-                tick_size: tick,
-                tick_value: tick,
-                margin_percent: 100.0,
-                max_leverage: 1.0,
-                commission: 0.0,
-                swap_long: 0.0,
-                swap_short: 0.0,
-                trading_hours_start: None,
-                trading_hours_end: None,
-                is_active: true,
-                source: market.source_id().venue().to_owned(),
-                market: market.source_id().market().to_owned(),
-                // ponytail: the LOT_SIZE filter is not parsed yet; the
-                // terminal default stands in (57.3 fills cTrader's own grid).
-                lot_step: 0.0,
-                min_lot: 0.0,
-                max_lot: 0.0,
-                min_stop: 0.0,
-            }
-        })
-        .collect();
-    symbols.sort_by(|a, b| a.name.cmp(&b.name));
-    symbols
+    crypto_symbols(instruments, market.source_id())
 }
 
 #[derive(Debug, Deserialize)]
 struct Klines {
     /// Newest first, `[start, open, high, low, close, volume, turnover]`.
     list: Vec<Vec<Value>>,
-}
-
-fn number(value: &Value) -> Option<f64> {
-    match value {
-        Value::String(text) => text.parse().ok(),
-        Value::Number(number) => number.as_f64(),
-        _ => None,
-    }
 }
 
 fn parse_klines(body: &str) -> Result<Vec<Candle>, String> {
@@ -270,79 +207,22 @@ fn parse_klines(body: &str) -> Result<Vec<Candle>, String> {
                 .and_then(number)
                 .map(|millis| millis as i64)
                 .ok_or_else(|| "kline time".to_owned())?;
-            let price = |index: usize| {
-                row.get(index)
-                    .and_then(number)
-                    .ok_or_else(|| "kline price".to_owned())
-            };
-            Ok(Candle {
-                time: time.div_euclid(1_000),
-                open: price(1)?,
-                high: price(2)?,
-                low: price(3)?,
-                close: price(4)?,
-                volume: price(5)? as i64,
-            })
+            kline(row, time)
         })
         .collect::<Result<Vec<_>, String>>()?;
     candles.reverse(); // the API is newest first, the adapter contract oldest first
     Ok(candles)
 }
 
-pub struct BybitClient {
-    http: reqwest::Client,
-    base: String,
-    market: BybitMarket,
-    route: crate::net::Route,
-}
+pub type BybitClient = RestClient<BybitMarket>;
 
-impl BybitClient {
+impl RestClient<BybitMarket> {
     pub fn spot() -> Self {
-        Self::new(BybitMarket::Spot)
+        Self::new(BybitMarket::Spot, SourceId::BybitSpot, BASE)
     }
 
     pub fn linear() -> Self {
-        Self::new(BybitMarket::Linear)
-    }
-
-    fn new(market: BybitMarket) -> Self {
-        Self {
-            http: crate::net::Route::direct().http(crate::net::ClientKind::Rest),
-            base: BASE.to_owned(),
-            market,
-            route: crate::net::Route::direct(),
-        }
-    }
-
-    /// Where this client leaves from (66.2).
-    pub fn with_route(mut self, route: crate::net::Route) -> Self {
-        self.http = route.http(crate::net::ClientKind::Rest);
-        self.route = route;
-        self
-    }
-
-    /// Tests point this at a mock instead of the real host.
-    pub fn with_base(mut self, base: impl Into<String>) -> Self {
-        self.base = base.into();
-        self
-    }
-
-    async fn get(&self, path: &str) -> Result<String, String> {
-        let response = self
-            .http
-            .get(format!("{}{path}", self.base))
-            .send()
-            .await
-            .map_err(|error| format!("bybit: {error}"))?;
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            return Err(format!("bybit {status}: {body}"));
-        }
-        response
-            .text()
-            .await
-            .map_err(|error| format!("bybit: {error}"))
+        Self::new(BybitMarket::Linear, SourceId::BybitLinear, BASE)
     }
 
     pub async fn instruments(&self) -> Result<Vec<Instrument>, String> {
@@ -396,51 +276,11 @@ impl BybitClient {
 
 /// Bybit behind both traits: REST for symbols/candles, the ticker socket for
 /// ticks. One value per market.
-pub struct BybitSource {
-    market: BybitMarket,
-    base: String,
-    route: crate::net::Route,
-}
-
-impl BybitSource {
-    pub fn spot() -> Self {
-        Self::new(BybitMarket::Spot)
-    }
-
-    pub fn linear() -> Self {
-        Self::new(BybitMarket::Linear)
-    }
-
-    fn new(market: BybitMarket) -> Self {
-        Self {
-            market,
-            base: BASE.to_owned(),
-            route: crate::net::Route::direct(),
-        }
-    }
-
-    /// Tests point the REST client at a mock that serves a captured reply.
-    pub fn with_base(mut self, base: impl Into<String>) -> Self {
-        self.base = base.into();
-        self
-    }
-
-    /// The proxy row behind this venue (66.2).
-    pub fn with_route(mut self, route: crate::net::Route) -> Self {
-        self.route = route;
-        self
-    }
-
-    fn client(&self) -> BybitClient {
-        BybitClient::new(self.market)
-            .with_base(self.base.clone())
-            .with_route(self.route.clone())
-    }
-}
+pub type BybitSource = RestClient<BybitMarket>;
 
 impl MarketSource for BybitSource {
     fn id(&self) -> SourceId {
-        self.market.source_id()
+        self.source
     }
 
     fn symbols(&self, instruments: &[Instrument]) -> Vec<Symbol> {
@@ -455,35 +295,35 @@ impl MarketSource for BybitSource {
         TIMEFRAMES.to_vec()
     }
 
-    fn instruments(&self) -> BoxFuture<Result<Vec<Instrument>, String>> {
-        let client = self.client();
+    fn instruments(&self) -> VenueFuture<Vec<Instrument>> {
+        let client = self.clone();
         Box::pin(async move { client.instruments().await })
     }
 
-    fn candles(&self, request: CandleRequest) -> BoxFuture<Result<Vec<Candle>, String>> {
-        let client = self.client();
+    fn candles(&self, request: CandleRequest) -> VenueFuture<Vec<Candle>> {
+        let client = self.clone();
         Box::pin(async move { client.candles(&request).await })
     }
 
-    fn stream(&self, symbols: Vec<String>) -> BoxFuture<Result<LineFeed, String>> {
+    fn stream(&self, symbols: Vec<String>) -> VenueFuture<LineFeed> {
         BybitStream::new(self.market).connect(symbols)
     }
 }
 
 impl PriceSource for BybitSource {
     fn id(&self) -> SourceId {
-        self.market.source_id()
+        self.source
     }
 
     fn name(&self) -> &'static str {
-        self.market.label()
+        crate::venue::label(self.source)
     }
 
     fn parse(&self, line: &str) -> Option<Tick> {
         parse_tick(line)
     }
 
-    fn connect(&self, instruments: Vec<String>) -> BoxFuture<Result<LineFeed, String>> {
+    fn connect(&self, instruments: Vec<String>) -> VenueFuture<LineFeed> {
         BybitStream::new(self.market)
             .with_route(self.route.clone())
             .connect(instruments)
@@ -639,7 +479,7 @@ impl PriceSource for BybitStream {
     }
 
     fn name(&self) -> &'static str {
-        self.market.label()
+        crate::venue::label(self.market.source_id())
     }
 
     fn parse(&self, line: &str) -> Option<Tick> {

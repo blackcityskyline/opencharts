@@ -11,10 +11,12 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
+pub use crate::venue::decimals;
 use crate::{
     oanda::{Candle, CandleRequest, Instrument, Symbol},
     pricing::{self, BoxFuture, LineFeed, PriceSource, Tick},
     source::{MarketSource, SourceId},
+    venue::{crypto_instrument, crypto_symbols, kline, RestClient, VenueFuture},
 };
 
 pub const SPOT_BASE: &str = "https://api.binance.com";
@@ -30,13 +32,6 @@ pub enum BinanceMarket {
 }
 
 impl BinanceMarket {
-    fn rest_base(self) -> &'static str {
-        match self {
-            Self::Spot => SPOT_BASE,
-            Self::Perp => PERP_BASE,
-        }
-    }
-
     fn stream_base(self) -> &'static str {
         match self {
             Self::Spot => SPOT_STREAM,
@@ -55,21 +50,6 @@ impl BinanceMarket {
         match self {
             Self::Spot => "/api/v3/klines",
             Self::Perp => "/fapi/v1/klines",
-        }
-    }
-
-    /// Perpetual ids carry `.P` (`binance:BTCUSDT.P`).
-    fn suffix(self) -> &'static str {
-        match self {
-            Self::Spot => "",
-            Self::Perp => ".P",
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Spot => "Binance spot",
-            Self::Perp => "Binance perp",
         }
     }
 
@@ -136,15 +116,6 @@ struct RawFilter {
     tick_size: String,
 }
 
-/// Decimal places in Binance's fixed-point string (`0.01000000` → 2).
-pub fn decimals(tick_size: &str) -> u32 {
-    let trimmed = tick_size.trim_end_matches('0');
-    trimmed
-        .split_once('.')
-        .map(|(_, fraction)| fraction.len() as u32)
-        .unwrap_or(0)
-}
-
 /// Whether the terminal can use this listing (26.6): futures answer with
 /// dated contracts (`BTCUSDT_261225`), TradiFi perps on equities and metals,
 /// and index tokens; only coin-margined perpetuals belong in the Crypto list.
@@ -166,66 +137,26 @@ fn parse_instruments(body: &str, market: BinanceMarket) -> Result<Vec<Instrument
         .symbols
         .into_iter()
         .filter(|symbol| tradable(symbol, market))
-        .map(|symbol| Instrument {
-            market_hours: None,
-            name: symbol.symbol,
-            kind: "CRYPTO".to_owned(),
-            display_name: format!("{}/{}", symbol.base_asset, symbol.quote_asset),
-            display_precision: symbol
+        .map(|symbol| {
+            let precision = symbol
                 .filters
                 .iter()
                 .find(|filter| filter.filter_type == "PRICE_FILTER")
                 .map(|filter| decimals(&filter.tick_size))
-                .unwrap_or(8),
-            quote_currency: symbol.quote_asset,
-            margin_rate: 1.0,
+                .unwrap_or(8);
+            crypto_instrument(
+                symbol.symbol,
+                symbol.base_asset,
+                symbol.quote_asset,
+                precision,
+            )
         })
         .collect())
 }
 
 /// The terminal `Symbol` for a Binance instrument.
 pub fn symbols(instruments: &[Instrument], market: BinanceMarket) -> Vec<Symbol> {
-    let mut symbols: Vec<Symbol> = instruments
-        .iter()
-        .map(|instrument| {
-            let tick = 10f64.powi(-(instrument.display_precision as i32));
-            Symbol {
-                id: format!("binance:{}{}", instrument.name, market.suffix()),
-                name: format!("binance:{}{}", instrument.name, market.suffix()),
-                display_name: Some(instrument.display_name.clone()),
-                category: "CRYPTO".to_owned(),
-                contract_size: 1.0,
-                tick_size: tick,
-                tick_value: tick,
-                margin_percent: 100.0,
-                max_leverage: 1.0,
-                commission: 0.0,
-                swap_long: 0.0,
-                swap_short: 0.0,
-                trading_hours_start: None,
-                trading_hours_end: None,
-                is_active: true,
-                source: market.source_id().venue().to_owned(),
-                market: market.source_id().market().to_owned(),
-                // ponytail: the LOT_SIZE filter is not parsed yet; the
-                // terminal default stands in (57.3 fills cTrader's own grid).
-                lot_step: 0.0,
-                min_lot: 0.0,
-                max_lot: 0.0,
-                min_stop: 0.0,
-            }
-        })
-        .collect();
-    symbols.sort_by(|a, b| a.name.cmp(&b.name));
-    symbols
-}
-
-fn number(value: &Value) -> Option<f64> {
-    match value {
-        Value::String(text) => text.parse().ok(),
-        Value::Number(number) => number.as_f64(),
-        _ => None,
-    }
+    crypto_symbols(instruments, market.source_id())
 }
 
 /// `[openTime, open, high, low, close, volume, …]`, oldest first.
@@ -238,78 +169,20 @@ fn parse_klines(body: &str) -> Result<Vec<Candle>, String> {
                 .first()
                 .and_then(Value::as_i64)
                 .ok_or_else(|| "kline time".to_owned())?;
-            let price = |index: usize| {
-                row.get(index)
-                    .and_then(number)
-                    .ok_or_else(|| "kline price".to_owned())
-            };
-            Ok(Candle {
-                time: time.div_euclid(1_000),
-                open: price(1)?,
-                high: price(2)?,
-                low: price(3)?,
-                close: price(4)?,
-                // `Candle.volume` is an integer (OANDA sends whole units).
-                volume: price(5)? as i64,
-            })
+            kline(row, time)
         })
         .collect()
 }
 
-pub struct BinanceClient {
-    http: reqwest::Client,
-    base: String,
-    market: BinanceMarket,
-    route: crate::net::Route,
-}
+pub type BinanceClient = RestClient<BinanceMarket>;
 
-impl BinanceClient {
+impl RestClient<BinanceMarket> {
     pub fn spot() -> Self {
-        Self::new(BinanceMarket::Spot)
+        Self::new(BinanceMarket::Spot, SourceId::BinanceSpot, SPOT_BASE)
     }
 
     pub fn perp() -> Self {
-        Self::new(BinanceMarket::Perp)
-    }
-
-    fn new(market: BinanceMarket) -> Self {
-        Self {
-            http: crate::net::Route::direct().http(crate::net::ClientKind::Rest),
-            base: market.rest_base().to_owned(),
-            market,
-            route: crate::net::Route::direct(),
-        }
-    }
-
-    /// Where this client leaves from (66.2).
-    pub fn with_route(mut self, route: crate::net::Route) -> Self {
-        self.http = route.http(crate::net::ClientKind::Rest);
-        self.route = route;
-        self
-    }
-
-    /// Tests point this at a mock instead of the real host.
-    pub fn with_base(mut self, base: impl Into<String>) -> Self {
-        self.base = base.into();
-        self
-    }
-
-    async fn get(&self, path: &str) -> Result<String, String> {
-        let response = self
-            .http
-            .get(format!("{}{path}", self.base))
-            .send()
-            .await
-            .map_err(|error| format!("binance: {error}"))?;
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            return Err(format!("binance {status}: {body}"));
-        }
-        response
-            .text()
-            .await
-            .map_err(|error| format!("binance: {error}"))
+        Self::new(BinanceMarket::Perp, SourceId::BinancePerp, PERP_BASE)
     }
 
     pub async fn instruments(&self) -> Result<Vec<Instrument>, String> {
@@ -346,51 +219,11 @@ impl BinanceClient {
 
 /// Binance behind both traits: REST for symbols/candles, the websocket for
 /// ticks. One value per market, so spot and perpetuals never share a stream.
-pub struct BinanceSource {
-    market: BinanceMarket,
-    base: String,
-    route: crate::net::Route,
-}
-
-impl BinanceSource {
-    pub fn spot() -> Self {
-        Self::new(BinanceMarket::Spot)
-    }
-
-    pub fn perp() -> Self {
-        Self::new(BinanceMarket::Perp)
-    }
-
-    fn new(market: BinanceMarket) -> Self {
-        Self {
-            market,
-            base: market.rest_base().to_owned(),
-            route: crate::net::Route::direct(),
-        }
-    }
-
-    /// Tests point the REST client at a mock that serves a captured reply.
-    pub fn with_base(mut self, base: impl Into<String>) -> Self {
-        self.base = base.into();
-        self
-    }
-
-    /// The proxy row behind this venue (66.2).
-    pub fn with_route(mut self, route: crate::net::Route) -> Self {
-        self.route = route;
-        self
-    }
-
-    fn client(&self) -> BinanceClient {
-        BinanceClient::new(self.market)
-            .with_base(self.base.clone())
-            .with_route(self.route.clone())
-    }
-}
+pub type BinanceSource = RestClient<BinanceMarket>;
 
 impl MarketSource for BinanceSource {
     fn id(&self) -> SourceId {
-        self.market.source_id()
+        self.source
     }
 
     fn symbols(&self, instruments: &[Instrument]) -> Vec<Symbol> {
@@ -405,35 +238,35 @@ impl MarketSource for BinanceSource {
         TIMEFRAMES.to_vec()
     }
 
-    fn instruments(&self) -> BoxFuture<Result<Vec<Instrument>, String>> {
-        let client = self.client();
+    fn instruments(&self) -> VenueFuture<Vec<Instrument>> {
+        let client = self.clone();
         Box::pin(async move { client.instruments().await })
     }
 
-    fn candles(&self, request: CandleRequest) -> BoxFuture<Result<Vec<Candle>, String>> {
-        let client = self.client();
+    fn candles(&self, request: CandleRequest) -> VenueFuture<Vec<Candle>> {
+        let client = self.clone();
         Box::pin(async move { client.candles(&request).await })
     }
 
-    fn stream(&self, symbols: Vec<String>) -> BoxFuture<Result<LineFeed, String>> {
+    fn stream(&self, symbols: Vec<String>) -> VenueFuture<LineFeed> {
         BinanceStream::new(self.market).connect(symbols)
     }
 }
 
 impl PriceSource for BinanceSource {
     fn id(&self) -> SourceId {
-        self.market.source_id()
+        self.source
     }
 
     fn name(&self) -> &'static str {
-        self.market.label()
+        crate::venue::label(self.source)
     }
 
     fn parse(&self, line: &str) -> Option<Tick> {
         parse_tick(line)
     }
 
-    fn connect(&self, instruments: Vec<String>) -> BoxFuture<Result<LineFeed, String>> {
+    fn connect(&self, instruments: Vec<String>) -> VenueFuture<LineFeed> {
         BinanceStream::new(self.market)
             .with_route(self.route.clone())
             .connect(instruments)
@@ -513,7 +346,7 @@ impl PriceSource for BinanceStream {
     }
 
     fn name(&self) -> &'static str {
-        self.market.label()
+        crate::venue::label(self.market.source_id())
     }
 
     fn parse(&self, line: &str) -> Option<Tick> {
