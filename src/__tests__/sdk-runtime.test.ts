@@ -107,11 +107,13 @@ describe("limits and errors are values", () => {
         }
       },
     };
-    const started = Date.now();
     const result = new Runner(script).run(synthetic(3));
     expect(result.ok).toBe(false);
-    expect(result.error?.kind).toBe("limit");
-    expect(Date.now() - started).toBeLessThan(2000);
+    expect(result.error).toEqual({
+      kind: "limit",
+      message: "script exceeded its operation budget",
+      bar: 0,
+    });
   });
 
   it("reports a time-budget failure before a bar starts and keeps the snapshot", () => {
@@ -127,11 +129,15 @@ describe("limits and errors are values", () => {
           if (c.i === 0) now += 10_000;
         },
       };
-      const result = new Runner(script, { limits: { runMs: 100 } }).run(synthetic(3));
+      const candles = synthetic(3);
+      const result = new Runner(script, { limits: { runMs: 100 } }).run(candles);
       expect(result.ok).toBe(false);
-      expect(result.error?.kind).toBe("limit");
-      expect(result.error?.bar).toBe(1);
-      expect(result.plots.v).toHaveLength(1);
+      expect(result.error).toEqual({
+        kind: "limit",
+        message: "script exceeded its time budget",
+        bar: 1,
+      });
+      expect(result.plots.v).toEqual([{ time: candles[0]!.time, value: candles[0]!.close }]);
     } finally {
       spy.mockRestore();
     }
@@ -165,19 +171,25 @@ describe("limits and errors are values", () => {
     expect(derivedResult.error?.kind).toBe("limit");
   });
 
-  it("reports the bar of a throwing script", () => {
+  it("reports the bar of a throwing script and keeps the work before it", () => {
+    const candles = synthetic(150);
     const script: ScriptDeclaration = {
       id: "test.throw",
       name: "Throw",
+      plots: { v: {} },
       bar(c) {
+        if (c.i === 0) {
+          c.log("kept");
+          c.plot("v", c.close.at(0));
+        }
         if (c.i === 100) throw new Error("boom");
       },
     };
-    const result = new Runner(script).run(synthetic(150));
+    const result = new Runner(script).run(candles);
     expect(result.ok).toBe(false);
     expect(result.error).toEqual({ kind: "runtime", message: "boom", bar: 100 });
-    // Everything before the throw stays usable.
-    expect(result.logs).toEqual([]);
+    expect(result.logs).toEqual(["kept"]);
+    expect(result.plots.v).toEqual([{ time: candles[0]!.time, value: candles[0]!.close }]);
   });
 
   it("keeps a NaN gap a gap, never a zero", () => {

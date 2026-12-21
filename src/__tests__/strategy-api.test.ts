@@ -215,8 +215,8 @@ describe("strategy api (56.5)", () => {
     expect(report.trades[0]).toMatchObject({ symbol: "EURUSD", side: "long", lots: 0.5 });
     expect(report.trades[0]!.entry).toBeCloseTo(report.fills[0]!.price, 10);
     expect(report.trades[0]!.exit).toBeCloseTo(report.fills[1]!.price, 10);
-    expect(report.trades[0]!.mfe).toBeGreaterThan(0);
-    expect(report.trades[0]!.mae).toBeGreaterThanOrEqual(0);
+    expect(report.trades[0]!.mfe).toBeCloseTo(0.0065, 10);
+    expect(report.trades[0]!.mae).toBeCloseTo(0.0015, 10);
   });
 
   it("charges commission on both deals and keeps the stop distance for R", () => {
@@ -445,10 +445,26 @@ describe("strategy api (56.5)", () => {
 
   it("refuses a modify of an unknown id by name", () => {
     const report = runStrategy(
-      strategy("test.modify-bad", `onStep(c) { c.modify("nope", { stop: 1 }); },`),
+      strategy(
+        "test.modify-bad",
+        `onStep(c) {
+           if (!c.state.done) {
+             c.state.done = true;
+             c.modify("nope", { stop: 1 });
+           }
+         },`,
+      ),
       config(),
     );
-    expect(report.refusals.invalid_order).toBeGreaterThan(0);
+    expect(report.refusals).toEqual({ invalid_order: 1 });
+    expect(report.events).toEqual([
+      {
+        kind: "rejected",
+        rule: "invalid_order",
+        message: "modify: nope is not a position or a working order",
+        orderId: "nope",
+      },
+    ]);
   });
 
   it("rejects a malformed order instead of leaving it working forever", () => {
@@ -853,7 +869,8 @@ describe("strategy api (56.5)", () => {
           config({ stepBudgetMs: 50 }),
         );
         expect(report.ok, call).toBe(false);
-        expect(report.error?.kind, call).toBe("budget");
+        expect(report.error, call).toEqual({ kind: "budget", message: "step budget exceeded" });
+        expect(report.cursor, call).toBe(STEPS[0]!.time);
       }
     } finally {
       spy.mockRestore();
@@ -878,13 +895,10 @@ describe("strategy api (56.5)", () => {
   });
 
   it("reports an unknown declared timeframe instead of throwing", () => {
-    const run = () =>
-      runStrategy(
-        strategy("test.bad-timeframe", `onStep(c) {}`, `timeframes: ["H9"], `),
-        config(),
-      );
-    expect(run).not.toThrow();
-    const report = run();
+    const report = runStrategy(
+      strategy("test.bad-timeframe", `onStep(c) {}`, `timeframes: ["H9"], `),
+      config(),
+    );
     expect(report.ok).toBe(false);
     expect(report.error?.kind).toBe("compile");
     expect(report.error?.message).toMatch(/unknown timeframe H9/i);
