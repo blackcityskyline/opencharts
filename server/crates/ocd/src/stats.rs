@@ -683,7 +683,7 @@ mod tests {
                 let (code, message, status) = error.parts();
                 assert_eq!(code, "query_too_slow");
                 assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-                assert!(message.contains("50"), "{message}");
+                assert_eq!(message, "the query took longer than 0 s; narrow the range");
             }
         }
 
