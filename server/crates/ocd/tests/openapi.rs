@@ -1,8 +1,10 @@
+use std::collections::HashSet;
+
 use axum::{
     body::{to_bytes, Body},
-    http::{Request, StatusCode},
+    http::{Method, Request, StatusCode},
 };
-use ocd::{app, db, AppState};
+use ocd::{api_tokens, app, db, openapi, openapi::Access, AppState};
 use tower::ServiceExt;
 
 #[tokio::test]
@@ -47,4 +49,98 @@ async fn openapi_is_served_without_a_session() {
             .is_some(),
         "draft confirm accepts an optional confirmUnknown body"
     );
+}
+
+#[tokio::test]
+async fn served_openapi_is_byte_identical_to_golden() {
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    let response = app(state)
+        .oneshot(
+            Request::get("/api/openapi.json")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("router");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 4 * 1024 * 1024)
+        .await
+        .expect("body");
+    let golden: &[u8] = include_bytes!("golden/openapi.json");
+    assert!(
+        body.as_ref() == golden,
+        "served OpenAPI output differs from tests/golden/openapi.json ({} vs {} bytes)",
+        body.len(),
+        golden.len()
+    );
+}
+
+#[test]
+fn route_table_shape_has_no_missing_fields_or_duplicates() {
+    let mut seen = HashSet::new();
+    let mut routes = openapi::protected_routes();
+    routes.extend(openapi::public_routes());
+    for route in routes {
+        let full = if route.public {
+            route.path.to_owned()
+        } else {
+            format!("/api{}", route.path)
+        };
+        assert!(route.path.starts_with('/'), "{full} has a relative path");
+        assert!(
+            matches!(
+                route.method,
+                Method::GET | Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+            ),
+            "{} {full} has an unexpected method",
+            route.method
+        );
+        assert!(
+            !route.summary.is_empty(),
+            "{} {full} has no summary",
+            route.method
+        );
+        assert!(
+            seen.insert((route.method.clone(), full.clone())),
+            "duplicate {} {full}",
+            route.method
+        );
+        if route.public {
+            assert!(
+                matches!(route.access, Access::Public | Access::Admitted),
+                "{} {full} has a protected access class on the public mount",
+                route.method
+            );
+            assert!(
+                matches!(route.scope, "none" | "per-tool"),
+                "{} {full} has an unknown capability scope `{}`",
+                route.method,
+                route.scope
+            );
+        } else {
+            assert!(
+                matches!(
+                    route.access,
+                    Access::OwnerSession | Access::OwnerOnly | Access::Admitted
+                ),
+                "{} {full} has no protected access class",
+                route.method
+            );
+            assert_eq!(
+                route.scope,
+                api_tokens::required_scope(&route.method, route.path),
+                "{} {full} capability scope differs from the middleware",
+                route.method
+            );
+            assert!(
+                matches!(
+                    route.scope,
+                    "read" | "journal" | "journal:read" | "trade" | "admin"
+                ),
+                "{} {full} has an unknown capability scope `{}`",
+                route.method,
+                route.scope
+            );
+        }
+    }
 }

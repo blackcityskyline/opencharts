@@ -3533,7 +3533,7 @@ This section measures it, changes the rules, then reviews the written code modul
   stay and pass unchanged. Accepted only when **production net lines are below zero** and `jscpd` duplicated lines between the
   two files fall. Reviewer (read-only, not the author) answers in writing: could this be done with less code. —
   `refactor(ocd): one venue parser`
-- [ ] **70.32** Shrink 3, `openapi.rs::protected_routes` (baseline finding 3: one function of 1 219 lines). Turn the route
+- [x] **70.32** Shrink 3, `openapi.rs::protected_routes` (baseline finding 3: one function of 1 219 lines). Turn the route
   admission table into data read by one loop, with a test of the table's shape (every route has a method, a path, an access
   class and a capability row; no duplicate path and method). Accepted only when **production net lines are below zero**, the
   OpenAPI output of a fixed request is byte-identical before and after (a golden test), and no route changes access class.
