@@ -682,9 +682,14 @@ mod tests {
             Err(error) => assert_eq!(error.parts().0, "query_too_slow"),
         }
 
-        // The connection the dropped future held is back in the pool.
+        // The connection the dropped future held is back in the pool. Give
+        // the recovery query a normal budget so a loaded runner cannot turn
+        // the 50 ms timeout into a second, unrelated failure.
         state.test_read_delay_ms.store(0, Ordering::Relaxed);
-        assert!(query(State(state), None, body()).await.is_ok(), "fast read");
+        let recovered = state
+            .clone()
+            .with_query_timeout(std::time::Duration::from_secs(5));
+        assert!(query(State(recovered), None, body()).await.is_ok(), "fast read");
     }
 
     #[test]
