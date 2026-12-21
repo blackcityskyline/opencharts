@@ -3630,7 +3630,7 @@ That second path must never receive text from an agent, an import or another use
 After section 70 and before the milestone M1 is called done. Reviewer (read-only, did not write the code) required on 73.1, 73.5
 and 73.6. Each step greps current `main` first and does only what is missing.
 
-- [ ] **73.1** One script model on the server. Tables `scripts` (id, user_id, name, kind, created_at) and `script_versions` (id,
+- [x] **73.1** One script model on the server. Tables `scripts` (id, user_id, name, kind, created_at) and `script_versions` (id,
   script_id, number, source, message, author `owner` or `agent:<token id>` or `import`, parent, sha256, created_at); a new version
   is made only when the text differs from the latest; a size cap per source (set in the settings, default 200 KB); pruning
   never removes a named or applied version. Routes and capability rows (51.1) for list, get, create, save version, restore, rename,
@@ -3638,7 +3638,7 @@ and 73.6. Each step greps current `main` first and does only what is missing.
   with the current version and never overwrites (as 37). `oc_scripts` is imported once as version 1 of each script. Tests: an
   identical save makes no version; two saves from the same parent give one 409; user B cannot read or write user A's script; the
   import is idempotent. — `feat(ocd): scripts with versions`
-- [ ] **73.2** Version history in the editor. List of versions (number, author, time, message), a text diff between any two, restore
+- [x] **73.2** Version history in the editor. List of versions (number, author, time, message), a text diff between any two, restore
   (restoring makes a **new** version, history is never rewritten), name or tag a version, and an **applied** pointer: charts and
   alerts run the applied version, a newer draft never changes a live chart until the owner presses Apply. Tests on the real
   components: a broken draft does not break the chart that runs the applied version; restore adds a version and keeps the old
@@ -3654,7 +3654,7 @@ and 73.6. Each step greps current `main` first and does only what is missing.
   plot has style overrides (colour, width, visibility); every box, line and label a script draws carries a stable id so a hand
   change (hide, recolour) survives the next run. Tests: a declared input appears in the form and changes the result; a style
   override survives a rerun and a reload; a removed output drops its override. — `feat: script inputs, style and stable objects`
-- [ ] **73.5** One safe path. Remove the in-page `new Function` of `custom-source.ts`: editing a built-in's compute becomes a script
+- [x] **73.5** One safe path. Remove the in-page `new Function` of `custom-source.ts`: editing a built-in's compute becomes a script
   of the SDK (sandbox) seeded from the built-in's source, the saved edits of `oc_indicator_source_revisions` are imported into 73.1
   as versions, and `src/` outside the sandbox host contains no `new Function` and no `eval` (a test greps for it). Text that arrives
   from an agent, an import or a share only ever runs in the sandbox. Tests: a script that reads `document.cookie`, calls `fetch` or
