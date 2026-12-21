@@ -177,6 +177,9 @@ pub struct AppState {
     pub(crate) open_nets: Arc<str>,
     /// Hosts allowed plaintext `ws://` gateway URLs (`OCD_GATEWAY_PLAIN_NETS`).
     pub(crate) gateway_plain_nets: Arc<str>,
+    /// Test seam: an explicit data dir instead of the process-wide
+    /// `OCD_DATA_DIR`, so parallel tests never race on the environment.
+    data_dir: Option<Arc<std::path::PathBuf>>,
     /// When `POST /api/notify/test` last ran, for its 10 s cooldown.
     pub(crate) last_test_notification: Arc<Mutex<i64>>,
     /// A `/ws` socket that sends nothing for this long is dropped.
@@ -333,6 +336,7 @@ impl AppState {
             gateway_plain_nets: std::env::var("OCD_GATEWAY_PLAIN_NETS")
                 .unwrap_or_default()
                 .into(),
+            data_dir: None,
             last_test_notification: Arc::new(Mutex::new(0)),
             ws_idle: Duration::from_secs(60),
             notifiers: Arc::new(Vec::new()),
@@ -558,12 +562,35 @@ impl AppState {
 
     /// `OCD_DATA_DIR`, where attachments live; `/data` matches the image.
     pub fn data_dir(&self) -> std::path::PathBuf {
+        if let Some(dir) = &self.data_dir {
+            return (**dir).clone();
+        }
         std::path::PathBuf::from(
             std::env::var("OCD_DATA_DIR")
                 .ok()
                 .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| "/data".to_owned()),
         )
+    }
+
+    /// Test seam: use this data dir instead of `OCD_DATA_DIR`.
+    pub fn with_data_dir(mut self, dir: impl Into<std::path::PathBuf>) -> Self {
+        self.data_dir = Some(Arc::new(dir.into()));
+        self
+    }
+
+    /// Test seam: use this lab repository and record backtests there.
+    pub fn with_lab_dir(mut self, dir: impl Into<std::path::PathBuf>) -> Self {
+        let lab = experiments::Store::new(dir);
+        let recorder_lab = lab.clone();
+        let recorder: backtest::Recorder = Arc::new(move |user_id, request, report| {
+            recorder_lab.record(user_id, request, report)
+        });
+        self.lab = lab;
+        self.backtest = Arc::new(
+            backtest::Service::new(backtest::memory_cap_from_env()).with_recorder(recorder),
+        );
+        self
     }
 
     /// `OCD_SHOTS_MAX_GB`, the attachment budget, default 5 GB (42.6).
@@ -678,6 +705,12 @@ impl AppState {
     /// Override the cookie-free client networks (tests, odd setups).
     pub fn with_open_nets(mut self, spec: impl Into<String>) -> Self {
         self.open_nets = spec.into().into();
+        self
+    }
+
+    /// Override the plaintext gateway allowlist (tests, odd setups).
+    pub fn with_gateway_plain_nets(mut self, spec: impl Into<String>) -> Self {
+        self.gateway_plain_nets = spec.into().into();
         self
     }
 

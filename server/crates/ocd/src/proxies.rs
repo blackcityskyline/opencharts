@@ -687,6 +687,15 @@ pub struct Report {
 /// 66.2: the first run reads `ALL_PROXY`/`NO_PROXY` into the global default,
 /// once, the way every other environment seed becomes a row.
 pub async fn seed_from_env(state: &AppState) {
+    let env = |key: &str| std::env::var(key).ok().filter(|value| !value.is_empty());
+    let all_proxy = env("ALL_PROXY").or_else(|| env("all_proxy"));
+    let no_proxy = env("NO_PROXY").or_else(|| env("no_proxy"));
+    seed_from_values(state, all_proxy.as_deref(), no_proxy.as_deref()).await;
+}
+
+/// The seed with explicit values, so tests do not mutate the process
+/// environment.
+pub async fn seed_from_values(state: &AppState, all_proxy: Option<&str>, no_proxy: Option<&str>) {
     if crate::kv::get_value(&state.pool, None, crate::net::SETTINGS_KEY)
         .await
         .ok()
@@ -695,13 +704,10 @@ pub async fn seed_from_env(state: &AppState) {
     {
         return;
     }
-    let env = |key: &str| std::env::var(key).ok().filter(|value| !value.is_empty());
-    let no_proxy = env("NO_PROXY")
-        .or_else(|| env("no_proxy"))
-        .unwrap_or_default();
+    let no_proxy = no_proxy.unwrap_or_default();
     let mut default = crate::net::DIRECT.to_owned();
-    if let Some(url) = env("ALL_PROXY").or_else(|| env("all_proxy")) {
-        match seed_profile(state, &url).await {
+    if let Some(url) = all_proxy {
+        match seed_profile(state, url).await {
             Some(id) => default = id,
             None => tracing::warn!("ALL_PROXY is not a proxy URL; the default stays direct"),
         }

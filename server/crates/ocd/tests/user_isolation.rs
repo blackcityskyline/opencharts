@@ -1093,9 +1093,8 @@ async fn trading_and_agent_guards_enforce_per_user_switches() {
 async fn sweep_holdout_and_rerun_jobs_belong_to_the_caller() {
     let lab = std::env::temp_dir().join(format!("ocd-sweep-owner-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&lab);
-    std::env::set_var("OCD_LAB_DIR", &lab);
     let pool = db::open_memory().await.unwrap();
-    let state = AppState::new(pool.clone(), "secret");
+    let state = AppState::new(pool.clone(), "secret").with_lab_dir(&lab);
     let owner = login(&state, "owner", "secret").await;
     ocd::users::create_user(&pool, "second", "pw2")
         .await
@@ -1195,7 +1194,6 @@ async fn sweep_holdout_and_rerun_jobs_belong_to_the_caller() {
             "second user job {job}"
         );
     }
-    std::env::remove_var("OCD_LAB_DIR");
     let _ = std::fs::remove_dir_all(&lab);
 }
 

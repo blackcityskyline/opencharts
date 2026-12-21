@@ -213,8 +213,8 @@ async fn two_accounts_at_one_entry_share_the_files_but_not_the_rows() {
     let root = std::env::temp_dir().join(format!("ocd-captures-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("temp dir");
-    std::env::set_var("OCD_DATA_DIR", &root);
-    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret")
+        .with_data_dir(&root);
     let session = login(&state).await;
     account(&state, "acc-a").await;
     account(&state, "acc-b").await;
@@ -269,7 +269,6 @@ async fn two_accounts_at_one_entry_share_the_files_but_not_the_rows() {
             .await
             .expect("attachment");
     assert!(!attachment.is_empty());
-    std::env::remove_var("OCD_DATA_DIR");
     let _ = std::fs::remove_dir_all(&root);
 }
 

@@ -355,9 +355,12 @@ async fn an_account_route_reads_from_its_own_row() {
 #[tokio::test]
 async fn the_environment_is_only_a_first_run_seed() {
     let state = state().await;
-    std::env::set_var("ALL_PROXY", "socks5h://black:pw@127.0.0.1:1080");
-    std::env::set_var("NO_PROXY", "localhost,.internal");
-    ocd::proxies::seed_from_env(&state).await;
+    ocd::proxies::seed_from_values(
+        &state,
+        Some("socks5h://black:pw@127.0.0.1:1080"),
+        Some("localhost,.internal"),
+    )
+    .await;
 
     let seeded = net::defaults(&state).await.expect("seeded defaults");
     assert_ne!(seeded.default, net::DIRECT, "ALL_PROXY seeds the default");
@@ -366,14 +369,11 @@ async fn the_environment_is_only_a_first_run_seed() {
     assert!(route.is_proxied(), "{route:?}");
 
     // The second run is a no-op: the owner's value is final.
-    std::env::set_var("ALL_PROXY", "http://127.0.0.1:3128");
-    ocd::proxies::seed_from_env(&state).await;
+    ocd::proxies::seed_from_values(&state, Some("http://127.0.0.1:3128"), None).await;
     assert_eq!(
         net::defaults(&state).await.expect("defaults").default,
         seeded.default
     );
-    std::env::remove_var("ALL_PROXY");
-    std::env::remove_var("NO_PROXY");
 }
 
 #[tokio::test]

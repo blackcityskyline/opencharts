@@ -2410,9 +2410,9 @@ async fn gateway_ws_url_requires_loopback_or_owner_private_network_and_no_embedd
 
     let allowed_pool = db::open_memory().await.expect("db");
     let allowed_store = Arc::new(SecretStore::for_tests([15_u8; 32], allowed_pool.clone()));
-    std::env::set_var("OCD_GATEWAY_PLAIN_NETS", &cidr);
-    let allowed = AppState::new(allowed_pool, "secret").with_secrets(Some(allowed_store));
-    std::env::remove_var("OCD_GATEWAY_PLAIN_NETS");
+    let allowed = AppState::new(allowed_pool, "secret")
+        .with_secrets(Some(allowed_store))
+        .with_gateway_plain_nets(&cidr);
     let session = login(&allowed).await;
     let cookie = format!("ocd_session={session}");
     let created = call(
