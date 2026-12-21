@@ -6,101 +6,19 @@
 //! registered on the `UiHub`; the MCP calls go through `oneshot`, which 51.8
 //! already proved equals the served router.
 
+mod support;
 use std::{
-    net::SocketAddr,
     sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,
     },
     time::Duration,
 };
+use support::{body, call, login, session_request, ui_request as request};
 
-use axum::{
-    body::{to_bytes, Body},
-    extract::ConnectInfo,
-    http::{header, Method, Request, StatusCode},
-    response::Response,
-};
-use ocd::{app, db, AppState};
+use axum::http::{Method, StatusCode};
+use ocd::{db, AppState};
 use serde_json::{json, Value};
-use tower::ServiceExt;
-
-fn request(
-    method: Method,
-    uri: &str,
-    body: Option<Value>,
-    session: Option<&str>,
-    trading: Option<&str>,
-    bearer: Option<&str>,
-) -> Request<Body> {
-    let mut builder = Request::builder().method(method).uri(uri);
-    if body.is_some() {
-        builder = builder.header(header::CONTENT_TYPE, "application/json");
-    }
-    let mut cookie = Vec::new();
-    if let Some(session) = session {
-        cookie.push(format!("ocd_session={session}"));
-    }
-    if let Some(trading) = trading {
-        cookie.push(format!("ocd_trading={trading}"));
-    }
-    if !cookie.is_empty() {
-        builder = builder.header(header::COOKIE, cookie.join("; "));
-    }
-    if let Some(token) = bearer {
-        builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
-    }
-    builder
-        .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 0))))
-        .body(match body {
-            Some(value) => Body::from(value.to_string()),
-            None => Body::empty(),
-        })
-        .expect("request")
-}
-
-async fn call(state: &AppState, request: Request<Body>) -> Response {
-    app(state.clone()).oneshot(request).await.expect("response")
-}
-
-async fn body(response: Response) -> Value {
-    let bytes = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("body");
-    serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-}
-
-fn session_request(method: Method, uri: &str, body: Option<Value>, session: &str) -> Request<Body> {
-    request(method, uri, body, Some(session), None, None)
-}
-
-async fn login(state: &AppState) -> String {
-    let response = call(
-        state,
-        request(
-            Method::POST,
-            "/api/login",
-            Some(json!({ "password": "secret" })),
-            None,
-            None,
-            None,
-        ),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .expect("set-cookie")
-        .to_str()
-        .expect("ascii")
-        .split(';')
-        .next()
-        .expect("cookie")
-        .strip_prefix("ocd_session=")
-        .expect("cookie name")
-        .to_owned()
-}
 
 async fn set_pin(state: &AppState) {
     let cookie = login(state).await;
@@ -121,29 +39,9 @@ async fn set_pin(state: &AppState) {
 }
 
 async fn unlock(state: &AppState, session: &str) -> String {
-    let response = call(
-        state,
-        session_request(
-            Method::POST,
-            "/api/trading/unlock",
-            Some(json!({ "pin": "123456" })),
-            session,
-        ),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .expect("set-cookie")
-        .to_str()
-        .expect("ascii")
-        .split(';')
-        .next()
-        .expect("cookie")
-        .strip_prefix("ocd_trading=")
-        .expect("cookie name")
-        .to_owned()
+    let response = support::unlock_response(state, session).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    support::trading_cookie(&response)
 }
 
 /// The plaintext and the id of a freshly minted token.

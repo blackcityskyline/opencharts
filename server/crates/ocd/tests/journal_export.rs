@@ -1,37 +1,15 @@
 //! 42.12 — journal export: obsidian zip, csv, filters, and no secrets.
 
-use std::net::SocketAddr;
+mod support;
+use support::{call, request_bytes as request};
 
 use axum::{
-    body::{to_bytes, Body},
-    extract::ConnectInfo,
-    http::{header, Method, Request, StatusCode},
+    body::to_bytes,
+    http::{header, Method, StatusCode},
     response::Response,
 };
-use ocd::{app, db, AppState};
+use ocd::{db, AppState};
 use serde_json::{json, Value};
-use tower::ServiceExt;
-
-fn request(method: Method, uri: &str, body: Option<Vec<u8>>, token: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(method).uri(uri);
-    if body.is_some() {
-        builder = builder.header(header::CONTENT_TYPE, "application/json");
-    }
-    if let Some(token) = token {
-        builder = builder.header(header::COOKIE, format!("ocd_session={token}"));
-    }
-    let mut request = builder
-        .body(body.map_or_else(Body::empty, Body::from))
-        .expect("request");
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-    request
-}
-
-async fn call(state: &AppState, request: Request<Body>) -> Response {
-    app(state.clone()).oneshot(request).await.expect("router")
-}
 
 async fn body(response: Response) -> (StatusCode, HeaderMapLite, Vec<u8>) {
     let status = response.status();
@@ -104,28 +82,9 @@ async fn stored_trade(state: &AppState, symbol: &str) -> String {
 }
 
 async fn login(state: &AppState) -> String {
-    let response = call(
-        state,
-        request(
-            Method::POST,
-            "/api/login",
-            Some(json!({ "password": "secret" }).to_string().into_bytes()),
-            None,
-        ),
-    )
-    .await;
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .expect("set-cookie")
-        .to_str()
-        .expect("ascii")
-        .split(';')
-        .next()
-        .expect("cookie pair")
-        .strip_prefix("ocd_session=")
-        .expect("cookie name")
-        .to_owned()
+    let response = support::login_response(state).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    support::session_cookie(&response)
 }
 
 async fn trade(state: &AppState, session: &str, notes: &str) -> String {

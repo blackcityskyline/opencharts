@@ -1,6 +1,7 @@
 //! Telegram delivery against a mock Bot API: retries, the link in the text,
 //! and the per-symbol rate limit.
 
+mod support;
 use std::{
     collections::VecDeque,
     net::SocketAddr,
@@ -10,25 +11,25 @@ use std::{
     },
     time::{Duration, Instant},
 };
+use support::{call, request};
 
 use axum::{
-    body::{to_bytes, Body, Bytes},
-    extract::{ConnectInfo, State},
-    http::{header, Method, Request, StatusCode},
+    body::{to_bytes, Bytes},
+    extract::State,
+    http::{Method, StatusCode},
     response::{IntoResponse, Response},
     routing::post,
     Router,
 };
 use ocd::{
     alerts::Engine,
-    app, db,
+    db,
     notifier::{format_message, notify_all, Notification, Notifier, SendFuture, Telegram},
     oanda::Instrument,
     AppState, ServerEvent,
 };
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
-use tower::ServiceExt;
 
 /// `(status, retry_after)` per call; an empty queue answers 200.
 type Replies = VecDeque<(u16, Option<u64>)>;
@@ -329,52 +330,21 @@ fn the_message_without_a_public_url_has_no_link() {
     );
 }
 
-fn request(method: Method, uri: &str, body: Option<Value>, token: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(method).uri(uri);
-    if body.is_some() {
-        builder = builder.header(header::CONTENT_TYPE, "application/json");
-    }
-    if let Some(token) = token {
-        builder = builder.header(header::COOKIE, format!("ocd_session={token}"));
-    }
-    let body = body.map_or_else(Body::empty, |value| Body::from(value.to_string()));
-    let mut request = builder.body(body).expect("request");
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(std::net::SocketAddr::from((
-            [127, 0, 0, 1],
-            40000,
-        ))));
-    request
-}
-
-async fn call(state: &AppState, request: Request<Body>) -> Response {
-    app(state.clone()).oneshot(request).await.expect("router")
-}
-
 async fn login(state: &AppState) -> String {
+    let response = support::login_response(state).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    support::session_cookie(&response)
+}
+
+async fn notify_test(state: &AppState, token: &str) -> (StatusCode, Value) {
     let response = call(
         state,
-        request(
-            Method::POST,
-            "/api/login",
-            Some(json!({ "password": "secret" })),
-            None,
-        ),
+        request(Method::POST, "/api/notify/test", None, Some(token)),
     )
     .await;
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .expect("set-cookie")
-        .to_str()
-        .expect("ascii")
-        .split(';')
-        .next()
-        .expect("pair")
-        .strip_prefix("ocd_session=")
-        .expect("cookie")
-        .to_owned()
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 1 << 20).await.expect("body");
+    (status, serde_json::from_slice(&bytes).expect("json"))
 }
 
 #[tokio::test]
@@ -384,15 +354,8 @@ async fn the_test_endpoint_sends_through_every_channel() {
         .with_notifiers(vec![Arc::new(Counting(calls.clone())) as Arc<dyn Notifier>]);
     let token = login(&state).await;
 
-    let response = call(
-        &state,
-        request(Method::POST, "/api/notify/test", None, Some(&token)),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-
-    let bytes = to_bytes(response.into_body(), 1 << 20).await.expect("body");
-    let reply: Value = serde_json::from_slice(&bytes).expect("json");
+    let (status, reply) = notify_test(&state, &token).await;
+    assert_eq!(status, StatusCode::OK);
     assert_eq!(reply["sent"], 1);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
@@ -402,14 +365,8 @@ async fn the_test_endpoint_says_how_many_channels_are_configured() {
     let state = AppState::new(db::open_memory().await.expect("db"), "secret");
     let token = login(&state).await;
 
-    let response = call(
-        &state,
-        request(Method::POST, "/api/notify/test", None, Some(&token)),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), 1 << 20).await.expect("body");
-    let reply: Value = serde_json::from_slice(&bytes).expect("json");
+    let (status, reply) = notify_test(&state, &token).await;
+    assert_eq!(status, StatusCode::OK);
     assert_eq!(reply["sent"], 0);
 }
 

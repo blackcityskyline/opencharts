@@ -1,11 +1,11 @@
+mod support;
 use std::{net::SocketAddr, time::Duration};
 
 use axum::{
     body::Body,
-    extract::ConnectInfo,
     http::{header, Method, Request, StatusCode},
 };
-use ocd::{app, db, oanda::Instrument, AppState, ServerEvent};
+use ocd::{app, db, AppState, ServerEvent};
 use serde_json::{json, Value};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -51,16 +51,7 @@ impl Client {
         }
         let opcode = head[0] & 0x0f;
         let masked = head[1] & 0x80 != 0;
-        let mut length = u64::from(head[1] & 0x7f);
-        if length == 126 {
-            let mut bytes = [0u8; 2];
-            self.stream.read_exact(&mut bytes).await.expect("length");
-            length = u64::from(u16::from_be_bytes(bytes));
-        } else if length == 127 {
-            let mut bytes = [0u8; 8];
-            self.stream.read_exact(&mut bytes).await.expect("length");
-            length = u64::from_be_bytes(bytes);
-        }
+        let length = support::ws_frame_length(&mut self.stream, u64::from(head[1] & 0x7f)).await;
         let mut payload = vec![0u8; length as usize];
         self.stream.read_exact(&mut payload).await.expect("payload");
         if masked {
@@ -132,17 +123,7 @@ async fn read_head(stream: &mut TcpStream) -> String {
 }
 
 fn request(method: Method, uri: &str, body: Option<Value>, token: &str) -> Request<Body> {
-    let mut request = Request::builder()
-        .method(method)
-        .uri(uri)
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::COOKIE, format!("ocd_session={token}"))
-        .body(body.map_or_else(Body::empty, |value| Body::from(value.to_string())))
-        .expect("request");
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-    request
+    support::request(method, uri, body, Some(token))
 }
 
 /// A second user's session cookie; the owner is the one `start` logged in.
@@ -174,6 +155,15 @@ async fn user_session(state: &AppState, name: &str, password: &str) -> String {
         .to_owned()
 }
 
+async fn two_clients(addr: SocketAddr, token: &str) -> (Client, Client) {
+    let (_, mut first) = Client::connect(addr, Some(token)).await;
+    let (_, mut second) = Client::connect(addr, Some(token)).await;
+    (
+        first.take().expect("first upgraded"),
+        second.take().expect("second upgraded"),
+    )
+}
+
 async fn start() -> (SocketAddr, AppState, String) {
     start_with(None).await
 }
@@ -181,24 +171,8 @@ async fn start() -> (SocketAddr, AppState, String) {
 async fn start_with(idle: Option<Duration>) -> (SocketAddr, AppState, String) {
     let mut state = AppState::new(db::open_memory().await.expect("db"), "secret");
     state.interest().set_instruments(&[
-        Instrument {
-            market_hours: None,
-            name: "EUR_USD".to_owned(),
-            kind: "CURRENCY".to_owned(),
-            display_name: "EUR/USD".to_owned(),
-            display_precision: 5,
-            quote_currency: String::new(),
-            margin_rate: 0.05,
-        },
-        Instrument {
-            market_hours: None,
-            name: "DE30_EUR".to_owned(),
-            kind: "CFD".to_owned(),
-            display_name: "Germany 40".to_owned(),
-            display_precision: 1,
-            quote_currency: String::new(),
-            margin_rate: 0.05,
-        },
+        support::instrument("EUR_USD", "CURRENCY", "EUR/USD", 5, 0.05),
+        support::instrument("DE30_EUR", "CFD", "Germany 40", 1, 0.05),
     ]);
     if let Some(idle) = idle {
         state = state.with_ws_idle(idle);
@@ -280,12 +254,7 @@ async fn a_dropped_registry_ends_the_socket_instead_of_spinning() {
 #[tokio::test]
 async fn a_write_reaches_every_other_client() {
     let (addr, state, token) = start().await;
-    let (_, mut first) = Client::connect(addr, Some(&token)).await;
-    let (_, mut second) = Client::connect(addr, Some(&token)).await;
-    let (mut first, mut second) = (
-        first.take().expect("first upgraded"),
-        second.take().expect("second upgraded"),
-    );
+    let (mut first, mut second) = two_clients(addr, &token).await;
 
     let response = app(state.clone())
         .oneshot(request(
@@ -320,12 +289,7 @@ async fn a_write_reaches_every_other_client() {
 #[tokio::test]
 async fn a_settings_write_reaches_the_users_sockets() {
     let (addr, state, token) = start().await;
-    let (_, mut first) = Client::connect(addr, Some(&token)).await;
-    let (_, mut second) = Client::connect(addr, Some(&token)).await;
-    let (mut first, mut second) = (
-        first.take().expect("first upgraded"),
-        second.take().expect("second upgraded"),
-    );
+    let (mut first, mut second) = two_clients(addr, &token).await;
 
     for (index, (method, uri, body)) in [
         (

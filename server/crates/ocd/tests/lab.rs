@@ -6,88 +6,24 @@
 //! by name, with a total-drawdown breach pausing the account and writing the
 //! reason to the journal.
 
-use std::net::SocketAddr;
+mod support;
+use support::{body, call, request, SPEC};
 
 use axum::{
-    body::{to_bytes, Body},
-    extract::ConnectInfo,
+    body::Body,
     http::{header, Method, Request, StatusCode},
-    response::Response,
 };
-use oc_core::journal::SymbolSpec;
-use ocd::{db::open_memory, AppState, ServerEvent};
+use ocd::{AppState, ServerEvent};
 use serde_json::{json, Value};
-use tower::ServiceExt;
-
-const SPEC: SymbolSpec = SymbolSpec {
-    tick_size: 0.0001,
-    tick_value: 10.0,
-    contract_size: 100_000.0,
-    swap: None,
-};
-
-fn request(method: Method, uri: &str, body: Option<Value>, token: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(method).uri(uri);
-    if body.is_some() {
-        builder = builder.header(header::CONTENT_TYPE, "application/json");
-    }
-    if let Some(token) = token {
-        builder = builder.header(header::COOKIE, format!("ocd_session={token}"));
-    }
-    let body = body.map_or_else(Body::empty, |value| Body::from(value.to_string()));
-    let mut request = builder.body(body).expect("request");
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-    request
-}
-
-async fn call(state: &AppState, request: Request<Body>) -> Response {
-    ocd::app(state.clone())
-        .oneshot(request)
-        .await
-        .expect("router")
-}
-
-async fn body(response: Response) -> Value {
-    let bytes = to_bytes(response.into_body(), 1024 * 1024)
-        .await
-        .expect("body");
-    serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-}
-
-fn cookie(response: &Response, name: &str) -> Option<String> {
-    response
-        .headers()
-        .get_all(header::SET_COOKIE)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .find_map(|value| {
-            let pair = value.split(';').next()?;
-            let (key, value) = pair.split_once('=')?;
-            (key == name && !value.is_empty()).then(|| value.to_owned())
-        })
-}
 
 async fn state() -> AppState {
-    AppState::new(open_memory().await.expect("db"), "secret")
-        .with_trading_idle(60)
-        .with_symbol_spec("EURUSD", SPEC)
-        .with_symbol_spec("GBPUSD", SPEC)
+    support::trading_state(&["EURUSD", "GBPUSD"]).await
 }
 
 async fn login(state: &AppState) -> String {
-    let response = call(
-        state,
-        request(
-            Method::POST,
-            "/api/login",
-            Some(json!({"password": "secret"})),
-            None,
-        ),
-    )
-    .await;
-    cookie(&response, "ocd_session").expect("session")
+    let response = support::login_response(state).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    support::session_cookie(&response)
 }
 
 async fn create(state: &AppState, token: &str, payload: Value) -> (StatusCode, Value) {

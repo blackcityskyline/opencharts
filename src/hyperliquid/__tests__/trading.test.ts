@@ -3,10 +3,10 @@ import type { LocalAccount } from "viem";
 import type { TradingEvent } from "../../adapter/types.ts";
 import { getBuilderParam } from "../config.ts";
 import { createHyperliquidTrading, type HyperliquidTrading } from "../trading.ts";
-import { ExchangeRunner, type ExchangeApi, type HlInfoApi, type HlStreams } from "../exchange.ts";
+import type { ExchangeApi, HlStreams } from "../exchange.ts";
 import { TradeError } from "../orders.ts";
 import { hlSession } from "../session.ts";
-import type { HlMarket, MarketRegistry } from "../types.ts";
+import { ApiRequestError, BUILDER, HttpRequestError, okOrder, tradingDeps } from "./helpers.ts";
 
 vi.mock("../config.ts", async (orig) => ({
   ...(await orig<typeof import("../config.ts")>()),
@@ -15,51 +15,6 @@ vi.mock("../config.ts", async (orig) => ({
 
 const ADDR = "0x1111111111111111111111111111111111111111";
 const AGENT = "0x2222222222222222222222222222222222222222";
-const BUILDER = { b: "0xabcdefabcdefabcdefabcdefabcdefabcdefabcd", f: 100 } as const;
-
-class ApiRequestError extends Error {
-  response: unknown;
-  constructor(response: unknown, message: string) {
-    super(message);
-    this.name = "ApiRequestError";
-    this.response = response;
-  }
-}
-class HttpRequestError extends Error {
-  response?: { status: number };
-  constructor(status?: number) {
-    super(status ? `${status} Error` : "fetch failed");
-    this.name = "HttpRequestError";
-    if (status) this.response = { status };
-  }
-}
-
-const market = (symbol: string, over: Partial<HlMarket> = {}): HlMarket => ({
-  symbol,
-  coin: symbol,
-  dex: "",
-  dexIndex: 0,
-  indexInMeta: 0,
-  assetId: 0,
-  szDecimals: 5,
-  maxLeverage: 40,
-  onlyIsolated: false,
-  category: "Crypto",
-  displayName: symbol,
-  ...over,
-});
-const MARKETS: HlMarket[] = [
-  market("BTC"),
-  market("ETH", { assetId: 1, szDecimals: 4, maxLeverage: 25 }),
-  market("xyz:EUR", { dex: "xyz", dexIndex: 1, assetId: 110_003, szDecimals: 1, maxLeverage: 10, onlyIsolated: true }),
-];
-const registry: MarketRegistry = {
-  load: async () => undefined,
-  markets: () => MARKETS,
-  bySymbol: (s) => MARKETS.find((m) => m.symbol === s),
-};
-
-const okOrder = (statuses: unknown[]) => ({ status: "ok", response: { type: "order", data: { statuses } } });
 const filled = (oid = 100, totalSz = "0.001", avgPx = "65010") => ({ filled: { oid, totalSz, avgPx } });
 
 interface PosSpec {
@@ -147,15 +102,7 @@ function makeEnv(overrides: { exchange?: Partial<Record<keyof ExchangeApi, unkno
   };
   const exchangeFactory = vi.fn(() => exchange as unknown as ExchangeApi);
   const make = (extra: Partial<Parameters<typeof createHyperliquidTrading>[0]> = {}): HyperliquidTrading =>
-    createHyperliquidTrading({
-      registry,
-      info: info as unknown as HlInfoApi,
-      exchangeFactory,
-      getBuilder: () => BUILDER,
-      runner: new ExchangeRunner({ sleep: async () => undefined }),
-      sleep: async () => undefined,
-      ...extra,
-    });
+    createHyperliquidTrading({ ...tradingDeps(info, exchangeFactory), ...extra });
   return { world, exchange, info, exchangeFactory, make };
 }
 

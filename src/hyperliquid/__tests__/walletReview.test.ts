@@ -19,16 +19,8 @@ import { resolveSessionStatus } from "../wallet/resolve.ts";
 import { approveAgentStep, enableTrading, ensureWalletChain, type SetupDeps } from "../wallet/setup.ts";
 
 vi.mock("../config.ts", async (orig) => {
-  const o = await orig<typeof import("../config.ts")>();
-  const E = { VITE_HL_BUILDER_ADDRESS: "0x3333333333333333333333333333333333333333", VITE_HL_BUILDER_FEE: "50" };
-  return {
-    ...o,
-    getBuilderAddress: () => o.getBuilderAddress(E),
-    getBuilderFeeTenthsBp: () => o.getBuilderFeeTenthsBp(E),
-    getBuilderParam: () => o.getBuilderParam(E),
-    getMaxFeeRateString: () => o.getMaxFeeRateString(E),
-    builderFeeRate: () => o.builderFeeRate(E),
-  };
+  const { mockWalletConfig } = await import("./configMock.ts");
+  return mockWalletConfig(await orig<typeof import("../config.ts")>());
 });
 
 const USER = "0x1111111111111111111111111111111111111111" as const;

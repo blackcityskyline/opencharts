@@ -5,33 +5,23 @@
 //! the engine cannot hide behind a shared helper. The seed spans the London DST
 //! change on 2026-03-29 and the fall-back on 2026-10-25.
 
+mod support;
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
+use support::{call, json, request};
 
-use axum::{
-    body::{to_bytes, Body},
-    extract::ConnectInfo,
-    http::{header, Method, Request, StatusCode},
-    response::Response,
-};
+use axum::http::{Method, StatusCode};
 use chrono::{DateTime, Datelike, NaiveDate, Timelike, Utc, Weekday};
 use oc_core::sessions::{Session, Sessions};
 use oc_core::stats::Tz;
 use ocd::{
-    app,
-    archive::{Archive, Candle},
+    archive::Candle,
     calendar::{upsert, CalendarEvent},
-    db,
-    oanda::Instrument,
-    source::SourceId,
     AppState,
 };
 use serde_json::{json, Value};
-use tower::ServiceExt;
 
 const FROM: &str = "2026-03-23";
 const TO: &str = "2026-03-27";
-const TICK: &str = "1e-5";
 const SYMBOL: &str = "EURUSD";
 const TZ: &str = "Europe/London";
 const WEEKDAYS: [&str; 2] = ["mon", "wed"];
@@ -86,78 +76,13 @@ fn synthetic() -> Vec<Candle> {
 }
 
 async fn seeded() -> (AppState, Vec<Candle>) {
-    let pool = db::open_memory().await.expect("db");
-    let state = AppState::new(pool.clone(), "secret");
-    state.interest().set_source_instruments(
-        SourceId::Oanda,
-        &[Instrument {
-            market_hours: None,
-            name: "EUR_USD".to_owned(),
-            kind: "CURRENCY".to_owned(),
-            display_name: "EUR/USD".to_owned(),
-            display_precision: 5,
-            quote_currency: String::new(),
-            margin_rate: 0.02,
-        }],
-    );
-    let bars = synthetic();
-    Archive::new(pool)
-        .write_m1("oanda", "EURUSD", TICK, &bars)
-        .await
-        .expect("seed");
-    (state, bars)
-}
-
-fn request(method: Method, uri: &str, body: Option<Value>, token: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(method).uri(uri);
-    if body.is_some() {
-        builder = builder.header(header::CONTENT_TYPE, "application/json");
-    }
-    if let Some(token) = token {
-        builder = builder.header(header::COOKIE, format!("ocd_session={token}"));
-    }
-    let body = body.map_or_else(Body::empty, |value| Body::from(value.to_string()));
-    let mut request = builder.body(body).expect("request");
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-    request
-}
-
-async fn call(state: &AppState, request: Request<Body>) -> Response {
-    app(state.clone()).oneshot(request).await.expect("router")
-}
-
-async fn json(response: Response) -> Value {
-    let bytes = to_bytes(response.into_body(), 1024 * 1024 * 8)
-        .await
-        .expect("body");
-    serde_json::from_slice(&bytes).expect("json")
+    support::seeded_candles(synthetic()).await
 }
 
 async fn login(state: &AppState) -> String {
-    let response = call(
-        state,
-        request(
-            Method::POST,
-            "/api/login",
-            Some(json!({ "password": "secret" })),
-            None,
-        ),
-    )
-    .await;
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .expect("set-cookie")
-        .to_str()
-        .expect("ascii")
-        .split(';')
-        .next()
-        .expect("cookie pair")
-        .strip_prefix("ocd_session=")
-        .expect("cookie name")
-        .to_owned()
+    let response = support::login_response(state).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    support::session_cookie(&response)
 }
 
 fn close(left: f64, right: f64) -> bool {
@@ -702,20 +627,6 @@ async fn an_unknown_field_or_metric_is_a_400_naming_the_field() {
 async fn too_many_cells_are_truncated_not_served_whole() {
     // One bar per day, one thousand days: enough groups to hit the cap without
     // seeding a million minutes.
-    let pool = db::open_memory().await.expect("db");
-    let state = AppState::new(pool.clone(), "secret");
-    state.interest().set_source_instruments(
-        SourceId::Oanda,
-        &[Instrument {
-            market_hours: None,
-            name: "EUR_USD".to_owned(),
-            kind: "CURRENCY".to_owned(),
-            display_name: "EUR/USD".to_owned(),
-            display_precision: 5,
-            quote_currency: String::new(),
-            margin_rate: 0.02,
-        }],
-    );
     let start = midnight("2023-01-01");
     let bars: Vec<Candle> = (0..1_000_i64)
         .map(|index| Candle {
@@ -727,10 +638,7 @@ async fn too_many_cells_are_truncated_not_served_whole() {
             volume: 1.0,
         })
         .collect();
-    Archive::new(pool)
-        .write_m1("oanda", "EURUSD", TICK, &bars)
-        .await
-        .expect("seed");
+    let (state, _) = support::seeded_candles(bars).await;
     let token = login(&state).await;
 
     let response = call(
@@ -813,20 +721,6 @@ async fn a_range_wider_than_ten_years_is_refused_before_reading() {
 /// close of the last archive bar before the window, not high minus low.
 #[tokio::test]
 async fn the_first_bar_of_a_window_uses_the_previous_close() {
-    let pool = db::open_memory().await.expect("db");
-    let state = AppState::new(pool.clone(), "secret");
-    state.interest().set_source_instruments(
-        SourceId::Oanda,
-        &[Instrument {
-            market_hours: None,
-            name: "EUR_USD".to_owned(),
-            kind: "CURRENCY".to_owned(),
-            display_name: "EUR/USD".to_owned(),
-            display_precision: 5,
-            quote_currency: String::new(),
-            margin_rate: 0.02,
-        }],
-    );
     let bars = vec![
         Candle {
             time: midnight("2026-03-23") - 60,
@@ -845,10 +739,7 @@ async fn the_first_bar_of_a_window_uses_the_previous_close() {
             volume: 1.0,
         },
     ];
-    Archive::new(pool)
-        .write_m1("oanda", "EURUSD", TICK, &bars)
-        .await
-        .expect("seed");
+    let (state, _) = support::seeded_candles(bars).await;
     let token = login(&state).await;
     let response = call(
         &state,

@@ -3,43 +3,19 @@
 //! One test on purpose: `OCD_DATA_DIR` is process-wide, so parallel tests
 //! would fight over the same directory.
 
-use std::net::SocketAddr;
+mod support;
 use std::path::{Path, PathBuf};
+use support::{call, json};
 
 use axum::{
-    body::{to_bytes, Body},
-    extract::ConnectInfo,
+    body::Body,
     http::{header, Method, Request, StatusCode},
-    response::Response,
 };
-use ocd::{app, db, AppState};
-use serde_json::{json, Value};
-use tower::ServiceExt;
+use ocd::{db, AppState};
+use serde_json::json;
 
 fn request(method: Method, uri: &str, body: Vec<u8>, token: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(method).uri(uri);
-    if !body.is_empty() {
-        builder = builder.header(header::CONTENT_TYPE, "application/json");
-    }
-    if let Some(token) = token {
-        builder = builder.header(header::COOKIE, format!("ocd_session={token}"));
-    }
-    let mut request = builder.body(Body::from(body)).expect("request");
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-    request
-}
-
-async fn call(state: &AppState, request: Request<Body>) -> Response {
-    app(state.clone()).oneshot(request).await.expect("router")
-}
-
-async fn json(response: Response) -> Value {
-    let bytes = to_bytes(response.into_body(), 1024 * 1024)
-        .await
-        .expect("body");
-    serde_json::from_slice(&bytes).expect("json")
+    support::request_bytes(method, uri, (!body.is_empty()).then_some(body), token)
 }
 
 async fn login(state: &AppState) -> String {

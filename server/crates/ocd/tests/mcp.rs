@@ -5,8 +5,10 @@
 //! attachment tool reads a file under it (same reason as
 //! `tests/journal_attachments.rs`).
 
+mod support;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use support::{body, call};
 
 use axum::{
     body::{to_bytes, Body},
@@ -16,7 +18,6 @@ use axum::{
 };
 use futures_util::StreamExt;
 use ocd::{
-    app,
     archive::{Archive, Candle},
     db,
     oanda::{CandleRequest, Instrument, Symbol},
@@ -26,35 +27,16 @@ use ocd::{
 };
 use serde_json::{json, Value};
 use tokio::time::{timeout, Duration};
-use tower::ServiceExt;
 
 const TICK: &str = "1e-5";
 const FROM: i64 = 1_774_224_000; // 2026-03-23T00:00:00Z
 const DAY_BARS: usize = 1_440;
 
 fn request(method: Method, uri: &str, body: Option<Value>, bearer: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(method).uri(uri);
-    if body.is_some() {
-        builder = builder.header(header::CONTENT_TYPE, "application/json");
+    match bearer {
+        Some(token) => support::bearer_request(method, uri, body, token),
+        None => support::request(method, uri, body, None),
     }
-    if let Some(token) = bearer {
-        builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
-    }
-    let body = body.map_or_else(Body::empty, |value| Body::from(value.to_string()));
-    let mut request = builder.body(body).expect("request");
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-    request
-}
-
-async fn call(state: &AppState, request: Request<Body>) -> Response {
-    app(state.clone()).oneshot(request).await.expect("router")
-}
-
-async fn body(response: Response) -> Value {
-    let bytes = to_bytes(response.into_body(), 1 << 22).await.expect("body");
-    serde_json::from_slice(&bytes).unwrap_or(Value::Null)
 }
 
 fn rpc(id: u64, method: &str, params: Value) -> Value {
@@ -159,28 +141,9 @@ fn bars() -> Vec<Candle> {
 }
 
 async fn login(state: &AppState) -> String {
-    let response = call(
-        state,
-        request(
-            Method::POST,
-            "/api/login",
-            Some(json!({ "password": "secret" })),
-            None,
-        ),
-    )
-    .await;
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .expect("set-cookie")
-        .to_str()
-        .expect("ascii")
-        .split(';')
-        .next()
-        .expect("cookie")
-        .strip_prefix("ocd_session=")
-        .expect("cookie name")
-        .to_owned()
+    let response = support::login_response(state).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    support::session_cookie(&response)
 }
 
 /// One authenticated POST with the session cookie.

@@ -2,138 +2,33 @@
 //! server names when it refuses one, and a test whose failure messages tell a
 //! wrong password from a connection that is not there.
 
-use std::{
-    io::Write,
-    net::SocketAddr,
-    sync::{Arc, Mutex, OnceLock},
-};
+mod support;
+use std::net::SocketAddr;
+use support::{anonymous_request as anonymous, body, call, logs};
 
 use axum::{
-    body::{to_bytes, Body},
-    extract::ConnectInfo,
-    http::{header, Method, Request, StatusCode},
-    response::Response,
+    body::Body,
+    http::{Method, Request, StatusCode},
 };
-use ocd::{app, db, proxies, secrets::SecretStore, AppState};
+use ocd::{proxies, AppState};
 use serde_json::{json, Value};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
 };
-use tower::ServiceExt;
 
 fn request(method: Method, uri: &str, body: Option<Value>, session: &str) -> Request<Body> {
-    let mut builder = Request::builder()
-        .method(method)
-        .uri(uri)
-        .header(header::COOKIE, format!("ocd_session={session}"));
-    if body.is_some() {
-        builder = builder.header(header::CONTENT_TYPE, "application/json");
-    }
-    let body = body.map_or_else(Body::empty, |value| Body::from(value.to_string()));
-    let mut request = builder.body(body).expect("request");
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-    request
-}
-
-fn anonymous(method: Method, uri: &str) -> Request<Body> {
-    let mut request = Request::builder()
-        .method(method)
-        .uri(uri)
-        .body(Body::empty())
-        .expect("request");
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-    request
-}
-
-async fn call(state: &AppState, request: Request<Body>) -> Response {
-    app(state.clone()).oneshot(request).await.expect("router")
-}
-
-async fn body(response: Response) -> Value {
-    let bytes = to_bytes(response.into_body(), 1024 * 1024)
-        .await
-        .expect("body");
-    serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-}
-
-/// Everything the process logs, so "no log line holds the password" is a
-/// checked claim and not a reading of the code.
-#[derive(Clone, Default)]
-struct Logs(Arc<Mutex<Vec<u8>>>);
-
-impl Logs {
-    fn text(&self) -> String {
-        String::from_utf8_lossy(&self.0.lock().expect("logs")).into_owned()
-    }
-}
-
-impl Write for Logs {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().expect("logs").extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Logs {
-    type Writer = Logs;
-    fn make_writer(&'a self) -> Logs {
-        self.clone()
-    }
-}
-
-/// One subscriber per test process; the tests run in parallel and every one
-/// reads the same buffer.
-fn logs() -> &'static Logs {
-    static LOGS: OnceLock<Logs> = OnceLock::new();
-    LOGS.get_or_init(|| {
-        let logs = Logs::default();
-        let _ = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_writer(logs.clone())
-            .with_max_level(tracing::Level::TRACE)
-            .try_init();
-        logs
-    })
+    support::session_request(method, uri, body, session)
 }
 
 async fn state() -> AppState {
-    let pool = db::open_memory().await.expect("db");
-    let store = Arc::new(SecretStore::for_tests([11_u8; 32], pool.clone()));
-    AppState::new(pool, "secret").with_secrets(Some(store))
+    support::secret_state([11_u8; 32]).await
 }
 
 async fn login(state: &AppState) -> String {
-    let mut request = Request::builder()
-        .method(Method::POST)
-        .uri("/api/login")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(json!({"password": "secret"}).to_string()))
-        .expect("login");
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-    let response = call(state, request).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .expect("set-cookie")
-        .to_str()
-        .expect("ascii")
-        .split(';')
-        .next()
-        .expect("cookie")
-        .strip_prefix("ocd_session=")
-        .expect("cookie name")
-        .to_owned()
+    let response = support::login_response(state).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    support::session_cookie(&response)
 }
 
 /// A fake HTTP CONNECT proxy. It answers one request per connection and does
@@ -152,17 +47,9 @@ fn fake_http_proxy(login: Option<(&'static str, &'static str)>) -> SocketAddr {
             };
             let expected = expected.clone();
             tokio::spawn(async move {
-                let mut seen = Vec::new();
-                let mut chunk = [0_u8; 512];
-                while !seen.windows(4).any(|window| window == b"\r\n\r\n") {
-                    let Ok(read) = socket.read(&mut chunk).await else {
-                        return;
-                    };
-                    if read == 0 {
-                        return;
-                    }
-                    seen.extend_from_slice(&chunk[..read]);
-                }
+                let Some(seen) = support::read_http_headers(&mut socket).await else {
+                    return;
+                };
                 let text = String::from_utf8_lossy(&seen);
                 let authorized = expected
                     .as_deref()

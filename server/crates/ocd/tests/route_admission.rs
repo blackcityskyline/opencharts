@@ -6,10 +6,12 @@
 //! (or a validation error) instead of the quota refusal, and a route that is
 //! not in the table at all fails the table check.
 
+mod support;
 use std::net::SocketAddr;
+use support::{body, call};
 
 use axum::{
-    body::{to_bytes, Body},
+    body::Body,
     extract::ConnectInfo,
     http::{header, Method, Request, StatusCode},
     response::Response,
@@ -21,7 +23,6 @@ use ocd::{
     AppState,
 };
 use serde_json::{json, Value};
-use tower::ServiceExt;
 
 fn request(
     method: &Method,
@@ -29,56 +30,13 @@ fn request(
     session: Option<&str>,
     bearer: Option<&str>,
 ) -> Request<Body> {
-    let mut builder = Request::builder().method(method.clone()).uri(uri);
-    if let Some(session) = session {
-        builder = builder.header(header::COOKIE, format!("ocd_session={session}"));
-    }
-    if let Some(bearer) = bearer {
-        builder = builder.header(header::AUTHORIZATION, format!("Bearer {bearer}"));
-    }
-    let mut request = builder.body(Body::empty()).expect("request");
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-    request
-}
-
-async fn call(state: &AppState, request: Request<Body>) -> Response {
-    ocd::app(state.clone())
-        .oneshot(request)
-        .await
-        .expect("router")
-}
-
-async fn body(response: Response) -> Value {
-    let bytes = to_bytes(response.into_body(), 1 << 20).await.expect("body");
-    serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    support::scoped_request(method.clone(), uri, None, session, None, bearer, None)
 }
 
 async fn login(state: &AppState) -> String {
-    let mut login = Request::builder()
-        .method(Method::POST)
-        .uri("/api/login")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(json!({"password": "secret"}).to_string()))
-        .expect("login");
-    login
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-    let response = call(state, login).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .expect("set-cookie")
-        .to_str()
-        .expect("ascii")
-        .split(';')
-        .next()
-        .expect("cookie")
-        .strip_prefix("ocd_session=")
-        .expect("cookie name")
-        .to_owned()
+    let response = support::login_response(state).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    support::session_cookie(&response)
 }
 
 async fn session_call(

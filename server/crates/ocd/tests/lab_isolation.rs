@@ -3,50 +3,23 @@
 //! compare the owner's records over HTTP or MCP, and legacy lab files are
 //! backfilled to the owner at startup.
 
-use std::{net::SocketAddr, path::Path, process::Command};
+mod support;
+use std::{path::Path, process::Command};
+use support::{call, request, text};
 
 use axum::{
-    body::{to_bytes, Body},
-    extract::ConnectInfo,
+    body::Body,
     http::{header, Method, Request, StatusCode},
     response::Response,
 };
-use ocd::{app, db, AppState};
+use ocd::{db, AppState};
 use serde_json::{json, Value};
-use tower::ServiceExt;
-
-fn request(method: Method, uri: &str, body: Option<Value>, cookie: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(method).uri(uri);
-    if body.is_some() {
-        builder = builder.header(header::CONTENT_TYPE, "application/json");
-    }
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, format!("ocd_session={cookie}"));
-    }
-    let body = body.map_or_else(Body::empty, |value| Body::from(value.to_string()));
-    let mut request = builder.body(body).expect("request");
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-    request
-}
 
 fn with_header(mut request: Request<Body>, name: &str, value: &str) -> Request<Body> {
     let name: header::HeaderName = name.parse().expect("header name");
     let value = header::HeaderValue::from_str(value).expect("header value");
     request.headers_mut().insert(name, value);
     request
-}
-
-async fn call(state: &AppState, request: Request<Body>) -> Response {
-    app(state.clone()).oneshot(request).await.expect("router")
-}
-
-async fn text(response: Response) -> String {
-    let bytes = to_bytes(response.into_body(), 16 * 1024 * 1024)
-        .await
-        .expect("body");
-    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 async fn json_body(response: Response) -> (StatusCode, Value) {
@@ -56,31 +29,13 @@ async fn json_body(response: Response) -> (StatusCode, Value) {
 }
 
 async fn login(state: &AppState, name: &str, password: &str) -> String {
-    let response = call(
-        state,
-        request(
-            Method::POST,
-            "/api/login",
-            Some(json!({ "name": name, "password": password })),
-            None,
-        ),
-    )
-    .await;
-    let status = response.status();
-    let cookie = response
-        .headers()
-        .get(header::SET_COOKIE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(';').next())
-        .and_then(|pair| pair.strip_prefix("ocd_session="))
-        .map(str::to_owned);
+    let response = support::login_as_response(state, name, password).await;
     assert_eq!(
-        status,
-        StatusCode::OK,
-        "login as {name}: {}",
-        text(response).await
+        response.status(),
+        axum::http::StatusCode::OK,
+        "login as {name}"
     );
-    cookie.expect("session cookie")
+    support::session_cookie(&response)
 }
 
 async fn set_pin_and_unlock(state: &AppState, session: &str, pin: &str) -> String {

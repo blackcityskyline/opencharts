@@ -4,24 +4,19 @@
 //! falls back to the symbol's `normal` and says so; a coverage report's
 //! fractions add up to the whole period.
 
-use std::{net::SocketAddr, sync::Arc};
+mod support;
+use support::{anonymous_request as anonymous, body, call};
 
 use axum::{
-    body::{to_bytes, Body},
-    extract::ConnectInfo,
-    http::{header, Method, Request, StatusCode},
-    response::Response,
+    body::Body,
+    http::{Method, Request, StatusCode},
 };
 use chrono::DateTime;
 use ocd::{
-    app,
     calendar::{upsert, CalendarEvent},
-    db,
-    secrets::SecretStore,
     AppState,
 };
 use serde_json::{json, Value};
-use tower::ServiceExt;
 
 /// Wednesday 2026-06-10 15:00 UTC: outside every session's first minutes and
 /// outside the default rollover window, so a plain row is `normal`.
@@ -32,74 +27,17 @@ fn base() -> i64 {
 }
 
 fn request(method: Method, uri: &str, body: Option<Value>, session: &str) -> Request<Body> {
-    let mut builder = Request::builder()
-        .method(method)
-        .uri(uri)
-        .header(header::COOKIE, format!("ocd_session={session}"));
-    if body.is_some() {
-        builder = builder.header(header::CONTENT_TYPE, "application/json");
-    }
-    let body = body.map_or_else(Body::empty, |value| Body::from(value.to_string()));
-    let mut request = builder.body(body).expect("request");
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-    request
-}
-
-fn anonymous(method: Method, uri: &str) -> Request<Body> {
-    let mut request = Request::builder()
-        .method(method)
-        .uri(uri)
-        .body(Body::empty())
-        .expect("request");
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-    request
-}
-
-async fn call(state: &AppState, request: Request<Body>) -> Response {
-    app(state.clone()).oneshot(request).await.expect("router")
-}
-
-async fn body(response: Response) -> Value {
-    let bytes = to_bytes(response.into_body(), 1024 * 1024)
-        .await
-        .expect("body");
-    serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    support::session_request(method, uri, body, session)
 }
 
 async fn state() -> AppState {
-    let pool = db::open_memory().await.expect("db");
-    let store = Arc::new(SecretStore::for_tests([7_u8; 32], pool.clone()));
-    AppState::new(pool, "secret").with_secrets(Some(store))
+    support::secret_state([7_u8; 32]).await
 }
 
 async fn login(state: &AppState) -> String {
-    let mut request = Request::builder()
-        .method(Method::POST)
-        .uri("/api/login")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(json!({"password": "secret"}).to_string()))
-        .expect("login");
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-    let response = call(state, request).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .expect("set-cookie")
-        .to_str()
-        .expect("ascii")
-        .split(';')
-        .next()
-        .expect("cookie")
-        .strip_prefix("ocd_session=")
-        .expect("cookie name")
-        .to_owned()
+    let response = support::login_response(state).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    support::session_cookie(&response)
 }
 
 async fn event(state: &AppState, ts: i64, currency: &str, impact: &str) {

@@ -3,73 +3,24 @@
 //! A session is a row in `sessions`; the account lists its own and revoking one
 //! ends it at once: the next request with that cookie is a 401.
 
-use std::net::SocketAddr;
+mod support;
+use support::{body_of, call, request};
 
 use axum::{
-    body::{to_bytes, Body},
-    extract::ConnectInfo,
-    http::{header, Method, Request, StatusCode},
-    response::Response,
+    body::to_bytes,
+    http::{header, Method, StatusCode},
 };
-use ocd::{app, db, AppState};
-use serde_json::{json, Value};
-use tower::ServiceExt;
-
-fn request(method: Method, uri: &str, body: Option<Value>, token: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(method).uri(uri);
-    if body.is_some() {
-        builder = builder.header(header::CONTENT_TYPE, "application/json");
-    }
-    if let Some(token) = token {
-        builder = builder.header(header::COOKIE, format!("ocd_session={token}"));
-    }
-    let body = body.map_or_else(Body::empty, |value| Body::from(value.to_string()));
-    let mut request = builder.body(body).expect("request");
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-    request
-}
-
-async fn call(state: &AppState, request: Request<Body>) -> Response {
-    app(state.clone()).oneshot(request).await.expect("router")
-}
-
-async fn body_of(response: Response) -> Value {
-    let bytes = to_bytes(response.into_body(), 4 * 1024 * 1024)
-        .await
-        .expect("body");
-    serde_json::from_slice(&bytes).expect("json body")
-}
+use ocd::{db, AppState};
+use serde_json::json;
 
 async fn login(state: &AppState, name: &str, password: &str) -> String {
-    let response = call(
-        state,
-        request(
-            Method::POST,
-            "/api/login",
-            Some(json!({ "name": name, "password": password })),
-            None,
-        ),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK, "login as {name}");
-    cookie(&response)
-}
-
-fn cookie(response: &Response) -> String {
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .expect("set-cookie")
-        .to_str()
-        .expect("ascii")
-        .split(';')
-        .next()
-        .expect("cookie pair")
-        .strip_prefix("ocd_session=")
-        .expect("cookie name")
-        .to_owned()
+    let response = support::login_as_response(state, name, password).await;
+    assert_eq!(
+        response.status(),
+        axum::http::StatusCode::OK,
+        "login as {name}"
+    );
+    support::session_cookie(&response)
 }
 
 async fn state() -> AppState {

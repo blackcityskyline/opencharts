@@ -1,23 +1,21 @@
 //! The alert engine: index from kv, crossings from ticks, cooldown across a
 //! restart, and the always-on interest set.
 
-use std::net::SocketAddr;
+mod support;
+use support::{call, request};
 
 use axum::{
-    body::{to_bytes, Body},
-    extract::ConnectInfo,
-    http::{header, Method, Request, StatusCode},
-    response::Response,
+    body::to_bytes,
+    http::{Method, StatusCode},
 };
 use ocd::{
     alerts::{AlertEvent, Engine},
-    app, db,
+    db,
     oanda::Instrument,
     AppState, ServerEvent,
 };
-use serde_json::{json, Value};
+use serde_json::json;
 use tokio::time::{timeout, Duration};
-use tower::ServiceExt;
 
 const KEY: &str = "oc_drawings_EURUSD";
 
@@ -262,49 +260,10 @@ fn engine_state_symbols(state: &AppState) -> Vec<String> {
     state.interest().all()
 }
 
-fn request(method: Method, uri: &str, body: Option<Value>, token: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(method).uri(uri);
-    if body.is_some() {
-        builder = builder.header(header::CONTENT_TYPE, "application/json");
-    }
-    if let Some(token) = token {
-        builder = builder.header(header::COOKIE, format!("ocd_session={token}"));
-    }
-    let body = body.map_or_else(Body::empty, |value| Body::from(value.to_string()));
-    let mut request = builder.body(body).expect("request");
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-    request
-}
-
-async fn call(state: &AppState, request: Request<Body>) -> Response {
-    app(state.clone()).oneshot(request).await.expect("router")
-}
-
 async fn login(state: &AppState) -> String {
-    let response = call(
-        state,
-        request(
-            Method::POST,
-            "/api/login",
-            Some(json!({ "password": "secret" })),
-            None,
-        ),
-    )
-    .await;
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .expect("set-cookie")
-        .to_str()
-        .expect("ascii")
-        .split(';')
-        .next()
-        .expect("pair")
-        .strip_prefix("ocd_session=")
-        .expect("cookie")
-        .to_owned()
+    let response = support::login_response(state).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    support::session_cookie(&response)
 }
 
 #[tokio::test]

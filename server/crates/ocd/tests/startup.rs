@@ -2,6 +2,7 @@
 //! landing must not be mistaken for readiness for every venue. The FX drawing
 //! and the M1 backfill both need the OANDA list, which may arrive later.
 
+mod support;
 use std::{net::SocketAddr, time::Duration};
 
 use ocd::{
@@ -14,30 +15,9 @@ use ocd::{
 use serde_json::json;
 use tokio::time::timeout;
 
-const OANDA_CANDLES: &str = include_str!("../../../fixtures/oanda-eurusd-m15.json");
-
 /// An OANDA stand-in: every request gets the captured M15 reply.
 async fn mock_oanda() -> SocketAddr {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    tokio::spawn(async move {
-        while let Ok((mut socket, _)) = listener.accept().await {
-            tokio::spawn(async move {
-                let mut buf = [0u8; 4096];
-                let _ = socket.read(&mut buf).await;
-                let reply = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{OANDA_CANDLES}",
-                    OANDA_CANDLES.len()
-                );
-                let _ = socket.write_all(reply.as_bytes()).await;
-            });
-        }
-    });
-    addr
+    support::mock_oanda().await
 }
 
 fn instrument(name: &str, kind: &str) -> Instrument {

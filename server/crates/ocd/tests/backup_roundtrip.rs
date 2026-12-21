@@ -321,6 +321,24 @@ fn sha256_tarball() -> bool {
         .is_ok_and(|output| output.status.success())
 }
 
+fn restore_snapshot(snapshot: PathBuf, root: &Path, expectation: &str) -> (PathBuf, String) {
+    let key_file = root.join("master.key.enc");
+    sealed(&key_file);
+    let store = root.join("store");
+    fs::create_dir_all(&store).expect("store");
+    let to = root.join("restored");
+    let error = ocd_cli::restore::restore(&ocd_cli::restore::Options {
+        snapshot,
+        to: to.clone(),
+        store,
+        key_file,
+        passphrase: Some(PASSPHRASE.to_owned()),
+        force: false,
+    })
+    .expect_err(expectation);
+    (to, error.to_string())
+}
+
 /// Every source is checked before the destination is touched: a corrupt second
 /// database must not leave the first one copied into a fresh directory.
 #[test]
@@ -345,21 +363,11 @@ fn restore_verifies_every_source_before_writing_the_destination() {
         ]
     });
     fs::write(snapshot.join("manifest.json"), manifest.to_string()).expect("manifest");
-    let key_file = root.join("master.key.enc");
-    sealed(&key_file);
-    let store = root.join("store");
-    fs::create_dir_all(&store).expect("store");
-    let to = root.join("restored");
-
-    let error = ocd_cli::restore::restore(&ocd_cli::restore::Options {
+    let (to, error) = restore_snapshot(
         snapshot,
-        to: to.clone(),
-        store,
-        key_file,
-        passphrase: Some(PASSPHRASE.to_owned()),
-        force: false,
-    })
-    .expect_err("a corrupt database must fail before writing");
+        &root,
+        "a corrupt database must fail before writing",
+    );
     assert!(
         error
             .to_string()
@@ -422,21 +430,11 @@ fn restore_rejects_a_lab_archive_that_no_longer_matches_its_hash() {
         ]
     });
     fs::write(snapshot.join("manifest.json"), manifest.to_string()).expect("manifest");
-    let key_file = root.join("master.key.enc");
-    sealed(&key_file);
-    let store = root.join("store");
-    fs::create_dir_all(&store).expect("store");
-    let to = root.join("restored");
-
-    let error = ocd_cli::restore::restore(&ocd_cli::restore::Options {
+    let (to, error) = restore_snapshot(
         snapshot,
-        to: to.clone(),
-        store,
-        key_file,
-        passphrase: Some(PASSPHRASE.to_owned()),
-        force: false,
-    })
-    .expect_err("a lab archive with the wrong hash must not be extracted");
+        &root,
+        "a lab archive with the wrong hash must not be extracted",
+    );
     assert!(error.to_string().contains("lab.tar"), "{error}");
     let written = fs::read_dir(&to)
         .map(|mut entries| entries.next().is_some())

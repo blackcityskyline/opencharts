@@ -4,31 +4,17 @@
 //! London DST change on 2026-03-29, so a wrong hour edge, a wrong day label or
 //! an ignored weekday all fail here.
 
+mod support;
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
+use support::{call, request};
 
-use axum::{
-    body::{to_bytes, Body},
-    extract::ConnectInfo,
-    http::{header, Method, Request, StatusCode},
-    response::Response,
-};
+use axum::http::{Method, StatusCode};
 use chrono::{Datelike, Duration, NaiveDate, Weekday};
 use oc_core::sessions::Sessions;
-use ocd::{
-    app,
-    archive::{Archive, Candle},
-    db,
-    oanda::Instrument,
-    source::SourceId,
-    AppState,
-};
-use serde_json::{json, Value};
-use tower::ServiceExt;
+use ocd::{archive::Candle, AppState};
 
 const FROM: &str = "2026-03-23";
 const TO: &str = "2026-04-04";
-const TICK: &str = "1e-5";
 
 fn day(value: &str) -> NaiveDate {
     NaiveDate::parse_from_str(value, "%Y-%m-%d").expect("date")
@@ -144,72 +130,14 @@ fn brute_force(
     (rows, skipped)
 }
 
-fn request(method: Method, uri: &str, body: Option<Value>, token: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(method).uri(uri);
-    if body.is_some() {
-        builder = builder.header(header::CONTENT_TYPE, "application/json");
-    }
-    if let Some(token) = token {
-        builder = builder.header(header::COOKIE, format!("ocd_session={token}"));
-    }
-    let body = body.map_or_else(Body::empty, |value| Body::from(value.to_string()));
-    let mut request = builder.body(body).expect("request");
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-    request
-}
-
-async fn call(state: &AppState, request: Request<Body>) -> Response {
-    app(state.clone()).oneshot(request).await.expect("router")
-}
-
 async fn login(state: &AppState) -> String {
-    let response = call(
-        state,
-        request(
-            Method::POST,
-            "/api/login",
-            Some(json!({ "password": "secret" })),
-            None,
-        ),
-    )
-    .await;
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .expect("set-cookie")
-        .to_str()
-        .expect("ascii")
-        .split(';')
-        .next()
-        .expect("cookie pair")
-        .strip_prefix("ocd_session=")
-        .expect("cookie name")
-        .to_owned()
+    let response = support::login_response(state).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    support::session_cookie(&response)
 }
 
 async fn seeded() -> (AppState, Vec<Candle>) {
-    let pool = db::open_memory().await.expect("db");
-    let state = AppState::new(pool.clone(), "secret");
-    state.interest().set_source_instruments(
-        SourceId::Oanda,
-        &[Instrument {
-            market_hours: None,
-            name: "EUR_USD".to_owned(),
-            kind: "CURRENCY".to_owned(),
-            display_name: "EUR/USD".to_owned(),
-            display_precision: 5,
-            quote_currency: String::new(),
-            margin_rate: 0.02,
-        }],
-    );
-    let bars = synthetic();
-    Archive::new(pool)
-        .write_m1("oanda", "EURUSD", TICK, &bars)
-        .await
-        .expect("seed");
-    (state, bars)
+    support::seeded_candles(synthetic()).await
 }
 
 fn close(left: f64, right: f64) -> bool {
@@ -233,12 +161,7 @@ async fn the_endpoint_matches_the_brute_force_reference_across_a_dst_change() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
-    let body = serde_json::from_slice::<Value>(
-        &to_bytes(response.into_body(), 1024 * 1024)
-            .await
-            .expect("body"),
-    )
-    .expect("json");
+    let body = support::body(response).await;
 
     let session = Sessions::defaults().get("london").expect("london").clone();
     let (wanted, skipped) = brute_force(&bars, &session, Some(Weekday::Wed));
@@ -276,25 +199,7 @@ async fn missing_data_is_excluded_and_counted() {
         .and_utc()
         .timestamp();
     bars.retain(|bar| bar.time < hole || bar.time >= hole + 3_600);
-    let pool = db::open_memory().await.expect("db");
-    let fresh = AppState::new(pool.clone(), "secret");
-    fresh.interest().set_source_instruments(
-        SourceId::Oanda,
-        &[Instrument {
-            market_hours: None,
-            name: "EUR_USD".to_owned(),
-            kind: "CURRENCY".to_owned(),
-            display_name: "EUR/USD".to_owned(),
-            display_precision: 5,
-            quote_currency: String::new(),
-            margin_rate: 0.02,
-        }],
-    );
-    Archive::new(pool)
-        .write_m1("oanda", "EURUSD", TICK, &bars)
-        .await
-        .expect("seed");
-
+    let (fresh, bars) = support::seeded_candles(bars).await;
     let token = login(&fresh).await;
     let response = call(
         &fresh,
@@ -309,12 +214,7 @@ async fn missing_data_is_excluded_and_counted() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
-    let body = serde_json::from_slice::<Value>(
-        &to_bytes(response.into_body(), 1024 * 1024)
-            .await
-            .expect("body"),
-    )
-    .expect("json");
+    let body = support::body(response).await;
     let session = Sessions::defaults().get("london").unwrap().clone();
     let (wanted, skipped) = brute_force(&bars, &session, Some(Weekday::Wed));
     assert_eq!(

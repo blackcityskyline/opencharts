@@ -1,123 +1,32 @@
 //! 39.5 — scoped API tokens: minted only while unlocked, hashed at rest,
 //! listed without the value, enforced per route class, revoked by deletion.
 
-use std::net::SocketAddr;
+mod support;
+use support::{api_request as request, body, call, login, session_request};
 
-use axum::{
-    body::{to_bytes, Body},
-    extract::ConnectInfo,
-    http::{header, Method, Request, StatusCode},
-    response::Response,
-};
-use ocd::{app, db, AppState};
+use axum::http::{Method, StatusCode};
+use ocd::{db, AppState};
 use serde_json::{json, Value};
-use tower::ServiceExt;
-
-fn request(
-    method: Method,
-    uri: &str,
-    body: Option<Value>,
-    session: Option<&str>,
-    trading: Option<&str>,
-    bearer: Option<&str>,
-    account: Option<&str>,
-) -> Request<Body> {
-    let mut builder = Request::builder().method(method).uri(uri);
-    if body.is_some() {
-        builder = builder.header(header::CONTENT_TYPE, "application/json");
-    }
-    let mut cookies = Vec::new();
-    if let Some(session) = session {
-        cookies.push(format!("ocd_session={session}"));
-    }
-    if let Some(trading) = trading {
-        cookies.push(format!("ocd_trading={trading}"));
-    }
-    if !cookies.is_empty() {
-        builder = builder.header(header::COOKIE, cookies.join("; "));
-    }
-    if let Some(bearer) = bearer {
-        builder = builder.header(header::AUTHORIZATION, format!("Bearer {bearer}"));
-    }
-    if let Some(account) = account {
-        builder = builder.header("x-ocd-account", account);
-    }
-    let body = body.map_or_else(Body::empty, |value| Body::from(value.to_string()));
-    let mut request = builder.body(body).expect("request");
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-    request
-}
-
-fn session_request(method: Method, uri: &str, body: Option<Value>, session: &str) -> Request<Body> {
-    request(method, uri, body, Some(session), None, None, None)
-}
-
-async fn call(state: &AppState, request: Request<Body>) -> Response {
-    app(state.clone()).oneshot(request).await.expect("router")
-}
-
-async fn body(response: Response) -> Value {
-    let bytes = to_bytes(response.into_body(), 1024 * 1024)
-        .await
-        .expect("body");
-    serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-}
-
-async fn login(state: &AppState) -> String {
-    let response = call(
-        state,
-        request(
-            Method::POST,
-            "/api/login",
-            Some(json!({"password": "secret"})),
-            None,
-            None,
-            None,
-            None,
-        ),
-    )
-    .await;
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .expect("set-cookie")
-        .to_str()
-        .expect("ascii")
-        .split(';')
-        .next()
-        .expect("cookie")
-        .strip_prefix("ocd_session=")
-        .expect("cookie name")
-        .to_owned()
-}
 
 /// Unlock trading and return the `ocd_trading` cookie value.
 async fn unlock(state: &AppState, session: &str) -> String {
-    let response = call(
+    let response = support::unlock_response(state, session).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    support::trading_cookie(&response)
+}
+
+async fn pin(state: &AppState, session: &str) -> StatusCode {
+    call(
         state,
         session_request(
             Method::POST,
-            "/api/trading/unlock",
+            "/api/trading/pin",
             Some(json!({"pin": "123456"})),
             session,
         ),
     )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .expect("set-cookie")
-        .to_str()
-        .expect("ascii")
-        .split(';')
-        .next()
-        .expect("cookie")
-        .strip_prefix("ocd_trading=")
-        .expect("cookie name")
-        .to_owned()
+    .await
+    .status()
 }
 
 async fn mint(
@@ -179,20 +88,7 @@ async fn enable_account(state: &AppState, session: &str) -> String {
 async fn a_disabled_users_token_is_refused() {
     let state = AppState::new(db::open_memory().await.expect("db"), "secret");
     let session = login(&state).await;
-    assert_eq!(
-        call(
-            &state,
-            session_request(
-                Method::POST,
-                "/api/trading/pin",
-                Some(json!({"pin": "123456"})),
-                &session
-            )
-        )
-        .await
-        .status(),
-        StatusCode::OK
-    );
+    assert_eq!(pin(&state, &session).await, StatusCode::OK);
     let trading = unlock(&state, &session).await;
     let (status, created) = mint(&state, &session, &trading, json!({"label": "AI"})).await;
     assert_eq!(status, StatusCode::OK);
@@ -227,20 +123,7 @@ async fn tokens_are_minted_only_unlocked_hashed_at_rest_and_scoped_per_route() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(payload["error"]["code"], "locked");
 
-    assert_eq!(
-        call(
-            &state,
-            session_request(
-                Method::POST,
-                "/api/trading/pin",
-                Some(json!({"pin": "123456"})),
-                &session
-            )
-        )
-        .await
-        .status(),
-        StatusCode::OK
-    );
+    assert_eq!(pin(&state, &session).await, StatusCode::OK);
     let trading = unlock(&state, &session).await;
 
     // Default scopes: read + journal, never trade.
@@ -561,20 +444,7 @@ async fn tokens_are_minted_only_unlocked_hashed_at_rest_and_scoped_per_route() {
 async fn the_token_table_is_not_readable_by_a_read_token() {
     let state = AppState::new(db::open_memory().await.expect("db"), "secret");
     let session = login(&state).await;
-    assert_eq!(
-        call(
-            &state,
-            session_request(
-                Method::POST,
-                "/api/trading/pin",
-                Some(json!({"pin": "123456"})),
-                &session
-            )
-        )
-        .await
-        .status(),
-        StatusCode::OK
-    );
+    assert_eq!(pin(&state, &session).await, StatusCode::OK);
     let trading = unlock(&state, &session).await;
     let (status, minted) = mint(
         &state,
@@ -610,20 +480,7 @@ async fn the_token_table_is_not_readable_by_a_read_token() {
 async fn a_token_carries_its_mode_and_caps_for_the_named_accounts() {
     let state = AppState::new(db::open_memory().await.expect("db"), "secret");
     let session = login(&state).await;
-    assert_eq!(
-        call(
-            &state,
-            session_request(
-                Method::POST,
-                "/api/trading/pin",
-                Some(json!({"pin": "123456"})),
-                &session
-            )
-        )
-        .await
-        .status(),
-        StatusCode::OK
-    );
+    assert_eq!(pin(&state, &session).await, StatusCode::OK);
     let trading = unlock(&state, &session).await;
 
     let paper = {

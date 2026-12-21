@@ -5,8 +5,8 @@
 //! these tests drive `BinanceStream::connect` and `BybitStream::connect`
 //! against a server that records what actually went over the wire.
 
+mod support;
 use std::{
-    io::Write,
     net::SocketAddr,
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -14,6 +14,7 @@ use std::{
     },
     time::Duration,
 };
+use support::Logs;
 
 use futures_util::{SinkExt, StreamExt};
 use ocd::{
@@ -29,33 +30,6 @@ use tokio_tungstenite::{
 };
 
 /// Captures `tracing` output so a test can assert a warning was logged.
-#[derive(Clone, Default)]
-struct Logs(Arc<Mutex<Vec<u8>>>);
-
-impl Logs {
-    fn text(&self) -> String {
-        String::from_utf8_lossy(&self.0.lock().expect("logs")).into_owned()
-    }
-}
-
-impl Write for Logs {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().expect("logs").extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Logs {
-    type Writer = Logs;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
-    }
-}
 
 /// A fake venue: records each handshake's path and every text frame the client
 /// sends, answers with whatever `reply` returns, and remembers when the client

@@ -1,13 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { runAdapterConformance } from "@/adapter/conformance";
-import type { Candle, Symbol } from "@/services/schemas";
+import type { Symbol } from "@/services/schemas";
 import {
   createOcdMarketData,
   fromServerSymbol,
   toServerSymbol,
 } from "../../examples/ocd-adapter/ocd-adapter.ts";
 import symbolsFixture from "../../server/fixtures/ocd-symbols-all-sources.json";
+import { START, filterCandles, json } from "./ocdAdapterFixture.ts";
 import refusedTimeframe from "../../server/fixtures/ocd-unknown-timeframe.json";
 
 /**
@@ -18,24 +19,6 @@ import refusedTimeframe from "../../server/fixtures/ocd-unknown-timeframe.json";
 
 const SYMBOLS = symbolsFixture as Symbol[];
 const PERP = "bybit:ETHUSDT.P";
-const START = 1_700_000_000;
-
-const CANDLES: Candle[] = Array.from({ length: 200 }, (_, index) => ({
-  time: START + index * 60,
-  open: 1,
-  high: 1.1,
-  low: 0.9,
-  close: 1 + index / 1_000,
-  volume: 1,
-}));
-
-function json(body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { "content-type": "application/json" },
-  });
-}
-
 const requested: string[] = [];
 
 function stubFetch(): void {
@@ -55,15 +38,7 @@ function stubFetch(): void {
           headers: { "content-type": "application/json" },
         });
       }
-      const fromMs = url.searchParams.get("fromMs");
-      const toMs = url.searchParams.get("toMs");
-      const limit = Number(url.searchParams.get("limit") ?? 500);
-      const within = CANDLES.filter(
-        (candle) =>
-          (fromMs == null || candle.time * 1000 >= Number(fromMs)) &&
-          (toMs == null || candle.time * 1000 < Number(toMs)),
-      );
-      return json(within.slice(-limit));
+      return filterCandles(url);
     }),
   );
 }

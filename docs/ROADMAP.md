@@ -3522,7 +3522,7 @@ This section measures it, changes the rules, then reviews the written code modul
   sign-in as another user the first screen shows the previous user's cached layouts; key the cache by user id and clear it on
   sign-out. Red test for each in its own commit; reviewer (read-only, not the author) on (2). — `fix: window true range, per-user labs, per-user settings cache`
 
-- [ ] **70.30** Shrink 1, duplicated test setup (baseline finding 2 of `docs/spikes/shrink-baseline.md`: 2 410 duplicated lines
+- [x] **70.30** Shrink 1, duplicated test setup (baseline finding 2 of `docs/spikes/shrink-baseline.md`: 2 410 duplicated lines
   with tests, 359 without; the three order-route test files share a 73-line and a 59-line block). One shared test helper module
   per crate for the repeated setup (app, accounts, tokens, fake venue), every duplicated block of 8 lines or more that `jscpd`
   reports in `tests/` replaced by it. Accepted only when **tests net lines are below zero** and the count of tests and

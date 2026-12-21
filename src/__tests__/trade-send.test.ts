@@ -27,6 +27,11 @@ function account(id: string, balance: number): TargetAccount {
   return { id, label: id, balance, equity: balance };
 }
 
+async function sendSmallLeg(fetchImpl: ReturnType<typeof vi.fn>) {
+  const legs = sizeLegs(INTENT, 1.1, [account("a", 10_000)], { kind: "percent", value: 1, base: "balance" }, SPEC);
+  return sendLegs("", "client-1", "EURUSD", INTENT, legs, fetchImpl);
+}
+
 describe("sizing per account", () => {
   it("gives two balances two sizes for the same lines", () => {
     const legs = sizeLegs(INTENT, 1.1, [account("a", 10_000), account("b", 5_000)], { kind: "percent", value: 1, base: "balance" }, SPEC);
@@ -90,8 +95,7 @@ describe("sending to every leg", () => {
         { status: 200 },
       ),
     );
-    const legs = sizeLegs(INTENT, 1.1, [account("a", 10_000)], { kind: "percent", value: 1, base: "balance" }, SPEC);
-    const results = await sendLegs("", "client-1", "EURUSD", INTENT, legs, fetchImpl);
+    const results = await sendSmallLeg(fetchImpl);
     expect(results[0]?.ok).toBe(true);
     expect(results[0]?.message).toBe("open without protection");
     const raw = results[0] as unknown as {
@@ -110,8 +114,7 @@ describe("sending to every leg", () => {
         { status: 200 },
       ),
     );
-    const legs = sizeLegs(INTENT, 1.1, [account("a", 10_000)], { kind: "percent", value: 1, base: "balance" }, SPEC);
-    const results = await sendLegs("", "client-1", "EURUSD", INTENT, legs, fetchImpl);
+    const results = await sendSmallLeg(fetchImpl);
     expect(results[0]?.ok).toBe(true);
     expect(results[0]?.message).toBe("open without protection");
   });

@@ -6,41 +6,16 @@
 //! and stays ignored; a working order that has sat past the limit is listed as
 //! stuck and can be cancelled from the list.
 
-use std::net::SocketAddr;
+mod support;
+use support::{body, call, paper_account, request};
 
 use axum::{
-    body::{to_bytes, Body},
-    extract::ConnectInfo,
-    http::{header, Method, Request, StatusCode},
+    body::Body,
+    http::{Method, Request, StatusCode},
     response::Response,
 };
-use oc_core::journal::SymbolSpec;
-use ocd::{db::open_memory, reconcile, AppState, ServerEvent};
+use ocd::{reconcile, AppState, ServerEvent};
 use serde_json::{json, Value};
-use tower::ServiceExt;
-
-const SPEC: SymbolSpec = SymbolSpec {
-    tick_size: 0.0001,
-    tick_value: 10.0,
-    contract_size: 100_000.0,
-    swap: None,
-};
-
-fn request(method: Method, uri: &str, body: Option<Value>, token: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(method).uri(uri);
-    if body.is_some() {
-        builder = builder.header(header::CONTENT_TYPE, "application/json");
-    }
-    if let Some(token) = token {
-        builder = builder.header(header::COOKIE, format!("ocd_session={token}"));
-    }
-    let body = body.map_or_else(Body::empty, |value| Body::from(value.to_string()));
-    let mut request = builder.body(body).expect("request");
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-    request
-}
 
 fn account_header(mut request: Request<Body>, account: &str) -> Request<Body> {
     request
@@ -49,77 +24,45 @@ fn account_header(mut request: Request<Body>, account: &str) -> Request<Body> {
     request
 }
 
-async fn call(state: &AppState, request: Request<Body>) -> Response {
-    ocd::app(state.clone())
-        .oneshot(request)
-        .await
-        .expect("router")
-}
-
-async fn body(response: Response) -> Value {
-    let bytes = to_bytes(response.into_body(), 1024 * 1024)
-        .await
-        .expect("body");
-    serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-}
-
-fn cookie(response: &Response, name: &str) -> Option<String> {
-    response
-        .headers()
-        .get_all(header::SET_COOKIE)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .find_map(|value| {
-            let pair = value.split(';').next()?;
-            let (key, value) = pair.split_once('=')?;
-            (key == name && !value.is_empty()).then(|| value.to_owned())
-        })
-}
-
 async fn state() -> AppState {
-    AppState::new(open_memory().await.expect("db"), "secret")
-        .with_trading_idle(60)
-        .with_symbol_spec("EURUSD", SPEC)
+    support::trading_state(&["EURUSD"]).await
 }
 
 async fn login(state: &AppState) -> String {
-    let response = call(
-        state,
-        request(
-            Method::POST,
-            "/api/login",
-            Some(json!({"password": "secret"})),
-            None,
-        ),
-    )
-    .await;
-    cookie(&response, "ocd_session").expect("session")
+    let response = support::login_response(state).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    support::session_cookie(&response)
 }
 
-async fn paper_account(state: &AppState, session: &str) -> String {
-    let response = call(
-        state,
-        request(
-            Method::POST,
-            "/api/accounts",
-            Some(json!({
-                "label": "Paper",
-                "platform": "paper",
-                "mode": "demo",
-                "startingBalance": 10_000.0,
-                "currency": "USD",
-                "accounting": "hedging"
-            })),
-            Some(session),
-        ),
-    )
-    .await;
-    let created = body(response).await;
-    created["id"].as_str().expect("account id").to_owned()
+async fn lost_position() -> (AppState, String, String) {
+    let state = state().await;
+    let session = login(&state).await;
+    let account = paper_account(&state, &session).await;
+    filled_order(&state, &session, &account, "r1").await;
+    clear_trades(&state).await;
+    (state, session, account)
 }
 
 /// A market order on a quoted symbol: the paper broker fills it, the journal
 /// opens the trade, so the two sides agree.
+async fn clear_trades(state: &AppState) {
+    sqlx::query("DELETE FROM trade_fills WHERE trade_id IN (SELECT id FROM trades)")
+        .execute(&state.pool)
+        .await
+        .expect("fills");
+    sqlx::query("DELETE FROM trades")
+        .execute(&state.pool)
+        .await
+        .expect("trades");
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs() as i64
+}
+
 async fn filled_order(state: &AppState, session: &str, account: &str, key: &str) {
     state.announce(ServerEvent::Tick {
         instrument: "EURUSD".to_owned(),
@@ -213,19 +156,7 @@ async fn a_journaled_position_is_not_a_difference() {
 /// id and adopting it makes exactly one trade.
 #[tokio::test]
 async fn a_position_the_ledger_lost_is_listed_and_adopted_once() {
-    let state = state().await;
-    let session = login(&state).await;
-    let account = paper_account(&state, &session).await;
-    filled_order(&state, &session, &account, "r1").await;
-
-    sqlx::query("DELETE FROM trade_fills WHERE trade_id IN (SELECT id FROM trades)")
-        .execute(&state.pool)
-        .await
-        .expect("fills");
-    sqlx::query("DELETE FROM trades")
-        .execute(&state.pool)
-        .await
-        .expect("trades");
+    let (state, session, account) = lost_position().await;
 
     assert_eq!(reconcile::scan(&state).await.expect("scan"), 1);
     let listed = differences(&state, &session, &account).await;
@@ -300,10 +231,7 @@ async fn a_trade_the_venue_does_not_hold_is_listed_and_stays_ignored() {
     let state = state().await;
     let session = login(&state).await;
     let account = paper_account(&state, &session).await;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
-        .as_secs() as i64;
+    let now = now_secs();
     sqlx::query(
         "INSERT INTO trades (id, account_id, external_ref, symbol, side, opened_at, status, \
          tick_size, lots_total, entry_avg, gross, commission, swap, net, source, created_at, updated_at) \
@@ -426,10 +354,7 @@ async fn a_choice_is_checked_against_the_kind_and_the_account() {
     let state = state().await;
     let session = login(&state).await;
     let account = paper_account(&state, &session).await;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
-        .as_secs() as i64;
+    let now = now_secs();
     sqlx::query(
         "INSERT INTO reconciliations (id, account_id, kind, subject, symbol, lots, opened_at, \
          detail, seen_at) VALUES ('d1', ?, 'ledger_not_at_broker', 't1', 'EURUSD', 0.1, 1, 'x', ?)",
@@ -463,28 +388,14 @@ async fn a_choice_is_checked_against_the_kind_and_the_account() {
 /// listed instead of being stamped resolved.
 #[tokio::test]
 async fn adopting_a_position_the_ledger_already_closed_is_refused() {
-    let state = state().await;
-    let session = login(&state).await;
-    let account = paper_account(&state, &session).await;
-    filled_order(&state, &session, &account, "r1").await;
-    sqlx::query("DELETE FROM trade_fills WHERE trade_id IN (SELECT id FROM trades)")
-        .execute(&state.pool)
-        .await
-        .expect("fills");
-    sqlx::query("DELETE FROM trades")
-        .execute(&state.pool)
-        .await
-        .expect("trades");
+    let (state, session, account) = lost_position().await;
     assert_eq!(reconcile::scan(&state).await.expect("scan"), 1);
     let listed = differences(&state, &session, &account).await;
     let id = listed[0]["id"].as_str().expect("id").to_owned();
     let position = listed[0]["subject"].as_str().expect("subject").to_owned();
 
     // The journal caught up between the scan and the click, as a closed trade.
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
-        .as_secs() as i64;
+    let now = now_secs();
     sqlx::query(
         "INSERT INTO trades (id, account_id, external_ref, symbol, side, opened_at, closed_at, \
          status, tick_size, lots_total, entry_avg, gross, commission, swap, net, source, \

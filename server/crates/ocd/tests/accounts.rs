@@ -1,20 +1,16 @@
 //! 39.2 — accounts CRUD, credential hygiene and the connection probe.
 
-use std::{net::SocketAddr, sync::Arc};
+mod support;
+use std::sync::Arc;
+use support::{body, call, request};
 
-use axum::{
-    body::{to_bytes, Body},
-    extract::ConnectInfo,
-    http::{header, Method, Request, StatusCode},
-    response::Response,
-};
+use axum::http::{Method, StatusCode};
 use oc_core::broker::{
     Account as BrokerAccount, Balance, BrokerAdapter, BrokerError, BrokerEvent, Capabilities,
     Order, OrderIntent, OrderPatch, PartClose, PlaceAck, Position,
 };
 use ocd::{accounts::AdapterFactory, db, secrets::SecretStore, AppState};
 use serde_json::{json, Value};
-use tower::ServiceExt;
 
 /// Answers yes for ordinary credentials, no for `hunter2`, and never echoes
 /// what it was given.
@@ -63,59 +59,36 @@ impl BrokerAdapter for Fake {
     fn on_tick(&mut self, _: &str, _: f64, _: f64) {}
 }
 
-fn request(method: Method, uri: &str, body: Option<Value>, token: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(method).uri(uri);
-    if body.is_some() {
-        builder = builder.header(header::CONTENT_TYPE, "application/json");
-    }
-    if let Some(token) = token {
-        builder = builder.header(header::COOKIE, format!("ocd_session={token}"));
-    }
-    let body = body.map_or_else(Body::empty, |value| Body::from(value.to_string()));
-    let mut request = builder.body(body).expect("request");
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-    request
-}
-
-async fn call(state: &AppState, request: Request<Body>) -> Response {
-    ocd::app(state.clone())
-        .oneshot(request)
-        .await
-        .expect("router")
-}
-
-async fn body(response: Response) -> Value {
-    let bytes = to_bytes(response.into_body(), 1024 * 1024)
-        .await
-        .expect("body");
-    serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-}
-
 async fn login(state: &AppState) -> String {
-    let response = call(
+    let response = support::login_response(state).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    support::session_cookie(&response)
+}
+
+async fn pin(state: &AppState, token: &str) -> StatusCode {
+    call(
         state,
         request(
             Method::POST,
-            "/api/login",
-            Some(json!({"password": "secret"})),
-            None,
+            "/api/trading/pin",
+            Some(json!({"pin": "123456"})),
+            Some(token),
         ),
     )
+    .await
+    .status()
+}
+
+async fn setup_proxy(state: &AppState, token: &str, payload: Value) -> String {
+    let proxy = body(
+        call(
+            state,
+            request(Method::POST, "/api/proxies", Some(payload), Some(token)),
+        )
+        .await,
+    )
     .await;
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .expect("set-cookie")
-        .to_str()
-        .expect("ascii")
-        .split(';')
-        .next()
-        .expect("cookie pair")
-        .strip_prefix("ocd_session=")
-        .expect("cookie name")
-        .to_owned()
+    proxy["id"].as_str().expect("proxy id").to_owned()
 }
 
 async fn state() -> AppState {
@@ -474,39 +447,21 @@ async fn unknown_mode_is_a_400_and_unknown_account_is_a_404() {
 async fn a_live_accounts_route_change_needs_the_pin_and_is_audited() {
     let state = state().await;
     let token = login(&state).await;
-    let pin = call(
-        &state,
-        request(
-            Method::POST,
-            "/api/trading/pin",
-            Some(json!({"pin": "123456"})),
-            Some(&token),
-        ),
-    )
-    .await;
-    assert_eq!(pin.status(), StatusCode::OK);
+    assert_eq!(pin(&state, &token).await, StatusCode::OK);
 
-    let proxy = body(
-        call(
-            &state,
-            request(
-                Method::POST,
-                "/api/proxies",
-                Some(json!({
-                    "name": "box",
-                    "kind": "socks5h",
-                    "host": "127.0.0.1",
-                    "port": 1080,
-                    "username": "black",
-                    "password": "px-secret",
-                })),
-                Some(&token),
-            ),
-        )
-        .await,
+    let proxy_id = setup_proxy(
+        &state,
+        &token,
+        json!({
+            "name": "box",
+            "kind": "socks5h",
+            "host": "127.0.0.1",
+            "port": 1080,
+            "username": "black",
+            "password": "px-secret",
+        }),
     )
     .await;
-    let proxy_id = proxy["id"].as_str().expect("proxy id").to_owned();
 
     // `ctrader` with a credential is not simulated: the route gate applies.
     let account = create(
@@ -650,36 +605,18 @@ async fn a_live_accounts_route_change_needs_the_pin_and_is_audited() {
 async fn a_credential_swap_under_a_route_needs_the_pin() {
     let state = state().await;
     let token = login(&state).await;
-    let pin = call(
+    assert_eq!(pin(&state, &token).await, StatusCode::OK);
+    let proxy_id = setup_proxy(
         &state,
-        request(
-            Method::POST,
-            "/api/trading/pin",
-            Some(json!({"pin": "123456"})),
-            Some(&token),
-        ),
+        &token,
+        json!({
+            "name": "box",
+            "kind": "http",
+            "host": "127.0.0.1",
+            "port": 3128,
+        }),
     )
     .await;
-    assert_eq!(pin.status(), StatusCode::OK);
-    let proxy = body(
-        call(
-            &state,
-            request(
-                Method::POST,
-                "/api/proxies",
-                Some(json!({
-                    "name": "box",
-                    "kind": "http",
-                    "host": "127.0.0.1",
-                    "port": 3128,
-                })),
-                Some(&token),
-            ),
-        )
-        .await,
-    )
-    .await;
-    let proxy_id = proxy["id"].as_str().expect("proxy id").to_owned();
     let account = create(
         &state,
         &token,

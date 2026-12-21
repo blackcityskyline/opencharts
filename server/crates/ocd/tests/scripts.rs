@@ -2,43 +2,18 @@
 //! versions, stale-save refusal, per-user scope, the size cap, pruning that
 //! keeps named and applied versions, and a one-time import of `oc_scripts`.
 
-use std::net::SocketAddr;
+mod support;
+use support::{body_of, call, request};
 
 use axum::{
-    body::{to_bytes, Body},
-    extract::ConnectInfo,
+    body::Body,
     http::{header, Method, Request, StatusCode},
-    response::Response,
 };
-use ocd::{app, db, AppState};
+use ocd::{db, AppState};
 use serde_json::{json, Value};
-use tower::ServiceExt;
-
-fn request(method: Method, uri: &str, body: Option<Value>, token: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(method).uri(uri);
-    if body.is_some() {
-        builder = builder.header(header::CONTENT_TYPE, "application/json");
-    }
-    if let Some(token) = token {
-        builder = builder.header(header::COOKIE, format!("ocd_session={token}"));
-    }
-    let body = body.map_or_else(Body::empty, |value| Body::from(value.to_string()));
-    let mut request = builder.body(body).expect("request");
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-    request
-}
 
 fn bearer_request(method: Method, uri: &str, body: Option<Value>, token: &str) -> Request<Body> {
-    let mut request = request(method, uri, body, None);
-    request.headers_mut().insert(
-        header::AUTHORIZATION,
-        format!("Bearer {token}")
-            .parse()
-            .expect("authorization header"),
-    );
-    request
+    support::bearer_request(method, uri, body, token)
 }
 
 fn session_and_trading_request(
@@ -58,44 +33,14 @@ fn session_and_trading_request(
     request
 }
 
-async fn call(state: &AppState, request: Request<Body>) -> Response {
-    app(state.clone()).oneshot(request).await.expect("router")
-}
-
-async fn body_of(response: Response) -> Value {
-    let bytes = to_bytes(response.into_body(), 4 * 1024 * 1024)
-        .await
-        .expect("body");
-    if bytes.is_empty() {
-        return Value::Null;
-    }
-    serde_json::from_slice(&bytes).expect("json body")
-}
-
 async fn login(state: &AppState, name: &str, password: &str) -> String {
-    let response = call(
-        state,
-        request(
-            Method::POST,
-            "/api/login",
-            Some(json!({ "name": name, "password": password })),
-            None,
-        ),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK, "login as {name}");
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .expect("set-cookie")
-        .to_str()
-        .expect("ascii")
-        .split(';')
-        .next()
-        .expect("cookie pair")
-        .strip_prefix("ocd_session=")
-        .expect("cookie name")
-        .to_owned()
+    let response = support::login_as_response(state, name, password).await;
+    assert_eq!(
+        response.status(),
+        axum::http::StatusCode::OK,
+        "login as {name}"
+    );
+    support::session_cookie(&response)
 }
 
 async fn script_call(
@@ -544,13 +489,7 @@ async fn a_save_without_the_parent_version_is_refused() {
 
 #[tokio::test]
 async fn the_same_legacy_script_id_imports_for_two_users() {
-    let pool = db::open_memory().await.expect("db");
-    let state = AppState::new(pool.clone(), "secret");
-    let owner = login(&state, "owner", "secret").await;
-    ocd::users::create_user(&pool, "second", "pw2")
-        .await
-        .expect("second user");
-    let second = login(&state, "second", "pw2").await;
+    let (state, owner, second) = support::two_user_state().await;
 
     for (token, name, source) in [
         (&owner, "Owner copy", "owner source"),

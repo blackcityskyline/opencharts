@@ -1,6 +1,7 @@
 //! `/api/symbols` and `/api/candles`: auth, the M1 cache and the
 //! "OANDA not configured" fallback.
 
+mod support;
 use std::{
     net::SocketAddr,
     sync::{
@@ -9,11 +10,11 @@ use std::{
     },
     time::Duration,
 };
+use support::{call, request};
 
 use axum::{
-    body::{to_bytes, Body},
-    extract::ConnectInfo,
-    http::{header, Method, Request, StatusCode},
+    body::to_bytes,
+    http::{Method, StatusCode},
     response::Response,
 };
 use ocd::{
@@ -49,54 +50,11 @@ async fn mock_binance() -> SocketAddr {
     addr
 }
 use serde_json::{json, Value};
-use tower::ServiceExt;
-
-fn request(method: Method, uri: &str, body: Option<Value>, token: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(method).uri(uri);
-    if body.is_some() {
-        builder = builder.header(header::CONTENT_TYPE, "application/json");
-    }
-    if let Some(token) = token {
-        builder = builder.header(header::COOKIE, format!("ocd_session={token}"));
-    }
-    let body = body.map_or_else(Body::empty, |value| Body::from(value.to_string()));
-    let mut request = builder.body(body).expect("request");
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-    request
-}
-
-async fn call(state: &AppState, request: Request<Body>) -> Response {
-    ocd::app(state.clone())
-        .oneshot(request)
-        .await
-        .expect("router")
-}
 
 async fn login(state: &AppState) -> String {
-    let response = call(
-        state,
-        request(
-            Method::POST,
-            "/api/login",
-            Some(json!({ "password": "secret" })),
-            None,
-        ),
-    )
-    .await;
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .expect("set-cookie")
-        .to_str()
-        .expect("ascii")
-        .split(';')
-        .next()
-        .expect("pair")
-        .strip_prefix("ocd_session=")
-        .expect("cookie")
-        .to_owned()
+    let response = support::login_response(state).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    support::session_cookie(&response)
 }
 
 fn learn(state: &AppState) {
@@ -175,8 +133,7 @@ async fn body_json<T: serde::de::DeserializeOwned>(response: Response) -> T {
     serde_json::from_slice(&bytes).expect("json")
 }
 
-#[tokio::test]
-async fn a_tracked_symbol_is_served_from_the_m1_cache() {
+async fn cached_state() -> AppState {
     let state = AppState::new(db::open_memory().await.expect("db"), "secret");
     learn(&state);
     state.interest().set_base(["EUR_USD".to_owned()]);
@@ -187,6 +144,18 @@ async fn a_tracked_symbol_is_served_from_the_m1_cache() {
     )
     .await
     .expect("cache");
+    state
+}
+
+async fn candles_reply(state: &AppState, token: &str, uri: &str) -> (StatusCode, Value) {
+    let response = call(state, request(Method::GET, uri, None, Some(token))).await;
+    let status = response.status();
+    (status, body_json(response).await)
+}
+
+#[tokio::test]
+async fn a_tracked_symbol_is_served_from_the_m1_cache() {
+    let state = cached_state().await;
 
     let token = login(&state).await;
     let response = call(
@@ -211,16 +180,7 @@ async fn a_tracked_symbol_is_served_from_the_m1_cache() {
 
 #[tokio::test]
 async fn the_requested_window_is_applied_to_the_cache() {
-    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
-    learn(&state);
-    state.interest().set_base(["EUR_USD".to_owned()]);
-    ocd::candles::upsert(
-        &state.pool,
-        "EUR_USD",
-        &[candle(60, 1.0), candle(120, 1.1), candle(180, 1.2)],
-    )
-    .await
-    .expect("cache");
+    let state = cached_state().await;
 
     let token = login(&state).await;
     // [120s, 180s): the middle bar only; `toMs` is exclusive.
@@ -367,30 +327,9 @@ async fn market_data_requires_a_session() {
 }
 
 /// Captured from the real practice API; served for every request.
-const OANDA_CANDLES: &str = include_str!("../../../fixtures/oanda-eurusd-m15.json");
-
 /// A one-endpoint OANDA stand-in, so the proxy path is exercised for real.
 async fn mock_oanda() -> SocketAddr {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    tokio::spawn(async move {
-        while let Ok((mut socket, _)) = listener.accept().await {
-            tokio::spawn(async move {
-                let mut buf = [0u8; 4096];
-                let _ = socket.read(&mut buf).await;
-                let reply = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{OANDA_CANDLES}",
-                    OANDA_CANDLES.len()
-                );
-                let _ = socket.write_all(reply.as_bytes()).await;
-            });
-        }
-    });
-    addr
+    support::mock_oanda().await
 }
 
 async fn state_with_upstream() -> AppState {
@@ -429,18 +368,13 @@ async fn a_timeframe_is_accepted_in_both_spellings() {
 async fn an_unknown_timeframe_is_a_client_error() {
     let state = state_with_upstream().await;
     let token = login(&state).await;
-    let response = call(
+    let (status, body) = candles_reply(
         &state,
-        request(
-            Method::GET,
-            "/api/candles?symbol=EURUSD&timeframe=7x&limit=3",
-            None,
-            Some(&token),
-        ),
+        &token,
+        "/api/candles?symbol=EURUSD&timeframe=7x&limit=3",
     )
     .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let body: Value = body_json(response).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"]["code"], "unknown_timeframe");
     let message = body["error"]["message"].as_str().expect("message");
     assert!(message.contains("7x"), "{message}");
@@ -584,18 +518,13 @@ async fn each_venue_answers_for_its_own_timeframes() {
     }
 
     // An interval that venue lacks is a 400 naming the venue.
-    let response = call(
+    let (status, body) = candles_reply(
         &state,
-        request(
-            Method::GET,
-            "/api/candles?symbol=binance:BTCUSDT&timeframe=45m&limit=3",
-            None,
-            Some(&token),
-        ),
+        &token,
+        "/api/candles?symbol=binance:BTCUSDT&timeframe=45m&limit=3",
     )
     .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let body: Value = body_json(response).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"]["code"], "unknown_timeframe");
     let message = body["error"]["message"].as_str().expect("message");
     assert!(message.contains("for binance"), "{message}");

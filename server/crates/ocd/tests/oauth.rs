@@ -4,23 +4,20 @@
 //! single-use and ten minutes old at most, and the code exchange stores the
 //! pair without letting it into a response, a log line or an audit row.
 
-use std::{
-    io::Write,
-    net::SocketAddr,
-    sync::{Arc, Mutex},
-};
+mod support;
+use std::sync::{Arc, Mutex};
+use support::{call, text, Logs};
 
 use axum::{
-    body::{to_bytes, Body},
-    extract::{ConnectInfo, State as AxumState},
-    http::{header, Method, Request, StatusCode},
+    body::Body,
+    extract::State as AxumState,
+    http::{Method, Request, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
     Json, Router,
 };
-use ocd::{app, db, secrets::SecretStore, AppState};
+use ocd::{db, secrets::SecretStore, AppState};
 use serde_json::{json, Value};
-use tower::ServiceExt;
 
 const CLIENT_SECRET: &str = "cli-OAUTH-SECRET-55aa";
 const OLD_ACCESS: &str = "old-access-token";
@@ -35,87 +32,14 @@ fn now() -> i64 {
         .as_secs() as i64
 }
 
-#[derive(Clone, Default)]
-struct Logs(Arc<Mutex<Vec<u8>>>);
-
-impl Logs {
-    fn text(&self) -> String {
-        String::from_utf8_lossy(&self.0.lock().expect("logs").clone()).into_owned()
-    }
-}
-
-impl Write for Logs {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().expect("logs").extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Logs {
-    type Writer = Logs;
-    fn make_writer(&'a self) -> Logs {
-        self.clone()
-    }
-}
-
 fn request(method: Method, uri: &str, body: Option<Value>, token: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder()
-        .method(method)
-        .uri(uri)
-        .header(header::HOST, "ocd.test")
-        .header("x-forwarded-proto", "https");
-    if body.is_some() {
-        builder = builder.header(header::CONTENT_TYPE, "application/json");
-    }
-    if let Some(token) = token {
-        builder = builder.header(header::COOKIE, format!("ocd_session={token}"));
-    }
-    let body = body.map_or_else(Body::empty, |value| Body::from(value.to_string()));
-    let mut request = builder.body(body).expect("request");
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-    request
-}
-
-async fn call(state: &AppState, request: Request<Body>) -> Response {
-    app(state.clone()).oneshot(request).await.expect("router")
-}
-
-async fn text(response: Response) -> String {
-    let bytes = to_bytes(response.into_body(), 1024 * 1024)
-        .await
-        .expect("body");
-    String::from_utf8_lossy(&bytes).into_owned()
+    support::request_host(method, uri, body, token)
 }
 
 async fn login(state: &AppState) -> String {
-    let response = call(
-        state,
-        request(
-            Method::POST,
-            "/api/login",
-            Some(json!({ "password": "secret" })),
-            None,
-        ),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .expect("set-cookie")
-        .to_str()
-        .expect("ascii")
-        .split(';')
-        .next()
-        .expect("cookie pair")
-        .strip_prefix("ocd_session=")
-        .expect("cookie name")
-        .to_owned()
+    let response = support::login_response(state).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    support::session_cookie(&response)
 }
 
 async fn state() -> (AppState, Arc<SecretStore>) {
@@ -304,6 +228,32 @@ async fn a_wrong_expired_or_reused_state_is_refused() {
     assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
 }
 
+async fn connect_response(state: &AppState, token: &str, account: &str) -> (Response, String) {
+    let started = call(
+        state,
+        request(
+            Method::GET,
+            &format!("/api/oauth/ctrader/start?account={account}"),
+            None,
+            Some(token),
+        ),
+    )
+    .await;
+    let started: Value = serde_json::from_str(&text(started).await).expect("start");
+    let oauth_state = state_of(started["url"].as_str().expect("url"));
+    let response = call(
+        state,
+        request(
+            Method::GET,
+            &format!("/api/oauth/ctrader/callback?code={CODE}&state={oauth_state}"),
+            None,
+            Some(token),
+        ),
+    )
+    .await;
+    (response, oauth_state)
+}
+
 #[tokio::test]
 async fn the_code_exchange_stores_the_pair_and_logs_nothing() {
     let logs = Logs::default();
@@ -326,29 +276,7 @@ async fn the_code_exchange_stores_the_pair_and_logs_nothing() {
     let token = login(&state).await;
     let id = account(&state, &token).await;
 
-    let started = call(
-        &state,
-        request(
-            Method::GET,
-            &format!("/api/oauth/ctrader/start?account={id}"),
-            None,
-            Some(&token),
-        ),
-    )
-    .await;
-    let started: Value = serde_json::from_str(&text(started).await).expect("start");
-    let oauth_state = state_of(started["url"].as_str().expect("url"));
-
-    let response = call(
-        &state,
-        request(
-            Method::GET,
-            &format!("/api/oauth/ctrader/callback?code={CODE}&state={oauth_state}"),
-            None,
-            Some(&token),
-        ),
-    )
-    .await;
+    let (response, oauth_state) = connect_response(&state, &token, &id).await;
     let status = response.status();
     let body = text(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -433,29 +361,7 @@ async fn an_endpoint_error_is_a_refusal_not_a_500() {
     let token = login(&state).await;
     let id = account(&state, &token).await;
 
-    let started = call(
-        &state,
-        request(
-            Method::GET,
-            &format!("/api/oauth/ctrader/start?account={id}"),
-            None,
-            Some(&token),
-        ),
-    )
-    .await;
-    let started: Value = serde_json::from_str(&text(started).await).expect("start");
-    let oauth_state = state_of(started["url"].as_str().expect("url"));
-
-    let response = call(
-        &state,
-        request(
-            Method::GET,
-            &format!("/api/oauth/ctrader/callback?code={CODE}&state={oauth_state}"),
-            None,
-            Some(&token),
-        ),
-    )
-    .await;
+    let (response, _) = connect_response(&state, &token, &id).await;
     let status = response.status();
     let body = text(response).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");

@@ -6,6 +6,8 @@
 //! The URL names a port nothing listens on: the proxies ignore it and dial the
 //! real server, so a direct dial could not produce a success.
 
+mod support;
+
 use std::{
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -80,17 +82,9 @@ async fn ws_server() -> (u16, Arc<AtomicUsize>) {
                 let Ok(mut tls) = acceptor.accept(stream).await else {
                     return;
                 };
-                let mut seen = Vec::new();
-                let mut chunk = [0_u8; 512];
-                while !seen.windows(4).any(|window| window == b"\r\n\r\n") {
-                    let Ok(read) = tls.read(&mut chunk).await else {
-                        return;
-                    };
-                    if read == 0 {
-                        return;
-                    }
-                    seen.extend_from_slice(&chunk[..read]);
-                }
+                let Some(seen) = support::read_http_headers(&mut tls).await else {
+                    return;
+                };
                 let text = String::from_utf8_lossy(&seen).into_owned();
                 let key = text
                     .lines()
@@ -161,17 +155,9 @@ async fn connect_proxy(
             };
             let recorded = recorded.clone();
             tokio::spawn(async move {
-                let mut seen = Vec::new();
-                let mut chunk = [0_u8; 512];
-                while !seen.windows(4).any(|window| window == b"\r\n\r\n") {
-                    let Ok(read) = socket.read(&mut chunk).await else {
-                        return;
-                    };
-                    if read == 0 {
-                        return;
-                    }
-                    seen.extend_from_slice(&chunk[..read]);
-                }
+                let Some(seen) = support::read_http_headers(&mut socket).await else {
+                    return;
+                };
                 let text = String::from_utf8_lossy(&seen).into_owned();
                 if let Some(line) = text.lines().next() {
                     recorded.lock().expect("lines").push(line.to_owned());

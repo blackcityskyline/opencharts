@@ -88,6 +88,48 @@ pub struct FakeGateway {
     state: Arc<Mutex<State>>,
 }
 
+fn open_position(
+    s: &mut State,
+    symbol: &str,
+    side: &str,
+    lots: f64,
+    fill: f64,
+    intent: &Value,
+    ts: i64,
+) -> (String, Value) {
+    s.next_position += 1;
+    let position_id = s.next_position.to_string();
+    let position = json!({
+        "id": position_id,
+        "symbol": symbol,
+        "side": side,
+        "lots": lots,
+        "entry": fill,
+        "stop": intent.get("stop").cloned().unwrap_or(Value::Null),
+        "take": intent.get("take").cloned().unwrap_or(Value::Null),
+        "opened_at": ts
+    });
+    s.positions.push(position.clone());
+    (position_id, position)
+}
+
+fn push_deal(
+    s: &mut State,
+    deal: Map<String, Value>,
+    commission: Option<f64>,
+    swap: Option<f64>,
+    ts: i64,
+) -> Map<String, Value> {
+    let mut deal = deal;
+    opt(&mut deal, "commission", commission);
+    opt(&mut deal, "swap", swap);
+    deal.insert("ts".to_owned(), json!(ts));
+    s.deals.push(Value::Object(deal));
+    let mut reply = Map::new();
+    reply.insert("outcome".to_owned(), json!("accepted"));
+    reply
+}
+
 fn opt(map: &mut Map<String, Value>, key: &str, value: Option<f64>) {
     if let Some(value) = value {
         map.insert(key.to_owned(), json!(value));
@@ -582,20 +624,9 @@ fn handle_place(state: &Arc<Mutex<State>>, id: u64, params: &Value) -> Action {
         let order_id = s.next_order.to_string();
         let position_id: String;
         let resulting_position = if mode == AccountingMode::Hedging {
-            s.next_position += 1;
-            position_id = s.next_position.to_string();
-            let position = json!({
-                "id": position_id,
-                "symbol": symbol,
-                "side": side,
-                "lots": lots,
-                "entry": fill,
-                "stop": intent.get("stop").cloned().unwrap_or(Value::Null),
-                "take": intent.get("take").cloned().unwrap_or(Value::Null),
-                "opened_at": ts
-            });
-            s.positions.push(position.clone());
-            position
+            let opened = open_position(&mut s, &symbol, &side, lots, fill, &intent, ts);
+            position_id = opened.0;
+            opened.1
         } else {
             let existing = s
                 .positions
@@ -603,20 +634,9 @@ fn handle_place(state: &Arc<Mutex<State>>, id: u64, params: &Value) -> Action {
                 .position(|row| row.get("symbol").and_then(Value::as_str) == Some(symbol.as_str()));
             match existing {
                 None => {
-                    s.next_position += 1;
-                    position_id = s.next_position.to_string();
-                    let position = json!({
-                        "id": position_id,
-                        "symbol": symbol,
-                        "side": side,
-                        "lots": lots,
-                        "entry": fill,
-                        "stop": intent.get("stop").cloned().unwrap_or(Value::Null),
-                        "take": intent.get("take").cloned().unwrap_or(Value::Null),
-                        "opened_at": ts
-                    });
-                    s.positions.push(position.clone());
-                    position
+                    let opened = open_position(&mut s, &symbol, &side, lots, fill, &intent, ts);
+                    position_id = opened.0;
+                    opened.1
                 }
                 Some(index) => {
                     let old = s.positions[index].clone();
@@ -687,12 +707,7 @@ fn handle_place(state: &Arc<Mutex<State>>, id: u64, params: &Value) -> Action {
         deal.insert("kind".to_owned(), json!("entry"));
         deal.insert("price".to_owned(), json!(fill));
         deal.insert("lots".to_owned(), json!(lots));
-        opt(&mut deal, "commission", commission);
-        opt(&mut deal, "swap", swap);
-        deal.insert("ts".to_owned(), json!(ts));
-        s.deals.push(Value::Object(deal));
-        let mut reply = Map::new();
-        reply.insert("outcome".to_owned(), json!("accepted"));
+        let mut reply = push_deal(&mut s, deal, commission, swap, ts);
         reply.insert("order_id".to_owned(), json!(order_id));
         reply.insert("status".to_owned(), json!("filled"));
         reply.insert("filled_price".to_owned(), json!(fill));
@@ -700,9 +715,6 @@ fn handle_place(state: &Arc<Mutex<State>>, id: u64, params: &Value) -> Action {
         reply.insert("position_id".to_owned(), json!(position_id));
         reply.insert("position".to_owned(), resulting_position);
         reply.insert("order".to_owned(), order);
-        opt(&mut reply, "commission", commission);
-        opt(&mut reply, "swap", swap);
-        reply.insert("ts".to_owned(), json!(ts));
         Value::Object(reply)
     } else {
         s.next_order += 1;
@@ -886,12 +898,7 @@ fn handle_close(state: &Arc<Mutex<State>>, id: u64, params: &Value) -> Action {
     );
     deal.insert("price".to_owned(), json!(price));
     deal.insert("lots".to_owned(), json!(lots));
-    opt(&mut deal, "commission", commission);
-    opt(&mut deal, "swap", swap);
-    deal.insert("ts".to_owned(), json!(ts));
-    s.deals.push(Value::Object(deal));
-    let mut reply = Map::new();
-    reply.insert("outcome".to_owned(), json!("accepted"));
+    let mut reply = push_deal(&mut s, deal, commission, swap, ts);
     reply.insert("position_id".to_owned(), json!(position_id));
     reply.insert("price".to_owned(), json!(price));
     reply.insert("lots".to_owned(), json!(lots));
@@ -899,8 +906,5 @@ fn handle_close(state: &Arc<Mutex<State>>, id: u64, params: &Value) -> Action {
         "reason".to_owned(),
         json!(if full { "full" } else { "partial" }),
     );
-    opt(&mut reply, "commission", commission);
-    opt(&mut reply, "swap", swap);
-    reply.insert("ts".to_owned(), json!(ts));
     ok(id, Value::Object(reply))
 }

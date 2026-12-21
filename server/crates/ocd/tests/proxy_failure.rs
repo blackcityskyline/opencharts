@@ -1,6 +1,8 @@
 //! 66.4 — a failing proxy changes the row's state and never turns into a
 //! silent direct connection; a row that opted in falls back and says so.
 
+mod support;
+
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
@@ -79,17 +81,9 @@ async fn dying_proxy(upstream: std::net::SocketAddr) -> std::net::SocketAddr {
                 continue;
             }
             first = false;
-            let mut seen = Vec::new();
-            let mut chunk = [0_u8; 512];
-            while !seen.windows(4).any(|window| window == b"\r\n\r\n") {
-                let Ok(read) = socket.read(&mut chunk).await else {
-                    return;
-                };
-                if read == 0 {
-                    return;
-                }
-                seen.extend_from_slice(&chunk[..read]);
-            }
+            let Some(_seen) = support::read_http_headers(&mut socket).await else {
+                return;
+            };
             let Ok(upstream_socket) = tokio::net::TcpStream::connect(upstream).await else {
                 return;
             };

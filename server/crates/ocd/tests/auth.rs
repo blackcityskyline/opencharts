@@ -1,4 +1,6 @@
+mod support;
 use std::net::SocketAddr;
+use support::call;
 
 use axum::{
     body::Body,
@@ -6,9 +8,8 @@ use axum::{
     http::{header, Method, Request, StatusCode},
     response::Response,
 };
-use ocd::{app, db, AppState};
+use ocd::{db, AppState};
 use serde_json::{json, Value};
-use tower::ServiceExt;
 
 fn request(method: Method, uri: &str, body: Option<Value>, cookie: Option<&str>) -> Request<Body> {
     request_as("127.0.0.1", method, uri, body, cookie, None)
@@ -41,10 +42,6 @@ fn request_as(
             .expect("peer address"),
     ));
     request
-}
-
-async fn call(state: &AppState, request: Request<Body>) -> Response {
-    app(state.clone()).oneshot(request).await.expect("router")
 }
 
 async fn login(state: &AppState, password: &str) -> Response {

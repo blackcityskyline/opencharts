@@ -1,17 +1,19 @@
 //! Web Push: the subscribe/key endpoints, one encrypted delivery against a mock
 //! push service, and the row a `410 Gone` deletes.
 
+mod support;
 use std::{net::SocketAddr, sync::Arc};
+use support::{call, request};
 
 use axum::{
-    body::{to_bytes, Body, Bytes},
-    extract::{ConnectInfo, State},
-    http::{header, HeaderMap, Method, Request, StatusCode},
+    body::{to_bytes, Bytes},
+    extract::State,
+    http::{header, HeaderMap, Method, StatusCode},
     response::{IntoResponse, Response},
     Router,
 };
 use ocd::{
-    app, db,
+    db,
     notifier::{Notification, Notifier},
     webpush::WebPush,
     AppState,
@@ -20,7 +22,6 @@ use serde_json::{json, Value};
 use sqlx::SqlitePool;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
-use tower::ServiceExt;
 
 /// The throwaway VAPID pair in `server/fixtures`; the public half is also the
 /// subscription `p256dh` in these tests.
@@ -82,49 +83,10 @@ fn state_with_channel(pool: SqlitePool, push: WebPush) -> AppState {
     AppState::new(pool, "secret").with_notifiers(vec![Arc::new(push) as Arc<dyn Notifier>])
 }
 
-fn request(method: Method, uri: &str, body: Option<Value>, token: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(method).uri(uri);
-    if body.is_some() {
-        builder = builder.header(header::CONTENT_TYPE, "application/json");
-    }
-    if let Some(token) = token {
-        builder = builder.header(header::COOKIE, format!("ocd_session={token}"));
-    }
-    let body = body.map_or_else(Body::empty, |value| Body::from(value.to_string()));
-    let mut request = builder.body(body).expect("request");
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-    request
-}
-
-async fn call(state: &AppState, request: Request<Body>) -> Response {
-    app(state.clone()).oneshot(request).await.expect("router")
-}
-
 async fn login(state: &AppState) -> String {
-    let response = call(
-        state,
-        request(
-            Method::POST,
-            "/api/login",
-            Some(json!({ "password": "secret" })),
-            None,
-        ),
-    )
-    .await;
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .expect("set-cookie")
-        .to_str()
-        .expect("ascii")
-        .split(';')
-        .next()
-        .expect("pair")
-        .strip_prefix("ocd_session=")
-        .expect("cookie")
-        .to_owned()
+    let response = support::login_response(state).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    support::session_cookie(&response)
 }
 
 fn subscription(endpoint: &str) -> Value {

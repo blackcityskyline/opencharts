@@ -54,23 +54,8 @@ import {
   toTradeError,
 } from "../exchange.ts";
 import { TradeError } from "../orders.ts";
+import { ApiRequestError, HttpRequestError } from "./helpers.ts";
 
-class ApiRequestError extends Error {
-  response: unknown;
-  constructor(response: unknown, message: string) {
-    super(message);
-    this.name = "ApiRequestError";
-    this.response = response;
-  }
-}
-class HttpRequestError extends Error {
-  response?: { status: number };
-  constructor(status?: number) {
-    super(status ? `${status} Error` : "fetch failed");
-    this.name = "HttpRequestError";
-    if (status) this.response = { status };
-  }
-}
 class ValidationError extends Error {
   constructor(m: string) {
     super(m);

@@ -7,12 +7,14 @@
 //! Setup requests go through the router with `oneshot`; every MCP request goes
 //! over TCP, because that is the transport this test proves.
 
+mod support;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use support::{body, call};
 
 use axum::{
-    body::{to_bytes, Body},
+    body::Body,
     extract::ConnectInfo,
     http::{header, Method, Request, StatusCode},
     response::Response,
@@ -28,61 +30,15 @@ use ocd::{
     AppState,
 };
 use serde_json::{json, Value};
-use tower::ServiceExt;
 
 const TICK: &str = "1e-5";
 const FROM: i64 = 1_774_224_000; // 2026-03-23T00:00:00Z
 const DAY_BARS: usize = 1_440;
 
-fn request(method: Method, uri: &str, body: Option<Value>, bearer: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(method).uri(uri);
-    if body.is_some() {
-        builder = builder.header(header::CONTENT_TYPE, "application/json");
-    }
-    if let Some(token) = bearer {
-        builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
-    }
-    let body = body.map_or_else(Body::empty, |value| Body::from(value.to_string()));
-    let mut request = builder.body(body).expect("request");
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-    request
-}
-
-async fn call(state: &AppState, request: Request<Body>) -> Response {
-    app(state.clone()).oneshot(request).await.expect("router")
-}
-
-async fn body(response: Response) -> Value {
-    let bytes = to_bytes(response.into_body(), 1 << 22).await.expect("body");
-    serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-}
-
 async fn login(state: &AppState) -> String {
-    let response = call(
-        state,
-        request(
-            Method::POST,
-            "/api/login",
-            Some(json!({ "password": "secret" })),
-            None,
-        ),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .expect("set-cookie")
-        .to_str()
-        .expect("ascii")
-        .split(';')
-        .next()
-        .expect("cookie")
-        .strip_prefix("ocd_session=")
-        .expect("cookie name")
-        .to_owned()
+    let response = support::login_response(state).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    support::session_cookie(&response)
 }
 
 /// One authenticated POST with the session cookie.
@@ -201,35 +157,7 @@ impl MarketSource for FakeSource {
         Box::pin(async { Err("unused".to_owned()) })
     }
     fn symbols(&self, instruments: &[Instrument]) -> Vec<Symbol> {
-        instruments
-            .iter()
-            .map(|instrument| {
-                let display = instrument.display_name.clone();
-                Symbol {
-                    id: ocd::oanda::from_instrument(&instrument.name),
-                    name: instrument.name.clone(),
-                    display_name: Some(display),
-                    category: "FOREX".to_owned(),
-                    contract_size: 100_000.0,
-                    tick_size: 0.000_01,
-                    tick_value: 0.1,
-                    margin_percent: 2.0,
-                    max_leverage: 50.0,
-                    commission: 0.0,
-                    swap_long: 0.0,
-                    swap_short: 0.0,
-                    trading_hours_start: None,
-                    trading_hours_end: None,
-                    is_active: true,
-                    source: "oanda".to_owned(),
-                    market: "fx".to_owned(),
-                    lot_step: 0.0,
-                    min_lot: 0.0,
-                    max_lot: 0.0,
-                    min_stop: 0.0,
-                }
-            })
-            .collect()
+        ocd::fixture::FixtureSource::new().symbols(instruments)
     }
     fn candles(
         &self,

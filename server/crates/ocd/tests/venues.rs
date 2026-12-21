@@ -5,12 +5,12 @@
 //! The fixtures are captured replies, served by a local mock, so the real
 //! parsing and the real router are exercised together.
 
+mod support;
 use std::{net::SocketAddr, time::Duration};
 
 use axum::{
     body::{to_bytes, Body},
-    extract::ConnectInfo,
-    http::{header, Method, Request, StatusCode},
+    http::{Method, Request, StatusCode},
     response::Response,
 };
 use ocd::{
@@ -37,41 +37,13 @@ const LINEAR_CLOSED: &str = include_str!("../../../fixtures/bybit-linear-closed-
 // ── scaffolding ───────────────────────────────────────────
 
 fn request(method: Method, uri: &str, body: Option<Value>, token: &str) -> Request<Body> {
-    let mut request = Request::builder()
-        .method(method)
-        .uri(uri)
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::COOKIE, format!("ocd_session={token}"))
-        .body(body.map_or_else(Body::empty, |value| Body::from(value.to_string())))
-        .expect("request");
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-    request
+    support::request(method, uri, body, Some(token))
 }
 
 async fn login(state: &AppState) -> String {
-    let response = app(state.clone())
-        .oneshot(request(
-            Method::POST,
-            "/api/login",
-            Some(json!({ "password": "secret" })),
-            "",
-        ))
-        .await
-        .expect("router");
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .expect("set-cookie")
-        .to_str()
-        .expect("ascii")
-        .split(';')
-        .next()
-        .expect("pair")
-        .strip_prefix("ocd_session=")
-        .expect("cookie")
-        .to_owned()
+    let response = support::login_response(state).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    support::session_cookie(&response)
 }
 
 async fn body_json<T: serde::de::DeserializeOwned>(response: Response) -> T {
@@ -166,16 +138,8 @@ impl Socket {
             let mut head = [0u8; 2];
             self.stream.read_exact(&mut head).await.expect("frame head");
             let opcode = head[0] & 0x0f;
-            let mut length = u64::from(head[1] & 0x7f);
-            if length == 126 {
-                let mut bytes = [0u8; 2];
-                self.stream.read_exact(&mut bytes).await.expect("length");
-                length = u64::from(u16::from_be_bytes(bytes));
-            } else if length == 127 {
-                let mut bytes = [0u8; 8];
-                self.stream.read_exact(&mut bytes).await.expect("length");
-                length = u64::from_be_bytes(bytes);
-            }
+            let length =
+                support::ws_frame_length(&mut self.stream, u64::from(head[1] & 0x7f)).await;
             let mut payload = vec![0u8; length as usize];
             self.stream.read_exact(&mut payload).await.expect("payload");
             if opcode == 0x1 {
@@ -287,15 +251,9 @@ async fn a_tab_on_eurusd_gets_fx_ticks_through_the_oanda_source() {
     // 26.1: the OANDA supervisor is spawned by the same wiring as the crypto
     // ones, so an FX tab sees ticks and the alert engine sees crossings.
     let state = AppState::new(db::open_memory().await.expect("db"), "secret");
-    state.interest().set_instruments(&[Instrument {
-        market_hours: None,
-        name: "EUR_USD".to_owned(),
-        kind: "CURRENCY".to_owned(),
-        display_name: "EUR/USD".to_owned(),
-        display_precision: 5,
-        quote_currency: String::new(),
-        margin_rate: 0.05,
-    }]);
+    state.interest().set_instruments(&[support::instrument(
+        "EUR_USD", "CURRENCY", "EUR/USD", 5, 0.05,
+    )]);
     state.interest().set_base(["EURUSD".to_owned()]);
 
     let token = login(&state).await;

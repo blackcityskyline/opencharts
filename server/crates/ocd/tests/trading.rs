@@ -1,9 +1,11 @@
 //! 39.3 — PIN, unlock token, idle timeout, lockout and the kill switch.
 
+mod support;
 use std::{net::IpAddr, net::SocketAddr};
+use support::{body, call, cookie, request};
 
 use axum::{
-    body::{to_bytes, Body},
+    body::Body,
     extract::ConnectInfo,
     http::{header, Method, Request, StatusCode},
     middleware::{self, Next},
@@ -11,62 +13,14 @@ use axum::{
     routing::post,
     Router,
 };
-use ocd::{app, auth::AuthInfo, db, trading, AppState};
+use ocd::{auth::AuthInfo, db, trading, AppState};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
-fn request(method: Method, uri: &str, body: Option<Value>, token: Option<&str>) -> Request<Body> {
-    let mut builder = Request::builder().method(method).uri(uri);
-    if body.is_some() {
-        builder = builder.header(header::CONTENT_TYPE, "application/json");
-    }
-    if let Some(token) = token {
-        builder = builder.header(header::COOKIE, format!("ocd_session={token}"));
-    }
-    let body = body.map_or_else(Body::empty, |value| Body::from(value.to_string()));
-    let mut request = builder.body(body).expect("request");
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-    request
-}
-
-async fn call(state: &AppState, request: Request<Body>) -> Response {
-    app(state.clone()).oneshot(request).await.expect("router")
-}
-
-async fn body(response: Response) -> Value {
-    let bytes = to_bytes(response.into_body(), 1024 * 1024)
-        .await
-        .expect("body");
-    serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-}
-
-fn cookie(response: &Response, name: &str) -> Option<String> {
-    response
-        .headers()
-        .get_all(header::SET_COOKIE)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .find_map(|value| {
-            let pair = value.split(';').next()?;
-            let (key, value) = pair.split_once('=')?;
-            (key == name && !value.is_empty()).then(|| value.to_owned())
-        })
-}
-
 async fn login(state: &AppState) -> String {
-    let response = call(
-        state,
-        request(
-            Method::POST,
-            "/api/login",
-            Some(json!({"password": "secret"})),
-            None,
-        ),
-    )
-    .await;
-    cookie(&response, "ocd_session").expect("session cookie")
+    let response = support::login_response(state).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    support::session_cookie(&response)
 }
 
 async fn state() -> AppState {
