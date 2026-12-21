@@ -17,7 +17,7 @@ fix); the named-flake commits below fix the test cause directly.
 |---|---|---|
 | Production (test seams and inline test modules, 7 files) | 10 576 | 10 671 (+95) |
 | Tests (54 changed files) | 29 824 | 29 907 (+83) |
-| Docs (2 changed files) | 3 648 | 3 856 (+208) |
+| Docs (2 changed files) | — | this file + roadmap tick |
 
 Production covers the changed `server/crates/*/src/*.rs` files
 (`backtest.rs`, `stats.rs`, `archive.rs`, `experiments.rs`,
@@ -44,6 +44,7 @@ Commits:
 | `09a7970` | frontend sleeps to deterministic fences; tighten weak assertions |
 | `933156b` | `refactor: sweep batch J` — share the Binance test `FakeSocket` |
 | `4bc4121` | gate follow-up: name the backtest tuple types for clippy; move the `node:fs` type directive for tsc |
+| `12fb7cf` | gate follow-up: assert the query-timeout message text exactly instead of looking for `50` |
 
 Cleanup commit `933156b refactor: sweep batch J`:
 
