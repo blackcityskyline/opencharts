@@ -42,8 +42,12 @@ fn run<F: Future>(future: F) -> F::Output {
 /// argv is unchanged, the box binary really runs.
 fn fake_ssh(root: &Path) -> PathBuf {
     let path = root.join("ssh");
-    fs::write(&path, "#!/bin/sh\nshift\nexec sh -c \"$*\"\n").expect("script");
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("mode");
+    // Write, seal and only then rename into the executable name, so no fork
+    // can inherit a writable descriptor to a path another thread execs.
+    let staging = root.join("ssh.staging");
+    fs::write(&staging, "#!/bin/sh\nshift\nexec sh -c \"$*\"\n").expect("script");
+    fs::set_permissions(&staging, fs::Permissions::from_mode(0o755)).expect("mode");
+    fs::rename(&staging, &path).expect("install ssh");
     path
 }
 

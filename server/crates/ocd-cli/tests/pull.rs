@@ -39,8 +39,13 @@ fn hash(bytes: &[u8]) -> String {
 }
 
 fn script(path: &Path, body: &str) {
-    fs::write(path, body).expect("script");
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("mode");
+    // Prepare the executable out of place and rename it into position: the
+    // final path never has a writable descriptor that a concurrent fork could
+    // inherit, so `exec` cannot answer ETXTBSY.
+    let staging = path.with_extension("staging");
+    fs::write(&staging, body).expect("script");
+    fs::set_permissions(&staging, fs::Permissions::from_mode(0o755)).expect("mode");
+    fs::rename(&staging, path).expect("install script");
 }
 
 /// A fake ssh that ignores the host and runs the remote command locally, and a
