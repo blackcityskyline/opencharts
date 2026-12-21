@@ -13,7 +13,7 @@
  * so the numbers are comparable. A tool failure is a failure, never a pass.
  */
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -52,8 +52,8 @@ function skipped(rel) {
   );
 }
 
-/** Code files under `root`, build output excluded by path, not by basename at every depth. */
-function codeFiles(root, dir = root) {
+/** Fallback for a non-git directory: walk code files, build output excluded by path. */
+function walkCodeFiles(root, dir = root) {
   let entries;
   try {
     entries = readdirSync(dir, { withFileTypes: true });
@@ -65,7 +65,7 @@ function codeFiles(root, dir = root) {
     const path = join(dir, entry.name);
     const rel = relative(root, path).split(sep).join("/");
     if (entry.isDirectory()) {
-      if (!skipped(rel)) found.push(...codeFiles(root, path));
+      if (!skipped(rel)) found.push(...walkCodeFiles(root, path));
     } else if (
       entry.isFile() &&
       CODE_EXTENSIONS.some((suffix) => entry.name.endsWith(suffix))
@@ -74,6 +74,29 @@ function codeFiles(root, dir = root) {
     }
   }
   return found;
+}
+
+/**
+ * Source files in `root`: tracked plus untracked non-ignored files from git,
+ * so ignored build output and local tool directories do not drift the budget.
+ * Non-git roots (tests, exports) fall back to the path walk.
+ */
+function codeFiles(root) {
+  const listed = spawnSync(
+    "git",
+    ["-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+    { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+  );
+  if (!listed.error && listed.status === 0) {
+    return listed.stdout
+      .split("\0")
+      .filter(Boolean)
+      .filter((rel) => CODE_EXTENSIONS.some((suffix) => rel.endsWith(suffix)))
+      .map((rel) => ({ path: join(root, rel), rel }))
+      .filter(({ path }) => existsSync(path))
+      .sort((a, b) => a.rel.localeCompare(b.rel));
+  }
+  return walkCodeFiles(root);
 }
 
 /** Python `splitlines()` shape: a trailing newline does not add an empty line. */
@@ -85,10 +108,10 @@ function splitLines(text) {
 }
 
 /**
- * Production and test lines over all code files in the repository: Rust files
- * under `tests/` or from the first inline `#[cfg(test)]` are tests; JS/TS
- * files under `__tests__`, named `.test.`/`.spec.` or under `e2e/` are tests.
- * Only top-level build output and `server/target` are skipped.
+ * Production and test lines over all source code files in the repository:
+ * Rust files under `tests/` or from the first inline `#[cfg(test)]` are tests;
+ * JS/TS files under `__tests__`, named `.test.`/`.spec.` or under `e2e/` are
+ * tests. Ignored files and top-level build output are excluded.
  */
 export function countLines(root = ".") {
   let production = 0;

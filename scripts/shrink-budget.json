@@ -16,8 +16,8 @@
     "machete_unused_dependencies": 0
   },
   "ceiling": {
-    "production_lines": 126608,
-    "test_lines": 87016,
+    "production_lines": 126537,
+    "test_lines": 87034,
     "jscpd_production_clones": 17,
     "jscpd_production_duplicated_lines": 282,
     "jscpd_all_clones": 18,
@@ -30,5 +30,5 @@
     "knip_duplicate_dependencies": 1,
     "machete_unused_dependencies": 0
   },
-  "note": "Baseline is the 70.1 report (Rust server plus TS src). After the 70.14 reviewer found that countLines ignored examples/, scripts/ and .js/.mjs, the ratchet counts every production code file under the repository (rs, ts, tsx, js, jsx, mjs, cjs, mts, cts) and jscpd also scans javascript; ceiling is the current tree after 70.30-70.32 plus the 70.14 files. Lower by hand after a sweep; never raise without a line in the commit saying why. Baseline's 175 'files it cannot reach' is knip_issue_files; current knip_unused_files is 22."
+  "note": "Baseline is the 70.1 report (Rust server plus TS src). After the 70.14 reviewer found that countLines ignored examples/, scripts/ and .js/.mjs, the ratchet counts every production code file under the repository (rs, ts, tsx, js, jsx, mjs, cjs, mts, cts), excluding git-ignored files and local tool dirs; jscpd also scans javascript; ceiling is the current tree after 70.30-70.32 plus the 70.14 files and fixes. Lower by hand after a sweep; never raise without a line in the commit saying why. Baseline's 175 'files it cannot reach' is knip_issue_files; current knip_unused_files is 22."
 }
