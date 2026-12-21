@@ -1,30 +1,37 @@
 #!/usr/bin/env node
 /**
- * docs/ROADMAP.md -> 70.14. The shrink ratchet.
+ * docs/ROADMAP.md -> 70.14/70.33. The shrink ratchet.
  *
- * `scripts/shrink-budget.json` holds the 70.1 baseline and the ceiling this
- * tree must stay under: production and test lines, duplicate blocks from
- * jscpd, unused JS exports and types from knip, and unused Rust dependencies
- * from cargo-machete. CI fails when any number is above its ceiling. Lower
+ * `scripts/shrink-budget.json` holds the 70.1 baseline and the quality ceiling
+ * this tree must stay under: duplicate blocks from jscpd, unused JS exports,
+ * types, issue files and dependencies from knip, and unused Rust dependencies
+ * from cargo-machete. CI fails when any of those grows past its ceiling. Lower
  * the ceiling by hand after a sweep; raising it needs a line in the commit
- * saying why.
+ * saying why. Production and test line counts are printed with deltas to the
+ * baseline and the previous run, but are never gated.
  *
  * The tools are the same versions and flags as docs/spikes/shrink-baseline.md,
  * so the numbers are comparable. A tool failure is a failure, never a pass.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const BUDGET = join(ROOT, "scripts", "shrink-budget.json");
+const LAST_RUN = join(ROOT, ".shrink-last.json");
 
-/** Every metric the ratchet must measure; deleting one from the budget cannot turn it off. */
+/** Every hard quality metric the ratchet must measure; deleting one from the budget cannot turn it off. */
 export const METRIC_KEYS = [
-  "production_lines",
-  "test_lines",
   "jscpd_production_clones",
   "jscpd_production_duplicated_lines",
   "jscpd_all_clones",
@@ -290,7 +297,56 @@ export function collect(root = ".") {
   };
 }
 
-/** Compare actual metrics against the budget ceiling; every key is required in both. */
+/** Signed delta against a reference count, or n/a when the reference is absent. */
+function delta(actual, reference) {
+  if (!Number.isInteger(reference)) return "n/a";
+  const difference = actual - reference;
+  return `${difference >= 0 ? "+" : ""}${difference}`;
+}
+
+/** Report-only production and test lines against the baseline and previous run. */
+export function lineReport(actual, baseline, previous) {
+  const part = (key) => {
+    const value = actual[key];
+    return (
+      `${key} ${value} (${delta(value, baseline?.[key])} vs baseline ${baseline?.[key] ?? "n/a"}, ` +
+      `${delta(value, previous?.[key])} vs previous ${previous?.[key] ?? "n/a"})`
+    );
+  };
+  return `check-shrink: ${part("production_lines")}; ${part("test_lines")} (report only)`;
+}
+
+function readPreviousRun() {
+  try {
+    const previous = JSON.parse(readFileSync(LAST_RUN, "utf8"));
+    if (
+      Number.isInteger(previous?.production_lines) &&
+      Number.isInteger(previous?.test_lines)
+    ) {
+      return previous;
+    }
+  } catch {
+    // No previous local run yet, or the cache is unreadable: report n/a.
+  }
+  return null;
+}
+
+function writePreviousRun(actual) {
+  try {
+    writeFileSync(
+      LAST_RUN,
+      `${JSON.stringify(
+        { production_lines: actual.production_lines, test_lines: actual.test_lines },
+        null,
+        2,
+      )}\n`,
+    );
+  } catch {
+    // A read-only checkout still gets the report, just without a saved last run.
+  }
+}
+
+/** Compare actual quality metrics against the budget ceiling; every hard key is required in both. */
 export function compare(actual, ceiling) {
   const issues = [];
   for (const key of METRIC_KEYS) {
@@ -322,16 +378,18 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     if (!budget.ceiling || typeof budget.ceiling !== "object") {
       throw new Error(`${BUDGET} has no ceiling object`);
     }
+    const previous = readPreviousRun();
     const actual = collect(ROOT);
+    console.log(lineReport(actual, budget.baseline, previous));
+    writePreviousRun(actual);
     const issues = compare(actual, budget.ceiling);
     if (issues.length > 0) {
       for (const issue of issues) console.error(`check-shrink: ${issue}`);
-      console.error("check-shrink: lower the code, not the budget (or say why in the commit)");
+      console.error("check-shrink: quality metrics over budget; lower the code, not the budget");
       process.exit(1);
     }
     console.log(
-      `check-shrink: production ${actual.production_lines} lines, ` +
-        `tests ${actual.test_lines}, duplicates ${actual.jscpd_production_duplicated_lines} production / ` +
+      `check-shrink: duplicates ${actual.jscpd_production_duplicated_lines} production / ` +
         `${actual.jscpd_all_duplicated_lines} with tests, ` +
         `knip ${actual.knip_exports} exports / ${actual.knip_types} types, ` +
         `machete ${actual.machete_unused_dependencies} unused dependencies — all within budget`,

@@ -17,6 +17,7 @@ import {
   countLines,
   jscpdMetrics,
   knipMetrics,
+  lineReport,
   macheteMetrics,
 } from "../../scripts/check-shrink.mjs";
 
@@ -126,6 +127,25 @@ describe("shrink ratchet (70.14/70.33)", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it("reports line counts with baseline and previous-run deltas", () => {
+    expect(
+      lineReport(
+        { production_lines: 150, test_lines: 60 },
+        { production_lines: 110, test_lines: 70 },
+        { production_lines: 100, test_lines: 60 },
+      ),
+    ).toBe(
+      "check-shrink: production_lines 150 (+40 vs baseline 110, +50 vs previous 100); " +
+        "test_lines 60 (-10 vs baseline 70, +0 vs previous 60) (report only)",
+    );
+    expect(
+      lineReport({ production_lines: 150, test_lines: 60 }, { production_lines: 110 }, null),
+    ).toBe(
+      "check-shrink: production_lines 150 (+40 vs baseline 110, n/a vs previous n/a); " +
+        "test_lines 60 (n/a vs baseline n/a, n/a vs previous n/a) (report only)",
+    );
   });
 
   it("counts knip issue files, unused files, exports, types and dependencies", () => {

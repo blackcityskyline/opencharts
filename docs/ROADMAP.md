@@ -3539,7 +3539,7 @@ This section measures it, changes the rules, then reviews the written code modul
   OpenAPI output of a fixed request is byte-identical before and after (a golden test), and no route changes access class.
   Reviewer on the access classes. — `refactor(ocd): route table as data`
 
-- [ ] **70.33** The ratchet must not fail every feature step (planner's review of 70.14, 2026-12-22). 70.14 asked for a ratchet on
+- [x] **70.33** The ratchet must not fail every feature step (planner's review of 70.14, 2026-12-22). 70.14 asked for a ratchet on
   unused exports, duplicate blocks and unused dependencies; `scripts/shrink-budget.json` also holds `production_lines` and
   `test_lines` ceilings set at the current tree, so any step that adds a feature goes red until the ceiling is raised by hand,
   and a ceiling raised on every step stops meaning anything. Keep the hard ceilings for jscpd clones and duplicated lines, knip

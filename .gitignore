@@ -11,6 +11,7 @@ dist
 coverage
 playwright-report
 test-results
+.shrink-last.json
 dist-lib
 *.tgz
 
