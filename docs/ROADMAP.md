@@ -3360,7 +3360,7 @@ This section measures it, changes the rules, then reviews the written code modul
 - [x] **70.11** Sweep batch H, frontend shell: `src/terminal/`, `src/pages/` outside trading, `src/services/`, settings, account,
   hotkeys, panels, `src/ocd/`. By 70.3.
 - [x] **70.12** Sweep batch I, SDK and tooling: `src/sdk/`, `scripts/`, `server/fixtures/`, CI files, `deploy/`. By 70.3.
-- [ ] **70.13** Sweep batch J, the tests themselves: tests that cannot fail (assert on a value the test itself set), duplicated
+- [x] **70.13** Sweep batch J, the tests themselves: tests that cannot fail (assert on a value the test itself set), duplicated
   fixtures, snapshot noise, tests of removed behaviour, flaky tests named in reports (`backtest::tests::a_recorded_run_reruns`,
   `a_cancel_lands`, `stats::tests::the_budget_answers_503`, `ocd-cli pull` ETXTBSY): fix the cause, not the retry. By 70.3.
 - [ ] **70.14** Ratchet in CI: the baseline numbers of 70.1 are written to `scripts/shrink-budget.json`; CI fails when the count of
