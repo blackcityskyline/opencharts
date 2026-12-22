@@ -25,10 +25,7 @@ import { findIndicator } from "../../lib/indicator-plugins/registry.ts";
 import {
   SDK_SCRIPT_ID,
   SDK_SCRIPT_PLUGIN,
-  builtinScriptId,
-  scriptAppliedSource,
-  scriptAppliedVersion,
-  scriptExists,
+  scriptInstanceSource,
   scriptSignature,
   subscribeScripts,
 } from "../../lib/indicator-plugins/sdk-scripts.ts";
@@ -111,38 +108,13 @@ function rootOf(instances: IndicatorInstance[], instance: IndicatorInstance): In
   return rootInstance(instances, instance);
 }
 
-function scriptIdFor(
-  instance: IndicatorInstance,
-  plugin: IndicatorPlugin | undefined,
-): string | undefined {
-  if (instance.type === SDK_SCRIPT_ID) return instance.uid;
-  return plugin ? builtinScriptId(plugin.id) : undefined;
-}
-
 /**
  * Charts and alerts run the applied version. A built-in with a stored record
  * but no applied pointer keeps its native seed; legacy `(candles) => ...`
  * instance sources from old templates are never sent to the SDK sandbox.
  */
-function sourceFor(
-  instance: IndicatorInstance,
-  plugin: IndicatorPlugin | undefined,
-): string | undefined {
-  const id = scriptIdFor(instance, plugin);
-  if (id) {
-    const applied = scriptAppliedSource(id);
-    if (applied !== undefined) return applied;
-    if (instance.type !== SDK_SCRIPT_ID) {
-      if (scriptExists(id)) return undefined;
-      if (instance.source !== undefined && !/\bindicator\s*\(/.test(instance.source)) {
-        return undefined;
-      }
-    } else if (scriptAppliedVersion(id) !== null) {
-      // A dangling applied pointer fails closed rather than running instance.source.
-      return undefined;
-    }
-  }
-  return instance.source;
+function sourceFor(instance: IndicatorInstance): string | undefined {
+  return scriptInstanceSource(instance);
 }
 
 /**
@@ -157,8 +129,7 @@ function structureKey(instances: IndicatorInstance[], timeframe: Timeframe): str
     instances
       .filter(
         (instance) =>
-          instance.type === SDK_SCRIPT_ID ||
-          sourceFor(instance, findIndicator(instance.type)),
+          instance.type === SDK_SCRIPT_ID || sourceFor(instance),
       )
       .map((instance) => `${instance.uid}=${scriptSignature(instance.uid)}`)
       .join(",") +
@@ -173,7 +144,7 @@ function structureKey(instances: IndicatorInstance[], timeframe: Timeframe): str
           i.parentUid ?? "",
           i.pinScale ?? "",
           i.intervals ? `${i.intervals.mode}@${i.intervals.base}` : "",
-          sourceFor(i, findIndicator(i.type)) ?? "",
+          sourceFor(i) ?? "",
           JSON.stringify(i.params),
           JSON.stringify(i.style ?? null),
         ].join(":"),
@@ -211,6 +182,7 @@ function addSpecSeries(
   const lineStyle = look.lineStyle ?? spec.lineStyle;
   const style = lineStyle ? LINE_STYLES[lineStyle] : LineStyle.Solid;
   const color = look.color ?? spec.color;
+  const visibleOption = look.visible === undefined ? {} : { visible: look.visible };
   if (spec.kind === "histogram") {
     const series = chart.addSeries(
       HistogramSeries,
@@ -218,6 +190,7 @@ function addSpecSeries(
         priceScaleId: scaleId,
         lastValueVisible: false,
         priceLineVisible: false,
+        ...visibleOption,
       },
       paneIndex,
     );
@@ -240,6 +213,7 @@ function addSpecSeries(
       lastValueVisible: false,
       priceLineVisible: false,
       priceLineStyle: style,
+      ...visibleOption,
     },
     paneIndex,
   );
@@ -361,10 +335,11 @@ export function useIndicators(
 
   const colors = isDark ? CHART_COLORS.dark : CHART_COLORS.light;
   const ctx: IndicatorContext = { isDark, colors: { up: colors.up, down: colors.down } };
-  const callCtx = (instance: IndicatorInstance, plugin: IndicatorPlugin): IndicatorContext => ({
+  const callCtx = (instance: IndicatorInstance): IndicatorContext => ({
     ...ctx,
     uid: instance.uid,
-    source: sourceFor(instance, plugin),
+    source: sourceFor(instance),
+    objects: instance.objects,
   });
   const key = structureKey(instances, timeframe);
   // Every finished script run re-renders, so the data effect pushes its plots.
@@ -453,8 +428,12 @@ export function useIndicators(
       }
       const paneIndex = group.pane?.paneIndex() ?? 0;
 
-      const source = sourceFor(instance, plugin);
-      const output = computeFor(instance, plugin, source)(candles, instance.params, callCtx(instance, plugin));
+      const source = sourceFor(instance);
+      const output = computeFor(instance, plugin, source)(
+          candles,
+          instance.params as Record<string, number>,
+          callCtx(instance),
+        );
       const series: RenderedSeries[] = (output.series ?? []).map((spec) => {
         // A pane of its own uses that pane's right scale, so the library's
         // value-axis drag (price zoom) works there exactly as on the candles.
@@ -617,8 +596,12 @@ export function useIndicators(
       const plugin = findIndicator(instance.type);
       if (!rendered || !plugin) continue;
 
-      const source = sourceFor(instance, plugin);
-      const output = computeFor(instance, plugin, source)(candles, instance.params, callCtx(instance, plugin));
+      const source = sourceFor(instance);
+      const output = computeFor(instance, plugin, source)(
+        candles,
+        instance.params as Record<string, number>,
+        callCtx(instance),
+      );
       const specs = output.series ?? [];
       const anchor = rendered.series[0];
 

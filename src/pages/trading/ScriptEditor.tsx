@@ -27,6 +27,7 @@ import {
 } from "@codemirror/view";
 import { useEffect, useRef } from "react";
 import type { ScriptError } from "../../sdk/runtime.ts";
+import { TOKENS } from "../../styles/tokens.ts";
 
 /**
  * The script editor (`docs/ROADMAP.md` 73.3).
@@ -192,7 +193,7 @@ const editorTheme = EditorView.theme({
   ".cm-activeLineGutter": { backgroundColor: "transparent" },
   ".cm-error-line": { backgroundColor: "rgba(239, 68, 68, 0.16)" },
   ".cm-error-widget": {
-    color: "#fca5a5",
+    color: TOKENS.errorText,
     padding: "2px 8px 4px 6px",
     fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
     fontSize: "11px",

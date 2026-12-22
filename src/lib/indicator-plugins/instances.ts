@@ -3,9 +3,12 @@ import { findIndicator } from "./registry.ts";
 import {
   defaultsFor,
   type AlertCondition,
+  type DrawingOverride,
   type IndicatorAlert,
   type IndicatorInstance,
   type IntervalMode,
+  type ObjectOverrides,
+  type ParamValue,
   type PinScale,
 } from "./types.ts";
 
@@ -69,14 +72,41 @@ function sanitizeAlerts(raw: unknown): IndicatorAlert[] | undefined {
   return alerts.length > 0 ? alerts : undefined;
 }
 
+function sanitizeStyle(raw: unknown): Record<string, string | number> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const style: Record<string, string | number> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof value === "string" || (typeof value === "number" && Number.isFinite(value))) {
+      style[key] = value;
+    }
+  }
+  return Object.keys(style).length > 0 ? style : undefined;
+}
+
+function sanitizeObjects(raw: unknown): ObjectOverrides | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const objects: ObjectOverrides = {};
+  for (const [id, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!id || !value || typeof value !== "object" || Array.isArray(value)) continue;
+    const entry = value as Record<string, unknown>;
+    const override: DrawingOverride = {};
+    if (typeof entry.color === "string") override.color = entry.color;
+    if (typeof entry.hidden === "boolean") override.hidden = entry.hidden;
+    if (override.color !== undefined || override.hidden !== undefined) objects[id] = override;
+  }
+  return Object.keys(objects).length > 0 ? objects : undefined;
+}
+
 export function sanitizeInstance(raw: unknown): IndicatorInstance | null {
   if (typeof raw === "string") raw = { type: raw };
   if (!raw || typeof raw !== "object") return null;
-  const { uid: savedUid, type, params: saved, pane, visible, parentUid, source, intervals, pinScale, alerts: rawAlerts } =
+  const { uid: savedUid, type, params: saved, style: rawStyle, objects: rawObjects, pane, visible, parentUid, source, intervals, pinScale, alerts: rawAlerts } =
     raw as {
       uid?: unknown;
       type?: unknown;
       params?: unknown;
+      style?: unknown;
+      objects?: unknown;
       pane?: unknown;
       visible?: unknown;
       parentUid?: unknown;
@@ -88,13 +118,31 @@ export function sanitizeInstance(raw: unknown): IndicatorInstance | null {
   if (typeof type !== "string") return null;
   const plugin = findIndicator(type);
   if (!plugin) return null;
-  const params = defaultsFor(plugin);
+  const params: Record<string, ParamValue> = defaultsFor(plugin);
   if (saved && typeof saved === "object") {
-    for (const spec of plugin.params) {
-      const value = (saved as Record<string, unknown>)[spec.key];
-      if (typeof value === "number" && Number.isFinite(value)) params[spec.key] = value;
+    const record = saved as Record<string, unknown>;
+    if (plugin.id === "SDK_SCRIPT") {
+      // Script inputs are declared by the source and discovered by the
+      // sandbox; keep every primitive value until the next run validates it.
+      for (const [key, value] of Object.entries(record)) {
+        if (typeof value === "boolean" || typeof value === "string") params[key] = value;
+        else if (typeof value === "number" && Number.isFinite(value)) params[key] = value;
+      }
+    } else {
+      for (const spec of plugin.params) {
+        const value = record[spec.key];
+        if (spec.kind === "color" || spec.kind === "string" || spec.kind === "source" || spec.kind === "timeframe") {
+          if (typeof value === "string") params[spec.key] = value;
+        } else if (typeof value === "number" && Number.isFinite(value)) {
+          params[spec.key] = value;
+        } else if (spec.kind === "boolean" && typeof value === "boolean") {
+          params[spec.key] = value;
+        }
+      }
     }
   }
+  const style = sanitizeStyle(rawStyle);
+  const objects = sanitizeObjects(rawObjects);
   const side = paneSide(plugin, pane);
   const intervalMode =
     intervals && typeof intervals === "object"
@@ -114,6 +162,8 @@ export function sanitizeInstance(raw: unknown): IndicatorInstance | null {
     uid: typeof savedUid === "string" && savedUid ? savedUid : uid(),
     type: plugin.id,
     params,
+    ...(style ? { style } : {}),
+    ...(objects ? { objects } : {}),
     ...(side ? { pane: side } : {}),
     ...(visible === false ? { visible: false } : {}),
     ...(typeof parentUid === "string" && parentUid ? { parentUid } : {}),
@@ -175,7 +225,7 @@ export function rootInstance(
 export function updateInstanceParams(
   list: IndicatorInstance[],
   uid: string,
-  patch: Record<string, number>,
+  patch: Record<string, ParamValue>,
 ): IndicatorInstance[] {
   return list.map((i) => (i.uid === uid ? { ...i, params: { ...i.params, ...patch } } : i));
 }
@@ -220,6 +270,14 @@ export function duplicateInstance(
     ...original,
     uid: uid(),
     params: { ...original.params },
+    ...(original.style ? { style: { ...original.style } } : {}),
+    ...(original.objects
+      ? {
+          objects: Object.fromEntries(
+            Object.entries(original.objects).map(([id, override]) => [id, { ...override }]),
+          ),
+        }
+      : {}),
     alerts: undefined,
   };
   return [...list.slice(0, index + 1), copy, ...list.slice(index + 1)];

@@ -40,7 +40,10 @@ import {
   restoreScriptVersion,
   runScript,
   saveScript,
+  scriptAllowedObjectIds,
+  scriptAllowedStyleKeys,
   scriptAppliedVersion,
+  scriptInstanceSource,
   scriptCandles,
   scriptError,
   scriptName,
@@ -879,8 +882,8 @@ export function IndicatorLegends({
 }: IndicatorLegendsProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const tops = usePaneTops(anchors, chartRef, rootRef);
-  // Script runs finish asynchronously; the chip is the only live bit here.
-  const [, setScriptsTick] = useState(0);
+  // Script runs finish asynchronously; the chip and override pruning use it.
+  const [scriptsTick, setScriptsTick] = useState(0);
   useEffect(() => subscribeScripts(() => setScriptsTick((n) => n + 1)), []);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [menuUid, setMenuUid] = useState<string | null>(null);
@@ -909,6 +912,36 @@ export function IndicatorLegends({
   const patch = (uidValue: string, value: Patch) => onUpdate?.(uidValue, value);
   const source = instances.find((i) => i.uid === sourceUid);
   const alert = instances.find((i) => i.uid === alertUid);
+
+  // A rerun can drop a plot or a drawing; its hand override must not linger.
+  useEffect(() => {
+    if (!onUpdate) return;
+    for (const instance of instances) {
+      if (!scriptInstanceSource(instance)) continue;
+      const nextPatch: Patch = {};
+      const allowedStyle = scriptAllowedStyleKeys(instance.uid);
+      if (allowedStyle && instance.style) {
+        const nextStyle = Object.fromEntries(
+          Object.entries(instance.style).filter(([key]) => allowedStyle.has(key)),
+        );
+        if (Object.keys(nextStyle).length !== Object.keys(instance.style).length) {
+          nextPatch.style = nextStyle;
+        }
+      }
+      const allowedObjects = scriptAllowedObjectIds(instance.uid);
+      if (allowedObjects && instance.objects) {
+        const nextObjects = Object.fromEntries(
+          Object.entries(instance.objects).filter(([id]) => allowedObjects.has(id)),
+        );
+        if (Object.keys(nextObjects).length !== Object.keys(instance.objects).length) {
+          nextPatch.objects = nextObjects;
+        }
+      }
+      if (nextPatch.style !== undefined || nextPatch.objects !== undefined) {
+        onUpdate(instance.uid, nextPatch);
+      }
+    }
+  }, [instances, scriptsTick, onUpdate]);
 
   const renderMenu = (instance: IndicatorInstance) => {
     const intervals = instance.intervals;

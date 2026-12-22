@@ -105,9 +105,11 @@ zone.remove();
 ```
 
 `line`: `time1 price1 time2 price2 color width lineStyle extendRight`.
-`label`: `time price text color position`. Limit: 500 objects per kind; the oldest
-are evicted first. Objects created or changed in a bar that is re-run are undone
-first.
+`label`: `time price text color position`. Every drawing accepts an explicit
+`id`; when omitted the runner assigns a deterministic id (`box-1`, `line-1`,
+`label-1`, …) so a hand hide/recolour override keyed by that id survives the
+next run. Limit: 500 objects per kind; the oldest are evicted first. Objects
+created or changed in a bar that are re-run are undone first.
 
 ### Higher timeframes
 
@@ -126,12 +128,18 @@ to `1d`; `1w`/`1M` come later.
 
 ## Declarations
 
-- `inputs`: `input.int(def, {min,max,step,label})`, `input.float(...)`,
-  `input.bool(def, {label})`, `input.string(def, {options:[…], label})`,
-  `input.color(def, {label})`, `input.timeframe(def, {label})`,
-  `input.source(def, {label})` (`"close" "open" "high" "low" "hl2" "hlc3" "ohlc4"`).
+- `inputs`: `input.int(def, {title|label, min, max, step, group})`,
+  `input.float(...)`, `input.bool(def, {title|label, group})`,
+  `input.string(def, {title|label, options:[…], group})`,
+  `input.color(def, {title|label, group})`, `input.timeframe(def, {title|label, group})`,
+  `input.source(def, {title|label, group})` (`"close" "open" "high" "low"
+  "hl2" "hlc3" "ohlc4" "volume"`). The settings form is rendered from the
+  script's declarations (including groups and bounds) and each instance stores
+  its own values.
 - `plots`: key → `{ title, kind: "line"|"histogram"|"columns", color, width,
-  lineStyle }`. Declared plots get a Style tab for free in the terminal.
+  lineStyle }`. Declared plots get a Style tab with colour, width and
+  visibility controls; overrides persist per instance and are pruned when a
+  rerun no longer emits that plot.
 - `alerts`: key → `{ title }`. `c.alert` with an undeclared key is an error.
 - `overlay: true` draws on the price pane, otherwise in its own pane below.
 
@@ -156,9 +164,11 @@ until the source or inputs change.
 interface ScriptResult {
   plots: Record<string, Array<[time: number, value: number, color?: string]>>;
   hlines: Level[]; markers: Marker[]; bg: Array<[time: number, color: string]>;
-  boxes: Box[]; lines: Line[]; labels: Label[];
+  boxes: Box[]; lines: Line[]; labels: Label[]; // each carries id
   alerts: AlertEvent[];     // only from live updates
   logs: string[]; error?: ScriptError;
+  plotDeclarations?: Record<string, PlotDeclaration>;
+  inputDeclarations?: Record<string, InputDeclaration>;
 }
 ```
 

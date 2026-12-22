@@ -31,7 +31,7 @@ export function withStyleValue(
 function read(
   style: IndicatorInstance["style"],
   key: string,
-  kind: "color" | "width" | "lineStyle",
+  kind: "color" | "width" | "lineStyle" | "visible",
 ): string | number | undefined {
   return style?.[`${key}:${kind}`];
 }
@@ -41,10 +41,12 @@ export function seriesLook(
   style: IndicatorInstance["style"],
   series: string,
 ): SeriesLook {
+  const visible = read(style, `series:${series}`, "visible");
   return {
     color: read(style, `series:${series}`, "color") as string | undefined,
     lineWidth: read(style, `series:${series}`, "width") as number | undefined,
     lineStyle: read(style, `series:${series}`, "lineStyle") as SeriesLook["lineStyle"],
+    ...(visible === undefined ? {} : { visible: Number(visible) !== 0 }),
   };
 }
 

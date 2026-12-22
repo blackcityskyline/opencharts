@@ -135,6 +135,7 @@ describe("fvg and fractals agree with a brute-force loop", () => {
     const expected = fvgOracle(bars);
     expect(result.boxes.map((box) => ({ ...box, color: undefined, borderColor: undefined }))).toEqual(
       expected.map((gap) => ({
+        id: expect.stringMatching(/^box-\d+$/),
         time1: gap.time1,
         price1: gap.price1,
         time2: gap.time2,

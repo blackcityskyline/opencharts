@@ -3,8 +3,9 @@ import {
   INDICATOR_REGISTRY,
   type IndicatorType,
 } from "../../lib/indicator-plugins/registry.ts";
-import type { IndicatorInstance, ParamSpec } from "../../lib/indicator-plugins/types.ts";
+import type { IndicatorInstance, ParamSpec, ParamValue } from "../../lib/indicator-plugins/types.ts";
 import { cn } from "../../lib/utils.ts";
+import { TOKENS } from "../../styles/tokens.ts";
 
 /**
  * The Indicators dropdown: add or remove a plugin, and edit the settings of
@@ -29,16 +30,19 @@ export function ParamInput({
   onChange,
 }: {
   spec: ParamSpec;
-  value: number;
-  onChange: (value: number) => void;
+  value: ParamValue;
+  onChange: (value: ParamValue) => void;
 }) {
   if (spec.kind === "boolean") {
+    const checked = typeof value === "boolean" ? value : value !== 0;
+    const booleanStored = typeof spec.default === "boolean";
     return (
       <label className="flex items-center gap-2 text-[11px] text-muted-foreground">
         <input
           type="checkbox"
-          checked={value !== 0}
-          onChange={(e) => onChange(e.target.checked ? 1 : 0)}
+          aria-label={spec.label}
+          checked={checked}
+          onChange={(e) => onChange(booleanStored ? e.target.checked : e.target.checked ? 1 : 0)}
           className="accent-primary"
         />
         {spec.label}
@@ -46,21 +50,58 @@ export function ParamInput({
     );
   }
 
-  if (spec.kind === "select") {
+  if (spec.kind === "select" || spec.kind === "source" || spec.kind === "timeframe") {
     return (
       <label className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
         {spec.label}
         <select
-          value={value}
-          onChange={(e) => onChange(Number(e.target.value))}
+          aria-label={spec.label}
+          value={String(value)}
+          onChange={(e) => {
+            const chosen = spec.options?.find((option) => String(option.value) === e.target.value);
+            if (chosen) onChange(chosen.value);
+            else if (spec.kind === "select") onChange(Number(e.target.value));
+          }}
           className="bg-secondary border border-border rounded px-1 py-0.5 text-[11px] text-foreground"
         >
           {(spec.options ?? []).map((o) => (
-            <option key={o.value} value={o.value}>
+            <option key={String(o.value)} value={String(o.value)}>
               {o.label}
             </option>
           ))}
         </select>
+      </label>
+    );
+  }
+
+  if (spec.kind === "color") {
+    const text = String(value);
+    const color = /^#[0-9a-f]{6}/i.test(text) ? text.slice(0, 7) : TOKENS.fallback;
+    return (
+      <label className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+        {spec.label}
+        <input
+          type="color"
+          aria-label={spec.label}
+          value={color}
+          onChange={(e) => onChange(e.target.value)}
+          className="h-5 w-7 cursor-pointer rounded border border-border bg-secondary p-0"
+        />
+      </label>
+    );
+  }
+
+  if (spec.kind === "string") {
+    return (
+      <label className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+        {spec.label}
+        <input
+          type="text"
+          aria-label={spec.label}
+          value={String(value ?? "")}
+          onChange={(e) => onChange(e.target.value)}
+          className="w-28 bg-secondary border border-border rounded px-1 py-0.5 text-[11px] text-foreground"
+        />
       </label>
     );
   }
@@ -70,7 +111,8 @@ export function ParamInput({
       {spec.label}
       <input
         type="number"
-        value={value}
+        aria-label={spec.label}
+        value={typeof value === "number" ? value : Number(value) || 0}
         min={spec.min}
         max={spec.max}
         step={spec.step ?? 1}
@@ -83,7 +125,6 @@ export function ParamInput({
     </label>
   );
 }
-
 export function IndicatorMenu({
   instances,
   onToggle,

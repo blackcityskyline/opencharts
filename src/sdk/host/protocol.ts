@@ -139,6 +139,7 @@ function isMarker(value: Record<string, unknown>): boolean {
 
 function isBox(value: Record<string, unknown>): boolean {
   return (
+    optionalString(value.id) &&
     finite(value.time1) &&
     finite(value.price1) &&
     finite(value.time2) &&
@@ -152,6 +153,7 @@ function isBox(value: Record<string, unknown>): boolean {
 
 function isLine(value: Record<string, unknown>): boolean {
   return (
+    optionalString(value.id) &&
     finite(value.time1) &&
     finite(value.price1) &&
     finite(value.time2) &&
@@ -165,6 +167,7 @@ function isLine(value: Record<string, unknown>): boolean {
 
 function isLabel(value: Record<string, unknown>): boolean {
   return (
+    optionalString(value.id) &&
     finite(value.time) &&
     finite(value.price) &&
     typeof value.text === "string" &&
@@ -194,6 +197,35 @@ function backgrounds(value: unknown): boolean {
         typeof entry[1] === "string",
     )
   );
+}
+
+function isInputDeclaration(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  if (!["int", "float", "bool", "string", "color", "timeframe", "source"].includes(String(value.kind))) {
+    return false;
+  }
+  const def = value.def;
+  if (!(typeof def === "string" || typeof def === "boolean" || finite(def))) return false;
+  if (!isRecord(value.opts)) return false;
+  const opts = value.opts;
+  if (!optionalFinite(opts.min) || !optionalFinite(opts.max) || !optionalFinite(opts.step)) return false;
+  if (
+    !optionalString(opts.label) ||
+    !optionalString(opts.title) ||
+    !optionalString(opts.group)
+  ) {
+    return false;
+  }
+  if (opts.options !== undefined) {
+    if (
+      !Array.isArray(opts.options) ||
+      opts.options.length > 64 ||
+      !opts.options.every((item) => typeof item === "string" && item.length <= 200)
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function isPlotDeclaration(value: unknown): boolean {
@@ -228,6 +260,15 @@ export function isScriptResult(value: unknown): value is ScriptResult {
       !isRecord(value.plotDeclarations) ||
       Object.keys(value.plotDeclarations).length > MAX_PLOTS ||
       !Object.values(value.plotDeclarations).every(isPlotDeclaration)
+    ) {
+      return false;
+    }
+  }
+  if (value.inputDeclarations !== undefined) {
+    if (
+      !isRecord(value.inputDeclarations) ||
+      Object.keys(value.inputDeclarations).length > 64 ||
+      !Object.values(value.inputDeclarations).every(isInputDeclaration)
     ) {
       return false;
     }

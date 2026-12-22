@@ -74,6 +74,7 @@ export const PRIMITIVES = {
   // Snapshot canvas behind a copied chart image.
   snapshotBackground: "#131722",
   snapshotText: "#b2b5be",
+  errorText: "#fca5a5",
   fallback: "#888888",
 } as const;
 
@@ -107,4 +108,5 @@ export const TOKENS = {
   drawingSurface: PRIMITIVES.popup,
   snapshotBackground: PRIMITIVES.snapshotBackground,
   snapshotText: PRIMITIVES.snapshotText,
+  errorText: PRIMITIVES.errorText,
 } as const;

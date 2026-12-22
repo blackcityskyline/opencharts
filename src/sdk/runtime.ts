@@ -53,6 +53,7 @@ export interface Marker {
 }
 
 export interface Box {
+  id?: string;
   time1: number;
   price1: number;
   time2: number;
@@ -64,6 +65,7 @@ export interface Box {
 }
 
 export interface LineShape {
+  id?: string;
   time1: number;
   price1: number;
   time2: number;
@@ -75,6 +77,7 @@ export interface LineShape {
 }
 
 export interface LabelShape {
+  id?: string;
   time: number;
   price: number;
   text: string;
@@ -103,6 +106,8 @@ export interface ScriptResult {
   plots: Record<string, PlotPoint[]>;
   /** Declared plot metadata (`kind`, `color`, `width`, `lineStyle`). */
   plotDeclarations?: Record<string, PlotDeclaration>;
+  /** Declared inputs, so the host can render the script's settings form. */
+  inputDeclarations?: Record<string, InputDeclaration>;
   hlines: HLine[];
   markers: Marker[];
   bg: Array<[number, string]>;
@@ -140,6 +145,8 @@ export interface InputOptions {
   max?: number;
   step?: number;
   label?: string;
+  title?: string;
+  group?: string;
   options?: string[];
 }
 
@@ -569,6 +576,7 @@ export class Runner {
   private boxes: Box[] = [];
   private lines: LineShape[] = [];
   private labels: LabelShape[] = [];
+  private readonly drawingSeq = { box: 0, line: 0, label: 0 };
   private backgrounds = new Map<number, string>();
   private warnings: string[] = [];
   private frameUndo: Array<() => void> = [];
@@ -701,6 +709,9 @@ export class Runner {
     this.boxes = [];
     this.lines = [];
     this.labels = [];
+    this.drawingSeq.box = 0;
+    this.drawingSeq.line = 0;
+    this.drawingSeq.label = 0;
     this.backgrounds.clear();
     this.warnings = [];
     this.frameUndo = [];
@@ -799,6 +810,14 @@ export class Runner {
       const index = list.indexOf(item);
       if (index >= 0) list.splice(index, 1);
     });
+  }
+
+  private nextDrawingId(kind: "box" | "line" | "label"): string {
+    const seq = ++this.drawingSeq[kind];
+    this.frameUndo.push(() => {
+      this.drawingSeq[kind] = seq - 1;
+    });
+    return `${kind}-${seq}`;
   }
 
   private drawing<T extends object>(
@@ -947,15 +966,18 @@ export class Runner {
       draw: {
         box: (opts: Box): DrawingHandle<Box> => {
           this.check(1);
-          return this.drawing(this.boxes, { ...opts }, 500, "boxes");
+          const id = typeof opts.id === "string" && opts.id ? opts.id : this.nextDrawingId("box");
+          return this.drawing(this.boxes, { ...opts, id }, 500, "boxes");
         },
         line: (opts: LineShape): DrawingHandle<LineShape> => {
           this.check(1);
-          return this.drawing(this.lines, { ...opts }, 500, "lines");
+          const id = typeof opts.id === "string" && opts.id ? opts.id : this.nextDrawingId("line");
+          return this.drawing(this.lines, { ...opts, id }, 500, "lines");
         },
         label: (opts: LabelShape): DrawingHandle<LabelShape> => {
           this.check(1);
-          return this.drawing(this.labels, { ...opts }, 500, "labels");
+          const id = typeof opts.id === "string" && opts.id ? opts.id : this.nextDrawingId("label");
+          return this.drawing(this.labels, { ...opts, id }, 500, "labels");
         },
       },
       alert: (key: string, message?: string, opts?: { freq?: AlertFrequency }): void => {
@@ -1011,6 +1033,35 @@ export class Runner {
     this.failed = true;
   }
 
+  private inputDeclarations(): Record<string, InputDeclaration> {
+    const out: Record<string, InputDeclaration> = {};
+    for (const [key, declaration] of Object.entries(this.script.inputs ?? {})) {
+      if (!isRecord(declaration)) continue;
+      const kinds = ["int", "float", "bool", "string", "color", "timeframe", "source"] as const;
+      if (!kinds.includes(declaration.kind as (typeof kinds)[number])) continue;
+      const def = declaration.def;
+      if (typeof def !== "number" && typeof def !== "boolean" && typeof def !== "string") continue;
+      if (typeof def === "number" && !Number.isFinite(def)) continue;
+      const raw = isRecord(declaration.opts) ? declaration.opts : {};
+      const opts: InputOptions = {};
+      if (typeof raw.min === "number" && Number.isFinite(raw.min)) opts.min = raw.min;
+      if (typeof raw.max === "number" && Number.isFinite(raw.max)) opts.max = raw.max;
+      if (typeof raw.step === "number" && Number.isFinite(raw.step)) opts.step = raw.step;
+      if (typeof raw.label === "string") opts.label = raw.label;
+      if (typeof raw.title === "string") opts.title = raw.title;
+      if (typeof raw.group === "string") opts.group = raw.group;
+      if (Array.isArray(raw.options) && raw.options.every((item) => typeof item === "string")) {
+        opts.options = [...raw.options];
+      }
+      out[key] = {
+        kind: declaration.kind as InputDeclaration["kind"],
+        def,
+        opts,
+      };
+    }
+    return out;
+  }
+
   private plotDeclarations(): Record<string, PlotDeclaration> {
     const out: Record<string, PlotDeclaration> = {};
     for (const [key, plot] of Object.entries(this.script.plots ?? {})) {
@@ -1042,6 +1093,7 @@ export class Runner {
       ok: this.error === undefined,
       plots,
       plotDeclarations: this.plotDeclarations(),
+      inputDeclarations: this.inputDeclarations(),
       hlines: [...this.hlines],
       markers: [...this.markers],
       bg: [...this.backgrounds.entries()],

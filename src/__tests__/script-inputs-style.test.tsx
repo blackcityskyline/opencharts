@@ -208,7 +208,10 @@ describe("73.4 scripts: inputs, style and stable objects", () => {
     expect(first.created[0]!.options.visible).toBe(false);
 
     // A new candle reruns the script; the override stays on the rebuilt series.
-    const extended = [...bars, { ...bars.at(-1)!, time: (bars.at(-1)!.time as number) + 300 }];
+    const extended: CandlestickData<Time>[] = [
+      ...bars,
+      { ...bars.at(-1)!, time: ((bars.at(-1)!.time as number) + 300) as Time },
+    ];
     first.rerender({ active: [instance], data: extended });
     await waitFor(() => {
       const calls = first.created.at(-1)!.setData.mock.calls;

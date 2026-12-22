@@ -1,6 +1,14 @@
 import type { ScriptHost } from "../../sdk/host/client";
 import type { RunOptions } from "../../sdk/host/protocol";
-import type { Candle, PlotDeclaration, ScriptError, ScriptResult } from "../../sdk/runtime";
+import {
+  TIMEFRAME_MS,
+  type Candle,
+  type InputDeclaration,
+  type PlotDeclaration,
+  type ScriptError,
+  type ScriptInputValue,
+  type ScriptResult,
+} from "../../sdk/runtime";
 import { userData } from "../user-data.ts";
 import type {
   DrawingsSpec,
@@ -9,7 +17,10 @@ import type {
   IndicatorPlugin,
   LineStyleName,
   MarkerSpec,
+  ObjectOverrides,
+  ParamSpec,
   SeriesSpec,
+  StyleSpec,
 } from "./types.ts";
 
 /**
@@ -28,6 +39,17 @@ import type {
 export const SDK_SCRIPT_ID = "SDK_SCRIPT";
 
 const PALETTE = ["#8b5cf6", "#22d3ee", "#f59e0b", "#34d399", "#f472b6", "#a3e635"];
+const SOURCES = ["open", "high", "low", "close", "hl2", "hlc3", "ohlc4", "volume"];
+const TIMEFRAMES = Object.keys(TIMEFRAME_MS);
+
+/** Declarations the sandbox returned, enough to render a script's settings. */
+export interface ScriptMeta {
+  inputs: Record<string, InputDeclaration>;
+  plots: Record<string, PlotDeclaration>;
+}
+
+const metaBySource = new Map<string, ScriptMeta>();
+const metaPending = new Set<string>();
 /** Runs kept in memory; old candle keys are dropped, newest first. */
 const CACHE_LIMIT = 24;
 
@@ -90,9 +112,12 @@ function notify(): void {
 }
 
 /** Same source, same inputs, same last bar → same result. */
-function runKey(source: string, candles: Candle[], inputs: Record<string, number>): string {
+function runKey(source: string, candles: Candle[], inputs: Record<string, ScriptInputValue>): string {
   const last = candles.at(-1);
-  return `${candles.length}:${last?.time ?? 0}:${last?.close ?? 0}:${JSON.stringify(inputs)}:${source}`;
+  const ordered = Object.keys(inputs)
+    .sort()
+    .map((key) => [key, inputs[key]]);
+  return `${candles.length}:${last?.time ?? 0}:${last?.close ?? 0}:${JSON.stringify(ordered)}:${source}`;
 }
 
 function signatureOf(result: ScriptResult): string {
@@ -143,7 +168,7 @@ async function runOnce(
 export function runScript(
   source: string,
   candles: Candle[],
-  inputs: Record<string, number> = {},
+  inputs: Record<string, ScriptInputValue> = {},
 ): Promise<ScriptResult> {
   return runOnce(source, candles, { inputs }).catch((error: unknown) => ({
     ok: false,
@@ -197,6 +222,34 @@ function toScriptError(error: unknown): ScriptError {
   };
 }
 
+function rememberMeta(source: string, result: ScriptResult | undefined): void {
+  if (!result?.ok) return;
+  metaBySource.set(source, {
+    inputs: result.inputDeclarations ?? {},
+    plots: result.plotDeclarations ?? {},
+  });
+}
+
+/** Declarations for a source, once a run has returned them. */
+export function scriptMeta(source: string): ScriptMeta | undefined {
+  return metaBySource.get(source);
+}
+
+/** Starts a metadata-only run (no candles) so the settings form can render. */
+export function requestScriptMeta(source: string): void {
+  if (!source.trim() || metaBySource.has(source) || metaPending.has(source)) return;
+  metaPending.add(source);
+  void runScript(source, [])
+    .then((result) => {
+      metaPending.delete(source);
+      rememberMeta(source, result);
+      notify();
+    })
+    .catch(() => {
+      metaPending.delete(source);
+    });
+}
+
 function remember(key: string, run: Run): void {
   runs.delete(key);
   runs.set(key, run);
@@ -216,7 +269,7 @@ function resultFor(
   uid: string,
   source: string,
   candles: Candle[],
-  inputs: Record<string, number>,
+  inputs: Record<string, ScriptInputValue>,
 ): ScriptResult | undefined {
   const key = runKey(source, candles, inputs);
   const previous = entries.get(uid);
@@ -224,6 +277,7 @@ function resultFor(
 
   const cached = runs.get(key);
   if (cached) {
+    rememberMeta(source, cached.result);
     entries.set(uid, {
       key,
       signature: cached.signature,
@@ -246,6 +300,7 @@ function resultFor(
     void runScript(source, candles, inputs).then((result) => {
       const signature = signatureOf(result);
       remember(key, { result, signature });
+      rememberMeta(source, result);
       const current = entries.get(uid);
       // Only the newest request may publish; an older run resolved late.
       if (!current || current.key !== key) return;
@@ -271,40 +326,65 @@ function lineStyle(value: string | undefined): LineStyleName | undefined {
 }
 
 /** What the drawings primitive paints: zones, trend lines, labels, bands. */
-export function toDrawings(result: ScriptResult): DrawingsSpec {
+export function toDrawings(result: ScriptResult, overrides?: ObjectOverrides): DrawingsSpec {
+  const overrideFor = (id: string | undefined) => (id ? overrides?.[id] : undefined);
+  const boxes = (result.boxes ?? []).flatMap((box) => {
+    const override = overrideFor(box.id);
+    if (override?.hidden) return [];
+    return [
+      {
+        ...(box.id ? { id: box.id } : {}),
+        time1: box.time1,
+        time2: box.time2,
+        price1: box.price1,
+        price2: box.price2,
+        color: override?.color ?? box.color,
+        borderColor: override?.color ?? box.borderColor,
+        extendRight: box.extendRight,
+        text: box.text,
+      },
+    ];
+  });
+  const lines = (result.lines ?? []).flatMap((line) => {
+    const override = overrideFor(line.id);
+    if (override?.hidden) return [];
+    return [
+      {
+        ...(line.id ? { id: line.id } : {}),
+        time1: line.time1,
+        time2: line.time2,
+        price1: line.price1,
+        price2: line.price2,
+        color: override?.color ?? line.color,
+        width: line.width,
+        lineStyle: lineStyle(line.lineStyle),
+        extendRight: line.extendRight,
+      },
+    ];
+  });
+  const labels = (result.labels ?? []).flatMap((label) => {
+    const override = overrideFor(label.id);
+    if (override?.hidden) return [];
+    return [
+      {
+        ...(label.id ? { id: label.id } : {}),
+        time: label.time,
+        price: label.price,
+        text: label.text,
+        color: override?.color ?? label.color,
+      },
+    ];
+  });
   return {
-    boxes: (result.boxes ?? []).map((box) => ({
-      time1: box.time1,
-      time2: box.time2,
-      price1: box.price1,
-      price2: box.price2,
-      color: box.color,
-      borderColor: box.borderColor,
-      extendRight: box.extendRight,
-      text: box.text,
-    })),
-    lines: (result.lines ?? []).map((line) => ({
-      time1: line.time1,
-      time2: line.time2,
-      price1: line.price1,
-      price2: line.price2,
-      color: line.color,
-      width: line.width,
-      lineStyle: lineStyle(line.lineStyle),
-      extendRight: line.extendRight,
-    })),
-    labels: (result.labels ?? []).map((label) => ({
-      time: label.time,
-      price: label.price,
-      text: label.text,
-      color: label.color,
-    })),
+    boxes,
+    lines,
+    labels,
     bg: (result.bg ?? []).map(([time, color]) => ({ time, color })),
   };
 }
 
 /** `ScriptResult` → what the renderer draws. */
-function toOutput(result: ScriptResult | undefined): IndicatorOutput {
+function toOutput(result: ScriptResult | undefined, objects?: ObjectOverrides): IndicatorOutput {
   if (!result?.ok) return { series: [] };
 
   const declarations: Record<string, PlotDeclaration> = result.plotDeclarations ?? {};
@@ -352,7 +432,7 @@ function toOutput(result: ScriptResult | undefined): IndicatorOutput {
     size: marker.size,
   }));
 
-  return { series, levels, markers, drawings: toDrawings(result) };
+  return { series, levels, markers, drawings: toDrawings(result, objects) };
 }
 
 function toCandles(candles: readonly Candle[]): Candle[] {
@@ -371,11 +451,148 @@ export function scriptOutput(
   uid: string,
   source: string,
   candles: readonly Candle[],
-  inputs: Record<string, number>,
+  inputs: Record<string, ScriptInputValue>,
+  objects?: ObjectOverrides,
 ): IndicatorOutput {
   if (!source.trim()) return { series: [] };
   const bars = toCandles(candles);
-  return toOutput(resultFor(uid, source, bars, inputs));
+  return toOutput(resultFor(uid, source, bars, inputs), objects);
+}
+
+/** Param specs generated from the script's declared inputs. */
+export function scriptParamSpecs(meta: ScriptMeta | undefined): ParamSpec[] {
+  if (!meta) return [];
+  return Object.entries(meta.inputs).map(([key, declaration]) => {
+    const opts = declaration.opts ?? {};
+    const base = {
+      key,
+      label: opts.title ?? opts.label ?? key,
+      ...(opts.group ? { group: opts.group } : {}),
+    };
+    switch (declaration.kind) {
+      case "int":
+      case "float":
+        return {
+          ...base,
+          kind: "number" as const,
+          default: typeof declaration.def === "number" ? declaration.def : 0,
+          ...(opts.min === undefined ? {} : { min: opts.min }),
+          ...(opts.max === undefined ? {} : { max: opts.max }),
+          ...(opts.step === undefined ? {} : { step: opts.step }),
+        };
+      case "bool":
+        return {
+          ...base,
+          kind: "boolean" as const,
+          default: typeof declaration.def === "boolean" ? declaration.def : Boolean(declaration.def),
+        };
+      case "color":
+        return {
+          ...base,
+          kind: "color" as const,
+          default: typeof declaration.def === "string" ? declaration.def : PALETTE[0]!,
+        };
+      case "string":
+        if (opts.options?.length) {
+          return {
+            ...base,
+            kind: "select" as const,
+            default: typeof declaration.def === "string" ? declaration.def : opts.options[0]!,
+            options: opts.options.map((value) => ({ value, label: value })),
+          };
+        }
+        return {
+          ...base,
+          kind: "string" as const,
+          default: typeof declaration.def === "string" ? declaration.def : "",
+        };
+      case "source":
+        return {
+          ...base,
+          kind: "source" as const,
+          default: typeof declaration.def === "string" ? declaration.def : "close",
+          options: SOURCES.map((value) => ({ value, label: value })),
+        };
+      case "timeframe":
+        return {
+          ...base,
+          kind: "timeframe" as const,
+          default: typeof declaration.def === "string" ? declaration.def : "1h",
+          options: TIMEFRAMES.map((value) => ({ value, label: value })),
+        };
+    }
+  });
+}
+
+/** Style controls for every plot the script declared, plus shared look controls. */
+export function scriptStyleSpecs(meta: ScriptMeta | undefined): StyleSpec[] {
+  const specs: StyleSpec[] = [
+    { target: "levels", kind: "color", label: "Level colour", default: PALETTE[0]! },
+    { target: "markers", kind: "color", label: "Marker colour", default: PALETTE[0]! },
+  ];
+  if (!meta) return specs;
+  Object.entries(meta.plots).forEach(([key, declaration], index) => {
+    const label = declaration.title ?? key;
+    const color = declaration.color ?? PALETTE[index % PALETTE.length]!;
+    const width =
+      typeof declaration.width === "number" && Number.isFinite(declaration.width)
+        ? Math.min(4, Math.max(1, Math.round(declaration.width)))
+        : 1;
+    specs.push(
+      { target: "series", series: key, kind: "color", label: `${label} colour`, default: color },
+      { target: "series", series: key, kind: "width", label: `${label} width`, default: width },
+      { target: "series", series: key, kind: "visible", label: `${label} visible`, default: 1 },
+    );
+  });
+  return specs;
+}
+
+/** Style keys belonging to the last successful run, for pruning stale overrides. */
+export function scriptAllowedStyleKeys(uid: string): Set<string> | undefined {
+  const result = entries.get(uid)?.result;
+  if (!result?.ok) return undefined;
+  const allowed = new Set<string>(["levels::color", "markers::color"]);
+  const plots = new Set([
+    ...Object.keys(result.plots),
+    ...Object.keys(result.plotDeclarations ?? {}),
+  ]);
+  for (const key of plots) {
+    allowed.add(`series:${key}:color`);
+    allowed.add(`series:${key}:width`);
+    allowed.add(`series:${key}:lineStyle`);
+    allowed.add(`series:${key}:visible`);
+  }
+  return allowed;
+}
+
+export interface ScriptObjectInfo {
+  id: string;
+  kind: "box" | "line" | "label";
+  color?: string;
+}
+
+/** Drawings the last successful run emitted, for the hand-edit controls. */
+export function scriptObjects(uid: string): ScriptObjectInfo[] {
+  const result = entries.get(uid)?.result;
+  if (!result?.ok) return [];
+  const out: ScriptObjectInfo[] = [];
+  for (const box of result.boxes) {
+    if (box.id) out.push({ id: box.id, kind: "box", ...(box.color ? { color: box.color } : {}) });
+  }
+  for (const line of result.lines) {
+    if (line.id) out.push({ id: line.id, kind: "line", ...(line.color ? { color: line.color } : {}) });
+  }
+  for (const label of result.labels) {
+    if (label.id) out.push({ id: label.id, kind: "label", ...(label.color ? { color: label.color } : {}) });
+  }
+  return out;
+}
+
+/** Drawing ids the last successful run still emits, for pruning object edits. */
+export function scriptAllowedObjectIds(uid: string): Set<string> | undefined {
+  const result = entries.get(uid)?.result;
+  if (!result?.ok) return undefined;
+  return new Set(scriptObjects(uid).map((item) => item.id));
 }
 
 export const SDK_SCRIPT_PLUGIN: IndicatorPlugin = {
@@ -385,8 +602,7 @@ export const SDK_SCRIPT_PLUGIN: IndicatorPlugin = {
   // non-overlay declaration to a panel, and the menu can move it any time.
   pane: "overlay",
   color: PALETTE[0]!,
-  // ponytail: inputs stay at the script's declared defaults; a settings panel
-  // generated from `declaration.inputs` is the next step, when someone asks.
+  // Inputs are declared by the source and rendered from the sandbox result.
   params: [],
   // Plot colours come from the script's `plots` declaration; these two cover
   // what it does not declare. Both only bite when the user changes them.
@@ -395,7 +611,13 @@ export const SDK_SCRIPT_PLUGIN: IndicatorPlugin = {
     { target: "markers", kind: "color", label: "Marker colour", default: PALETTE[0]! },
   ],
   compute(candles, params, ctx: IndicatorContext) {
-    return scriptOutput(ctx.uid ?? "", ctx.source ?? "", candles, params);
+    return scriptOutput(
+      ctx.uid ?? "",
+      ctx.source ?? "",
+      candles,
+      params as Record<string, ScriptInputValue>,
+      ctx.objects,
+    );
   },
 };
 
@@ -429,6 +651,31 @@ export interface StoredScript {
 /** Stable id for the edited-source script of a built-in indicator. */
 export function builtinScriptId(type: string): string {
   return `builtin:${type}`;
+}
+
+/**
+ * The source a placed instance actually runs, if it is a script: an SDK
+ * script runs its applied version, and a built-in runs its applied source when
+ * one is stored, otherwise a legacy inline source until the native plugin
+ * takes over. Mirrors the chart path so the settings form edits the live one.
+ */
+export function scriptInstanceSource(instance: {
+  uid: string;
+  type: string;
+  source?: string;
+}): string | undefined {
+  const id = instance.type === SDK_SCRIPT_ID ? instance.uid : builtinScriptId(instance.type);
+  const applied = scriptAppliedSource(id);
+  if (applied !== undefined) return applied;
+  if (instance.type !== SDK_SCRIPT_ID) {
+    if (scriptExists(id)) return undefined;
+    if (instance.source !== undefined && !/\bindicator\s*\(/.test(instance.source)) {
+      return undefined;
+    }
+  } else if (scriptAppliedVersion(id) !== null) {
+    return undefined;
+  }
+  return instance.source;
 }
 
 function isVersion(value: unknown): value is ScriptVersion {

@@ -1,3 +1,4 @@
+import type { ParamValue } from "../../lib/indicator-plugins/types.ts";
 import { userData } from "../../lib/user-data.ts";
 import { uid } from "../../lib/uid.ts";
 // Chart templates persist to localStorage in demo mode (no backend).
@@ -9,7 +10,7 @@ export interface ChartTemplateContent {
   /** Indicator types only — kept so older templates still load. */
   indicators: string[];
   /** Indicator types with their settings; preferred when present. */
-  indicatorSet?: Array<{ type: string; params: Record<string, number> }>;
+  indicatorSet?: Array<{ type: string; params: Record<string, ParamValue> }>;
   plugins: string[];
 }
 

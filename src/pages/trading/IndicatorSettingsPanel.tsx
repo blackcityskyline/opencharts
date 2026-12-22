@@ -1,9 +1,25 @@
 import { TOKENS } from "../../styles/tokens.ts";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { findIndicatorConfig } from "../../lib/indicator-plugins/registry.ts";
+import {
+  SDK_SCRIPT_ID,
+  requestScriptMeta,
+  scriptInstanceSource,
+  scriptMeta,
+  scriptObjects,
+  scriptParamSpecs,
+  scriptStyleSpecs,
+  subscribeScripts,
+} from "../../lib/indicator-plugins/sdk-scripts.ts";
 import { styleValue, withStyleValue } from "../../lib/indicator-plugins/style.ts";
-import type { IndicatorInstance, StyleSpec } from "../../lib/indicator-plugins/types.ts";
+import type {
+  DrawingOverride,
+  IndicatorInstance,
+  ObjectOverrides,
+  ParamSpec,
+  StyleSpec,
+} from "../../lib/indicator-plugins/types.ts";
 import { ParamInput } from "./IndicatorMenu.tsx";
 
 const WIDTHS = [1, 2, 3, 4] as const;
@@ -33,11 +49,57 @@ export function IndicatorSettingsPanel({
   onClose: () => void;
 }) {
   const config = findIndicatorConfig(instance.type);
+  const activeSource = scriptInstanceSource(instance);
+  const isScript = instance.type === SDK_SCRIPT_ID || activeSource !== undefined;
+  const source = activeSource ?? "";
+  const [, setTick] = useState(0);
+  useEffect(() => subscribeScripts(() => setTick((n) => n + 1)), []);
+  useEffect(() => {
+    if (isScript) requestScriptMeta(source);
+  }, [isScript, source]);
   const [tab, setTab] = useState<"inputs" | "style">("inputs");
   if (!config) return null;
 
-  const styleSpecs = config.style;
+  const meta = isScript ? scriptMeta(source) : undefined;
+  const paramSpecs: ParamSpec[] = isScript ? scriptParamSpecs(meta) : config.params;
+  const styleSpecs = isScript && meta ? scriptStyleSpecs(meta) : config.style;
   const active = tab === "style" && styleSpecs.length > 0 ? "style" : "inputs";
+
+  const renderParams = () => {
+    if (paramSpecs.length === 0) {
+      return <p className="text-[11px] text-muted-foreground">No inputs.</p>;
+    }
+    const groups = new Map<string, ParamSpec[]>();
+    for (const spec of paramSpecs) {
+      const key = spec.group ?? "";
+      const list = groups.get(key) ?? [];
+      list.push(spec);
+      groups.set(key, list);
+    }
+    return (
+      <div className="space-y-1.5">
+        {[...groups.entries()].map(([group, specs]) => (
+          <div key={group} className="space-y-1">
+            {group && (
+              <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                {group}
+              </p>
+            )}
+            {specs.map((spec) => (
+              <ParamInput
+                key={spec.key}
+                spec={spec}
+                value={instance.params[spec.key] ?? spec.default}
+                onChange={(value) =>
+                  onUpdate({ params: { ...instance.params, [spec.key]: value } })
+                }
+              />
+            ))}
+          </div>
+        ))}
+      </div>
+    );
+  };
 
   const control = (spec: StyleSpec) => {
     const value = styleValue(instance.style, spec);
@@ -60,6 +122,23 @@ export function IndicatorSettingsPanel({
               className="h-5 w-7 cursor-pointer rounded border border-border bg-secondary p-0"
             />
           </span>
+        </label>
+      );
+    }
+    if (spec.kind === "visible") {
+      return (
+        <label
+          key={spec.label}
+          className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground"
+        >
+          {spec.label}
+          <input
+            type="checkbox"
+            aria-label={spec.label}
+            checked={Number(value) !== 0}
+            onChange={(event) => set(event.target.checked ? 1 : 0)}
+            className="accent-primary"
+          />
         </label>
       );
     }
@@ -104,6 +183,53 @@ export function IndicatorSettingsPanel({
           ))}
         </select>
       </label>
+    );
+  };
+
+  const renderObjects = () => {
+    const objects = scriptObjects(instance.uid);
+    if (objects.length === 0) return null;
+    const setOverride = (id: string, next: DrawingOverride | undefined) => {
+      const objects: ObjectOverrides = { ...(instance.objects ?? {}) };
+      if (next && (next.color !== undefined || next.hidden !== undefined)) objects[id] = next;
+      else delete objects[id];
+      onUpdate({ objects });
+    };
+    return (
+      <div className="space-y-1 border-t border-border pt-1.5">
+        <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+          Objects
+        </p>
+        {objects.map((object) => {
+          const override = instance.objects?.[object.id] ?? {};
+          const color = override.color ?? object.color ?? TOKENS.fallback;
+          return (
+            <div key={object.id} className="flex items-center gap-2 text-[11px] text-muted-foreground">
+              <span className="flex-1 truncate font-mono text-[10px]" title={`${object.kind} ${object.id}`}>
+                {object.kind} {object.id}
+              </span>
+              <input
+                type="color"
+                aria-label={`${object.kind} ${object.id} colour`}
+                value={hex(color)}
+                onChange={(event) =>
+                  setOverride(object.id, { ...override, color: event.target.value })
+                }
+                className="h-5 w-7 cursor-pointer rounded border border-border bg-secondary p-0"
+              />
+              <input
+                type="checkbox"
+                aria-label={`${object.kind} ${object.id} visible`}
+                checked={override.hidden !== true}
+                onChange={(event) =>
+                  setOverride(object.id, { ...override, hidden: !event.target.checked })
+                }
+                className="accent-primary"
+              />
+            </div>
+          );
+        })}
+      </div>
     );
   };
 
@@ -168,22 +294,12 @@ export function IndicatorSettingsPanel({
         </div>
 
         {active === "inputs" ? (
-          config.params.length === 0 ? (
-            <p className="text-[11px] text-muted-foreground">No inputs.</p>
-          ) : (
-            config.params.map((spec) => (
-              <ParamInput
-                key={spec.key}
-                spec={spec}
-                value={instance.params[spec.key] ?? spec.default}
-                onChange={(value) =>
-                  onUpdate({ params: { ...instance.params, [spec.key]: value } })
-                }
-              />
-            ))
-          )
+          renderParams()
         ) : (
-          <div className="max-h-64 space-y-1.5 overflow-y-auto">{styleSpecs.map(control)}</div>
+          <div className="max-h-64 space-y-1.5 overflow-y-auto">
+            {styleSpecs.map(control)}
+            {isScript && renderObjects()}
+          </div>
         )}
       </div>
     </div>

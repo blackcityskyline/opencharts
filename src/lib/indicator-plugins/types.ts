@@ -15,18 +15,22 @@ export type IndicatorPane = "overlay" | "below" | "above";
 
 export type LineStyleName = "solid" | "dotted" | "dashed";
 
+/** A stored input value. Built-ins still store their flags as 1/0 numbers. */
+export type ParamValue = number | string | boolean;
+
 /** One editing control in the indicator's settings panel. */
 export interface ParamSpec {
   key: string;
   label: string;
-  kind: "number" | "boolean" | "select";
-  /** Numbers only. Booleans are stored as 1/0 so params stay `number`. */
-  default: number;
+  kind: "number" | "boolean" | "select" | "color" | "string" | "source" | "timeframe";
+  default: ParamValue;
   min?: number;
   max?: number;
   step?: number;
-  /** Selects only; the default must be one of the values. */
-  options?: Array<{ value: number; label: string }>;
+  /** Selects/sources/timeframes only; the default must be one of the values. */
+  options?: Array<{ value: ParamValue; label: string }>;
+  /** Optional section heading in the form (script input groups). */
+  group?: string;
 }
 
 /** What a style control paints. */
@@ -41,7 +45,7 @@ export interface StyleSpec {
   target: StyleTarget;
   /** `SeriesSpec.key` for `target: "series"`; ignored for levels and markers. */
   series?: string;
-  kind: "color" | "width" | "lineStyle";
+  kind: "color" | "width" | "lineStyle" | "visible";
   label: string;
   default: string | number;
 }
@@ -51,6 +55,7 @@ export interface SeriesLook {
   color?: string;
   lineWidth?: number;
   lineStyle?: LineStyleName;
+  visible?: boolean;
 }
 
 /** One line or histogram the renderer creates on the chart. */
@@ -90,6 +95,7 @@ export interface MarkerSpec {
 
 /** A rectangle between two time/price anchors (fair value gap, session box…). */
 export interface DrawingBox {
+  id?: string;
   time1: number;
   price1: number;
   time2: number;
@@ -102,6 +108,7 @@ export interface DrawingBox {
 }
 
 export interface DrawingLine {
+  id?: string;
   time1: number;
   price1: number;
   time2: number;
@@ -113,6 +120,7 @@ export interface DrawingLine {
 }
 
 export interface DrawingLabel {
+  id?: string;
   time: number;
   price: number;
   text: string;
@@ -129,6 +137,14 @@ export interface DrawingBand {
  * Everything a plugin wants painted on its pane outside the series: zones,
  * trend lines, text. Rendered by `ScriptDrawingsPrimitive`.
  */
+/** A hand edit on one script drawing, keyed by its stable id. */
+export interface DrawingOverride {
+  color?: string;
+  hidden?: boolean;
+}
+
+export type ObjectOverrides = Record<string, DrawingOverride>;
+
 export interface DrawingsSpec {
   boxes: DrawingBox[];
   lines: DrawingLine[];
@@ -151,6 +167,8 @@ export interface IndicatorContext {
   uid?: string;
   /** The instance's edited source, when it has one. */
   source?: string;
+  /** Hand edits to script drawings, keyed by drawing id. */
+  objects?: ObjectOverrides;
 }
 
 export interface IndicatorPlugin {
@@ -205,9 +223,11 @@ export interface IndicatorInstance {
   /** Stable for the lifetime of the instance; the renderer keys series by it. */
   uid: string;
   type: string;
-  params: Record<string, number>;
+  params: Record<string, ParamValue>;
   /** Style overrides, keyed by `styleKey(spec)`; absent means the plugin defaults. */
   style?: Record<string, string | number>;
+  /** Script drawing overrides, keyed by the drawing's stable id. */
+  objects?: ObjectOverrides;
   /** A pane plugin can sit above the price pane instead of under it. */
   pane?: "below" | "above";
   /** Absent means visible. */
@@ -222,7 +242,7 @@ export interface IndicatorInstance {
 }
 
 export function defaultsFor(plugin: IndicatorPlugin): Record<string, number> {
-  return Object.fromEntries(plugin.params.map((p) => [p.key, p.default]));
+  return Object.fromEntries(plugin.params.map((p) => [p.key, p.default])) as Record<string, number>;
 }
 
 /** The three controls a plotted line needs, with matching labels. */
