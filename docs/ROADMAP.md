@@ -3643,13 +3643,13 @@ and 73.6. Each step greps current `main` first and does only what is missing.
   alerts run the applied version, a newer draft never changes a live chart until the owner presses Apply. Tests on the real
   components: a broken draft does not break the chart that runs the applied version; restore adds a version and keeps the old
   ones; the diff of two fixture versions marks the changed lines. — `feat(ui): script history, diff and apply`
-- [ ] **73.3** A real code editor, replacing the textarea of 30.9. CodeMirror 6 as a **lazy chunk** (the only new dependency of this
+- [x] **73.3** A real code editor, replacing the textarea of 30.9. CodeMirror 6 as a **lazy chunk** (the only new dependency of this
   step, named here: `@codemirror/*`, MIT, added to `docs/THIRD_PARTY.md`); JavaScript highlighting, completion from the SDK surface
   (`ta.*`, `c.plot`, `draw.*`, `input.*`), errors inline with the bar number from the runtime (30.3), Run on the open chart and on
   a replay slice, an output panel for `console` lines, keyboard first (a vim keymap stays an option for the end of the roadmap).
   The initial bundle does not grow; the chunk size is recorded. Tests: completion lists `ta.sma`; an error marks its line; Run
   draws the example on the real chart; `check:size` unchanged for the main bundle. — `feat(ui): code editor for scripts`
-- [ ] **73.4** Inputs, style and objects. A script declares its inputs (`input.int|float|bool|color|string|source|timeframe` with
+- [x] **73.4** Inputs, style and objects. A script declares its inputs (`input.int|float|bool|color|string|source|timeframe` with
   title, bounds, group); the indicator settings form is rendered from the declaration and values are stored per instance; every
   plot has style overrides (colour, width, visibility); every box, line and label a script draws carries a stable id so a hand
   change (hide, recolour) survives the next run. Tests: a declared input appears in the form and changes the result; a style
