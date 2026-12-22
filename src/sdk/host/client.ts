@@ -19,12 +19,16 @@ import {
 export class ScriptSandboxError extends Error {
   readonly kind: ScriptError["kind"];
   readonly bar?: number;
+  readonly line?: number;
+  readonly column?: number;
 
   constructor(error: ScriptError) {
     super(error.message);
     this.name = "ScriptSandboxError";
     this.kind = error.kind;
     if (error.bar !== undefined) this.bar = error.bar;
+    if (error.line !== undefined) this.line = error.line;
+    if (error.column !== undefined) this.column = error.column;
   }
 }
 

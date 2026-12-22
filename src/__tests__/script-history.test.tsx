@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createInstance } from "../lib/indicator-plugins/instances.ts";
 import {
@@ -11,6 +11,11 @@ import {
 import { handleRun } from "../sdk/host/worker.ts";
 import { ScriptSandboxError } from "../sdk/host/client.ts";
 import { SourceDialog } from "../pages/trading/IndicatorLegends.tsx";
+import {
+  scriptEditorText,
+  setScriptEditorText,
+  waitForScriptEditor,
+} from "./scriptEditorTestUtils.ts";
 
 const inProcess: ScriptExecutor = (source, candles, options) => {
   const reply = handleRun({ type: "run", id: 1, source, candles, options });
@@ -40,17 +45,17 @@ describe("script version history and apply", () => {
     setScriptExecutor(inProcess);
   });
 
-  it("lists number, author, time and message, and lets a version be tagged", () => {
+  it("lists number, author, time and message, and lets a version be tagged", async () => {
     const instance = createInstance(SDK_SCRIPT_ID)!;
     renderDialog(instance);
-    const area = screen.getByLabelText("Indicator source");
+    await waitForScriptEditor();
     const message = screen.getByLabelText("Version message");
 
-    fireEvent.change(area, { target: { value: validScript("first") } });
+    setScriptEditorText(validScript("first"));
     fireEvent.change(message, { target: { value: "first draft" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
-    fireEvent.change(area, { target: { value: validScript("second") } });
+    setScriptEditorText(validScript("second"));
     fireEvent.change(message, { target: { value: "second draft" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
@@ -68,16 +73,16 @@ describe("script version history and apply", () => {
     expect(document.querySelector("[data-script-version='1']")!.textContent).toContain("release");
   });
 
-  it("restore appends a new version and keeps the old history", () => {
+  it("restore appends a new version and keeps the old history", async () => {
     const instance = createInstance(SDK_SCRIPT_ID)!;
     renderDialog(instance);
-    const area = screen.getByLabelText("Indicator source");
+    await waitForScriptEditor();
     const first = validScript("first");
     const second = validScript("second");
 
-    fireEvent.change(area, { target: { value: first } });
+    setScriptEditorText(first);
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    fireEvent.change(area, { target: { value: second } });
+    setScriptEditorText(second);
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     fireEvent.click(screen.getByTitle("Restore version 1"));
@@ -89,23 +94,23 @@ describe("script version history and apply", () => {
       [3, first],
     ]);
     expect(versions[2]?.message).toMatch(/restore/i);
-    expect(area).toHaveValue(first);
+    await waitFor(() => expect(scriptEditorText()).toBe(first));
     expect(document.querySelectorAll("[data-script-version]")).toHaveLength(3);
   });
 
-  it("restore keeps the applied pointer and does not touch the live instance", () => {
+  it("restore keeps the applied pointer and does not touch the live instance", async () => {
     const instance = createInstance(SDK_SCRIPT_ID)!;
     const { updates } = renderDialog(instance);
-    const area = screen.getByLabelText("Indicator source");
+    await waitForScriptEditor();
     const applied = validScript("applied");
     const broken = "indicator({ id: 'broken',";
 
-    fireEvent.change(area, { target: { value: applied } });
+    setScriptEditorText(applied);
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     expect(updates).toHaveLength(1);
 
-    fireEvent.change(area, { target: { value: broken } });
+    setScriptEditorText(broken);
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     fireEvent.click(screen.getByTitle("Restore version 1"));
 
@@ -114,14 +119,14 @@ describe("script version history and apply", () => {
     expect(scriptVersions(instance.uid).map((version) => version.number)).toEqual([1, 2, 3]);
   });
 
-  it("shows a text diff marking changed lines between two versions", () => {
+  it("shows a text diff marking changed lines between two versions", async () => {
     const instance = createInstance(SDK_SCRIPT_ID)!;
     const { view } = renderDialog(instance);
-    const area = screen.getByLabelText("Indicator source");
+    await waitForScriptEditor();
 
-    fireEvent.change(area, { target: { value: validScript("old line") } });
+    setScriptEditorText(validScript("old line"));
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    fireEvent.change(area, { target: { value: validScript("new line") } });
+    setScriptEditorText(validScript("new line"));
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     const diff = view.container.querySelector("[data-script-diff]");
@@ -144,13 +149,13 @@ describe("script version history and apply", () => {
     expect(diff!.querySelectorAll("[data-diff-removed]")).toHaveLength(0);
   });
 
-  it("keeps a draft off the live chart until Apply, and Apply points at the version", () => {
+  it("keeps a draft off the live chart until Apply, and Apply points at the version", async () => {
     const instance = createInstance(SDK_SCRIPT_ID)!;
     const { updates } = renderDialog(instance);
-    const area = screen.getByLabelText("Indicator source");
+    await waitForScriptEditor();
     const first = validScript("working");
 
-    fireEvent.change(area, { target: { value: first } });
+    setScriptEditorText(first);
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(updates).toHaveLength(0);
     expect(readScripts().find((item) => item.id === instance.uid)?.appliedVersion).toBeUndefined();
@@ -162,7 +167,7 @@ describe("script version history and apply", () => {
     // A broken draft is saved as version 2 but the applied pointer stays at 1
     // and the instance update callback is not called again.
     const broken = "indicator({ id: 'broken',";
-    fireEvent.change(area, { target: { value: broken } });
+    setScriptEditorText(broken);
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(updates).toHaveLength(1);
     expect(scriptVersions(instance.uid).map((version) => version.number)).toEqual([1, 2]);

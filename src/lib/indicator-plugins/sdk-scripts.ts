@@ -164,7 +164,14 @@ export function runScript(
 /** The sandbox throws its own error class; match it without importing the class. */
 function isSandboxError(
   error: unknown,
-): error is { kind: ScriptError["kind"]; message: string; bar?: number; name: string } {
+): error is {
+  kind: ScriptError["kind"];
+  message: string;
+  bar?: number;
+  line?: number;
+  column?: number;
+  name: string;
+} {
   if (typeof error !== "object" || error === null) return false;
   const candidate = error as { name?: unknown; message?: unknown; kind?: unknown };
   return (
@@ -180,6 +187,8 @@ function toScriptError(error: unknown): ScriptError {
       kind: error.kind,
       message: error.message,
       ...(error.bar === undefined ? {} : { bar: error.bar }),
+      ...(error.line === undefined ? {} : { line: error.line }),
+      ...(error.column === undefined ? {} : { column: error.column }),
     };
   }
   return {

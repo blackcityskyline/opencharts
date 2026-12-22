@@ -1,5 +1,5 @@
 import { EditorView } from "@codemirror/view";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import emaCrossSource from "../../examples/sdk/ema-cross.js?raw";
 import { createInstance } from "../lib/indicator-plugins/instances.ts";
@@ -29,7 +29,9 @@ function editorView(): EditorView {
 
 function setEditorText(text: string): void {
   const view = editorView();
-  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
+  act(() => {
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
+  });
 }
 
 const candles: Candle[] = Array.from({ length: 3 }, (_value, index) => ({
@@ -74,7 +76,11 @@ describe("73.3 code editor", () => {
       />,
     );
     await waitFor(() => expect(editorView().state.doc.toString()).toBe(value));
-    const marked = await waitFor(() => document.querySelector("[data-error-line='3']"));
+    const marked = await waitFor(() => {
+      const element = document.querySelector("[data-error-line='3']");
+      if (!element) throw new Error("error marker not rendered");
+      return element;
+    });
     expect(marked).not.toBeNull();
     expect(marked!.textContent).toContain("boom");
     expect(marked!.textContent).toContain("bar 2");
@@ -117,7 +123,11 @@ describe("73.3 code editor", () => {
       'indicator({ id: "logs", name: "Logs", plots: {}, bar(c) { c.log("hello", c.i); } });',
     );
     fireEvent.click(screen.getByRole("button", { name: "Run" }));
-    const output = await waitFor(() => document.querySelector("[data-source-output]"));
+    const output = await waitFor(() => {
+      const element = document.querySelector("[data-source-output]");
+      if (!element) throw new Error("no script output panel");
+      return element;
+    });
     expect(output!.textContent).toContain("hello 0");
     expect(output!.textContent).toContain("hello 2");
     expect(screen.getByText(/Ran on 3 bars/)).toBeInTheDocument();

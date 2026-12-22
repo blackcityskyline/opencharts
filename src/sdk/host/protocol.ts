@@ -253,7 +253,9 @@ export function isScriptResult(value: unknown): value is ScriptResult {
       !isRecord(value.error) ||
       !["compile", "runtime", "limit", "host"].includes(String(value.error.kind)) ||
       typeof value.error.message !== "string" ||
-      !optionalFinite(value.error.bar)
+      !optionalFinite(value.error.bar) ||
+      !optionalFinite(value.error.line) ||
+      !optionalFinite(value.error.column)
     ) {
       return false;
     }

@@ -121,6 +121,8 @@ describe("a run is one message and one result, never an exception", () => {
       kind: "runtime",
       message: "boom",
       bar: 0,
+      line: 1,
+      column: 73,
     });
   });
 

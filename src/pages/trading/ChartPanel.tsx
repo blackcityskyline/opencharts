@@ -2608,6 +2608,8 @@ export function ChartPanel({
           instances={activeIndicators}
           timeframe={timeframe}
           chartRef={chartRef}
+          candles={allCandles}
+          replayCandles={isReplaying ? allCandles : undefined}
           onUpdate={(uidValue, patchValue) => onUpdateIndicator?.(uidValue, patchValue)}
           onRemove={(uidValue) => onRemoveIndicator?.(uidValue)}
           onAdd={(type, parentUid) => onAddIndicator?.(type as IndicatorType, parentUid)}

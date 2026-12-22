@@ -18,6 +18,8 @@ import {
   X,
 } from "lucide-react";
 import {
+  lazy,
+  Suspense,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -26,6 +28,8 @@ import {
   type ReactNode,
 } from "react";
 import type { IChartApi } from "lightweight-charts";
+import type { Candle, ScriptError } from "../../sdk/runtime.ts";
+import type { ScriptEditorError } from "./ScriptEditor.tsx";
 import {
   SDK_SCRIPT_ID,
   applyScriptVersion,
@@ -65,6 +69,10 @@ import { visibleOnInterval } from "./indicator-visibility.ts";
 import { CONDITION_LABELS } from "./alerts-view.ts";
 import type { PaneLegendAnchor } from "./useIndicators.ts";
 
+const ScriptEditor = lazy(() =>
+  import("./ScriptEditor.tsx").then((module) => ({ default: module.ScriptEditor })),
+);
+
 /**
  * TradingView-style indicator legends.
  *
@@ -81,6 +89,10 @@ export interface IndicatorLegendsProps {
   instances: IndicatorInstance[];
   timeframe: Timeframe;
   chartRef: React.RefObject<IChartApi | null>;
+  /** Open chart candles, for running a script draft against the live chart. */
+  candles?: Candle[];
+  /** The replay slice, when a replay session is active. */
+  replayCandles?: Candle[];
   onUpdate?: (uid: string, patch: Patch) => void;
   onRemove?: (uid: string) => void;
   onAdd?: (type: string, parentUid?: string) => void;
@@ -210,10 +222,14 @@ function SubMenu({ label, icon, children }: { label: string; icon?: ReactNode; c
 
 export function SourceDialog({
   instance,
+  candles,
+  replayCandles,
   onUpdate,
   onClose,
 }: {
   instance: IndicatorInstance;
+  candles?: Candle[];
+  replayCandles?: Candle[];
   onUpdate: (patch: Patch) => void;
   onClose: () => void;
 }) {
@@ -227,9 +243,14 @@ export function SourceDialog({
     if (isScript) return "";
     return plugin ? builtinSeedSource(plugin) : "";
   });
+  const textRef = useRef(text);
+  useEffect(() => {
+    textRef.current = text;
+  }, [text]);
   const [message, setMessage] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ScriptEditorError | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [runOutput, setRunOutput] = useState<string[] | null>(null);
   const [saved, setSaved] = useState(false);
   const [versions, setVersions] = useState<ScriptVersion[]>(() => scriptVersions(scriptId));
   const [appliedVersion, setAppliedVersion] = useState<number | null>(() =>
@@ -237,10 +258,7 @@ export function SourceDialog({
   );
   const [diffBase, setDiffBase] = useState<number | null>(null);
   const [diffCompare, setDiffCompare] = useState<number | null>(null);
-  const gutterInner = useRef<HTMLDivElement>(null);
   if (!plugin) return null;
-
-  const lines = text.split("\n").length;
 
   /** The declaration's `overlay` flag decides the pane, read without running it. */
   const declaredPane = (source: string): "below" | undefined | null => {
@@ -256,10 +274,11 @@ export function SourceDialog({
 
   const save = () => {
     const before = scriptVersions(scriptId).at(-1)?.number ?? 0;
+    const current = textRef.current;
     saveScript({
       id: scriptId,
-      name: scriptName(text, plugin.label),
-      source: text,
+      name: scriptName(current, plugin.label),
+      source: current,
       message: message.trim() || undefined,
     });
     const next = scriptVersions(scriptId);
@@ -277,12 +296,13 @@ export function SourceDialog({
   };
 
   const apply = () => {
+    const current = textRef.current;
     let latest = scriptVersions(scriptId).at(-1);
-    if (!latest || latest.source !== text) {
+    if (!latest || latest.source !== current) {
       saveScript({
         id: scriptId,
-        name: scriptName(text, plugin.label),
-        source: text,
+        name: scriptName(current, plugin.label),
+        source: current,
         message: message.trim() || undefined,
       });
       setMessage("");
@@ -298,23 +318,30 @@ export function SourceDialog({
     setNotice(`Applied version #${latest.number}.`);
   };
 
-  const run = () => {
+  const execute = (sourceBars: Candle[], replay: boolean) => {
     setSaved(false);
+    setError(null);
+    setRunOutput(null);
     setNotice("Running…");
-    void runScript(text, scriptCandles(instance.uid), instance.params).then((result) => {
-      const failure = result.ok ? null : (result.error ?? { kind: "runtime", message: "failed" });
-      setError(
-        failure
-          ? `${failure.message}${failure.bar === undefined ? "" : ` (bar ${failure.bar})`}`
-          : null,
-      );
+    void runScript(textRef.current, sourceBars, instance.params).then((result) => {
+      const failure: ScriptEditorError | null = result.ok
+        ? null
+        : ((result.error ?? { kind: "runtime", message: "failed" }) as ScriptError);
+      setError(failure);
+      setRunOutput(result.logs ?? []);
+      const bars = sourceBars.length;
       setNotice(
         failure
           ? null
-          : `Ran on ${scriptCandles(instance.uid).length} bars, ${Object.keys(result.plots).length} plot(s).`,
+          : replay
+            ? `Ran replay on ${bars} bars, ${Object.keys(result.plots).length} plot(s).`
+            : `Ran on ${bars} bars, ${Object.keys(result.plots).length} plot(s).`,
       );
     });
   };
+
+  const run = () => execute(candles ?? scriptCandles(instance.uid), false);
+  const runReplay = () => execute(replayCandles ?? [], true);
 
   const versionTime = (version: ScriptVersion): string =>
     version.at > 0 ? new Date(version.at).toLocaleString() : "unknown time";
@@ -322,8 +349,10 @@ export function SourceDialog({
   const restore = (version: ScriptVersion) => {
     const before = scriptVersions(scriptId).at(-1)?.number ?? 0;
     const restored = restoreScriptVersion(scriptId, version.number);
+    textRef.current = version.source;
     setText(version.source);
     setError(null);
+    setRunOutput(null);
     setSaved(false);
     refresh();
     setNotice(
@@ -340,12 +369,14 @@ export function SourceDialog({
 
   const reset = () => {
     const seed = isScript ? "" : builtinSeedSource(plugin);
+    textRef.current = seed;
     setText(seed);
     onUpdate({ source: undefined, pane: undefined });
     saveScript({ id: scriptId, name: scriptName(seed, plugin.label), source: seed });
     applyScriptVersion(scriptId, null);
     refresh();
     setError(null);
+    setRunOutput(null);
     setNotice(isScript ? "Cleared the script." : "Restored the built-in source.");
     setSaved(false);
   };
@@ -374,6 +405,15 @@ export function SourceDialog({
           >
             Run
           </button>
+          {replayCandles !== undefined && (
+            <button
+              type="button"
+              onClick={runReplay}
+              className="rounded border border-border px-2 py-1 text-[11px]"
+            >
+              Run replay
+            </button>
+          )}
           <button
             type="button"
             onClick={save}
@@ -397,7 +437,7 @@ export function SourceDialog({
           </button>
           <button
             type="button"
-            onClick={() => navigator.clipboard.writeText(text)}
+            onClick={() => navigator.clipboard.writeText(textRef.current)}
             className="rounded border border-border px-2 py-1 text-[11px]"
           >
             Copy
@@ -420,48 +460,24 @@ export function SourceDialog({
               data-source-editor
               className="flex min-h-0 flex-1 overflow-hidden rounded border border-border bg-background"
             >
-              <div className="w-10 shrink-0 select-none overflow-hidden border-r border-border/40 py-2 pr-2 text-right font-mono text-[11px] leading-5 text-muted-foreground/50">
-                <div ref={gutterInner}>
-                  {Array.from({ length: lines }, (_, index) => (
-                    <div key={index}>{index + 1}</div>
-                  ))}
-                </div>
-              </div>
-              <textarea
-                ref={undefined}
-                value={text}
-                onChange={(event) => {
-                  setText(event.target.value);
-                  setSaved(false);
-                  setNotice(null);
-                }}
-                onScroll={(event) => {
-                  if (gutterInner.current) {
-                    gutterInner.current.style.transform = `translateY(-${event.currentTarget.scrollTop}px)`;
-                  }
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === "Tab") {
-                    event.preventDefault();
-                    const element = event.currentTarget;
-                    const start = element.selectionStart;
-                    const end = element.selectionEnd;
-                    setText(text.slice(0, start) + "  " + text.slice(end));
-                    requestAnimationFrame(() => {
-                      element.selectionStart = element.selectionEnd = start + 2;
-                    });
-                    return;
-                  }
-                  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
-                    event.preventDefault();
-                    save();
-                  }
-                }}
-                aria-label="Indicator source"
-                spellCheck={false}
-                wrap="off"
-                className="flex-1 resize-none bg-transparent py-2 pl-2 pr-3 font-mono text-[11px] leading-5 text-foreground outline-none"
-              />
+              <Suspense
+                fallback={
+                  <div className="p-2 text-[11px] text-muted-foreground">Loading editor…</div>
+                }
+              >
+                <ScriptEditor
+                  value={text}
+                  onChange={(next) => {
+                    textRef.current = next;
+                    setText(next);
+                    setSaved(false);
+                    setNotice(null);
+                    setError(null);
+                  }}
+                  onSave={save}
+                  error={error}
+                />
+              </Suspense>
             </div>
             <p className="text-[11px] text-muted-foreground">
               SDK script{" "}
@@ -469,18 +485,31 @@ export function SourceDialog({
               <code>c.ta</code>, <code>c.plot</code>, <code>c.mark</code> and{" "}
               <code>input.*</code> are in scope.
             </p>
-            {error && (
+            {error && error.line === undefined && (
               <p
                 data-source-error
                 className="whitespace-pre-wrap rounded border border-red-500/40 bg-red-500/10 px-2 py-1 font-mono text-[11px] text-red-300"
               >
-                {error}
+                {`${error.message}${error.bar === undefined ? "" : ` (bar ${error.bar})`}`}
               </p>
             )}
             {notice && (
               <p data-source-notice className="text-[11px] text-muted-foreground">
                 {notice}
               </p>
+            )}
+            {runOutput !== null && (
+              <section
+                data-source-output
+                aria-label="Script output"
+                className="max-h-28 shrink-0 overflow-auto rounded border border-border bg-background px-2 py-1 font-mono text-[11px] text-muted-foreground"
+              >
+                {runOutput.length === 0 ? (
+                  <p>No console output.</p>
+                ) : (
+                  runOutput.map((line, index) => <div key={index}>{line}</div>)
+                )}
+              </section>
             )}
           </div>
 
@@ -839,6 +868,8 @@ export function IndicatorLegends({
   instances,
   timeframe,
   chartRef,
+  candles,
+  replayCandles,
   onUpdate,
   onRemove,
   onAdd,
@@ -1144,6 +1175,8 @@ export function IndicatorLegends({
         <SourceDialog
           key={source.uid}
           instance={source}
+          candles={candles}
+          replayCandles={replayCandles}
           onUpdate={(value) => onUpdate?.(source.uid, value)}
           onClose={() => setSourceUid(null)}
         />

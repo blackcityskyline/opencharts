@@ -93,6 +93,9 @@ export interface ScriptError {
   kind: "compile" | "runtime" | "limit" | "host";
   message: string;
   bar?: number;
+  /** 1-based source line, when the error came from compiled script source. */
+  line?: number;
+  column?: number;
 }
 
 export interface ScriptResult {
@@ -305,6 +308,23 @@ export function validateScript(declaration: unknown): string[] {
   return errors;
 }
 
+
+/**
+ * Maps a V8 stack frame back to the user's source line. `new Function` wraps
+ * the source in a two-line function header, so the generated line is offset by
+ * two from the script the user typed.
+ */
+function sourceLocation(error: Error): { line: number; column: number } | null {
+  const stack = error.stack;
+  if (!stack) return null;
+  const match = /oc-script\.js:(\d+):(\d+)/.exec(stack);
+  if (!match) return null;
+  const generatedLine = Number(match[1]);
+  const column = Number(match[2]);
+  if (!Number.isFinite(generatedLine) || !Number.isFinite(column)) return null;
+  return { line: Math.max(1, generatedLine - 2), column };
+}
+
 /**
  * Names a script must not reach. They are passed to the compiled function as
  * parameters, so touching one throws inside the script.
@@ -362,7 +382,7 @@ export function loadScript(source: string): ScriptDeclaration {
     loaded = declaration;
     return declaration;
   };
-  new Function("indicator", "input", ...SANDBOXED_GLOBALS, source)(
+  new Function("indicator", "input", ...SANDBOXED_GLOBALS, `${source}\n//# sourceURL=oc-script.js`)(
     indicator,
     input,
     ...SANDBOXED_GLOBALS.map(blocked),
@@ -981,7 +1001,13 @@ export class Runner {
 
   private fail(kind: ScriptError["kind"], error: unknown, bar: number | undefined): void {
     const message = error instanceof Error ? error.message : String(error);
-    this.error = { kind, message, ...(bar === undefined ? {} : { bar }) };
+    const location = error instanceof Error ? sourceLocation(error) : null;
+    this.error = {
+      kind,
+      message,
+      ...(bar === undefined ? {} : { bar }),
+      ...(location ?? {}),
+    };
     this.failed = true;
   }
 

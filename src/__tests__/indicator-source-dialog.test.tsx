@@ -12,6 +12,11 @@ import {
 import { handleRun } from "../sdk/host/worker.ts";
 import { ScriptSandboxError } from "../sdk/host/client.ts";
 import { SourceDialog } from "../pages/trading/IndicatorLegends.tsx";
+import {
+  scriptEditorText,
+  setScriptEditorText,
+  waitForScriptEditor,
+} from "./scriptEditorTestUtils.ts";
 
 const inProcess: ScriptExecutor = (source, candles, options) => {
   const reply = handleRun({ type: "run", id: 1, source, candles, options });
@@ -32,26 +37,25 @@ describe("indicator source dialog", () => {
   it("reports the sandbox's compile message for broken source", async () => {
     const instance = createInstance("SMA")!;
     render(<SourceDialog instance={instance} onUpdate={() => undefined} onClose={() => undefined} />);
+    await waitForScriptEditor();
 
-    fireEvent.change(screen.getByLabelText("Indicator source"), {
-      target: { value: "indicator({ id: 'x'," },
-    });
+    setScriptEditorText("indicator({ id: 'x',");
     fireEvent.click(screen.getByRole("button", { name: "Run" }));
 
     await waitFor(() => expect(screen.getByText(/Unexpected|missing|Invalid|Unterminated/i)).toBeInTheDocument());
     expect(screen.queryByText(/Ran on/)).toBeNull();
   });
 
-  it("keeps saved versions and restores an earlier one", () => {
+  it("keeps saved versions and restores an earlier one", async () => {
     const instance = createInstance(SDK_SCRIPT_ID)!;
     render(<SourceDialog instance={instance} onUpdate={() => undefined} onClose={() => undefined} />);
-    const area = screen.getByLabelText("Indicator source");
+    await waitForScriptEditor();
     const first = script("first");
     const second = script("second");
 
-    fireEvent.change(area, { target: { value: first } });
+    setScriptEditorText(first);
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    fireEvent.change(area, { target: { value: second } });
+    setScriptEditorText(second);
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     const versions = scriptVersions(instance.uid);
@@ -62,7 +66,7 @@ describe("indicator source dialog", () => {
 
     // The list is newest first; clicking version 1 puts its source back.
     fireEvent.click(screen.getByTitle("Restore version 1"));
-    expect(area).toHaveValue(first);
+    await waitFor(() => expect(scriptEditorText()).toBe(first));
   });
 
   it("seeds a built-in with an SDK script and runs it in the sandbox", async () => {
@@ -73,17 +77,17 @@ describe("indicator source dialog", () => {
       return inProcess(source, candles, options);
     });
     render(<SourceDialog instance={instance} onUpdate={() => undefined} onClose={() => undefined} />);
-    const area = screen.getByLabelText("Indicator source");
+    await waitForScriptEditor();
 
-    expect((area as HTMLTextAreaElement).value).toContain("indicator({");
-    expect((area as HTMLTextAreaElement).value).toContain("c.ta.sma");
+    expect(scriptEditorText()).toContain("indicator({");
+    expect(scriptEditorText()).toContain("c.ta.sma");
     fireEvent.click(screen.getByRole("button", { name: "Run" }));
     await waitFor(() => expect(calls).toHaveLength(1));
     expect(calls[0]).toContain("indicator({");
     await waitFor(() => expect(screen.getByText(/Ran on 0 bars/)).toBeInTheDocument());
   });
 
-  it("saves a built-in edit as a draft version and applies it on Apply", () => {
+  it("saves a built-in edit as a draft version and applies it on Apply", async () => {
     const instance = createInstance("SMA")!;
     const updates: Array<Record<string, unknown>> = [];
     render(
@@ -93,11 +97,11 @@ describe("indicator source dialog", () => {
         onClose={() => undefined}
       />,
     );
-    const area = screen.getByLabelText("Indicator source");
+    await waitForScriptEditor();
     const edited =
       'indicator({ id: "SMA", name: "SMA edited", overlay: true, plots: { sma: {} }, setup(c) { return { line: c.ta.ema(c.close, 5) }; }, bar(c, s) { c.plot("sma", s.line.at(0)); } });';
 
-    fireEvent.change(area, { target: { value: edited } });
+    setScriptEditorText(edited);
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(updates).toEqual([]);
 

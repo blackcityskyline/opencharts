@@ -13,10 +13,23 @@ Settings → About (docs/ROADMAP.md → 55.1).
 | Package | Version | Licence |
 | --- | --- | --- |
 | @adraffy/ens-normalize | 1.11.1 | MIT |
+| @codemirror/autocomplete | 6.20.4 | MIT |
+| @codemirror/commands | 6.11.2 | MIT |
+| @codemirror/lang-javascript | 6.2.5 | MIT |
+| @codemirror/language | 6.13.1 | MIT |
+| @codemirror/lint | 6.9.8 | MIT |
+| @codemirror/state | 6.7.6 | MIT |
+| @codemirror/streamparser | 6.0.0 | MIT |
+| @codemirror/view | 6.44.3 | MIT |
 | @floating-ui/core | 1.7.5 | MIT |
 | @floating-ui/dom | 1.7.6 | MIT |
 | @floating-ui/react-dom | 2.1.8 | MIT |
 | @floating-ui/utils | 0.2.11 | MIT |
+| @lezer/common | 1.5.7 | MIT |
+| @lezer/highlight | 1.2.5 | MIT |
+| @lezer/javascript | 1.5.8 | MIT |
+| @lezer/lr | 1.4.14 | MIT |
+| @marijn/find-cluster-break | 1.0.4 | MIT |
 | @nktkas/hyperliquid | 0.33.3 | MIT |
 | @nktkas/rews | 4.1.0 | MIT |
 | @noble/ciphers | 1.3.0 | MIT |
@@ -56,6 +69,7 @@ Settings → About (docs/ROADMAP.md → 55.1).
 | abitype | 1.2.3 | MIT |
 | class-variance-authority | 0.7.1 | Apache-2.0 |
 | clsx | 2.1.1 | MIT |
+| crelt | 1.0.7 | MIT |
 | csstype | 3.2.3 | MIT |
 | decimal.js | 10.6.0 | MIT |
 | eventemitter3 | 5.0.1 | MIT |
@@ -68,11 +82,13 @@ Settings → About (docs/ROADMAP.md → 55.1).
 | react | 19.2.7 | MIT |
 | react-dom | 19.2.7 | MIT |
 | scheduler | 0.27.0 | MIT |
+| style-mod | 4.1.5 | MIT |
 | tailwind-merge | 3.6.0 | MIT |
 | typescript | 5.9.3 | Apache-2.0 |
 | valibot | 1.5.0 | MIT |
 | viem | 2.57.17 | MIT |
 | @noble/hashes | 1.8.0 | MIT |
+| w3c-keyname | 2.2.8 | MIT |
 | ws | 8.21.0 | MIT |
 | zod | 4.6.7 | MIT |
 | zustand | 5.0.14 | MIT |
@@ -105,11 +121,15 @@ Settings → About (docs/ROADMAP.md → 55.1).
 | base64 | 0.23.1 | MIT OR Apache-2.0 |
 | base64ct | 1.8.3 | Apache-2.0 OR MIT |
 | binstring | 0.1.9 | MIT |
+| bit-set | 0.11.1 | Apache-2.0 OR MIT |
+| bit-vec | 0.10.2 | Apache-2.0 OR MIT |
 | bitflags | 2.13.2 | MIT OR Apache-2.0 |
 | blake2 | 0.10.6 | MIT OR Apache-2.0 |
 | blake2b_simd | 1.0.5 | MIT |
 | block-buffer | 0.10.4 | MIT OR Apache-2.0 |
 | block-buffer | 0.12.1 | MIT OR Apache-2.0 |
+| borsh | 1.9.0 | MIT OR Apache-2.0 |
+| borsh-derive | 1.9.0 | Apache-2.0 |
 | bumpalo | 3.20.4 | MIT OR Apache-2.0 |
 | byteorder | 1.5.1 | Unlicense OR MIT |
 | bytes | 1.12.2 | MIT |
@@ -162,13 +182,16 @@ Settings → About (docs/ROADMAP.md → 55.1).
 | elliptic-curve | 0.13.8 | Apache-2.0 OR MIT |
 | encoding_rs | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause |
 | equivalent | 1.0.3 | Apache-2.0 OR MIT |
+| errno | 0.3.15 | MIT OR Apache-2.0 |
 | etcetera | 0.8.0 | MIT OR Apache-2.0 |
 | event-listener | 5.4.2 | Apache-2.0 OR MIT |
+| fastrand | 2.5.0 | Apache-2.0 OR MIT |
 | ff | 0.13.1 | MIT/Apache-2.0 |
 | find-msvc-tools | 0.1.17 | MIT OR Apache-2.0 |
 | flume | 0.11.1 | Apache-2.0/MIT |
 | fnv | 1.0.7 | Apache-2.0 / MIT |
 | foldhash | 0.1.5 | Zlib |
+| foldhash | 0.2.0 | Zlib |
 | foreign-types | 0.3.2 | MIT/Apache-2.0 |
 | foreign-types-shared | 0.1.1 | MIT/Apache-2.0 |
 | form_urlencoded | 1.2.3 | MIT OR Apache-2.0 |
@@ -234,6 +257,7 @@ Settings → About (docs/ROADMAP.md → 55.1).
 | libm | 0.2.16 | MIT |
 | libredox | 0.1.25 | MIT |
 | libsqlite3-sys | 0.30.1 | MIT |
+| linux-raw-sys | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | litemap | 0.8.3 | Unicode-3.0 |
 | lock_api | 0.4.14 | MIT OR Apache-2.0 |
 | log | 0.4.35 | MIT OR Apache-2.0 |
@@ -284,7 +308,10 @@ Settings → About (docs/ROADMAP.md → 55.1).
 | potential_utf | 0.1.6 | Unicode-3.0 |
 | ppv-lite86 | 0.2.21 | MIT OR Apache-2.0 |
 | primeorder | 0.13.6 | Apache-2.0 OR MIT |
+| proc-macro-crate | 3.5.0 | MIT OR Apache-2.0 |
 | proc-macro2 | 1.0.107 | MIT OR Apache-2.0 |
+| proptest | 1.12.0 | MIT OR Apache-2.0 |
+| quick-error | 1.2.3 | MIT/Apache-2.0 |
 | quinn | 0.11.12 | MIT OR Apache-2.0 |
 | quinn-proto | 0.11.19 | MIT OR Apache-2.0 |
 | quinn-udp | 0.5.16 | MIT OR Apache-2.0 |
@@ -300,21 +327,28 @@ Settings → About (docs/ROADMAP.md → 55.1).
 | rand_core | 0.9.5 | MIT OR Apache-2.0 |
 | rand_core | 0.10.1 | MIT OR Apache-2.0 |
 | rand_pcg | 0.10.3 | MIT OR Apache-2.0 |
+| rand_xorshift | 0.5.0 | MIT OR Apache-2.0 |
 | redox_syscall | 0.5.18 | MIT |
 | redox_syscall | 0.9.5 | MIT |
 | regex | 1.13.2 | MIT OR Apache-2.0 |
 | regex-automata | 0.4.19 | MIT OR Apache-2.0 |
 | regex-syntax | 0.8.12 | MIT OR Apache-2.0 |
+| relative-path | 2.1.0 | MIT OR Apache-2.0 |
 | reqwest | 0.12.28 | MIT OR Apache-2.0 |
 | rfc6979 | 0.4.0 | Apache-2.0 OR MIT |
 | ring | 0.17.14 | Apache-2.0 AND ISC |
+| rquickjs | 0.12.2 | MIT |
+| rquickjs-core | 0.12.2 | MIT |
+| rquickjs-sys | 0.12.2 | MIT |
 | rsa | 0.9.10 | MIT OR Apache-2.0 |
 | rsa | 0.10.0 | MIT OR Apache-2.0 |
 | rustc-hash | 2.1.4 | Apache-2.0 OR MIT |
+| rustix | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | rustls | 0.23.48 | Apache-2.0 OR ISC OR MIT |
 | rustls-pki-types | 1.16.0 | MIT OR Apache-2.0 |
 | rustls-webpki | 0.103.17 | ISC |
 | rustversion | 1.0.23 | MIT OR Apache-2.0 |
+| rusty-fork | 0.3.1 | MIT/Apache-2.0 |
 | ryu | 1.0.23 | Apache-2.0 OR BSL-1.0 |
 | scopeguard | 1.2.0 | MIT OR Apache-2.0 |
 | sec1 | 0.7.3 | Apache-2.0 OR MIT |
@@ -361,6 +395,7 @@ Settings → About (docs/ROADMAP.md → 55.1).
 | sync_wrapper | 1.0.2 | Apache-2.0 |
 | synstructure | 0.12.6 | MIT |
 | synstructure | 0.14.0 | MIT |
+| tempfile | 3.27.0 | MIT OR Apache-2.0 |
 | thiserror | 1.0.69 | MIT OR Apache-2.0 |
 | thiserror | 2.0.21 | MIT OR Apache-2.0 |
 | thiserror-impl | 1.0.69 | MIT OR Apache-2.0 |
@@ -373,6 +408,9 @@ Settings → About (docs/ROADMAP.md → 55.1).
 | tokio-rustls | 0.26.6 | MIT OR Apache-2.0 |
 | tokio-stream | 0.1.19 | MIT |
 | tokio-tungstenite | 0.29.0 | MIT |
+| toml_datetime | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 |
+| toml_edit | 0.25.21+spec-1.1.0 | MIT OR Apache-2.0 |
+| toml_parser | 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 |
 | tower | 0.5.3 | MIT |
 | tower-http | 0.6.11 | MIT |
 | tower-layer | 0.3.3 | MIT |
@@ -385,6 +423,7 @@ Settings → About (docs/ROADMAP.md → 55.1).
 | try-lock | 0.2.5 | MIT |
 | tungstenite | 0.29.0 | MIT OR Apache-2.0 |
 | typenum | 1.20.1 | MIT OR Apache-2.0 |
+| unarray | 0.1.4 | MIT OR Apache-2.0 |
 | unicode-bidi | 0.3.18 | MIT OR Apache-2.0 |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | unicode-normalization | 0.1.26 | (MIT OR Apache-2.0) AND Unicode-3.0 |
@@ -402,6 +441,7 @@ Settings → About (docs/ROADMAP.md → 55.1).
 | valuable | 0.1.1 | MIT |
 | vcpkg | 0.2.15 | MIT/Apache-2.0 |
 | version_check | 0.9.5 | MIT/Apache-2.0 |
+| wait-timeout | 0.2.1 | MIT/Apache-2.0 |
 | want | 0.3.2 | MIT |
 | wasi | 0.11.1+wasi-snapshot-preview1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | wasip2 | 1.0.4+wasi-0.2.12 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
@@ -444,6 +484,7 @@ Settings → About (docs/ROADMAP.md → 55.1).
 | windows_x86_64_gnullvm | 0.52.6 | MIT OR Apache-2.0 |
 | windows_x86_64_msvc | 0.48.5 | MIT OR Apache-2.0 |
 | windows_x86_64_msvc | 0.52.6 | MIT OR Apache-2.0 |
+| winnow | 1.0.5 | MIT |
 | wit-bindgen | 0.57.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | writeable | 0.6.4 | Unicode-3.0 |
 | yoke | 0.8.4 | Unicode-3.0 |
