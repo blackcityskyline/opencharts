@@ -3674,3 +3674,13 @@ and 73.6. Each step greps current `main` first and does only what is missing.
   reason; import never applies. — `feat: script export and import`
 - [ ] **73.8** Decision after the spike of 30.11 (`docs/spikes/quickjs.md`): scripts that arm alerts run on the server so they work
   with every tab closed. Planner reads the spike, writes the go or no-go and the step in this section; the agent does not start it.
+- [ ] **73.9** Auto ids of script objects come from the bar, not from the count (planner's review of 73.4, 2026-12-24).
+  `nextDrawingId` in `src/sdk/runtime.ts` returns `box-N`, `line-N`, `label-N` from a per-run counter, so an object's id depends on
+  how many objects the script drew before it. A hand change (hide, recolour) is stored under that id; when the chart loads more
+  or less history, when a replay slice starts elsewhere, or when the script gets one `draw.box` earlier in its text, every later
+  id shifts and the override lands on another object. Build the auto id from what the object is anchored to: kind, the time of the
+  bar where the call ran (`currentTime`) and the index of the call within that bar (`box@1735084800#0`); an explicit `id` still
+  wins. Tests on the real runtime: the same script over a long and a short history gives the same id for the same object; an
+  override set on one object does not move to another when an earlier draw call is added to the script; two calls in one bar get
+  `#0` and `#1`; a rerun of the forming bar does not advance the index. Overrides stored under the old `kind-N` ids are dropped
+  once with a line in the log (they were never reliable). Red test first. — `fix(sdk): bar-anchored ids for script objects`
