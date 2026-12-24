@@ -8,20 +8,24 @@
 //! `oc_scripts` kv entry is imported once as version 1 of each script.
 
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Extension, Json,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{Sqlite, SqliteConnection, Transaction};
 
 use crate::{
+    archive::{self, CandleQuery},
     auth::{ApiError, AuthInfo},
     now_seconds, AppState,
 };
+
+/// The browser runtime bundled for the server sandbox (73.6).
+const INDICATOR_HOST: &str = include_str!("../../../assets/indicator-host.js");
 
 pub const LEGACY_KEY: &str = "oc_scripts";
 
@@ -420,14 +424,22 @@ pub async fn create_for(
     let now = now_seconds();
     let id = new_id();
     let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
+    // An agent's script is a draft until the owner applies it; the owner's own
+    // new script starts applied as before.
+    let applied_version: Option<i64> = if actor.author.starts_with("agent:") {
+        None
+    } else {
+        Some(1)
+    };
     sqlx::query(
         "INSERT INTO scripts (id, user_id, name, kind, applied_version, created_at) \
-         VALUES (?, ?, ?, ?, 1, ?)",
+         VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(actor.user_id)
     .bind(name)
     .bind(kind)
+    .bind(applied_version)
     .bind(now)
     .execute(&mut *tx)
     .await
@@ -567,14 +579,16 @@ pub async fn save_version_for(
         created_at: now,
     };
     insert_version(&mut tx, actor.user_id, script_id, &version).await?;
-    prune(
-        &mut tx,
-        actor.user_id,
-        script_id,
-        applied_version,
-        max_versions.max(1),
-    )
-    .await?;
+    if !actor.author.starts_with("agent:") {
+        prune(
+            &mut tx,
+            actor.user_id,
+            script_id,
+            applied_version,
+            max_versions.max(1),
+        )
+        .await?;
+    }
     tx.commit().await.map_err(ApiError::internal)?;
     Ok(Mutation {
         body: json!({ "created": true, "version": version_json(&version) }),
@@ -647,14 +661,16 @@ pub async fn restore_for(
         created_at: now,
     };
     insert_version(&mut tx, actor.user_id, script_id, &version).await?;
-    prune(
-        &mut tx,
-        actor.user_id,
-        script_id,
-        applied_version,
-        max_versions.max(1),
-    )
-    .await?;
+    if !actor.author.starts_with("agent:") {
+        prune(
+            &mut tx,
+            actor.user_id,
+            script_id,
+            applied_version,
+            max_versions.max(1),
+        )
+        .await?;
+    }
     tx.commit().await.map_err(ApiError::internal)?;
     Ok(Mutation {
         body: json!({ "created": true, "version": version_json(&version) }),
@@ -782,6 +798,499 @@ pub async fn delete_for(
         .map_err(ApiError::internal)?;
     tx.commit().await.map_err(ApiError::internal)?;
     Ok(json!({ "ok": true }))
+}
+
+pub async fn latest_number(
+    state: &AppState,
+    user_id: i64,
+    script_id: &str,
+) -> Result<Option<i64>, ApiError> {
+    let mut conn = state.pool.acquire().await.map_err(ApiError::internal)?;
+    Ok(latest_version(&mut conn, user_id, script_id)
+        .await?
+        .map(|version| version.number))
+}
+
+fn diff_lines(before: &str, after: &str) -> Value {
+    let left: Vec<&str> = before.lines().collect();
+    let right: Vec<&str> = after.lines().collect();
+    let mut prefix = 0;
+    while prefix < left.len() && prefix < right.len() && left[prefix] == right[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0;
+    while suffix < left.len().saturating_sub(prefix)
+        && suffix < right.len().saturating_sub(prefix)
+        && left[left.len() - 1 - suffix] == right[right.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    let left_end = left.len() - suffix;
+    let right_end = right.len() - suffix;
+    let mut lines = Vec::new();
+    for (index, line) in left.iter().enumerate().take(left_end).skip(prefix) {
+        lines.push(json!({ "op": "remove", "line": index + 1, "text": line }));
+    }
+    for (index, line) in right.iter().enumerate().take(right_end).skip(prefix) {
+        lines.push(json!({ "op": "add", "line": index + 1, "text": line }));
+    }
+    let removed = left_end.saturating_sub(prefix);
+    let added = right_end.saturating_sub(prefix);
+    json!({
+        "lines": lines,
+        "removed": removed,
+        "added": added,
+        "unchanged": removed == 0 && added == 0,
+    })
+}
+
+/// The diff between the currently applied version and one version of a script.
+pub async fn diff_for(
+    state: &AppState,
+    user_id: i64,
+    script_id: &str,
+    from_version: Option<i64>,
+    to_version: i64,
+) -> Result<Value, ApiError> {
+    ensure_imported(state, user_id).await?;
+    let script = script_row(&state.pool, user_id, script_id)
+        .await?
+        .ok_or_else(|| not_found(script_id))?;
+    let mut conn = state.pool.acquire().await.map_err(ApiError::internal)?;
+    let target = version_by_number(&mut conn, user_id, script_id, to_version)
+        .await?
+        .ok_or_else(|| bad(format!("no version {to_version}")))?;
+    let from_number = from_version.or(script.applied_version);
+    let source = match from_number {
+        Some(number) => Some(
+            version_by_number(&mut conn, user_id, script_id, number)
+                .await?
+                .ok_or_else(|| bad(format!("no version {number}")))?,
+        ),
+        None => None,
+    };
+    let before = source
+        .as_ref()
+        .map(|version| version.source.as_str())
+        .unwrap_or("");
+    Ok(json!({
+        "scriptId": script_id,
+        "fromVersion": source.as_ref().map(|version| version.number),
+        "toVersion": target.number,
+        "fromAuthor": source.as_ref().map(|version| version.author.clone()),
+        "toAuthor": target.author,
+        "fromSha256": source.as_ref().map(|version| version.sha256.clone()),
+        "toSha256": target.sha256,
+        "diff": diff_lines(before, &target.source),
+    }))
+}
+
+/// An agent's apply request: writes a pending row and never moves the pointer.
+pub async fn request_apply_for(
+    state: &AppState,
+    actor: &Actor,
+    script_id: &str,
+    version: Option<i64>,
+) -> Result<Value, ApiError> {
+    ensure_imported(state, actor.user_id).await?;
+    let script = script_row(&state.pool, actor.user_id, script_id)
+        .await?
+        .ok_or_else(|| not_found(script_id))?;
+    let target = match version {
+        Some(version) => version,
+        None => latest_number(state, actor.user_id, script_id)
+            .await?
+            .ok_or_else(|| bad("the script has no versions"))?,
+    };
+    let diff = diff_for(state, actor.user_id, script_id, None, target).await?;
+    let id = new_id();
+    let now = now_seconds();
+    sqlx::query(
+        "INSERT INTO script_apply_requests \
+         (id, user_id, script_id, version, requested_by, state, created_at) \
+         VALUES (?, ?, ?, ?, ?, 'pending', ?)",
+    )
+    .bind(&id)
+    .bind(actor.user_id)
+    .bind(script_id)
+    .bind(target)
+    .bind(&actor.author)
+    .bind(now)
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    Ok(json!({
+        "status": "pending_owner_confirmation",
+        "requestId": id,
+        "id": script_id,
+        "version": target,
+        "appliedVersion": script.applied_version,
+        "origin": actor.author,
+        "diff": diff["diff"],
+    }))
+}
+
+pub async fn list_apply_requests(state: &AppState, user_id: i64) -> Result<Value, ApiError> {
+    ensure_imported(state, user_id).await?;
+    let rows: Vec<(String, String, String, i64, String, i64)> = sqlx::query_as(
+        "SELECT r.id, r.script_id, s.name, r.version, r.requested_by, r.created_at \
+         FROM script_apply_requests r \
+         JOIN scripts s ON s.id = r.script_id AND s.user_id = r.user_id \
+         WHERE r.user_id = ? AND r.state = 'pending' \
+         ORDER BY r.created_at, r.id",
+    )
+    .bind(user_id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    let mut requests = Vec::with_capacity(rows.len());
+    for (id, script_id, name, version, origin, created_at) in rows {
+        let diff = diff_for(state, user_id, &script_id, None, version).await?;
+        requests.push(json!({
+            "id": id,
+            "scriptId": script_id,
+            "scriptName": name,
+            "version": version,
+            "origin": origin,
+            "createdAt": created_at,
+            "diff": diff["diff"],
+            "fromVersion": diff["fromVersion"],
+        }));
+    }
+    Ok(json!({ "requests": requests }))
+}
+
+/// The owner confirms a pending request: this is the only path from an agent
+/// save to the applied pointer besides the owner's direct apply route.
+pub async fn confirm_apply_request(
+    state: &AppState,
+    user_id: i64,
+    request_id: &str,
+    actor: &str,
+) -> Result<Value, ApiError> {
+    ensure_imported(state, user_id).await?;
+    let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
+    let row: Option<(String, i64)> = sqlx::query_as(
+        "SELECT script_id, version FROM script_apply_requests \
+         WHERE id = ? AND user_id = ? AND state = 'pending'",
+    )
+    .bind(request_id)
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(ApiError::internal)?;
+    let Some((script_id, version)) = row else {
+        let exists: Option<(String,)> =
+            sqlx::query_as("SELECT state FROM script_apply_requests WHERE id = ? AND user_id = ?")
+                .bind(request_id)
+                .bind(user_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(ApiError::internal)?;
+        return Err(if exists.is_some() {
+            ApiError::new(
+                StatusCode::CONFLICT,
+                "not_pending",
+                "the apply request is no longer pending",
+            )
+        } else {
+            ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such apply request")
+        });
+    };
+    if version_by_number(&mut tx, user_id, &script_id, version)
+        .await?
+        .is_none()
+    {
+        return Err(bad(format!("no version {version}")));
+    }
+    let claimed = sqlx::query(
+        "UPDATE script_apply_requests SET state = 'confirmed', resolved_at = ? \
+         WHERE id = ? AND user_id = ? AND state = 'pending'",
+    )
+    .bind(now_seconds())
+    .bind(request_id)
+    .bind(user_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(ApiError::internal)?;
+    if claimed.rows_affected() == 0 {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "not_pending",
+            "the apply request is no longer pending",
+        ));
+    }
+    sqlx::query("UPDATE scripts SET applied_version = ? WHERE id = ? AND user_id = ?")
+        .bind(version)
+        .bind(&script_id)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
+    tx.commit().await.map_err(ApiError::internal)?;
+    if let Err(error) = crate::audit::record_for(
+        &state.pool,
+        Some(user_id),
+        actor,
+        "script.apply",
+        None,
+        json!({ "requestId": request_id, "scriptId": script_id, "version": version }),
+        "ok",
+    )
+    .await
+    {
+        tracing::warn!("audit write failed for script.apply: {error}");
+    }
+    let outcome = detail_for(state, user_id, &script_id).await?;
+    Ok(json!({
+        "id": request_id,
+        "scriptId": script_id,
+        "version": version,
+        "appliedVersion": outcome["appliedVersion"],
+        "script": outcome,
+    }))
+}
+
+pub async fn reject_apply_request(
+    state: &AppState,
+    user_id: i64,
+    request_id: &str,
+    actor: &str,
+) -> Result<Value, ApiError> {
+    let changed = sqlx::query(
+        "UPDATE script_apply_requests SET state = 'rejected', resolved_at = ? \
+         WHERE id = ? AND user_id = ? AND state = 'pending'",
+    )
+    .bind(now_seconds())
+    .bind(request_id)
+    .bind(user_id)
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    if changed.rows_affected() == 0 {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "no pending apply request",
+        ));
+    }
+    if let Err(error) = crate::audit::record_for(
+        &state.pool,
+        Some(user_id),
+        actor,
+        "script.apply.reject",
+        None,
+        json!({ "requestId": request_id }),
+        "ok",
+    )
+    .await
+    {
+        tracing::warn!("audit write failed for script.apply.reject: {error}");
+    }
+    Ok(json!({ "id": request_id, "state": "rejected" }))
+}
+
+pub async fn apply_for_owner(
+    state: &AppState,
+    user_id: i64,
+    script_id: &str,
+    version: i64,
+    actor: &str,
+) -> Result<Value, ApiError> {
+    let detail = patch_for(state, user_id, script_id, None, Some(version)).await?;
+    if let Err(error) = crate::audit::record_for(
+        &state.pool,
+        Some(user_id),
+        actor,
+        "script.apply",
+        None,
+        json!({ "scriptId": script_id, "version": version }),
+        "ok",
+    )
+    .await
+    {
+        tracing::warn!("audit write failed for script.apply: {error}");
+    }
+    Ok(detail)
+}
+
+fn normalize_interval(value: &str) -> Option<(&'static str, &'static str)> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1m" | "m1" => Some(("1m", "M1")),
+        "5m" | "m5" => Some(("5m", "M5")),
+        "15m" | "m15" => Some(("15m", "M15")),
+        "30m" | "m30" => Some(("30m", "M30")),
+        "1h" | "h1" => Some(("1h", "H1")),
+        "4h" | "h4" => Some(("4h", "H4")),
+        "1d" | "d1" => Some(("1d", "D1")),
+        _ => None,
+    }
+}
+
+fn summarize_plots(raw: Option<&Value>) -> Value {
+    let Some(plots) = raw.and_then(Value::as_object) else {
+        return json!({});
+    };
+    let mut out = Map::new();
+    for (key, points) in plots {
+        let Some(list) = points.as_array() else {
+            continue;
+        };
+        let last = list.last();
+        out.insert(
+            key.clone(),
+            json!({
+                "points": list.len(),
+                "last": last.and_then(|point| point.get("value")).cloned().unwrap_or(Value::Null),
+                "time": last.and_then(|point| point.get("time")).cloned().unwrap_or(Value::Null),
+            }),
+        );
+    }
+    Value::Object(out)
+}
+
+fn evaluate_indicator_host(
+    source: String,
+    candles_json: String,
+    options_json: String,
+) -> Result<String, String> {
+    use rquickjs::{CatchResultExt, Context, Function, Runtime};
+
+    let runtime = Runtime::new().map_err(|error| error.to_string())?;
+    runtime.set_memory_limit(64 * 1024 * 1024);
+    let started_at = std::time::Instant::now();
+    let deadline = started_at + std::time::Duration::from_secs(3);
+    runtime.set_interrupt_handler(Some(Box::new(move || std::time::Instant::now() > deadline)));
+    let context = Context::full(&runtime).map_err(|error| error.to_string())?;
+    context.with(|ctx| {
+        ctx.eval::<(), _>(INDICATOR_HOST)
+            .catch(&ctx)
+            .map_err(|error| format!("{error:?}"))?;
+        let host: rquickjs::Object = ctx
+            .globals()
+            .get("__indicatorHost")
+            .map_err(|error| format!("{error:?}"))?;
+        let run: Function = host.get("run").map_err(|error| format!("{error:?}"))?;
+        match run
+            .call::<_, String>((source, candles_json, options_json))
+            .catch(&ctx)
+        {
+            Ok(output) => Ok(output),
+            Err(error) => {
+                if started_at.elapsed() >= std::time::Duration::from_secs(2) {
+                    Ok(json!({
+                        "error": { "kind": "limit", "message": "script exceeded its time budget" }
+                    })
+                    .to_string())
+                } else {
+                    Err(format!("{error:?}"))
+                }
+            }
+        }
+    })
+}
+
+/// Runs an indicator source only in the QuickJS sandbox over archive candles.
+pub async fn test_source(
+    state: &AppState,
+    source: &str,
+    symbol: &str,
+    interval: &str,
+    from: i64,
+    to: i64,
+    inputs: &Value,
+) -> Result<Value, ApiError> {
+    let cap = crate::liveness::script_max_bytes(state).await;
+    if source.trim().is_empty() {
+        return Err(bad("`source` is required"));
+    }
+    if source.len() > cap {
+        return Err(too_large(source.len(), cap));
+    }
+    let (runtime_tf, archive_tf) =
+        normalize_interval(interval).ok_or_else(|| bad("unknown interval"))?;
+    let Json(mut bars) = archive::candles(
+        State(state.clone()),
+        Query(CandleQuery {
+            symbol: symbol.to_owned(),
+            from,
+            to,
+            tf: archive_tf.to_owned(),
+        }),
+    )
+    .await?;
+    let truncated = bars.len() > 5000;
+    if truncated {
+        let start = bars.len() - 5000;
+        bars = bars[start..].to_vec();
+    }
+    let normalized = symbol.trim().to_ascii_uppercase();
+    let (source_id, archive_symbol) = archive::split_id(&normalized);
+    let tick_size = archive::Archive::new(state.reader().clone())
+        .tick_size(source_id, archive_symbol)
+        .await
+        .ok()
+        .and_then(|value| value.parse::<f64>().ok())
+        .unwrap_or(0.0);
+    let options = json!({
+        "symbol": symbol,
+        "timeframe": runtime_tf,
+        "tickSize": tick_size,
+        "inputs": inputs.as_object().cloned().unwrap_or_default(),
+    });
+    let candles_json = serde_json::to_string(&bars).map_err(ApiError::internal)?;
+    let options_json = options.to_string();
+    let source = source.to_owned();
+    let raw = match tokio::time::timeout(
+        std::time::Duration::from_secs(4),
+        tokio::task::spawn_blocking(move || {
+            evaluate_indicator_host(source, candles_json, options_json)
+        }),
+    )
+    .await
+    {
+        Ok(joined) => joined
+            .map_err(ApiError::internal)?
+            .map_err(ApiError::internal)?,
+        Err(_) => json!({
+            "error": { "kind": "limit", "message": "script exceeded its time budget" }
+        })
+        .to_string(),
+    };
+    let host: Value = serde_json::from_str(&raw).map_err(ApiError::internal)?;
+    let result = host.get("result").cloned().unwrap_or(Value::Null);
+    let error = result
+        .get("error")
+        .cloned()
+        .filter(|value| !value.is_null())
+        .or_else(|| host.get("error").cloned());
+    let ok = error.is_none() && result.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    let alerts = result
+        .get("alerts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let alerts_count = alerts.len();
+    Ok(json!({
+        "ok": ok,
+        "symbol": symbol,
+        "interval": runtime_tf,
+        "bars": bars.len(),
+        "truncated": truncated,
+        "plots": summarize_plots(result.get("plots")),
+        "plotDeclarations": result.get("plotDeclarations").cloned().unwrap_or(json!({})),
+        "inputDeclarations": result.get("inputDeclarations").cloned().unwrap_or(json!({})),
+        "alerts": { "count": alerts_count, "events": alerts.into_iter().take(20).collect::<Vec<_>>() },
+        "markers": result.get("markers").and_then(Value::as_array).map(Vec::len).unwrap_or(0),
+        "drawings": {
+            "boxes": result.get("boxes").and_then(Value::as_array).map(Vec::len).unwrap_or(0),
+            "lines": result.get("lines").and_then(Value::as_array).map(Vec::len).unwrap_or(0),
+            "labels": result.get("labels").and_then(Value::as_array).map(Vec::len).unwrap_or(0),
+        },
+        "logs": result.get("logs").cloned().unwrap_or(json!([])),
+        "warnings": result.get("warnings").cloned().unwrap_or(json!([])),
+        "error": error,
+    }))
 }
 
 // ---- HTTP handlers ----
@@ -926,7 +1435,15 @@ pub async fn patch(
     Path(id): Path<String>,
     Json(body): Json<PatchBody>,
 ) -> Result<Json<Value>, ApiError> {
-    let actor = actor(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let auth = auth.as_ref().map(|Extension(info)| info);
+    if body.applied_version.is_some() && auth.and_then(AuthInfo::token_id).is_some() {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "session_required",
+            "only the owner's session may apply a script version",
+        ));
+    }
+    let actor = actor(&state, auth).await?;
     Ok(Json(
         patch_for(
             &state,
@@ -964,4 +1481,83 @@ pub async fn delete(
 ) -> Result<Json<Value>, ApiError> {
     let actor = actor(&state, auth.as_ref().map(|Extension(info)| info)).await?;
     Ok(Json(delete_for(&state, actor.user_id, &id).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyBody {
+    #[serde(default, alias = "applied_version")]
+    pub version: Option<i64>,
+}
+
+pub async fn apply(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+    Path(id): Path<String>,
+    Json(body): Json<ApplyBody>,
+) -> Result<Json<Value>, ApiError> {
+    let auth = auth.as_ref().map(|Extension(info)| info);
+    let actor = actor(&state, auth).await?;
+    let version = body.version.ok_or_else(|| bad("`version` is required"))?;
+    Ok(Json(
+        apply_for_owner(
+            &state,
+            actor.user_id,
+            &id,
+            version,
+            &crate::audit::actor(auth),
+        )
+        .await?,
+    ))
+}
+
+pub async fn apply_requests(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+) -> Result<Json<Value>, ApiError> {
+    let actor = actor(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    Ok(Json(list_apply_requests(&state, actor.user_id).await?))
+}
+
+pub async fn confirm_apply_request_route(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let auth = auth.as_ref().map(|Extension(info)| info);
+    let actor = actor(&state, auth).await?;
+    Ok(Json(
+        confirm_apply_request(&state, actor.user_id, &id, &crate::audit::actor(auth)).await?,
+    ))
+}
+
+pub async fn reject_apply_request_route(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let auth = auth.as_ref().map(|Extension(info)| info);
+    let actor = actor(&state, auth).await?;
+    Ok(Json(
+        reject_apply_request(&state, actor.user_id, &id, &crate::audit::actor(auth)).await?,
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct DiffQuery {
+    #[serde(default)]
+    pub from: Option<i64>,
+    pub to: i64,
+}
+
+pub async fn diff(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+    Path(id): Path<String>,
+    Query(query): Query<DiffQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let actor = actor(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    Ok(Json(
+        diff_for(&state, actor.user_id, &id, query.from, query.to).await?,
+    ))
 }

@@ -508,7 +508,6 @@ async fn an_agent_cannot_apply_delete_or_reach_another_users_script() {
     assert_eq!(got["appliedVersion"], Value::Null);
 }
 
-
 #[tokio::test]
 async fn script_test_stops_a_busy_loop_within_its_budget() {
     let (state, _) = support::seeded_candles(bars()).await;

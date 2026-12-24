@@ -395,7 +395,7 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
     // 52.6 added seven lab tools, 51.4 three statistics tools, 56.11 five
     // backtest tools, 73.1 seven script tools; this token carries `read` and
     // `journal`.
-    assert_eq!(tools.len(), 32, "{listed}");
+    assert_eq!(tools.len(), 35, "{listed}");
     for tool in tools {
         assert!(tool["inputSchema"].is_object(), "{tool}");
         // 51.1: no `outputSchema` in `tools/list` — replies are content blocks,
@@ -423,9 +423,11 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
                 | "order_cancel_draft"
                 | "backtest_run"
                 | "script_create"
+                | "script_save_draft"
                 | "script_save_version"
                 | "script_restore"
                 | "script_rename"
+                | "script_apply"
                 | "script_delete"
         );
         assert_eq!(annotations["readOnlyHint"], json!(!writes), "{name}");
@@ -446,8 +448,10 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
                 | "order_execute"
                 | "backtest_run"
                 | "script_create"
+                | "script_save_draft"
                 | "script_save_version"
                 | "script_restore"
+                | "script_apply"
                 | "script_delete"
         );
         assert_eq!(annotations["idempotentHint"], json!(idempotent), "{name}");
@@ -467,15 +471,15 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
         .filter_map(|tool| tool["name"].as_str())
         .collect();
     // 56.11 added four read tools beside `backtest_run`; 73.1 added
-    // `script_list` and `script_get`.
-    assert_eq!(read_names.len(), 14, "{read_list}");
+    // `script_list` and `script_get`; 73.6 added `script_test`.
+    assert_eq!(read_names.len(), 15, "{read_list}");
     assert_eq!(read_names[1], "stats_describe");
     assert!(!read_names.contains(&"journal_get"));
     assert!(!read_names.contains(&"alerts_create"));
     assert!(!read_names.contains(&"metric_define"));
 
     // A `trade` token also sees the three trade-scoped lab tools; 56.11's
-    // `backtest_run` needs `journal`, so it is not among them: 23 in all.
+    // `backtest_run` needs `journal`, so it is not among them.
     let trading = mint(&state, "bot", json!(["read", "journal", "trade"])).await;
     let trade_list = mcp(&state, &trading, rpc(8, "tools/list", json!({}))).await;
     let trade_names: Vec<&str> = trade_list["result"]["tools"]
@@ -484,7 +488,7 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
         .iter()
         .filter_map(|tool| tool["name"].as_str())
         .collect();
-    assert_eq!(trade_names.len(), 35, "{trade_list}");
+    assert_eq!(trade_names.len(), 38, "{trade_list}");
     // 51.6: the order tools wait for a mode row on some account.
     assert!(!trade_names.contains(&"order_propose"));
     assert!(trade_names.contains(&"lab_create") && trade_names.contains(&"lab_finish"));

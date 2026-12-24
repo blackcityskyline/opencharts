@@ -185,3 +185,17 @@ interface ScriptResult {
 - `alertcondition(cond, "t")` → declare the alert, `if (cond) c.alert("key")`.
 - `strategy.*` has no equivalent in v1.
 - Always validate a translation: run both on the same candles and compare plots.
+
+
+## Authoring over API and MCP
+
+An API token is an agent identity. `script_list` and `script_get` read the
+caller's scripts; `script_save_draft` creates or appends a draft version with
+`author = agent:<token id>` and never moves the applied pointer; `script_test`
+runs the source (or a stored version) in the QuickJS sandbox over archive
+candles and returns `ok`, errors with their bar numbers, and a summary of
+plots, alerts and drawings. `script_apply` only records a pending request with
+a diff; the owner confirms it in the terminal (`GET /api/scripts/apply-requests`,
+`POST /api/scripts/apply-requests/{id}/confirm`), and only then does the chart
+run the new version. A token cannot apply a version, delete a script or
+version, or read another user's script.

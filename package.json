@@ -67,6 +67,7 @@
     "check:regressions": "node scripts/check-regressions.mjs",
     "check:fixtures": "node scripts/check-venue-fixtures.mjs",
     "bundle:strategy-host": "node scripts/bundle-strategy-host.mjs",
+    "bundle:indicator-host": "node scripts/bundle-indicator-host.mjs",
     "gen:indicator-fixtures": "node scripts/gen-indicator-fixtures.mjs",
     "check:generated": "node scripts/check-generated.mjs",
     "check:tokens": "node scripts/check-tokens.mjs",

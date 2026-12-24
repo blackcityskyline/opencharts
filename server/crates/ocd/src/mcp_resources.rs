@@ -410,7 +410,7 @@ pub(crate) async fn list(state: &AppState, token: &TokenRow) -> Result<Value, Va
         resources.push(json!({
             "uri": DOC_INDICATOR_URI,
             "name": "Indicator SDK",
-            "description": "The indicator plugin contract: data plus one pure compute.",
+            "description": "The indicator plugin contract and the SDK v1 script playbook (language rules, allowed functions, examples).",
             "mimeType": "text/markdown",
         }));
 
@@ -748,7 +748,12 @@ async fn render(
                 });
             Ok(("text/markdown", Value::String(text)))
         }
-        Target::DocIndicator => Ok(("text/markdown", Value::String(INDICATOR_SDK.to_owned()))),
+        Target::DocIndicator => {
+            let mut text = INDICATOR_SDK.to_owned();
+            text.push_str("\n\n---\n\n");
+            text.push_str(include_str!("../../../../docs/INDICATOR_SDK.md"));
+            Ok(("text/markdown", Value::String(text)))
+        }
     }
 }
 

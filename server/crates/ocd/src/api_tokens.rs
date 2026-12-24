@@ -575,6 +575,11 @@ pub async fn revoke(
             .await
             .map_err(ApiError::internal)?;
     }
+    sqlx::query("DELETE FROM script_apply_requests WHERE requested_by = ?")
+        .bind(crate::agents::actor(&id))
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
     if let Err(error) = audit::record_for(
         &state.pool,
         auth.and_then(|info| info.user_id()),

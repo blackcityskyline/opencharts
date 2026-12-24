@@ -474,6 +474,20 @@ fn args_for(name: &str, ids: &Ids) -> Value {
             "message": "conformance"
         }),
         "script_get" => json!({ "id": ids.script }),
+        "script_save_draft" => json!({
+            "name": "conformance draft",
+            "kind": "indicator",
+            "source": "indicator({ id: 'conformance.draft', name: 'draft', bar(c) {} });",
+            "message": "conformance draft"
+        }),
+        "script_test" => json!({
+            "source": "indicator({ id: 'conformance.test', name: 'test', bar(c) {} });",
+            "symbol": "EURUSD",
+            "interval": "1m",
+            "from": FROM,
+            "to": FROM + 3_600
+        }),
+        "script_apply" => json!({ "id": ids.script, "version": 1 }),
         "script_save_version" => json!({
             "id": ids.script,
             "source": "indicator({ name: 'changed' });",
@@ -687,9 +701,22 @@ async fn every_capability_resource_and_prompt_answers_over_the_real_transport() 
                 .await;
             ids.draft = id_of(&extra, "order_propose");
         }
-        let response = mcp
-            .call_tool(capability.name, args_for(capability.name, &ids))
-            .await;
+        let response = if capability.name == "script_delete" {
+            let response = mcp
+                .raw(
+                    "tools/call",
+                    json!({
+                        "name": capability.name,
+                        "arguments": args_for(capability.name, &ids)
+                    }),
+                )
+                .await;
+            assert_eq!(response["result"]["isError"], json!(true), "{response}");
+            response
+        } else {
+            mcp.call_tool(capability.name, args_for(capability.name, &ids))
+                .await
+        };
         let bytes = reply_bytes(&response);
         assert!(bytes > 0, "{}: empty reply: {response}", capability.name);
         sizes.insert(capability.name, bytes);

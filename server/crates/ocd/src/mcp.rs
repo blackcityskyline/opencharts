@@ -740,10 +740,124 @@ async fn execute(
                 crate::scripts::patch_for(state, actor.user_id, id, Some(name), None).await?,
             )
         }
-        "script_delete" => {
-            let id = required(args, "id")?;
+        "script_save_draft" => {
             let actor = crate::scripts::Actor::token(token)?;
-            Reply::Data(crate::scripts::delete_for(state, actor.user_id, id).await?)
+            let source = required(args, "source")?;
+            let message = args.get("message").and_then(Value::as_str);
+            if let Some(id) = args
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+            {
+                let parent = match args.get("parent").and_then(Value::as_i64) {
+                    Some(parent) => parent,
+                    None => crate::scripts::latest_number(state, actor.user_id, id)
+                        .await?
+                        .ok_or_else(|| {
+                            ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such script")
+                        })?,
+                };
+                let outcome =
+                    crate::scripts::save_version_for(state, &actor, id, source, message, parent)
+                        .await?;
+                if outcome.conflict {
+                    return Err(stale_conflict("save_draft", &outcome.body));
+                }
+                let mut body = outcome.body;
+                if let Some(object) = body.as_object_mut() {
+                    object.insert("id".to_owned(), json!(id));
+                }
+                Reply::Data(body)
+            } else if let Some(name) = args.get("name").and_then(Value::as_str) {
+                Reply::Data(
+                    crate::scripts::create_for(
+                        state,
+                        &actor,
+                        name,
+                        args.get("kind").and_then(Value::as_str),
+                        source,
+                        message,
+                    )
+                    .await?,
+                )
+            } else {
+                return Err(bad("`id` or `name` is required"));
+            }
+        }
+        "script_test" => {
+            let symbol = required(args, "symbol")?;
+            let from = required_i64(args, "from")?;
+            let to = required_i64(args, "to")?;
+            let interval = args
+                .get("interval")
+                .and_then(Value::as_str)
+                .or_else(|| args.get("tf").and_then(Value::as_str))
+                .or_else(|| args.get("timeframe").and_then(Value::as_str))
+                .unwrap_or("5m");
+            let source = if let Some(source) = args.get("source").and_then(Value::as_str) {
+                source.to_owned()
+            } else if let Some(id) = args.get("id").and_then(Value::as_str) {
+                let actor = crate::scripts::Actor::token(token)?;
+                let detail = crate::scripts::get_for(state, actor.user_id, id).await?;
+                let wanted = args.get("version").and_then(Value::as_i64);
+                detail["versions"]
+                    .as_array()
+                    .and_then(|versions| {
+                        versions.iter().rev().find(|version| {
+                            wanted.is_none_or(|number| version["number"] == json!(number))
+                        })
+                    })
+                    .and_then(|version| version["source"].as_str())
+                    .ok_or_else(|| bad("the script version was not found"))?
+                    .to_owned()
+            } else {
+                return Err(bad("`source` or `id` is required"));
+            };
+            let inputs = args.get("inputs").cloned().unwrap_or_else(|| json!({}));
+            let mut report =
+                crate::scripts::test_source(state, &source, symbol, interval, from, to, &inputs)
+                    .await?;
+            if args.get("capture").and_then(Value::as_bool) == Some(true) {
+                if !scope_allows(token, "ui") {
+                    report["capture"] = json!({
+                        "error": { "code": "scope", "message": "the token does not carry the \"ui\" scope" }
+                    });
+                } else {
+                    match crate::ui_bridge::screenshot(state, token).await {
+                        Ok((base64, mime)) => {
+                            if base64.len() > MAX_IMAGE_BYTES {
+                                report["capture"] = json!({
+                                    "tooLarge": true,
+                                    "bytes": base64.len() / 4 * 3,
+                                    "maxBytes": MAX_IMAGE_BYTES
+                                });
+                            } else {
+                                report["capture"] = json!({ "mimeType": mime, "base64": base64 });
+                            }
+                        }
+                        Err(error) => {
+                            let (code, message, _) = error.parts();
+                            report["capture"] = json!({
+                                "error": { "code": code, "message": message }
+                            });
+                        }
+                    }
+                }
+            }
+            Reply::Data(report)
+        }
+        "script_apply" => {
+            let id = required(args, "id")?;
+            let version = args.get("version").and_then(Value::as_i64);
+            let actor = crate::scripts::Actor::token(token)?;
+            Reply::Data(crate::scripts::request_apply_for(state, &actor, id, version).await?)
+        }
+        "script_delete" => {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "agent_cannot_delete",
+                "a token cannot delete a script or a version",
+            ));
         }
         "ui_state" => Reply::Data(crate::ui_bridge::state(state, token).await?),
         "ui_command" => Reply::Data(crate::ui_bridge::command(state, token, args).await?),
@@ -1587,6 +1701,53 @@ pub(crate) fn script_save_version_schema() -> Value {
     )
 }
 
+pub(crate) fn script_save_draft_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string", "description": "Existing script id; omit to create one with `name`" },
+            "name": { "type": "string", "description": "Script name when creating" },
+            "kind": { "type": "string", "description": "Script kind, default indicator" },
+            "source": { "type": "string", "description": "Draft source text" },
+            "message": { "type": "string", "description": "Version message" },
+            "parent": { "type": "integer", "description": "Version number the draft was made from; defaults to the latest" }
+        },
+        "required": ["source"],
+        "additionalProperties": false
+    })
+}
+
+pub(crate) fn script_test_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "source": { "type": "string", "description": "Script source to test; or use `id` + optional `version`" },
+            "id": { "type": "string", "description": "Stored script id to test" },
+            "version": { "type": "integer", "description": "Stored version to test; default latest" },
+            "symbol": { "type": "string", "description": "Archive symbol, e.g. EURUSD" },
+            "interval": { "type": "string", "description": "1m, 5m, 15m, 30m, 1h, 4h or 1d" },
+            "from": { "type": "integer", "description": "Epoch seconds, inclusive" },
+            "to": { "type": "integer", "description": "Epoch seconds, exclusive" },
+            "inputs": { "type": "object", "description": "Resolved input values by name" },
+            "capture": { "type": "boolean", "description": "Include a chart capture when a terminal tab is connected" }
+        },
+        "required": ["symbol", "from", "to"],
+        "additionalProperties": false
+    })
+}
+
+pub(crate) fn script_apply_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string", "description": "Script id" },
+            "version": { "type": "integer", "description": "Version to apply; default latest" }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+    })
+}
+
 pub(crate) fn script_restore_schema() -> Value {
     object(
         json!({
@@ -2119,7 +2280,7 @@ mod tests {
         // 51.1: the list lives in `capabilities.rs`; this only pins what
         // `tools/list` shows on top of it.
         let tools = capabilities::all();
-        assert_eq!(tools.len(), 42, "30 + five backtest + seven script tools");
+        assert_eq!(tools.len(), 45, "30 + five backtest + ten script tools");
         for tool in &tools {
             let schema = (tool.input_schema)();
             assert_eq!(schema["type"], "object", "{}", tool.name);
