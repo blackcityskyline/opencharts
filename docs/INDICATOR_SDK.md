@@ -106,9 +106,10 @@ zone.remove();
 
 `line`: `time1 price1 time2 price2 color width lineStyle extendRight`.
 `label`: `time price text color position`. Every drawing accepts an explicit
-`id`; when omitted the runner assigns a deterministic id (`box-1`, `line-1`,
-`label-1`, …) so a hand hide/recolour override keyed by that id survives the
-next run. Limit: 500 objects per kind; the oldest are evicted first. Objects
+`id`; when omitted the runner assigns an id anchored to its bar and call order
+(`box@<bar time>#<index>`, the same for `line` and `label`) so a hand
+hide/recolour override keyed by that id survives loading more or less history
+and changes to earlier bars. Limit: 500 objects per kind; the oldest are evicted first. Objects
 created or changed in a bar that are re-run are undone first.
 
 ### Higher timeframes

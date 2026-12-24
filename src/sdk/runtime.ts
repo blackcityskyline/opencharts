@@ -576,7 +576,7 @@ export class Runner {
   private boxes: Box[] = [];
   private lines: LineShape[] = [];
   private labels: LabelShape[] = [];
-  private readonly drawingSeq = { box: 0, line: 0, label: 0 };
+  private readonly drawingIndex = { box: 0, line: 0, label: 0 };
   private backgrounds = new Map<number, string>();
   private warnings: string[] = [];
   private frameUndo: Array<() => void> = [];
@@ -709,9 +709,9 @@ export class Runner {
     this.boxes = [];
     this.lines = [];
     this.labels = [];
-    this.drawingSeq.box = 0;
-    this.drawingSeq.line = 0;
-    this.drawingSeq.label = 0;
+    this.drawingIndex.box = 0;
+    this.drawingIndex.line = 0;
+    this.drawingIndex.label = 0;
     this.backgrounds.clear();
     this.warnings = [];
     this.frameUndo = [];
@@ -746,6 +746,9 @@ export class Runner {
     this.series.hlc3.push((bar.high + bar.low + bar.close) / 3);
     this.series.ohlc4.push((bar.open + bar.high + bar.low + bar.close) / 4);
     this.currentTime = bar.time;
+    this.drawingIndex.box = 0;
+    this.drawingIndex.line = 0;
+    this.drawingIndex.label = 0;
     this.taSet.checkpoint();
     for (const view of this.htfs) view.checkpoint();
     if (this.barSpan === 0 && Number.isFinite(this.previousBaseTime)) {
@@ -813,11 +816,12 @@ export class Runner {
   }
 
   private nextDrawingId(kind: "box" | "line" | "label"): string {
-    const seq = ++this.drawingSeq[kind];
+    const index = this.drawingIndex[kind]++;
     this.frameUndo.push(() => {
-      this.drawingSeq[kind] = seq - 1;
+      this.drawingIndex[kind] = index;
     });
-    return `${kind}-${seq}`;
+    const anchor = Number.isFinite(this.currentTime) ? this.currentTime : "setup";
+    return `${kind}@${anchor}#${index}`;
   }
 
   private drawing<T extends object>(

@@ -83,16 +83,30 @@ function sanitizeStyle(raw: unknown): Record<string, string | number> | undefine
   return Object.keys(style).length > 0 ? style : undefined;
 }
 
+const LEGACY_DRAWING_ID = /^(?:box|line|label)-\d+$/;
+let legacyDrawingWarned = false;
+
 function sanitizeObjects(raw: unknown): ObjectOverrides | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const objects: ObjectOverrides = {};
+  let dropped = 0;
   for (const [id, value] of Object.entries(raw as Record<string, unknown>)) {
     if (!id || !value || typeof value !== "object" || Array.isArray(value)) continue;
     const entry = value as Record<string, unknown>;
+    if (LEGACY_DRAWING_ID.test(id)) {
+      dropped += 1;
+      continue;
+    }
     const override: DrawingOverride = {};
     if (typeof entry.color === "string") override.color = entry.color;
     if (typeof entry.hidden === "boolean") override.hidden = entry.hidden;
     if (override.color !== undefined || override.hidden !== undefined) objects[id] = override;
+  }
+  if (dropped > 0 && !legacyDrawingWarned) {
+    legacyDrawingWarned = true;
+    console.warn(
+      `[scripts] dropped ${dropped} object override${dropped === 1 ? "" : "s"} stored under legacy drawing ids`,
+    );
   }
   return Object.keys(objects).length > 0 ? objects : undefined;
 }
