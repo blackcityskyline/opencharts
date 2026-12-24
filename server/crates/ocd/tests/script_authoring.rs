@@ -8,6 +8,8 @@ use support::{body_of, call};
 use axum::http::{header, Method, StatusCode};
 use ocd::{archive::Candle, AppState};
 use serde_json::{json, Value};
+use std::time::Duration;
+use tokio::time::timeout;
 
 fn bars() -> Vec<Candle> {
     (0..12)
@@ -70,11 +72,7 @@ fn tool_error(response: &Value) -> String {
     }
 }
 
-async fn mint_token(
-    state: &AppState,
-    name: &str,
-    password: &str,
-) -> (String, String, String) {
+async fn mint_token(state: &AppState, name: &str, password: &str) -> (String, String, String) {
     let response = support::login_as_response(state, name, password).await;
     assert_eq!(response.status(), StatusCode::OK, "login as {name}");
     let session = support::session_cookie(&response);
@@ -82,11 +80,7 @@ async fn mint_token(
     (session, token, id)
 }
 
-async fn mint_for_session(
-    state: &AppState,
-    session: &str,
-    name: &str,
-) -> (String, String) {
+async fn mint_for_session(state: &AppState, session: &str, name: &str) -> (String, String) {
     let session = session.to_owned();
     let pin = call(
         state,
@@ -98,7 +92,10 @@ async fn mint_for_session(
         ),
     )
     .await;
-    assert!(matches!(pin.status(), StatusCode::OK | StatusCode::BAD_REQUEST));
+    assert!(matches!(
+        pin.status(),
+        StatusCode::OK | StatusCode::BAD_REQUEST
+    ));
 
     let unlocked = call(
         state,
@@ -154,11 +151,7 @@ async fn session_call(
     uri: &str,
     body: Option<Value>,
 ) -> (StatusCode, Value) {
-    let response = call(
-        state,
-        support::session_request(method, uri, body, session),
-    )
-    .await;
+    let response = call(state, support::session_request(method, uri, body, session)).await;
     let status = response.status();
     (status, body_of(response).await)
 }
@@ -170,11 +163,7 @@ async fn bearer_call(
     uri: &str,
     body: Option<Value>,
 ) -> (StatusCode, Value) {
-    let response = call(
-        state,
-        support::bearer_request(method, uri, body, token),
-    )
-    .await;
+    let response = call(state, support::bearer_request(method, uri, body, token)).await;
     let status = response.status();
     let value = body_of(response).await;
     (status, value)
@@ -254,10 +243,12 @@ async fn agent_saves_tests_and_owner_confirms_the_apply() {
     .await;
     let created = tool_data(&saved);
     let id = created["id"].as_str().expect("script id").to_owned();
-    let got = tool_data(
-        &tool_call(&state, &token, "script_get", json!({ "id": id })).await,
+    let got = tool_data(&tool_call(&state, &token, "script_get", json!({ "id": id })).await);
+    assert_eq!(
+        got["appliedVersion"],
+        Value::Null,
+        "agent draft is not applied"
     );
-    assert_eq!(got["appliedVersion"], Value::Null, "agent draft is not applied");
     assert_eq!(got["versions"][0]["author"], format!("agent:{token_id}"));
     assert_eq!(got["versions"][0]["source"], SOURCE_V1);
 
@@ -269,9 +260,7 @@ async fn agent_saves_tests_and_owner_confirms_the_apply() {
     )
     .await;
     assert_eq!(saved_v2["result"]["isError"], false, "{saved_v2}");
-    let got = tool_data(
-        &tool_call(&state, &token, "script_get", json!({ "id": id })).await,
-    );
+    let got = tool_data(&tool_call(&state, &token, "script_get", json!({ "id": id })).await);
     assert_eq!(got["versions"].as_array().expect("versions").len(), 2);
     assert_eq!(got["versions"][1]["author"], format!("agent:{token_id}"));
     assert_eq!(got["appliedVersion"], Value::Null);
@@ -293,7 +282,10 @@ async fn agent_saves_tests_and_owner_confirms_the_apply() {
     let report = tool_data(&tested);
     assert_eq!(report["ok"], true, "{report}");
     assert_eq!(report["bars"], cands.len() as i64, "{report}");
-    assert!(report["plots"]["line"]["points"].as_u64().unwrap_or(0) > 0, "{report}");
+    assert!(
+        report["plots"]["line"]["points"].as_u64().unwrap_or(0) > 0,
+        "{report}"
+    );
 
     let broken = tool_call(
         &state,
@@ -324,11 +316,12 @@ async fn agent_saves_tests_and_owner_confirms_the_apply() {
     .await;
     let request = tool_data(&requested);
     assert_eq!(request["status"], "pending_owner_confirmation", "{request}");
-    let request_id = request["requestId"].as_str().expect("request id").to_owned();
+    let request_id = request["requestId"]
+        .as_str()
+        .expect("request id")
+        .to_owned();
     assert!(request["diff"].is_object(), "{request}");
-    let still = tool_data(
-        &tool_call(&state, &token, "script_get", json!({ "id": id })).await,
-    );
+    let still = tool_data(&tool_call(&state, &token, "script_get", json!({ "id": id })).await);
     assert_eq!(still["appliedVersion"], Value::Null, "agent cannot apply");
 
     // The owner sees the diff and confirms.
@@ -359,9 +352,7 @@ async fn agent_saves_tests_and_owner_confirms_the_apply() {
     .await;
     assert_eq!(status, StatusCode::OK, "{confirmed}");
     assert_eq!(confirmed["appliedVersion"], 2, "{confirmed}");
-    let applied = tool_data(
-        &tool_call(&state, &token, "script_get", json!({ "id": id })).await,
-    );
+    let applied = tool_data(&tool_call(&state, &token, "script_get", json!({ "id": id })).await);
     assert_eq!(applied["appliedVersion"], 2);
 }
 
@@ -408,7 +399,9 @@ async fn an_agent_cannot_apply_delete_or_reach_another_users_script() {
         .expect("seed bars");
     state.interest().set_source_instruments(
         ocd::source::SourceId::Oanda,
-        &[support::instrument("EUR_USD", "CURRENCY", "EUR/USD", 5, 0.02)],
+        &[support::instrument(
+            "EUR_USD", "CURRENCY", "EUR/USD", 5, 0.02,
+        )],
     );
     let (owner_token, _owner_id) = mint_for_session(&state, &owner_session, "owner").await;
     let (second_token, _second_id) = mint_for_session(&state, &second_session, "second").await;
@@ -452,13 +445,7 @@ async fn an_agent_cannot_apply_delete_or_reach_another_users_script() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     // Nor delete through MCP.
-    let deleted = tool_call(
-        &state,
-        &owner_token,
-        "script_delete",
-        json!({ "id": id }),
-    )
-    .await;
+    let deleted = tool_call(&state, &owner_token, "script_delete", json!({ "id": id })).await;
     assert_eq!(deleted["result"]["isError"], true, "{deleted}");
     assert!(!tool_error(&deleted).is_empty());
     // Nor delete through the HTTP route.
@@ -517,8 +504,84 @@ async fn an_agent_cannot_apply_delete_or_reach_another_users_script() {
         assert_eq!(response["result"]["isError"], true, "{name}: {response}");
     }
     // The owner's script still exists and is still unapplied.
-    let got = tool_data(
-        &tool_call(&state, &owner_token, "script_get", json!({ "id": id })).await,
-    );
+    let got = tool_data(&tool_call(&state, &owner_token, "script_get", json!({ "id": id })).await);
     assert_eq!(got["appliedVersion"], Value::Null);
+}
+
+
+#[tokio::test]
+async fn script_test_stops_a_busy_loop_within_its_budget() {
+    let (state, _) = support::seeded_candles(bars()).await;
+    let (_session, token, _id) = mint_token(&state, "owner", "secret").await;
+    let cands = bars();
+    let source = "indicator({ id: 'busy', name: 'Busy', bar(c) { if (c.i === 0) { const start = Date.now(); while (Date.now() - start < 20000) {} } } });";
+    let response = timeout(
+        Duration::from_secs(8),
+        tool_call(
+            &state,
+            &token,
+            "script_test",
+            json!({
+                "source": source,
+                "symbol": "EURUSD",
+                "interval": "1m",
+                "from": cands[0].time,
+                "to": cands.last().unwrap().time + 60
+            }),
+        ),
+    )
+    .await
+    .expect("script_test must return before the outer timeout");
+    let report = tool_data(&response);
+    assert_eq!(report["ok"], false, "{report}");
+    assert_eq!(report["error"]["kind"], "limit", "{report}");
+}
+
+#[tokio::test]
+async fn agent_saves_do_not_delete_versions_when_the_retention_cap_is_hit() {
+    let (state, _) = support::seeded_candles(bars()).await;
+    let (owner_session, token, _id) = mint_token(&state, "owner", "secret").await;
+    let (status, body) = session_call(
+        &state,
+        &owner_session,
+        Method::PUT,
+        "/api/kv/oc_watch",
+        Some(json!({ "value": json!({ "scriptMaxVersions": 2 }).to_string() })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let created = tool_data(
+        &tool_call(
+            &state,
+            &token,
+            "script_save_draft",
+            json!({
+                "name": "Retained",
+                "kind": "indicator",
+                "source": "indicator({ id: 'p', name: 'v1', bar(c) {} });"
+            }),
+        )
+        .await,
+    );
+    let id = created["id"].as_str().expect("id").to_owned();
+    for (parent, version) in [(1, 2), (2, 3)] {
+        let saved = tool_call(
+            &state,
+            &token,
+            "script_save_draft",
+            json!({
+                "id": id,
+                "parent": parent,
+                "source": format!("indicator({{ id: 'p', name: 'v{version}', bar(c) {{}} }});")
+            }),
+        )
+        .await;
+        assert_eq!(saved["result"]["isError"], false, "{saved}");
+    }
+    let got = tool_data(&tool_call(&state, &token, "script_get", json!({ "id": id })).await);
+    assert_eq!(
+        got["versions"].as_array().expect("versions").len(),
+        3,
+        "agent save must not prune owner versions: {got}"
+    );
 }
