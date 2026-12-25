@@ -3684,3 +3684,13 @@ and 73.6. Each step greps current `main` first and does only what is missing.
   override set on one object does not move to another when an earlier draw call is added to the script; two calls in one bar get
   `#0` and `#1`; a rerun of the forming bar does not advance the index. Overrides stored under the old `kind-N` ids are dropped
   once with a line in the log (they were never reliable). Red test first. — `fix(sdk): bar-anchored ids for script objects`
+- [ ] **73.10** Owner screen for agent script requests, and a check on the committed sandbox bundle (planner's review of
+  73.6, 2026-12-26). 73.6 let an agent save drafts and ask to apply a version, but the owner can confirm only through the
+  API, so an agent's request waits unseen. Add a screen in the script settings: a list from `GET /scripts/apply-requests`
+  (script, version, who asked, when), the diff of the requested version against the applied one, and the buttons
+  Confirm and Reject through the owner-session routes; a token never uses this screen, and a confirmed or rejected
+  request leaves the list. Also make `scripts/bundle-indicator-host.mjs` take `--check` and fail when
+  `server/assets/indicator-host.js` differs from a rebuild of `src/sdk/runtime.ts`; run it in CI. Tests: the list shows a
+  pending request with its diff; Confirm moves the applied pointer and removes the row; Reject leaves the pointer; a
+  request already resolved answers 409 and the screen shows it; the check fails on a changed bundle and passes on a
+  fresh one. Red test first. — `feat(ui): owner screen for agent script requests`
