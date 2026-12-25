@@ -2,15 +2,7 @@ import { describe, expect, it } from "vitest";
 // @ts-expect-error node builtins are untyped in the app tsconfig
 import { execFileSync } from "node:child_process";
 // @ts-expect-error node builtins are untyped in the app tsconfig
-import {
-  appendFileSync,
-  cpSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-} from "node:fs";
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 // @ts-expect-error node builtins are untyped in the app tsconfig
 import { tmpdir } from "node:os";
 // @ts-expect-error node builtins are untyped in the app tsconfig

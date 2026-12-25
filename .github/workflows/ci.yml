@@ -75,6 +75,10 @@ jobs:
       - name: Check generated artifacts
         run: npm run check:generated
 
+      # 73.10: the server's indicator sandbox bundle must equal a rebuild of src/sdk/runtime.ts.
+      - name: Check indicator sandbox bundle
+        run: npm run check:indicator-host
+
       # 61.1: every colour in components and pages comes from the token file.
       - name: Check design tokens
         run: npm run check:tokens

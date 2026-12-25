@@ -167,6 +167,48 @@ export const draftsApi = {
     }),
 };
 
+/** 73.10: one pending agent script apply request, with the owner's diff. */
+export interface ScriptApplyLine {
+  op: "add" | "remove";
+  line: number;
+  text: string;
+}
+
+export interface ScriptApplyRequest {
+  id: string;
+  scriptId: string;
+  scriptName: string;
+  version: number;
+  origin: string;
+  createdAt: number;
+  fromVersion?: number | null;
+  diff: {
+    lines: ScriptApplyLine[];
+    removed: number;
+    added: number;
+    unchanged: boolean;
+  };
+}
+
+export const scriptsApi = {
+  list: (baseUrl: string) =>
+    call<{ requests: ScriptApplyRequest[] }>(baseUrl, "/scripts/apply-requests").then(
+      (payload) => payload.requests,
+    ),
+  confirm: (baseUrl: string, id: string) =>
+    call<{ id: string; scriptId: string; version: number; appliedVersion: number | null }>(
+      baseUrl,
+      `/scripts/apply-requests/${encodeURIComponent(id)}/confirm`,
+      { method: "POST" },
+    ),
+  reject: (baseUrl: string, id: string) =>
+    call<{ id: string; state: string }>(
+      baseUrl,
+      `/scripts/apply-requests/${encodeURIComponent(id)}/reject`,
+      { method: "POST" },
+    ),
+};
+
 export interface UiMoneyBody {
   accountId: string;
   enabled: boolean;

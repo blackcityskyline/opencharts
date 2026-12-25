@@ -13,12 +13,14 @@ import {
   codeOf,
   draftsApi,
   oauthApi,
+  scriptsApi,
   tokensApi,
   tradingApi,
   type CtraderFields,
   type OcdAccount,
   type OcdToken,
   type OrderDraft,
+  type ScriptApplyRequest,
   type TraderAccount,
   type TradingState,
 } from "./trading";
@@ -251,12 +253,13 @@ function UnlockDialog({
 /** The server's PIN rule (digits, six or more); the button only mirrors it. */
 const PIN = /^\d{6,}$/;
 
-const SETTINGS_TABS = ["account", "accounts", "tokens", "drafts"] as const;
+const SETTINGS_TABS = ["account", "accounts", "tokens", "drafts", "scripts"] as const;
 const SETTINGS_LABELS = {
   account: "Account",
   accounts: "Accounts",
   tokens: "Agents",
   drafts: "Drafts",
+  scripts: "Scripts",
 } as const;
 
 function SettingsDialog({
@@ -306,6 +309,7 @@ function SettingsDialog({
         {tab === "drafts" && (
           <DraftsTab baseUrl={baseUrl} pinSet={pinSet} onChanged={onChanged} />
         )}
+        {tab === "scripts" && <ScriptRequestsTab baseUrl={baseUrl} />}
       </div>
     </Overlay>
   );
@@ -539,6 +543,154 @@ export function AccountTab({
 /** 51.7: drafts an agent proposed, and the sheet the owner confirms them in.
  * The server owns expiry, caps and the live PIN; this list only shows what
  * `GET /api/trading/drafts` returns and sends the owner's answer back. */
+/** 73.10: owner-session screen for agent script apply requests. */
+export function ScriptRequestsTab({ baseUrl }: { baseUrl: string }) {
+  const [requests, setRequests] = useState<ScriptApplyRequest[] | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState("");
+
+  const load = useCallback(async () => {
+    try {
+      setRequests(await scriptsApi.list(baseUrl));
+    } catch (failure) {
+      setError(messageOf(failure));
+      setRequests([]);
+    }
+  }, [baseUrl]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void scriptsApi
+      .list(baseUrl)
+      .then((rows) => {
+        if (!cancelled) setRequests(rows);
+      })
+      .catch((failure) => {
+        if (!cancelled) {
+          setError(messageOf(failure));
+          setRequests([]);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [baseUrl]);
+
+  async function resolve(request: ScriptApplyRequest, action: "confirm" | "reject") {
+    setBusy(request.id);
+    setError("");
+    try {
+      if (action === "confirm") {
+        await scriptsApi.confirm(baseUrl, request.id);
+        toast.success(
+          "Script applied",
+          `${request.scriptName} #${request.version} is now applied`,
+        );
+      } else {
+        await scriptsApi.reject(baseUrl, request.id);
+        toast.info("Script request rejected", `${request.scriptName} #${request.version}`);
+      }
+      setRequests((rows) => (rows ?? []).filter((row) => row.id !== request.id));
+    } catch (failure) {
+      setError(messageOf(failure));
+      const code = codeOf(failure);
+      if (code === "not_pending" || code === "not_found") {
+        setRequests((rows) => (rows ?? []).filter((row) => row.id !== request.id));
+      }
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const when = (createdAt: number): string =>
+    createdAt > 0 ? new Date(createdAt * 1000).toLocaleString() : "unknown time";
+
+  return (
+    <div className="space-y-2 p-1" data-script-requests>
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-xs font-semibold">Script requests</h3>
+        <Button size="sm" variant="ghost" onClick={() => void load()}>
+          Refresh
+        </Button>
+      </div>
+      {error && (
+        <p
+          data-script-requests-error
+          role="alert"
+          className="rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1 text-xs"
+        >
+          {error}
+        </p>
+      )}
+      {requests === null && (
+        <p className="p-2 text-xs text-muted-foreground">Loading script requests…</p>
+      )}
+      {requests !== null && requests.length === 0 && (
+        <p className="p-2 text-xs text-muted-foreground">No script requests waiting.</p>
+      )}
+      {requests?.map((request) => (
+        <div
+          key={request.id}
+          data-script-request={request.id}
+          className="rounded-md border border-border p-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-mono text-xs font-medium">
+              {request.scriptName} · #{request.version}
+            </span>
+            <span className="text-[11px] text-muted-foreground">{when(request.createdAt)}</span>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Requested by {request.origin} · against applied version{" "}
+            {request.fromVersion ?? "none"}
+          </p>
+          <div
+            data-request-diff
+            className="mt-1 max-h-40 overflow-auto rounded border border-border bg-background py-1 font-mono text-[11px] leading-5"
+          >
+            {request.diff.lines.length === 0 ? (
+              <p className="px-2 text-muted-foreground">No textual changes.</p>
+            ) : (
+              request.diff.lines.map((line, index) => (
+                <div
+                  key={index}
+                  data-diff-added={line.op === "add" ? "" : undefined}
+                  data-diff-removed={line.op === "remove" ? "" : undefined}
+                  className={
+                    line.op === "add"
+                      ? "bg-emerald-500/10 px-2 text-emerald-300"
+                      : "bg-red-500/10 px-2 text-red-300"
+                  }
+                >
+                  {line.op === "add" ? "+ " : "- "}
+                  {line.text}
+                </div>
+              ))
+            )}
+          </div>
+          <div className="mt-2 flex justify-end gap-1">
+            <Button
+              size="sm"
+              variant="outline"
+              loading={busy === request.id}
+              onClick={() => void resolve(request, "reject")}
+            >
+              Reject
+            </Button>
+            <Button
+              size="sm"
+              loading={busy === request.id}
+              onClick={() => void resolve(request, "confirm")}
+            >
+              Confirm
+            </Button>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function DraftsTab({
   baseUrl,
   pinSet,
