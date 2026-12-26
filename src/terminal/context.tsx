@@ -17,6 +17,7 @@ import {
 } from "../hooks/useChartPreferences.ts";
 import { useTradeSound } from "../hooks/useTradeSound.ts";
 import { safeStorage } from "../lib/safe-storage.ts";
+import { applyDefaultPreset } from "../lib/indicator-plugins/templates.ts";
 import { userData } from "../lib/user-data.ts";
 import { onKvChange } from "../ocd/sync.ts";
 import type { IndicatorType } from "../lib/indicator-plugins/registry.ts";
@@ -228,6 +229,14 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
             userData.set(VOLUME_REMOVED_KEY, "1");
           }
         }
+        if (next.length > prev.length) {
+          const known = new Set(prev.map((instance) => instance.uid));
+          return next.map((instance) =>
+            instance.type === type && !known.has(instance.uid)
+              ? applyDefaultPreset(instance)
+              : instance,
+          );
+        }
         return next;
       });
     },
@@ -266,7 +275,14 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
     (type: IndicatorType, parentUid?: string) => {
       commitIndicators((prev) => {
         if (type === "VOL") userData.remove(VOLUME_REMOVED_KEY);
-        return addInstance(prev, type, parentUid);
+        const next = addInstance(prev, type, parentUid);
+        if (next.length === prev.length) return next;
+        const added = next[next.length - 1];
+        return added
+          ? next.map((instance) =>
+              instance.uid === added.uid ? applyDefaultPreset(instance) : instance,
+            )
+          : next;
       });
     },
     [commitIndicators],

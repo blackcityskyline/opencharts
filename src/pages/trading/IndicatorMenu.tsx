@@ -1,9 +1,16 @@
+import { useState } from "react";
 import { Settings2, X } from "lucide-react";
 import {
   INDICATOR_REGISTRY,
   type IndicatorType,
 } from "../../lib/indicator-plugins/registry.ts";
 import type { IndicatorInstance, ParamSpec, ParamValue } from "../../lib/indicator-plugins/types.ts";
+import {
+  applySetToInstances,
+  removeIndicatorSet,
+  saveIndicatorSet,
+  useIndicatorTemplates,
+} from "../../lib/indicator-plugins/templates.ts";
 import { cn } from "../../lib/utils.ts";
 import { TOKENS } from "../../styles/tokens.ts";
 
@@ -22,6 +29,8 @@ export interface IndicatorMenuProps {
   onOpenSettings?: (uid: string) => void;
   /** Which way the menu opens; the bottom tool row opens upward. */
   placement?: "down" | "up";
+  /** Replace the chart's indicators after applying a set. */
+  onSetIndicators?: (instances: IndicatorInstance[]) => void;
 }
 
 export function ParamInput({
@@ -132,7 +141,10 @@ export function IndicatorMenu({
   onUpdatePane,
   onOpenSettings,
   placement = "down",
+  onSetIndicators,
 }: IndicatorMenuProps) {
+  const templates = useIndicatorTemplates();
+  const [setName, setSetName] = useState("");
   return (
     <div
       className={cn(
@@ -164,6 +176,52 @@ export function IndicatorMenu({
           </button>
         );
       })}
+
+      {onSetIndicators && (
+        <div className="border-t border-border/60 pt-1" data-indicator-sets>
+          <p className="px-2 pb-1 text-[10px] uppercase tracking-wide text-muted-foreground">Sets</p>
+          {templates.sets.map((set) => (
+            <div key={set.id} className="flex items-center gap-1 px-1">
+              <button
+                type="button"
+                title={`Apply set ${set.name}`}
+                onClick={() => onSetIndicators(applySetToInstances(instances, set))}
+                className="min-w-0 flex-1 truncate rounded px-1 py-1 text-left text-sm hover:bg-secondary"
+              >
+                {set.name}
+              </button>
+              <button
+                type="button"
+                aria-label={`Delete set ${set.name}`}
+                onClick={() => removeIndicatorSet(set.id)}
+                className="rounded px-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
+              >
+                ×
+              </button>
+            </div>
+          ))}
+          <div className="flex items-center gap-1 px-1 pt-1">
+            <input
+              aria-label="Set name"
+              value={setName}
+              onChange={(event) => setSetName(event.target.value)}
+              placeholder="Set name"
+              className="min-w-0 flex-1 rounded border border-border bg-secondary px-1 py-0.5 text-[11px] text-foreground"
+            />
+            <button
+              type="button"
+              disabled={setName.trim() === "" || instances.length === 0}
+              onClick={() => {
+                saveIndicatorSet(setName.trim(), instances);
+                setSetName("");
+              }}
+              className="rounded border border-border px-1.5 py-0.5 text-[11px] hover:bg-secondary disabled:opacity-40"
+            >
+              Save set
+            </button>
+          </div>
+        </div>
+      )}
 
       {instances.length > 0 && (
         <>

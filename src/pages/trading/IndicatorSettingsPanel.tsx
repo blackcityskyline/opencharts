@@ -13,6 +13,13 @@ import {
   subscribeScripts,
 } from "../../lib/indicator-plugins/sdk-scripts.ts";
 import { styleValue, withStyleValue } from "../../lib/indicator-plugins/style.ts";
+import {
+  applyPresetParams,
+  removeIndicatorPreset,
+  saveIndicatorPreset,
+  setDefaultIndicatorPreset,
+  useIndicatorTemplates,
+} from "../../lib/indicator-plugins/templates.ts";
 import type {
   DrawingOverride,
   IndicatorInstance,
@@ -58,7 +65,10 @@ export function IndicatorSettingsPanel({
     if (isScript) requestScriptMeta(source);
   }, [isScript, source]);
   const [tab, setTab] = useState<"inputs" | "style">("inputs");
+  const templates = useIndicatorTemplates();
+  const [presetName, setPresetName] = useState("");
   if (!config) return null;
+  const presets = templates.presets.filter((preset) => preset.indicator === instance.type);
 
   const meta = isScript ? scriptMeta(source) : undefined;
   const paramSpecs: ParamSpec[] = isScript ? scriptParamSpecs(meta) : config.params;
@@ -294,7 +304,66 @@ export function IndicatorSettingsPanel({
         </div>
 
         {active === "inputs" ? (
-          renderParams()
+          <>
+            {renderParams()}
+            <div className="space-y-1 border-t border-border pt-1.5" data-indicator-presets>
+              <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                Presets
+              </p>
+              {presets.map((preset) => (
+                <div key={preset.id} className="flex items-center gap-1 text-[11px]">
+                  <button
+                    type="button"
+                    title={`Apply preset ${preset.name}`}
+                    onClick={() =>
+                      onUpdate({
+                        params: applyPresetParams(instance.type, instance.params, preset.params),
+                      })
+                    }
+                    className="min-w-0 flex-1 truncate rounded border border-border px-1.5 py-0.5 text-left hover:bg-secondary"
+                  >
+                    {preset.name}
+                  </button>
+                  <input
+                    type="radio"
+                    aria-label={`Default preset ${preset.name}`}
+                    name={`indicator-default-${instance.type}`}
+                    checked={preset.isDefault === true}
+                    onChange={() => setDefaultIndicatorPreset(preset.id)}
+                    className="accent-primary"
+                  />
+                  <button
+                    type="button"
+                    aria-label={`Delete preset ${preset.name}`}
+                    onClick={() => removeIndicatorPreset(preset.id)}
+                    className="rounded px-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+              <div className="flex items-center gap-1">
+                <input
+                  aria-label="Preset name"
+                  value={presetName}
+                  onChange={(event) => setPresetName(event.target.value)}
+                  placeholder="Preset name"
+                  className="min-w-0 flex-1 rounded border border-border bg-secondary px-1 py-0.5 text-[11px] text-foreground"
+                />
+                <button
+                  type="button"
+                  disabled={presetName.trim() === ""}
+                  onClick={() => {
+                    saveIndicatorPreset(presetName.trim(), instance.type, instance.params);
+                    setPresetName("");
+                  }}
+                  className="rounded border border-border px-1.5 py-0.5 text-[11px] hover:bg-secondary disabled:opacity-40"
+                >
+                  Save preset
+                </button>
+              </div>
+            </div>
+          </>
         ) : (
           <div className="max-h-64 space-y-1.5 overflow-y-auto">
             {styleSpecs.map(control)}

@@ -554,6 +554,7 @@ export function ChartToolbarTools({
                 onOpenIndicatorSettings?.(uid);
                 onToggleIndicatorMenu?.();
               }}
+              onSetIndicators={onSetIndicators}
               placement="down"
             />
           </Suspense>

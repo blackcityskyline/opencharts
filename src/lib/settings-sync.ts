@@ -198,6 +198,11 @@ export class SettingsSync {
     this.enabled = enabled;
   }
 
+  /** The user whose namespace cache the sync is currently bound to. */
+  currentUser(): string | null {
+    return this.userId;
+  }
+
   /**
    * Bind the sync to the session's user (70.29): the namespace cache and the
    * merge base are stored under `key:<user id>`, so a second account on the
@@ -646,4 +651,9 @@ export const SETTINGS_BOOTSTRAP: LegacyNamespace[] = [
     },
   },
   { ns: "panels", legacyKey: "oc_terminal_panels", ...jsonLegacy("oc_terminal_panels") },
+  {
+    ns: "indicatorTemplates",
+    legacyKey: "oc_indicator_templates",
+    ...jsonLegacy("oc_indicator_templates"),
+  },
 ];
