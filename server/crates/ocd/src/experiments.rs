@@ -1136,6 +1136,10 @@ mod tests {
         let two = store.get(1, &second).unwrap();
         assert_eq!(one["resultHash"], two["resultHash"]);
         assert_eq!(one["strategy"]["hash"], job_hash(&request.source));
+        assert!(
+            one["strategy"]["strippedHash"].is_null(),
+            "a direct record without stripped metadata must not fake the hash"
+        );
         let again = store.rerun(1, &first).unwrap();
         assert_eq!(again.source, request.source);
         assert_eq!(again.config["steps"].as_array().unwrap().len(), 1);

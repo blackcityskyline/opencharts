@@ -1159,6 +1159,37 @@ mod tests {
     }
 
     #[test]
+    fn a_cancelled_job_report_drops_internal_hash_metadata() {
+        let service = Service::new(DEFAULT_MEMORY_CAP);
+        let id = service.submit(request(4, OPEN_ONCE), Some(7)).unwrap();
+        let signals = {
+            let inner = service.lock();
+            inner
+                .jobs
+                .iter()
+                .find(|job| job.id == id)
+                .expect("job")
+                .signals
+                .clone()
+        };
+        let cancel = signals.clone();
+        {
+            let mut hook = signals
+                .progress_hook
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            *hook = Some(Box::new(move |_, _| cancel.cancel()));
+        }
+        service.run_pending();
+        let snapshot = service.get(&id, Some(7)).expect("job");
+        assert_eq!(snapshot.state, State::Cancelled);
+        let report = snapshot.report.expect("cancelled report");
+        assert_eq!(report["cancelled"], json!(true));
+        assert!(report.get("_sourceHash").is_none(), "{report}");
+        assert!(report.get("_strippedHash").is_none(), "{report}");
+    }
+
+    #[test]
     fn a_busy_step_is_interrupted_after_the_cancel_grace() {
         // The strategy's top level never yields, so the host's own cancel poll
         // is never reached: only the runtime's interrupt handler can stop it.
