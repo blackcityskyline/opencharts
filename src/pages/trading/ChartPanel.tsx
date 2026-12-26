@@ -5,6 +5,7 @@ import { isTickVolumeSource } from "../../lib/indicators.ts";
 import {
   compareSymbolPercent,
   compareSymbolSupported,
+  firstVisibleBaseIndex,
   type CompareBar,
 } from "../../lib/compare-symbol.ts";
 import type { TabId } from "./ChartSettingsDialog.tsx";
@@ -1724,9 +1725,7 @@ export function ChartPanel({
     candleSeries.applyOptions({ visible: false });
     const update = () => {
       const range = chart.timeScale().getVisibleLogicalRange();
-      const start = range
-        ? Math.max(0, Math.min(baseRows.length - 1, Math.floor(range.from)))
-        : 0;
+      const start = range ? firstVisibleBaseIndex(range.from, baseRows.length) : 0;
       const fromTime = baseRows[start]?.time ?? baseRows[0]?.time ?? 0;
       const normalized = compareSymbolPercent(baseRows, compareBars, fromTime);
       base.setData(

@@ -66,6 +66,11 @@ export function compareSymbolPercent(
   return { base: basePoints, compare: comparePoints };
 }
 
+/** Index of the first bar intersecting a logical visible range's left edge. */
+export function firstVisibleBaseIndex(from: number, length: number): number {
+  return Math.max(0, Math.min(length - 1, Math.floor(from)));
+}
+
 /** Renko charts are explicitly out of scope for the compare overlay. */
 export function compareSymbolSupported(chartType: string | undefined): boolean {
   return (chartType ?? "candlestick").toLowerCase() !== "renko";
