@@ -194,11 +194,7 @@ async fn a_lockout_window_uses_the_state_clock() {
     let response = login_from(&state, "secret", Some("203.0.113.9")).await;
     assert_eq!(response.status(), StatusCode::OK);
     let token = session_token(&response);
-    let me = call(
-        &state,
-        request(Method::GET, "/api/me", None, Some(&token)),
-    )
-    .await;
+    let me = call(&state, request(Method::GET, "/api/me", None, Some(&token))).await;
     assert_eq!(me.status(), StatusCode::OK);
 }
 

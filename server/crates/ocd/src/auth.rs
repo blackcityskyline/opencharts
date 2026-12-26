@@ -314,7 +314,8 @@ pub async fn login(
         )
     })?;
     let ip = request_ip(addr.ip(), &headers, &state.trusted_proxies);
-    let now = state.clock_now();
+    let now = now_seconds();
+    let failure_now = state.clock_now();
     let name = body
         .name
         .as_deref()
@@ -322,7 +323,7 @@ pub async fn login(
         .filter(|name| !name.is_empty())
         .map_or_else(crate::sources::owner, str::to_owned);
 
-    if is_locked(&state.failures, ip, now, FAILURE_WINDOW_SECONDS) {
+    if is_locked(&state.failures, ip, failure_now, FAILURE_WINDOW_SECONDS) {
         return Err(ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             "too_many_attempts",
@@ -334,7 +335,7 @@ pub async fn login(
         .await
         .map_err(ApiError::internal)?;
     let Some(user_id) = user_id else {
-        record_failure(&state.failures, ip, now, FAILURE_WINDOW_SECONDS);
+        record_failure(&state.failures, ip, failure_now, FAILURE_WINDOW_SECONDS);
         return Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
             "unauthorized",
