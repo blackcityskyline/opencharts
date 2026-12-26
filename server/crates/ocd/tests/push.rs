@@ -8,7 +8,7 @@ use support::{call, request};
 use axum::{
     body::{to_bytes, Bytes},
     extract::State,
-    http::{header, HeaderMap, Method, StatusCode},
+    http::{header, HeaderMap, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
     Router,
 };
@@ -43,9 +43,11 @@ type Seen = Arc<Mutex<Vec<(HeaderMap, Vec<u8>)>>>;
 struct Mock {
     status: Arc<Mutex<Option<StatusCode>>>,
     seen: Seen,
+    paths: Arc<Mutex<Vec<String>>>,
 }
 
-async fn push(State(mock): State<Mock>, headers: HeaderMap, body: Bytes) -> Response {
+async fn push(State(mock): State<Mock>, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
+    mock.paths.lock().await.push(uri.path().to_owned());
     mock.seen
         .lock()
         .await
@@ -103,6 +105,20 @@ async fn store(pool: &SqlitePool, endpoint: &str) {
     .bind(endpoint)
     .bind(PUBLIC_KEY)
     .bind(AUTH)
+    .execute(pool)
+    .await
+    .expect("subscription row");
+}
+
+async fn store_for(pool: &SqlitePool, endpoint: &str, user_id: i64) {
+    sqlx::query(
+        "INSERT INTO push_subscriptions (endpoint, p256dh, auth, created_at, user_id) \
+         VALUES (?, ?, ?, 0, ?)",
+    )
+    .bind(endpoint)
+    .bind(PUBLIC_KEY)
+    .bind(AUTH)
+    .bind(user_id)
     .execute(pool)
     .await
     .expect("subscription row");
@@ -248,4 +264,50 @@ async fn a_gone_endpoint_is_deleted() {
         .await
         .expect("count");
     assert_eq!(rows, 0);
+}
+
+#[tokio::test]
+async fn script_push_routes_by_user_and_does_not_share_its_rate_window() {
+    let (addr, mock) = mock_push(None).await;
+    let (state, _owner, _second) = support::two_user_state().await;
+    let owner_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE name = 'owner'")
+        .fetch_one(&state.pool)
+        .await
+        .expect("owner id");
+    let second_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE name = 'second'")
+        .fetch_one(&state.pool)
+        .await
+        .expect("second id");
+    store_for(&state.pool, &format!("http://{addr}/owner"), owner_id).await;
+    store_for(&state.pool, &format!("http://{addr}/second"), second_id).await;
+    let push = push_notifier(state.pool.clone());
+    let notification = Notification {
+        symbol: "EURUSD".to_owned(),
+        kind: "hit".to_owned(),
+        price: 1.2,
+        ts: 1_001,
+        message: "script hit".to_owned(),
+        up: true,
+        decimals: 5,
+    };
+    push.send_to_user(second_id, &notification)
+        .await
+        .expect("second user");
+    push.send_to_user(owner_id, &notification)
+        .await
+        .expect("owner");
+    let paths = mock.paths.lock().await.clone();
+    assert_eq!(
+        paths,
+        ["/second", "/owner"],
+        "each user gets only their endpoint"
+    );
+    push.send_to_user(second_id, &notification)
+        .await
+        .expect("rate limited");
+    assert_eq!(
+        mock.paths.lock().await.len(),
+        2,
+        "same user stays rate limited"
+    );
 }

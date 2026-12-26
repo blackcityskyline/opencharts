@@ -120,10 +120,6 @@ impl WebPush {
     ) -> Result<Vec<Subscription>, NotifierError> {
         // Drawings belong to the owner; script alerts carry their own user id so
         // one user's symbols and settings never reach another user's devices.
-        let user_id = match user_id {
-            Some(user_id) => Some(user_id),
-            None => crate::users::resolve_owner_id(&self.pool).await,
-        };
         let rows: Vec<(String, String, String)> = sqlx::query_as(
             "SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE user_id IS ?",
         )
@@ -213,7 +209,15 @@ impl WebPush {
         user_id: Option<i64>,
         notification: &Notification,
     ) -> Result<(), NotifierError> {
-        let key = notification.rate_key();
+        let subscriber = match user_id {
+            Some(user_id) => Some(user_id),
+            None => crate::users::resolve_owner_id(&self.pool).await,
+        };
+        let key = format!(
+            "{}|{}",
+            notification.rate_key(),
+            subscriber.map(|id| id.to_string()).unwrap_or_default()
+        );
         if !self.limiter.allow(&key, now_seconds()) {
             return Ok(());
         }
@@ -221,7 +225,7 @@ impl WebPush {
         let body = serde_json::to_vec(&payload(notification))
             .map_err(|error| NotifierError(error.to_string()))?;
 
-        let subscriptions = self.subscriptions(user_id).await?;
+        let subscriptions = self.subscriptions(subscriber).await?;
         let mut delivered = 0;
         let mut last_error = None;
         for subscription in &subscriptions {

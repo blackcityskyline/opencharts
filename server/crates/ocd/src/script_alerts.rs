@@ -25,7 +25,7 @@ use crate::{
 
 /// Cap history by M1 rows so a daily script does not read hundreds of days of
 /// raw minute rows on every retry; smaller intervals still get up to 500 bars.
-const MAX_HISTORY_ROWS: i64 = 20_000;
+const MAX_HISTORY_ROWS: i64 = 100_000;
 const MAX_HISTORY_BARS: i64 = 500;
 const DISARM_AFTER: i64 = 3;
 const RETRY_MAX_SECONDS: i64 = 30;
@@ -76,6 +76,14 @@ impl Engine {
         )
         .fetch_all(&self.state.pool)
         .await?;
+        let live: HashSet<(i64, String)> = rows
+            .iter()
+            .map(|row| (row.user_id, row.id.clone()))
+            .collect();
+        self.misses
+            .lock()
+            .expect("script miss cache")
+            .retain(|key, _| live.contains(key));
         let mut runs = 0;
         let mut disarmed_users: HashSet<i64> = HashSet::new();
         for row in rows {
@@ -274,6 +282,11 @@ impl Engine {
                 }
             },
             Err(error) => {
+                let lower = error.to_ascii_lowercase();
+                is_limit = lower.contains("time budget")
+                    || lower.contains("out of memory")
+                    || lower.contains("memory limit")
+                    || lower.contains("interrupted");
                 error_message = Some(error);
             }
         }
@@ -291,12 +304,16 @@ impl Engine {
                 self.fire(symbol, row, version, bar, closed, alerts).await?;
             }
         }
-        sqlx::query(
-            "UPDATE scripts SET armed = ?, arm_last_bar_time = ?, arm_last_run_at = ?, \
-             arm_last_duration_ms = ?, arm_last_error = ?, arm_limit_failures = ? \
-             WHERE user_id = ? AND id = ?",
+        // Do not re-arm a script the owner disarmed or the kill switch stopped
+        // while this run was in flight: a normal update applies only while the
+        // row is still armed; the auto-disarm update always lands.
+        let updated = sqlx::query(
+            "UPDATE scripts SET armed = CASE WHEN ? = 1 THEN 0 ELSE armed END, \
+             arm_last_bar_time = ?, arm_last_run_at = ?, arm_last_duration_ms = ?, \
+             arm_last_error = ?, arm_limit_failures = ? \
+             WHERE user_id = ? AND id = ? AND (armed = 1 OR ? = 1)",
         )
-        .bind(if disarm_now { 0 } else { row.armed })
+        .bind(i64::from(disarm_now))
         .bind(closed)
         .bind(now)
         .bind(duration_ms)
@@ -304,9 +321,10 @@ impl Engine {
         .bind(failures)
         .bind(row.user_id)
         .bind(&row.id)
+        .bind(i64::from(disarm_now))
         .execute(&self.state.pool)
         .await?;
-        if disarm_now {
+        if disarm_now && updated.rows_affected() > 0 {
             self.tell_owner_disarmed(
                 row,
                 symbol,

@@ -1465,6 +1465,11 @@ fn evaluate_indicator_host(
             .and_then(|slot| *slot)
             .is_some_and(|deadline| std::time::Instant::now() > deadline)
     })));
+    // Bound the fixed host-bundle load too, without charging it to the script's
+    // 500 ms budget; the script budget starts after the host is ready.
+    if let Ok(mut slot) = deadline.lock() {
+        *slot = Some(std::time::Instant::now() + std::time::Duration::from_secs(10));
+    }
     let context = Context::full(&runtime).map_err(|error| error.to_string())?;
     context.with(|ctx| {
         ctx.eval::<(), _>(INDICATOR_HOST)
