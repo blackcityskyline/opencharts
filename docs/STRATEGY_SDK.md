@@ -126,6 +126,7 @@ import { runStrategy } from "../sdk/strategy/run.ts";
 const report = runStrategy(source, {
   symbol: "EURUSD",
   stepSeconds: 60,
+  // Optional per-run override; omitted uses spec.rolloverAnchor, else calendar_day.
   anchor: "calendar_day",
   steps,                  // StrategyStep[] in time order
   spec,

@@ -2340,7 +2340,7 @@ honestly; every run is a reproducible record. Indicators and strategies are writ
   components: with the M5 chart and M1 step, five Forward clicks close the bar; changing the step
   size keeps the cursor time; speed changes do not skip steps. —
   `feat(ui): replay step size`
-- [ ] **56.4a** Bucket anchors follow the instrument's own calendar, not the UTC epoch (found in review of 56.3: daily bars
+- [x] **56.4a** Bucket anchors follow the instrument's own calendar, not the UTC epoch (found in review of 56.3: daily bars
   start at UTC midnight and H4, weekly and monthly buckets are fixed-width from the epoch, so a replayed H4 or D1 bar of
   a forex pair, an index CFD or a future does not equal the bar the live chart and the broker show, and the scenario
   engine of section 60 needs the 18:00 New York trading day). A stepper takes an **anchor**: `calendar_day` (forex and CFD
@@ -2927,7 +2927,7 @@ building a second copy.** Order: after 61.5, before 61.6.
   of context, custom speeds (0.1-100, saved), the position survives reload, a note that indicators show final values.
   Tests: a random start never falls into the first 50 bars, after reload the position is the same. —
   `feat(replay): random start, custom speeds, persisted position`
-- [ ] **61.15** Order preview everywhere a price is clicked (chart, depth, ladder): a click opens a pre-filled preview and
+- [x] **61.15** Order preview everywhere a price is clicked (chart, depth, ladder): a click opens a pre-filled preview and
   nothing is sent without Confirm; the instant mode of the ladder is a separate explicit switch, off by default; the
   journal shows that the order was sent after a Confirm. Works with the hotkeys of 61.4 (a hotkey opens the preview
   unless the account is `paper` or the owner turned the preview off for it). Tests: no price click sends an order, the
@@ -3684,7 +3684,7 @@ and 73.6. Each step greps current `main` first and does only what is missing.
   override set on one object does not move to another when an earlier draw call is added to the script; two calls in one bar get
   `#0` and `#1`; a rerun of the forming bar does not advance the index. Overrides stored under the old `kind-N` ids are dropped
   once with a line in the log (they were never reliable). Red test first. — `fix(sdk): bar-anchored ids for script objects`
-- [ ] **73.10** Owner screen for agent script requests, and a check on the committed sandbox bundle (planner's review of
+- [x] **73.10** Owner screen for agent script requests, and a check on the committed sandbox bundle (planner's review of
   73.6, 2026-12-26). 73.6 let an agent save drafts and ask to apply a version, but the owner can confirm only through the
   API, so an agent's request waits unseen. Add a screen in the script settings: a list from `GET /scripts/apply-requests`
   (script, version, who asked, when), the diff of the requested version against the applied one, and the buttons
