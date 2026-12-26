@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { compareSymbolPercent, normalizeFromFirstVisible } from "../lib/compare-symbol.ts";
+import {
+  compareSymbolPercent,
+  compareSymbolSupported,
+  normalizeFromFirstVisible,
+} from "../lib/compare-symbol.ts";
 
 const bar = (time: number, close: number) => ({
   time,
@@ -36,6 +40,13 @@ describe("61.17 compare symbol overlay", () => {
     const result = compareSymbolPercent(base, other, 2);
     expect(result.compare[0]).toEqual({ time: 2, percent: 0 });
     expect(result.compare.at(-1)).toEqual({ time: 4, percent: 20 });
+  });
+
+  it("is unsupported on Renko charts", () => {
+    expect(compareSymbolSupported("renko")).toBe(false);
+    expect(compareSymbolSupported("Renko")).toBe(false);
+    expect(compareSymbolSupported("candlestick")).toBe(true);
+    expect(compareSymbolSupported(undefined)).toBe(true);
   });
 
   it("handles a zero reference close without NaN", () => {

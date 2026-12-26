@@ -3,8 +3,9 @@ import {
   getChartPreferencesFromStorage,
   updateChartPreferences,
 } from "../hooks/useChartPreferences.ts";
+import { compareSymbolSupported } from "../lib/compare-symbol.ts";
 
-afterEach(() => updateChartPreferences({ showBidAsk: true, themeId: "" }));
+afterEach(() => updateChartPreferences({ showBidAsk: true, themeId: "", chartType: "" }));
 
 describe("top-bar quote preference", () => {
   it("shows bid / ask / spread by default", () => {
@@ -29,5 +30,14 @@ describe("chart theme preference", () => {
     expect(getChartPreferencesFromStorage().themeId).toBe("daylight");
     updateChartPreferences({ themeId: "" });
     expect(getChartPreferencesFromStorage().themeId).toBe("");
+  });
+});
+
+describe("chart type preference", () => {
+  it("persists the chart type and disables compare on Renko", () => {
+    updateChartPreferences({ chartType: "renko" });
+    const prefs = getChartPreferencesFromStorage();
+    expect(prefs.chartType).toBe("renko");
+    expect(compareSymbolSupported(prefs.chartType)).toBe(false);
   });
 });
