@@ -45,9 +45,9 @@ pub const STRATEGY_URI: &str = "ocd://strategy/rules";
 pub const SESSIONS_URI: &str = "ocd://sessions";
 pub const CALENDAR_TODAY_URI: &str = "ocd://calendar/today";
 pub const ALERTS_URI: &str = "ocd://alerts";
-/// The indicator plugin contract, loaded by the `build_indicator` prompt
-/// (51.3).
-pub const DOC_INDICATOR_URI: &str = "ocd://docs/indicator-sdk";
+pub(crate) use oc_core::mcp_resources::valid_id;
+/// The indicator plugin contract, loaded by the `build_indicator` prompt (51.3).
+pub use oc_core::mcp_resources::DOC_INDICATOR_URI;
 
 const INDICATOR_SDK: &str = r##"# Indicator plugin contract
 
@@ -269,16 +269,6 @@ fn target_of(uri: &str) -> Option<Target> {
 }
 
 /// An id is one path segment of printable characters.
-pub(crate) fn valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && id != "."
-        && id != ".."
-        && id.len() <= 128
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-}
-
 /// The scope a URI needs, matching the HTTP route behind it.
 fn scope_of(target: &Target) -> &'static str {
     match target {
