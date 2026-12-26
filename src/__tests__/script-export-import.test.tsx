@@ -97,9 +97,9 @@ describe("73.7 script export and import", () => {
   });
 
   it("shows the imported source and waits for confirmation before saving", async () => {
-    saveScript({ id: "source", name: "Source", source: validScript("local") });
-    const raw = exportScriptFile(readScripts().find((item) => item.id === "source")!);
     const instance = createInstance(SDK_SCRIPT_ID)!;
+    saveScript({ id: instance.uid, name: "Source", source: validScript("local") });
+    const raw = exportScriptFile(readScripts().find((item) => item.id === instance.uid)!);
     render(
       <SourceDialog
         instance={instance}
@@ -117,16 +117,46 @@ describe("73.7 script export and import", () => {
       document.querySelector("[data-import-source]")?.textContent,
       "preview shows the source",
     ).toBe(validScript("local"));
-    expect(readScripts().find((item) => item.id === "source")?.versions).toHaveLength(1);
+    expect(readScripts().find((item) => item.id === instance.uid)?.versions).toHaveLength(1);
 
     fireEvent.click(screen.getByRole("button", { name: "Save imported draft" }));
     await waitFor(() =>
       expect(
-        readScripts().find((item) => item.id === "source")?.versions?.[0]?.author,
+        readScripts().find((item) => item.id === instance.uid)?.versions?.[0]?.author,
       ).toBe("import"),
     );
-    expect(readScripts().find((item) => item.id === "source")?.appliedVersion).toBeUndefined();
+    expect(readScripts().find((item) => item.id === instance.uid)?.appliedVersion).toBeUndefined();
     expect(scriptEditorText()).toBe(validScript("local"));
+  });
+
+  it("keeps imported drafts bound to the placed script so Apply updates the chart", async () => {
+    saveScript({ id: "file-origin", name: "File origin", source: validScript("imported") });
+    const raw = exportScriptFile(readScripts().find((item) => item.id === "file-origin")!);
+    const instance = createInstance(SDK_SCRIPT_ID)!;
+    const updates: Array<Record<string, unknown>> = [];
+    render(
+      <SourceDialog
+        instance={instance}
+        onUpdate={(patch) => updates.push(patch as Record<string, unknown>)}
+        onClose={() => undefined}
+      />,
+    );
+    await waitForScriptEditor();
+    const input = screen.getByLabelText("Import script file") as HTMLInputElement;
+    fireEvent.change(input, {
+      target: { files: [new File([raw], "origin.json", { type: "application/json" })] },
+    });
+    await waitFor(() => expect(screen.getByText(/Save imported draft/i)).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Save imported draft" }));
+
+    const imported = readScripts().find((item) => item.id === instance.uid);
+    expect(imported?.source).toBe(validScript("imported"));
+    expect(imported?.versions?.[0]?.author).toBe("import");
+    expect(imported?.appliedVersion).toBeUndefined();
+
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(readScripts().find((item) => item.id === instance.uid)?.appliedVersion).toBe(1);
+    expect(updates.at(-1)?.source).toBe(validScript("imported"));
   });
 
   it("refuses a malformed import in the dialog without touching storage", async () => {

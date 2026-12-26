@@ -408,12 +408,14 @@ export function SourceDialog({
 
   const confirmImport = () => {
     if (!importPreview) return;
-    const savedScripts = saveImportedScript(importPreview);
-    const imported = savedScripts.find((item) => item.id === importPreview.id) ?? importPreview;
-    setScriptId(imported.id);
+    // The dialog edits one placed instance's script record. Keep that binding when
+    // the file came from another install (or script), so Save/Apply touch the
+    // record the chart reads; the file id is not a second live instance.
+    const savedScripts = saveImportedScript({ ...importPreview, id: scriptId });
+    const imported = savedScripts.find((item) => item.id === scriptId) ?? importPreview;
     textRef.current = imported.source;
     setText(imported.source);
-    setVersions(scriptVersions(imported.id));
+    setVersions(scriptVersions(scriptId));
     setAppliedVersion(null);
     setImportPreview(null);
     setImportError(null);
