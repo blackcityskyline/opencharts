@@ -21,6 +21,7 @@ pub mod journal_stats;
 pub mod journal_view;
 pub mod lab;
 pub mod manage;
+pub mod mcp;
 pub mod mcp_prompts;
 pub mod mcp_resources;
 pub mod notifier;
