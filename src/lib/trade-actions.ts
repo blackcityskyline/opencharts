@@ -159,6 +159,10 @@ export async function protectUnprotected(
   fill: PendingUnprotected,
   fetchImpl: FetchLike = fetch,
 ): Promise<void> {
+  if (useTradingStore.getState().isReplaying) {
+    toast.info("Replay", "Live protection is disabled during replay");
+    return;
+  }
   await setProtection(fill.account, fill.positionId, fill.stop, fill.take, fetchImpl);
   removeUnprotected(fill.account, fill.positionId);
   toast.success(`Protection set — ${fill.label}`, `Position ${fill.positionId} is protected.`);
@@ -170,6 +174,10 @@ export async function closeUnprotected(
   fill: PendingUnprotected,
   fetchImpl: FetchLike = fetch,
 ): Promise<void> {
+  if (useTradingStore.getState().isReplaying) {
+    toast.info("Replay", "Live closes are disabled during replay");
+    return;
+  }
   await closePosition(fill.account, fill.positionId, null, fetchImpl);
   removeUnprotected(fill.account, fill.positionId);
   toast.success(`Position closed — ${fill.label}`, `Position ${fill.positionId} is closed.`);
@@ -271,6 +279,9 @@ export async function modifyLeg(
   patch: Record<string, number>,
   fetchImpl: typeof fetch = fetch,
 ): Promise<void> {
+  if (useTradingStore.getState().isReplaying) {
+    throw new Error("Modifying a position is unavailable during replay");
+  }
   const response = await fetchImpl(`/api/trading/orders/${encodeURIComponent(id)}`, {
     method: "PATCH",
     credentials: "include",

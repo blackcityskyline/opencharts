@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { api } from "../../services/api";
 import { toast } from "../../services/toast";
+import { useTradingStore } from "../../services/store.tsx";
+import { useReplayPaperStore } from "../../pages/trading/replay-paper.ts";
 import { cn, formatCurrency, formatNumber } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { useInstrumentLabels } from "../../hooks/useInstrumentLabels.ts";
@@ -106,6 +108,13 @@ export function PositionModifyDialog({
       toast.info("No Changes", "No modifications to apply");
       return;
     }
+    if (useTradingStore.getState().isReplaying) {
+      useReplayPaperStore.getState().setLevels(position.id, mods);
+      toast.success("Paper Position Modified", "TP/SL updated for replay paper");
+      onSaved();
+      onClose();
+      return;
+    }
     setSaving(true);
     try {
       await api.modifyPosition(position.id, mods);
@@ -135,6 +144,14 @@ export function PositionModifyDialog({
     const qty = parseFloat(partialQty);
     if (isNaN(qty) || qty <= 0 || qty > position.quantity) {
       toast.warning("Invalid Quantity", `Enter a value between 0.01 and ${position.quantity}`);
+      return;
+    }
+    if (useTradingStore.getState().isReplaying) {
+      const timeMs = useTradingStore.getState().replayCursorTimestamp ?? Date.now();
+      useReplayPaperStore.getState().close(position.id, qty, timeMs);
+      toast.success("Paper Partial Close", `Closed ${formatQty(qty)} of the position`);
+      onSaved();
+      onClose();
       return;
     }
     setSaving(true);

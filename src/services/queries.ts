@@ -219,10 +219,19 @@ export function usePlaceOrder() {
   });
 }
 
+function rejectDuringReplay(action: string): void {
+  if (useTradingStore.getState().isReplaying) {
+    throw new Error(`${action} is unavailable during replay`);
+  }
+}
+
 export function useCancelOrder() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ orderId }: { orderId: string; accountId: string }) => api.cancelOrder(orderId),
+    mutationFn: ({ orderId }: { orderId: string; accountId: string }) => {
+      rejectDuringReplay("Cancelling an order");
+      return api.cancelOrder(orderId);
+    },
     onMutate: async ({ orderId, accountId }) => {
       // Optimistic update: remove order from list
       await qc.cancelQueries({ queryKey: queryKeys.trading.orders(accountId) });
@@ -254,7 +263,10 @@ export function useClosePosition() {
       positionId: string;
       accountId: string;
       quantity?: number;
-    }) => api.closePosition(positionId, quantity),
+    }) => {
+      rejectDuringReplay("Closing a position");
+      return api.closePosition(positionId, quantity);
+    },
     onSuccess: (_data, { accountId }) => {
       qc.invalidateQueries({
         queryKey: queryKeys.trading.positions(accountId),
@@ -268,7 +280,10 @@ export function useClosePosition() {
 export function useCloseAllPositions() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (accountId: string) => api.closeAllPositions(accountId),
+    mutationFn: (accountId: string) => {
+      rejectDuringReplay("Closing positions");
+      return api.closeAllPositions(accountId);
+    },
     onSuccess: (_data, accountId) => {
       qc.invalidateQueries({
         queryKey: queryKeys.trading.positions(accountId),
@@ -290,8 +305,10 @@ export function useJournalEntries(accountId: string | null, opts?: { symbol?: st
 export function useCreateJournalEntry() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (data: Parameters<typeof api.createJournalEntry>[0]) =>
-      api.createJournalEntry(data),
+    mutationFn: (data: Parameters<typeof api.createJournalEntry>[0]) => {
+      rejectDuringReplay("Journal write");
+      return api.createJournalEntry(data);
+    },
     onSuccess: (_d, vars) => qc.invalidateQueries({ queryKey: ["journal", vars.accountId] }),
   });
 }
@@ -310,7 +327,10 @@ export function useUpdateJournalEntry() {
       rating?: number;
       tags?: string[];
       notes?: string;
-    }) => api.updateJournalEntry(id, data, accountId),
+    }) => {
+      rejectDuringReplay("Journal write");
+      return api.updateJournalEntry(id, data, accountId);
+    },
     onSuccess: (_d, vars) => qc.invalidateQueries({ queryKey: ["journal", vars.accountId] }),
   });
 }
@@ -318,8 +338,10 @@ export function useUpdateJournalEntry() {
 export function useDeleteJournalEntry() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, accountId }: { id: string; accountId: string }) =>
-      api.deleteJournalEntry(id, accountId),
+    mutationFn: ({ id, accountId }: { id: string; accountId: string }) => {
+      rejectDuringReplay("Journal write");
+      return api.deleteJournalEntry(id, accountId);
+    },
     onSuccess: (_d, vars) => qc.invalidateQueries({ queryKey: ["journal", vars.accountId] }),
   });
 }

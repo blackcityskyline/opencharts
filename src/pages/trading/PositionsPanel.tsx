@@ -25,6 +25,7 @@ import {
 } from "../../lib/trading-store.ts";
 import { nextPlannedAction } from "../../lib/trade-plans.ts";
 import { toast } from "../../services/toast.ts";
+import { useTradingStore } from "../../services/store.tsx";
 
 export interface PriceSpec {
   tickSize: number;
@@ -184,6 +185,10 @@ export function PositionsPanel({
   }, [selected]);
 
   const act = async (action: () => Promise<void>, title: string) => {
+    if (useTradingStore.getState().isReplaying) {
+      toast.info("Replay", "Replay uses the paper positions; live actions are disabled");
+      return;
+    }
     try {
       await action();
       await store.resync();
