@@ -9,6 +9,8 @@ pub mod costs;
 pub mod gateway;
 pub mod indicators;
 pub mod journal;
+pub mod journal_export;
+pub mod journal_import;
 pub mod journal_settings;
 pub mod journal_stats;
 pub mod lab;
