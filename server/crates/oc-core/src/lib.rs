@@ -19,6 +19,7 @@ pub mod manage;
 pub mod mcp_prompts;
 pub mod mcp_resources;
 pub mod oanda;
+pub mod robustness;
 pub mod sessions;
 pub mod sizing;
 pub mod source;
