@@ -103,7 +103,7 @@ interface Recorded {
   body?: string;
 }
 
-function install(current: { rows: Row[] }): Recorded[] {
+function install(current: { rows: Row[] }, detailGate?: Promise<void>): Recorded[] {
   const calls: Recorded[] = [];
   vi.stubGlobal(
     "fetch",
@@ -140,6 +140,7 @@ function install(current: { rows: Row[] }): Recorded[] {
         );
       }
       if (url.pathname.startsWith("/api/lab/accounts/")) {
+        if (detailGate) await detailGate;
         const id = url.pathname.split("/").pop()!;
         const row = current.rows.find((one) => (one.account as { id?: string })?.id === id);
         return json({
@@ -186,6 +187,10 @@ it("says so when the lab has no account yet", async () => {
 });
 
 it("shows the account, its curve, drawdown, stats and the swap note", async () => {
+  let releaseDetail!: () => void;
+  const detailGate = new Promise<void>((resolve) => {
+    releaseDetail = resolve;
+  });
   install({
     rows: [
       {
@@ -199,7 +204,7 @@ it("shows the account, its curve, drawdown, stats and the swap note", async () =
         ],
       },
     ],
-  });
+  }, detailGate);
   const { container } = render(<LabPanel baseUrl="http://ocd.test" />);
 
   const list = await screen.findByRole("list", { name: "Lab accounts" });
@@ -207,6 +212,7 @@ it("shows the account, its curve, drawdown, stats and the swap note", async () =
   expect(within(list).getByText("DD $90.00")).toBeInTheDocument();
   expect(await within(screen.getByRole("table", { name: "Open positions" })).findByText("EURUSD"))
     .toBeInTheDocument();
+  releaseDetail();
   // 52.7: a result must never read as swap-inclusive.
   expect(screen.getByText("swap: not charged")).toBeInTheDocument();
   // 70.16: the card names every cost feature that is on.

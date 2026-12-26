@@ -1089,11 +1089,12 @@ mod tests {
                 .unwrap_or_else(|poison| poison.into_inner());
             let paused = paused.clone();
             *hook = Some(Box::new(move |done, _| {
-                // The host reports the final count once more after cancelling,
-                // so pause on the first tick at the boundary only.
                 if done == PROGRESS_EVERY && !paused.swap(true, Ordering::Relaxed) {
-                    seen_tx.send(()).expect("test is waiting");
+                    // Red reproduction of 73.11: the worker waits on the
+                    // channel before reporting progress; a wall-clock timeout
+                    // turns a healthy run into a failure without any load.
                     go_rx.recv().expect("test releases the run");
+                    seen_tx.send(()).expect("test is waiting");
                 }
             }));
         }

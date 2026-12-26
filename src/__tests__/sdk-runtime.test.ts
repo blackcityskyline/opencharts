@@ -116,6 +116,35 @@ describe("limits and errors are values", () => {
     });
   });
 
+  it("keeps the operation budget independent of a slow wall clock", () => {
+    const script: ScriptDeclaration = {
+      id: "test.loop-clock",
+      name: "Loop clock",
+      plots: { line: {} },
+      bar(c) {
+        for (;;) {
+          c.plot("line", 1);
+        }
+      },
+    };
+    let now = 10_000;
+    const spy = vi.spyOn(Date, "now").mockImplementation(() => {
+      now += 10_000;
+      return now;
+    });
+    try {
+      const result = new Runner(script, { now: () => 0 } as never).run(synthetic(3));
+      expect(result.ok).toBe(false);
+      expect(result.error).toEqual({
+        kind: "limit",
+        message: "script exceeded its operation budget",
+        bar: 0,
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("reports a time-budget failure before a bar starts and keeps the snapshot", () => {
     let now = 10_000;
     const spy = vi.spyOn(Date, "now").mockImplementation(() => now);

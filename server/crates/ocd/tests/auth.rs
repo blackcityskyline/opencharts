@@ -2,6 +2,10 @@ mod support;
 use std::net::SocketAddr;
 use support::call;
 
+use argon2::{
+    password_hash::{rand_core::OsRng, PasswordHasher, SaltString},
+    Algorithm, Argon2, Params, Version,
+};
 use axum::{
     body::Body,
     extract::ConnectInfo,
@@ -87,6 +91,25 @@ async fn state() -> AppState {
     AppState::new(db::open_memory().await.expect("db"), "secret")
 }
 
+/// A real user row with a deliberately cheap Argon2id hash, so lockout tests
+/// exercise the login throttle without spending seconds in the KDF.
+async fn fast_state() -> AppState {
+    let state = state().await;
+    let salt = SaltString::generate(&mut OsRng);
+    let params = Params::new(8, 1, 1, None).expect("argon2 params");
+    let hash = Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+        .hash_password(b"secret", &salt)
+        .expect("hash")
+        .to_string();
+    sqlx::query("UPDATE users SET password_hash = ? WHERE name = ?")
+        .bind(hash)
+        .bind(ocd::sources::owner())
+        .execute(&state.pool)
+        .await
+        .expect("owner hash");
+    state
+}
+
 #[tokio::test]
 async fn wrong_password_is_401_without_a_cookie() {
     let state = state().await;
@@ -137,6 +160,36 @@ async fn a_trusted_proxy_locks_only_the_forwarded_client() {
             .await
             .status(),
         StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+#[tokio::test]
+async fn a_lockout_window_uses_the_state_clock() {
+    let state = fast_state()
+        .await
+        .with_trusted_proxies("127.0.0.0/8")
+        .with_clock(1_000);
+    for _ in 0..5 {
+        assert_eq!(
+            login_from(&state, "wrong", Some("203.0.113.9"))
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    state.set_clock(1_059);
+    assert_eq!(
+        login_from(&state, "secret", Some("203.0.113.9"))
+            .await
+            .status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    state.set_clock(1_060);
+    assert_eq!(
+        login_from(&state, "secret", Some("203.0.113.9"))
+            .await
+            .status(),
+        StatusCode::OK
     );
 }
 
