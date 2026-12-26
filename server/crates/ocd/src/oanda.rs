@@ -8,8 +8,8 @@
 
 use std::fmt;
 
-use serde::Deserialize;
 pub use oc_core::oanda::*;
+use serde::Deserialize;
 
 // ── HTTP ──────────────────────────────────────────────────
 
