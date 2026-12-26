@@ -26,6 +26,7 @@ pub mod notifier;
 pub mod oanda;
 pub mod pricing;
 pub mod robustness;
+pub mod scripts;
 pub mod sessions;
 pub mod sizing;
 pub mod source;
