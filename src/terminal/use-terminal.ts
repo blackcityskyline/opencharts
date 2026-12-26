@@ -28,6 +28,8 @@ export type ConfirmOrderState =
       details?: ReadonlyArray<{ label: string; value: string; hint?: string; tone?: "warning" }>;
       /** A short caution shown in the confirmation dialog. */
       notice?: string;
+      /** 61.15: where the prefilled preview came from (chart, depth, ladder, ticket). */
+      source?: string;
     })
   | null;
 
@@ -108,6 +110,10 @@ export interface TerminalContextValue {
   requestOrderConfirmation: (order: NonNullable<ConfirmOrderState>) => void;
   submitOrderDirect: (input: PlaceOrderInput) => Promise<Order>;
   quickOrder: (side: "BUY" | "SELL", type: "LIMIT" | "STOP", price: number) => void;
+  /** 61.15: open the prefilled order preview for a clicked price. */
+  previewPriceOrder: (side: "BUY" | "SELL", price: number, source?: string) => void;
+  /** 61.15: explicit ladder instant mode, after the owner turns it on. */
+  instantPriceOrder: (side: "BUY" | "SELL", price: number) => void;
   modifyPositionLevels: (
     positionId: string,
     mods: { takeProfit?: number | null; stopLoss?: number | null },

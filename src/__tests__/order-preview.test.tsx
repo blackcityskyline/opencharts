@@ -43,7 +43,7 @@ vi.mock("@/ocd/UiBridge", () => ({ UiBridge: () => null }));
 import { DOMPanel } from "@/pages/trading/DOMPanel";
 import { TradeHotkeys } from "@/components/trading/TradeHotkeys";
 import { dispatchKey, resetCommands } from "@/lib/commands";
-import { readTradingPrefs, writeTradingPrefs } from "@/lib/trading-prefs";
+import { writeTradingPrefs } from "@/lib/trading-prefs";
 import type { TradingState } from "@/lib/trading-store";
 import { api } from "@/services/api";
 import { useTradingStore } from "@/services/store";
@@ -104,10 +104,15 @@ function position(accountId = "live") {
 }
 
 describe("61.15 order preview from clicks", () => {
+  beforeEach(() => {
+    settingsSync.setEnabled(false);
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
     localStorage.clear();
     resetCommands();
+    settingsSync.setEnabled(true);
   });
 
   it("opens a preview on depth/ladder price clicks and keeps instant mode off by default", () => {
@@ -143,7 +148,6 @@ describe("61.15 order preview from clicks", () => {
     const createJournalEntry = vi
       .spyOn(api, "createJournalEntry")
       .mockResolvedValue({ id: "j1" } as never);
-    settingsSync.setEnabled(false);
     localStorage.clear();
     feed.connected = true;
     useTradingStore.setState({
@@ -182,6 +186,7 @@ describe("61.15 order preview from clicks", () => {
     expect(placeOrder).not.toHaveBeenCalled();
     expect(await screen.findByText(/Confirm BUY Order/i)).toBeInTheDocument();
     expect(placeOrder).not.toHaveBeenCalled();
+    expect(createJournalEntry).not.toHaveBeenCalled();
     const confirm = screen.getAllByRole("button", { name: /Confirm BUY/i }).at(-1)!;
     fireEvent.click(confirm);
     await waitFor(() => expect(placeOrder).toHaveBeenCalledTimes(1));

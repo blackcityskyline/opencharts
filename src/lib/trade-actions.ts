@@ -8,8 +8,8 @@
  */
 
 import { toast } from "../services/toast.ts";
+import { api } from "../services/api.ts";
 import { closePosition, setProtection, type FetchLike } from "./position-actions.ts";
-import { readTradingPrefs } from "./trading-prefs.ts";
 import { tradingStore } from "./trading-store.ts";
 import { getTradeConfig, getTradeState } from "./trade-session.ts";
 import { sendLegs, sizeLegs, type SendResult, type SizedLeg, type TargetAccount } from "./trade-send.ts";
@@ -180,16 +180,10 @@ export async function requestTrade(intent: OrderIntent, symbol: string): Promise
   const state = getTradeState();
   if (!config) return;
   const legs = sizeLegs(intent, config.lastPrice, targets(), state.risk, config.spec, config.accountCurrency);
-  const prefs = readTradingPrefs();
   const plan = config.plan;
-  if (legs.length > 1 || prefs.confirm) {
-    pending = { symbol, intent, legs, ...(plan ? { plan } : {}) };
-    notify();
-    return;
-  }
-  pending = null;
+  // 61.15: a chart price click always opens the preview; no click sends alone.
+  pending = { symbol, intent, legs, ...(plan ? { plan } : {}) };
   notify();
-  report(await sendLegs("", clientId(), symbol, intent, legs, fetch, plan), symbol, intent);
 }
 
 export async function confirmSend(): Promise<void> {
@@ -197,10 +191,35 @@ export async function confirmSend(): Promise<void> {
   pending = null;
   notify();
   if (!send) return;
-  report(
-    await sendLegs("", clientId(), send.symbol, send.intent, send.legs, fetch, send.plan),
+  const results = await sendLegs(
+    "",
+    clientId(),
     send.symbol,
     send.intent,
+    send.legs,
+    fetch,
+    send.plan,
+  );
+  report(results, send.symbol, send.intent);
+  const config = getTradeConfig();
+  const entryPrice = send.intent.entry ?? config?.lastPrice;
+  await Promise.all(
+    results
+      .filter((result) => result.ok)
+      .map((result) =>
+        api
+          .createJournalEntry({
+            accountId: result.account,
+            symbolName: send.symbol,
+            side: send.intent.side === "long" ? "BUY" : "SELL",
+            ...(entryPrice != null && Number.isFinite(entryPrice) ? { entryPrice } : {}),
+            tags: ["confirm"],
+            notes: "Order sent after Confirm (chart)",
+          })
+          .catch(() => {
+            // The order is already sent; never turn a journal write into a retry.
+          }),
+      ),
   );
 }
 

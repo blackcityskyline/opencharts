@@ -24,6 +24,8 @@ interface OrderConfirmDialogProps {
     details?: ReadonlyArray<{ label: string; value: string; hint?: string; tone?: "warning" }>;
     /** A short caution shown above the buttons (e.g. a third-party market warning). */
     notice?: string;
+    /** 61.15: where the prefilled preview came from. */
+    source?: string;
   } | null;
   tick?: { bid: number; ask: number };
   symbolInfo?: {
@@ -86,7 +88,12 @@ export function OrderConfirmDialog({
     <>
       <div className="fixed inset-0 z-[70] bg-black/50 backdrop-blur-sm" onClick={onCancel} />
       <div className="fixed inset-0 z-[70] flex items-center justify-center p-4">
-        <div className="w-full max-w-sm bg-card border border-border rounded-xl shadow-2xl overflow-hidden">
+        <div
+          role="dialog"
+          aria-label="Order preview"
+          data-order-preview={order.source ?? "ticket"}
+          className="w-full max-w-sm bg-card border border-border rounded-xl shadow-2xl overflow-hidden"
+        >
           <div
             className={cn(
               "px-5 py-3 border-b",
@@ -101,6 +108,9 @@ export function OrderConfirmDialog({
               )}
               Confirm {order.side} Order
             </h3>
+            <p className="mt-0.5 text-[10px] text-muted-foreground">
+              Preview · {order.source ?? "ticket"}
+            </p>
           </div>
 
           <div className="px-5 py-4 space-y-2 text-sm">

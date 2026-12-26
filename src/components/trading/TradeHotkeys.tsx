@@ -24,6 +24,7 @@ import { sendLegs, type SizedLeg } from "../../lib/trade-send.ts";
 import { clampRisk, readTradingPrefs, writeTradingPrefs } from "../../lib/trading-prefs.ts";
 import { tradingStore, type TradingPosition, type TradingStore } from "../../lib/trading-store.ts";
 import { toast } from "../../services/toast.ts";
+import { api } from "../../services/api.ts";
 
 /** The readable half of the store; tests pass a fake. */
 export type HotkeyStore = Pick<TradingStore, "getState" | "subscribe"> & {
@@ -110,6 +111,20 @@ export function TradeHotkeys({
         );
       }
       if (result && !result.ok) throw new Error(result.message);
+      if (result?.ok) {
+        void api
+          .createJournalEntry({
+            accountId: row.accountId,
+            symbolName: row.symbol,
+            side: long ? "SELL" : "BUY",
+            entryPrice: row.entry,
+            tags: ["confirm"],
+            notes: "Order sent after Confirm (hotkey reverse)",
+          })
+          .catch(() => {
+            // The reversal is already sent; the journal write is best effort.
+          });
+      }
     };
 
     const reverse = async (rows: TradingPosition[]) => {
@@ -157,9 +172,16 @@ export function TradeHotkeys({
       dispatchTrade({ type: "setRisk", risk: { kind: prefs.riskMode, value, base: prefs.riskBase } });
     };
 
+    /** 61.15: on a non-paper account with preview on, a hotkey opens the preview. */
+    const previewing = () => isReal() && readTradingPrefs().confirm;
+    const previewed = (label: string, run: () => void) => {
+      if (previewing()) requestTradeConfirm(`Preview: ${label}`, run);
+      else run();
+    };
     /** Flatten and reverse ask once on a real account, never on paper. */
     const guarded = (label: string, run: () => void) => {
-      if (isReal()) requestTradeConfirm(label, run);
+      if (previewing()) requestTradeConfirm(`Preview: ${label}`, run);
+      else if (isReal()) requestTradeConfirm(label, run);
       else run();
     };
 
@@ -169,14 +191,20 @@ export function TradeHotkeys({
         title: "Trade: close the symbol",
         defaultKey: "c",
         enabled: () => readTradingPrefs().enabled && positionsIn(store, onSymbol).length > 0,
-        run: () => void closeRows(positionsIn(store, onSymbol), false, "Close symbol"),
+        run: () =>
+          previewed("Close the symbol", () =>
+            void closeRows(positionsIn(store, onSymbol), false, "Close symbol"),
+          ),
       },
       {
         id: "trade.close_half",
         title: "Trade: close half the symbol",
         defaultKey: "shift+c",
         enabled: () => readTradingPrefs().enabled && positionsIn(store, onSymbol).length > 0,
-        run: () => void closeRows(positionsIn(store, onSymbol), true, "Close half"),
+        run: () =>
+          previewed("Close half the symbol", () =>
+            void closeRows(positionsIn(store, onSymbol), true, "Close half"),
+          ),
       },
       {
         id: "trade.stop_to_break_even",
@@ -185,14 +213,16 @@ export function TradeHotkeys({
         enabled: () =>
           readTradingPrefs().enabled &&
           positionsIn(store, onSymbol).some((row) => row.stop != null && row.stop !== row.entry),
-        run: () => void moveStops(positionsIn(store, onSymbol)),
+        run: () =>
+          previewed("Move stops to break-even", () => void moveStops(positionsIn(store, onSymbol))),
       },
       {
         id: "trade.cancel_orders",
         title: "Trade: cancel working orders on the symbol",
         defaultKey: "x",
         enabled: () => readTradingPrefs().enabled,
-        run: () => void cancelWorking(),
+        run: () =>
+          previewed("Cancel working orders", () => void cancelWorking()),
       },
       {
         id: "trade.flatten",
@@ -253,7 +283,14 @@ export function TradeHotkeys({
       <span className="ml-2 text-muted-foreground">Enter to confirm</span>
       <button
         type="button"
-        className="ml-2 rounded border border-border px-1.5 py-0.5 text-muted-foreground hover:text-foreground"
+        className="ml-2 rounded border border-border px-1.5 py-0.5 text-foreground hover:bg-secondary"
+        onClick={() => void confirmTrade()}
+      >
+        Confirm
+      </button>
+      <button
+        type="button"
+        className="ml-1 rounded border border-border px-1.5 py-0.5 text-muted-foreground hover:text-foreground"
         onClick={cancelTradeConfirm}
       >
         Cancel

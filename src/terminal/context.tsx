@@ -479,21 +479,23 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
     [invalidateTrading, isFeedConnected],
   );
 
+  const resolveOrderAccount = useCallback((): string | null => {
+    if (useTradingStore.getState().isReplaying) {
+      if (!activeAccountId) {
+        toast.warning("No Account", "Select an account before placing orders");
+        return null;
+      }
+      return activeAccountId;
+    }
+    return requireTradingReady();
+  }, [activeAccountId, requireTradingReady]);
+
   // Chart context-menu orders always route through the confirm dialog, so a
   // stray right-click can never place one directly.
   const quickOrder = useCallback(
     (side: "BUY" | "SELL", type: "LIMIT" | "STOP", price: number) => {
-      let accountId: string | null;
-      if (useTradingStore.getState().isReplaying) {
-        accountId = activeAccountId;
-        if (!accountId) {
-          toast.warning("No Account", "Select an account before placing orders");
-          return;
-        }
-      } else {
-        accountId = requireTradingReady();
-        if (!accountId) return;
-      }
+      const accountId = resolveOrderAccount();
+      if (!accountId) return;
       const input: PlaceOrderInput = {
         accountId,
         symbol: selectedSymbol,
@@ -502,9 +504,80 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
         quantity: 1,
         ...(type === "LIMIT" ? { price } : { stopPrice: price }),
       };
-      setConfirmOrder({ ...input, _submit: () => submitOrderDirect(input) });
+      setConfirmOrder({ ...input, source: "chart", _submit: () => submitOrderDirect(input) });
     },
-    [activeAccountId, requireTradingReady, selectedSymbol, submitOrderDirect],
+    [resolveOrderAccount, selectedSymbol, submitOrderDirect],
+  );
+
+  // 61.15: a price click everywhere (chart, depth, ladder) opens the same
+  // prefilled preview; nothing is sent until the owner confirms.
+  const previewPriceOrder = useCallback(
+    (side: "BUY" | "SELL", price: number, source = "price") => {
+      const accountId = resolveOrderAccount();
+      if (!accountId) return;
+      const input: PlaceOrderInput = {
+        accountId,
+        symbol: selectedSymbol,
+        side,
+        type: "LIMIT",
+        quantity: 0.1,
+        price,
+      };
+      setConfirmOrder({ ...input, source, _submit: () => submitOrderDirect(input) });
+    },
+    [resolveOrderAccount, selectedSymbol, submitOrderDirect],
+  );
+
+  const instantOrderInFlight = useRef(false);
+  const instantPriceOrder = useCallback(
+    (side: "BUY" | "SELL", price: number) => {
+      if (instantOrderInFlight.current) return;
+      const accountId = resolveOrderAccount();
+      if (!accountId) return;
+      const input: PlaceOrderInput = {
+        accountId,
+        symbol: selectedSymbol,
+        side,
+        type: "LIMIT",
+        quantity: 0.1,
+        price,
+      };
+      instantOrderInFlight.current = true;
+      void submitOrderDirect(input)
+        .then(() => onOrderSuccess())
+        .catch(() => {
+          // Already reported by submitOrderDirect.
+        })
+        .finally(() => {
+          instantOrderInFlight.current = false;
+        });
+    },
+    [resolveOrderAccount, selectedSymbol, submitOrderDirect, onOrderSuccess],
+  );
+
+  const recordConfirmedOrder = useCallback(
+    (order: NonNullable<ConfirmOrderState>) => {
+      // Replay paper lives only in memory; writing a persistent journal row
+      // under the live account would be a false record.
+      if (useTradingStore.getState().isReplaying) return;
+      const quote = ticks[order.symbol];
+      const entryPrice =
+        order.price ?? order.stopPrice ?? (order.side === "BUY" ? quote?.ask : quote?.bid);
+      void api
+        .createJournalEntry({
+          accountId: order.accountId,
+          symbolName: order.symbol,
+          side: order.side,
+          ...(entryPrice != null && Number.isFinite(entryPrice) ? { entryPrice } : {}),
+          tags: ["confirm"],
+          notes: `Order sent after Confirm (${order.source ?? "ticket"})`,
+        })
+        .then(() => queryClient.invalidateQueries({ queryKey: ["journal", order.accountId] }))
+        .catch(() => {
+          // The order is already sent; a journal write failure must not hide it.
+        });
+    },
+    [queryClient, ticks],
   );
 
   // ── Candles: small first paint, deeper history a beat later
@@ -753,6 +826,8 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
     requestOrderConfirmation: setConfirmOrder,
     submitOrderDirect,
     quickOrder,
+    previewPriceOrder,
+    instantPriceOrder,
     modifyPositionLevels,
     editPosition: setModifyingPosition,
     editOrder: setModifyingOrder,
@@ -791,11 +866,15 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
         isOpen={!!confirmOrder}
         order={confirmOrder}
         onConfirm={() => {
-          if (!confirmOrder?._submit) return;
+          const order = confirmOrder;
+          if (!order?._submit) return;
           setConfirmLoading(true);
-          confirmOrder
+          order
             ._submit()
-            .then(() => onOrderSuccess())
+            .then(() => {
+              onOrderSuccess();
+              recordConfirmedOrder(order);
+            })
             .catch(() => {
               // Submit paths toast their own reason; swallow so the rejection
               // never escapes as an unhandled promise.

@@ -7,6 +7,7 @@ import { getTradeConfirm, subscribeTradeConfirm } from "@/lib/trade-confirm";
 import { readTradingPrefs, writeTradingPrefs } from "@/lib/trading-prefs";
 import type { TradingState, TradingStore } from "@/lib/trading-store";
 import { clearUnprotectedFills, getUnprotectedFills } from "@/lib/trade-actions";
+import { settingsSync } from "@/lib/settings-sync";
 import { toast } from "@/services/toast";
 
 /**
@@ -109,6 +110,7 @@ function stubFetch(): Call[] {
 }
 
 beforeEach(() => {
+  settingsSync.setEnabled(false);
   localStorage.clear();
   clearUnprotectedFills();
   resetCommands();
@@ -122,6 +124,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
   localStorage.clear();
+  settingsSync.setEnabled(true);
 });
 
 describe("trade hotkeys", () => {

@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import { cn } from "../../lib/utils.ts";
 import type { HlL2Book } from "../info.ts";
 import { formatPrice } from "./format.ts";
 import { getHlInfo } from "./mode.ts";
+import { TerminalContext } from "../../terminal/use-terminal.ts";
 
 const LEVELS = 10;
 const POLL_MS = 2000;
@@ -12,7 +13,14 @@ const POLL_MS = 2000;
  * The generic DOM panel simulates depth for the demo data; a live broker must
  * never show invented liquidity, so this replaces it.
  */
-export function HlDepthPanel({ symbol }: { symbol: string }) {
+export function HlDepthPanel({
+  symbol,
+  onPriceClick,
+}: {
+  symbol: string;
+  onPriceClick?: (side: "BUY" | "SELL", price: number, source?: string) => void;
+}) {
+  const terminal = useContext(TerminalContext);
   const [state, setState] = useState<{ symbol: string; book: HlL2Book } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -57,7 +65,20 @@ export function HlDepthPanel({ symbol }: { symbol: string }) {
         )}
       </td>
       <td className={cn("text-center font-mono", side === "ask" ? "text-sell" : "text-buy")}>
-        {formatPrice(Number(l.px))}
+        <button
+          type="button"
+          data-depth-price={l.px}
+          onClick={() =>
+            (onPriceClick ?? terminal?.previewPriceOrder)?.(
+              side === "ask" ? "BUY" : "SELL",
+              Number(l.px),
+              "depth",
+            )
+          }
+          className="w-full cursor-pointer text-center font-mono hover:underline"
+        >
+          {formatPrice(Number(l.px))}
+        </button>
       </td>
       <td className="relative text-left">
         {side === "ask" && (

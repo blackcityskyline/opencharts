@@ -1,6 +1,7 @@
-import { lazy, Suspense, useMemo } from "react";
+import { lazy, Suspense, useContext, useMemo, useState } from "react";
 import { formatNumber, cn } from "../../lib/utils.ts";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
+import { TerminalContext } from "../../terminal/use-terminal.ts";
 
 // Live brokers show the real book; loaded on demand so the demo bundle is unchanged.
 const HlDepthPanel = lazy(() =>
@@ -26,11 +27,18 @@ function depthAt(symbol: string, price: number, spread: number, base: number, ra
   return Math.floor(unit * range + base);
 }
 
-export function DOMPanel(props: { symbol: string; tick?: { bid: number; ask: number } }) {
+export interface DOMPanelProps {
+  symbol: string;
+  tick?: { bid: number; ask: number };
+  onPriceClick?: (side: "BUY" | "SELL", price: number, source?: string) => void;
+  onInstantOrder?: (side: "BUY" | "SELL", price: number) => void;
+}
+
+export function DOMPanel(props: DOMPanelProps) {
   if (isHyperliquidMode()) {
     return (
       <Suspense fallback={null}>
-        <HlDepthPanel symbol={props.symbol} />
+        <HlDepthPanel symbol={props.symbol} onPriceClick={props.onPriceClick} />
       </Suspense>
     );
   }
@@ -40,10 +48,20 @@ export function DOMPanel(props: { symbol: string; tick?: { bid: number; ask: num
 function SimulatedDOMPanel({
   symbol,
   tick,
-}: {
-  symbol: string;
-  tick?: { bid: number; ask: number };
-}) {
+  onPriceClick,
+  onInstantOrder,
+}: DOMPanelProps) {
+  const terminal = useContext(TerminalContext);
+  const scope = `${symbol}:${terminal?.activeAccountId ?? ""}`;
+  const [instantScope, setInstantScope] = useState<string | null>(null);
+  const instant = instantScope === scope;
+  const clickPrice = (side: "BUY" | "SELL", price: number) => {
+    if (instant) {
+      (onInstantOrder ?? terminal?.instantPriceOrder)?.(side, price);
+      return;
+    }
+    (onPriceClick ?? terminal?.previewPriceOrder)?.(side, price, "ladder");
+  };
   const levels = useMemo(() => {
     if (!tick) return [];
     const mid = (tick.bid + tick.ask) / 2;
@@ -96,7 +114,19 @@ function SimulatedDOMPanel({
         <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
           Depth of Market
         </h3>
-        <span className="text-xs font-semibold">{symbol}</span>
+        <div className="flex items-center gap-2">
+          <label className="flex items-center gap-1 text-[10px] text-muted-foreground">
+            <input
+              type="checkbox"
+              aria-label="Instant ladder orders"
+              checked={instant}
+              onChange={(event) => setInstantScope(event.target.checked ? scope : null)}
+              className="accent-primary"
+            />
+            Instant
+          </label>
+          <span className="text-xs font-semibold">{symbol}</span>
+        </div>
       </div>
       <div className="flex-1 overflow-y-auto">
         <table className="w-full text-[11px]">
@@ -127,7 +157,16 @@ function SimulatedDOMPanel({
                     l.type === "ask" ? "text-sell" : "text-buy",
                   )}
                 >
-                  {formatNumber(l.price, 5)}
+                  <button
+                    type="button"
+                    data-ladder-price={l.price}
+                    data-ladder-side={l.type === "ask" ? "BUY" : "SELL"}
+                    title={`${l.type === "ask" ? "Buy" : "Sell"} ${symbol} at ${formatNumber(l.price, 5)}`}
+                    onClick={() => clickPrice(l.type === "ask" ? "BUY" : "SELL", l.price)}
+                    className="w-full cursor-pointer text-center font-mono hover:underline"
+                  >
+                    {formatNumber(l.price, 5)}
+                  </button>
                 </td>
                 <td className="text-left relative">
                   {l.askSize > 0 && (

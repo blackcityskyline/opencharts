@@ -18,7 +18,8 @@ export function SendTradePrompt() {
     <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/40">
       <div
         role="dialog"
-        aria-label="Confirm orders"
+        aria-label="Order preview"
+        data-order-preview="chart"
         className="w-[460px] max-w-[94vw] rounded border border-border bg-card p-4 text-[12px] text-foreground shadow-2xl"
       >
         <h2 className="mb-2 text-sm">
@@ -63,7 +64,7 @@ export function SendTradePrompt() {
             className="rounded border border-primary bg-primary/10 px-3 py-1"
             onClick={() => void confirmSend()}
           >
-            Send {legs.length === 1 ? "" : `${legs.length} orders`}
+            Confirm {legs.length === 1 ? "" : `${legs.length} orders`}
           </button>
         </div>
       </div>
