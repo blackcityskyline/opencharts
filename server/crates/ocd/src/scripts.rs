@@ -100,6 +100,10 @@ struct ScriptRow {
     applied_version: Option<i64>,
     created_at: i64,
     armed: i64,
+    arm_last_run_at: Option<i64>,
+    arm_last_duration_ms: Option<i64>,
+    arm_last_error: Option<String>,
+    arm_limit_failures: i64,
 }
 
 #[derive(sqlx::FromRow)]
@@ -138,7 +142,8 @@ async fn script_row(
     id: &str,
 ) -> Result<Option<ScriptRow>, ApiError> {
     sqlx::query_as::<_, ScriptRow>(
-        "SELECT id, name, kind, applied_version, created_at, armed \
+        "SELECT id, name, kind, applied_version, created_at, armed, arm_last_run_at, \
+         arm_last_duration_ms, arm_last_error, arm_limit_failures \
          FROM scripts WHERE id = ? AND user_id = ?",
     )
     .bind(id)
@@ -239,6 +244,10 @@ async fn detail_for(state: &AppState, user_id: i64, id: &str) -> Result<Value, A
         "createdAt": script.created_at,
         "appliedVersion": script.applied_version,
         "armOnServer": script.armed != 0,
+        "armLastRunAt": script.arm_last_run_at,
+        "armLastDurationMs": script.arm_last_duration_ms,
+        "armLastError": script.arm_last_error,
+        "armLimitFailures": script.arm_limit_failures,
         "latestVersion": versions.last().map(|version| version.number),
         "versions": versions.iter().map(version_json).collect::<Vec<_>>(),
         "latest": latest,
@@ -376,13 +385,18 @@ pub async fn list_for(state: &AppState, user_id: i64) -> Result<Value, ApiError>
         Option<i64>,
         i64,
         i64,
+        Option<i64>,
+        Option<i64>,
+        Option<String>,
+        i64,
     );
     let rows: Vec<ScriptListRow> = sqlx::query_as(
         "SELECT s.id, s.name, s.kind, s.applied_version, s.created_at, \
          (SELECT MAX(v.number) FROM script_versions v \
           WHERE v.script_id = s.id AND v.user_id = s.user_id), \
          (SELECT COUNT(*) FROM script_versions v \
-          WHERE v.script_id = s.id AND v.user_id = s.user_id), s.armed \
+          WHERE v.script_id = s.id AND v.user_id = s.user_id), s.armed, \
+         s.arm_last_run_at, s.arm_last_duration_ms, s.arm_last_error, s.arm_limit_failures \
          FROM scripts s WHERE s.user_id = ? ORDER BY s.created_at, s.id",
     )
     .bind(user_id)
@@ -401,6 +415,10 @@ pub async fn list_for(state: &AppState, user_id: i64) -> Result<Value, ApiError>
                 latest_version,
                 version_count,
                 armed,
+                arm_last_run_at,
+                arm_last_duration_ms,
+                arm_last_error,
+                arm_limit_failures,
             )| json!({
                 "id": id,
                 "name": name,
@@ -410,6 +428,10 @@ pub async fn list_for(state: &AppState, user_id: i64) -> Result<Value, ApiError>
                 "latestVersion": latest_version,
                 "versionCount": version_count,
                 "armOnServer": armed != 0,
+                "armLastRunAt": arm_last_run_at,
+                "armLastDurationMs": arm_last_duration_ms,
+                "armLastError": arm_last_error,
+                "armLimitFailures": arm_limit_failures,
             })
         )
         .collect::<Vec<_>>()))
@@ -1292,12 +1314,15 @@ pub async fn arm_for(
         return Err(too_large(inputs_json.len(), cap));
     }
     let (per_user, total) = crate::liveness::script_arm_limits(state).await;
+    let now = now_seconds();
+    let last_bar_time = (now.div_euclid(seconds)) * seconds - seconds;
+    let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
     let user_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM scripts WHERE user_id = ? AND armed = 1 AND id <> ?",
     )
     .bind(user_id)
     .bind(script_id)
-    .fetch_one(&state.pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(ApiError::internal)?;
     if user_count as usize >= per_user {
@@ -1312,7 +1337,7 @@ pub async fn arm_for(
     )
     .bind(user_id)
     .bind(script_id)
-    .fetch_one(&state.pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(ApiError::internal)?;
     if total_count as usize >= total {
@@ -1322,8 +1347,6 @@ pub async fn arm_for(
             format!("at most {total} armed scripts across the server"),
         ));
     }
-    let now = now_seconds();
-    let last_bar_time = (now.div_euclid(seconds)) * seconds - seconds;
     sqlx::query(
         "UPDATE scripts SET armed = 1, arm_symbol = ?, arm_interval = ?, arm_inputs = ?, \
          arm_last_bar_time = ?, arm_limit_failures = 0, arm_last_error = NULL \
@@ -1335,9 +1358,10 @@ pub async fn arm_for(
     .bind(last_bar_time)
     .bind(user_id)
     .bind(script_id)
-    .execute(&state.pool)
+    .execute(&mut *tx)
     .await
     .map_err(ApiError::internal)?;
+    tx.commit().await.map_err(ApiError::internal)?;
     let row = armed_row_for(&state.pool, user_id, script_id)
         .await
         .map_err(ApiError::internal)?
@@ -1461,15 +1485,15 @@ fn evaluate_indicator_host(
         {
             Ok(output) => Ok(output),
             Err(error) => {
-                if started_at.elapsed()
-                    >= timeout.saturating_sub(std::time::Duration::from_millis(100))
-                {
+                let detail = format!("{error:?}");
+                let interrupted = detail.to_ascii_lowercase().contains("interrupted");
+                if started_at.elapsed() >= timeout || interrupted {
                     Ok(json!({
                         "error": { "kind": "limit", "message": "script exceeded its time budget" }
                     })
                     .to_string())
                 } else {
-                    Err(format!("{error:?}"))
+                    Err(detail)
                 }
             }
         }

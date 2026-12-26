@@ -73,6 +73,20 @@ pub async fn notify_all(notifiers: &[Arc<dyn Notifier>], notification: &Notifica
     }
 }
 
+/// Deliver to channels allowed for one user: global channels are owner-only,
+/// per-user channels address that user's own subscriptions (73.13).
+pub async fn notify_user(
+    notifiers: &[Arc<dyn Notifier>],
+    user_id: i64,
+    notification: &Notification,
+) {
+    for notifier in notifiers {
+        if let Err(error) = notifier.send_to_user(user_id, notification).await {
+            tracing::warn!(%error, channel = notifier.name(), "notification failed");
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct TelegramBody<'a> {
     chat_id: &'a str,
@@ -265,10 +279,8 @@ pub fn spawn(state: AppState) {
 impl Notifier for Telegram {
     fn send<'a>(&'a self, notification: &'a Notification) -> SendFuture<'a> {
         Box::pin(async move {
-            if !self
-                .limiter
-                .allow(&notification.symbol, crate::now_seconds())
-            {
+            let key = notification.rate_key();
+            if !self.limiter.allow(&key, crate::now_seconds()) {
                 return Ok(());
             }
 
@@ -284,8 +296,7 @@ impl Notifier for Telegram {
             for attempt in 0..self.attempts {
                 match self.http.post(&url).json(&body).send().await {
                     Ok(response) if response.status().is_success() => {
-                        self.limiter
-                            .record(&notification.symbol, crate::now_seconds());
+                        self.limiter.record(&key, crate::now_seconds());
                         return Ok(());
                     }
                     Ok(response) if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS => {

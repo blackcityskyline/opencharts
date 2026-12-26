@@ -839,6 +839,9 @@ export function ScriptRequestsTab({
         {scripts?.map((script) => {
           const arm = armed[script.id];
           const checked = Boolean(arm?.armOnServer ?? script.armOnServer);
+          const lastRunAt = arm?.lastRunAt ?? script.armLastRunAt;
+          const lastDurationMs = arm?.lastDurationMs ?? script.armLastDurationMs;
+          const lastError = arm?.lastError ?? script.armLastError;
           return (
             <div
               key={script.id}
@@ -857,19 +860,19 @@ export function ScriptRequestsTab({
                   <span>{script.name}</span>
                 </label>
                 <span className="flex items-center gap-2 text-[11px] text-muted-foreground">
-                  {arm?.lastRunAt != null && (
+                  {lastRunAt != null && (
                     <span data-script-alert-last-run>
-                      {new Date(arm.lastRunAt * 1000).toLocaleString()}
+                      {new Date(lastRunAt * 1000).toLocaleString()}
                     </span>
                   )}
-                  {arm?.lastDurationMs != null && (
-                    <span data-script-alert-duration>{arm.lastDurationMs} ms</span>
+                  {lastDurationMs != null && (
+                    <span data-script-alert-duration>{lastDurationMs} ms</span>
                   )}
                 </span>
               </div>
-              {arm?.lastError && (
+              {lastError && (
                 <p data-script-alert-error className="mt-1 text-[11px] text-destructive">
-                  {arm.lastError}
+                  {lastError}
                 </p>
               )}
             </div>

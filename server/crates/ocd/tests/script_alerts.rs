@@ -49,30 +49,74 @@ fn alert_source(marker: &str) -> String {
 }
 
 #[derive(Default)]
-struct Capture(Arc<Mutex<Vec<Notification>>>);
+struct Capture {
+    items: Arc<Mutex<Vec<Notification>>>,
+    users: Arc<Mutex<Vec<Option<i64>>>>,
+}
 
 impl Capture {
     fn messages(&self) -> Vec<String> {
-        self.0
+        self.items
             .lock()
             .expect("capture")
             .iter()
             .map(|item| item.message.clone())
             .collect()
     }
+
+    fn users(&self) -> Vec<Option<i64>> {
+        self.users.lock().expect("capture users").clone()
+    }
+
+    fn record(&self, user_id: Option<i64>, notification: &Notification) {
+        self.items
+            .lock()
+            .expect("capture")
+            .push(notification.clone());
+        self.users.lock().expect("capture users").push(user_id);
+    }
 }
 
 impl Notifier for Capture {
     fn send<'a>(&'a self, notification: &'a Notification) -> SendFuture<'a> {
-        let list = self.0.clone();
-        Box::pin(async move {
-            list.lock().expect("capture").push(notification.clone());
-            Ok::<(), NotifierError>(())
-        })
+        self.record(None, notification);
+        Box::pin(async { Ok::<(), NotifierError>(()) })
+    }
+
+    fn per_user(&self) -> bool {
+        true
+    }
+
+    fn send_to_user<'a>(&'a self, user_id: i64, notification: &'a Notification) -> SendFuture<'a> {
+        self.record(Some(user_id), notification);
+        Box::pin(async { Ok::<(), NotifierError>(()) })
     }
 
     fn name(&self) -> &'static str {
         "capture"
+    }
+}
+
+#[derive(Default)]
+struct GlobalCapture(Arc<Mutex<Vec<String>>>);
+
+impl GlobalCapture {
+    fn messages(&self) -> Vec<String> {
+        self.0.lock().expect("global capture").clone()
+    }
+}
+
+impl Notifier for GlobalCapture {
+    fn send<'a>(&'a self, notification: &'a Notification) -> SendFuture<'a> {
+        self.0
+            .lock()
+            .expect("global capture")
+            .push(notification.message.clone());
+        Box::pin(async { Ok::<(), NotifierError>(()) })
+    }
+
+    fn name(&self) -> &'static str {
+        "global-capture"
     }
 }
 
@@ -90,8 +134,7 @@ async fn session_call(
     body: Option<Value>,
 ) -> (StatusCode, Value) {
     let response = call(state, support::session_request(method, uri, body, session)).await;
-    let status = response.status();
-    (status, body_of(response).await)
+    (response.status(), body_of(response).await)
 }
 
 async fn bearer_call(
@@ -102,8 +145,7 @@ async fn bearer_call(
     body: Option<Value>,
 ) -> (StatusCode, Value) {
     let response = call(state, support::bearer_request(method, uri, body, token)).await;
-    let status = response.status();
-    (status, body_of(response).await)
+    (response.status(), body_of(response).await)
 }
 
 async fn create_script(state: &AppState, session: &str, name: &str, source: &str) -> String {
@@ -144,6 +186,27 @@ async fn prime_last_bar(state: &AppState, id: &str, last: i64) {
         .execute(&state.pool)
         .await
         .expect("prime last bar");
+}
+
+async fn arm_and_seed(
+    state: &AppState,
+    session: &str,
+    name: &str,
+    source: &str,
+    bars: &[Candle],
+) -> String {
+    let id = create_script(state, session, name, source).await;
+    let (status, armed) = arm(
+        state,
+        session,
+        &id,
+        json!({ "enabled": true, "symbol": "EURUSD", "interval": "1m" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{armed}");
+    seed(state, "EURUSD", bars).await;
+    prime_last_bar(state, &id, BASE - 60).await;
+    id
 }
 
 async fn wait_messages(capture: &Capture, count: usize) -> Vec<String> {
@@ -494,22 +557,14 @@ async fn a_runaway_script_stops_at_the_deadline_and_the_third_failure_disarms_it
       name: "Busy loop",
       bar(c) { while (true) {} },
     });"#;
-    let id = create_script(&state, &owner, "Busy loop", source).await;
-    let (status, armed) = arm(
+    let id = arm_and_seed(
         &state,
         &owner,
-        &id,
-        json!({ "enabled": true, "symbol": "EURUSD", "interval": "1m" }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{armed}");
-    seed(
-        &state,
-        "EURUSD",
+        "Busy loop",
+        source,
         &[bar(BASE, 1.1), bar(BASE + 60, 1.2), bar(BASE + 120, 1.3)],
     )
     .await;
-    prime_last_bar(&state, &id, BASE - 60).await;
 
     let capture = Arc::new(Capture::default());
     let engine = Engine::new(state.clone(), vec![capture.clone() as Arc<dyn Notifier>]);
@@ -549,16 +604,189 @@ async fn a_runaway_script_stops_at_the_deadline_and_the_third_failure_disarms_it
             .any(|message| message.contains("disarmed") && message.contains("Busy loop")),
         "{messages:?}"
     );
-    let alerts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM alert_events")
+    let alerts: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM alert_events WHERE kind <> 'script_disarmed'")
+            .fetch_one(&state.pool)
+            .await
+            .expect("alerts");
+    assert_eq!(
+        alerts, 0,
+        "a disarmed runaway script never fires its own alerts"
+    );
+    let disarm_messages: Vec<String> = sqlx::query_scalar(
+        "SELECT message FROM alert_events WHERE kind = 'script_disarmed' ORDER BY id",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .expect("disarm events");
+    assert_eq!(disarm_messages.len(), 1, "{disarm_messages:?}");
+    assert!(
+        disarm_messages[0].contains("Busy loop"),
+        "{disarm_messages:?}"
+    );
+    let (status, detail) = session_call(
+        &state,
+        &owner,
+        Method::GET,
+        &format!("/api/scripts/{id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert_eq!(detail["armOnServer"], false);
+    assert_eq!(detail["armLimitFailures"], 3);
+    assert!(detail["armLastError"]
+        .as_str()
+        .is_some_and(|text| !text.is_empty()));
+    assert!(detail["armLastDurationMs"].as_i64().is_some());
+}
+
+#[tokio::test]
+async fn a_runtime_error_does_not_reset_the_limit_failure_streak() {
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    let owner = login(&state, "owner", "secret").await;
+    let source = format!(
+        r#"indicator({{
+          id: "streak",
+          name: "Streak",
+          bar(c) {{
+            if (!c.isLast) return;
+            if (c.time === {}) throw new Error("normal runtime error");
+            while (true) {{}}
+          }},
+        }});"#,
+        BASE + 60
+    );
+    let id = arm_and_seed(
+        &state,
+        &owner,
+        "Streak",
+        &source,
+        &[
+            bar(BASE, 1.1),
+            bar(BASE + 60, 1.2),
+            bar(BASE + 120, 1.3),
+            bar(BASE + 180, 1.4),
+        ],
+    )
+    .await;
+    let engine = Engine::new(state.clone(), vec![]);
+    for index in 0..4 {
+        engine
+            .process_due(BASE + 60 * (index + 1))
+            .await
+            .expect("tick");
+        if index == 1 {
+            let row: (i64, i64, String) = sqlx::query_as(
+                "SELECT armed, arm_limit_failures, COALESCE(arm_last_error, '') FROM scripts WHERE id = ?",
+            )
+            .bind(&id)
+            .fetch_one(&state.pool)
+            .await
+            .expect("row");
+            assert_eq!(row.0, 1, "runtime error does not disarm by itself");
+            assert_eq!(row.1, 1, "runtime error keeps the limit streak");
+            assert!(row.2.contains("normal runtime error"), "{row:?}");
+        }
+    }
+    let row: (i64, i64) =
+        sqlx::query_as("SELECT armed, arm_limit_failures FROM scripts WHERE id = ?")
+            .bind(&id)
+            .fetch_one(&state.pool)
+            .await
+            .expect("row");
+    assert_eq!(row, (0, 3));
+}
+
+#[tokio::test]
+async fn history_bars_never_fire_alerts_on_the_server() {
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    let owner = login(&state, "owner", "secret").await;
+    let source = r#"indicator({
+      id: "history",
+      name: "Every bar",
+      alerts: { hit: { title: "Hit" } },
+      bar(c) { c.alert("hit", "at:" + c.time); },
+    });"#;
+    arm_and_seed(
+        &state,
+        &owner,
+        "Every bar",
+        source,
+        &[bar(BASE, 1.1), bar(BASE + 60, 1.2)],
+    )
+    .await;
+    let capture = Arc::new(Capture::default());
+    let engine = Engine::new(state.clone(), vec![capture.clone() as Arc<dyn Notifier>]);
+    engine.process_due(BASE + 120).await.expect("tick");
+    let messages = wait_messages(&capture, 1).await;
+    assert_eq!(messages, [format!("at:{}", BASE + 60)]);
+    let events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM alert_events")
         .fetch_one(&state.pool)
         .await
-        .expect("alerts");
-    assert_eq!(alerts, 0);
+        .expect("events");
+    assert_eq!(events, 1);
+}
+
+#[tokio::test]
+async fn a_memory_limit_failure_is_counted_and_told_to_the_owner() {
+    let state = AppState::new(db::open_memory().await.expect("db"), "secret");
+    let owner = login(&state, "owner", "secret").await;
+    let source = r#"indicator({
+      id: "memory",
+      name: "Memory hog",
+      bar(c) {
+        const keep = [];
+        while (true) keep.push("x".repeat(1024 * 1024));
+      },
+    });"#;
+    let id = arm_and_seed(
+        &state,
+        &owner,
+        "Memory hog",
+        source,
+        &[bar(BASE, 1.1), bar(BASE + 60, 1.2), bar(BASE + 120, 1.3)],
+    )
+    .await;
+    let engine = Engine::new(state.clone(), vec![]);
+    for index in 0..3 {
+        engine
+            .process_due(BASE + 60 * (index + 1))
+            .await
+            .expect("tick");
+    }
+    let row: (i64, i64, String) = sqlx::query_as(
+        "SELECT armed, arm_limit_failures, COALESCE(arm_last_error, '') FROM scripts WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_one(&state.pool)
+    .await
+    .expect("row");
+    assert_eq!(row.0, 0, "memory failures disarm after three: {row:?}");
+    assert_eq!(row.1, 3);
+    assert!(
+        row.2.to_ascii_lowercase().contains("memory")
+            || row.2.to_ascii_lowercase().contains("limit"),
+        "{row:?}"
+    );
+    let events: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM alert_events WHERE kind = 'script_disarmed' AND script_id = ?",
+    )
+    .bind(&id)
+    .fetch_one(&state.pool)
+    .await
+    .expect("events");
+    assert_eq!(events, 1);
 }
 
 #[tokio::test]
 async fn the_user_and_total_limits_are_enforced_and_each_users_list_is_its_own() {
     let (state, owner, second) = support::two_user_state().await;
+    let (status, defaults) =
+        session_call(&state, &owner, Method::GET, "/api/scripts/armed", None).await;
+    assert_eq!(status, StatusCode::OK, "{defaults}");
+    assert_eq!(defaults["limits"]["perUser"], 20);
+    assert_eq!(defaults["limits"]["total"], 100);
     let (status, setting) = session_call(
         &state,
         &owner,
@@ -659,36 +887,62 @@ async fn one_users_scripts_never_see_another_users_symbols_or_settings() {
         assert_eq!(status, StatusCode::OK, "{armed}");
         prime_last_bar(&state, id, BASE - 60).await;
     }
+    let owner_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE name = 'owner'")
+        .fetch_one(&state.pool)
+        .await
+        .expect("owner id");
+    let second_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE name = 'second'")
+        .fetch_one(&state.pool)
+        .await
+        .expect("second id");
     seed(&state, "EURUSD", &[bar(BASE, 1.1)]).await;
     let capture = Arc::new(Capture::default());
-    let engine = Engine::new(state.clone(), vec![capture.clone() as Arc<dyn Notifier>]);
+    let global = Arc::new(GlobalCapture::default());
+    let engine = Engine::new(
+        state.clone(),
+        vec![
+            capture.clone() as Arc<dyn Notifier>,
+            global.clone() as Arc<dyn Notifier>,
+        ],
+    );
     engine.process_due(BASE + 60).await.expect("tick");
     let messages = wait_messages(&capture, 1).await;
     assert_eq!(messages.len(), 1, "{messages:?}");
     assert_eq!(messages[0], "owner:EURUSD:1m:owner-settings:1800000000");
+    assert_eq!(capture.users(), [Some(owner_id)]);
+    assert_eq!(
+        global.messages().len(),
+        1,
+        "owner's channel gets the owner's alert"
+    );
 
     seed(&state, "GBPUSD", &[bar(BASE, 1.3)]).await;
-    engine.process_due(BASE + 60).await.expect("tick");
+    // The missing GBPUSD bar backed off for one second; the next poll after
+    // the backoff finds the seeded fixture bar.
+    engine.process_due(BASE + 61).await.expect("tick");
     let messages = wait_messages(&capture, 2).await;
     assert_eq!(messages.len(), 2, "{messages:?}");
     assert_eq!(messages[1], "second:GBPUSD:1m:second-settings:1800000000");
+    assert_eq!(capture.users(), [Some(owner_id), Some(second_id)]);
+    assert_eq!(
+        global.messages().len(),
+        1,
+        "another user's script alert never reaches the owner's global channel"
+    );
 }
 
 #[tokio::test]
 async fn a_restart_does_not_repeat_an_alert_for_a_bar_already_fired() {
     let state = AppState::new(db::open_memory().await.expect("db"), "secret");
     let owner = login(&state, "owner", "secret").await;
-    let id = create_script(&state, &owner, "Restart alert", &alert_source("restart")).await;
-    let (status, armed) = arm(
+    let id = arm_and_seed(
         &state,
         &owner,
-        &id,
-        json!({ "enabled": true, "symbol": "EURUSD", "interval": "1m" }),
+        "Restart alert",
+        &alert_source("restart"),
+        &[bar(BASE, 1.1)],
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{armed}");
-    seed(&state, "EURUSD", &[bar(BASE, 1.1)]).await;
-    prime_last_bar(&state, &id, BASE - 60).await;
     let capture = Arc::new(Capture::default());
     let notifier: Arc<dyn Notifier> = capture.clone();
     let first = Engine::new(state.clone(), vec![notifier.clone()]);

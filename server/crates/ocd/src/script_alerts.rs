@@ -7,8 +7,8 @@
 //! `alert_events`, `ServerEvent::Alert` and notifier paths.
 
 use std::{
-    collections::HashSet,
-    sync::{Arc, OnceLock},
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex as StdMutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -23,13 +23,27 @@ use crate::{
     AppState, ServerEvent,
 };
 
-const HISTORY_BARS: i64 = 500;
-const OUTER_GRACE: Duration = Duration::from_secs(2);
+/// Cap history by M1 rows so a daily script does not read hundreds of days of
+/// raw minute rows on every retry; smaller intervals still get up to 500 bars.
+const MAX_HISTORY_ROWS: i64 = 20_000;
+const MAX_HISTORY_BARS: i64 = 500;
 const DISARM_AFTER: i64 = 3;
+const RETRY_MAX_SECONDS: i64 = 30;
+
+fn sched_gate() -> &'static Mutex<()> {
+    static GATE: OnceLock<Mutex<()>> = OnceLock::new();
+    GATE.get_or_init(|| Mutex::new(()))
+}
 
 fn run_gate() -> &'static Mutex<()> {
     static GATE: OnceLock<Mutex<()>> = OnceLock::new();
     GATE.get_or_init(|| Mutex::new(()))
+}
+
+struct Miss {
+    closed: i64,
+    attempts: u32,
+    retry_at: i64,
 }
 
 /// One server script-alert scheduler, driven by ticks/time checks (never price
@@ -37,18 +51,23 @@ fn run_gate() -> &'static Mutex<()> {
 pub struct Engine {
     state: AppState,
     notifiers: Vec<Arc<dyn Notifier>>,
+    misses: StdMutex<HashMap<(i64, String), Miss>>,
 }
 
 impl Engine {
     pub fn new(state: AppState, notifiers: Vec<Arc<dyn Notifier>>) -> Self {
-        Self { state, notifiers }
+        Self {
+            state,
+            notifiers,
+            misses: StdMutex::new(HashMap::new()),
+        }
     }
 
     /// Check every armed script against `now`: run only scripts whose last
-    /// closed chart bar has not been attempted yet. Serialized process-wide so
-    /// only one script runs at a time on the server.
+    /// closed chart bar has not been attempted yet. Scheduler passes are
+    /// serialized, and the QuickJS run gate ensures one script runs at a time.
     pub async fn process_due(&self, now: i64) -> Result<usize, sqlx::Error> {
-        let _gate = run_gate().lock().await;
+        let _scheduler = sched_gate().lock().await;
         let rows: Vec<ArmedScriptRow> = sqlx::query_as(
             "SELECT user_id, id, name, applied_version, armed, arm_symbol, arm_interval, \
              arm_inputs, arm_last_bar_time, arm_last_run_at, arm_last_duration_ms, \
@@ -86,6 +105,16 @@ impl Engine {
             if closed <= row.arm_last_bar_time.unwrap_or(i64::MIN) {
                 continue;
             }
+            let key = (row.user_id, row.id.clone());
+            let cooling = self
+                .misses
+                .lock()
+                .expect("script miss cache")
+                .get(&key)
+                .is_some_and(|miss| miss.closed == closed && now < miss.retry_at);
+            if cooling {
+                continue;
+            }
             let Some(applied) =
                 scripts::server_applied_version(&self.state.pool, row.user_id, &row.id).await?
             else {
@@ -99,16 +128,39 @@ impl Engine {
             };
             let (source, archive_symbol) = crate::archive::split_id(&symbol);
             let to = closed + seconds;
-            let from = to - HISTORY_BARS * seconds;
+            let per_minute = (seconds / 60).max(1);
+            let history_bars = (MAX_HISTORY_ROWS / per_minute).clamp(2, MAX_HISTORY_BARS);
+            let from = to - history_bars * seconds;
             let bars = Archive::new(self.state.reader().clone())
                 .read(source, archive_symbol, from, to, timeframe)
                 .await?;
             if bars.last().map(|bar| bar.time) != Some(closed) {
                 // No complete closed bar for this bucket yet (market closed,
-                // archive backfill in flight). Leave the pointer alone so it is
-                // picked up if/when data arrives.
+                // unknown symbol, archive still catching up). Back off instead
+                // of polling a huge range every 250 ms.
+                let attempts = self
+                    .misses
+                    .lock()
+                    .expect("script miss cache")
+                    .get(&key)
+                    .filter(|miss| miss.closed == closed)
+                    .map(|miss| miss.attempts.saturating_add(1))
+                    .unwrap_or(1);
+                let delay = 1_i64
+                    .checked_shl(attempts.saturating_sub(1).min(5))
+                    .unwrap_or(RETRY_MAX_SECONDS)
+                    .min(RETRY_MAX_SECONDS);
+                self.misses.lock().expect("script miss cache").insert(
+                    key,
+                    Miss {
+                        closed,
+                        attempts,
+                        retry_at: now.saturating_add(delay),
+                    },
+                );
                 continue;
             }
+            self.misses.lock().expect("script miss cache").remove(&key);
             runs += 1;
             self.run_one(
                 &row,
@@ -158,18 +210,19 @@ impl Engine {
         let options_json = options.to_string();
         let source = source.to_owned();
         let started = Instant::now();
-        let raw = match tokio::time::timeout(
-            OUTER_GRACE,
-            tokio::task::spawn_blocking(move || {
+        let raw = {
+            // One scheduled QuickJS run at a time, and the gate is held until
+            // the blocking host call really returns (no detached task).
+            let _run = run_gate().lock().await;
+            match tokio::task::spawn_blocking(move || {
                 scripts::evaluate_server_bar(source, candles_json, options_json)
-            }),
-        )
-        .await
-        {
-            Ok(Ok(Ok(raw))) => Ok(raw),
-            Ok(Ok(Err(error))) => Err(error),
-            Ok(Err(error)) => Err(format!("script host failed: {error}")),
-            Err(_) => Err("script exceeded its time budget".to_owned()),
+            })
+            .await
+            {
+                Ok(Ok(raw)) => Ok(raw),
+                Ok(Err(error)) => Err(error),
+                Err(error) => Err(format!("script host failed: {error}")),
+            }
         };
         let duration_ms = started.elapsed().as_millis() as i64;
 
@@ -201,10 +254,12 @@ impl Engine {
                             .unwrap_or("script failed")
                             .to_owned();
                         let lower = message.to_ascii_lowercase();
-                        is_limit = kind == "limit"
+                        let deadline_or_memory = lower.contains("time budget")
                             || lower.contains("out of memory")
                             || lower.contains("memory limit")
                             || lower.contains("interrupted");
+                        is_limit = deadline_or_memory
+                            || (kind == "limit" && !lower.contains("operation budget"));
                         error_message = Some(message);
                     } else {
                         alerts = result
@@ -219,62 +274,64 @@ impl Engine {
                 }
             },
             Err(error) => {
-                is_limit = error.contains("time budget") || error.contains("budget");
                 error_message = Some(error);
             }
         }
 
         let failures = if is_limit {
-            row.arm_limit_failures + 1
-        } else {
+            row.arm_limit_failures.saturating_add(1)
+        } else if ok {
             0
+        } else {
+            row.arm_limit_failures
         };
         let disarm_now = is_limit && failures >= DISARM_AFTER;
-        if disarm_now {
-            sqlx::query(
-                "UPDATE scripts SET armed = 0, arm_last_bar_time = ?, arm_last_run_at = ?, \
-                 arm_last_duration_ms = ?, arm_last_error = ?, arm_limit_failures = ? \
-                 WHERE user_id = ? AND id = ?",
-            )
-            .bind(closed)
-            .bind(now)
-            .bind(duration_ms)
-            .bind(error_message.as_deref())
-            .bind(failures)
-            .bind(row.user_id)
-            .bind(&row.id)
-            .execute(&self.state.pool)
-            .await?;
-            self.tell_owner_disarmed(
-                row,
-                symbol,
-                error_message.as_deref().unwrap_or("limit"),
-                now,
-                bars.last().map(|bar| bar.close).unwrap_or(0.0),
-            )
-            .await;
-        } else {
-            sqlx::query(
-                "UPDATE scripts SET arm_last_bar_time = ?, arm_last_run_at = ?, \
-                 arm_last_duration_ms = ?, arm_last_error = ?, arm_limit_failures = ? \
-                 WHERE user_id = ? AND id = ?",
-            )
-            .bind(closed)
-            .bind(now)
-            .bind(duration_ms)
-            .bind(error_message.as_deref())
-            .bind(failures)
-            .bind(row.user_id)
-            .bind(&row.id)
-            .execute(&self.state.pool)
-            .await?;
-        }
         if ok && !alerts.is_empty() {
             if let Some(bar) = bars.last() {
                 self.fire(symbol, row, version, bar, closed, alerts).await?;
             }
         }
+        sqlx::query(
+            "UPDATE scripts SET armed = ?, arm_last_bar_time = ?, arm_last_run_at = ?, \
+             arm_last_duration_ms = ?, arm_last_error = ?, arm_limit_failures = ? \
+             WHERE user_id = ? AND id = ?",
+        )
+        .bind(if disarm_now { 0 } else { row.armed })
+        .bind(closed)
+        .bind(now)
+        .bind(duration_ms)
+        .bind(error_message.as_deref())
+        .bind(failures)
+        .bind(row.user_id)
+        .bind(&row.id)
+        .execute(&self.state.pool)
+        .await?;
+        if disarm_now {
+            self.tell_owner_disarmed(
+                row,
+                symbol,
+                version,
+                closed,
+                now,
+                bars.last().map(|bar| bar.close).unwrap_or(0.0),
+                error_message.as_deref().unwrap_or("limit"),
+            )
+            .await?;
+        }
         Ok(())
+    }
+
+    async fn notifiers_for(&self, user_id: i64) -> Vec<Arc<dyn Notifier>> {
+        let owner = crate::users::resolve_owner_id(&self.state.pool).await;
+        if owner == Some(user_id) {
+            self.notifiers.clone()
+        } else {
+            self.notifiers
+                .iter()
+                .filter(|notifier| notifier.per_user())
+                .cloned()
+                .collect()
+        }
     }
 
     async fn fire(
@@ -297,6 +354,7 @@ impl Engine {
                 .and_then(Value::as_str)
                 .filter(|message| !message.is_empty())
                 .unwrap_or(key);
+            let mut tx = self.state.pool.begin().await?;
             let inserted = sqlx::query(
                 "INSERT OR IGNORE INTO script_alert_fired \
                  (user_id, script_id, alert_key, bar_time, fired_at) VALUES (?, ?, ?, ?, ?)",
@@ -306,7 +364,7 @@ impl Engine {
             .bind(key)
             .bind(bar_time)
             .bind(crate::now_seconds())
-            .execute(&self.state.pool)
+            .execute(&mut *tx)
             .await?;
             if inserted.rows_affected() == 0 {
                 continue;
@@ -327,8 +385,9 @@ impl Engine {
             .bind(&row.id)
             .bind(version)
             .bind(bar_time)
-            .execute(&self.state.pool)
+            .execute(&mut *tx)
             .await?;
+            tx.commit().await?;
             let id = stored.last_insert_rowid();
             self.state.announce(ServerEvent::Alert {
                 id,
@@ -352,27 +411,60 @@ impl Engine {
                 up: bar.close >= bar.open,
                 decimals,
             };
-            let notifiers = self.notifiers.clone();
+            let notifiers = self.notifiers_for(row.user_id).await;
+            let user_id = row.user_id;
             tokio::spawn(async move {
-                notifier::notify_all(&notifiers, &notification).await;
+                notifier::notify_user(&notifiers, user_id, &notification).await;
             });
         }
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn tell_owner_disarmed(
         &self,
         row: &ArmedScriptRow,
         symbol: &str,
-        error: &str,
+        version: i64,
+        bar_time: i64,
         now: i64,
         price: f64,
-    ) {
+        error: &str,
+    ) -> Result<(), sqlx::Error> {
         let message = format!(
             "Script \"{}\" was disarmed on the server after {DISARM_AFTER} limit failures: {error}",
             row.name
         );
         tracing::warn!(script = %row.id, user_id = row.user_id, %error, "server script disarmed");
+        let drawing_id = format!("script_disarm:{}", row.id);
+        let stored = sqlx::query(
+            "INSERT INTO alert_events \
+             (drawing_id, symbol, kind, price, ts, message, user_id, script_id, script_version, bar_time) \
+             VALUES (?, ?, 'script_disarmed', ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&drawing_id)
+        .bind(symbol)
+        .bind(price)
+        .bind(now)
+        .bind(&message)
+        .bind(row.user_id)
+        .bind(&row.id)
+        .bind(version)
+        .bind(bar_time)
+        .execute(&self.state.pool)
+        .await?;
+        self.state.announce(ServerEvent::Alert {
+            id: stored.last_insert_rowid(),
+            symbol: symbol.to_owned(),
+            kind: "script_disarmed".to_owned(),
+            price,
+            ts: now,
+            message: message.clone(),
+            script_id: Some(row.id.clone()),
+            script_version: Some(version),
+            bar_time: Some(bar_time),
+            user_id: row.user_id,
+        });
         let decimals = self.state.interest().decimals(symbol).unwrap_or(5);
         let notification = Notification {
             symbol: symbol.to_owned(),
@@ -383,10 +475,12 @@ impl Engine {
             up: true,
             decimals,
         };
-        let notifiers = self.notifiers.clone();
+        let notifiers = self.notifiers_for(row.user_id).await;
+        let user_id = row.user_id;
         tokio::spawn(async move {
-            notifier::notify_all(&notifiers, &notification).await;
+            notifier::notify_user(&notifiers, user_id, &notification).await;
         });
+        Ok(())
     }
 }
 

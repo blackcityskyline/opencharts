@@ -16,6 +16,18 @@ pub struct Notification {
     pub decimals: u32,
 }
 
+impl Notification {
+    /// Cooldown key: one symbol normally shares one window, but a disarm notice
+    /// must not be swallowed by an alert that fired just before it (73.13).
+    pub fn rate_key(&self) -> String {
+        if self.kind == "script_disarmed" {
+            format!("{}:disarmed", self.symbol)
+        } else {
+            self.symbol.clone()
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct NotifierError(pub String);
 
@@ -32,6 +44,19 @@ pub type SendFuture<'a> = Pin<Box<dyn Future<Output = Result<(), NotifierError>>
 /// One delivery channel. Object-safe, so `ocd` can hold a list of them.
 pub trait Notifier: Send + Sync {
     fn send<'a>(&'a self, notification: &'a Notification) -> SendFuture<'a>;
+
+    /// Whether this channel can address one user's own devices. Global
+    /// channels (for example one configured Telegram chat) belong to the
+    /// owner and are not used for another user's script alerts (73.13).
+    fn per_user(&self) -> bool {
+        false
+    }
+
+    /// Deliver to one user where the channel supports it; the default falls
+    /// back to the channel's normal send.
+    fn send_to_user<'a>(&'a self, _user_id: i64, notification: &'a Notification) -> SendFuture<'a> {
+        self.send(notification)
+    }
 
     fn name(&self) -> &'static str {
         "notifier"

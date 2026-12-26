@@ -200,6 +200,10 @@ export interface ScriptSummary {
   latestVersion: number | null;
   versionCount: number;
   armOnServer?: boolean;
+  armLastRunAt?: number | null;
+  armLastDurationMs?: number | null;
+  armLastError?: string | null;
+  armLimitFailures?: number;
 }
 
 export interface ArmedScript {

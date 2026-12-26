@@ -114,14 +114,20 @@ impl WebPush {
             .map_err(|error| NotifierError(error.to_string()))
     }
 
-    async fn subscriptions(&self) -> Result<Vec<Subscription>, NotifierError> {
-        // Alerts fire for the owner only today (the engine watches his
-        // drawings); another user's subscriptions must not receive them.
-        let owner_id = crate::users::resolve_owner_id(&self.pool).await;
+    async fn subscriptions(
+        &self,
+        user_id: Option<i64>,
+    ) -> Result<Vec<Subscription>, NotifierError> {
+        // Drawings belong to the owner; script alerts carry their own user id so
+        // one user's symbols and settings never reach another user's devices.
+        let user_id = match user_id {
+            Some(user_id) => Some(user_id),
+            None => crate::users::resolve_owner_id(&self.pool).await,
+        };
         let rows: Vec<(String, String, String)> = sqlx::query_as(
             "SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE user_id IS ?",
         )
-        .bind(owner_id)
+        .bind(user_id)
         .fetch_all(&self.pool)
         .await
         .map_err(|error| NotifierError(error.to_string()))?;
@@ -201,39 +207,56 @@ impl WebPush {
     }
 }
 
-impl Notifier for WebPush {
-    fn send<'a>(&'a self, notification: &'a Notification) -> SendFuture<'a> {
-        Box::pin(async move {
-            if !self.limiter.allow(&notification.symbol, now_seconds()) {
-                return Ok(());
-            }
+impl WebPush {
+    async fn deliver(
+        &self,
+        user_id: Option<i64>,
+        notification: &Notification,
+    ) -> Result<(), NotifierError> {
+        let key = notification.rate_key();
+        if !self.limiter.allow(&key, now_seconds()) {
+            return Ok(());
+        }
 
-            let body = serde_json::to_vec(&payload(notification))
-                .map_err(|error| NotifierError(error.to_string()))?;
+        let body = serde_json::to_vec(&payload(notification))
+            .map_err(|error| NotifierError(error.to_string()))?;
 
-            let subscriptions = self.subscriptions().await?;
-            let mut delivered = 0;
-            let mut last_error = None;
-            for subscription in &subscriptions {
-                match self.post(subscription, &body).await {
-                    Ok(()) => delivered += 1,
-                    Err(error) => {
-                        // The endpoint is the device's capability URL: it never
-                        // goes into a log (70.3 batch D).
-                        tracing::warn!(%error, "push not delivered");
-                        last_error = Some(error);
-                    }
+        let subscriptions = self.subscriptions(user_id).await?;
+        let mut delivered = 0;
+        let mut last_error = None;
+        for subscription in &subscriptions {
+            match self.post(subscription, &body).await {
+                Ok(()) => delivered += 1,
+                Err(error) => {
+                    // The endpoint is the device's capability URL: it never
+                    // goes into a log (70.3 batch D).
+                    tracing::warn!(%error, "push not delivered");
+                    last_error = Some(error);
                 }
             }
+        }
 
-            if delivered > 0 {
-                self.limiter.record(&notification.symbol, now_seconds());
-            }
-            match last_error {
-                Some(error) if delivered == 0 => Err(error),
-                _ => Ok(()),
-            }
-        })
+        if delivered > 0 {
+            self.limiter.record(&key, now_seconds());
+        }
+        match last_error {
+            Some(error) if delivered == 0 => Err(error),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl Notifier for WebPush {
+    fn send<'a>(&'a self, notification: &'a Notification) -> SendFuture<'a> {
+        Box::pin(async move { self.deliver(None, notification).await })
+    }
+
+    fn per_user(&self) -> bool {
+        true
+    }
+
+    fn send_to_user<'a>(&'a self, user_id: i64, notification: &'a Notification) -> SendFuture<'a> {
+        Box::pin(async move { self.deliver(Some(user_id), notification).await })
     }
 
     fn name(&self) -> &'static str {

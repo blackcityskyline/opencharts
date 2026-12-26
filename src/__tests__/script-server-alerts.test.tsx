@@ -38,7 +38,20 @@ function installServer() {
         latestVersion: 1,
         versionCount: 1,
       },
-    ],
+    ] as Array<{
+      id: string;
+      name: string;
+      kind: string;
+      appliedVersion: number | null;
+      createdAt: number;
+      latestVersion: number | null;
+      versionCount: number;
+      armOnServer?: boolean;
+      armLastRunAt?: number | null;
+      armLastDurationMs?: number | null;
+      armLastError?: string | null;
+      armLimitFailures?: number;
+    }>,
     armed: [] as FakeArmRow[],
     armCalls: [] as Array<Record<string, unknown>>,
   };
@@ -125,6 +138,29 @@ describe("73.13 server script alert controls", () => {
       expect(server.armCalls.at(-1)).toEqual({ enabled: false }),
     );
     await waitFor(() => expect((toggle as HTMLInputElement).checked).toBe(false));
+  });
+
+  it("keeps a disarmed script's last error and duration visible", async () => {
+    const { server } = installServer();
+    server.scripts = [
+      {
+        ...server.scripts[0]!,
+        armOnServer: false,
+        armLastRunAt: 1766000000,
+        armLastDurationMs: 500,
+        armLastError: "script exceeded its time budget",
+        armLimitFailures: 3,
+      },
+    ];
+    await openScripts();
+    const row = await waitFor(() => {
+      const found = document.querySelector("[data-script-alert-row='script-1']");
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    expect((screen.getByLabelText("Arm Alert script on server") as HTMLInputElement).checked).toBe(false);
+    expect(row.querySelector("[data-script-alert-duration]")?.textContent).toContain("500 ms");
+    expect(row.querySelector("[data-script-alert-error]")?.textContent).toContain("time budget");
   });
 
   it("shows armed scripts from the server list with their last error", async () => {
