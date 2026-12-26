@@ -4,7 +4,7 @@ import { useReplaySession } from "../../services/queries.ts";
 import type { Candle } from "../../services/schemas.ts";
 import { useTradingStore } from "../../services/store.tsx";
 import { toast } from "../../services/toast.ts";
-import { anchorForSymbol } from "../../lib/stepper.ts";
+import { anchorForSymbol, type Anchor } from "../../lib/stepper.ts";
 import type { Timeframe } from "./constants.ts";
 import { replayCandles } from "./replay-chart.ts";
 
@@ -32,6 +32,7 @@ function emptySessionReason(data: ReplaySessionData, sessionDate: string): strin
 export function useReplayChartData(
   accountId: string | null,
   timeframe: Timeframe,
+  anchorOverride?: Anchor | null,
 ): {
   replayCandles: Candle[] | null;
   replayTradeEvents: ReplayTradeEvents | undefined;
@@ -75,9 +76,17 @@ export function useReplayChartData(
       data.tickBuffer,
       replayCursorTimestamp,
       timeframe,
-      anchorForSymbol(symbol),
+      anchorOverride ?? anchorForSymbol(symbol),
     );
-  }, [isReplaying, data, replayCursorTimestamp, timeframe, symbols, selectedSymbol]);
+  }, [
+    isReplaying,
+    data,
+    replayCursorTimestamp,
+    timeframe,
+    symbols,
+    selectedSymbol,
+    anchorOverride,
+  ]);
 
   return {
     replayCandles: candles,

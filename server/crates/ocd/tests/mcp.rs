@@ -105,6 +105,7 @@ impl MarketSource for FakeSource {
                     is_active: true,
                     source: "oanda".to_owned(),
                     market: "fx".to_owned(),
+                    rollover_anchor: oc_core::stepper::Anchor::CalendarDay,
                     lot_step: 0.0,
                     min_lot: 0.0,
                     max_lot: 0.0,

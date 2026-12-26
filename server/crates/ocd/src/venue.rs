@@ -75,6 +75,7 @@ pub(crate) fn crypto_symbols(instruments: &[Instrument], source: SourceId) -> Ve
                 is_active: true,
                 source: venue.to_owned(),
                 market: source.market().to_owned(),
+                rollover_anchor: oc_core::stepper::Anchor::UtcDay,
                 // ponytail: the LOT_SIZE filter is not parsed yet; the
                 // terminal default stands in (57.3 fills cTrader's own grid).
                 lot_step: 0.0,

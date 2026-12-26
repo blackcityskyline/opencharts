@@ -21,6 +21,7 @@ use std::{
 };
 
 use futures_util::{SinkExt, StreamExt};
+use oc_core::stepper::Anchor;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tokio_tungstenite::tungstenite::Message;
@@ -936,11 +937,13 @@ pub fn symbol_of(info: &SymbolInfo) -> Symbol {
     let native = info.native();
     let tick = tick_size(info.digits);
     let rules = info.lot_rules();
+    let category = category_of(&native).to_owned();
+    let rollover_anchor = Anchor::for_symbol(&category, Some("ctrader"));
     Symbol {
         id: format!("ctrader:{native}"),
         name: native.clone(),
         display_name: Some(info.name.clone()),
-        category: category_of(&native).to_owned(),
+        category,
         // `lotSize` is in cents; a missing one is the FX contract.
         contract_size: if info.lot_size > 0 {
             info.lot_size as f64 / 100.0
@@ -959,6 +962,7 @@ pub fn symbol_of(info: &SymbolInfo) -> Symbol {
         is_active: true,
         source: "ctrader".to_owned(),
         market: "fx".to_owned(),
+        rollover_anchor,
         lot_step: rules.lot_step,
         min_lot: rules.min_lot,
         max_lot: rules.max_lot,

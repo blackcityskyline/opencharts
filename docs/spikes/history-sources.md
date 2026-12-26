@@ -57,7 +57,7 @@ Until those three are done, the recommendation per instrument stays where 65.1 f
 demo venue for the last 30 days, a deeper vendor for anything before that — and no import
 (65.4, 65.5) starts on a source whose terms are `unclear`.
 
-## Open: real M1 across a DST change (56.12, carried by 56.13)
+## Open: real M1 across a DST change (56.4a, carried by 56.13)
 
 The 56.4a test wants one week of EURUSD **M1** replaying across a DST change, with the
 resulting H4 and D1 bars equal to the venue's own H4/D1 bars within one tick.

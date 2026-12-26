@@ -82,11 +82,13 @@ builds a chart timeframe from the steps pushed so far (M1 steps into an M5
 bar; a tick feed is aggregated to one-second steps by the caller), closes a bar
 only when a step from a later bucket arrives (`closed().last()` is the bar that
 just closed), and refuses a chart that is not a multiple of the step and a step
-off its own grid. Buckets are whole seconds from the epoch: daily bars start at
-UTC midnight, a week starts Thursday 00:00 UTC and a month is a fixed 30 days,
-because a calendar week or month is not a whole number of seconds. Steps are
-epoch seconds: a millisecond timestamp is refused rather than silently
-bucketing one bar per step.
+off its own grid. Buckets follow the symbol's anchor (56.4a): `calendar_day`
+opens at 17:00 America/New_York, `futures_day` at 18:00 America/New_York and
+`utc_day` at UTC midnight, with H4/H12 offsets from that open, Sunday-open
+weeks and calendar-month buckets; intraday bars up to one hour stay on the UTC
+epoch grid. The anchor comes from the symbol's spec and may be overridden per
+run. Steps are epoch seconds: a millisecond timestamp is refused rather than
+silently bucketing one bar per step.
 
 When one step touches both a stop and a target, `resolve_step` settles it with
 `worst_case` (the caller passes it as the default), `best_case`, or `finer`

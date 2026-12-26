@@ -697,6 +697,7 @@ export function runStrategy(source: string, config: StrategyRunConfig): Strategy
   let nextSourceId = 1;
 
   const timeframes = (declaration.timeframes ?? []).map(normalizeTimeframe);
+  const anchor = config.anchor ?? config.spec?.rolloverAnchor ?? "calendar_day";
   const steppers = new Map<string, Stepper>();
   let stepStepper!: Stepper;
 
@@ -1237,19 +1238,19 @@ export function runStrategy(source: string, config: StrategyRunConfig): Strategy
 
   try {
     for (const tf of timeframes) {
-      steppers.set(tf, new Stepper(config.stepSeconds, timeframeSeconds(tf), 100_000, config.anchor));
+      steppers.set(tf, new Stepper(config.stepSeconds, timeframeSeconds(tf), 100_000, anchor));
     }
-    stepStepper = new Stepper(config.stepSeconds, config.stepSeconds, 100_000, config.anchor);
+    stepStepper = new Stepper(config.stepSeconds, config.stepSeconds, 100_000, anchor);
     for (const [symbol, steps] of Object.entries(config.symbols ?? {})) {
       if (symbol === config.symbol || steps.length === 0) continue;
       const series = new Map<string, Stepper>();
       for (const tf of timeframes) {
-        series.set(tf, new Stepper(config.stepSeconds, timeframeSeconds(tf), 100_000, config.anchor));
+        series.set(tf, new Stepper(config.stepSeconds, timeframeSeconds(tf), 100_000, anchor));
       }
       extraSymbols.set(symbol, {
         steps,
         index: 0,
-        stepStepper: new Stepper(config.stepSeconds, config.stepSeconds, 100_000, config.anchor),
+        stepStepper: new Stepper(config.stepSeconds, config.stepSeconds, 100_000, anchor),
         steppers: series,
       });
     }

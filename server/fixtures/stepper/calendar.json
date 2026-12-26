@@ -1,5 +1,5 @@
 {
-  "note": "Calendar-anchored buckets, ROADMAP 56.4a. Shared by oc-core's stepper.rs and src/lib/stepper.ts. The ctrader block is real demo data (EURUSD) captured 2026-12-11 through the terminal's /api/candles; the venue keeps ~7 months of H1 and ~30 days of M1, so the DST week is replayed from H1 (H4 and D1 built from it match the venue's own H4 and D1 bars exactly), while the M1 block is ~40 h over two sessions (10 H4 bars, 3 missing minutes at the daily reopen). The venue keeps no M1 across the November DST change, so a real-M1-across-DST week cannot be captured from the demo API. The `buckets` cases are hand-computed boundaries; `futures` is a small hand-built 18:00 New York day.",
+  "note": "Calendar-anchored buckets, ROADMAP 56.4a. Shared by oc-core's stepper.rs and src/lib/stepper.ts. The ctrader block is real demo data (EURUSD) captured 2026-12-11 through the terminal's /api/candles; the venue keeps ~7 months of H1 and ~30 days of M1, so the DST week is replayed from H1 (H4 and D1 built from it match the venue's own H4 and D1 bars exactly), while the M1 block is ~40 h over two sessions (10 H4 bars, 3 missing minutes at the daily reopen). The venue keeps no M1 across the November DST change, so a real-M1-across-DST week cannot be captured from the demo API. The `buckets` cases are hand-computed boundaries; `futures` and `utc` are small hand-built fixtures for the 18:00 New York and UTC-midnight anchors.",
   "buckets": [
     {
       "anchor": "calendar_day",
@@ -160,7 +160,7 @@
       "chartSeconds": 2592000,
       "time": 1796179200,
       "expect": 1796083200,
-      "note": "crypto MN1 is a whole 30-day bucket from the UTC epoch"
+      "note": "crypto MN1 starts on the first UTC calendar day of the month"
     }
   ],
   "ctrader": {
@@ -2657,7 +2657,7 @@
     "capture": {
       "at": "2026-12-11",
       "endpoint": "/api/candles?symbol=ctrader:EURUSD",
-      "note": "H1 from 2026-12-08 to 2026-12-11; H4 and D1 requested separately and identical to their aggregates"
+      "note": "H1 from 2026-10-25 to 2026-11-06; H4 and D1 requested separately and identical to their aggregates"
     }
   },
   "m1": {
@@ -21995,6 +21995,79 @@
         "high": 1.206,
         "low": 1.203,
         "close": 1.2055,
+        "volume": 2
+      }
+    ]
+  },
+  "utc": {
+    "symbol": "TESTCRYPTO",
+    "note": "hand-built H1 steps of a UTC day: crypto H4 buckets from 00:00 UTC",
+    "anchor": "utc_day",
+    "steps": [
+      {
+        "time": 1793664000,
+        "open": 1.3,
+        "high": 1.3015,
+        "low": 1.2995,
+        "close": 1.3005,
+        "volume": 1
+      },
+      {
+        "time": 1793667600,
+        "open": 1.3005,
+        "high": 1.302,
+        "low": 1.3,
+        "close": 1.301,
+        "volume": 1
+      },
+      {
+        "time": 1793671200,
+        "open": 1.301,
+        "high": 1.303,
+        "low": 1.3005,
+        "close": 1.302,
+        "volume": 1
+      },
+      {
+        "time": 1793674800,
+        "open": 1.302,
+        "high": 1.304,
+        "low": 1.3015,
+        "close": 1.303,
+        "volume": 1
+      },
+      {
+        "time": 1793678400,
+        "open": 1.303,
+        "high": 1.305,
+        "low": 1.3025,
+        "close": 1.304,
+        "volume": 1
+      },
+      {
+        "time": 1793682000,
+        "open": 1.304,
+        "high": 1.306,
+        "low": 1.3035,
+        "close": 1.305,
+        "volume": 1
+      }
+    ],
+    "h4": [
+      {
+        "time": 1793664000,
+        "open": 1.3,
+        "high": 1.304,
+        "low": 1.2995,
+        "close": 1.303,
+        "volume": 4
+      },
+      {
+        "time": 1793678400,
+        "open": 1.303,
+        "high": 1.306,
+        "low": 1.3025,
+        "close": 1.305,
         "volume": 2
       }
     ]

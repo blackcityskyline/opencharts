@@ -187,12 +187,17 @@ export function bucketStart(time: number, chartSeconds: number, anchor: Anchor):
   return marketBucket(time, chartSeconds, NEW_YORK_OPEN_HOUR[anchor]);
 }
 
-/** The anchor a symbol's category implies; a source may override it per run. */
+/** The anchor from the symbol's spec, falling back to its category/source. */
 export function anchorForSymbol(symbol?: {
   category?: string;
   market?: string;
   source?: string;
+  rolloverAnchor?: string;
 }): Anchor {
+  const explicit = symbol?.rolloverAnchor;
+  if (explicit === "calendar_day" || explicit === "futures_day" || explicit === "utc_day") {
+    return explicit;
+  }
   if (!symbol) return "utc_day";
   const category = (symbol.category ?? "").toUpperCase();
   if (category.includes("CRYPTO") || symbol?.source === "binance" || symbol?.source === "bybit") {

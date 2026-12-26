@@ -8,6 +8,7 @@
 
 use std::fmt;
 
+use oc_core::stepper::Anchor;
 use serde::{Deserialize, Serialize};
 
 /// Chart id and OANDA granularity for every timeframe the terminal offers.
@@ -237,6 +238,8 @@ pub struct Symbol {
     /// (`fx`, `spot`, `perp`). Clients that predate crypto ignore them.
     pub source: String,
     pub market: String,
+    /// The 56.4a bucket anchor from the symbol's own spec.
+    pub rollover_anchor: Anchor,
     /// The venue's own lot grid and stop distance (57.3). Zero means the venue
     /// did not send one and the terminal's default stands in.
     #[serde(default)]
@@ -316,11 +319,13 @@ pub fn symbol(instrument: &Instrument) -> Symbol {
     } else {
         0.05
     };
+    let category = instrument_category(&instrument.name, &instrument.kind).to_owned();
+    let rollover_anchor = Anchor::for_symbol(&category, Some("oanda"));
     Symbol {
         id: name.clone(),
         name,
         display_name: Some(instrument.display_name.clone()),
-        category: instrument_category(&instrument.name, &instrument.kind).to_owned(),
+        category,
         contract_size: 1.0,
         tick_size: tick,
         tick_value: tick,
@@ -334,6 +339,7 @@ pub fn symbol(instrument: &Instrument) -> Symbol {
         is_active: true,
         source: "oanda".to_owned(),
         market: "fx".to_owned(),
+        rollover_anchor,
         // 57.3 fills these from the venue's own instrument list.
         lot_step: 0.0,
         min_lot: 0.0,

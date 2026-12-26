@@ -941,6 +941,7 @@ describe("strategy api (56.5)", () => {
     delete (base as Partial<StrategyRunConfig>).anchor;
     const withSpec = (rolloverAnchor: "calendar_day" | "futures_day") => ({
       ...base,
+      stepBudgetMs: 1_000,
       spec: { ...SPEC, rolloverAnchor },
     }) as StrategyRunConfig;
     // 17:00 New York (Tuesday) open = 2026-11-02 22:00 UTC.

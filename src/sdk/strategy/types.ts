@@ -29,6 +29,8 @@ export type StrategySide = "long" | "short";
 export type StrategyOrderType = "market" | "limit" | "stop" | "stopLimit";
 
 export interface StrategySymbolSpec {
+  /** The 56.4a anchor from the symbol's spec; a run anchor overrides it. */
+  rolloverAnchor?: Anchor;
   tickSize: number;
   tickValue: number;
   lotStep: number;
@@ -243,7 +245,8 @@ export interface StrategyExecutionPort {
 export interface StrategyRunConfig {
   symbol: string;
   stepSeconds: number;
-  anchor: Anchor;
+  /** Per-run override; omitted takes the spec's rolloverAnchor, else calendar_day. */
+  anchor?: Anchor;
   steps: readonly StrategyStep[];
   spec: StrategySymbolSpec;
   account: StrategyAccount;

@@ -1920,6 +1920,7 @@ mod backfill_tests {
                         is_active: true,
                         source: "binance".to_owned(),
                         market: "spot".to_owned(),
+                        rollover_anchor: oc_core::stepper::Anchor::UtcDay,
                         lot_step: 0.0,
                         min_lot: 0.0,
                         max_lot: 0.0,

@@ -170,6 +170,8 @@ export const SymbolSchema = z.object({
   /** Venue and market, when the feed serves more than one (`binance`/`spot`). */
   source: z.string().optional(),
   market: z.string().optional(),
+  /** The 56.4a calendar anchor of the symbol's spec. */
+  rolloverAnchor: z.enum(["calendar_day", "futures_day", "utc_day"]).optional(),
 });
 export type Symbol = z.infer<typeof SymbolSchema>;
 

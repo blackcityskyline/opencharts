@@ -1,4 +1,4 @@
-import { renderHook } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/services/queries", () => ({
@@ -46,20 +46,24 @@ const SYMBOL = {
 
 describe("replay bucket anchor (56.4a)", () => {
   beforeEach(() => {
-    useTradingStore.setState({
-      isReplaying: true,
-      replaySessionDate: "2026-11-03",
-      replayCursorTimestamp: 1_793_667_600_000,
-      selectedSymbol: "EURUSD",
-      symbols: [SYMBOL] as never[],
+    act(() => {
+      useTradingStore.setState({
+        isReplaying: true,
+        replaySessionDate: "2026-11-03",
+        replayCursorTimestamp: 1_793_667_600_000,
+        selectedSymbol: "EURUSD",
+        symbols: [SYMBOL] as never[],
+      });
     });
   });
 
   afterEach(() => {
-    useTradingStore.setState({
-      isReplaying: false,
-      replaySessionDate: null,
-      replayCursorTimestamp: null,
+    act(() => {
+      useTradingStore.setState({
+        isReplaying: false,
+        replaySessionDate: null,
+        replayCursorTimestamp: null,
+      });
     });
   });
 
