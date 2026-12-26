@@ -6,6 +6,7 @@ pub mod alerts;
 pub mod broker;
 pub mod calendar;
 pub mod costs;
+pub mod ctrader;
 pub mod gateway;
 pub mod indicators;
 pub mod journal;
