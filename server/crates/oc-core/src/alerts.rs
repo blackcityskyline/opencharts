@@ -94,6 +94,12 @@ pub struct AlertEvent {
     pub price: f64,
     pub ts: i64,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script_version: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bar_time: Option<i64>,
 }
 
 /// Keyboard-to-instrument: `oc_drawings_EURUSD` → `EURUSD`.

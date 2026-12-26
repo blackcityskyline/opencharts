@@ -103,6 +103,8 @@ const PROTECTED_ROUTES: &[ProtectedRow] = &[
     (Method::POST, "/scripts/{id}/restore", Access::Admitted, "journal", || post(scripts::restore), "Restore an older script version as a new version", &[], true),
     (Method::POST, "/scripts/{id}/apply", Access::OwnerSession, "journal", || post(scripts::apply), "Apply a script version as the owner", &[], true),
     (Method::GET, "/scripts/apply-requests", Access::OwnerSession, "read", || get(scripts::apply_requests), "Agent script apply requests waiting for the owner", &[], false),
+    (Method::GET, "/scripts/armed", Access::OwnerSession, "read", || get(scripts::armed), "Server-armed scripts with their last run, duration and errors", &[], false),
+    (Method::PATCH, "/scripts/{id}/arm", Access::OwnerSession, "journal", || patch(scripts::arm), "Arm or disarm a script for server bar-close alerts as the owner", &[], true),
     (Method::POST, "/scripts/apply-requests/{id}/confirm", Access::OwnerSession, "journal", || post(scripts::confirm_apply_request_route), "Confirm an agent script apply request", &[], false),
     (Method::POST, "/scripts/apply-requests/{id}/reject", Access::OwnerSession, "journal", || post(scripts::reject_apply_request_route), "Reject an agent script apply request", &[], false),
     (Method::PATCH, "/scripts/{id}", Access::Admitted, "journal", || patch(scripts::patch), "Rename a script or point it at an applied version", &[], true),

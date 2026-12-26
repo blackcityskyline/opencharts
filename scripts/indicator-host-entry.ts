@@ -36,6 +36,8 @@ function messageOf(error: unknown): string {
         tickSize?: number;
         live?: boolean;
         forming?: boolean;
+        /** Server bar-close run: history is silent, alerts fire for the last closed bar. */
+        barClose?: boolean;
       };
       const candles = JSON.parse(candlesJson || "[]");
       const runner = new Runner(script, {
@@ -43,10 +45,28 @@ function messageOf(error: unknown): string {
         symbol: options.symbol,
         timeframe: options.timeframe,
         tickSize: options.tickSize,
-        live: options.live,
+        live: options.barClose ? true : options.live,
       });
-      const result = runner.run(candles, Boolean(options.forming));
-      return JSON.stringify({ result });
+      if (!options.barClose) {
+        const result = runner.run(candles, Boolean(options.forming));
+        return JSON.stringify({ result });
+      }
+      // Feed every bar but the last as silent history, then the last bar as a
+      // live forming bar so oncePerBar/everyTick alerts fire once, and close it
+      // to drain onBarClose alerts. History itself never fires.
+      const live = runner.run(candles, true);
+      if (!live.ok) return JSON.stringify({ result: live });
+      const closed = runner.run(candles, false);
+      if (!closed.ok) return JSON.stringify({ result: closed });
+      const alerts = [];
+      const seen = new Set<string>();
+      for (const alert of [...live.alerts, ...closed.alerts]) {
+        const key = `${alert.key}\u0000${alert.time}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        alerts.push(alert);
+      }
+      return JSON.stringify({ result: { ...closed, alerts } });
     } catch (error) {
       const kind =
         error instanceof SyntaxError ||

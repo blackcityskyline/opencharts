@@ -32,6 +32,9 @@ pub const DEFAULT_TIMEOUT_SECONDS: i64 = 120;
 pub const DEFAULT_SCRIPT_MAX_BYTES: usize = 200 * 1024;
 /// How many newest versions a script keeps unless named or applied.
 pub const DEFAULT_SCRIPT_MAX_VERSIONS: usize = 50;
+/// Server script alerts per user and across the box (73.13).
+pub const DEFAULT_SCRIPT_ARMED_PER_USER: usize = 20;
+pub const DEFAULT_SCRIPT_ARMED_TOTAL: usize = 100;
 pub const HEARTBEAT_SECONDS: u64 = 60;
 const POLL_SECONDS: u64 = 5;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -56,6 +59,12 @@ pub struct Settings {
     /// versions survive pruning regardless.
     #[serde(default)]
     pub script_max_versions: Option<i64>,
+    /// Maximum server-armed scripts per user (73.13); default 20.
+    #[serde(default, alias = "scriptArmPerUser")]
+    pub script_armed_per_user: Option<i64>,
+    /// Maximum server-armed scripts across all users (73.13); default 100.
+    #[serde(default, alias = "scriptArmTotal")]
+    pub script_armed_total: Option<i64>,
 }
 
 impl Settings {
@@ -86,6 +95,20 @@ impl Settings {
             _ => DEFAULT_SCRIPT_MAX_VERSIONS,
         }
     }
+
+    pub fn script_armed_per_user(&self) -> usize {
+        match self.script_armed_per_user {
+            Some(limit) if limit > 0 => limit as usize,
+            _ => DEFAULT_SCRIPT_ARMED_PER_USER,
+        }
+    }
+
+    pub fn script_armed_total(&self) -> usize {
+        match self.script_armed_total {
+            Some(limit) if limit > 0 => limit as usize,
+            _ => DEFAULT_SCRIPT_ARMED_TOTAL,
+        }
+    }
 }
 
 /// The live converter quote limit: the settings row wins over the process
@@ -103,6 +126,15 @@ pub async fn script_max_bytes(state: &AppState) -> usize {
 /// The per-script version retention limit (73.1).
 pub async fn script_max_versions(state: &AppState) -> usize {
     settings(state).await.script_max_versions()
+}
+
+/// Per-user and box-wide server script-alert limits (73.13).
+pub async fn script_arm_limits(state: &AppState) -> (usize, usize) {
+    let settings = settings(state).await;
+    (
+        settings.script_armed_per_user(),
+        settings.script_armed_total(),
+    )
 }
 
 /// Warn once about a row that does not parse: falling back to the default

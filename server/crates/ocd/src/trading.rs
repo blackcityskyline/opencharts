@@ -430,6 +430,9 @@ pub async fn kill(
         .execute(&state.pool)
         .await
         .map_err(ApiError::internal)?;
+    crate::scripts::disarm_user(&state, user_id)
+        .await
+        .map_err(ApiError::internal)?;
     log(
         &state,
         auth.as_ref().map(|Extension(info)| info),
@@ -463,6 +466,9 @@ pub async fn kill_all(
     .map_err(ApiError::internal)?;
     sqlx::query("DELETE FROM unlock_tokens")
         .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    crate::scripts::disarm_all(&state)
         .await
         .map_err(ApiError::internal)?;
     log(

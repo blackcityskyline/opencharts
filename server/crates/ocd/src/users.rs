@@ -55,6 +55,7 @@ pub const OWNED_TABLES: &[&str] = &[
     "scripts",
     "script_versions",
     "script_apply_requests",
+    "script_alert_fired",
 ];
 
 /// Tables that hold the feed's data, the server's own markers, or rows owned

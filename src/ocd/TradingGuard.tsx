@@ -19,8 +19,10 @@ import {
   type CtraderFields,
   type OcdAccount,
   type OcdToken,
+  type ArmedScript,
   type OrderDraft,
   type ScriptApplyRequest,
+  type ScriptSummary,
   type TraderAccount,
   type TradingState,
 } from "./trading";
@@ -37,12 +39,34 @@ import {
 const PLATFORMS = ["oanda", "ctrader", "tradelocker", "dxtrade", "matchtrader"] as const;
 const MODES = ["demo", "live", "prop"] as const;
 
-export function TradingGuard({ baseUrl }: { baseUrl?: string }) {
+export function TradingGuard({
+  baseUrl,
+  selectedSymbol,
+  timeframe,
+}: {
+  baseUrl?: string;
+  selectedSymbol?: string;
+  timeframe?: string;
+}) {
   if (import.meta.env.VITE_OCD !== "1") return null;
-  return <Guard baseUrl={baseUrl ?? import.meta.env.VITE_OCD_URL?.trim() ?? ""} />;
+  return (
+    <Guard
+      baseUrl={baseUrl ?? import.meta.env.VITE_OCD_URL?.trim() ?? ""}
+      selectedSymbol={selectedSymbol}
+      timeframe={timeframe}
+    />
+  );
 }
 
-function Guard({ baseUrl }: { baseUrl: string }) {
+function Guard({
+  baseUrl,
+  selectedSymbol,
+  timeframe,
+}: {
+  baseUrl: string;
+  selectedSymbol?: string;
+  timeframe?: string;
+}) {
   const [state, setState] = useState<TradingState | null>(null);
   const [dialog, setDialog] = useState<"unlock" | "settings" | null>(null);
 
@@ -141,6 +165,8 @@ function Guard({ baseUrl }: { baseUrl: string }) {
           baseUrl={baseUrl}
           unlocked={state.unlocked}
           pinSet={state.pinSet}
+          selectedSymbol={selectedSymbol}
+          timeframe={timeframe}
           onChanged={refresh}
           onClose={() => setDialog(null)}
         />
@@ -266,12 +292,16 @@ function SettingsDialog({
   baseUrl,
   unlocked,
   pinSet,
+  selectedSymbol,
+  timeframe,
   onChanged,
   onClose,
 }: {
   baseUrl: string;
   unlocked: boolean;
   pinSet: boolean;
+  selectedSymbol?: string;
+  timeframe?: string;
   onChanged: () => Promise<void>;
   onClose: () => void;
 }) {
@@ -309,7 +339,13 @@ function SettingsDialog({
         {tab === "drafts" && (
           <DraftsTab baseUrl={baseUrl} pinSet={pinSet} onChanged={onChanged} />
         )}
-        {tab === "scripts" && <ScriptRequestsTab baseUrl={baseUrl} />}
+        {tab === "scripts" && (
+          <ScriptRequestsTab
+            baseUrl={baseUrl}
+            selectedSymbol={selectedSymbol}
+            timeframe={timeframe}
+          />
+        )}
       </div>
     </Overlay>
   );
@@ -544,10 +580,22 @@ export function AccountTab({
  * The server owns expiry, caps and the live PIN; this list only shows what
  * `GET /api/trading/drafts` returns and sends the owner's answer back. */
 /** 73.10: owner-session screen for agent script apply requests. */
-export function ScriptRequestsTab({ baseUrl }: { baseUrl: string }) {
+export function ScriptRequestsTab({
+  baseUrl,
+  selectedSymbol,
+  timeframe,
+}: {
+  baseUrl: string;
+  selectedSymbol?: string;
+  timeframe?: string;
+}) {
   const [requests, setRequests] = useState<ScriptApplyRequest[] | null>(null);
+  const [scripts, setScripts] = useState<ScriptSummary[] | null>(null);
+  const [armed, setArmed] = useState<Record<string, ArmedScript>>({});
   const [busy, setBusy] = useState<string | null>(null);
+  const [busyArm, setBusyArm] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const [alertsError, setAlertsError] = useState("");
 
   const load = useCallback(async () => {
     try {
@@ -575,6 +623,78 @@ export function ScriptRequestsTab({ baseUrl }: { baseUrl: string }) {
       cancelled = true;
     };
   }, [baseUrl]);
+
+  const loadServer = useCallback(async () => {
+    try {
+      const [list, state] = await Promise.all([
+        scriptsApi.listScripts(baseUrl),
+        scriptsApi.armed(baseUrl),
+      ]);
+      setScripts(list);
+      setArmed(Object.fromEntries(state.armed.map((row) => [row.scriptId, row])));
+      setAlertsError("");
+    } catch (failure) {
+      setAlertsError(messageOf(failure));
+      setScripts([]);
+      setArmed({});
+    }
+  }, [baseUrl]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.all([scriptsApi.listScripts(baseUrl), scriptsApi.armed(baseUrl)])
+      .then(([list, state]) => {
+        if (cancelled) return;
+        setScripts(list);
+        setArmed(Object.fromEntries(state.armed.map((row) => [row.scriptId, row])));
+        setAlertsError("");
+      })
+      .catch((failure) => {
+        if (cancelled) return;
+        setAlertsError(messageOf(failure));
+        setScripts([]);
+        setArmed({});
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [baseUrl]);
+
+  async function toggleArm(script: ScriptSummary) {
+    const current = armed[script.id];
+    const enabled = !current?.armOnServer && !script.armOnServer;
+    setBusyArm(script.id);
+    setAlertsError("");
+    try {
+      const updated = await scriptsApi.arm(
+        baseUrl,
+        script.id,
+        enabled
+          ? {
+              enabled: true,
+              symbol: selectedSymbol ?? "",
+              interval: timeframe ?? "1m",
+              inputs: {},
+            }
+          : { enabled: false },
+      );
+      setArmed((rows) => {
+        const next = { ...rows };
+        if (updated.armOnServer) next[script.id] = updated;
+        else delete next[script.id];
+        return next;
+      });
+      setScripts((rows) =>
+        (rows ?? []).map((row) =>
+          row.id === script.id ? { ...row, armOnServer: updated.armOnServer } : row,
+        ),
+      );
+    } catch (failure) {
+      setAlertsError(messageOf(failure));
+    } finally {
+      setBusyArm(null);
+    }
+  }
 
   async function resolve(request: ScriptApplyRequest, action: "confirm" | "reject") {
     setBusy(request.id);
@@ -609,7 +729,14 @@ export function ScriptRequestsTab({ baseUrl }: { baseUrl: string }) {
     <div className="space-y-2 p-1" data-script-requests>
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-xs font-semibold">Script requests</h3>
-        <Button size="sm" variant="ghost" onClick={() => void load()}>
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => {
+            void load();
+            void loadServer();
+          }}
+        >
           Refresh
         </Button>
       </div>
@@ -687,6 +814,68 @@ export function ScriptRequestsTab({ baseUrl }: { baseUrl: string }) {
           </div>
         </div>
       ))}
+      <div className="space-y-2 border-t border-border pt-2" data-script-server-alerts>
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-xs font-semibold">Server script alerts</h3>
+          <span className="text-[11px] text-muted-foreground">
+            Bar close only · {selectedSymbol || "no chart symbol"}
+          </span>
+        </div>
+        {alertsError && (
+          <p
+            data-script-alerts-error
+            role="alert"
+            className="rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1 text-xs"
+          >
+            {alertsError}
+          </p>
+        )}
+        {scripts === null && (
+          <p className="p-2 text-xs text-muted-foreground">Loading server scripts…</p>
+        )}
+        {scripts !== null && scripts.length === 0 && (
+          <p className="p-2 text-xs text-muted-foreground">No server scripts.</p>
+        )}
+        {scripts?.map((script) => {
+          const arm = armed[script.id];
+          const checked = Boolean(arm?.armOnServer ?? script.armOnServer);
+          return (
+            <div
+              key={script.id}
+              data-script-alert-row={script.id}
+              className="rounded-md border border-border p-2"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-1 text-xs">
+                  <input
+                    type="checkbox"
+                    aria-label={`Arm ${script.name} on server`}
+                    checked={checked}
+                    disabled={busyArm === script.id}
+                    onChange={() => void toggleArm(script)}
+                  />
+                  <span>{script.name}</span>
+                </label>
+                <span className="flex items-center gap-2 text-[11px] text-muted-foreground">
+                  {arm?.lastRunAt != null && (
+                    <span data-script-alert-last-run>
+                      {new Date(arm.lastRunAt * 1000).toLocaleString()}
+                    </span>
+                  )}
+                  {arm?.lastDurationMs != null && (
+                    <span data-script-alert-duration>{arm.lastDurationMs} ms</span>
+                  )}
+                </span>
+              </div>
+              {arm?.lastError && (
+                <p data-script-alert-error className="mt-1 text-[11px] text-destructive">
+                  {arm.lastError}
+                </p>
+              )}
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }

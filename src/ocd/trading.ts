@@ -190,6 +190,40 @@ export interface ScriptApplyRequest {
   };
 }
 
+/** 73.13: one server-stored script and its server-arm state. */
+export interface ScriptSummary {
+  id: string;
+  name: string;
+  kind: string;
+  appliedVersion: number | null;
+  createdAt: number;
+  latestVersion: number | null;
+  versionCount: number;
+  armOnServer?: boolean;
+}
+
+export interface ArmedScript {
+  scriptId: string;
+  name: string;
+  armOnServer: boolean;
+  symbol: string | null;
+  interval: string | null;
+  inputs: Record<string, unknown>;
+  appliedVersion: number | null;
+  lastBarTime: number | null;
+  lastRunAt: number | null;
+  lastDurationMs: number | null;
+  lastError: string | null;
+  limitFailures: number;
+}
+
+export interface ArmScriptBody {
+  enabled: boolean;
+  symbol?: string;
+  interval?: string;
+  inputs?: Record<string, unknown>;
+}
+
 export const scriptsApi = {
   list: (baseUrl: string) =>
     call<{ requests: ScriptApplyRequest[] }>(baseUrl, "/scripts/apply-requests").then(
@@ -207,6 +241,17 @@ export const scriptsApi = {
       `/scripts/apply-requests/${encodeURIComponent(id)}/reject`,
       { method: "POST" },
     ),
+  listScripts: (baseUrl: string) => call<ScriptSummary[]>(baseUrl, "/scripts"),
+  armed: (baseUrl: string) =>
+    call<{ armed: ArmedScript[]; limits: { perUser: number; total: number } }>(
+      baseUrl,
+      "/scripts/armed",
+    ),
+  arm: (baseUrl: string, id: string, body: ArmScriptBody) =>
+    call<ArmedScript>(baseUrl, `/scripts/${encodeURIComponent(id)}/arm`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
 };
 
 export interface UiMoneyBody {

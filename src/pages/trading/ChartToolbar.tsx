@@ -302,7 +302,7 @@ export function ChartToolbar({
         )}
 
         <Suspense fallback={null}>
-          <TradingGuard />
+          <TradingGuard selectedSymbol={selectedSymbol} timeframe={timeframe} />
         </Suspense>
 
         <Suspense fallback={null}>

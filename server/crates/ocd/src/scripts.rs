@@ -99,6 +99,7 @@ struct ScriptRow {
     kind: String,
     applied_version: Option<i64>,
     created_at: i64,
+    armed: i64,
 }
 
 #[derive(sqlx::FromRow)]
@@ -137,7 +138,7 @@ async fn script_row(
     id: &str,
 ) -> Result<Option<ScriptRow>, ApiError> {
     sqlx::query_as::<_, ScriptRow>(
-        "SELECT id, name, kind, applied_version, created_at \
+        "SELECT id, name, kind, applied_version, created_at, armed \
          FROM scripts WHERE id = ? AND user_id = ?",
     )
     .bind(id)
@@ -237,6 +238,7 @@ async fn detail_for(state: &AppState, user_id: i64, id: &str) -> Result<Value, A
         "kind": script.kind,
         "createdAt": script.created_at,
         "appliedVersion": script.applied_version,
+        "armOnServer": script.armed != 0,
         "latestVersion": versions.last().map(|version| version.number),
         "versions": versions.iter().map(version_json).collect::<Vec<_>>(),
         "latest": latest,
@@ -365,13 +367,22 @@ pub async fn import_legacy(state: &AppState) -> Result<usize, ApiError> {
 
 pub async fn list_for(state: &AppState, user_id: i64) -> Result<Value, ApiError> {
     ensure_imported(state, user_id).await?;
-    type ScriptListRow = (String, String, String, Option<i64>, i64, Option<i64>, i64);
+    type ScriptListRow = (
+        String,
+        String,
+        String,
+        Option<i64>,
+        i64,
+        Option<i64>,
+        i64,
+        i64,
+    );
     let rows: Vec<ScriptListRow> = sqlx::query_as(
         "SELECT s.id, s.name, s.kind, s.applied_version, s.created_at, \
          (SELECT MAX(v.number) FROM script_versions v \
           WHERE v.script_id = s.id AND v.user_id = s.user_id), \
          (SELECT COUNT(*) FROM script_versions v \
-          WHERE v.script_id = s.id AND v.user_id = s.user_id) \
+          WHERE v.script_id = s.id AND v.user_id = s.user_id), s.armed \
          FROM scripts s WHERE s.user_id = ? ORDER BY s.created_at, s.id",
     )
     .bind(user_id)
@@ -381,7 +392,16 @@ pub async fn list_for(state: &AppState, user_id: i64) -> Result<Value, ApiError>
     Ok(json!(rows
         .into_iter()
         .map(
-            |(id, name, kind, applied_version, created_at, latest_version, version_count)| json!({
+            |(
+                id,
+                name,
+                kind,
+                applied_version,
+                created_at,
+                latest_version,
+                version_count,
+                armed,
+            )| json!({
                 "id": id,
                 "name": name,
                 "kind": kind,
@@ -389,6 +409,7 @@ pub async fn list_for(state: &AppState, user_id: i64) -> Result<Value, ApiError>
                 "createdAt": created_at,
                 "latestVersion": latest_version,
                 "versionCount": version_count,
+                "armOnServer": armed != 0,
             })
         )
         .collect::<Vec<_>>()))
@@ -798,6 +819,12 @@ pub async fn delete_for(
         .execute(&mut *tx)
         .await
         .map_err(ApiError::internal)?;
+    sqlx::query("DELETE FROM script_alert_fired WHERE script_id = ? AND user_id = ?")
+        .bind(script_id)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
     tx.commit().await.map_err(ApiError::internal)?;
     Ok(json!({ "ok": true }))
 }
@@ -1083,18 +1110,337 @@ pub async fn apply_for_owner(
     Ok(detail)
 }
 
+/// The applied version the owner may run on the server (73.13). A draft, an
+/// agent-authored version and an imported version are not armable even when
+/// an importer stored a pointer; the owner's own Apply is the only gate.
+#[derive(Debug, Clone)]
+pub(crate) struct AppliedVersion {
+    pub number: i64,
+    pub source: String,
+}
+
+type AppliedVersionRow = (Option<i64>, Option<i64>, Option<String>, Option<String>);
+
+pub(crate) async fn server_applied_version(
+    pool: &sqlx::SqlitePool,
+    user_id: i64,
+    script_id: &str,
+) -> Result<Option<AppliedVersion>, sqlx::Error> {
+    let row: Option<AppliedVersionRow> = sqlx::query_as(
+        "SELECT s.applied_version, v.number, v.source, v.author \
+         FROM scripts s LEFT JOIN script_versions v \
+           ON v.user_id = s.user_id AND v.script_id = s.id AND v.number = s.applied_version \
+         WHERE s.user_id = ? AND s.id = ?",
+    )
+    .bind(user_id)
+    .bind(script_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some((applied, number, source, author)) = row else {
+        return Ok(None);
+    };
+    if applied.is_none() || author.as_deref() != Some("owner") {
+        return Ok(None);
+    }
+    let (Some(number), Some(source)) = (number, source) else {
+        return Ok(None);
+    };
+    Ok(Some(AppliedVersion { number, source }))
+}
+
+#[derive(sqlx::FromRow)]
+pub(crate) struct ArmedScriptRow {
+    pub user_id: i64,
+    pub id: String,
+    pub name: String,
+    pub applied_version: Option<i64>,
+    pub armed: i64,
+    pub arm_symbol: Option<String>,
+    pub arm_interval: Option<String>,
+    pub arm_inputs: String,
+    pub arm_last_bar_time: Option<i64>,
+    pub arm_last_run_at: Option<i64>,
+    pub arm_last_duration_ms: Option<i64>,
+    pub arm_last_error: Option<String>,
+    pub arm_limit_failures: i64,
+}
+
+const ARMED_COLUMNS: &str = "user_id, id, name, applied_version, armed, arm_symbol, arm_interval, \
+    arm_inputs, arm_last_bar_time, arm_last_run_at, arm_last_duration_ms, arm_last_error, \
+    arm_limit_failures";
+
+pub(crate) fn arm_json(row: &ArmedScriptRow) -> Value {
+    let inputs: Value = serde_json::from_str(&row.arm_inputs).unwrap_or_else(|_| json!({}));
+    json!({
+        "scriptId": row.id,
+        "name": row.name,
+        "armOnServer": row.armed != 0,
+        "symbol": row.arm_symbol,
+        "interval": row.arm_interval,
+        "inputs": inputs,
+        "appliedVersion": row.applied_version,
+        "lastBarTime": row.arm_last_bar_time,
+        "lastRunAt": row.arm_last_run_at,
+        "lastDurationMs": row.arm_last_duration_ms,
+        "lastError": row.arm_last_error,
+        "limitFailures": row.arm_limit_failures,
+    })
+}
+
+async fn armed_row_for(
+    pool: &sqlx::SqlitePool,
+    user_id: i64,
+    script_id: &str,
+) -> Result<Option<ArmedScriptRow>, sqlx::Error> {
+    sqlx::query_as::<_, ArmedScriptRow>(&format!(
+        "SELECT {ARMED_COLUMNS} FROM scripts WHERE user_id = ? AND id = ?"
+    ))
+    .bind(user_id)
+    .bind(script_id)
+    .fetch_optional(pool)
+    .await
+}
+
+fn not_applied() -> ApiError {
+    ApiError::new(
+        StatusCode::CONFLICT,
+        "not_applied",
+        "only the owner's applied script version can be armed on the server",
+    )
+}
+
+pub async fn arm_for(
+    state: &AppState,
+    user_id: i64,
+    script_id: &str,
+    body: ArmBody,
+    actor: &str,
+) -> Result<Value, ApiError> {
+    ensure_imported(state, user_id).await?;
+    if script_row(&state.pool, user_id, script_id).await?.is_none() {
+        return Err(not_found(script_id));
+    }
+    if !body.enabled {
+        sqlx::query(
+            "UPDATE scripts SET armed = 0, arm_last_bar_time = NULL, arm_limit_failures = 0, \
+             arm_last_error = NULL WHERE user_id = ? AND id = ?",
+        )
+        .bind(user_id)
+        .bind(script_id)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+        let row = armed_row_for(&state.pool, user_id, script_id)
+            .await
+            .map_err(ApiError::internal)?
+            .ok_or_else(|| not_found(script_id))?;
+        audit_arm(
+            state,
+            user_id,
+            actor,
+            script_id,
+            false,
+            row.arm_symbol.as_deref(),
+            row.arm_interval.as_deref(),
+        )
+        .await;
+        return Ok(arm_json(&row));
+    }
+    if server_applied_version(&state.pool, user_id, script_id)
+        .await
+        .map_err(ApiError::internal)?
+        .is_none()
+    {
+        return Err(not_applied());
+    }
+    let raw_symbol = body.symbol.as_deref().unwrap_or_default().trim();
+    let symbol = match raw_symbol.split_once(':') {
+        Some((source, key)) => format!(
+            "{}:{}",
+            source.trim().to_ascii_lowercase(),
+            key.trim().to_ascii_uppercase()
+        ),
+        None => raw_symbol.to_ascii_uppercase(),
+    };
+    if symbol.is_empty()
+        || symbol == ":"
+        || symbol.len() > 64
+        || symbol
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
+    {
+        return Err(bad("`symbol` is required"));
+    }
+    let requested = body
+        .interval
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let (runtime_tf, archive_tf) =
+        normalize_interval(&requested).ok_or_else(|| bad("unknown interval"))?;
+    let seconds = archive::Timeframe::parse(archive_tf)
+        .map(|timeframe| timeframe.seconds())
+        .ok_or_else(|| bad("unknown interval"))?;
+    let inputs = body.inputs.unwrap_or_else(|| json!({}));
+    if !inputs.is_object() {
+        return Err(bad("`inputs` must be an object"));
+    }
+    let inputs_json = serde_json::to_string(&inputs).map_err(ApiError::internal)?;
+    let cap = crate::liveness::script_max_bytes(state).await;
+    if inputs_json.len() > cap {
+        return Err(too_large(inputs_json.len(), cap));
+    }
+    let (per_user, total) = crate::liveness::script_arm_limits(state).await;
+    let user_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM scripts WHERE user_id = ? AND armed = 1 AND id <> ?",
+    )
+    .bind(user_id)
+    .bind(script_id)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    if user_count as usize >= per_user {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "arm_limit",
+            format!("at most {per_user} armed scripts per user"),
+        ));
+    }
+    let total_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM scripts WHERE armed = 1 AND NOT (user_id = ? AND id = ?)",
+    )
+    .bind(user_id)
+    .bind(script_id)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    if total_count as usize >= total {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "arm_limit",
+            format!("at most {total} armed scripts across the server"),
+        ));
+    }
+    let now = now_seconds();
+    let last_bar_time = (now.div_euclid(seconds)) * seconds - seconds;
+    sqlx::query(
+        "UPDATE scripts SET armed = 1, arm_symbol = ?, arm_interval = ?, arm_inputs = ?, \
+         arm_last_bar_time = ?, arm_limit_failures = 0, arm_last_error = NULL \
+         WHERE user_id = ? AND id = ?",
+    )
+    .bind(&symbol)
+    .bind(runtime_tf)
+    .bind(&inputs_json)
+    .bind(last_bar_time)
+    .bind(user_id)
+    .bind(script_id)
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    let row = armed_row_for(&state.pool, user_id, script_id)
+        .await
+        .map_err(ApiError::internal)?
+        .ok_or_else(|| not_found(script_id))?;
+    audit_arm(
+        state,
+        user_id,
+        actor,
+        script_id,
+        true,
+        Some(&symbol),
+        Some(runtime_tf),
+    )
+    .await;
+    Ok(arm_json(&row))
+}
+
+async fn audit_arm(
+    state: &AppState,
+    user_id: i64,
+    actor: &str,
+    script_id: &str,
+    enabled: bool,
+    symbol: Option<&str>,
+    interval: Option<&str>,
+) {
+    if let Err(error) = crate::audit::record_for(
+        &state.pool,
+        Some(user_id),
+        actor,
+        "script.arm",
+        None,
+        json!({ "scriptId": script_id, "enabled": enabled, "symbol": symbol, "interval": interval }),
+        "ok",
+    )
+    .await
+    {
+        tracing::warn!("audit write failed for script.arm: {error}");
+    }
+}
+
+pub async fn armed_for(state: &AppState, user_id: i64) -> Result<Value, ApiError> {
+    ensure_imported(state, user_id).await?;
+    let rows: Vec<ArmedScriptRow> = sqlx::query_as::<_, ArmedScriptRow>(&format!(
+        "SELECT {ARMED_COLUMNS} FROM scripts \
+         WHERE user_id = ? AND armed = 1 ORDER BY name, id"
+    ))
+    .bind(user_id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    let (per_user, total) = crate::liveness::script_arm_limits(state).await;
+    Ok(json!({
+        "armed": rows.iter().map(arm_json).collect::<Vec<_>>(),
+        "limits": { "perUser": per_user, "total": total },
+    }))
+}
+
+/// Disarm one user's server scripts (kill switch, 73.13).
+pub async fn disarm_user(state: &AppState, user_id: i64) -> Result<u64, sqlx::Error> {
+    let result = sqlx::query(
+        "UPDATE scripts SET armed = 0, arm_last_bar_time = NULL, arm_limit_failures = 0 \
+         WHERE user_id = ? AND armed = 1",
+    )
+    .bind(user_id)
+    .execute(&state.pool)
+    .await?;
+    Ok(result.rows_affected())
+}
+
+/// Disarm every user's server scripts (kill-all, 73.13).
+pub async fn disarm_all(state: &AppState) -> Result<u64, sqlx::Error> {
+    let result = sqlx::query(
+        "UPDATE scripts SET armed = 0, arm_last_bar_time = NULL, arm_limit_failures = 0 \
+         WHERE armed = 1",
+    )
+    .execute(&state.pool)
+    .await?;
+    Ok(result.rows_affected())
+}
+
 fn evaluate_indicator_host(
     source: String,
     candles_json: String,
     options_json: String,
+    timeout: std::time::Duration,
 ) -> Result<String, String> {
     use rquickjs::{CatchResultExt, Context, Function, Runtime};
 
     let runtime = Runtime::new().map_err(|error| error.to_string())?;
     runtime.set_memory_limit(64 * 1024 * 1024);
-    let started_at = std::time::Instant::now();
-    let deadline = started_at + std::time::Duration::from_secs(3);
-    runtime.set_interrupt_handler(Some(Box::new(move || std::time::Instant::now() > deadline)));
+    // The host bundle is infrastructure, not the script run: start the script
+    // deadline only after `__indicatorHost` is loaded.
+    let deadline: std::sync::Arc<std::sync::Mutex<Option<std::time::Instant>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(None));
+    let deadline_gate = deadline.clone();
+    runtime.set_interrupt_handler(Some(Box::new(move || {
+        deadline_gate
+            .lock()
+            .ok()
+            .and_then(|slot| *slot)
+            .is_some_and(|deadline| std::time::Instant::now() > deadline)
+    })));
     let context = Context::full(&runtime).map_err(|error| error.to_string())?;
     context.with(|ctx| {
         ctx.eval::<(), _>(INDICATOR_HOST)
@@ -1105,13 +1451,19 @@ fn evaluate_indicator_host(
             .get("__indicatorHost")
             .map_err(|error| format!("{error:?}"))?;
         let run: Function = host.get("run").map_err(|error| format!("{error:?}"))?;
+        let started_at = std::time::Instant::now();
+        if let Ok(mut slot) = deadline.lock() {
+            *slot = Some(started_at + timeout);
+        }
         match run
             .call::<_, String>((source, candles_json, options_json))
             .catch(&ctx)
         {
             Ok(output) => Ok(output),
             Err(error) => {
-                if started_at.elapsed() >= std::time::Duration::from_secs(2) {
+                if started_at.elapsed()
+                    >= timeout.saturating_sub(std::time::Duration::from_millis(100))
+                {
                     Ok(json!({
                         "error": { "kind": "limit", "message": "script exceeded its time budget" }
                     })
@@ -1122,6 +1474,21 @@ fn evaluate_indicator_host(
             }
         }
     })
+}
+
+/// The same QuickJS host and limits used by `script_test`, with the 500 ms
+/// server bar-close deadline and the live bar-close mode (73.13).
+pub(crate) fn evaluate_server_bar(
+    source: String,
+    candles_json: String,
+    options_json: String,
+) -> Result<String, String> {
+    evaluate_indicator_host(
+        source,
+        candles_json,
+        options_json,
+        std::time::Duration::from_millis(500),
+    )
 }
 
 fn evaluate_host_text(method: &str, source: String) -> Result<String, String> {
@@ -1237,7 +1604,12 @@ pub async fn test_source(
     let raw = match tokio::time::timeout(
         std::time::Duration::from_secs(4),
         tokio::task::spawn_blocking(move || {
-            evaluate_indicator_host(source, candles_json, options_json)
+            evaluate_indicator_host(
+                source,
+                candles_json,
+                options_json,
+                std::time::Duration::from_secs(3),
+            )
         }),
     )
     .await
@@ -1447,6 +1819,40 @@ pub async fn patch(
         )
         .await?,
     ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArmBody {
+    pub enabled: bool,
+    #[serde(default)]
+    pub symbol: Option<String>,
+    #[serde(default, alias = "timeframe")]
+    pub interval: Option<String>,
+    #[serde(default)]
+    pub inputs: Option<Value>,
+}
+
+pub async fn arm(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+    Path(id): Path<String>,
+    Json(body): Json<ArmBody>,
+) -> Result<Json<Value>, ApiError> {
+    let auth = auth.as_ref().map(|Extension(info)| info);
+    let user_id = crate::auth::acting_user(&state, auth).await?;
+    Ok(Json(
+        arm_for(&state, user_id, &id, body, &crate::audit::actor(auth)).await?,
+    ))
+}
+
+pub async fn armed(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+) -> Result<Json<Value>, ApiError> {
+    let user_id =
+        crate::auth::acting_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    Ok(Json(armed_for(&state, user_id).await?))
 }
 
 #[derive(Deserialize)]

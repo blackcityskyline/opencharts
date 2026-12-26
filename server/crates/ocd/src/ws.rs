@@ -395,12 +395,15 @@ fn outgoing(event: Result<ServerEvent, RecvError>, user_id: Option<i64>) -> Outg
             price,
             ts,
             message,
+            script_id,
+            script_version,
+            bar_time,
             user_id: owner,
         }) => {
             if user_id != Some(owner) {
                 return Outgoing::Skip;
             }
-            Outgoing::Send(serde_json::json!({
+            let mut payload = serde_json::json!({
                 "t": "alert",
                 "id": id,
                 "symbol": symbol,
@@ -408,7 +411,17 @@ fn outgoing(event: Result<ServerEvent, RecvError>, user_id: Option<i64>) -> Outg
                 "price": price,
                 "ts": ts,
                 "message": message,
-            }))
+            });
+            if let Some(script_id) = script_id {
+                payload["scriptId"] = serde_json::json!(script_id);
+            }
+            if let Some(script_version) = script_version {
+                payload["scriptVersion"] = serde_json::json!(script_version);
+            }
+            if let Some(bar_time) = bar_time {
+                payload["barTime"] = serde_json::json!(bar_time);
+            }
+            Outgoing::Send(payload)
         }
         Err(RecvError::Lagged(_)) | Err(RecvError::Closed) => Outgoing::Resync,
     }

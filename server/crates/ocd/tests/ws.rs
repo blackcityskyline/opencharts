@@ -445,6 +445,9 @@ async fn an_alert_reaches_the_socket() {
         price: 1.2,
         ts: 1_001,
         message: "EURUSD crossed horizontal at 1.2".to_owned(),
+        script_id: None,
+        script_version: None,
+        bar_time: None,
         // The harness logs in as the owner, the first user row (id 1).
         user_id: 1,
     });

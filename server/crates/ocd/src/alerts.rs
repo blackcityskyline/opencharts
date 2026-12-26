@@ -34,6 +34,18 @@ pub struct EventsQuery {
 }
 
 /// Newest first; the log the terminal shows in the alerts tab.
+type AlertEventRow = (
+    i64,
+    String,
+    String,
+    f64,
+    i64,
+    String,
+    Option<String>,
+    Option<i64>,
+    Option<i64>,
+);
+
 pub async fn events(
     State(state): State<AppState>,
     auth: Option<Extension<crate::auth::AuthInfo>>,
@@ -42,9 +54,9 @@ pub async fn events(
     let user_id =
         crate::auth::acting_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
     let limit = query.limit.unwrap_or(50).clamp(1, 500) as i64;
-    let rows: Vec<(i64, String, String, f64, i64, String)> = sqlx::query_as(
-        "SELECT id, symbol, kind, price, ts, message FROM alert_events
-         WHERE user_id = ? ORDER BY ts DESC, id DESC LIMIT ?",
+    let rows: Vec<AlertEventRow> = sqlx::query_as(
+        "SELECT id, symbol, kind, price, ts, message, script_id, script_version, bar_time \
+             FROM alert_events WHERE user_id = ? ORDER BY ts DESC, id DESC LIMIT ?",
     )
     .bind(user_id)
     .bind(limit)
@@ -54,14 +66,21 @@ pub async fn events(
 
     Ok(Json(
         rows.into_iter()
-            .map(|(id, symbol, kind, price, ts, message)| AlertEvent {
-                id,
-                symbol,
-                kind,
-                price,
-                ts,
-                message,
-            })
+            .map(
+                |(id, symbol, kind, price, ts, message, script_id, script_version, bar_time)| {
+                    AlertEvent {
+                        id,
+                        symbol,
+                        kind,
+                        price,
+                        ts,
+                        message,
+                        script_id,
+                        script_version,
+                        bar_time,
+                    }
+                },
+            )
             .collect(),
     ))
 }
@@ -332,6 +351,9 @@ impl Engine {
             price,
             ts,
             message: message.clone(),
+            script_id: None,
+            script_version: None,
+            bar_time: None,
             user_id: self.user_id,
         });
 

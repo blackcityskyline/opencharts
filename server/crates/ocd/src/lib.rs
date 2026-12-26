@@ -47,6 +47,7 @@ pub mod pricing;
 pub mod proxies;
 pub mod reconcile;
 pub mod robustness;
+pub mod script_alerts;
 pub mod scripts;
 pub mod secrets;
 pub mod sessions;
@@ -136,6 +137,10 @@ pub enum ServerEvent {
         price: f64,
         ts: i64,
         message: String,
+        /// Script alerts carry the applied script version and closed-bar time.
+        script_id: Option<String>,
+        script_version: Option<i64>,
+        bar_time: Option<i64>,
         /// 69.3: whose alert fired; only his sockets hear it.
         user_id: i64,
     },

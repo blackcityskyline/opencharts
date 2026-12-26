@@ -5,9 +5,7 @@
 mod support;
 use support::{body_of, call};
 
-use axum::{
-    http::{header, Method, StatusCode},
-};
+use axum::http::{header, Method, StatusCode};
 use ocd::{
     archive::{Archive, Candle},
     db,
@@ -121,12 +119,7 @@ async fn create_script(state: &AppState, session: &str, name: &str, source: &str
     body["id"].as_str().expect("script id").to_owned()
 }
 
-async fn arm(
-    state: &AppState,
-    session: &str,
-    id: &str,
-    body: Value,
-) -> (StatusCode, Value) {
+async fn arm(state: &AppState, session: &str, id: &str, body: Value) -> (StatusCode, Value) {
     session_call(
         state,
         session,
@@ -304,7 +297,8 @@ async fn an_armed_script_fires_once_per_closed_bar_and_notifies_and_logs_script_
         .expect("count");
     assert_eq!(count, 2);
 
-    let (status, list) = session_call(&state, &owner, Method::GET, "/api/scripts/armed", None).await;
+    let (status, list) =
+        session_call(&state, &owner, Method::GET, "/api/scripts/armed", None).await;
     assert_eq!(status, StatusCode::OK, "{list}");
     let rows = list["armed"].as_array().expect("armed rows");
     assert_eq!(rows.len(), 1);
@@ -406,7 +400,10 @@ async fn drafts_agent_versions_imports_and_pending_requests_never_arm_or_run() {
     engine.process_due(BASE + 60).await.expect("run");
     let messages = wait_messages(&capture, 1).await;
     assert!(messages[0].starts_with("owner-v1:"), "{messages:?}");
-    assert!(!capture.messages().iter().any(|m| m.starts_with("owner-draft:") || m.starts_with("agent-v3:")));
+    assert!(!capture
+        .messages()
+        .iter()
+        .any(|m| m.starts_with("owner-draft:") || m.starts_with("agent-v3:")));
 
     // An agent's own script has no applied pointer and cannot arm. A token
     // cannot arm even the owner's script; and even after the owner confirms an
@@ -448,7 +445,8 @@ async fn drafts_agent_versions_imports_and_pending_requests_never_arm_or_run() {
     assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
     assert_eq!(refused["error"]["code"], "session_required");
 
-    let owner_script = create_script(&state, &owner, "Agent target", &alert_source("owner-base")).await;
+    let owner_script =
+        create_script(&state, &owner, "Agent target", &alert_source("owner-base")).await;
     let (_, saved) = bearer_call(
         &state,
         &token,
@@ -508,11 +506,7 @@ async fn a_runaway_script_stops_at_the_deadline_and_the_third_failure_disarms_it
     seed(
         &state,
         "EURUSD",
-        &[
-            bar(BASE, 1.1),
-            bar(BASE + 60, 1.2),
-            bar(BASE + 120, 1.3),
-        ],
+        &[bar(BASE, 1.1), bar(BASE + 60, 1.2), bar(BASE + 120, 1.3)],
     )
     .await;
     prime_last_bar(&state, &id, BASE - 60).await;
@@ -542,7 +536,9 @@ async fn a_runaway_script_stops_at_the_deadline_and_the_third_failure_disarms_it
         assert!(row.2.is_some(), "duration recorded");
         let error = row.3.unwrap_or_default();
         assert!(
-            error.contains("time budget") || error.contains("limit") || error.contains("interrupted"),
+            error.contains("time budget")
+                || error.contains("limit")
+                || error.contains("interrupted"),
             "{error:?}"
         );
     }
@@ -621,7 +617,8 @@ async fn the_user_and_total_limits_are_enforced_and_each_users_list_is_its_own()
     .await;
     assert_eq!(status, StatusCode::OK, "{armed}");
 
-    let (_, owner_list) = session_call(&state, &owner, Method::GET, "/api/scripts/armed", None).await;
+    let (_, owner_list) =
+        session_call(&state, &owner, Method::GET, "/api/scripts/armed", None).await;
     let names: Vec<&str> = owner_list["armed"]
         .as_array()
         .expect("rows")
@@ -629,7 +626,8 @@ async fn the_user_and_total_limits_are_enforced_and_each_users_list_is_its_own()
         .filter_map(|row| row["scriptId"].as_str())
         .collect();
     assert_eq!(names, [a.as_str()]);
-    let (_, second_list) = session_call(&state, &second, Method::GET, "/api/scripts/armed", None).await;
+    let (_, second_list) =
+        session_call(&state, &second, Method::GET, "/api/scripts/armed", None).await;
     let names: Vec<&str> = second_list["armed"]
         .as_array()
         .expect("rows")
@@ -637,13 +635,7 @@ async fn the_user_and_total_limits_are_enforced_and_each_users_list_is_its_own()
         .filter_map(|row| row["scriptId"].as_str())
         .collect();
     assert_eq!(names, [b.as_str()]);
-    let (status, refused) = arm(
-        &state,
-        &second,
-        &a,
-        json!({ "enabled": false }),
-    )
-    .await;
+    let (status, refused) = arm(&state, &second, &a, json!({ "enabled": false })).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{refused}");
 }
 
@@ -651,7 +643,8 @@ async fn the_user_and_total_limits_are_enforced_and_each_users_list_is_its_own()
 async fn one_users_scripts_never_see_another_users_symbols_or_settings() {
     let (state, owner, second) = support::two_user_state().await;
     let owner_script = create_script(&state, &owner, "Owner alert", &alert_source("owner")).await;
-    let second_script = create_script(&state, &second, "Second alert", &alert_source("second")).await;
+    let second_script =
+        create_script(&state, &second, "Second alert", &alert_source("second")).await;
     for (session, id, symbol, label) in [
         (&owner, &owner_script, "EURUSD", "owner-settings"),
         (&second, &second_script, "GBPUSD", "second-settings"),
@@ -675,7 +668,7 @@ async fn one_users_scripts_never_see_another_users_symbols_or_settings() {
     assert_eq!(messages[0], "owner:EURUSD:1m:owner-settings:1800000000");
 
     seed(&state, "GBPUSD", &[bar(BASE, 1.3)]).await;
-    engine.process_due(BASE + 120).await.expect("tick");
+    engine.process_due(BASE + 60).await.expect("tick");
     let messages = wait_messages(&capture, 2).await;
     assert_eq!(messages.len(), 2, "{messages:?}");
     assert_eq!(messages[1], "second:GBPUSD:1m:second-settings:1800000000");
@@ -720,7 +713,8 @@ async fn a_restart_does_not_repeat_an_alert_for_a_bar_already_fired() {
 async fn the_kill_switch_and_kill_all_disarm_server_scripts() {
     let (state, owner, second) = support::two_user_state().await;
     let owner_script = create_script(&state, &owner, "Owner armed", &alert_source("owner")).await;
-    let second_script = create_script(&state, &second, "Second armed", &alert_source("second")).await;
+    let second_script =
+        create_script(&state, &second, "Second armed", &alert_source("second")).await;
     for (session, id) in [(&owner, &owner_script), (&second, &second_script)] {
         let (status, armed) = arm(
             &state,
