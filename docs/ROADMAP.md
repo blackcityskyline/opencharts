@@ -3715,3 +3715,23 @@ and 73.6. Each step greps current `main` first and does only what is missing.
   export or file is deleted or used. Raising a ceiling is not a fix and is not allowed; a ceiling may only go down.
   Add `check:shrink` to the gate list of the report from now on. Tests: the check passes on `main` after the fix; the
   counters before and after are in the report. — `fix(quality): bring the shrink ratchet back under its ceilings`
+- [ ] **73.13** Script alerts on the server (the go/no-go that 73.8 left to the planner, 2026-12-27; reads
+  `docs/spikes/quickjs.md`). **Go**, with these answers to the three open questions. (1) Sandbox boundary: QuickJS in `ocd`
+  is not an opaque-origin boundary, so only the **applied** version of a script the **owner** placed on a chart may run
+  on the server; a draft, an agent's version, an imported file and a version waiting for confirmation never run there
+  (the pointer moved by the owner is the single gate, as in 73.6). The runtime is the existing QuickJS of `script_test`
+  with the memory limit and the interrupt deadline already used there; the script has no fetch, no trade and no file.
+  (2) Delivery: an alert from a script goes through the existing alert engine and notifiers (Telegram, Web Push, the
+  event stream), so it reaches a closed browser the way a price alert does; a script alert is logged with script id,
+  version and bar time. (3) CPU: a run happens only at **bar close** of the chart's symbol and interval (never per tick),
+  one run at a time on the server, a deadline of 500 ms per run, at most 20 armed scripts per user and 100 in total (both
+  settable, lower defaults are fine), and a script that exceeds its deadline or memory three times in a row is disarmed
+  and the owner is told. Add a switch "arm on server" per script (off by default, owner session only), a list of armed
+  scripts with their last run, duration and errors, and the existing per-user kill switch and "stop all agents" also
+  disarm. History never fires alerts (as in the SDK); a restart of `ocd` re-arms from the stored pointer and does not
+  re-fire a bar that already fired (one alert per script, key and bar). Tests: a script armed on a fixture bar stream
+  fires once per closed bar and its alert reaches a fake notifier; a draft, an agent version and an imported file do not
+  arm; a runaway loop stops at the deadline and the third failure disarms the script; the user's limit is enforced and
+  one user's scripts never see another's symbols or settings; a restart does not repeat an alert; a token cannot arm.
+  The reviewer (not the author) reads sandbox, scheduling and notifier paths. Red test first. — `feat(ocd): script alerts
+  at bar close on the server`
