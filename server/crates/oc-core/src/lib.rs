@@ -3,6 +3,7 @@
 
 pub mod agent;
 pub mod alerts;
+pub mod binance;
 pub mod broker;
 pub mod calendar;
 pub mod costs;
