@@ -23,11 +23,12 @@ describe("replay bar start", () => {
     expect(barTimeToSec("not-a-date" as Time)).toBeNull();
   });
 
-  it("picks a loaded bar uniformly and clamps the edge", () => {
-    const bars = [{ time: 10 }, { time: 20 }, { time: 30 }];
-    expect(randomBarTime(bars, () => 0)).toBe(10);
-    expect(randomBarTime(bars, () => 0.5)).toBe(20);
-    expect(randomBarTime(bars, () => 1)).toBe(30);
+  it("never falls into the first 50 bars of context", () => {
+    const bars = Array.from({ length: 100 }, (_, index) => ({ time: index }));
+    expect(randomBarTime(bars, () => 0)).toBe(50);
+    expect(randomBarTime(bars, () => 0.5)).toBe(75);
+    expect(randomBarTime(bars, () => 1)).toBe(99);
+    expect(randomBarTime(bars.slice(0, 50), () => 0)).toBeNull();
     expect(randomBarTime([], () => 0)).toBeNull();
   });
 

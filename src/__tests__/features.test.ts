@@ -13,6 +13,7 @@ beforeEach(() => {
   replay.__resetReplay();
   __resetBus();
   safeStorage.removeItem("oc_journal_entries");
+  safeStorage.removeItem("oc_replay_session");
 });
 
 afterEach(() => {
@@ -175,6 +176,17 @@ describe("session replay", () => {
     const session = await replay.getSession(today, "BTCUSD", accountId);
     expect(session.tradeEvents.length).toBeGreaterThan(0);
     expect(session.tradeEvents[0]).toMatchObject({ type: "exit", symbolName: "BTCUSD" });
+  });
+
+  it("keeps the replay position across a reload", async () => {
+    await replay.start(today, 1);
+    const target = Date.now() - 60_000;
+    replay.seek(new Date(target).toISOString());
+    expect(safeStorage.getItem("oc_replay_session")).toContain(String(target));
+    // Drop the in-memory session; the next session read is the reload path.
+    replay.__resetReplay();
+    const reloaded = await replay.getSession(today);
+    expect(reloaded.replaySession.cursorTimestamp).toBe(new Date(target).toISOString());
   });
 
   it("ignores transport calls with no active session", () => {

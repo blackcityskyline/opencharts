@@ -116,7 +116,8 @@ describe("replay transport", () => {
     expect(container.textContent).not.toContain("15m");
   });
 
-  it("picks the pace as a multiplier, presets or typed", () => {
+  it("picks the pace as a multiplier, presets or typed and saves 0.1-100", () => {
+    localStorage.removeItem("oc_replay_speed");
     act(() => useTradingStore.setState({ replaySecondsPerBar: 1 }));
     const { getByLabelText, getByText } = render(<ReplayTransport accountId="acc-1" />);
 
@@ -126,15 +127,21 @@ describe("replay transport", () => {
 
     act(() => fireEvent.click(getByLabelText("Replay speed")));
     const typed = getByLabelText("Custom replay speed");
-    act(() => fireEvent.change(typed, { target: { value: "0.4" } }));
-    // Below the 0.5x floor the apply button is disabled.
+    act(() => fireEvent.change(typed, { target: { value: "0.05" } }));
+    // Below the 0.1x floor the apply button is disabled.
     expect(
       (getByLabelText("Apply replay speed") as HTMLButtonElement).disabled,
     ).toBe(true);
-    act(() => fireEvent.change(typed, { target: { value: "2.5" } }));
+    act(() => fireEvent.change(typed, { target: { value: "0.1" } }));
     act(() => fireEvent.click(getByLabelText("Apply replay speed")));
-    expect(useTradingStore.getState().replaySecondsPerBar).toBe(0.4);
-    expect(getByLabelText("Replay speed").textContent).toContain("2.5x");
+    expect(useTradingStore.getState().replaySecondsPerBar).toBe(0.1);
+    expect(getByLabelText("Replay speed").textContent).toContain("10x");
+    expect(localStorage.getItem("oc_replay_speed")).toBe("0.1");
+  });
+
+  it("shows that replay indicators use final values", () => {
+    const { getByText } = render(<ReplayTransport accountId="acc-1" />);
+    expect(getByText(/Indicators show final values/i)).toBeInTheDocument();
   });
 
   it("five Forward clicks close the M5 bar the chart is forming", () => {
