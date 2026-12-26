@@ -8,6 +8,7 @@ import { readTradingPrefs, writeTradingPrefs } from "@/lib/trading-prefs";
 import type { TradingState, TradingStore } from "@/lib/trading-store";
 import { clearUnprotectedFills, getUnprotectedFills } from "@/lib/trade-actions";
 import { settingsSync } from "@/lib/settings-sync";
+import { useTradingStore } from "@/services/store";
 import { toast } from "@/services/toast";
 
 /**
@@ -354,6 +355,19 @@ describe("a held key", () => {
       dispatchKey(new KeyboardEvent("keydown", { key, repeat: true }));
     expect(repeat("c")).toBe(false);
     void run;
+  });
+
+  it("does nothing while replay is active", async () => {
+    const calls = stubFetch();
+    const store = fakeStore(state({ positions: { paper: [position()] } }));
+    useTradingStore.setState({ isReplaying: true });
+    renderHotkeys(store);
+    try {
+      await press("c");
+      expect(calls).toEqual([]);
+    } finally {
+      useTradingStore.setState({ isReplaying: false });
+    }
   });
 });
 

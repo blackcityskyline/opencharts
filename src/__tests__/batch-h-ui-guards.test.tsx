@@ -35,6 +35,8 @@ import { PositionModifyDialog } from "@/components/trading-dialogs/PositionModif
 import { TradeJournalPanel } from "@/components/trading-dialogs/TradeJournalPanel";
 import { useAuthStore, useTradingStore } from "@/services/store";
 import { api } from "@/services/api";
+import { safeStorage } from "@/lib/safe-storage";
+import * as replay from "@/services/replay";
 
 beforeEach(() => {
   ws.handlers.clear();
@@ -92,6 +94,32 @@ describe("replay websocket ownership", () => {
     });
     expect(useTradingStore.getState().replayVersion).toBe(1);
     expect(useTradingStore.getState().isReplaying).toBe(true);
+  });
+
+  it("does not revive a saved replay without a matching active account", async () => {
+    safeStorage.setItem(
+      "oc_replay_session",
+      JSON.stringify({
+        id: "r1",
+        status: "PLAYING",
+        speed: 1,
+        cursorTimestamp: 1_000,
+        sessionDate: "2026-11-03",
+        symbol: "EURUSD",
+        accountId: "acc-2",
+      }),
+    );
+    replay.__resetReplay();
+    useTradingStore.setState({
+      activeAccountId: null,
+      isReplaying: false,
+      replaySessionDate: null,
+      replayCursorTimestamp: null,
+    });
+    renderBridge();
+    await act(async () => undefined);
+    expect(useTradingStore.getState().isReplaying).toBe(false);
+    safeStorage.removeItem("oc_replay_session");
   });
 });
 
