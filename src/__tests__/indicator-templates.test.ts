@@ -1,13 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createInstance } from "../lib/indicator-plugins/instances.ts";
+import { act, renderHook } from "@testing-library/react";
 import {
   applyPresetParams,
   applyPresetToInstance,
   applySetToInstances,
   defaultPresetFor,
+  INDICATOR_TEMPLATES_NS,
   readIndicatorTemplates,
+  removeIndicatorPreset,
   saveIndicatorPreset,
   saveIndicatorSet,
+  useIndicatorTemplates,
   type IndicatorSet,
 } from "../lib/indicator-plugins/templates.ts";
 import { safeStorage } from "../lib/safe-storage.ts";
@@ -129,5 +133,49 @@ describe("indicator templates and sets (61.13)", () => {
     expect(puts).toBe(2);
     expect(Object.keys(finalDoc ?? {}).some((key) => key.startsWith("set:remote"))).toBe(true);
     expect(Object.keys(finalDoc ?? {}).some((key) => key.startsWith("preset:"))).toBe(true);
+  });
+
+  it("lets a synced remote change win over a stale scoped local copy", async () => {
+    settingsSync.setEnabled(false);
+    settingsSync.setUser("u1");
+    saveIndicatorPreset("Local", "RSI", { period: 7 });
+    settingsSync.setEnabled(true);
+    const remote = {
+      version: 1,
+      "preset:remote": { id: "remote", name: "Remote", indicator: "RSI", params: { period: 9 } },
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ rev: 2, doc: remote }), { status: 200 })),
+    );
+    await settingsSync.refresh(INDICATOR_TEMPLATES_NS);
+    expect(readIndicatorTemplates().presets.map((preset) => preset.name)).toContain("Remote");
+  });
+
+  it("promotes another preset when the default is deleted", () => {
+    settingsSync.setEnabled(false);
+    settingsSync.setUser("u1");
+    const first = saveIndicatorPreset("A", "RSI", { period: 7 }, true);
+    const a = first.presets[0]!;
+    saveIndicatorPreset("B", "RSI", { period: 8 });
+    const after = removeIndicatorPreset(a.id);
+    expect(after.presets).toHaveLength(1);
+    expect(after.presets[0]!.isDefault).toBe(true);
+  });
+
+  it("skips obsolete params for script indicators too", () => {
+    const params = applyPresetParams("SDK_SCRIPT", { length: 14 }, { length: 21, gone: 5 });
+    expect(params.length).toBe(21);
+    expect(params).not.toHaveProperty("gone");
+  });
+
+  it("refreshes mounted readers when the synced user changes", () => {
+    settingsSync.setEnabled(false);
+    settingsSync.setUser("u1");
+    saveIndicatorPreset("Mine", "RSI", { period: 7 });
+    const { result } = renderHook(() => useIndicatorTemplates());
+    expect(result.current.presets.map((preset) => preset.name)).toEqual(["Mine"]);
+    act(() => settingsSync.setUser("u2"));
+    expect(result.current.presets).toEqual([]);
   });
 });
