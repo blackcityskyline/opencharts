@@ -298,9 +298,16 @@ export function patchSession(patch: { sessionDate?: string; cursorTimestamp?: nu
 /** The live saved session, for restoring the store on app mount. */
 export function activeSession(): Omit<SessionState, "id"> | null {
   const saved = session ?? loadSavedSession();
-  if (!saved) return null;
-  if (!session) session = saved;
-  return { ...saved };
+  return saved ? { ...saved } : null;
+}
+
+/** Persist the playback cursor locally without emitting a network event. */
+export function rememberCursor(cursorMs: number): void {
+  const current = session ?? loadSavedSession();
+  if (!current || !Number.isFinite(cursorMs)) return;
+  current.cursorTimestamp = cursorMs;
+  session = current;
+  saveSession();
 }
 
 /** Memory reset (a reload leaves the saved session in storage). */

@@ -176,13 +176,16 @@ export function MarketDataBridge() {
   const updateAccountInStore = useTradingStore((s) => s.updateAccountInStore);
   const loadAccounts = useTradingStore((s) => s.loadAccounts);
   const queryClient = useQueryClient();
+  const activeAccountId = useTradingStore((s) => s.activeAccountId);
 
-  // Restore the persisted replay position before re-subscribing to ticks.
+  // Restore the persisted replay position only for the account that owns it,
+  // and wait for the session's active account to be known after a reload.
   useEffect(() => {
+    if (!activeAccountId) return;
     const saved = replay.activeSession();
-    if (!saved) return;
+    if (!saved || !saved.accountId || saved.accountId !== activeAccountId) return;
     const store = useTradingStore.getState();
-    if (store.activeAccountId && saved.accountId && saved.accountId !== store.activeAccountId) return;
+    if (store.isReplaying) return;
     store.setReplaySessionDate(saved.sessionDate);
     store.setSelectedSymbol(saved.symbol);
     store.onReplayStateChanged(saved.status === "PAUSED" ? "paused" : "started", {
@@ -190,7 +193,7 @@ export function MarketDataBridge() {
       ...(saved.cursorTimestamp != null ? { cursorTimestamp: saved.cursorTimestamp } : {}),
     });
     queryClient.invalidateQueries({ queryKey: ["candles"] });
-  }, [queryClient]);
+  }, [activeAccountId, queryClient]);
 
   // Market-data: ticks, candles, replay.
   useEffect(() => {

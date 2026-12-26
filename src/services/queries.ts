@@ -1,5 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
+import { useTradingStore } from "./store.tsx";
+import { useReplayPaperStore } from "../pages/trading/replay-paper.ts";
 import type { JournalEntriesResponse } from "./api/journal";
 import type { MarketDataCandlesPayload } from "./api/market-data";
 import type {
@@ -185,7 +187,23 @@ export function useMarketDataHealth() {
 export function usePlaceOrder() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (input: PlaceOrderInput) => api.placeOrder(input),
+    mutationFn: async (input: PlaceOrderInput) => {
+      if (useTradingStore.getState().isReplaying) {
+        const paper = useReplayPaperStore.getState();
+        const price = paper.lastPrices[input.symbol] ?? input.price;
+        if (!(price != null && price > 0)) {
+          throw new Error("Replay has not revealed a price yet");
+        }
+        const result = paper.place(
+          input,
+          price,
+          useTradingStore.getState().replayCursorTimestamp ?? Date.now(),
+        );
+        if (!result.ok) throw new Error(result.error);
+        return result.order;
+      }
+      return api.placeOrder(input);
+    },
     onSuccess: (_data, vars) => {
       // Optimistically refetch orders and positions
       qc.invalidateQueries({

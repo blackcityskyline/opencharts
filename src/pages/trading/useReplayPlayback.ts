@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { useTradingStore } from "../../services/store.tsx";
 import { useReplaySession } from "../../services/queries.ts";
 import { api } from "../../services/api.ts";
+import { rememberCursor } from "../../services/replay.ts";
 import { replaySteps } from "./replay-start.ts";
 
 /**
@@ -37,6 +38,7 @@ function advanceTickIndex(buf: TickBar[], idxRef: MutableRef<number>, cursorMs: 
 function syncCursorToStore(now: number, lastSyncRef: MutableRef<number>, cursorMs: number): void {
   if (now - lastSyncRef.current < STORE_SYNC_MS) return;
   useTradingStore.setState({ replayCursorTimestamp: cursorMs });
+  rememberCursor(cursorMs);
   lastSyncRef.current = now;
 }
 

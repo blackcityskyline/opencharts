@@ -25,6 +25,7 @@ import { clampRisk, readTradingPrefs, writeTradingPrefs } from "../../lib/tradin
 import { tradingStore, type TradingPosition, type TradingStore } from "../../lib/trading-store.ts";
 import { toast } from "../../services/toast.ts";
 import { api } from "../../services/api.ts";
+import { useTradingStore } from "../../services/store.tsx";
 
 /** The readable half of the store; tests pass a fake. */
 export type HotkeyStore = Pick<TradingStore, "getState" | "subscribe"> & {
@@ -173,13 +174,16 @@ export function TradeHotkeys({
     };
 
     /** 61.15: on a non-paper account with preview on, a hotkey opens the preview. */
+    const replaying = () => useTradingStore.getState().isReplaying;
     const previewing = () => isReal() && readTradingPrefs().confirm;
     const previewed = (label: string, run: () => void) => {
+      if (replaying()) return;
       if (previewing()) requestTradeConfirm(`Preview: ${label}`, run);
       else run();
     };
     /** Flatten and reverse ask once on a real account, never on paper. */
     const guarded = (label: string, run: () => void) => {
+      if (replaying()) return;
       if (previewing()) requestTradeConfirm(`Preview: ${label}`, run);
       else if (isReal()) requestTradeConfirm(label, run);
       else run();
@@ -260,7 +264,9 @@ export function TradeHotkeys({
         title: "Trade: confirm the pending flatten or reverse",
         defaultKey: "enter",
         enabled: () => getTradeConfirm() != null,
-        run: () => void confirmTrade(),
+        run: () => {
+          if (!replaying()) void confirmTrade();
+        },
       },
     ];
     for (const command of commands) registerCommand(command);

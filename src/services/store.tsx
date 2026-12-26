@@ -159,6 +159,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     safeStorage.removeItem("user");
     safeStorage.removeItem("is_demo");
     safeStorage.removeItem("active_account");
+    safeStorage.removeItem("oc_replay_session");
     set({ accessToken: null, refreshToken: null, user: null, isDemo: false });
     wsClient.disconnect();
   },

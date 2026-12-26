@@ -196,15 +196,24 @@ export async function confirmSend(): Promise<void> {
   if (useTradingStore.getState().isReplaying) {
     const price = getTradeConfig()?.lastPrice;
     const timeMs = useTradingStore.getState().replayCursorTimestamp ?? Date.now();
-    const accountId = useTradingStore.getState().activeAccountId ?? send.legs[0]?.account;
-    if (price != null && accountId) {
+    if (price == null || !(price > 0)) {
+      toast.error("Order Failed", "Replay has not revealed a price yet");
+      return;
+    }
+    const legs = send.legs.filter((leg) => !leg.error && leg.lots > 0);
+    if (legs.length === 0) {
+      toast.error("Order Failed", "No replay paper leg is valid");
+      return;
+    }
+    let placed = 0;
+    for (const leg of legs) {
       const result = useReplayPaperStore.getState().place(
         {
-          accountId,
+          accountId: leg.account,
           symbol: send.symbol,
           side: send.intent.side === "long" ? "BUY" : "SELL",
           type: send.intent.type === "limit" ? "LIMIT" : send.intent.type === "stop" ? "STOP" : "MARKET",
-          quantity: send.legs.find((leg) => !leg.error)?.lots ?? 0.01,
+          quantity: leg.lots,
           ...(send.intent.entry != null ? { price: send.intent.entry } : {}),
           ...(send.intent.stop != null ? { stopPrice: send.intent.stop } : {}),
           ...(send.intent.take != null ? { takeProfit: send.intent.take } : {}),
@@ -212,9 +221,10 @@ export async function confirmSend(): Promise<void> {
         price,
         timeMs,
       );
-      if (result.ok) toast.success("Paper Order Filled", `${send.symbol} @ ${price}`);
+      if (result.ok) placed += 1;
       else toast.error("Order Failed", result.error);
     }
+    if (placed > 0) toast.success("Paper Order Filled", `${send.symbol} @ ${price}`);
     return;
   }
   const results = await sendLegs(
