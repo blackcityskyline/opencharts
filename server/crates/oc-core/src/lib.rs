@@ -18,6 +18,7 @@ pub mod lab;
 pub mod manage;
 pub mod mcp_prompts;
 pub mod mcp_resources;
+pub mod notifier;
 pub mod oanda;
 pub mod robustness;
 pub mod sessions;
