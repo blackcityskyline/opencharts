@@ -229,7 +229,14 @@ describe("56.5b TypeScript authoring", () => {
         if (/\b(indicator|strategy)\s*\(/.test(code)) snippets.push({ file, code });
       }
     }
-    expect(snippets.length).toBeGreaterThanOrEqual(2);
+    expect(snippets.length).toBeGreaterThanOrEqual(3);
+    expect(snippets.map((snippet) => snippet.file)).toEqual(
+      expect.arrayContaining([
+        "docs/INDICATOR_SDK.md",
+        "docs/STRATEGY_SDK.md",
+        "docs/design/STRATEGY_API.md",
+      ]),
+    );
     const dir = mkdtempSync(join(tmpdir(), "oc-sdk-dts-"));
     try {
       writeFileSync(join(dir, "sdk.d.ts"), contents);

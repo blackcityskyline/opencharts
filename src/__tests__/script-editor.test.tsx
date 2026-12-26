@@ -53,6 +53,8 @@ describe("73.3 code editor", () => {
     const labels = SCRIPT_COMPLETIONS.map((entry) => entry.label);
     expect(labels).toContain("ta.sma");
     expect(labels).toContain("c.plot");
+    expect(labels).toContain("c.ta");
+    expect(labels).toContain("c.inputs");
     expect(labels).toContain("draw.box");
     expect(labels).toContain("input.int");
 
