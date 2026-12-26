@@ -3205,9 +3205,9 @@ schemas stay identical. Run after 56.12 and before more new features; do not sta
 - [x] **67.3** Batch A: move the pure logic of the money and risk modules (cost models, limits and caps of 51.6, lab rules and
   stats of 52.x, exposure) to `oc-core`, leaving thin wrappers in `ocd`. One commit per module. Tests move with the code;
   the route-level tests in `ocd` stay and must pass unchanged. — `refactor: move money and risk logic to oc-core` (per module)
-- [ ] **67.4** Batch B: calendar and sessions logic, alert evaluation, journal statistics, formats and parsers (cTrader
+- [x] **67.4** Batch B: calendar and sessions logic, alert evaluation, journal statistics, formats and parsers (cTrader
   messages, symbol mapping) the same way. — `refactor: move session, alert and parser logic to oc-core` (per module)
-- [ ] **67.5** Batch C and the measure: whatever 67.2 still lists as pure; then report the share of `oc-core` in server code
+- [x] **67.5** Batch C and the measure: whatever 67.2 still lists as pure; then report the share of `oc-core` in server code
   (target at least 25%), that `oc-core` builds for `wasm32`, and that no public API or fixture changed (a route and schema
   snapshot test compares before and after). Update `docs/ARCHITECTURE.md` with the real tree. — `refactor: finish crate boundary moves`
 
@@ -3668,12 +3668,13 @@ and 73.6. Each step greps current `main` first and does only what is missing.
   writes a working indicator using only the playbook and the tool list; its version shows as `agent:<token>` in the history; the
   chart still runs the applied version until the owner confirms; a hostile source cannot reach the page or the network. —
   `feat(ocd): script tools for agents`
-- [ ] **73.7** Import and export. A script with its versions as one file; import shows the source and asks before saving, and an
+- [x] **73.7** Import and export. A script with its versions as one file; import shows the source and asks before saving, and an
   imported script is a draft authored `import`. No fetching from a URL, no registry of other people's scripts (later, with the
   plugin architecture and its strict sandbox). Tests: a round trip keeps versions and hashes; a malformed file is refused with a
   reason; import never applies. — `feat: script export and import`
-- [ ] **73.8** Decision after the spike of 30.11 (`docs/spikes/quickjs.md`): scripts that arm alerts run on the server so they work
+- [x] **73.8** Decision after the spike of 30.11 (`docs/spikes/quickjs.md`): scripts that arm alerts run on the server so they work
   with every tab closed. Planner reads the spike, writes the go or no-go and the step in this section; the agent does not start it.
+  — recorded, no code (no planner step; spike leaves sandbox boundary, delivery and CPU budget open)
 - [x] **73.9** Auto ids of script objects come from the bar, not from the count (planner's review of 73.4, 2026-12-24).
   `nextDrawingId` in `src/sdk/runtime.ts` returns `box-N`, `line-N`, `label-N` from a per-run counter, so an object's id depends on
   how many objects the script drew before it. A hand change (hide, recolour) is stored under that id; when the chart loads more

@@ -126,3 +126,32 @@ flowchart LR
   place and moves to `oc-core` when the module is next touched (and in the batches of section 67).
 - **`ocd-cli`** is a thin client of `ocd`'s API plus the offline tools (backup, history import); no business rules.
 - When a roadmap step names a crate for its logic it names `oc-core`; the step's wiring part names `ocd`.
+
+### Current server tree after 67.4 and 67.5
+
+```text
+server/crates/oc-core/src/          pure modules, 38 files, 16 880 lines
+  agent.rs alerts.rs backtest.rs binance.rs broker.rs bybit.rs calendar.rs candles.rs
+  costs.rs ctrader.rs experiments.rs gateway.rs indicators.rs journal.rs journal_export.rs
+  journal_import.rs journal_settings.rs journal_stats.rs journal_view.rs lab.rs lib.rs
+  manage.rs mcp.rs mcp_prompts.rs mcp_resources.rs notifier.rs oanda.rs pricing.rs
+  robustness.rs scripts.rs sessions.rs sizing.rs source.rs stats.rs stepper.rs
+  tradeplan.rs trading.rs venue.rs
+server/crates/ocd/src/             wiring modules, 67 files, 50 065 lines
+  accounts.rs agents.rs agent_trade.rs alerts.rs api_tokens.rs archive.rs audit.rs auth.rs
+  backtest.rs backup.rs binance.rs broker.rs bybit.rs calendar.rs candles.rs capabilities.rs
+  captures.rs config.rs costs.rs ctrader.rs ctrader_broker.rs db.rs experiments.rs fixture.rs
+  gateway_broker.rs journal.rs journal_api.rs journal_attachments.rs journal_export.rs
+  journal_import.rs kv.rs lab.rs lab_api.rs lib.rs liveness.rs main.rs manager.rs market.rs
+  mcp.rs mcp_prompts.rs mcp_resources.rs net.rs notifier.rs oanda.rs oauth.rs openapi.rs
+  paper.rs pricing.rs proxies.rs reconcile.rs robustness.rs scripts.rs secrets.rs sessions.rs
+  settings.rs source.rs sources.rs stats.rs stats_registry.rs trading.rs trading_api.rs
+  ui_bridge.rs users.rs venue.rs webpush.rs wiring.rs ws.rs
+```
+
+At the end of 67.5 the Rust server source split is **16 880 / 66 945 lines = 25.21%** in `oc-core`
+(18.26%, 12 171 / 66 656, before the section 67 moves). `ALLOWED_DEPS` is unchanged
+(`serde`, `serde_json`, `chrono`, `chrono-tz`); `cargo build -p oc-core --target
+wasm32-unknown-unknown` succeeds; the OpenAPI golden snapshot and fixtures are unchanged. `ocd` keeps
+the HTTP/WebSocket/route handlers, SQLite queries, network clients, clock reads and filesystem access;
+the shared pure modules above are reached through re-exports so public routes and crate APIs stay put.

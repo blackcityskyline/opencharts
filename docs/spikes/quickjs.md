@@ -77,3 +77,15 @@ origin — scripts would be authored by the owner, so that may be acceptable), h
 alerts reach a closed browser (push vs. the existing kv/websocket path), and
 whether the CPU budget on the 1.6 GB box can take a script per symbol at bar
 close. Those belong in the step that actually implements server-side scripts.
+
+## Decision for roadmap 73.8 (2026-12-26)
+
+The spike supports the technical feasibility of running scripts at bar close with
+QuickJS in-process, with memory and interrupt deadlines as hard boundaries. It
+also leaves open the three questions that need a product decision before code:
+where the sandbox boundary sits, how alerts reach a closed browser, and what CPU
+budget the box can spare. The roadmap says the planner writes the go/no-go and
+the implementation step in section 73; no such planner step exists. Therefore
+73.8 closes as this decision record with **no code**: server-side script alerts
+are not implemented, and a future planner step must settle the sandbox,
+delivery and CPU budget before starting one.
