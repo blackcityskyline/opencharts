@@ -101,6 +101,81 @@ describe("56.5b TypeScript authoring", () => {
     expect(checkTypeScript(falsePositive)).toEqual([]);
   });
 
+  it("ignores a locally shadowed c and regex literals in script_check", () => {
+    const source = [
+      "indicator({",
+      '  id: "checked.shadow",',
+      '  name: "Checked shadow",',
+      "  bar(ctx) {",
+      "    function helper() {",
+      "      const c = { noSuch: 1 };",
+      "      return c.noSuch;",
+      "    }",
+      "    const pattern = /c.noSuchField/;",
+      "    ctx.log(helper(), pattern.source);",
+      "  },",
+      "});",
+    ].join("\n");
+    expect(checkTypeScript(source)).toEqual([]);
+  });
+
+  it("checks declared inputs and reports unknown c.inputs fields", () => {
+    const declared = [
+      "indicator({",
+      '  id: "checked.inputs",',
+      '  name: "Checked inputs",',
+      "  inputs: { length: input.int(9, { min: 1 }) },",
+      "  bar(c) { c.log(c.inputs.length); },",
+      "});",
+    ].join("\n");
+    expect(checkTypeScript(declared)).toEqual([]);
+    const missing = [
+      "indicator({",
+      '  id: "checked.inputs-missing",',
+      '  name: "Checked inputs missing",',
+      "  inputs: { length: input.int(9) },",
+      "  bar(c) { c.log(c.inputs.teeth); },",
+      "});",
+    ].join("\n");
+    expect(checkTypeScript(missing)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          message: expect.stringContaining("no such field 'teeth' on c.inputs"),
+        }),
+      ]),
+    );
+  });
+
+  it("reports order on an indicator context and a plot argument mismatch", () => {
+    const indicatorOrder = [
+      "indicator({",
+      '  id: "checked.order",',
+      '  name: "Checked order",',
+      "  bar(c) { c.order({ side: 'long', type: 'market' }); },",
+      "});",
+    ].join("\n");
+    expect(checkTypeScript(indicatorOrder)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          message: expect.stringContaining("no such field 'order' on context c"),
+        }),
+      ]),
+    );
+    const badPlot = [
+      "indicator({",
+      '  id: "checked.plot",',
+      '  name: "Checked plot",',
+      "  plots: { line: {} },",
+      "  bar(c) { c.plot('line', 'not a number'); },",
+      "});",
+    ].join("\n");
+    expect(checkTypeScript(badPlot)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ message: expect.stringMatching(/not assignable/) }),
+      ]),
+    );
+  });
+
   it("leaves plain JavaScript byte-for-byte unchanged", () => {
     const source = 'const x = { a: 1 };\nfunction add(a, b) { return a + b; }\n';
     expect(stripTypeScript(source)).toBe(source);
