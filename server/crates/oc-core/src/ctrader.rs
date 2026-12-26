@@ -399,9 +399,6 @@ pub const TIMEFRAMES: [&str; 14] = [
 /// The largest `toTimestamp` the request may carry (19 Jan 2038).
 pub const MAX_TO_MS: i64 = 2_147_483_646_000;
 
-/// What the terminal needs from cTrader: instruments, candles and the spots
-/// stream (docs/CTRADER.md → messages).
-
 #[cfg(test)]
 mod lot_rule_tests {
     use super::*;
