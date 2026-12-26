@@ -7,6 +7,7 @@ pub mod binance;
 pub mod broker;
 pub mod bybit;
 pub mod calendar;
+pub mod candles;
 pub mod costs;
 pub mod ctrader;
 pub mod experiments;
