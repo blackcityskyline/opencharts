@@ -31,7 +31,8 @@ use axum::Json;
 use crate::auth::ApiError;
 use crate::AppState;
 
-use oc_core::backtest::{indicator_params, step_bar, CachedSeries, IndicatorCache};
+use oc_core::backtest::{indicator_params, step_bar};
+pub use oc_core::backtest::{CachedSeries, IndicatorCache};
 
 /// The bundle `scripts/bundle-strategy-host.mjs` writes and commits.
 const HOST_BUNDLE: &str = include_str!("../../../assets/strategy-host.js");

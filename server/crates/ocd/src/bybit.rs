@@ -13,13 +13,24 @@ use tokio_tungstenite::tungstenite::Message;
 pub use crate::venue::decimals;
 pub use oc_core::bybit::{
     ack_error, interval, parse_instruments, parse_klines, parse_page, symbols, tick_line,
-    BybitMarket, TickerMerger, ARGS_PER_SUBSCRIBE, BASE, INSTRUMENTS_PAGE, LINEAR_STREAM,
-    SPOT_STREAM, TIMEFRAMES,
+    BybitMarket, ARGS_PER_SUBSCRIBE, BASE, INSTRUMENTS_PAGE, LINEAR_STREAM, SPOT_STREAM,
+    TIMEFRAMES,
 };
 
 /// The merged ticker line → a tick, stamped on arrival when absent.
 pub fn parse_tick(line: &str) -> Option<Tick> {
     oc_core::bybit::parse_tick_at(line, crate::now_seconds())
+}
+
+/// Last known bid/ask per symbol, keeping the public `feed` clock wrapper in `ocd`.
+#[derive(Default)]
+pub struct TickerMerger(oc_core::bybit::TickerMerger);
+
+impl TickerMerger {
+    /// One raw ticker line → a tick, or `None` for acks, pongs and incomplete books.
+    pub fn feed(&mut self, line: &str) -> Option<Tick> {
+        self.0.feed_at(line, crate::now_seconds())
+    }
 }
 use crate::{
     oanda::{Candle, CandleRequest, Instrument, Symbol},
@@ -254,7 +265,7 @@ impl PriceSource for BybitStream {
                                 if let Some(reason) = ack_error(&text) {
                                     tracing::warn!(%reason, "bybit subscribe refused");
                                 }
-                                match merger.feed_at(&text, crate::now_seconds()) {
+                                match merger.feed(&text) {
                                     Some(tick) => {
                                         if sender.send(Ok(tick_line(&tick))).await.is_err() {
                                             break;
