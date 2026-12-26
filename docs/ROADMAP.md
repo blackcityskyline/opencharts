@@ -2359,7 +2359,7 @@ honestly; every run is a reproducible record. Indicators and strategies are writ
   cursor. Tests: the same strategy source yields the same trades in the stepping engine on
   fixtures twice (determinism); reading after the cursor throws; an order outside the
   account's limits is rejected with the lab rule's name. — `feat(sdk): strategy api`
-- [ ] **56.5b** TypeScript authoring for indicator and strategy scripts (the runtime stays JavaScript: the browser and
+- [x] **56.5b** TypeScript authoring for indicator and strategy scripts (the runtime stays JavaScript: the browser and
   QuickJS run nothing else). A script may be `.ts`; **types are stripped, not checked, at run time**, by one pure function
   that is the same in the browser and on the server; a `.js` script keeps working unchanged. The same source gives the same
   JavaScript (golden files), the run record stores the hash of the source and of the stripped output, and an error shows the
@@ -2915,7 +2915,7 @@ We take functions, never text, code or layout. **The review compared against an 
 step the agent greps the current `main` for what already exists and reports the difference in one line instead of
 building a second copy.** Order: after 61.5, before 61.6.
 
-- [ ] **61.12** Command line search. The palette of 44.1 also searches instruments and settings, opens on `Ctrl+K` and
+- [x] **61.12** Command line search. The palette of 44.1 also searches instruments and settings, opens on `Ctrl+K` and
   on typing on the chart, and `Alt+W` adds the current symbol to the active watchlist; search never steals keys
   from the order fields. Tests: change symbol, add an indicator and open settings from the keyboard only; typing in the
   order field does not open the palette. — `feat(ui): one command line for symbols, commands and settings`
@@ -2932,11 +2932,11 @@ building a second copy.** Order: after 61.5, before 61.6.
   journal shows that the order was sent after a Confirm. Works with the hotkeys of 61.4 (a hotkey opens the preview
   unless the account is `paper` or the owner turned the preview off for it). Tests: no price click sends an order, the
   journal row records the confirm, instant mode is off by default. — `feat(ui): order preview before send`
-- [ ] **61.16** Fixed-range volume profile (POC, value area of 70%, high and low) on a drawn rectangle, and anchored VWAP
+- [x] **61.16** Fixed-range volume profile (POC, value area of 70%, high and low) on a drawn rectangle, and anchored VWAP
   with a draggable anchor. Volume is labelled **tick volume** whenever the source gives tick volume. Tests: the POC is
   the bin with the most volume, the value area holds at least 70% around it, anchored VWAP equals a hand calculation. —
   `feat(chart): volume profile and anchored vwap`
-- [ ] **61.17** Compare symbol: a second instrument over the chart normalised in percent from the first visible bar
+- [x] **61.17** Compare symbol: a second instrument over the chart normalised in percent from the first visible bar
   (not on Renko). Tests: both series start at 0% on the first visible bar, scrolling re-bases. —
   `feat(chart): compare symbol overlay`
 - [x] **61.18** Chart grid leftovers found in review of 61.6-61.8 (owner confirmed all). (1) **Drawings are per symbol and shared by
