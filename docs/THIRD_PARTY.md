@@ -25,6 +25,10 @@ Settings → About (docs/ROADMAP.md → 55.1).
 | @floating-ui/dom | 1.7.6 | MIT |
 | @floating-ui/react-dom | 2.1.8 | MIT |
 | @floating-ui/utils | 0.2.11 | MIT |
+| @jridgewell/gen-mapping | 0.3.13 | MIT |
+| @jridgewell/resolve-uri | 3.1.2 | MIT |
+| @jridgewell/sourcemap-codec | 1.5.5 | MIT |
+| @jridgewell/trace-mapping | 0.3.31 | MIT |
 | @lezer/common | 1.5.7 | MIT |
 | @lezer/highlight | 1.2.5 | MIT |
 | @lezer/javascript | 1.5.8 | MIT |
@@ -67,8 +71,10 @@ Settings → About (docs/ROADMAP.md → 55.1).
 | @types/react | 19.2.17 | MIT |
 | @types/react-dom | 19.2.3 | MIT |
 | abitype | 1.2.3 | MIT |
+| any-promise | 1.3.0 | MIT |
 | class-variance-authority | 0.7.1 | Apache-2.0 |
 | clsx | 2.1.1 | MIT |
+| commander | 4.1.1 | MIT |
 | crelt | 1.0.7 | MIT |
 | csstype | 3.2.3 | MIT |
 | decimal.js | 10.6.0 | MIT |
@@ -76,14 +82,25 @@ Settings → About (docs/ROADMAP.md → 55.1).
 | fancy-canvas | 2.1.0 | MIT |
 | isows | 1.0.7 | MIT |
 | lightweight-charts | 5.3.0 | Apache-2.0 |
+| lines-and-columns | 1.2.4 | MIT |
 | lucide-react | 0.575.0 | ISC |
+| mz | 2.7.0 | MIT |
+| object-assign | 4.1.1 | MIT |
 | ox | 0.14.63 | MIT |
 | @noble/hashes | 1.8.0 | MIT |
+| pirates | 4.0.7 | MIT |
 | react | 19.2.7 | MIT |
 | react-dom | 19.2.7 | MIT |
 | scheduler | 0.27.0 | MIT |
 | style-mod | 4.1.5 | MIT |
+| sucrase | 3.35.1 | MIT |
 | tailwind-merge | 3.6.0 | MIT |
+| thenify | 3.3.1 | MIT |
+| thenify-all | 1.6.0 | MIT |
+| tinyglobby | 0.2.17 | MIT |
+| fdir | 6.5.0 | MIT |
+| picomatch | 4.0.4 | MIT |
+| ts-interface-checker | 0.1.13 | Apache-2.0 |
 | typescript | 5.9.3 | Apache-2.0 |
 | valibot | 1.5.0 | MIT |
 | viem | 2.57.17 | MIT |
@@ -134,10 +151,10 @@ Settings → About (docs/ROADMAP.md → 55.1).
 | byteorder | 1.5.1 | Unlicense OR MIT |
 | bytes | 1.12.2 | MIT |
 | cc | 1.13.0 | MIT OR Apache-2.0 |
-| cfg-if | 1.0.5 | MIT OR Apache-2.0 |
 | cfg_aliases | 0.2.2 | MIT |
-| chacha20 | 0.9.1 | Apache-2.0 OR MIT |
+| cfg-if | 1.0.5 | MIT OR Apache-2.0 |
 | chacha20 | 0.10.2 | MIT OR Apache-2.0 |
+| chacha20 | 0.9.1 | Apache-2.0 OR MIT |
 | chacha20poly1305 | 0.10.1 | Apache-2.0 OR MIT |
 | chrono | 0.4.45 | MIT OR Apache-2.0 |
 | chrono-tz | 0.10.4 | MIT OR Apache-2.0 |
@@ -145,12 +162,12 @@ Settings → About (docs/ROADMAP.md → 55.1).
 | cipher | 0.5.2 | MIT OR Apache-2.0 |
 | cmov | 0.5.4 | Apache-2.0 OR MIT |
 | coarsetime | 0.1.38 | BSD-2-Clause |
+| const-oid | 0.10.3 | Apache-2.0 OR MIT |
 | const-oid | 0.6.2 | Apache-2.0 OR MIT |
 | const-oid | 0.9.6 | Apache-2.0 OR MIT |
-| const-oid | 0.10.3 | Apache-2.0 OR MIT |
 | constant_time_eq | 0.4.2 | CC0-1.0 OR MIT-0 OR Apache-2.0 |
-| core-foundation-sys | 0.8.7 | MIT OR Apache-2.0 |
 | core_detect | 1.0.0 | MIT/Apache-2.0 |
+| core-foundation-sys | 0.8.7 | MIT OR Apache-2.0 |
 | cpubits | 0.1.1 | MIT OR Apache-2.0 |
 | cpufeatures | 0.2.17 | MIT OR Apache-2.0 |
 | cpufeatures | 0.3.1 | MIT OR Apache-2.0 |
@@ -318,14 +335,14 @@ Settings → About (docs/ROADMAP.md → 55.1).
 | quote | 1.0.47 | MIT OR Apache-2.0 |
 | r-efi | 5.3.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later |
 | r-efi | 6.0.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later |
+| rand | 0.10.4 | MIT OR Apache-2.0 |
 | rand | 0.8.8 | MIT OR Apache-2.0 |
 | rand | 0.9.5 | MIT OR Apache-2.0 |
-| rand | 0.10.4 | MIT OR Apache-2.0 |
 | rand_chacha | 0.3.1 | MIT OR Apache-2.0 |
 | rand_chacha | 0.9.0 | MIT OR Apache-2.0 |
+| rand_core | 0.10.1 | MIT OR Apache-2.0 |
 | rand_core | 0.6.4 | MIT OR Apache-2.0 |
 | rand_core | 0.9.5 | MIT OR Apache-2.0 |
-| rand_core | 0.10.1 | MIT OR Apache-2.0 |
 | rand_pcg | 0.10.3 | MIT OR Apache-2.0 |
 | rand_xorshift | 0.5.0 | MIT OR Apache-2.0 |
 | redox_syscall | 0.5.18 | MIT |
@@ -340,8 +357,8 @@ Settings → About (docs/ROADMAP.md → 55.1).
 | rquickjs | 0.12.2 | MIT |
 | rquickjs-core | 0.12.2 | MIT |
 | rquickjs-sys | 0.12.2 | MIT |
-| rsa | 0.9.10 | MIT OR Apache-2.0 |
 | rsa | 0.10.0 | MIT OR Apache-2.0 |
+| rsa | 0.9.10 | MIT OR Apache-2.0 |
 | rustc-hash | 2.1.4 | Apache-2.0 OR MIT |
 | rustix | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | rustls | 0.23.48 | Apache-2.0 OR ISC OR MIT |
@@ -434,8 +451,8 @@ Settings → About (docs/ROADMAP.md → 55.1).
 | unsafe-libyaml | 0.2.11 | MIT |
 | untrusted | 0.9.0 | ISC |
 | url | 2.5.9 | MIT OR Apache-2.0 |
-| utf8_iter | 1.1.0 | Apache-2.0 OR MIT |
 | utf_types | 1.0.0 | Apache-2.0 OR MIT |
+| utf8_iter | 1.1.0 | Apache-2.0 OR MIT |
 | utoipa | 5.5.0 | MIT OR Apache-2.0 |
 | utoipa-gen | 5.5.0 | MIT OR Apache-2.0 |
 | valuable | 0.1.1 | MIT |
@@ -458,17 +475,6 @@ Settings → About (docs/ROADMAP.md → 55.1).
 | webpki-roots | 0.26.11 | CDLA-Permissive-2.0 |
 | webpki-roots | 1.0.12 | CDLA-Permissive-2.0 |
 | whoami | 1.6.1 | Apache-2.0 OR BSL-1.0 OR MIT |
-| windows-core | 0.62.2 | MIT OR Apache-2.0 |
-| windows-implement | 0.60.2 | MIT OR Apache-2.0 |
-| windows-interface | 0.59.3 | MIT OR Apache-2.0 |
-| windows-link | 0.2.1 | MIT OR Apache-2.0 |
-| windows-result | 0.4.1 | MIT OR Apache-2.0 |
-| windows-strings | 0.5.1 | MIT OR Apache-2.0 |
-| windows-sys | 0.48.0 | MIT OR Apache-2.0 |
-| windows-sys | 0.52.0 | MIT OR Apache-2.0 |
-| windows-sys | 0.61.2 | MIT OR Apache-2.0 |
-| windows-targets | 0.48.5 | MIT OR Apache-2.0 |
-| windows-targets | 0.52.6 | MIT OR Apache-2.0 |
 | windows_aarch64_gnullvm | 0.48.5 | MIT OR Apache-2.0 |
 | windows_aarch64_gnullvm | 0.52.6 | MIT OR Apache-2.0 |
 | windows_aarch64_msvc | 0.48.5 | MIT OR Apache-2.0 |
@@ -484,6 +490,17 @@ Settings → About (docs/ROADMAP.md → 55.1).
 | windows_x86_64_gnullvm | 0.52.6 | MIT OR Apache-2.0 |
 | windows_x86_64_msvc | 0.48.5 | MIT OR Apache-2.0 |
 | windows_x86_64_msvc | 0.52.6 | MIT OR Apache-2.0 |
+| windows-core | 0.62.2 | MIT OR Apache-2.0 |
+| windows-implement | 0.60.2 | MIT OR Apache-2.0 |
+| windows-interface | 0.59.3 | MIT OR Apache-2.0 |
+| windows-link | 0.2.1 | MIT OR Apache-2.0 |
+| windows-result | 0.4.1 | MIT OR Apache-2.0 |
+| windows-strings | 0.5.1 | MIT OR Apache-2.0 |
+| windows-sys | 0.48.0 | MIT OR Apache-2.0 |
+| windows-sys | 0.52.0 | MIT OR Apache-2.0 |
+| windows-sys | 0.61.2 | MIT OR Apache-2.0 |
+| windows-targets | 0.48.5 | MIT OR Apache-2.0 |
+| windows-targets | 0.52.6 | MIT OR Apache-2.0 |
 | winnow | 1.0.5 | MIT |
 | wit-bindgen | 0.57.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | writeable | 0.6.4 | Unicode-3.0 |

@@ -70,6 +70,8 @@
     "bundle:indicator-host": "node scripts/bundle-indicator-host.mjs",
     "check:indicator-host": "node scripts/bundle-indicator-host.mjs --check",
     "gen:indicator-fixtures": "node scripts/gen-indicator-fixtures.mjs",
+    "gen:sdk-dts": "node scripts/gen-sdk-dts.mjs",
+    "check:sdk-dts": "node scripts/gen-sdk-dts.mjs --check",
     "check:generated": "node scripts/check-generated.mjs",
     "check:tokens": "node scripts/check-tokens.mjs",
     "check:identifiers": "node scripts/check-identifiers.mjs",
@@ -120,7 +122,8 @@
     "tailwind-merge": "^3.5.0",
     "viem": "^2.57.17",
     "zod": "^4.6.7",
-    "zustand": "^5.0.0"
+    "zustand": "^5.0.0",
+    "sucrase": "^3.35.0"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",

@@ -9,6 +9,7 @@
  * and started from a blob URL inside the opaque-origin iframe.
  */
 import { DeclarationError, loadScript, Runner, type ScriptError, type ScriptResult } from "../runtime";
+import { TypeScriptStripError, scriptErrorLocation } from "../typescript";
 import { invalidRun, type RunMessage } from "./protocol";
 
 export interface RunReply {
@@ -44,14 +45,18 @@ export function handleRun(value: unknown): RunReply {
     });
     return { id, result: runner.run(message.candles, options.forming) };
   } catch (error) {
+    const location = scriptErrorLocation(error, "oc-script");
     return {
       id,
       error: {
         kind:
-          error instanceof DeclarationError || error instanceof SyntaxError
+          error instanceof DeclarationError ||
+          error instanceof SyntaxError ||
+          error instanceof TypeScriptStripError
             ? "compile"
             : "runtime",
         message: messageOf(error),
+        ...(location ?? {}),
       },
     };
   }

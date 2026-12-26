@@ -9,6 +9,7 @@
  * under `src/sdk/strategy/` and check the diff in.
  */
 import { runStrategy } from "../src/sdk/strategy/run.ts";
+import { stripTypeScript } from "../src/sdk/typescript.ts";
 import type { StrategyRunConfig } from "../src/sdk/strategy/types.ts";
 
 // QuickJS has no `TextEncoder`, and the host measures its state cap in UTF-8
@@ -39,6 +40,7 @@ type Host = {
     onStep?: (done: number, total: number) => void,
     cancelled?: () => boolean,
   ): string;
+  strip(source: string): string;
 };
 
 (globalThis as unknown as { __strategyHost: Host }).__strategyHost = {
@@ -52,5 +54,8 @@ type Host = {
       };
     }
     return JSON.stringify(runStrategy(source, config));
+  },
+  strip(source) {
+    return stripTypeScript(source);
   },
 };

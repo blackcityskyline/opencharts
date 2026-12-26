@@ -44,46 +44,51 @@ export interface ScriptEditorError extends ScriptError {
   column?: number;
 }
 
-const SDK_TA = [
-  "sma",
-  "ema",
-  "rma",
-  "wma",
-  "rsi",
-  "atr",
-  "tr",
-  "stdev",
-  "highest",
-  "lowest",
-  "change",
-  "crossover",
-  "crossunder",
-  "cross",
-];
+import sdkDeclaration from "../../sdk/sdk.d.ts?raw";
 
-const SDK_SURFACE: Array<[string, string, string]> = [
-  ...SDK_TA.map((name): [string, string, string] => [`ta.${name}`, `ta.${name}()`, "ta"]),
-  ["c.plot", "c.plot(key, value)", "plot"],
-  ["c.hline", "c.hline(price, opts)", "level"],
-  ["c.bg", "c.bg(color)", "background"],
-  ["c.mark", "c.mark(opts)", "marker"],
-  ["c.alert", "c.alert(key, message)", "alert"],
-  ["c.log", "c.log(...values)", "console"],
-  ["c.var", "c.var(initial)", "state"],
-  ["c.derive", "c.derive(fn)", "series"],
-  ["c.request", "c.request(timeframe)", "higher timeframe"],
-  ["c.ta", "c.ta", "technical analysis"],
-  ["draw.box", "draw.box(opts)", "drawing"],
-  ["draw.line", "draw.line(opts)", "drawing"],
-  ["draw.label", "draw.label(opts)", "drawing"],
-  ["input.int", "input.int(def, opts)", "input"],
-  ["input.float", "input.float(def, opts)", "input"],
-  ["input.bool", "input.bool(def, opts)", "input"],
-  ["input.string", "input.string(def, opts)", "input"],
-  ["input.color", "input.color(def, opts)", "input"],
-  ["input.timeframe", "input.timeframe(def, opts)", "input"],
-  ["input.source", "input.source(def, opts)", "input"],
-];
+/** The text between the opening `{` of a declaration and its matching `}`. */
+function blockAfter(source: string, marker: string): string {
+  const start = source.indexOf(marker);
+  if (start === -1) return "";
+  const open = source.indexOf("{", start + marker.length - 1);
+  if (open === -1) return "";
+  let depth = 0;
+  for (let index = open; index < source.length; index += 1) {
+    if (source[index] === "{") depth += 1;
+    else if (source[index] === "}") {
+      depth -= 1;
+      if (depth === 0) return source.slice(open + 1, index);
+    }
+  }
+  return "";
+}
+
+function memberNames(block: string, propertyOnly = false): string[] {
+  const pattern = propertyOnly
+    ? /^\s+([A-Za-z_$][\w$]*)\s*:/gm
+    : /^\s+([A-Za-z_$][\w$]*)\s*(?:<[^>\n]+>)?\s*\(/gm;
+  const names: string[] = [];
+  for (const match of block.matchAll(pattern)) {
+    if (match[1] && !names.includes(match[1])) names.push(match[1]);
+  }
+  return names;
+}
+
+function sdkSurface(): Array<[string, string, string]> {
+  const ta = memberNames(blockAfter(sdkDeclaration, "interface Ta "));
+  const context = blockAfter(sdkDeclaration, "interface ScriptContext<");
+  const draw = blockAfter(context, "draw:");
+  const contextMethods = memberNames(context.replace(/draw\s*:\s*\{[\s\S]*?\};/, ""));
+  const inputs = memberNames(blockAfter(sdkDeclaration, "declare const input:"), true);
+  const rows: Array<[string, string, string]> = [];
+  for (const name of ta) rows.push([`ta.${name}`, `ta.${name}()`, "ta"]);
+  for (const name of contextMethods) rows.push([`c.${name}`, `c.${name}()`, "context"]);
+  for (const name of memberNames(draw)) rows.push([`draw.${name}`, `draw.${name}(opts)`, "drawing"]);
+  for (const name of inputs) rows.push([`input.${name}`, `input.${name}(def, opts)`, "input"]);
+  return rows;
+}
+
+const SDK_SURFACE = sdkSurface();
 
 // eslint-disable-next-line react-refresh/only-export-components
 export const SCRIPT_COMPLETIONS: Completion[] = SDK_SURFACE.map(([label, apply, detail]) => ({

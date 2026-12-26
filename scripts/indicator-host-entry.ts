@@ -8,9 +8,17 @@
  * string out: source/candles/options in, `{result}` or `{error}` out.
  */
 import { DeclarationError, Runner, loadScript } from "../src/sdk/runtime.ts";
+import {
+  TypeScriptStripError,
+  checkTypeScript,
+  scriptErrorLocation,
+  stripTypeScript,
+} from "../src/sdk/typescript.ts";
 
 type Host = {
   run(source: string, candlesJson: string, optionsJson: string): string;
+  strip(source: string): string;
+  check(source: string): string;
 };
 
 function messageOf(error: unknown): string {
@@ -41,10 +49,21 @@ function messageOf(error: unknown): string {
       return JSON.stringify({ result });
     } catch (error) {
       const kind =
-        error instanceof SyntaxError || error instanceof DeclarationError
+        error instanceof SyntaxError ||
+        error instanceof DeclarationError ||
+        error instanceof TypeScriptStripError
           ? "compile"
           : "runtime";
-      return JSON.stringify({ error: { kind, message: messageOf(error) } });
+      const location = scriptErrorLocation(error, "oc-script");
+      return JSON.stringify({
+        error: { kind, message: messageOf(error), ...(location ?? {}) },
+      });
     }
+  },
+  strip(source) {
+    return stripTypeScript(source);
+  },
+  check(source) {
+    return JSON.stringify(checkTypeScript(source));
   },
 };

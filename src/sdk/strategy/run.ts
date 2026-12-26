@@ -13,6 +13,7 @@ import { Stepper, type Bar } from "../../lib/stepper.ts";
 import { Series } from "../series.ts";
 import { createTa, TaSet, type Ta } from "../ta.ts";
 import { loadStrategy, normalizeTimeframe, resolveStrategyInputs, timeframeSeconds } from "./load.ts";
+import { scriptErrorLocation } from "../typescript.ts";
 import type {
   CalendarEvent,
   Intent,
@@ -632,35 +633,39 @@ function isJsonValue(value: unknown, seen = new Set<unknown>()): boolean {
 }
 
 export function runStrategy(source: string, config: StrategyRunConfig): StrategyReport {
-  const compileFailure = (message: string): StrategyReport => ({
-    ok: false,
-    events: [],
-    orders: [],
-    fills: [],
-    trades: [],
-    account: config.account,
-    logs: [],
-    plots: {},
-    markers: [],
-    state: config.state ? { ...config.state } : {},
-    execution: config.execution,
-    cursor: null,
-    error: { kind: "compile", message },
-    refusals: {},
-  });
+  const compileFailure = (error: unknown): StrategyReport => {
+    const message = error instanceof Error ? error.message : String(error);
+    const location = scriptErrorLocation(error, "oc-strategy");
+    return {
+      ok: false,
+      events: [],
+      orders: [],
+      fills: [],
+      trades: [],
+      account: config.account,
+      logs: [],
+      plots: {},
+      markers: [],
+      state: config.state ? { ...config.state } : {},
+      execution: config.execution,
+      cursor: null,
+      error: { kind: "compile", message, ...(location ?? {}) },
+      refusals: {},
+    };
+  };
 
   let declaration: StrategyDeclaration;
   try {
     declaration = loadStrategy(source);
   } catch (error) {
-    return compileFailure(error instanceof Error ? error.message : String(error));
+    return compileFailure(error);
   }
 
   let inputs: Record<string, number | boolean | string>;
   try {
     inputs = resolveStrategyInputs(declaration.inputs, config.inputs ?? {});
   } catch (error) {
-    return compileFailure(error instanceof Error ? error.message : String(error));
+    return compileFailure(error);
   }
 
   const port = config.port ?? new PaperPort(config);
@@ -1334,7 +1339,12 @@ export function runStrategy(source: string, config: StrategyRunConfig): Strategy
     } else if (error instanceof BudgetError) {
       failed = { kind: "budget", message: error.message };
     } else {
-      failed = { kind: "runtime", message: error instanceof Error ? error.message : String(error) };
+      const location = scriptErrorLocation(error, "oc-strategy");
+      failed = {
+        kind: "runtime",
+        message: error instanceof Error ? error.message : String(error),
+        ...(location ?? {}),
+      };
     }
   }
 

@@ -127,7 +127,7 @@ describe("56.5b TypeScript authoring", () => {
     const config: StrategyRunConfig = {
       symbol: "EURUSD",
       stepSeconds: 60,
-      steps: [CANDLE],
+      steps: [{ ...CANDLE, time: 1_699_999_800 }],
       spec: {
         tickSize: 0.0001,
         tickValue: 10,

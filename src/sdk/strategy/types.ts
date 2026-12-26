@@ -348,7 +348,13 @@ export interface StrategyReport {
   cursor: number | null;
   /** True when `progress.cancelled` ended the run before the last step. */
   cancelled?: boolean;
-  error?: { kind: "budget" | "access_after_cursor" | "runtime" | "compile"; message: string };
+  error?: {
+    kind: "budget" | "access_after_cursor" | "runtime" | "compile";
+    message: string;
+    /** 1-based line in the author's source, when the error came from a stack frame. */
+    line?: number;
+    column?: number;
+  };
   refusals: Partial<Record<OrderRefusalRule, number>>;
 }
 

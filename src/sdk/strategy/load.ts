@@ -16,6 +16,7 @@ import {
   type InputDeclaration,
   type ScriptInputValue,
 } from "../runtime.ts";
+import { stripTypeScript } from "../typescript.ts";
 import type { StrategyDeclaration } from "./types.ts";
 
 /** The indicator sandbox plus the names a strategy may never reach. */
@@ -84,7 +85,15 @@ export function loadStrategy(source: string): StrategyDeclaration {
       return Reflect.get(target, property);
     },
   });
-  new Function("strategy", "input", "Math", "Date", ...BLOCKED, source)(
+  const stripped = stripTypeScript(source);
+  new Function(
+    "strategy",
+    "input",
+    "Math",
+    "Date",
+    ...BLOCKED,
+    `${stripped}\n//# sourceURL=oc-strategy.js`,
+  )(
     strategy,
     input,
     randomFreeMath,

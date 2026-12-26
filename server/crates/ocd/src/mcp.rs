@@ -846,6 +846,10 @@ async fn execute(
             }
             Reply::Data(report)
         }
+        "script_check" => {
+            let source = required(args, "source")?;
+            Reply::Data(crate::scripts::check_source(state, source).await?)
+        }
         "script_apply" => {
             let id = required(args, "id")?;
             let version = args.get("version").and_then(Value::as_i64);
@@ -1736,6 +1740,17 @@ pub(crate) fn script_test_schema() -> Value {
     })
 }
 
+pub(crate) fn script_check_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "source": { "type": "string", "description": "Script source to check (TypeScript or JavaScript)" }
+        },
+        "required": ["source"],
+        "additionalProperties": false
+    })
+}
+
 pub(crate) fn script_apply_schema() -> Value {
     json!({
         "type": "object",
@@ -2280,7 +2295,7 @@ mod tests {
         // 51.1: the list lives in `capabilities.rs`; this only pins what
         // `tools/list` shows on top of it.
         let tools = capabilities::all();
-        assert_eq!(tools.len(), 45, "30 + five backtest + ten script tools");
+        assert_eq!(tools.len(), 46, "30 + five backtest + eleven script tools");
         for tool in &tools {
             let schema = (tool.input_schema)();
             assert_eq!(schema["type"], "object", "{}", tool.name);

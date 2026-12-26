@@ -33,6 +33,7 @@ describe("check:generated", () => {
         join(repo, "scripts/gen-indicator-fixtures.mjs"),
         join(root, "scripts/gen-indicator-fixtures.mjs"),
       );
+      cpSync(join(repo, "scripts/gen-sdk-dts.mjs"), join(root, "scripts/gen-sdk-dts.mjs"));
       symlinkSync(
         join(repo, "scripts/strategy-host-entry.ts"),
         join(root, "scripts/strategy-host-entry.ts"),

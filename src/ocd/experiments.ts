@@ -22,7 +22,7 @@ export interface ExperimentSummary {
 export interface ExperimentRun {
   id: string;
   createdAt?: number;
-  strategy?: { name?: string | null; hash?: string };
+  strategy?: { name?: string | null; hash?: string; sourceHash?: string; strippedHash?: string };
   symbol?: string;
   resultHash?: string;
   summary?: ExperimentSummary;

@@ -51,11 +51,17 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 /// same, which is what a re-run is compared against.
 pub fn result_hash(source: &str, config: &Value, report: &Value) -> String {
     // `trials` and `holdout` say how the config was chosen, not what it runs:
-    // a sweep trial and the same run submitted once must hash alike.
+    // a sweep trial and the same run submitted once must hash alike. The
+    // internal hash metadata of 56.5b is not part of the strategy report.
     let mut config = config.clone();
     if let Some(object) = config.as_object_mut() {
         object.remove("trials");
         object.remove("holdout");
+    }
+    let mut report = report.clone();
+    if let Some(object) = report.as_object_mut() {
+        object.remove("_sourceHash");
+        object.remove("_strippedHash");
     }
     sha256_hex(
         &serde_json::to_vec(&json!({
@@ -183,6 +189,13 @@ impl Store {
         // shows and history never recorded. The next record commits it.
         self.recover()?;
         let source_hash = sha256_hex(request.source.as_bytes());
+        // 56.5b: the source and the stripped output are both fingerprinted.
+        // Direct calls with plain JavaScript fall back to the source bytes.
+        let stripped_hash = report
+            .get("_strippedHash")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| source_hash.clone());
         // Claim the directory atomically: two processes in the same second must
         // not write into one run folder.
         let (id, dir) = self.reserve()?;
@@ -208,6 +221,8 @@ impl Store {
             "strategy": {
                 "name": config["strategy"].as_str(),
                 "hash": source_hash,
+                "sourceHash": source_hash,
+                "strippedHash": stripped_hash,
                 "source": request.source,
             },
             "parameters": config["inputs"].clone(),
@@ -233,7 +248,12 @@ impl Store {
             "userId": record["userId"],
             "createdAt": record["createdAt"],
             "state": record["state"],
-            "strategy": { "name": record["strategy"]["name"], "hash": record["strategy"]["hash"] },
+            "strategy": {
+                "name": record["strategy"]["name"],
+                "hash": record["strategy"]["hash"],
+                "sourceHash": record["strategy"]["sourceHash"],
+                "strippedHash": record["strategy"]["strippedHash"],
+            },
             "symbol": record["symbol"],
             "resultHash": record["resultHash"],
             "summary": record["summary"],

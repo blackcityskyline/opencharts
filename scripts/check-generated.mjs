@@ -12,6 +12,7 @@
  */
 import { build } from "esbuild";
 import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -46,6 +47,18 @@ const after = await indicatorFixtureText();
 if (before !== after) {
   stale = true;
   console.error("stale: server/fixtures/indicators/cases.json — run npm run gen:indicator-fixtures");
+}
+
+// 56.5b: sdk.d.ts is generated from the SDK declarations; the check runs the
+// generator with --check so it never rewrites the tracked file.
+try {
+  execFileSync(process.execPath, [resolve(root, "scripts/gen-sdk-dts.mjs"), "--check"], {
+    encoding: "utf8",
+  });
+} catch (error) {
+  stale = true;
+  const message = error instanceof Error ? error.message : String(error);
+  console.error(message.split("\n")[0] || "stale: src/sdk/sdk.d.ts — run npm run gen:sdk-dts");
 }
 
 if (stale) process.exit(1);

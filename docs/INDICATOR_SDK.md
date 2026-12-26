@@ -173,6 +173,29 @@ interface ScriptResult {
 }
 ```
 
+## TypeScript authoring (56.5b)
+
+A script may be TypeScript as well as JavaScript: both are stored as text and
+the runtime strips types before compiling, **without type-checking**. Enums,
+generics, type-only imports, annotations and `satisfies` are erased; decorators
+are refused with a clear message. Plain `.js` sources pass through unchanged,
+and a type error never stops a run.
+
+The same pure stripper runs in the browser sandbox and the server's QuickJS
+host, so the same source produces byte-identical JavaScript in both. The
+audit trail keeps the hash of the source and of the stripped output in each
+experiment record (`strategy.sourceHash` and `strategy.strippedHash`). Error
+lines point at the line in the source the author wrote, not the generated JS.
+
+`sdk.d.ts` is generated from `src/sdk/*.ts` by `node scripts/gen-sdk-dts.mjs`
+and versioned as **SDK API v1** (`SDK_API_VERSION`). The editor completions
+and these examples use the same declaration file.
+
+For a separate review before running over history, MCP `script_check`
+(`{ "source": "..." }`) returns `{ ok, diagnostics }` with line and column
+locations; it is read-only and never gates a run. `script_test` still accepts
+TypeScript source and reports runtime errors with original source lines.
+
 ## Translating from Pine (for LLMs)
 
 - `ta.ema(close, 14)` → `c.ta.ema(c.close, 14)` created once in `setup`.

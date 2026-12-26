@@ -4,6 +4,15 @@ One strategy source runs unchanged in replay, backtest, a Paper Lab account and
 (later) live. It decides; the host executes. This page is the contract; the
 design is `docs/design/STRATEGY_API.md`.
 
+## TypeScript
+
+Strategy sources may be TypeScript; the runtime strips types (not checks) with
+the same pure function as indicator scripts, and keeps original source lines
+in runtime errors (`report.error.line`). Merge requests and backtest records
+keep both `strategy.sourceHash` and `strategy.strippedHash`. Use
+`script_check` over MCP for diagnostics before running over history; see
+`docs/INDICATOR_SDK.md` and the generated `src/sdk/sdk.d.ts` (API v1).
+
 ## Shape
 
 ```js

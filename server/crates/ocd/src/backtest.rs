@@ -506,7 +506,7 @@ impl Service {
             let cap = self.cap;
             // The prefill is inside the guard too: a panic in a malformed
             // `config.indicators` must not wedge the single worker slot.
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 self.prefill_indicators(&mut request);
                 evaluate(&request, total, signals.clone(), cache_ptr, cap)
             }))
@@ -518,33 +518,35 @@ impl Service {
                     .unwrap_or_else(|| "strategy host panicked".to_string());
                 Err(format!("panic: {message}"))
             });
-            let recorded = match &result {
-                // A cancelled pass is a partial result, not an experiment worth
-                // reproducing; only a completed run is recorded.
-                Ok((report, false)) => {
-                    if let Some(requested) = requested {
-                        request.config["indicators"] = requested;
-                    }
-                    // The recorder shells out to git; a panic in it must not
-                    // wedge the single worker slot, so it is guarded too.
-                    self.recorder.as_ref().map(|recorder| {
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            recorder(user_id, &request, report)
-                        }))
-                        .unwrap_or_else(|panic| {
-                            Err(format!(
-                                "the recorder panicked: {}",
-                                panic
-                                    .downcast_ref::<&str>()
-                                    .copied()
-                                    .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
-                                    .unwrap_or("unknown")
-                            ))
-                        })
-                    })
+            let mut recorded = None;
+            if let Ok((report, false)) = &mut result {
+                if let Some(requested) = requested {
+                    request.config["indicators"] = requested;
                 }
-                _ => None,
-            };
+                // The recorder shells out to git; a panic in it must not
+                // wedge the single worker slot, so it is guarded too.
+                recorded = self.recorder.as_ref().map(|recorder| {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        recorder(user_id, &request, report)
+                    }))
+                    .unwrap_or_else(|panic| {
+                        Err(format!(
+                            "the recorder panicked: {}",
+                            panic
+                                .downcast_ref::<&str>()
+                                .copied()
+                                .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+                                .unwrap_or("unknown")
+                        ))
+                    })
+                });
+                // Internal hash metadata belongs in run.json, not in the
+                // public strategy report of 56.5/56.9.
+                if let Some(object) = report.as_object_mut() {
+                    object.remove("_sourceHash");
+                    object.remove("_strippedHash");
+                }
+            }
             self.finish(&id, result, recorded);
         }
     }
@@ -739,6 +741,11 @@ pub fn evaluate(
             .globals()
             .get("__strategyHost")
             .map_err(|error| format!("{error:?}"))?;
+        let strip: Function = host.get("strip").map_err(|error| format!("{error:?}"))?;
+        let stripped = strip
+            .call::<_, String>((request.source.as_str(),))
+            .catch(&ctx)
+            .ok();
         let run: Function = host.get("run").map_err(|error| format!("{error:?}"))?;
 
         let progress = signals.clone();
@@ -756,8 +763,20 @@ pub fn evaluate(
             .call((request.source.as_str(), config.as_str(), on_step, on_cancel))
             .catch(&ctx)
             .map_err(|error| format!("{error:?}"))?;
-        let report: Value = serde_json::from_str(&report)
+        let mut report: Value = serde_json::from_str(&report)
             .map_err(|error| format!("report is not JSON: {error}"))?;
+        // 56.5b: hand the recorder both fingerprints without widening the
+        // public strategy report; `run_pending` removes these keys.
+        if let (Some(stripped), Some(object)) = (stripped, report.as_object_mut()) {
+            object.insert(
+                "_sourceHash".into(),
+                json!(crate::experiments::sha256_hex(request.source.as_bytes())),
+            );
+            object.insert(
+                "_strippedHash".into(),
+                json!(crate::experiments::sha256_hex(stripped.as_bytes())),
+            );
+        }
         // The report is the source of truth for a cancel: a flag that flipped
         // after the last step did not cancel anything.
         let cancelled = report["cancelled"].as_bool().unwrap_or(false);
@@ -1424,6 +1443,63 @@ mod tests {
         for run in &runs {
             assert_eq!(run["resultHash"].as_str().unwrap(), first, "same numbers");
         }
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn a_typescript_run_records_source_and_stripped_hashes() {
+        let scratch = crate::experiments::scratch();
+        let store = crate::experiments::Store::new(&scratch);
+        let recorder_store = store.clone();
+        let service = Service::new(DEFAULT_MEMORY_CAP).with_recorder(Arc::new(
+            move |user_id: Option<i64>, request: &JobRequest, report: &Value| {
+                recorder_store.record(user_id, request, report)
+            },
+        ));
+        let source = r#"strategy({
+  id: "ts.record",
+  name: "TS record",
+  onStep(c: any, step: any) {
+    const ignored: number = 1;
+  },
+});"#;
+        let id = service.submit(request(2, source), Some(7)).unwrap();
+        service.run_pending();
+        let snapshot = service.get(&id, Some(7)).unwrap();
+        assert_eq!(snapshot.state, State::Done);
+        let report = snapshot.report.expect("report");
+        assert!(report.get("_sourceHash").is_none(), "{report}");
+        assert!(report.get("_strippedHash").is_none(), "{report}");
+        let run_id = snapshot.run.expect("recorded run");
+        let run = store.get(7, &run_id).unwrap();
+        assert_eq!(
+            run["strategy"]["sourceHash"],
+            json!(crate::experiments::sha256_hex(source.as_bytes()))
+        );
+        assert_eq!(
+            run["strategy"]["hash"], run["strategy"]["sourceHash"],
+            "the old hash field stays the source hash"
+        );
+        let stripped_hash = run["strategy"]["strippedHash"]
+            .as_str()
+            .expect("stripped hash")
+            .to_owned();
+        assert_eq!(stripped_hash.len(), 64, "{run}");
+        assert_ne!(stripped_hash, run["strategy"]["sourceHash"], "{run}");
+        assert!(
+            run["strategy"]["source"]
+                .as_str()
+                .unwrap()
+                .contains("const ignored: number"),
+            "the raw TypeScript source is retained"
+        );
+        let again = store.rerun(7, &run_id).unwrap();
+        let second = service.submit(again, Some(7)).unwrap();
+        service.run_pending();
+        let rerun_id = service.get(&second, Some(7)).unwrap().run.unwrap();
+        let rerun = store.get(7, &rerun_id).unwrap();
+        assert_eq!(rerun["strategy"]["strippedHash"], json!(stripped_hash));
+        assert_eq!(rerun["resultHash"], run["resultHash"]);
         let _ = std::fs::remove_dir_all(&scratch);
     }
 

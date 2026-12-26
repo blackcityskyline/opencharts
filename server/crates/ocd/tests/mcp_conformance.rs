@@ -490,6 +490,9 @@ fn args_for(name: &str, ids: &Ids) -> Value {
             "from": FROM,
             "to": FROM + 3_600
         }),
+        "script_check" => json!({
+            "source": "indicator({ id: 'conformance.check', name: 'check', bar(c: any) {} });"
+        }),
         "script_apply" => json!({ "id": ids.script, "version": 1 }),
         "script_save_version" => json!({
             "id": ids.script,

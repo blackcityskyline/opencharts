@@ -473,7 +473,7 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
         .collect();
     // 56.11 added four read tools beside `backtest_run`; 73.1 added
     // `script_list` and `script_get`; 73.6 added `script_test`.
-    assert_eq!(read_names.len(), 15, "{read_list}");
+    assert_eq!(read_names.len(), 16, "{read_list}");
     assert_eq!(read_names[1], "stats_describe");
     assert!(!read_names.contains(&"journal_get"));
     assert!(!read_names.contains(&"alerts_create"));
@@ -489,7 +489,7 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
         .iter()
         .filter_map(|tool| tool["name"].as_str())
         .collect();
-    assert_eq!(trade_names.len(), 38, "{trade_list}");
+    assert_eq!(trade_names.len(), 39, "{trade_list}");
     // 51.6: the order tools wait for a mode row on some account.
     assert!(!trade_names.contains(&"order_propose"));
     assert!(trade_names.contains(&"lab_create") && trade_names.contains(&"lab_finish"));

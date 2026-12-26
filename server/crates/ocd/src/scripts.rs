@@ -1190,6 +1190,65 @@ fn evaluate_indicator_host(
     })
 }
 
+fn evaluate_host_text(method: &str, source: String) -> Result<String, String> {
+    use rquickjs::{CatchResultExt, Context, Function, Runtime};
+
+    let runtime = Runtime::new().map_err(|error| error.to_string())?;
+    runtime.set_memory_limit(64 * 1024 * 1024);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    runtime.set_interrupt_handler(Some(Box::new(move || std::time::Instant::now() > deadline)));
+    let context = Context::full(&runtime).map_err(|error| error.to_string())?;
+    context.with(|ctx| {
+        ctx.eval::<(), _>(INDICATOR_HOST)
+            .catch(&ctx)
+            .map_err(|error| format!("{error:?}"))?;
+        let host: rquickjs::Object = ctx
+            .globals()
+            .get("__indicatorHost")
+            .map_err(|error| format!("{error:?}"))?;
+        let call: Function = host.get(method).map_err(|error| format!("{error:?}"))?;
+        call.call::<_, String>((source,))
+            .catch(&ctx)
+            .map_err(|error| format!("{error:?}"))
+    })
+}
+
+fn evaluate_check_host(source: String) -> Result<String, String> {
+    evaluate_host_text("check", source)
+}
+
+/// Type diagnostics for script source; a read-only check, never part of a run.
+pub async fn check_source(state: &AppState, source: &str) -> Result<Value, ApiError> {
+    let cap = crate::liveness::script_max_bytes(state).await;
+    if source.trim().is_empty() {
+        return Err(bad("`source` is required"));
+    }
+    if source.len() > cap {
+        return Err(too_large(source.len(), cap));
+    }
+    let source = source.to_owned();
+    let raw = match tokio::time::timeout(
+        std::time::Duration::from_secs(4),
+        tokio::task::spawn_blocking(move || evaluate_check_host(source)),
+    )
+    .await
+    {
+        Ok(joined) => joined
+            .map_err(ApiError::internal)?
+            .map_err(ApiError::internal)?,
+        Err(_) => {
+            return Err(ApiError::new(
+                StatusCode::REQUEST_TIMEOUT,
+                "timeout",
+                "script check exceeded its time budget",
+            ))
+        }
+    };
+    let diagnostics: Value = serde_json::from_str(&raw).map_err(ApiError::internal)?;
+    let ok = diagnostics.as_array().is_none_or(Vec::is_empty);
+    Ok(json!({ "ok": ok, "diagnostics": diagnostics }))
+}
+
 /// Runs an indicator source only in the QuickJS sandbox over archive candles.
 pub async fn test_source(
     state: &AppState,
@@ -1560,4 +1619,25 @@ pub async fn diff(
     Ok(Json(
         diff_for(&state, actor.user_id, &id, query.from, query.to).await?,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quickjs_strip_matches_the_browser_golden_fixtures() {
+        for fixture in [
+            include_str!("../../../../src/sdk/__golden__/ts-strip/enums.json"),
+            include_str!("../../../../src/sdk/__golden__/ts-strip/generics.json"),
+            include_str!("../../../../src/sdk/__golden__/ts-strip/satisfies.json"),
+            include_str!("../../../../src/sdk/__golden__/ts-strip/plain-js.json"),
+        ] {
+            let value: Value = serde_json::from_str(fixture).expect("fixture");
+            let source = value["source"].as_str().expect("source").to_owned();
+            let expected = value["output"].as_str().expect("output");
+            let actual = evaluate_host_text("strip", source).expect("strip in QuickJS");
+            assert_eq!(&actual, expected, "fixture bytes differ");
+        }
+    }
 }

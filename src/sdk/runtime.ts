@@ -7,6 +7,7 @@
  * values in the result, never exceptions crossing the host boundary.
  */
 import { Series } from "./series";
+import { scriptErrorLocation, stripTypeScript } from "./typescript.ts";
 import { Var } from "./var";
 import { TaSet, TaSeries, createTa, type Ta, type TaRegistry } from "./ta";
 
@@ -150,9 +151,9 @@ export interface InputOptions {
   options?: string[];
 }
 
-export interface InputDeclaration {
+export interface InputDeclaration<T extends ScriptInputValue = ScriptInputValue> {
   kind: "int" | "float" | "bool" | "string" | "color" | "timeframe" | "source";
-  def: ScriptInputValue;
+  def: T;
   opts: InputOptions;
 }
 
@@ -164,31 +165,58 @@ export interface PlotDeclaration {
   lineStyle?: string;
 }
 
-export interface ScriptDeclaration {
+export type ScriptInputs<I extends Record<string, InputDeclaration>> = {
+  [K in keyof I]: I[K] extends InputDeclaration<infer T> ? T : ScriptInputValue;
+};
+
+export interface ScriptDeclaration<
+  S = Record<string, unknown>,
+  I extends Record<string, InputDeclaration> = Record<string, InputDeclaration>,
+> {
   id: string;
   name: string;
   version?: string;
   overlay?: boolean;
-  inputs?: Record<string, InputDeclaration>;
+  inputs?: I;
   plots?: Record<string, PlotDeclaration>;
   alerts?: Record<string, { title?: string }>;
-  setup?: (c: ScriptContext) => Record<string, unknown> | void;
-  bar: (c: ScriptContext, state: Record<string, unknown>) => void;
+  setup?: (c: ScriptContext<I>) => S | void;
+  bar: (c: ScriptContext<I>, state: S) => void;
 }
 
 /** `input.*` in a script declaration; the runner resolves the values. */
 export const input = {
-  int: (def: number, opts: InputOptions = {}): InputDeclaration => ({ kind: "int", def, opts }),
-  float: (def: number, opts: InputOptions = {}): InputDeclaration => ({ kind: "float", def, opts }),
-  bool: (def: boolean, opts: InputOptions = {}): InputDeclaration => ({ kind: "bool", def, opts }),
-  string: (def: string, opts: InputOptions = {}): InputDeclaration => ({ kind: "string", def, opts }),
-  color: (def: string, opts: InputOptions = {}): InputDeclaration => ({ kind: "color", def, opts }),
-  timeframe: (def: string, opts: InputOptions = {}): InputDeclaration => ({
+  int: (def: number, opts: InputOptions = {}): InputDeclaration<number> => ({
+    kind: "int",
+    def,
+    opts,
+  }),
+  float: (def: number, opts: InputOptions = {}): InputDeclaration<number> => ({
+    kind: "float",
+    def,
+    opts,
+  }),
+  bool: (def: boolean, opts: InputOptions = {}): InputDeclaration<boolean> => ({
+    kind: "bool",
+    def,
+    opts,
+  }),
+  string: (def: string, opts: InputOptions = {}): InputDeclaration<string> => ({
+    kind: "string",
+    def,
+    opts,
+  }),
+  color: (def: string, opts: InputOptions = {}): InputDeclaration<string> => ({
+    kind: "color",
+    def,
+    opts,
+  }),
+  timeframe: (def: string, opts: InputOptions = {}): InputDeclaration<string> => ({
     kind: "timeframe",
     def,
     opts,
   }),
-  source: (def: string, opts: InputOptions = {}): InputDeclaration => ({
+  source: (def: string, opts: InputOptions = {}): InputDeclaration<string> => ({
     kind: "source",
     def,
     opts,
@@ -218,7 +246,9 @@ export interface HigherTimeframe {
   time: Series;
 }
 
-export interface ScriptContext {
+export interface ScriptContext<
+  I extends Record<string, InputDeclaration> = Record<string, InputDeclaration>,
+> {
   readonly i: number;
   readonly time: number;
   readonly open: Series;
@@ -234,8 +264,8 @@ export interface ScriptContext {
   readonly symbol: string;
   readonly timeframe: string;
   readonly tickSize: number;
-  readonly inputs: Record<string, ScriptInputValue | Series>;
-  readonly ta?: Ta;
+  readonly inputs: ScriptInputs<I> & Record<string, ScriptInputValue | Series>;
+  readonly ta: Ta;
   var<T>(initial: T): Var<T>;
   derive(fn: (c: ScriptContext) => number): Series;
   plot(key: string, value: number, opts?: { color?: string }): void;
@@ -324,14 +354,7 @@ export function validateScript(declaration: unknown): string[] {
  * two from the script the user typed.
  */
 function sourceLocation(error: Error): { line: number; column: number } | null {
-  const stack = error.stack;
-  if (!stack) return null;
-  const match = /oc-script\.js:(\d+):(\d+)/.exec(stack);
-  if (!match) return null;
-  const generatedLine = Number(match[1]);
-  const column = Number(match[2]);
-  if (!Number.isFinite(generatedLine) || !Number.isFinite(column)) return null;
-  return { line: Math.max(1, generatedLine - 2), column };
+  return scriptErrorLocation(error, "oc-script");
 }
 
 /**
@@ -391,7 +414,8 @@ export function loadScript(source: string): ScriptDeclaration {
     loaded = declaration;
     return declaration;
   };
-  new Function("indicator", "input", ...SANDBOXED_GLOBALS, `${source}\n//# sourceURL=oc-script.js`)(
+  const stripped = stripTypeScript(source);
+  new Function("indicator", "input", ...SANDBOXED_GLOBALS, `${stripped}\n//# sourceURL=oc-script.js`)(
     indicator,
     input,
     ...SANDBOXED_GLOBALS.map(blocked),
@@ -916,8 +940,8 @@ export class Runner {
       symbol: this.symbol,
       timeframe: this.timeframe,
       tickSize: this.tickSize,
-      inputs,
-      ta: barMode ? undefined : this.ta,
+      inputs: inputs as ScriptContext["inputs"],
+      ta: barMode ? (undefined as unknown as Ta) : this.ta,
       var: <T,>(initial: T): Var<T> => {
         if (barMode) throw new Error("c.var is only available in setup");
         const cell = new Var<T>(initial);

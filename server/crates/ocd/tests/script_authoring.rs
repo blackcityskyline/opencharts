@@ -584,3 +584,95 @@ async fn agent_saves_do_not_delete_versions_when_the_retention_cap_is_hit() {
         "agent save must not prune owner versions: {got}"
     );
 }
+
+#[tokio::test]
+async fn typescript_source_runs_and_script_check_reports_type_errors() {
+    let (state, cands) = support::seeded_candles(bars()).await;
+    let (_session, token, _id) = mint_token(&state, "owner", "secret").await;
+    let typed = r#"indicator({
+  id: "agent.ts",
+  name: "Typed",
+  plots: { line: {} },
+  bar(c: any) {
+    const wrong: number = "not a number";
+    c.plot("line", c.close.at(0));
+  },
+});"#;
+    let checked =
+        tool_data(&tool_call(&state, &token, "script_check", json!({ "source": typed })).await);
+    assert_eq!(checked["ok"], false, "{checked}");
+    let diagnostics = checked["diagnostics"].as_array().expect("diagnostics");
+    assert!(
+        diagnostics.iter().any(|item| item["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("not assignable"))),
+        "{checked}"
+    );
+    assert!(
+        diagnostics
+            .iter()
+            .all(|item| item["line"].as_u64().is_some()),
+        "{checked}"
+    );
+
+    let unknown = tool_data(
+        &tool_call(
+            &state,
+            &token,
+            "script_check",
+            json!({ "source": "indicator({ id: 'x', name: 'x', bar(c) { c.nope(); } });" }),
+        )
+        .await,
+    );
+    assert_eq!(unknown["ok"], false, "{unknown}");
+    assert!(
+        unknown["diagnostics"][0]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("no such field 'nope'")),
+        "{unknown}"
+    );
+
+    let tested = tool_data(
+        &tool_call(
+            &state,
+            &token,
+            "script_test",
+            json!({
+                "source": typed,
+                "symbol": "EURUSD",
+                "interval": "1m",
+                "from": cands[0].time,
+                "to": cands.last().unwrap().time + 60
+            }),
+        )
+        .await,
+    );
+    assert_eq!(
+        tested["ok"], true,
+        "type errors do not block a run: {tested}"
+    );
+    assert!(tested["plots"]["line"]["points"].as_u64().unwrap_or(0) > 0);
+
+    let evil = tool_data(
+        &tool_call(
+            &state,
+            &token,
+            "script_test",
+            json!({
+                "source": "indicator({ id: 'evil-ts', name: 'Evil', bar(c: any) { const f: any = fetch; f('http://127.0.0.1:1'); } });",
+                "symbol": "EURUSD",
+                "interval": "1m",
+                "from": cands[0].time,
+                "to": cands.last().unwrap().time + 60
+            }),
+        )
+        .await,
+    );
+    assert_eq!(evil["ok"], false, "{evil}");
+    assert!(
+        evil["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("not available in the sandbox")),
+        "{evil}"
+    );
+}
