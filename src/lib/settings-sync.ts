@@ -183,6 +183,7 @@ export class SettingsSync {
   /** Documents this device edited but could not send yet (offline). */
   private dirty = new Set<string>();
   private listeners = new Set<(ns: string) => void>();
+  private userListeners = new Set<() => void>();
   private userId: string | null = null;
   /** Bumped whenever the active user or session changes; stale work is dropped. */
   private epoch = 0;
@@ -217,6 +218,7 @@ export class SettingsSync {
     this.cache = {};
     this.base.clear();
     this.loadCache();
+    this.notifyUser();
   }
 
   /** Sign-out: drop the active user's cache and in-flight sync state. */
@@ -243,6 +245,23 @@ export class SettingsSync {
     }
     this.legacy.clear();
     this.userId = null;
+    this.notifyUser();
+  }
+
+  /** Fired when the bound user/session changes, so scoped readers reload. */
+  onUserChange(listener: () => void): () => void {
+    this.userListeners.add(listener);
+    return () => this.userListeners.delete(listener);
+  }
+
+  private notifyUser(): void {
+    for (const listener of [...this.userListeners]) {
+      try {
+        listener();
+      } catch {
+        // One stale reader must not stop the rest from switching user.
+      }
+    }
   }
 
   private resetRuntime(): void {
@@ -473,6 +492,7 @@ export class SettingsSync {
     }
     this.persistCache();
     this.persistBase();
+    for (const item of legacy) this.notify(item.ns);
   }
 
   /** Queue a document write, coalesced per namespace. */
@@ -654,6 +674,26 @@ export const SETTINGS_BOOTSTRAP: LegacyNamespace[] = [
   {
     ns: "indicatorTemplates",
     legacyKey: "oc_indicator_templates",
-    ...jsonLegacy("oc_indicator_templates"),
+    readLegacy: (storage) => {
+      const user = settingsSync.currentUser();
+      const key = user == null ? "oc_indicator_templates" : `oc_indicator_templates:${user}`;
+      const raw = storage.getItem(key);
+      if (!raw) return undefined;
+      try {
+        return JSON.parse(raw) as unknown;
+      } catch {
+        return undefined;
+      }
+    },
+    writeLegacy: (storage, doc) => {
+      const user = settingsSync.currentUser();
+      const key = user == null ? "oc_indicator_templates" : `oc_indicator_templates:${user}`;
+      try {
+        if (doc == null) storage.removeItem(key);
+        else storage.setItem(key, JSON.stringify(doc));
+      } catch {
+        // A full store must not break the app.
+      }
+    },
   },
 ];

@@ -95,6 +95,12 @@ function normalize(presets: IndicatorPreset[], sets: IndicatorSet[]): IndicatorT
     cleanedPresets.push({ ...preset, ...(keepDefault ? { isDefault: true } : {}) });
     if (!keepDefault) delete cleanedPresets[cleanedPresets.length - 1]!.isDefault;
   }
+  // Every indicator with presets keeps exactly one marked default.
+  for (const preset of cleanedPresets) {
+    if (defaults.has(preset.indicator)) continue;
+    preset.isDefault = true;
+    defaults.add(preset.indicator);
+  }
   const seenSets = new Set<string>();
   const cleanedSets: IndicatorSet[] = [];
   for (const set of sets) {
@@ -149,6 +155,10 @@ function storageKey(): string {
 
 /** Read the persisted doc: local cache first, then the settings-sync cache. */
 export function readIndicatorTemplates(): IndicatorTemplatesDoc {
+  // The settings-sync cache can hold a fresher remote document than the
+  // scoped local copy; only fall back to local when sync has no entry.
+  const synced = settingsSync.cached(INDICATOR_TEMPLATES_NS)?.doc;
+  if (synced !== undefined) return parseIndicatorTemplates(synced);
   const local = safeStorage.getItem(storageKey());
   if (local != null) {
     try {
@@ -157,8 +167,7 @@ export function readIndicatorTemplates(): IndicatorTemplatesDoc {
       return emptyIndicatorTemplates();
     }
   }
-  const synced = settingsSync.cached(INDICATOR_TEMPLATES_NS)?.doc;
-  return synced === undefined ? emptyIndicatorTemplates() : parseIndicatorTemplates(synced);
+  return emptyIndicatorTemplates();
 }
 
 function writeIndicatorTemplates(doc: IndicatorTemplatesDoc): IndicatorTemplatesDoc {
@@ -176,6 +185,13 @@ export function applyPresetParams(
   current: Record<string, ParamValue>,
   preset: Record<string, ParamValue>,
 ): Record<string, ParamValue> {
+  if (findIndicator(type)?.id === "SDK_SCRIPT") {
+    const known: Record<string, ParamValue> = { ...current };
+    for (const [key, value] of Object.entries(preset)) {
+      if (Object.prototype.hasOwnProperty.call(current, key)) known[key] = value;
+    }
+    return known;
+  }
   const sanitized = sanitizeInstance({ type, params: { ...current, ...preset } });
   return sanitized ? sanitized.params : { ...current };
 }
@@ -319,9 +335,11 @@ export function useIndicatorTemplates(): IndicatorTemplatesDoc {
       if (cached !== undefined) safeStorage.setItem(storageKey(), JSON.stringify(cached));
       reload();
     });
+    const offUser = settingsSync.onUserChange(reload);
     window.addEventListener(INDICATOR_TEMPLATES_EVENT, reload);
     return () => {
       offSettings();
+      offUser();
       window.removeEventListener(INDICATOR_TEMPLATES_EVENT, reload);
     };
   }, []);
