@@ -2919,11 +2919,11 @@ building a second copy.** Order: after 61.5, before 61.6.
   on typing on the chart, and `Alt+W` adds the current symbol to the active watchlist; search never steals keys
   from the order fields. Tests: change symbol, add an indicator and open settings from the keyboard only; typing in the
   order field does not open the palette. — `feat(ui): one command line for symbols, commands and settings`
-- [ ] **61.13** Indicator templates and sets: named presets of inputs per indicator (one marked default), and a **set**
+- [x] **61.13** Indicator templates and sets: named presets of inputs per indicator (one marked default), and a **set**
   that adds several indicators at once; versioned storage next to the existing indicator state. Tests: a preset
   survives reload, keys that no longer exist are skipped while the rest apply, a set does not duplicate an indicator
   already on the chart. — `feat(ui): indicator templates and sets`
-- [ ] **61.14** Replay additions on the existing replay (no second module): a random start date with at least 50 bars
+- [x] **61.14** Replay additions on the existing replay (no second module): a random start date with at least 50 bars
   of context, custom speeds (0.1-100, saved), the position survives reload, a note that indicators show final values.
   Tests: a random start never falls into the first 50 bars, after reload the position is the same. —
   `feat(replay): random start, custom speeds, persisted position`
@@ -3694,7 +3694,7 @@ and 73.6. Each step greps current `main` first and does only what is missing.
   pending request with its diff; Confirm moves the applied pointer and removes the row; Reject leaves the pointer; a
   request already resolved answers 409 and the screen shows it; the check fails on a changed bundle and passes on a
   fresh one. Red test first. — `feat(ui): owner screen for agent script requests`
-- [ ] **73.11** Flaky tests are bugs: make them deterministic (planner's review of 73.10, 61.15 and 56.4a, 2026-12-26).
+- [x] **73.11** Flaky tests are bugs: make them deterministic (planner's review of 73.10, 61.15 and 56.4a, 2026-12-26).
   Five tests fail under parallel load and pass alone: `auth::a_trusted_proxy_locks_only_the_forwarded_client` (five
   failed logins stretch past a 60 s window), `backtest::tests::a_cancel_lands_inside_the_run_and_keeps_the_report`, and in
   the front end the `sdk-runtime` operation-versus-time budget test, the `lab-panel` table test and the `script-history`
