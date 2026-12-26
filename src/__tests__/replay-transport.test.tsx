@@ -134,9 +134,9 @@ describe("replay transport", () => {
     ).toBe(true);
     act(() => fireEvent.change(typed, { target: { value: "0.1" } }));
     act(() => fireEvent.click(getByLabelText("Apply replay speed")));
-    expect(useTradingStore.getState().replaySecondsPerBar).toBe(0.1);
-    expect(getByLabelText("Replay speed").textContent).toContain("10x");
-    expect(localStorage.getItem("oc_replay_speed")).toBe("0.1");
+    expect(useTradingStore.getState().replaySecondsPerBar).toBe(10);
+    expect(getByLabelText("Replay speed").textContent).toContain("0.1x");
+    expect(localStorage.getItem("oc_replay_speed")).toBe("10");
   });
 
   it("shows that replay indicators use final values", () => {

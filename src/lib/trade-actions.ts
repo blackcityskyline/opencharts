@@ -9,6 +9,8 @@
 
 import { toast } from "../services/toast.ts";
 import { api } from "../services/api.ts";
+import { useTradingStore } from "../services/store.tsx";
+import { useReplayPaperStore } from "../pages/trading/replay-paper.ts";
 import { closePosition, setProtection, type FetchLike } from "./position-actions.ts";
 import { tradingStore } from "./trading-store.ts";
 import { getTradeConfig, getTradeState } from "./trade-session.ts";
@@ -191,6 +193,30 @@ export async function confirmSend(): Promise<void> {
   pending = null;
   notify();
   if (!send) return;
+  if (useTradingStore.getState().isReplaying) {
+    const price = getTradeConfig()?.lastPrice;
+    const timeMs = useTradingStore.getState().replayCursorTimestamp ?? Date.now();
+    const accountId = useTradingStore.getState().activeAccountId ?? send.legs[0]?.account;
+    if (price != null && accountId) {
+      const result = useReplayPaperStore.getState().place(
+        {
+          accountId,
+          symbol: send.symbol,
+          side: send.intent.side === "long" ? "BUY" : "SELL",
+          type: send.intent.type === "limit" ? "LIMIT" : send.intent.type === "stop" ? "STOP" : "MARKET",
+          quantity: send.legs.find((leg) => !leg.error)?.lots ?? 0.01,
+          ...(send.intent.entry != null ? { price: send.intent.entry } : {}),
+          ...(send.intent.stop != null ? { stopPrice: send.intent.stop } : {}),
+          ...(send.intent.take != null ? { takeProfit: send.intent.take } : {}),
+        },
+        price,
+        timeMs,
+      );
+      if (result.ok) toast.success("Paper Order Filled", `${send.symbol} @ ${price}`);
+      else toast.error("Order Failed", result.error);
+    }
+    return;
+  }
   const results = await sendLegs(
     "",
     clientId(),

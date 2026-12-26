@@ -1,4 +1,5 @@
 import { getAdapter } from "../adapter/registry.ts";
+import { safeStorage } from "../lib/safe-storage.ts";
 import { uid } from "../lib/uid.ts";
 import { publish } from "./demo/bus.ts";
 
@@ -36,6 +37,18 @@ export type ReplaySessionPayload = {
   meta: { primarySymbol: string | null; sessionDate: string; tickCount: number };
 };
 
+/** UI multipliers: 0.1x .. 100x. */
+export const REPLAY_SPEED_MIN = 0.1;
+export const REPLAY_SPEED_MAX = 100;
+/** The same range stored as real seconds per bar. */
+const PACE_MIN = 1 / REPLAY_SPEED_MAX;
+const PACE_MAX = 1 / REPLAY_SPEED_MIN;
+
+export function clampReplaySpeed(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 1;
+  return Math.min(PACE_MAX, Math.max(PACE_MIN, value));
+}
+
 type SessionState = {
   id: string;
   status: "IDLE" | "PLAYING" | "PAUSED" | "STOPPED";
@@ -45,6 +58,41 @@ type SessionState = {
   symbol: string;
   accountId?: string;
 };
+
+const SESSION_KEY = "oc_replay_session";
+
+function validSaved(value: unknown): SessionState | null {
+  if (!value || typeof value !== "object") return null;
+  const row = value as Partial<SessionState>;
+  if (
+    typeof row.id !== "string" ||
+    (row.status !== "PLAYING" && row.status !== "PAUSED") ||
+    typeof row.sessionDate !== "string" ||
+    typeof row.symbol !== "string" ||
+    !Number.isFinite(row.speed) ||
+    (row.cursorTimestamp != null && !Number.isFinite(row.cursorTimestamp))
+  ) {
+    return null;
+  }
+  return {
+    id: row.id,
+    status: row.status,
+    speed: clampReplaySpeed(row.speed as number),
+    cursorTimestamp: row.cursorTimestamp ?? null,
+    sessionDate: row.sessionDate,
+    symbol: row.symbol,
+    ...(row.accountId ? { accountId: row.accountId } : {}),
+  };
+}
+
+function loadSavedSession(): SessionState | null {
+  return validSaved(safeStorage.getJSON<unknown>(SESSION_KEY, null));
+}
+
+function saveSession(): void {
+  if (session) safeStorage.setJSON(SESSION_KEY, session);
+  else safeStorage.removeItem(SESSION_KEY);
+}
 
 let session: SessionState | null = null;
 
@@ -89,6 +137,8 @@ export async function getSession(
   symbol: string = DEFAULT_SYMBOL,
   accountId?: string,
 ): Promise<ReplaySessionPayload> {
+  const restored = session ?? loadSavedSession();
+  if (restored && sameSession(restored, sessionDate, symbol, accountId)) session = restored;
   const adapter = getAdapter();
   const { startMs, endMs } = dayBounds(sessionDate);
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) {
@@ -169,7 +219,9 @@ export async function start(
   symbol: string = DEFAULT_SYMBOL,
   accountId?: string,
 ): Promise<{ speed: number; seed: null }> {
-  if (!Number.isFinite(speed) || speed <= 0) throw new Error("Invalid replay speed");
+  if (!Number.isFinite(speed) || speed < PACE_MIN || speed > PACE_MAX) {
+    throw new Error("Invalid replay speed");
+  }
   const payload = await getSession(sessionDate, symbol, accountId);
   const buffer = payload.tickBuffer;
   // Always leave at least one bar after the cursor; on a session with fewer
@@ -186,6 +238,7 @@ export async function start(
     symbol,
     accountId,
   };
+  saveSession();
   emit("started", { speed, ...(first != null ? { cursorTimestamp: first } : {}) });
   return { speed, seed: null };
 }
@@ -193,24 +246,32 @@ export async function start(
 export function pause(): void {
   if (!session) return;
   session.status = "PAUSED";
+  saveSession();
   emit("paused");
 }
 
 export function resume(): void {
   if (!session) return;
   session.status = "PLAYING";
+  saveSession();
   emit("resumed");
 }
 
 export function stop(): void {
   if (session) session.status = "STOPPED";
   session = null;
+  saveSession();
   emit("stopped");
 }
 
 export function setSpeed(speed: number): { speed: number } {
-  if (!Number.isFinite(speed) || speed <= 0) throw new Error("Invalid replay speed");
-  if (session) session.speed = speed;
+  if (!Number.isFinite(speed) || speed < PACE_MIN || speed > PACE_MAX) {
+    throw new Error("Invalid replay speed");
+  }
+  if (session) {
+    session.speed = speed;
+    saveSession();
+  }
   emit("speed", { speed });
   return { speed };
 }
@@ -218,19 +279,31 @@ export function setSpeed(speed: number): { speed: number } {
 export function seek(timestamp: string | number): { cursorTimestamp: string } {
   const ms = typeof timestamp === "number" ? timestamp : Date.parse(timestamp);
   if (!Number.isFinite(ms)) throw new Error("Invalid replay timestamp");
-  if (session) session.cursorTimestamp = ms;
+  if (session) {
+    session.cursorTimestamp = ms;
+    saveSession();
+  }
   emit("seek", { cursorTimestamp: ms });
   return { cursorTimestamp: new Date(ms).toISOString() };
 }
 
-/** Cursor persistence — in-memory only; a reload starts the session fresh. */
+/** Cursor persistence across reloads. */
 export function patchSession(patch: { sessionDate?: string; cursorTimestamp?: number }): void {
   if (!session) return;
   if (patch.cursorTimestamp != null) session.cursorTimestamp = patch.cursorTimestamp;
   if (patch.sessionDate) session.sessionDate = patch.sessionDate;
+  saveSession();
 }
 
-/** Test seam. */
+/** The live saved session, for restoring the store on app mount. */
+export function activeSession(): Omit<SessionState, "id"> | null {
+  const saved = session ?? loadSavedSession();
+  if (!saved) return null;
+  if (!session) session = saved;
+  return { ...saved };
+}
+
+/** Memory reset (a reload leaves the saved session in storage). */
 export function __resetReplay(): void {
   session = null;
 }

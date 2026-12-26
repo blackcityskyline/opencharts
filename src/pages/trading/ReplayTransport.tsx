@@ -22,15 +22,16 @@ import {
   intervalMenu,
   type TimeframeMeta,
 } from "./constants.ts";
+import { REPLAY_SPEED_MAX, REPLAY_SPEED_MIN } from "../../services/replay.ts";
 import { REPLAY_STEP_SECONDS } from "./replay-chart.ts";
 import { REPLAY_STARTING_BALANCE, useReplayPaperStore } from "./replay-paper.ts";
 import { seekReplay, startReplayOnDate, stepReplay } from "./replay-actions.ts";
 
 /** Playback pace in multiples of one step per real second. */
-const SPEED_MIN = 0.5;
-const SPEED_MAX = 100;
+const SPEED_MIN = REPLAY_SPEED_MIN;
+const SPEED_MAX = REPLAY_SPEED_MAX;
 /** Menu presets; a typed value between the min and max is accepted too. */
-const SPEED_PRESETS = [0.5, 1, 2, 5, 10, 25, 50, 100];
+const SPEED_PRESETS = [0.1, 0.5, 1, 2, 5, 10, 25, 50, 100];
 
 /** `0.5x` … `100x`, from the pace stored as real seconds per step. */
 function speedLabel(seconds: number): string {
@@ -250,6 +251,7 @@ export function ReplayTransport({ accountId }: { accountId: string }) {
     isReplaying,
     replayPaused,
     replaySecondsPerBar,
+    replaySessionDate,
     replayBarInterval,
     replayBarIntervalMs,
     replayCursorTimestamp,
@@ -273,7 +275,7 @@ export function ReplayTransport({ accountId }: { accountId: string }) {
     safeSession.getItem(storageKey),
   );
   const [dateOpen, setDateOpen] = useState(false);
-  const chosenDate = sessionDate ?? toLocalDateString();
+  const chosenDate = replaySessionDate ?? sessionDate ?? toLocalDateString();
 
   const handleDateChange = (date: string) => {
     setSessionDate(date);
@@ -441,6 +443,13 @@ export function ReplayTransport({ accountId }: { accountId: string }) {
         </span>
       )}
       {isReplaying && <EquitySpark points={equity} />}
+      <span
+        data-replay-indicator-note
+        title="Indicators are calculated on the full series; during replay they show final values"
+        className="text-[10px] text-muted-foreground"
+      >
+        Indicators show final values
+      </span>
     </div>
   );
 }

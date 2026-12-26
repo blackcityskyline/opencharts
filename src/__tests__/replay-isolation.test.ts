@@ -26,7 +26,7 @@ beforeEach(() => {
     equity: 10_000,
     accountCurrency: "USD",
   });
-  tradingStore.setState({
+  vi.spyOn(tradingStore, "getState").mockReturnValue({
     accounts: [
       { id: "paper", label: "Paper", platform: "paper", mode: "demo", groupName: "", tags: [], tradingEnabled: true },
     ],

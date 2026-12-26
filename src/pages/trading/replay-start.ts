@@ -38,12 +38,16 @@ export function replaySteps(elapsedMs: number, secondsPerBar: number): number {
   return Math.floor(elapsedMs / (secondsPerBar * 1000));
 }
 
-/** Uniform pick over the loaded bars, for "random bar". */
+/** Bars kept before a random replay start as chart context. */
+export const RANDOM_START_CONTEXT_BARS = 50;
+
+/** Uniform pick over bars that have at least 50 earlier bars of context. */
 export function randomBarTime(
   bars: ReadonlyArray<{ time: number }>,
   random: () => number = Math.random,
 ): number | null {
-  if (bars.length === 0) return null;
-  const index = Math.min(bars.length - 1, Math.floor(random() * bars.length));
-  return bars[index]?.time ?? null;
+  if (bars.length <= RANDOM_START_CONTEXT_BARS) return null;
+  const eligible = bars.slice(RANDOM_START_CONTEXT_BARS);
+  const index = Math.min(eligible.length - 1, Math.floor(random() * eligible.length));
+  return eligible[index]?.time ?? null;
 }

@@ -1,6 +1,7 @@
 import { useEffect, startTransition } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAuthStore, useTradingStore } from "../services/store.tsx";
+import * as replay from "../services/replay.ts";
 import { wsClient } from "../services/ws.ts";
 import { useSymbolInterest } from "../ocd/interest.ts";
 import { queryKeys } from "../services/queries.ts";
@@ -175,6 +176,21 @@ export function MarketDataBridge() {
   const updateAccountInStore = useTradingStore((s) => s.updateAccountInStore);
   const loadAccounts = useTradingStore((s) => s.loadAccounts);
   const queryClient = useQueryClient();
+
+  // Restore the persisted replay position before re-subscribing to ticks.
+  useEffect(() => {
+    const saved = replay.activeSession();
+    if (!saved) return;
+    const store = useTradingStore.getState();
+    if (store.activeAccountId && saved.accountId && saved.accountId !== store.activeAccountId) return;
+    store.setReplaySessionDate(saved.sessionDate);
+    store.setSelectedSymbol(saved.symbol);
+    store.onReplayStateChanged(saved.status === "PAUSED" ? "paused" : "started", {
+      speed: saved.speed,
+      ...(saved.cursorTimestamp != null ? { cursorTimestamp: saved.cursorTimestamp } : {}),
+    });
+    queryClient.invalidateQueries({ queryKey: ["candles"] });
+  }, [queryClient]);
 
   // Market-data: ticks, candles, replay.
   useEffect(() => {

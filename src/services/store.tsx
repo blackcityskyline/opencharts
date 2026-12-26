@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { api } from "./api.ts";
+import { clampReplaySpeed } from "./replay.ts";
 import { wsClient } from "./ws.ts";
 import type { Account, Order, Position, Symbol, User } from "./schemas.ts";
 import { safeStorage } from "../lib/safe-storage.ts";
@@ -379,6 +380,13 @@ interface TradingState {
 
 /** Replay interval survives reloads, like the chart interval per symbol. */
 const REPLAY_INTERVAL_KEY = "oc_replay_interval";
+const REPLAY_SPEED_KEY = "oc_replay_speed";
+
+function storedReplaySpeed(): number {
+  const raw = Number(userData.get(REPLAY_SPEED_KEY));
+  if (!Number.isFinite(raw) || raw <= 0) return 1;
+  return clampReplaySpeed(raw);
+}
 
 const STORED_REPLAY_INTERVAL: Timeframe = (() => {
   const raw = userData.get(REPLAY_INTERVAL_KEY);
@@ -404,7 +412,7 @@ export const useTradingStore = create<TradingState>((set, get) => ({
   replayVersion: 0,
   isReplaying: false,
   replayPaused: false,
-  replaySecondsPerBar: 1,
+  replaySecondsPerBar: storedReplaySpeed(),
   replayBarInterval: STORED_REPLAY_INTERVAL,
   replayBarIntervalMs: replayBarIntervalMsFor(STORED_REPLAY_INTERVAL),
   replayCursorTimestamp: null,
@@ -574,7 +582,11 @@ export const useTradingStore = create<TradingState>((set, get) => ({
   setPositions: (positions) => set({ positions }),
   setOrders: (orders) => set({ orders }),
   setReplaySessionDate: (date) => set({ replaySessionDate: date }),
-  setReplaySecondsPerBar: (seconds) => set({ replaySecondsPerBar: seconds }),
+  setReplaySecondsPerBar: (seconds) => {
+    const next = clampReplaySpeed(seconds);
+    userData.set(REPLAY_SPEED_KEY, String(next));
+    set({ replaySecondsPerBar: next });
+  },
   setReplayFollowChart: (follow) => set({ replayFollowChart: follow }),
   setReplayBuffer: (start, end) => set({ replayBufferStart: start, replayBufferEnd: end }),
   setReplayBarInterval: (tf) => {
@@ -621,7 +633,7 @@ function nextReplayState(
     replayVersion: state.replayVersion + 1,
     isReplaying: !isStopped,
     replayPaused: replayPausedAfter(action, state.replayPaused),
-    replaySecondsPerBar: isStopped ? 1 : (opts?.speed ?? state.replaySecondsPerBar),
+    replaySecondsPerBar: clampReplaySpeed(opts?.speed ?? state.replaySecondsPerBar),
     replayCursorTimestamp: isStopped
       ? null
       : (opts?.cursorTimestamp ?? state.replayCursorTimestamp),
