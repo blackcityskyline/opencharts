@@ -9,6 +9,7 @@ pub mod bybit;
 pub mod calendar;
 pub mod costs;
 pub mod ctrader;
+pub mod experiments;
 pub mod gateway;
 pub mod indicators;
 pub mod journal;

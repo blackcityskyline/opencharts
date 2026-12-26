@@ -3,9 +3,7 @@
 use crate::{net::Route, source::SourceId};
 
 pub use oc_core::venue::decimals;
-pub(crate) use oc_core::venue::{
-    crypto_instrument, crypto_symbols, kline, label, number, VenueFuture,
-};
+pub(crate) use oc_core::venue::{label, VenueFuture};
 
 /// One venue's REST client/source: base URL, proxy route and shared GET.
 #[derive(Clone)]
