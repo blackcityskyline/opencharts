@@ -130,7 +130,7 @@ flowchart LR
 ### Current server tree after 67.4 and 67.5
 
 ```text
-server/crates/oc-core/src/          pure modules, 38 files, 16 880 lines
+server/crates/oc-core/src/          pure modules, 38 files, 16 877 lines
   agent.rs alerts.rs backtest.rs binance.rs broker.rs bybit.rs calendar.rs candles.rs
   costs.rs ctrader.rs experiments.rs gateway.rs indicators.rs journal.rs journal_export.rs
   journal_import.rs journal_settings.rs journal_stats.rs journal_view.rs lab.rs lib.rs
@@ -149,7 +149,7 @@ server/crates/ocd/src/             wiring modules, 67 files, 50 065 lines
   ui_bridge.rs users.rs venue.rs webpush.rs wiring.rs ws.rs
 ```
 
-At the end of 67.5 the Rust server source split is **16 880 / 66 945 lines = 25.21%** in `oc-core`
+At the end of 67.5 the Rust server source split is **16 877 / 66 942 lines = 25.21%** in `oc-core`
 (18.26%, 12 171 / 66 656, before the section 67 moves). `ALLOWED_DEPS` is unchanged
 (`serde`, `serde_json`, `chrono`, `chrono-tz`); `cargo build -p oc-core --target
 wasm32-unknown-unknown` succeeds; the OpenAPI golden snapshot and fixtures are unchanged. `ocd` keeps
