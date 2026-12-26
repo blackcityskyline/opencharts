@@ -1,0 +1,4 @@
+{
+  "source": "import type { Missing } from \"./missing\";\nimport { type Gone, keep } from \"./keep\";\nconst used: number = keep;\n",
+  "output": "\nimport { keep } from \"./keep\";\nconst used = keep;\n"
+}

@@ -1,0 +1,4 @@
+{
+  "source": "const x = { a: 1 };\nfunction add(a, b) { return a + b; }\n",
+  "output": "const x = { a: 1 };\nfunction add(a, b) { return a + b; }\n"
+}

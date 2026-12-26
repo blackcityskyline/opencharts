@@ -1,0 +1,4 @@
+{
+  "source": "enum Color { Red, Green = 5, Blue = \"b\" }\nconst chosen: Color = Color.Green;\n",
+  "output": "const Color = { Red: 0, Green: 5, Blue: \"b\" };\nconst chosen = Color.Green;\n"
+}

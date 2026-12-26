@@ -1,0 +1,4 @@
+{
+  "source": "type Shape = { width: number };\nconst box = { width: 3 } satisfies Shape;\nconst cast = box as Shape;\n",
+  "output": "\nconst box = { width: 3 } ;\nconst cast = box ;\n"
+}

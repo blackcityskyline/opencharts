@@ -1,6 +1,18 @@
+// @ts-expect-error node builtins are untyped in the app tsconfig
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+// @ts-expect-error node builtins are untyped in the app tsconfig
+import { tmpdir } from "node:os";
+// @ts-expect-error node builtins are untyped in the app tsconfig
+import { join } from "node:path";
+// @ts-expect-error node builtins are untyped in the app tsconfig
+import { runInThisContext } from "node:vm";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
+import indicatorHost from "../../server/assets/indicator-host.js?raw";
 import { Runner, loadScript } from "../sdk/runtime.ts";
-import { stripTypeScript } from "../sdk/typescript.ts";
+import { runStrategy } from "../sdk/strategy/run.ts";
+import type { StrategyRunConfig } from "../sdk/strategy/types.ts";
+import { checkTypeScript, stripTypeScript } from "../sdk/typescript.ts";
 
 const CANDLE = { time: 1_700_000_000, open: 1.1, high: 1.101, low: 1.099, close: 1.1, volume: 1 };
 
@@ -23,7 +35,8 @@ describe("56.5b TypeScript authoring", () => {
     expect(out).toContain("const Color =");
     expect(out).toContain("function id(value) { return value; }");
     expect(out).toContain("const result = id(42);");
-    const execute = new Function(`${out}; return { Color, result, checked, cast };`) as () => {
+    const executable = out.replace(/^\s*import\b[^\n]*$/gm, "const keep = 7;");
+    const execute = new Function(`${executable}; return { Color, result, checked, cast };`) as () => {
       Color: Record<string, unknown>;
       result: number;
       checked: unknown;
@@ -42,6 +55,154 @@ describe("56.5b TypeScript authoring", () => {
 
   it("refuses decorators with a clear message", () => {
     expect(() => stripTypeScript("@sealed\nclass Box {}")).toThrow(/decorators are not supported/i);
+  });
+
+  it("matches the committed golden stripping fixtures in both hosts", () => {
+    const root = globalThis as unknown as { process: { cwd(): string } };
+    const scope = globalThis as unknown as {
+      __indicatorHost?: { strip(source: string): string };
+    };
+    if (!scope.__indicatorHost) runInThisContext(indicatorHost);
+    const host = scope.__indicatorHost;
+    expect(host).toBeDefined();
+    const names = ["enums", "generics", "type-only-imports", "satisfies", "plain-js", "decorators"];
+    for (const name of names) {
+      const fixture = JSON.parse(
+        readFileSync(
+          join(root.process.cwd(), "src/sdk/__golden__/ts-strip", `${name}.json`),
+          "utf8",
+        ),
+      ) as { source: string; output?: string; error?: string };
+      if (fixture.error) {
+        expect(() => stripTypeScript(fixture.source)).toThrow(fixture.error);
+        let serverError = "";
+        try {
+          host!.strip(fixture.source);
+        } catch (error) {
+          serverError = error instanceof Error ? error.message : String(error);
+        }
+        expect(serverError).toContain(fixture.error);
+        continue;
+      }
+      const browser = stripTypeScript(fixture.source);
+      expect(browser).toBe(fixture.output);
+      expect(host!.strip(fixture.source)).toBe(browser);
+    }
+  });
+
+  it("returns type diagnostics without blocking a run", () => {
+    const source = [
+      "indicator({",
+      '  id: "checked",',
+      '  name: "Checked",',
+      "  plots: { line: {} },",
+      "  bar(c) {",
+      '    const bad: number = "not a number";',
+      "    c.plot(\"line\", c.noSuchField);",
+      "  },",
+      "});",
+    ].join("\n");
+    const diagnostics = checkTypeScript(source);
+    expect(diagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ message: expect.stringMatching(/not assignable/) }),
+        expect.objectContaining({ message: expect.stringContaining("no such field 'noSuchField'") }),
+      ]),
+    );
+    const result = new Runner(loadScript(source)).run([CANDLE]);
+    expect(result.ok).toBe(true);
+  });
+
+  it("maps strategy runtime errors back to the original TypeScript line", () => {
+    const source = [
+      "strategy({",
+      '  id: "ts.strategy",',
+      '  name: "TS strategy",',
+      "  onStep(c: any, step: any) {",
+      "    const wrong: number = 1;",
+      '    throw new Error("boom");',
+      "  },",
+      "});",
+    ].join("\n");
+    const config: StrategyRunConfig = {
+      symbol: "EURUSD",
+      stepSeconds: 60,
+      steps: [CANDLE],
+      spec: {
+        tickSize: 0.0001,
+        tickValue: 10,
+        lotStep: 0.01,
+        minLot: 0.01,
+        maxLot: 100,
+        contractSize: 100_000,
+        base: "EUR",
+        quote: "USD",
+        accountCurrency: "USD",
+      },
+      account: {
+        equity: 10_000,
+        balance: 10_000,
+        marginUsed: 0,
+        positions: [],
+        orders: [],
+        dayResult: 0,
+      },
+    };
+    const report = runStrategy(source, config);
+    expect(report.ok).toBe(false);
+    expect(report.error?.kind).toBe("runtime");
+    expect(report.error?.line).toBe(6);
+  });
+
+  it("compiles every complete documentation example against sdk.d.ts", () => {
+    const root = globalThis as unknown as { process: { cwd(): string } };
+    const repo = root.process.cwd();
+    const dts = join(repo, "src/sdk/sdk.d.ts");
+    const contents = readFileSync(dts, "utf8");
+    expect(contents).toContain("SDK API v1");
+    const docs = ["docs/INDICATOR_SDK.md", "docs/STRATEGY_SDK.md"];
+    const snippets: Array<{ file: string; code: string }> = [];
+    for (const file of docs) {
+      const text = readFileSync(join(repo, file), "utf8");
+      for (const match of text.matchAll(/```(?:js|ts)\n([\s\S]*?)```/g)) {
+        const code = match[1] ?? "";
+        if (/\b(indicator|strategy)\s*\(/.test(code)) snippets.push({ file, code });
+      }
+    }
+    expect(snippets.length).toBeGreaterThanOrEqual(2);
+    const dir = mkdtempSync(join(tmpdir(), "oc-sdk-dts-"));
+    try {
+      writeFileSync(join(dir, "sdk.d.ts"), contents);
+      const files: string[] = [join(dir, "sdk.d.ts")];
+      snippets.forEach((snippet, index) => {
+        const path = join(dir, `example-${index}.ts`);
+        writeFileSync(path, `/// <reference path="./sdk.d.ts" />\n${snippet.code}`);
+        files.push(path);
+      });
+      const program = ts.createProgram(files, {
+        target: ts.ScriptTarget.ES2022,
+        module: ts.ModuleKind.ESNext,
+        moduleResolution: ts.ModuleResolutionKind.Bundler,
+        strict: true,
+        noEmit: true,
+        skipLibCheck: true,
+        types: [],
+      });
+      const diagnostics = ts
+        .getPreEmitDiagnostics(program)
+        .filter((diagnostic) => diagnostic.file?.fileName.startsWith(dir));
+      const rendered = diagnostics.map((diagnostic) => {
+        const where = diagnostic.file && diagnostic.start !== undefined
+          ? diagnostic.file.getLineAndCharacterOfPosition(diagnostic.start)
+          : null;
+        return `${diagnostic.file?.fileName ?? ""}:${where ? where.line + 1 : 0}:${
+          where ? where.character + 1 : 0
+        } ${ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")}`;
+      });
+      expect(rendered).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("runs a script with a type error and maps runtime errors to original lines", () => {

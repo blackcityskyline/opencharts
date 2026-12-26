@@ -1,0 +1,4 @@
+{
+  "source": "@sealed\nclass Box {}\n",
+  "error": "decorators are not supported in scripts"
+}

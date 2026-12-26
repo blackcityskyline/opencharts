@@ -1,0 +1,4 @@
+{
+  "source": "function id<T>(value: T): T { return value; }\nconst result: number = id<number>(42);\n",
+  "output": "function id(value) { return value; }\nconst result = id(42);\n"
+}
