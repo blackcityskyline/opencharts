@@ -101,7 +101,7 @@ describe("56.5b TypeScript authoring", () => {
     expect(checkTypeScript(falsePositive)).toEqual([]);
   });
 
-  it("ignores a locally shadowed c and regex literals in script_check", () => {
+  it("ignores a locally shadowed c in script_check", () => {
     const source = [
       "indicator({",
       '  id: "checked.shadow",',
@@ -111,8 +111,21 @@ describe("56.5b TypeScript authoring", () => {
       "      const c = { noSuch: 1 };",
       "      return c.noSuch;",
       "    }",
+      "    ctx.log(helper());",
+      "  },",
+      "});",
+    ].join("\n");
+    expect(checkTypeScript(source)).toEqual([]);
+  });
+
+  it("ignores regex literals in script_check", () => {
+    const source = [
+      "indicator({",
+      '  id: "checked.regex",',
+      '  name: "Checked regex",',
+      "  bar(c) {",
       "    const pattern = /c.noSuchField/;",
-      "    ctx.log(helper(), pattern.source);",
+      "    c.log(pattern.source);",
       "  },",
       "});",
     ].join("\n");

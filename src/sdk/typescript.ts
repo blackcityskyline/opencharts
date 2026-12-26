@@ -83,6 +83,32 @@ function maskNonCode(source: string, blankStrings: boolean): string {
       if (blankStrings) blank(start, index);
       continue;
     }
+    if (blankStrings && ch === "/") {
+      let previous = index - 1;
+      while (previous >= 0 && /\s/.test(source[previous]!)) previous -= 1;
+      const prev = previous >= 0 ? source[previous]! : "";
+      if (prev === "" || "=(:,![&|?{};+-*~^%<>".includes(prev)) {
+        const start = index;
+        let inClass = false;
+        index += 1;
+        while (index < source.length) {
+          const current = source[index]!;
+          if (current === "\\") {
+            index += 2;
+            continue;
+          }
+          if (current === "[") inClass = true;
+          else if (current === "]") inClass = false;
+          else if (current === "/" && !inClass) {
+            index += 1;
+            break;
+          } else if (current === "\n") break;
+          index += 1;
+        }
+        blank(start, index);
+        continue;
+      }
+    }
     index += 1;
   }
   return out.join("");
@@ -138,6 +164,41 @@ function lineCol(source: string, index: number): { line: number; column: number 
   return { line, column: index - last };
 }
 
+function inputKeys(code: string): string[] {
+  const keys: string[] = [];
+  const match = /\binputs\s*:\s*\{/.exec(code);
+  if (!match) return keys;
+  let index = match.index + match[0].length;
+  let depth = 1;
+  let current = "";
+  const flush = () => {
+    const key = /^(?:readonly\s+)?([A-Za-z_$][\w$]*)\s*[?:]/.exec(current.trim());
+    if (key?.[1] && !keys.includes(key[1])) keys.push(key[1]);
+    current = "";
+  };
+  for (; index < code.length; index += 1) {
+    const ch = code[index]!;
+    if (ch === "{" || ch === "(" || ch === "[") {
+      depth += 1;
+      current += ch;
+      continue;
+    }
+    if (ch === "}" || ch === ")" || ch === "]") {
+      depth -= 1;
+      if (depth === 0) break;
+      current += ch;
+      continue;
+    }
+    if (ch === "," && depth === 1) {
+      flush();
+      continue;
+    }
+    current += ch;
+  }
+  flush();
+  return keys;
+}
+
 /** A lightweight, syntax-only check used by MCP `script_check` (never a run gate). */
 export function checkTypeScript(source: string): TypeDiagnostic[] {
   const diagnostics: TypeDiagnostic[] = [];
@@ -157,21 +218,48 @@ export function checkTypeScript(source: string): TypeDiagnostic[] {
   const text = maskNonCode(source, false);
   const isStrategy = /\bstrategy\s*\(/.test(code);
   const allowed = isStrategy ? STRATEGY_FIELDS : INDICATOR_FIELDS;
+  const localContext = /\b(?:const|let|var|function|class)\s+c\b/.test(code);
+  const declaredInputs = inputKeys(code);
   let match: RegExpExecArray | null;
-  const ctx = /(?<![\w$.])c\.([A-Za-z_$][\w$]*)\b/g;
-  while ((match = ctx.exec(code))) {
-    const field = match[1]!;
-    if (!allowed.has(field)) {
-      const { line, column } = lineCol(source, match.index);
-      diagnostics.push({ line, column, message: `no such field '${field}' on context c` });
+  if (!localContext) {
+    const ctx = /(?<![\w$.])c\.([A-Za-z_$][\w$]*)\b/g;
+    while ((match = ctx.exec(code))) {
+      const field = match[1]!;
+      if (!allowed.has(field)) {
+        const { line, column } = lineCol(source, match.index);
+        diagnostics.push({ line, column, message: `no such field '${field}' on context c` });
+      }
     }
-  }
-  const ta = /(?<![\w$.])c\.ta\.([A-Za-z_$][\w$]*)\b/g;
-  while ((match = ta.exec(code))) {
-    const field = match[1]!;
-    if (!TA_FIELDS.has(field)) {
+    const ta = /(?<![\w$.])c\.ta\.([A-Za-z_$][\w$]*)\b/g;
+    while ((match = ta.exec(code))) {
+      const field = match[1]!;
+      if (!TA_FIELDS.has(field)) {
+        const { line, column } = lineCol(source, match.index);
+        diagnostics.push({ line, column, message: `no such field '${field}' on c.ta` });
+      }
+    }
+    const inputs = /(?<![\w$.])c\.inputs\.([A-Za-z_$][\w$]*)\b/g;
+    while ((match = inputs.exec(code))) {
+      const field = match[1]!;
+      if (!declaredInputs.includes(field)) {
+        const { line, column } = lineCol(source, match.index);
+        diagnostics.push({
+          line,
+          column,
+          message: `no such field '${field}' on c.inputs`,
+        });
+      }
+    }
+    const plotArg =
+      /\bc\.plot\s*\(\s*(?:`[^`]*`|"[^"]*"|'[^']*')[^,]*,\s*("[^"]*"|'[^']*'|`[^`]*`)/g;
+    while ((match = plotArg.exec(text))) {
+      if (code[match.index] === " ") continue;
       const { line, column } = lineCol(source, match.index);
-      diagnostics.push({ line, column, message: `no such field '${field}' on c.ta` });
+      diagnostics.push({
+        line,
+        column,
+        message: "Type 'string' is not assignable to type 'number'",
+      });
     }
   }
   const typed =
