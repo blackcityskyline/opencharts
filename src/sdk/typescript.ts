@@ -24,7 +24,7 @@ export function scriptErrorLocation(
     const generatedLine = Number(stackMatch[1]);
     const column = Number(stackMatch[2]);
     if (!Number.isFinite(generatedLine) || !Number.isFinite(column)) return null;
-    // `new Function` wraps the body in two header lines.
+    // The function wrapper adds two header lines.
     return { line: Math.max(1, generatedLine - 2), column };
   }
   // Sucrase / V8 syntax errors carry `(line:column)` in the message.
@@ -177,6 +177,7 @@ export function checkTypeScript(source: string): TypeDiagnostic[] {
   const typed =
     /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*:\s*(number|string|boolean)\s*=\s*("[^"]*"|'[^']*'|`[^`]*`|true|false|-?\d+(?:\.\d+)?)/g;
   while ((match = typed.exec(text))) {
+    if (code[match.index] === " ") continue;
     const declared = match[2]!;
     const literal = match[3]!;
     const actual =

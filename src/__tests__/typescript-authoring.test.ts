@@ -37,13 +37,14 @@ describe("56.5b TypeScript authoring", () => {
     expect(out).toContain("function id(value) { return value; }");
     expect(out).toContain("const result = id(42);");
     const executable = out.replace(/^\s*import\b[^\n]*$/gm, "const keep = 7;");
-    const execute = new Function(`${executable}; return { Color, result, checked, cast };`) as () => {
+    const values = runInThisContext(
+      `(function () { ${executable}; return { Color, result, checked, cast }; })()`,
+    ) as {
       Color: Record<string, unknown>;
       result: number;
       checked: unknown;
       cast: unknown;
     };
-    const values = execute();
     expect(values.Color).toMatchObject({ Red: 0, Green: 5, Blue: "b" });
     expect((values.Color as unknown as Record<number, unknown>)[5]).toBe("Green");
     expect(values.result).toBe(42);
@@ -58,7 +59,10 @@ describe("56.5b TypeScript authoring", () => {
     ].join("\n");
     expect(stripTypeScript(source)).toBe(source);
     const refs = stripTypeScript("enum E { A = 1, B = A + 1 }\nreturn E;");
-    const value = new Function(refs)() as Record<string, number | string>;
+    const value = runInThisContext(`(function () { ${refs} })()`) as Record<
+      string,
+      number | string
+    >;
     expect(value.A).toBe(1);
     expect(value.B).toBe(2);
     expect(value[1]).toBe("A");
@@ -86,6 +90,7 @@ describe("56.5b TypeScript authoring", () => {
       '  name: "Checked comments",',
       "  bar(c) {",
       '    c.log("c.noSuchField");',
+      '    c.log("const x: number = \\"a\\"");',
       "    // c.noSuchField",
       "    /* c.noSuchField */",
       "    const text = `c.noSuchField`;",

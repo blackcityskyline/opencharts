@@ -28,6 +28,8 @@ export interface ChartPreferences {
   // ── Appearance (Chart Settings dialog) ──
   /** Theme id from `CHART_THEMES`; empty = follow the app's light/dark mode. */
   themeId: string;
+  /** Optional chart style; compare overlay is disabled for `renko`. */
+  chartType?: string;
   /** Hex override for up candles; empty string = theme default. */
   candleUpColor: string;
   /** Hex override for down candles; empty string = theme default. */

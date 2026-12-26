@@ -1684,7 +1684,7 @@ export function ChartPanel({
     if (
       !compareSymbol ||
       compareSymbol === selectedSymbol ||
-      !compareSymbolSupported("candlestick") ||
+      !compareSymbolSupported(chartPrefs.chartType) ||
       chartData.length === 0
     ) {
       return;
@@ -1749,7 +1749,7 @@ export function ChartPanel({
       }
       candleSeries.applyOptions({ visible: true });
     };
-  }, [compareSymbol, compareBars, chartData, selectedSymbol, chartEpoch]);
+  }, [compareSymbol, compareBars, chartData, selectedSymbol, chartPrefs.chartType, chartEpoch]);
 
   // The random-bar button lives in the replay HUD, which has no candles; the
   // request counter reaches the chart, which does.
