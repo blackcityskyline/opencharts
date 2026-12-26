@@ -242,7 +242,7 @@ export function SourceDialog({
 }) {
   const plugin = findIndicator(instance.type);
   const isScript = instance.type === SDK_SCRIPT_ID;
-  const [scriptId, setScriptId] = useState(
+  const [scriptId] = useState(
     isScript ? instance.uid : plugin ? builtinScriptId(plugin.id) : instance.uid,
   );
   const [text, setText] = useState(() => {
