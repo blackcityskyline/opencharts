@@ -106,7 +106,9 @@ pub fn drawing_symbol(key: &str) -> Option<String> {
 
 /// One bad drawing must not disable the alerts of its siblings: parse the
 /// list, then each item, returning the skipped ids with their parse errors.
-pub fn parse_drawings(value: &str) -> Option<(Vec<DrawingLine>, Vec<(String, String)>)> {
+pub type ParsedDrawings = (Vec<DrawingLine>, Vec<(String, String)>);
+
+pub fn parse_drawings(value: &str) -> Option<ParsedDrawings> {
     let items: Vec<serde_json::Value> = serde_json::from_str(value).ok()?;
     let mut drawings = Vec::with_capacity(items.len());
     let mut skipped = Vec::new();
