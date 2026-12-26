@@ -3704,3 +3704,13 @@ and 73.6. Each step greps current `main` first and does only what is missing.
   a sleep, a step budget instead of wall seconds), then fix. Raising a timeout is not a fix and is not allowed. Run each
   fixed test 200 times in a row and the whole suite three times in parallel; record the counts in the report. Red test
   first. — `fix(test): deterministic time in flaky tests`
+- [ ] **73.12** The shrink ratchet must be green on `main` (planner's review of the block 61.16, 61.17, 61.12, 56.5b,
+  2026-12-26). The agent's report says `npm run check:shrink` shows repo-wide over-budget clone and knip counters, and it
+  was left out of the gate as "not part of the step". CI runs it as a hard step, so a red ratchet is a red `main`, and
+  the next feature step inherits the failure. Run `npm run check:shrink` on a clean checkout of `main`, record every
+  counter against its ceiling in the report (jscpd production and all clones, knip issue files, unused files, exports,
+  types, unlisted, duplicate, cargo machete). For each counter over its ceiling, find which commit pushed it over
+  (`git log` on the counter's files) and remove the cause: a new clone is merged into the existing code, an unused
+  export or file is deleted or used. Raising a ceiling is not a fix and is not allowed; a ceiling may only go down.
+  Add `check:shrink` to the gate list of the report from now on. Tests: the check passes on `main` after the fix; the
+  counters before and after are in the report. — `fix(quality): bring the shrink ratchet back under its ceilings`
