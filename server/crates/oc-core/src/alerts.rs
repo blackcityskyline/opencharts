@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Seconds before the same drawing may fire again (same as the browser).
 pub const REFIRE_COOLDOWN_SEC: i64 = 30;
@@ -79,4 +79,47 @@ pub fn detect_crossings<'a>(
         fired.push(drawing);
     }
     fired
+}
+
+/// Prefix of the kv entry that stores one symbol's drawings.
+pub const DRAWING_PREFIX: &str = "oc_drawings_";
+
+/// One fired alert, as `/api/alerts/events` and `/ws` report it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AlertEvent {
+    pub id: i64,
+    pub symbol: String,
+    pub kind: String,
+    pub price: f64,
+    pub ts: i64,
+    pub message: String,
+}
+
+/// Keyboard-to-instrument: `oc_drawings_EURUSD` → `EURUSD`.
+pub fn drawing_symbol(key: &str) -> Option<String> {
+    key.strip_prefix(DRAWING_PREFIX)
+        .map(str::trim)
+        .filter(|symbol| !symbol.is_empty())
+        .map(str::to_owned)
+}
+
+/// One bad drawing must not disable the alerts of its siblings: parse the
+/// list, then each item, returning the skipped ids with their parse errors.
+pub fn parse_drawings(value: &str) -> Option<(Vec<DrawingLine>, Vec<(String, String)>)> {
+    let items: Vec<serde_json::Value> = serde_json::from_str(value).ok()?;
+    let mut drawings = Vec::with_capacity(items.len());
+    let mut skipped = Vec::new();
+    for item in items {
+        let id = item
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("<no id>")
+            .to_owned();
+        match serde_json::from_value::<DrawingLine>(item) {
+            Ok(drawing) => drawings.push(drawing),
+            Err(error) => skipped.push((id, error.to_string())),
+        }
+    }
+    Some((drawings, skipped))
 }

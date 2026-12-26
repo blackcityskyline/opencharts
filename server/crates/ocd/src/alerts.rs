@@ -15,28 +15,18 @@ use axum::{
     extract::{Query, State},
     Extension, Json,
 };
-use oc_core::alerts::{detect_crossings, line_price_at, DrawingLine};
-use serde::{Deserialize, Serialize};
+pub use oc_core::alerts::AlertEvent;
+use oc_core::alerts::{
+    detect_crossings, drawing_symbol, line_price_at, parse_drawings as parse_drawings_core,
+    DrawingLine,
+};
+use serde::Deserialize;
 
 use crate::{
     auth::ApiError,
     notifier::{self, Notification, Notifier},
     now_seconds, AppState, ServerEvent,
 };
-
-const DRAWING_PREFIX: &str = "oc_drawings_";
-
-/// One fired alert, as `/api/alerts/events` and `/ws` report it.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct AlertEvent {
-    pub id: i64,
-    pub symbol: String,
-    pub kind: String,
-    pub price: f64,
-    pub ts: i64,
-    pub message: String,
-}
 
 #[derive(Debug, Deserialize)]
 pub struct EventsQuery {
@@ -364,29 +354,11 @@ impl Engine {
     }
 }
 
-/// Keyboard-to-instrument: `oc_drawings_EURUSD` → `EURUSD`.
-fn drawing_symbol(key: &str) -> Option<String> {
-    key.strip_prefix(DRAWING_PREFIX)
-        .map(str::trim)
-        .filter(|symbol| !symbol.is_empty())
-        .map(str::to_owned)
-}
-
-/// One bad drawing must not disable the alerts of its siblings: parse the
-/// list, then each item, and skip the broken one with its id in the log.
+/// Parse one symbol's drawings, logging skipped ids; pure parsing lives in oc-core.
 fn parse_drawings(value: &str) -> Option<Vec<DrawingLine>> {
-    let items: Vec<serde_json::Value> = serde_json::from_str(value).ok()?;
-    let mut drawings = Vec::with_capacity(items.len());
-    for item in items {
-        let id = item
-            .get("id")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("<no id>")
-            .to_owned();
-        match serde_json::from_value::<DrawingLine>(item) {
-            Ok(drawing) => drawings.push(drawing),
-            Err(error) => tracing::warn!(%error, drawing = %id, "drawing ignored"),
-        }
+    let (drawings, skipped) = parse_drawings_core(value)?;
+    for (id, error) in skipped {
+        tracing::warn!(drawing = %id, "drawing ignored: {error}");
     }
     Some(drawings)
 }
