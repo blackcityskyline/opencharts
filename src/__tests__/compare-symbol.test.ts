@@ -30,6 +30,14 @@ describe("61.17 compare symbol overlay", () => {
     expect(normalizeFromFirstVisible(base, 2).map((point) => point.percent)).toEqual([0, 10]);
   });
 
+  it("aligns a sparse compare symbol to the base first visible bar", () => {
+    const base = [bar(2, 100), bar(3, 110), bar(4, 121)];
+    const other = [bar(1, 50), bar(4, 60)];
+    const result = compareSymbolPercent(base, other, 2);
+    expect(result.compare[0]).toEqual({ time: 2, percent: 0 });
+    expect(result.compare.at(-1)).toEqual({ time: 4, percent: 20 });
+  });
+
   it("handles a zero reference close without NaN", () => {
     expect(normalizeFromFirstVisible([bar(1, 0), bar(2, 5)], 1)).toEqual([
       { time: 1, percent: 0 },

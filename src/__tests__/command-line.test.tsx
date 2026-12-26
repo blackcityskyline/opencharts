@@ -112,6 +112,20 @@ describe("61.12 command line search", () => {
     expect(input.value).toBe("e");
   });
 
+  it("Ctrl+K also stays out of order fields", () => {
+    render(
+      <>
+        <CommandPalette />
+        <input aria-label="Order quantity" data-order-form />
+      </>,
+    );
+    fireEvent.keyDown(screen.getByLabelText("Order quantity"), {
+      key: "k",
+      ctrlKey: true,
+    });
+    expect(screen.queryByLabelText("Command")).toBeNull();
+  });
+
   it("Alt+W adds the current symbol to the active watchlist", async () => {
     safeStorage.removeItem(WATCHLIST_KEY);
     render(<CommandHost />);

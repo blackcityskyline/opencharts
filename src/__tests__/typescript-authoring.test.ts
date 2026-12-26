@@ -9,6 +9,7 @@ import { runInThisContext } from "node:vm";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import indicatorHost from "../../server/assets/indicator-host.js?raw";
+import * as sdkRuntime from "../sdk/runtime.ts";
 import { Runner, loadScript } from "../sdk/runtime.ts";
 import { runStrategy } from "../sdk/strategy/run.ts";
 import type { StrategyRunConfig } from "../sdk/strategy/types.ts";
@@ -46,6 +47,52 @@ describe("56.5b TypeScript authoring", () => {
     expect(values.Color).toMatchObject({ Red: 0, Green: 5, Blue: "b" });
     expect(values.result).toBe(42);
     expect(values.checked).toBe(values.cast);
+  });
+
+  it("does not touch enum-like text in strings or comments", () => {
+    const source = [
+      'const text = "enum Mode { Live }";',
+      "// enum Comment { Hidden }",
+      "const marker = 1;",
+    ].join("\n");
+    expect(stripTypeScript(source)).toBe(source);
+    const refs = stripTypeScript("enum E { A = 1, B = A + 1 }\nreturn E;");
+    const value = new Function(refs)() as Record<string, number | string>;
+    expect(value.A).toBe(1);
+    expect(value.B).toBe(2);
+    expect(value[1]).toBe("A");
+  });
+
+  it("exposes the SDK API version in both runtime and declaration", () => {
+    expect((sdkRuntime as unknown as Record<string, unknown>).SDK_API_VERSION).toBe("1");
+  });
+
+  it("checks valid strategy fields and ignores comments and strings", () => {
+    const validStrategy = [
+      "strategy({",
+      '  id: "checked.strategy",',
+      '  name: "Checked strategy",',
+      "  onStep(c) {",
+      '    c.plot("v", 1);',
+      '    c.mark({ shape: "circle", position: "aboveBar" });',
+      "  },",
+      "});",
+    ].join("\n");
+    expect(checkTypeScript(validStrategy)).toEqual([]);
+    const falsePositive = [
+      "indicator({",
+      '  id: "checked.comments",',
+      '  name: "Checked comments",',
+      "  bar(c) {",
+      '    c.log("c.noSuchField");',
+      "    // c.noSuchField",
+      "    /* c.noSuchField */",
+      "    const text = `c.noSuchField`;",
+      "    c.log(text);",
+      "  },",
+      "});",
+    ].join("\n");
+    expect(checkTypeScript(falsePositive)).toEqual([]);
   });
 
   it("leaves plain JavaScript byte-for-byte unchanged", () => {
