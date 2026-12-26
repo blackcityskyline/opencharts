@@ -137,7 +137,7 @@ server/crates/oc-core/src/          pure modules, 38 files, 16 877 lines
   manage.rs mcp.rs mcp_prompts.rs mcp_resources.rs notifier.rs oanda.rs pricing.rs
   robustness.rs scripts.rs sessions.rs sizing.rs source.rs stats.rs stepper.rs
   tradeplan.rs trading.rs venue.rs
-server/crates/ocd/src/             wiring modules, 67 files, 50 065 lines
+server/crates/ocd/src/             wiring modules, 67 files, 50 077 lines
   accounts.rs agents.rs agent_trade.rs alerts.rs api_tokens.rs archive.rs audit.rs auth.rs
   backtest.rs backup.rs binance.rs broker.rs bybit.rs calendar.rs candles.rs capabilities.rs
   captures.rs config.rs costs.rs ctrader.rs ctrader_broker.rs db.rs experiments.rs fixture.rs
@@ -149,7 +149,7 @@ server/crates/ocd/src/             wiring modules, 67 files, 50 065 lines
   ui_bridge.rs users.rs venue.rs webpush.rs wiring.rs ws.rs
 ```
 
-At the end of 67.5 the Rust server source split is **16 877 / 66 942 lines = 25.21%** in `oc-core`
+At the end of 67.5 the Rust server source split is **16 877 / 66 954 lines = 25.21%** in `oc-core`
 (18.26%, 12 171 / 66 656, before the section 67 moves). `ALLOWED_DEPS` is unchanged
 (`serde`, `serde_json`, `chrono`, `chrono-tz`); `cargo build -p oc-core --target
 wasm32-unknown-unknown` succeeds; the OpenAPI golden snapshot and fixtures are unchanged. `ocd` keeps
