@@ -5,6 +5,7 @@ import type {
   IPrimitivePaneView,
 } from "lightweight-charts";
 import type { DrawingLine } from "../../../pages/trading/constants";
+import type { CandleData } from "../../indicators.ts";
 import { PluginBase } from "../plugin-base";
 import { renderEntry } from "./renderers";
 import { makeResolveCtx, resolveEntry } from "./resolve";
@@ -113,6 +114,7 @@ export class DrawingsPrimitive extends PluginBase {
   private _hoveredId: string | null = null;
   private _intervalSec = 60;
   private _accountEquity = 0;
+  private _candles: readonly CandleData[] = [];
   private readonly _paneViews = [new DrawingsPaneView(this)];
   private _axisViews: PriceAxisLabelView[] = [];
 
@@ -153,6 +155,11 @@ export class DrawingsPrimitive extends PluginBase {
     };
   }
 
+  setCandles(candles: readonly CandleData[]): void {
+    this._candles = candles;
+    this.requestUpdate();
+  }
+
   setIntervalSec(intervalSec: number): void {
     if (this._intervalSec === intervalSec) return;
     this._intervalSec = intervalSec;
@@ -176,7 +183,7 @@ export class DrawingsPrimitive extends PluginBase {
   }
 
   resolveEntries(): ResolvedEntry[] {
-    const ctx = makeResolveCtx(this.chart, this.series, this._intervalSec);
+    const ctx = makeResolveCtx(this.chart, this.series, this._intervalSec, this._candles);
     const entries = this._drawings.map((d) => resolveEntry(d, ctx, this._stateFor(d.id)));
     if (this._preview) entries.push(resolveEntry(this._preview, ctx, "preview"));
     return entries;

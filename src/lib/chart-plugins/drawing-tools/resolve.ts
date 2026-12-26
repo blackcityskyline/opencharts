@@ -1,6 +1,11 @@
 import type { IChartApi, ISeriesApi, Logical, SeriesOptionsMap, Time } from "lightweight-charts";
 import type { DrawingLine } from "../../../pages/trading/constants";
 import type { EntryState, ResolvedEntry, ResolvedFibLevel } from "./types";
+import {
+  anchoredVwap,
+  fixedRangeVolumeProfile,
+  type CandleData,
+} from "../../indicators.ts";
 
 export const FIB_LEVELS = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1] as const;
 export const FIB_EXT_LEVELS = [0, 0.618, 1, 1.618, 2.618] as const;
@@ -27,14 +32,16 @@ export interface ResolveCtx {
   series: AnySeries;
   intervalSec: number;
   data: readonly { time: Time }[];
+  candles?: readonly CandleData[];
 }
 
 export function makeResolveCtx(
   chart: IChartApi,
   series: AnySeries,
   intervalSec: number,
+  candles?: readonly CandleData[],
 ): ResolveCtx {
-  return { chart, series, intervalSec, data: series.data() };
+  return { chart, series, intervalSec, data: series.data(), ...(candles ? { candles } : {}) };
 }
 
 // ── Time ↔ pixel conversion with interpolation/extrapolation ────────────────
@@ -163,6 +170,54 @@ export function resolveEntry(d: DrawingLine, ctx: ResolveCtx, state: EntryState)
   if (d.type === "channel") {
     entry.x3 = d.time3 != null ? timeToX(ctx, d.time3) : null;
     entry.y3 = d.price3 != null ? ctx.series.priceToCoordinate(d.price3) : null;
+  }
+  if (d.type === "volume-profile" && d.price2 != null && ctx.candles) {
+    const low = Math.min(d.price, d.price2);
+    const high = Math.max(d.price, d.price2);
+    const start = d.time ?? -Infinity;
+    const end = d.time2 ?? Infinity;
+    const bars = ctx.candles.filter((c) => c.time >= start && c.time <= end);
+    const profile = fixedRangeVolumeProfile(bars, {
+      low,
+      high,
+      bins: 24,
+      valueArea: 0.7,
+      tickVolume: d.tickVolume === true,
+    });
+    const y = (price: number) => ctx.series.priceToCoordinate(price);
+    entry.volumeProfile = {
+      bins: profile.bins.map((bin) => ({
+        yTop: y(bin.high),
+        yBottom: y(bin.low),
+        volume: bin.volume,
+        inValueArea: bin.inValueArea,
+      })),
+      pocY: y(profile.poc),
+      vahY: y(profile.vah),
+      valY: y(profile.val),
+      poc: profile.poc,
+      vah: profile.vah,
+      val: profile.val,
+      maxVolume: Math.max(...profile.bins.map((bin) => bin.volume), 1),
+      volumeLabel: profile.volumeLabel,
+    };
+  }
+  if (d.type === "anchored-vwap" && d.time != null && ctx.candles) {
+    const end = d.time2 ?? Infinity;
+    const bars = ctx.candles.filter((c) => c.time >= d.time! && c.time <= end);
+    const points = anchoredVwap(bars, d.time)
+      .map((point) => {
+        const x = timeToX(ctx, point.time);
+        const y = ctx.series.priceToCoordinate(point.value);
+        return x != null && y != null ? { x: Number(x), y: Number(y) } : null;
+      })
+      .filter((point): point is { x: number; y: number } => point !== null);
+    const anchor = points[0];
+    entry.vwap = {
+      points,
+      anchorX: anchor?.x ?? entry.x1,
+      anchorY: anchor?.y ?? entry.y1,
+    };
   }
   return entry;
 }

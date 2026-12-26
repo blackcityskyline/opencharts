@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { TOKENS } from "../../styles/tokens.ts";
 import { attachTradeLayer, type TradeLayer } from "../../components/trading/trade-chart-layer.ts";
+import { isTickVolumeSource } from "../../lib/indicators.ts";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
 import {
   type CandlestickData,
@@ -2375,6 +2376,14 @@ export function ChartPanel({
   useEffect(() => {
     tradeLayerRef.current?.setSymbol(selectedSymbol);
   }, [selectedSymbol]);
+
+  useEffect(() => {
+    drawingManagerRef.current?.setCandles(allCandles);
+  }, [allCandles]);
+
+  useEffect(() => {
+    drawingManagerRef.current?.setTickVolume(isTickVolumeSource(symbolInfo?.source));
+  }, [symbolInfo?.source]);
 
   // Keep latest live candle in a ref (avoids stale closure in setData effect)
   useEffect(() => {

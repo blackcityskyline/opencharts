@@ -304,3 +304,144 @@ export function vwap(candles: CandleData[]): IndicatorPoint[] {
   }
   return result;
 }
+
+// ── Fixed-range volume profile and anchored VWAP (61.16) ────
+
+export interface VolumeProfileOptions {
+  low: number;
+  high: number;
+  bins?: number;
+  valueArea?: number;
+  tickVolume?: boolean;
+}
+
+export interface VolumeProfileBin {
+  low: number;
+  high: number;
+  volume: number;
+  inValueArea: boolean;
+}
+
+export interface VolumeProfile {
+  bins: VolumeProfileBin[];
+  poc: number;
+  pocBin: number;
+  pocLow: number;
+  pocHigh: number;
+  vah: number;
+  val: number;
+  valueAreaHigh: number;
+  valueAreaLow: number;
+  totalVolume: number;
+  tickVolume: boolean;
+  volumeLabel: "tick volume" | "volume";
+}
+
+export function isTickVolumeSource(source?: string): boolean {
+  const value = (source ?? "").toLowerCase();
+  return value.includes("oanda") || value.includes("ctrader");
+}
+
+export function volumeLabel(tickVolume: boolean): "tick volume" | "volume" {
+  return tickVolume ? "tick volume" : "volume";
+}
+
+export function fixedRangeVolumeProfile(
+  candles: readonly CandleData[],
+  options: VolumeProfileOptions,
+): VolumeProfile {
+  const low = Math.min(options.low, options.high);
+  const high = Math.max(options.low, options.high);
+  const count = Math.max(1, Math.floor(options.bins ?? 24));
+  const span = high - low;
+  const step = span > 0 ? span / count : 1;
+  const volumes = new Array<number>(count).fill(0);
+  const add = (index: number, volume: number) => {
+    if (index >= 0 && index < count && Number.isFinite(volume)) volumes[index]! += volume;
+  };
+  const binAt = (price: number) =>
+    Math.max(0, Math.min(count - 1, Math.floor((price - low) / step)));
+
+  for (const candle of candles) {
+    const volume = Number.isFinite(candle.volume) && (candle.volume ?? 0) > 0 ? candle.volume! : 0;
+    if (volume <= 0) continue;
+    const cLow = Math.min(candle.low, candle.high);
+    const cHigh = Math.max(candle.low, candle.high);
+    const overlapLow = Math.max(low, cLow);
+    const overlapHigh = Math.min(high, cHigh);
+    if (overlapHigh < overlapLow) continue;
+    const candleSpan = cHigh - cLow;
+    if (candleSpan <= 0 || span <= 0) {
+      add(binAt(cLow), volume);
+      continue;
+    }
+    const first = binAt(overlapLow);
+    const last = binAt(overlapHigh - Math.max(Number.EPSILON, step * 1e-9));
+    for (let index = first; index <= last; index++) {
+      const bLow = low + index * step;
+      const bHigh = bLow + step;
+      const covered = Math.max(0, Math.min(overlapHigh, bHigh) - Math.max(overlapLow, bLow));
+      if (covered > 0) add(index, (volume * covered) / candleSpan);
+    }
+  }
+
+  let pocBin = 0;
+  for (let index = 1; index < count; index++) {
+    if (volumes[index]! > volumes[pocBin]!) pocBin = index;
+  }
+  const totalVolume = volumes.reduce((sum, value) => sum + value, 0);
+  const share = Math.min(1, Math.max(0, options.valueArea ?? 0.7));
+  const target = totalVolume * share;
+  const included = new Set<number>([pocBin]);
+  let area = volumes[pocBin]!;
+  let left = pocBin - 1;
+  let right = pocBin + 1;
+  while (area < target - 1e-9 && (left >= 0 || right < count)) {
+    const leftVolume = left >= 0 ? volumes[left]! : -1;
+    const rightVolume = right < count ? volumes[right]! : -1;
+    if (leftVolume < 0 && rightVolume < 0) break;
+    if (rightVolume > leftVolume) {
+      included.add(right);
+      area += rightVolume;
+      right += 1;
+    } else {
+      included.add(left);
+      area += leftVolume;
+      left -= 1;
+    }
+  }
+  const firstIncluded = Math.min(...included);
+  const lastIncluded = Math.max(...included);
+  const bins: VolumeProfileBin[] = volumes.map((volume, index) => ({
+    low: low + index * step,
+    high: low + (index + 1) * step,
+    volume,
+    inValueArea: included.has(index),
+  }));
+  const pocLow = bins[pocBin]!.low;
+  const pocHigh = bins[pocBin]!.high;
+  const val = bins[firstIncluded]!.low;
+  const vah = bins[lastIncluded]!.high;
+  const tickVolume = options.tickVolume === true;
+  return {
+    bins,
+    poc: (pocLow + pocHigh) / 2,
+    pocBin,
+    pocLow,
+    pocHigh,
+    vah,
+    val,
+    valueAreaHigh: vah,
+    valueAreaLow: val,
+    totalVolume,
+    tickVolume,
+    volumeLabel: volumeLabel(tickVolume),
+  };
+}
+
+/** VWAP accumulated from the first candle at or after `anchorTime`. */
+export function anchoredVwap(candles: readonly CandleData[], anchorTime: number): IndicatorPoint[] {
+  const start = candles.findIndex((candle) => candle.time >= anchorTime);
+  if (start < 0) return [];
+  return vwap(candles.slice(start));
+}

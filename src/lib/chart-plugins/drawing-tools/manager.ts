@@ -7,6 +7,7 @@ import type {
 } from "../../../pages/trading/constants";
 import { DrawingsPrimitive } from "./drawings-primitive";
 import { uid } from "../../uid.ts";
+import type { CandleData } from "../../indicators.ts";
 import { dist, type Pt, snapHorizontal } from "./geometry";
 import { hitTest } from "./hit-test";
 import { makeResolveCtx, type ResolveCtx, resolveEntry, timeToX, xToTime } from "./resolve";
@@ -146,6 +147,8 @@ export class DrawingToolsManager {
   // recreating the manager.
   private intervalSec: number;
   private timeframe: string;
+  private candles: readonly CandleData[] = [];
+  private tickVolume = false;
 
   private tool: DrawingTool = "none";
   private drawings: DrawingLine[] = [];
@@ -235,6 +238,15 @@ export class DrawingToolsManager {
     this.primitive.setAccountEquity(equity);
   }
 
+  setCandles(candles: readonly CandleData[]): void {
+    this.candles = candles;
+    this.primitive.setCandles(candles);
+  }
+
+  setTickVolume(tickVolume: boolean): void {
+    this.tickVolume = tickVolume;
+  }
+
   /**
    * Re-point the manager at a new timeframe without recreating it. The chart
    * and drawing primitive stay alive (so drawings never blink out on a TF
@@ -265,7 +277,7 @@ export class DrawingToolsManager {
   // ── Coordinate helpers ─────────────────────────────────────────────
 
   private ctx(): ResolveCtx {
-    return makeResolveCtx(this.chart, this.series, this.intervalSec);
+    return makeResolveCtx(this.chart, this.series, this.intervalSec, this.candles);
   }
 
   /** Pointer position relative to the chart pane, or null when outside it. */
@@ -326,6 +338,10 @@ export class DrawingToolsManager {
       // Offset line defaults parallel and mirrored below so it's visible/draggable.
       return { ...two, type: "channel", time3: p1.time, price3: 2 * p1.price - p2.price };
     }
+    if (tool === "volume-profile")
+      return { ...two, type: "volume-profile", color: "#2196f3", tickVolume: this.tickVolume };
+    if (tool === "anchored-vwap")
+      return { ...two, type: "anchored-vwap", color: "#42a5f5" };
     if (tool === "text") return { ...two, type: "text", text: "Text" };
     return { ...two, type: tool as DrawingType };
   }

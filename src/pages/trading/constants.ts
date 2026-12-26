@@ -455,6 +455,8 @@ export type DrawingTool =
   | "position"
   | "long-position"
   | "short-position"
+  | "volume-profile"
+  | "anchored-vwap"
   | "measure";
 
 /** Stored drawing kinds (excludes placement-only aliases). */
@@ -536,6 +538,8 @@ export interface DrawingLine {
   /** When set, the platform alerts when price crosses this line. */
   alertEnabled?: boolean;
   alertMessage?: string;
+  /** 61.16: volume profile label uses tick volume for tick-count feeds. */
+  tickVolume?: boolean;
   /** 51.9: `agent:<name>` when an MCP caller drew it, absent for the owner. */
   origin?: string;
 }

@@ -31,6 +31,10 @@ function hitEntry(e: ResolvedEntry, p: Pt, tol: Tol): Hit | null {
       return hitHorizontal(e, p, tol);
     case "rectangle":
       return hitRectangle(e, p, tol);
+    case "volume-profile":
+      return hitRectangle(e, p, tol);
+    case "anchored-vwap":
+      return hitAnchoredVwap(e, p, tol);
     case "fibonacci":
       return hitFibonacci(e, p, tol);
     case "position":
@@ -53,6 +57,16 @@ function hitEntry(e: ResolvedEntry, p: Pt, tol: Tol): Hit | null {
   }
 }
 
+
+function hitAnchoredVwap(e: ResolvedEntry, p: Pt, tol: Tol): Hit | null {
+  const anchor = anchorHit(e, p, tol);
+  if (anchor) return anchor;
+  const points = e.vwap?.points ?? [];
+  for (let i = 1; i < points.length; i++) {
+    if (distToSegment(p, points[i - 1]!, points[i]!) <= tol.line) return bodyHit(e);
+  }
+  return null;
+}
 function hitVertical(e: ResolvedEntry, p: Pt, tol: Tol): Hit | null {
   if (e.x1 === null || Math.abs(p.x - e.x1) > tol.line) return null;
   return { id: e.d.id, region: { kind: "point", timeKey: "time", priceKey: null } };

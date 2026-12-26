@@ -38,6 +38,25 @@ export interface ResolvedEntry {
   /** Third anchor (parallel channel offset line). */
   x3?: number | null;
   y3?: number | null;
+  /** 61.16 fixed-range volume profile resolved to pane pixels. */
+  volumeProfile?: {
+    bins: Array<{
+      yTop: number | null;
+      yBottom: number | null;
+      volume: number;
+      inValueArea: boolean;
+    }>;
+    pocY: number | null;
+    vahY: number | null;
+    valY: number | null;
+    poc: number;
+    vah: number;
+    val: number;
+    maxVolume: number;
+    volumeLabel: string;
+  };
+  /** 61.16 anchored VWAP curve and its draggable anchor. */
+  vwap?: { points: Array<{ x: number; y: number }>; anchorX: number | null; anchorY: number | null };
   state: EntryState;
 }
 

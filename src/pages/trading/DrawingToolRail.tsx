@@ -56,6 +56,7 @@ const GROUPS: ToolGroup[] = [
       { tool: "horizontal", icon: Minus, label: "Horizontal Line" },
       { tool: "vertical", icon: MoveVertical, label: "Vertical Line" },
       { tool: "channel", icon: Equal, label: "Parallel Channel" },
+      { tool: "anchored-vwap", icon: TrendingUp, label: "Anchored VWAP" },
     ],
   },
   {
@@ -74,6 +75,7 @@ const GROUPS: ToolGroup[] = [
       { tool: "ellipse", icon: Circle, label: "Ellipse" },
       { tool: "triangle", icon: Triangle, label: "Triangle" },
       { tool: "arrow", icon: ArrowRight, label: "Arrow" },
+      { tool: "volume-profile", icon: Square, label: "Fixed Range Volume Profile" },
     ],
   },
   {

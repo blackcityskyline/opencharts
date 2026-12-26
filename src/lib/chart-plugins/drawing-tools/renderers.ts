@@ -92,6 +92,12 @@ export function renderEntry(
     case "rectangle":
       renderRectangle(scope, e);
       break;
+    case "volume-profile":
+      renderVolumeProfile(scope, e);
+      break;
+    case "anchored-vwap":
+      renderAnchoredVwap(scope, e);
+      break;
     case "fibonacci":
       renderFibonacci(scope, e);
       break;
@@ -547,6 +553,81 @@ function drawAlertBadge(scope: BitmapCoordinatesRenderingScope, x: number, y: nu
   ctx.restore();
 }
 
+
+function renderVolumeProfile(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): void {
+  if (e.x1 === null || e.y1 === null || e.x2 === null || e.y2 === null) return;
+  const a = toBitmap(scope, e.x1, e.y1);
+  const b = toBitmap(scope, e.x2, e.y2);
+  const left = Math.min(a.x, b.x);
+  const right = Math.max(a.x, b.x);
+  const width = right - left;
+  const ctx = scope.context;
+  ctx.save();
+  ctx.fillStyle = hexToRgba(e.d.color, 0.08);
+  ctx.fillRect(left, Math.min(a.y, b.y), width, Math.abs(b.y - a.y));
+  ctx.strokeStyle = e.d.color;
+  ctx.lineWidth = (e.d.width ?? 1.5) * scope.verticalPixelRatio;
+  ctx.strokeRect(left, Math.min(a.y, b.y), width, Math.abs(b.y - a.y));
+  const profile = e.volumeProfile;
+  if (profile) {
+    const barScale = scope.horizontalPixelRatio;
+    for (const bin of profile.bins) {
+      if (bin.yTop == null || bin.yBottom == null || bin.volume <= 0) continue;
+      const yTop = Math.round(bin.yTop * scope.verticalPixelRatio);
+      const yBottom = Math.round(bin.yBottom * scope.verticalPixelRatio);
+      const barWidth = Math.max(1, (bin.volume / profile.maxVolume) * width * 0.72);
+      ctx.fillStyle = hexToRgba(e.d.color, bin.inValueArea ? 0.45 : 0.2);
+      ctx.fillRect(left, Math.min(yTop, yBottom), barWidth, Math.max(1, Math.abs(yBottom - yTop) - barScale));
+    }
+    const line = (y: number | null, color: string, label: string, price: number) => {
+      if (y == null) return;
+      const py = Math.round(y * scope.verticalPixelRatio);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = scope.verticalPixelRatio;
+      ctx.beginPath();
+      ctx.moveTo(left, py);
+      ctx.lineTo(right, py);
+      ctx.stroke();
+      ctx.fillStyle = color;
+      ctx.font = `${10 * scope.verticalPixelRatio}px sans-serif`;
+      ctx.textBaseline = "bottom";
+      ctx.fillText(`${label} ${e.d ? price.toFixed(4).replace(/0+$/, "").replace(/\.$/, "") : price}`, left + 3 * scope.horizontalPixelRatio, py - 2 * scope.verticalPixelRatio);
+    };
+    line(profile.vahY, "#26a69a", "VAH", profile.vah);
+    line(profile.valY, "#26a69a", "VAL", profile.val);
+    line(profile.pocY, "#ef5350", "POC", profile.poc);
+    ctx.fillStyle = "#d1d4dc";
+    ctx.font = `${9 * scope.verticalPixelRatio}px sans-serif`;
+    ctx.textBaseline = "top";
+    ctx.fillText(profile.volumeLabel, left + 3 * scope.horizontalPixelRatio, Math.min(a.y, b.y) + 3 * scope.verticalPixelRatio);
+  }
+  ctx.restore();
+  if (showHandles(e)) drawRectHandles(scope, a, b, e.d.color);
+}
+
+function renderAnchoredVwap(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): void {
+  const points = e.vwap?.points ?? [];
+  if (points.length === 0) return;
+  const ctx = scope.context;
+  ctx.save();
+  ctx.strokeStyle = e.d.color;
+  ctx.lineWidth = (e.d.width ?? 1.5) * scope.verticalPixelRatio;
+  applyDash(scope, dashFor(e.d.lineStyle));
+  ctx.beginPath();
+  const first = toBitmap(scope, points[0]!.x, points[0]!.y);
+  ctx.moveTo(first.x, first.y);
+  for (let i = 1; i < points.length; i++) {
+    const point = toBitmap(scope, points[i]!.x, points[i]!.y);
+    ctx.lineTo(point.x, point.y);
+  }
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.restore();
+  if (showHandles(e) || e.state === "selected") {
+    const anchor = toBitmap(scope, e.vwap?.anchorX ?? points[0]!.x, e.vwap?.anchorY ?? points[0]!.y);
+    drawHandle(scope, anchor, e.d.color);
+  }
+}
 function renderRectangle(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): void {
   if (e.x1 === null || e.y1 === null || e.x2 === null || e.y2 === null) return;
   const a = toBitmap(scope, e.x1, e.y1);
