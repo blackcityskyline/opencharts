@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { TOKENS } from "../../styles/tokens.ts";
 import { attachTradeLayer, type TradeLayer } from "../../components/trading/trade-chart-layer.ts";
 import { isTickVolumeSource } from "../../lib/indicators.ts";
+import type { TabId } from "./ChartSettingsDialog.tsx";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
 import {
   type CandlestickData,
@@ -1480,13 +1481,17 @@ export function ChartPanel({
   );
   const [showChartSettings, setShowChartSettings] = useState(false);
   /** Which tab the Settings dialog opens on; the context menu's About sets it. */
-  const [settingsTab, setSettingsTab] = useState<"appearance" | "about">("appearance");
+  const [settingsTab, setSettingsTab] = useState<TabId>("appearance");
   // The alerts panel's gear opens the settings dialog that lives here. The
   // event carries no target, so only the primary chart answers it — a grid
   // would otherwise open one stacked dialog per cell.
   useEffect(() => {
     if (!registerSnapshot) return;
-    const open = () => setShowChartSettings(true);
+    const open = (event: Event) => {
+      const tab = (event as CustomEvent<string | undefined>).detail;
+      if (tab) setSettingsTab(tab as TabId);
+      setShowChartSettings(true);
+    };
     window.addEventListener(OPEN_CHART_SETTINGS, open);
     return () => window.removeEventListener(OPEN_CHART_SETTINGS, open);
   }, [registerSnapshot]);

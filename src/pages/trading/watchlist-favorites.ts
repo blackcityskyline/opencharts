@@ -25,6 +25,15 @@ export function loadWatchlistFavorites(): string[] {
   return parseWatchlistFavorites(userData.get(WATCHLIST_KEY));
 }
 
+/** Add one symbol unless it is already on the watchlist. */
+export function addWatchlistFavorite(name: string): string[] {
+  const current = loadWatchlistFavorites();
+  if (!name || current.includes(name)) return current;
+  const next = [...current, name];
+  userData.set(WATCHLIST_KEY, JSON.stringify(next));
+  return next;
+}
+
 /** Add or remove one symbol and persist the result. Returns the new list. */
 export function toggleWatchlistFavorite(name: string): string[] {
   const current = loadWatchlistFavorites();

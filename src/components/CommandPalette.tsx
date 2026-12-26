@@ -1,6 +1,6 @@
 /** The minimal command palette (docs/ROADMAP.md → 44.1): `Ctrl+K`, type, Enter. */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   PALETTE_KEY,
   bindingOf,
@@ -9,14 +9,59 @@ import {
   listCommands,
   subscribeCommands,
 } from "../lib/commands.ts";
+import { INDICATOR_REGISTRY, type IndicatorType } from "../lib/indicator-plugins/registry.ts";
+import { useTradingStore } from "../services/store.tsx";
+import { TerminalContext } from "../terminal/use-terminal.ts";
+
+const OPEN_CHART_SETTINGS = "oc:open-chart-settings";
+
+const SETTINGS_ITEMS: Array<[string, string]> = [
+  ["appearance", "Appearance"],
+  ["colors", "Colors"],
+  ["trading", "Trading"],
+  ["events", "Events"],
+  ["calendar", "Calendar"],
+  ["challenge", "Challenge"],
+  ["data", "Data"],
+  ["sources", "Sources"],
+  ["journal", "Journal"],
+  ["strategy", "Strategy"],
+  ["about", "About"],
+];
+
+interface PaletteItem {
+  id: string;
+  title: string;
+  hint?: string;
+  run: () => void;
+}
+
+function inEditable(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName.toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select" || target.isContentEditable) {
+    return true;
+  }
+  return target.closest('[data-order-form], [data-order-panel], [role="dialog"]') !== null;
+}
 
 export function CommandPalette() {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const input = useRef<HTMLInputElement | null>(null);
+  const terminal = useContext(TerminalContext);
+  const symbols = useTradingStore((state) => state.symbols);
+  const [commandTick, setCommandTick] = useState(0);
 
-  useEffect(() => subscribeCommands(() => setActive(0)), []);
+  useEffect(
+    () =>
+      subscribeCommands(() => {
+        setActive(0);
+        setCommandTick((value) => value + 1);
+      }),
+    [],
+  );
   useEffect(() => {
     if (open) input.current?.focus();
   }, [open]);
@@ -28,18 +73,70 @@ export function CommandPalette() {
         setOpen((value) => !value);
         setQuery("");
         setActive(0);
+        return;
       }
+      if (event.defaultPrevented || open || event.repeat) return;
+      if (event.key.length !== 1 || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (inEditable(event.target)) return;
+      const binding = bindingOf(event);
+      const owned = listCommands().some(
+        (command) =>
+          keyFor(command) === binding && (!command.enabled || command.enabled()),
+      );
+      if (owned) return;
+      event.preventDefault();
+      setOpen(true);
+      setQuery(event.key);
+      setActive(0);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [open]);
 
-  const matches = useMemo(() => {
-    const all = listCommands().filter(
-      (command) => !command.enabled || command.enabled(),
-    );
-    return all.filter((command) => fuzzyMatch(command.title, query));
-  }, [query]);
+  const matches = useMemo<PaletteItem[]>(() => {
+    void commandTick;
+    const commands: PaletteItem[] = listCommands()
+      .filter((command) => !command.enabled || command.enabled())
+      .map((command) => ({
+        id: command.id,
+        title: command.title,
+        hint: keyFor(command) ?? undefined,
+        run: () => command.run(),
+      }));
+    const instruments: PaletteItem[] = symbols.map((symbol) => ({
+      id: `symbol:${symbol.name}`,
+      title: `Symbol: ${symbol.name}`,
+      hint: symbol.displayName ?? undefined,
+      run: () => {
+        if (terminal) terminal.setSelectedSymbol(symbol.name);
+        else useTradingStore.getState().setSelectedSymbol(symbol.name);
+      },
+    }));
+    const indicators: PaletteItem[] = terminal
+      ? INDICATOR_REGISTRY.map((config) => ({
+          id: `indicator:${config.type}`,
+          title: `Add indicator: ${config.label} (${config.type})`,
+          hint: config.pane,
+          run: () => terminal.addIndicator(config.type as IndicatorType),
+        }))
+      : [];
+    const settings: PaletteItem[] = SETTINGS_ITEMS.map(([id, label]) => ({
+      id: `settings:${id}`,
+      title: `Settings: ${label}`,
+      hint: "open settings",
+      run: () => {
+        window.dispatchEvent(new CustomEvent(OPEN_CHART_SETTINGS, { detail: id }));
+      },
+    }));
+    const all = [...commands, ...instruments, ...indicators, ...settings];
+    const needle = query.trim().toLowerCase();
+    return all
+      .filter((item) => fuzzyMatch(item.title, query))
+      .map((item, index) => ({ item, index, exact: needle !== "" && item.title.toLowerCase().includes(needle) }))
+      .sort((a, b) => Number(b.exact) - Number(a.exact) || a.index - b.index)
+      .map(({ item }) => item)
+      .slice(0, 80);
+  }, [query, symbols, terminal, commandTick]);
 
   if (!open) return null;
 
@@ -95,7 +192,7 @@ export function CommandPalette() {
                 }`}
               >
                 <span>{command.title}</span>
-                <span className="tabular-nums text-[10px]">{keyFor(command) ?? ""}</span>
+                <span className="tabular-nums text-[10px]">{command.hint ?? ""}</span>
               </button>
             </li>
           ))}
