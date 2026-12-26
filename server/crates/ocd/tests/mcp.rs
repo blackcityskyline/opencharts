@@ -238,7 +238,7 @@ async fn mint_with(state: &AppState, label: &str, scopes: Value, extra: Value) -
 /// The fixture database: one day of M1 bars, one calendar event, one journal
 /// trade with a note and a tag, and one attachment file.
 async fn fixture() -> (AppState, PathBuf) {
-    let root = PathBuf::from("/tmp/opencode/ocd-mcp-test");
+    let root = PathBuf::from(format!("/tmp/opencode/ocd-mcp-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("shots")).expect("data dir");
     std::env::set_var("OCD_DATA_DIR", &root);
