@@ -1,0 +1,125 @@
+import { useContext } from "react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CommandHost } from "@/components/CommandHost.tsx";
+import { CommandPalette } from "@/components/CommandPalette.tsx";
+import { __resetCommandDispatcherForTests, resetCommands } from "@/lib/commands.ts";
+import { loadWatchlistFavorites, WATCHLIST_KEY } from "@/pages/trading/watchlist-favorites.ts";
+import { safeStorage } from "@/lib/safe-storage.ts";
+import { TerminalContext, type TerminalContextValue } from "@/terminal/use-terminal.ts";
+import { useTradingStore } from "@/services/store.tsx";
+
+const OPEN_CHART_SETTINGS = "oc:open-chart-settings";
+
+function symbol(name: string) {
+  return {
+    id: name,
+    name,
+    displayName: name,
+    category: "FOREX",
+    contractSize: 100_000,
+    tickSize: 0.0001,
+    tickValue: 1,
+    marginPercent: 2,
+    maxLeverage: 50,
+    commission: 0,
+    swapLong: 0,
+    swapShort: 0,
+    tradingHoursStart: null,
+    tradingHoursEnd: null,
+    isActive: true,
+    source: "oanda",
+    market: "fx",
+  };
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  resetCommands();
+  __resetCommandDispatcherForTests();
+  useTradingStore.setState({
+    symbols: [symbol("EURUSD"), symbol("GBPUSD")],
+    selectedSymbol: "EURUSD",
+  });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  resetCommands();
+  __resetCommandDispatcherForTests();
+  localStorage.clear();
+});
+
+async function openPalette() {
+  fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+  return (await screen.findByLabelText("Command")) as HTMLInputElement;
+}
+
+describe("61.12 command line search", () => {
+  it("changes symbol from the keyboard only", async () => {
+    render(<CommandPalette />);
+    const input = await openPalette();
+    await userEvent.type(input, "gbpusd");
+    expect(screen.getByText(/Symbol: GBPUSD/i)).toBeInTheDocument();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(useTradingStore.getState().selectedSymbol).toBe("GBPUSD");
+  });
+
+  it("adds an indicator from the keyboard only", async () => {
+    const addIndicator = vi.fn();
+    const terminal = { addIndicator } as unknown as TerminalContextValue;
+    render(
+      <TerminalContext.Provider value={terminal}>
+        <CommandPalette />
+      </TerminalContext.Provider>,
+    );
+    const input = await openPalette();
+    await userEvent.type(input, "rsi");
+    expect(screen.getByText(/Relative Strength Index/i)).toBeInTheDocument();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(addIndicator).toHaveBeenCalledWith("RSI");
+  });
+
+  it("opens settings from the keyboard only", async () => {
+    const listener = vi.fn();
+    window.addEventListener(OPEN_CHART_SETTINGS, listener);
+    try {
+      render(<CommandPalette />);
+      const input = await openPalette();
+      await userEvent.type(input, "trading");
+      expect(screen.getByText(/Settings: Trading/i)).toBeInTheDocument();
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect((listener.mock.calls[0]![0] as CustomEvent).detail).toBe("trading");
+    } finally {
+      window.removeEventListener(OPEN_CHART_SETTINGS, listener);
+    }
+  });
+
+  it("opens on typing on the chart but never from an order field", async () => {
+    render(
+      <>
+        <CommandPalette />
+        <input aria-label="Order quantity" data-order-form />
+      </>,
+    );
+    const orderInput = screen.getByLabelText("Order quantity");
+    fireEvent.keyDown(orderInput, { key: "e" });
+    expect(screen.queryByLabelText("Command")).toBeNull();
+
+    fireEvent.keyDown(document.body, { key: "e" });
+    const input = (await screen.findByLabelText("Command")) as HTMLInputElement;
+    expect(input.value).toBe("e");
+  });
+
+  it("Alt+W adds the current symbol to the active watchlist", async () => {
+    safeStorage.removeItem(WATCHLIST_KEY);
+    render(<CommandHost />);
+    await waitFor(() => expect(screen.queryByLabelText("Command")).toBeNull());
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "w", altKey: true });
+    });
+    expect(loadWatchlistFavorites()).toContain("EURUSD");
+  });
+});
