@@ -194,8 +194,7 @@ impl Store {
         let stripped_hash = report
             .get("_strippedHash")
             .and_then(Value::as_str)
-            .map(str::to_owned)
-            .unwrap_or_else(|| source_hash.clone());
+            .map(str::to_owned);
         // Claim the directory atomically: two processes in the same second must
         // not write into one run folder.
         let (id, dir) = self.reserve()?;

@@ -33,7 +33,7 @@ describe("56.5b TypeScript authoring", () => {
     const out = stripTypeScript(source);
     expect(out.split("\n")).toHaveLength(source.split("\n").length);
     expect(out).not.toMatch(/import type|interface Shape|type Alias|satisfies| as number/);
-    expect(out).toContain("const Color =");
+    expect(out).not.toMatch(/\benum\b/);
     expect(out).toContain("function id(value) { return value; }");
     expect(out).toContain("const result = id(42);");
     const executable = out.replace(/^\s*import\b[^\n]*$/gm, "const keep = 7;");
@@ -45,6 +45,7 @@ describe("56.5b TypeScript authoring", () => {
     };
     const values = execute();
     expect(values.Color).toMatchObject({ Red: 0, Green: 5, Blue: "b" });
+    expect((values.Color as unknown as Record<number, unknown>)[5]).toBe("Green");
     expect(values.result).toBe(42);
     expect(values.checked).toBe(values.cast);
   });
@@ -102,6 +103,9 @@ describe("56.5b TypeScript authoring", () => {
 
   it("refuses decorators with a clear message", () => {
     expect(() => stripTypeScript("@sealed\nclass Box {}")).toThrow(/decorators are not supported/i);
+    expect(() =>
+      stripTypeScript("class Box { constructor(@dec value: number) {} }"),
+    ).toThrow(/decorators are not supported/i);
   });
 
   it("matches the committed golden stripping fixtures in both hosts", () => {
@@ -207,7 +211,11 @@ describe("56.5b TypeScript authoring", () => {
     const dts = join(repo, "src/sdk/sdk.d.ts");
     const contents = readFileSync(dts, "utf8");
     expect(contents).toContain("SDK API v1");
-    const docs = ["docs/INDICATOR_SDK.md", "docs/STRATEGY_SDK.md"];
+    const docs = [
+      "docs/INDICATOR_SDK.md",
+      "docs/STRATEGY_SDK.md",
+      "docs/design/STRATEGY_API.md",
+    ];
     const snippets: Array<{ file: string; code: string }> = [];
     for (const file of docs) {
       const text = readFileSync(join(repo, file), "utf8");

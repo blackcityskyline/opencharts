@@ -38,10 +38,32 @@ export function compareSymbolPercent(
   compare: readonly CompareBar[],
   fromTime: number,
 ): CompareSymbolSeries {
-  return {
-    base: normalizeFromFirstVisible(base, fromTime),
-    compare: normalizeFromFirstVisible(compare, fromTime),
-  };
+  const basePoints = normalizeFromFirstVisible(base, fromTime);
+  if (basePoints.length === 0) return { base: basePoints, compare: [] };
+  const firstTime = basePoints[0]!.time;
+  let referenceIndex = -1;
+  for (let index = 0; index < compare.length; index += 1) {
+    if (compare[index]!.time <= firstTime) referenceIndex = index;
+    else break;
+  }
+  if (referenceIndex < 0) {
+    referenceIndex = compare.findIndex((bar) => bar.time >= firstTime);
+  }
+  if (referenceIndex < 0) return { base: basePoints, compare: [] };
+  const reference = compare[referenceIndex]!.close;
+  const comparePoints: ComparePoint[] = [];
+  let cursor = referenceIndex;
+  for (const point of basePoints) {
+    while (cursor + 1 < compare.length && compare[cursor + 1]!.time <= point.time) cursor += 1;
+    const close = compare[cursor]!.close;
+    comparePoints.push({
+      time: point.time,
+      percent: !Number.isFinite(reference) || reference === 0 || !Number.isFinite(close)
+        ? 0
+        : ((close - reference) / reference) * 100,
+    });
+  }
+  return { base: basePoints, compare: comparePoints };
 }
 
 /** Renko charts are explicitly out of scope for the compare overlay. */

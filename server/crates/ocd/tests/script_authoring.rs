@@ -675,4 +675,35 @@ async fn typescript_source_runs_and_script_check_reports_type_errors() {
             .is_some_and(|message| message.contains("not available in the sandbox")),
         "{evil}"
     );
+
+    let broken = r#"indicator({
+  id: "agent.ts-broken",
+  name: "Typed broken",
+  plots: { line: {} },
+  bar(c: any) {
+    const okay: number = 1;
+    c.plot("missing", okay);
+  },
+});"#;
+    let failed = tool_data(
+        &tool_call(
+            &state,
+            &token,
+            "script_test",
+            json!({
+                "source": broken,
+                "symbol": "EURUSD",
+                "interval": "1m",
+                "from": cands[0].time,
+                "to": cands.last().unwrap().time + 60
+            }),
+        )
+        .await,
+    );
+    assert_eq!(failed["ok"], false, "{failed}");
+    assert_eq!(failed["error"]["kind"], "runtime", "{failed}");
+    assert_eq!(
+        failed["error"]["line"], 7,
+        "runtime line maps to the original TypeScript source: {failed}"
+    );
 }

@@ -2,10 +2,10 @@
  * Erasable TypeScript stripping for scripts (ROADMAP 56.5b).
  *
  * Runtime stays JavaScript: this pure function removes types and type-only
- * declarations through sucrase (chosen in `docs/spikes/ts-strip.md`), lowers
- * enums to objects, refuses decorators and preserves original line numbers so
- * runtime errors point at the script the author wrote. The same bundle runs in
- * the browser sandbox and the server QuickJS host.
+ * declarations through sucrase (chosen in `docs/spikes/ts-strip.md`), refuses
+ * decorators and preserves original line numbers so runtime errors point at
+ * the script the author wrote. The same bundle runs in the browser sandbox and
+ * the server QuickJS host; sucrase itself lowers enums with full TS semantics.
  */
 import { transform } from "sucrase";
 
@@ -18,7 +18,7 @@ export function scriptErrorLocation(
 ): { line: number; column: number } | null {
   if (!(error instanceof Error)) return null;
   const stackMatch = error.stack
-    ? new RegExp(`${sourceName}\\.js:(\\d+):(\\d+)`).exec(error.stack)
+    ? new RegExp(`(?:${sourceName}\\.js|<input>):(\\d+):(\\d+)`).exec(error.stack)
     : null;
   if (stackMatch) {
     const generatedLine = Number(stackMatch[1]);
@@ -35,37 +35,62 @@ export function scriptErrorLocation(
   return Number.isFinite(line) && Number.isFinite(column) ? { line, column } : null;
 }
 
-function lowerEnums(source: string): string {
-  const regex = /\b(const\s+)?enum\s+([A-Za-z_$][\w$]*)\s*\{([\s\S]*?)\}/g;
-  return source.replace(regex, (match, _constKw, name: string, body: string) => {
-    const members: string[] = [];
-    let next = 0;
-    for (const raw of body.split(",")) {
-      const item = raw.trim();
-      if (!item) continue;
-      const eq = item.indexOf("=");
-      if (eq === -1) {
-        members.push(`${item}: ${next}`);
-        next += 1;
-      } else {
-        const key = item.slice(0, eq).trim();
-        const value = item.slice(eq + 1).trim();
-        members.push(`${key}: ${value}`);
-        if (/^-?\d+$/.test(value)) next = Number(value) + 1;
-      }
+/**
+ * Replace comments (and optionally string bodies) with spaces while keeping
+ * the exact length and newlines, so regex index -> line/column mapping stays
+ * identical to the original source.
+ */
+function maskNonCode(source: string, blankStrings: boolean): string {
+  const out = source.split("");
+  let index = 0;
+  const blank = (start: number, end: number) => {
+    for (let i = start; i < end; i += 1) {
+      if (source[i] !== "\n") out[i] = " ";
     }
-    const lines = (match.match(/\n/g) ?? []).length;
-    return `const ${name} = { ${members.join(", ")} };${"\n".repeat(lines)}`;
-  });
+  };
+  while (index < source.length) {
+    const ch = source[index]!;
+    const next = source[index + 1];
+    if (ch === "/" && next === "/") {
+      const start = index;
+      while (index < source.length && source[index] !== "\n") index += 1;
+      blank(start, index);
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      const start = index;
+      index += 2;
+      while (index < source.length && !(source[index] === "*" && source[index + 1] === "/")) {
+        index += 1;
+      }
+      index = Math.min(source.length, index + 2);
+      blank(start, index);
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const quote = ch;
+      const start = index;
+      index += 1;
+      while (index < source.length) {
+        const current = source[index]!;
+        if (current === "\\") {
+          index += 2;
+          continue;
+        }
+        index += 1;
+        if (current === quote) break;
+      }
+      if (blankStrings) blank(start, index);
+      continue;
+    }
+    index += 1;
+  }
+  return out.join("");
 }
 
 function assertNoDecorators(source: string): void {
-  const withoutLiterals = source
-    .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "))
-    .replace(/\/\/[^\n]*/g, (m) => " ".repeat(m.length))
-    .replace(/(["'`])(?:\\.|(?!\1)[^\\])*\1/g, (m) => m.replace(/[^\n]/g, " "));
-  const decorator = /(^|[;{}\n])\s*@[A-Za-z_$][\w$]*/.exec(withoutLiterals);
-  if (decorator) {
+  const withoutLiterals = maskNonCode(source, true);
+  if (/(^|[^\w$])@[A-Za-z_$][\w$]*/.test(withoutLiterals)) {
     throw new TypeScriptStripError("decorators are not supported in scripts");
   }
 }
@@ -73,9 +98,8 @@ function assertNoDecorators(source: string): void {
 /** Strip TS syntax while preserving line numbers; plain JS returns unchanged. */
 export function stripTypeScript(source: string): string {
   assertNoDecorators(source);
-  const lowered = lowerEnums(source);
   try {
-    return transform(lowered, {
+    return transform(source, {
       transforms: ["typescript"],
       disableESTransforms: true,
     }).code;
@@ -100,7 +124,7 @@ const STRATEGY_FIELDS = new Set([
   "now", "step", "symbol", "spec", "inputs", "account", "price", "bid", "ask",
   "session", "ta", "series", "indicator", "state", "random", "log", "bars",
   "forming", "calendar", "symbols", "order", "oco", "close", "closeAll",
-  "modify", "breakEven", "trail", "exitAt",
+  "modify", "breakEven", "trail", "exitAt", "plot", "mark",
 ]);
 const TA_FIELDS = new Set([
   "sma", "ema", "rma", "wma", "rsi", "atr", "tr", "stdev", "highest", "lowest",
@@ -129,11 +153,13 @@ export function checkTypeScript(source: string): TypeDiagnostic[] {
     });
     return diagnostics;
   }
-  const isStrategy = /\bstrategy\s*\(/.test(source);
-  const allowed = isStrategy ? STRATEGY_FIELDS : new Set([...INDICATOR_FIELDS, ...(source.includes("c.order(") ? STRATEGY_FIELDS : [])]);
+  const code = maskNonCode(source, true);
+  const text = maskNonCode(source, false);
+  const isStrategy = /\bstrategy\s*\(/.test(code);
+  const allowed = isStrategy ? STRATEGY_FIELDS : INDICATOR_FIELDS;
   let match: RegExpExecArray | null;
   const ctx = /(?<![\w$.])c\.([A-Za-z_$][\w$]*)\b/g;
-  while ((match = ctx.exec(source))) {
+  while ((match = ctx.exec(code))) {
     const field = match[1]!;
     if (!allowed.has(field)) {
       const { line, column } = lineCol(source, match.index);
@@ -141,18 +167,24 @@ export function checkTypeScript(source: string): TypeDiagnostic[] {
     }
   }
   const ta = /(?<![\w$.])c\.ta\.([A-Za-z_$][\w$]*)\b/g;
-  while ((match = ta.exec(source))) {
+  while ((match = ta.exec(code))) {
     const field = match[1]!;
     if (!TA_FIELDS.has(field)) {
       const { line, column } = lineCol(source, match.index);
       diagnostics.push({ line, column, message: `no such field '${field}' on c.ta` });
     }
   }
-  const typed = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*:\s*(number|string|boolean)\s*=\s*("[^"]*"|'[^']*'|`[^`]*`|true|false|-?\d+(?:\.\d+)?)/g;
-  while ((match = typed.exec(source))) {
+  const typed =
+    /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*:\s*(number|string|boolean)\s*=\s*("[^"]*"|'[^']*'|`[^`]*`|true|false|-?\d+(?:\.\d+)?)/g;
+  while ((match = typed.exec(text))) {
     const declared = match[2]!;
     const literal = match[3]!;
-    const actual = /^["'`]/.test(literal) ? "string" : literal === "true" || literal === "false" ? "boolean" : "number";
+    const actual =
+      /^["'`]/.test(literal)
+        ? "string"
+        : literal === "true" || literal === "false"
+          ? "boolean"
+          : "number";
     if (declared !== actual) {
       const { line, column } = lineCol(source, match.index);
       diagnostics.push({

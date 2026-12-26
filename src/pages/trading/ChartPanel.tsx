@@ -1725,7 +1725,7 @@ export function ChartPanel({
     const update = () => {
       const range = chart.timeScale().getVisibleLogicalRange();
       const start = range
-        ? Math.max(0, Math.min(baseRows.length - 1, Math.ceil(range.from)))
+        ? Math.max(0, Math.min(baseRows.length - 1, Math.floor(range.from)))
         : 0;
       const fromTime = baseRows[start]?.time ?? baseRows[0]?.time ?? 0;
       const normalized = compareSymbolPercent(baseRows, compareBars, fromTime);

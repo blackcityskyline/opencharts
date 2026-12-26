@@ -293,6 +293,9 @@ export interface RunnerOptions {
   now?: () => number;
 }
 
+/** Versioned contract of the script SDK (docs/INDICATOR_SDK.md); matches sdk.d.ts. */
+export const SDK_API_VERSION = "1" as const;
+
 export class DeclarationError extends Error {}
 
 class LimitError extends Error {}

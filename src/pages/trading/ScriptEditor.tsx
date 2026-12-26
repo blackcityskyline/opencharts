@@ -65,7 +65,7 @@ function blockAfter(source: string, marker: string): string {
 
 function memberNames(block: string, propertyOnly = false): string[] {
   const pattern = propertyOnly
-    ? /^\s+([A-Za-z_$][\w$]*)\s*:/gm
+    ? /^\s+(?:readonly\s+)?([A-Za-z_$][\w$]*)\s*[?:]/gm
     : /^\s+([A-Za-z_$][\w$]*)\s*(?:<[^>\n]+>)?\s*\(/gm;
   const names: string[] = [];
   for (const match of block.matchAll(pattern)) {
@@ -78,11 +78,16 @@ function sdkSurface(): Array<[string, string, string]> {
   const ta = memberNames(blockAfter(sdkDeclaration, "interface Ta "));
   const context = blockAfter(sdkDeclaration, "interface ScriptContext<");
   const draw = blockAfter(context, "draw:");
-  const contextMethods = memberNames(context.replace(/draw\s*:\s*\{[\s\S]*?\};/, ""));
+  const contextWithoutDraw = context.replace(/draw\s*:\s*\{[\s\S]*?\};/, "");
+  const contextMethods = memberNames(contextWithoutDraw);
+  const contextProperties = memberNames(contextWithoutDraw, true);
   const inputs = memberNames(blockAfter(sdkDeclaration, "declare const input:"), true);
   const rows: Array<[string, string, string]> = [];
   for (const name of ta) rows.push([`ta.${name}`, `ta.${name}()`, "ta"]);
+  for (const name of contextProperties) rows.push([`c.${name}`, `c.${name}`, "context"]);
   for (const name of contextMethods) rows.push([`c.${name}`, `c.${name}()`, "context"]);
+  rows.push(["c.ta", "c.ta", "technical analysis"]);
+  rows.push(["c.draw", "c.draw", "drawing"]);
   for (const name of memberNames(draw)) rows.push([`draw.${name}`, `draw.${name}(opts)`, "drawing"]);
   for (const name of inputs) rows.push([`input.${name}`, `input.${name}(def, opts)`, "input"]);
   return rows;

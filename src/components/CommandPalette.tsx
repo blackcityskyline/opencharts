@@ -36,6 +36,13 @@ interface PaletteItem {
   run: () => void;
 }
 
+function inOrderField(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLElement &&
+    target.closest("[data-order-form], [data-order-panel]") !== null
+  );
+}
+
 function inEditable(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName.toLowerCase();
@@ -69,6 +76,7 @@ export function CommandPalette() {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (bindingOf(event) === PALETTE_KEY) {
+        if (inOrderField(event.target)) return;
         event.preventDefault();
         setOpen((value) => !value);
         setQuery("");

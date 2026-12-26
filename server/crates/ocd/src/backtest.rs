@@ -540,8 +540,10 @@ impl Service {
                         ))
                     })
                 });
-                // Internal hash metadata belongs in run.json, not in the
-                // public strategy report of 56.5/56.9.
+            }
+            // Internal hash metadata belongs in run.json, not in the public
+            // strategy report of 56.5/56.9 (including cancelled runs).
+            if let Ok((report, _)) = &mut result {
                 if let Some(object) = report.as_object_mut() {
                     object.remove("_sourceHash");
                     object.remove("_strippedHash");
