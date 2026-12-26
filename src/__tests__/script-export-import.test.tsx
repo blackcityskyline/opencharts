@@ -113,7 +113,10 @@ describe("73.7 script export and import", () => {
     fireEvent.change(input, { target: { files: [file] } });
 
     await waitFor(() => expect(screen.getByText(/Save imported draft/i)).toBeInTheDocument());
-    expect(screen.getByText(validScript("one")), "preview shows the source").toBeTruthy();
+    expect(
+      document.querySelector("[data-import-source]")?.textContent,
+      "preview shows the source",
+    ).toBe(validScript("local"));
     expect(readScripts().find((item) => item.id === "source")?.versions).toHaveLength(1);
 
     fireEvent.click(screen.getByRole("button", { name: "Save imported draft" }));

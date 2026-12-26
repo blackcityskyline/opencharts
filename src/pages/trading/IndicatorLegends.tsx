@@ -48,8 +48,12 @@ import {
   scriptError,
   scriptName,
   scriptVersions,
+  exportScriptFile,
+  parseScriptFile,
+  saveImportedScript,
   subscribeScripts,
   type ScriptVersion,
+  type StoredScript,
 } from "../../lib/indicator-plugins/sdk-scripts.ts";
 import { builtinSeedSource } from "../../lib/indicator-plugins/builtin-sources.ts";
 import { rootInstance, type ZOrderMove } from "../../lib/indicator-plugins/instances.ts";
@@ -238,7 +242,9 @@ export function SourceDialog({
 }) {
   const plugin = findIndicator(instance.type);
   const isScript = instance.type === SDK_SCRIPT_ID;
-  const scriptId = isScript ? instance.uid : plugin ? builtinScriptId(plugin.id) : instance.uid;
+  const [scriptId, setScriptId] = useState(
+    isScript ? instance.uid : plugin ? builtinScriptId(plugin.id) : instance.uid,
+  );
   const [text, setText] = useState(() => {
     const stored = readScripts().find((item) => item.id === scriptId)?.source;
     if (stored !== undefined) return stored;
@@ -255,6 +261,8 @@ export function SourceDialog({
   const [notice, setNotice] = useState<string | null>(null);
   const [runOutput, setRunOutput] = useState<string[] | null>(null);
   const [saved, setSaved] = useState(false);
+  const [importPreview, setImportPreview] = useState<StoredScript | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
   const [versions, setVersions] = useState<ScriptVersion[]>(() => scriptVersions(scriptId));
   const [appliedVersion, setAppliedVersion] = useState<number | null>(() =>
     scriptAppliedVersion(scriptId),
@@ -341,6 +349,77 @@ export function SourceDialog({
             : `Ran on ${bars} bars, ${Object.keys(result.plots).length} plot(s).`,
       );
     });
+  };
+
+  const exportCurrent = () => {
+    const stored = readScripts().find((item) => item.id === scriptId);
+    const script: StoredScript = stored ?? {
+      id: scriptId,
+      name: scriptName(textRef.current, plugin.label),
+      source: textRef.current,
+      versions: [
+        {
+          number: 1,
+          source: textRef.current,
+          author: "owner",
+          at: Date.now(),
+          parent: null,
+        },
+      ],
+    };
+    const content = exportScriptFile(script);
+    const blob = new Blob([content], { type: "application/json" });
+    const link = document.createElement("a");
+    const url =
+      typeof URL.createObjectURL === "function"
+        ? URL.createObjectURL(blob)
+        : `data:application/json;charset=utf-8,${encodeURIComponent(content)}`;
+    link.href = url;
+    link.download = `${script.name.replace(/[^A-Za-z0-9._-]+/g, "-") || "script"}.opencharts-script.json`;
+    link.click();
+    if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+  };
+
+  const readImportFile = async (file: File): Promise<void> => {
+    let raw: string;
+    try {
+      raw = typeof file.text === "function"
+        ? await file.text()
+        : await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result ?? ""));
+            reader.onerror = () => reject(reader.error);
+            reader.readAsText(file);
+          });
+    } catch {
+      setImportError("could not read the selected script file");
+      setImportPreview(null);
+      return;
+    }
+    const parsed = parseScriptFile(raw);
+    if (!parsed.ok) {
+      setImportError(parsed.error);
+      setImportPreview(null);
+      return;
+    }
+    setImportError(null);
+    setImportPreview(parsed.script);
+  };
+
+  const confirmImport = () => {
+    if (!importPreview) return;
+    const savedScripts = saveImportedScript(importPreview);
+    const imported = savedScripts.find((item) => item.id === importPreview.id) ?? importPreview;
+    setScriptId(imported.id);
+    textRef.current = imported.source;
+    setText(imported.source);
+    setVersions(scriptVersions(imported.id));
+    setAppliedVersion(null);
+    setImportPreview(null);
+    setImportError(null);
+    setError(null);
+    setSaved(false);
+    setNotice("Imported as a draft authored import. Apply it to run it on the chart.");
   };
 
   const run = () => execute(candles ?? scriptCandles(instance.uid), false);
@@ -445,6 +524,28 @@ export function SourceDialog({
           >
             Copy
           </button>
+          <button
+            type="button"
+            data-export-script
+            onClick={exportCurrent}
+            className="rounded border border-border px-2 py-1 text-[11px]"
+          >
+            Export
+          </button>
+          <label className="cursor-pointer rounded border border-border px-2 py-1 text-[11px]">
+            Import
+            <input
+              type="file"
+              aria-label="Import script file"
+              accept=".json,.opencharts-script,application/json"
+              className="hidden"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                if (file) void readImportFile(file);
+              }}
+            />
+          </label>
           <input
             aria-label="Version message"
             value={message}
@@ -456,6 +557,50 @@ export function SourceDialog({
             {saved ? "Saved." : "Tab inserts spaces, Ctrl/Cmd+S saves, Esc closes."}
           </span>
         </div>
+
+        {importError && (
+          <p
+            data-script-import-error
+            className="rounded border border-red-500/40 bg-red-500/10 px-2 py-1 text-[11px] text-red-300"
+          >
+            {importError}
+          </p>
+        )}
+        {importPreview && (
+          <section
+            data-script-import-preview
+            className="shrink-0 rounded border border-border bg-background p-2"
+          >
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-medium text-foreground">
+                Import {importPreview.name} ({importPreview.versions?.length ?? 0} versions)
+              </span>
+              <button
+                type="button"
+                onClick={confirmImport}
+                className="rounded bg-primary px-2 py-1 text-[11px] font-medium text-primary-foreground"
+              >
+                Save imported draft
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setImportPreview(null);
+                  setImportError(null);
+                }}
+                className="rounded border border-border px-2 py-1 text-[11px]"
+              >
+                Cancel
+              </button>
+            </div>
+            <pre
+              data-import-source
+              className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap font-mono text-[10px] text-muted-foreground"
+            >
+              {importPreview.source}
+            </pre>
+          </section>
+        )}
 
         <div className="flex min-h-0 flex-1 gap-2">
           <div className="flex min-h-0 flex-1 flex-col gap-1">

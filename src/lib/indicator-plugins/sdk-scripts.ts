@@ -636,6 +636,8 @@ export interface ScriptVersion {
   parent?: number | null;
   /** Optional human tag, kept by pruning on the server and shown in history. */
   label?: string;
+  /** SHA-256 of `source`, so exported files can verify history. */
+  sha256?: string;
 }
 
 export interface StoredScript {
@@ -679,6 +681,227 @@ export function scriptInstanceSource(instance: {
   return instance.source;
 }
 
+const SHA256_K = [
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+function sha256Hex(text: string): string {
+  const bytes: number[] = [];
+  for (let index = 0; index < text.length; index += 1) {
+    let code = text.charCodeAt(index);
+    if (code < 0x80) bytes.push(code);
+    else if (code < 0x800) bytes.push(0xc0 | (code >> 6), 0x80 | (code & 63));
+    else if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
+      const low = text.charCodeAt(++index);
+      code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+      bytes.push(0xf0 | (code >> 18), 0x80 | ((code >> 12) & 63), 0x80 | ((code >> 6) & 63), 0x80 | (code & 63));
+    } else {
+      bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 63), 0x80 | (code & 63));
+    }
+  }
+  const length = bytes.length * 8;
+  bytes.push(0x80);
+  while (bytes.length % 64 !== 56) bytes.push(0);
+  for (let shift = 56; shift >= 0; shift -= 8) bytes.push(shift >= 32 ? 0 : (length >>> shift) & 255);
+  const hash = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+  const rotr = (value: number, count: number) => (value >>> count) | (value << (32 - count));
+  for (let offset = 0; offset < bytes.length; offset += 64) {
+    const words = new Array<number>(64).fill(0);
+    for (let index = 0; index < 16; index += 1) {
+      const at = offset + index * 4;
+      words[index] =
+        ((bytes[at]! << 24) | (bytes[at + 1]! << 16) | (bytes[at + 2]! << 8) | bytes[at + 3]!) >>> 0;
+    }
+    for (let index = 16; index < 64; index += 1) {
+      const w15 = words[index - 15]!;
+      const w2 = words[index - 2]!;
+      const s0 = (rotr(w15, 7) ^ rotr(w15, 18) ^ (w15 >>> 3)) >>> 0;
+      const s1 = (rotr(w2, 17) ^ rotr(w2, 19) ^ (w2 >>> 10)) >>> 0;
+      words[index] = (words[index - 16]! + s0 + words[index - 7]! + s1) >>> 0;
+    }
+    let [a, b, c, d, e, f, g, h] = hash as [number, number, number, number, number, number, number, number];
+    for (let index = 0; index < 64; index += 1) {
+      const s1 = (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) >>> 0;
+      const ch = ((e & f) ^ (~e & g)) >>> 0;
+      const temp1 = (h + s1 + ch + SHA256_K[index]! + words[index]!) >>> 0;
+      const s0 = (rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) >>> 0;
+      const maj = ((a & b) ^ (a & c) ^ (b & c)) >>> 0;
+      const temp2 = (s0 + maj) >>> 0;
+      h = g; g = f; f = e; e = (d + temp1) >>> 0;
+      d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+    }
+    hash[0] = (hash[0]! + a) >>> 0;
+    hash[1] = (hash[1]! + b) >>> 0;
+    hash[2] = (hash[2]! + c) >>> 0;
+    hash[3] = (hash[3]! + d) >>> 0;
+    hash[4] = (hash[4]! + e) >>> 0;
+    hash[5] = (hash[5]! + f) >>> 0;
+    hash[6] = (hash[6]! + g) >>> 0;
+    hash[7] = (hash[7]! + h) >>> 0;
+  }
+  return hash.map((word) => word.toString(16).padStart(8, "0")).join("");
+}
+
+export const SCRIPT_FILE_FORMAT = "opencharts-script";
+export const SCRIPT_FILE_VERSION = 1;
+
+export type ScriptFileResult =
+  | { ok: true; script: StoredScript }
+  | { ok: false; error: string };
+
+/** One script and all its versions as a formatted file; never includes apply state. */
+export function exportScriptFile(script: StoredScript): string {
+  const versions = (script.versions ?? [])
+    .slice()
+    .sort((a, b) => a.number - b.number)
+    .map((version) => ({
+      number: version.number,
+      source: version.source,
+      author: version.author,
+      at: version.at,
+      ...(version.message ? { message: version.message } : {}),
+      parent: version.parent ?? null,
+      ...(version.label ? { label: version.label } : {}),
+      sha256: sha256Hex(version.source),
+    }));
+  return JSON.stringify(
+    {
+      format: SCRIPT_FILE_FORMAT,
+      formatVersion: SCRIPT_FILE_VERSION,
+      id: script.id,
+      name: script.name,
+      source: script.source,
+      versions,
+      exportedAt: Date.now(),
+    },
+    null,
+    2,
+  );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Parse and validate an import file; the result is a draft and never applied. */
+export function parseScriptFile(raw: string): ScriptFileResult {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ok: false, error: "not a script file: invalid JSON" };
+  }
+  if (!isRecord(parsed)) return { ok: false, error: "not a script file: expected an object" };
+  if (parsed.format !== SCRIPT_FILE_FORMAT) {
+    return { ok: false, error: "not a script file: unknown format" };
+  }
+  if (parsed.formatVersion !== SCRIPT_FILE_VERSION) {
+    return { ok: false, error: `unsupported script file version: ${String(parsed.formatVersion)}` };
+  }
+  if (typeof parsed.id !== "string" || !parsed.id.trim()) {
+    return { ok: false, error: "invalid script file: missing id" };
+  }
+  if (typeof parsed.name !== "string" || !parsed.name.trim()) {
+    return { ok: false, error: "invalid script file: missing name" };
+  }
+  if (typeof parsed.source !== "string" || !parsed.source.trim()) {
+    return { ok: false, error: "invalid script file: missing source" };
+  }
+  if (!Array.isArray(parsed.versions) || parsed.versions.length === 0) {
+    return { ok: false, error: "invalid script file: no versions" };
+  }
+  const versions: ScriptVersion[] = [];
+  const numbers = new Set<number>();
+  for (const item of parsed.versions) {
+    if (!isRecord(item)) return { ok: false, error: "invalid script file: malformed version" };
+    if (
+      typeof item.number !== "number" ||
+      !Number.isInteger(item.number) ||
+      item.number <= 0 ||
+      numbers.has(item.number)
+    ) {
+      return { ok: false, error: "invalid script file: invalid version number" };
+    }
+    if (typeof item.source !== "string") return { ok: false, error: "invalid script file: missing version source" };
+    if (typeof item.author !== "string" || !item.author) {
+      return { ok: false, error: "invalid script file: missing version author" };
+    }
+    if (typeof item.at !== "number" || !Number.isFinite(item.at)) {
+      return { ok: false, error: "invalid script file: invalid version time" };
+    }
+    if (typeof item.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(item.sha256)) {
+      return { ok: false, error: "invalid script file: missing version hash" };
+    }
+    if (item.sha256 !== sha256Hex(item.source)) {
+      return { ok: false, error: `invalid script file: hash mismatch for version ${item.number}` };
+    }
+    if (
+      item.parent !== undefined &&
+      item.parent !== null &&
+      (typeof item.parent !== "number" || !Number.isInteger(item.parent))
+    ) {
+      return { ok: false, error: "invalid script file: invalid parent version" };
+    }
+    if (item.message !== undefined && typeof item.message !== "string") {
+      return { ok: false, error: "invalid script file: invalid version message" };
+    }
+    if (item.label !== undefined && typeof item.label !== "string") {
+      return { ok: false, error: "invalid script file: invalid version label" };
+    }
+    numbers.add(item.number);
+    versions.push({
+      number: item.number,
+      source: item.source,
+      author: "import",
+      at: item.at,
+      ...(item.message ? { message: item.message } : {}),
+      parent: typeof item.parent === "number" ? item.parent : null,
+      ...(item.label ? { label: item.label } : {}),
+      sha256: item.sha256,
+    });
+  }
+  versions.sort((a, b) => a.number - b.number);
+  if (versions.at(-1)?.source !== parsed.source) {
+    return { ok: false, error: "invalid script file: source does not match latest version" };
+  }
+  return {
+    ok: true,
+    script: {
+      id: parsed.id,
+      name: parsed.name,
+      source: parsed.source,
+      versions,
+    },
+  };
+}
+
+/** Persist an imported script as a new draft; never sets an applied pointer. */
+export function saveImportedScript(script: StoredScript): StoredScript[] {
+  const all = readScripts();
+  const imported: StoredScript = {
+    id: script.id,
+    name: script.name,
+    source: script.source,
+    versions: normalizeVersions(script.versions).map((version) => ({
+      ...version,
+      author: "import",
+      sha256: version.sha256 ?? sha256Hex(version.source),
+    })),
+  };
+  const next = all.filter((item) => item.id !== imported.id);
+  next.push(imported);
+  writeRawScripts(next);
+  notify();
+  return next;
+}
+
 function isVersion(value: unknown): value is ScriptVersion {
   if (typeof value !== "object" || value === null) return false;
   const record = value as Record<string, unknown>;
@@ -687,7 +910,8 @@ function isVersion(value: unknown): value is ScriptVersion {
     Number.isInteger(record.number) &&
     record.number > 0 &&
     typeof record.source === "string" &&
-    typeof record.author === "string"
+    typeof record.author === "string" &&
+    (record.sha256 === undefined || typeof record.sha256 === "string")
   );
 }
 
@@ -700,6 +924,10 @@ function normalizeVersions(raw: unknown): ScriptVersion[] {
     ...(typeof version.message === "string" && version.message ? { message: version.message } : {}),
     parent: typeof version.parent === "number" ? version.parent : null,
     ...(typeof version.label === "string" && version.label ? { label: version.label } : {}),
+    sha256:
+      typeof version.sha256 === "string" && /^[0-9a-f]{64}$/.test(version.sha256)
+        ? version.sha256
+        : sha256Hex(version.source),
   })) : [];
   const unique = [...new Map(parsed.map((version) => [version.number, version])).values()];
   if (unique.length > 0) return unique.sort((a, b) => a.number - b.number);
@@ -814,6 +1042,7 @@ export function importLegacyRevisions(): void {
           author: "import",
           at: revision.at,
           parent: latest?.number ?? null,
+          sha256: sha256Hex(revision.text),
         });
         imported = true;
       }
@@ -874,6 +1103,7 @@ export function saveScript(script: StoredScript): StoredScript[] {
       at: Date.now(),
       ...(message ? { message } : {}),
       parent: latest?.number ?? null,
+      sha256: sha256Hex(script.source),
     });
   }
   const appliedVersion =
@@ -913,6 +1143,7 @@ export function restoreScriptVersion(
       at: Date.now(),
       message: message?.trim() || `Restore version ${number}`,
       parent: latest?.number ?? null,
+      sha256: sha256Hex(target.source),
     };
     versions.push(restored);
   }
