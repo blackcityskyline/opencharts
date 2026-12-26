@@ -166,7 +166,7 @@ interface PaperSnapshot {
  * of 56.6 is the shared model; this port mirrors it until the server runner
  * (56.7) supplies its own.
  */
-export class PaperPort implements StrategyExecutionPort {
+class PaperPort implements StrategyExecutionPort {
   private step = 0;
   private balance: number;
   private dayStartEquity: number;

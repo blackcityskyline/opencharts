@@ -1,6 +1,7 @@
 import type { ScriptHost } from "../../sdk/host/client";
 import type { RunOptions } from "../../sdk/host/protocol";
 import {
+  SDK_API_VERSION,
   TIMEFRAME_MS,
   type Candle,
   type InputDeclaration,
@@ -117,7 +118,7 @@ function runKey(source: string, candles: Candle[], inputs: Record<string, Script
   const ordered = Object.keys(inputs)
     .sort()
     .map((key) => [key, inputs[key]]);
-  return `${candles.length}:${last?.time ?? 0}:${last?.close ?? 0}:${JSON.stringify(ordered)}:${source}`;
+  return `${SDK_API_VERSION}:${candles.length}:${last?.time ?? 0}:${last?.close ?? 0}:${JSON.stringify(ordered)}:${source}`;
 }
 
 function signatureOf(result: ScriptResult): string {

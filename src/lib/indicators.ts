@@ -117,7 +117,7 @@ export function rsi(candles: CandleData[], period = 14): IndicatorPoint[] {
 }
 
 // ── MACD ─────────────────────────────────────────────────────
-export interface MACDResult {
+interface MACDResult {
   macd: IndicatorPoint[];
   signal: IndicatorPoint[];
   histogram: IndicatorPoint[];
@@ -178,7 +178,7 @@ export function macd(
 }
 
 // ── Bollinger Bands ──────────────────────────────────────────
-export interface BollingerResult {
+interface BollingerResult {
   upper: IndicatorPoint[];
   middle: IndicatorPoint[];
   lower: IndicatorPoint[];
@@ -247,7 +247,7 @@ export function atr(candles: CandleData[], period = 14): IndicatorPoint[] {
 }
 
 // ── Stochastic Oscillator ────────────────────────────────────
-export interface StochasticResult {
+interface StochasticResult {
   k: IndicatorPoint[];
   d: IndicatorPoint[];
 }
@@ -307,7 +307,7 @@ export function vwap(candles: CandleData[]): IndicatorPoint[] {
 
 // ── Fixed-range volume profile and anchored VWAP (61.16) ────
 
-export interface VolumeProfileOptions {
+interface VolumeProfileOptions {
   low: number;
   high: number;
   bins?: number;
@@ -315,14 +315,14 @@ export interface VolumeProfileOptions {
   tickVolume?: boolean;
 }
 
-export interface VolumeProfileBin {
+interface VolumeProfileBin {
   low: number;
   high: number;
   volume: number;
   inValueArea: boolean;
 }
 
-export interface VolumeProfile {
+interface VolumeProfile {
   bins: VolumeProfileBin[];
   poc: number;
   pocBin: number;

@@ -112,7 +112,7 @@ interface PlacingState {
   last?: Pt;
 }
 
-export interface DrawingToolsManagerOptions {
+interface DrawingToolsManagerOptions {
   chart: IChartApi;
   series: ISeriesApi<SeriesType>;
   container: HTMLElement;

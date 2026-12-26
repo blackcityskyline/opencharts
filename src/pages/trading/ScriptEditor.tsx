@@ -63,13 +63,57 @@ function blockAfter(source: string, marker: string): string {
   return "";
 }
 
+function topLevelStatements(block: string): string[] {
+  const statements: string[] = [];
+  let current = "";
+  let paren = 0;
+  let brace = 0;
+  let bracket = 0;
+  let angle = 0;
+  let quote: string | null = null;
+  for (let index = 0; index < block.length; index += 1) {
+    const ch = block[index]!;
+    if (quote) {
+      current += ch;
+      if (ch === "\\") {
+        index += 1;
+        current += block[index] ?? "";
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === "(") paren += 1;
+    else if (ch === ")") paren = Math.max(0, paren - 1);
+    else if (ch === "{") brace += 1;
+    else if (ch === "}") brace = Math.max(0, brace - 1);
+    else if (ch === "[") bracket += 1;
+    else if (ch === "]") bracket = Math.max(0, bracket - 1);
+    else if (ch === "<") angle += 1;
+    else if (ch === ">") angle = Math.max(0, angle - 1);
+    if (ch === ";" && paren === 0 && brace === 0 && bracket === 0 && angle === 0) {
+      if (current.trim()) statements.push(current.trim());
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim()) statements.push(current.trim());
+  return statements;
+}
+
 function memberNames(block: string, propertyOnly = false): string[] {
-  const pattern = propertyOnly
-    ? /^\s+(?:readonly\s+)?([A-Za-z_$][\w$]*)\s*[?:]/gm
-    : /^\s+([A-Za-z_$][\w$]*)\s*(?:<[^>\n]+>)?\s*\(/gm;
   const names: string[] = [];
-  for (const match of block.matchAll(pattern)) {
-    if (match[1] && !names.includes(match[1])) names.push(match[1]);
+  for (const statement of topLevelStatements(block)) {
+    const match = propertyOnly
+      ? /^(?:readonly\s+)?([A-Za-z_$][\w$]*)\s*[?:]/.exec(statement)
+      : /^([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\(/.exec(statement);
+    if (match?.[1] && !names.includes(match[1])) names.push(match[1]);
   }
   return names;
 }
@@ -211,7 +255,7 @@ const editorTheme = EditorView.theme({
   },
 });
 
-export interface ScriptEditorProps {
+interface ScriptEditorProps {
   value: string;
   onChange: (value: string) => void;
   onSave?: () => void;

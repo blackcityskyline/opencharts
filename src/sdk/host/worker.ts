@@ -12,7 +12,7 @@ import { DeclarationError, loadScript, Runner, type ScriptError, type ScriptResu
 import { TypeScriptStripError, scriptErrorLocation } from "../typescript";
 import { invalidRun, type RunMessage } from "./protocol";
 
-export interface RunReply {
+interface RunReply {
   id: number;
   result?: ScriptResult;
   error?: ScriptError;

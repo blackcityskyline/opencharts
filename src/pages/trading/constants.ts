@@ -6,7 +6,7 @@ import { PRIMITIVES as P } from "../../styles/tokens.ts";
 export type IntervalUnit = "tick" | "sec" | "min" | "hour" | "day" | "week" | "month" | "year";
 
 /** One interval: a number of units, e.g. `5m` = 5 minutes. */
-export interface IntervalSpec {
+interface IntervalSpec {
   readonly tf: string;
   readonly unit: IntervalUnit;
   readonly step: number;
@@ -223,7 +223,7 @@ export interface ChartColors {
  * A named palette: the chart colours plus the UI tokens surrounding it.
  * `CHART_COLORS` is derived from these, so every theme change has one source.
  */
-export interface ChartTheme {
+interface ChartTheme {
   id: string;
   label: string;
   colors: ChartColors;
@@ -596,74 +596,7 @@ export interface NewsOverlayConfig {
   showLow: boolean;
 }
 
-export interface EconomicEvent {
-  time: string;
-  currency: string;
-  impact: "low" | "medium" | "high";
-  event: string;
-  forecast?: string;
-  previous?: string;
-  actual?: string;
-}
-
-/**
- * Placeholder economic events for the fallback calendar view. The default
- * calendar is TradingView's live widget; this table is what the toggle shows
- * when that is turned off, and is labelled as sample data in the UI.
- */
-export const MOCK_EVENTS: EconomicEvent[] = [
-  {
-    time: "08:30",
-    currency: "USD",
-    impact: "high",
-    event: "Non-Farm Payrolls",
-    forecast: "180K",
-    previous: "175K",
-  },
-  {
-    time: "10:00",
-    currency: "USD",
-    impact: "medium",
-    event: "ISM Manufacturing PMI",
-    forecast: "49.8",
-    previous: "49.2",
-  },
-  {
-    time: "14:00",
-    currency: "EUR",
-    impact: "high",
-    event: "ECB Interest Rate Decision",
-    forecast: "4.50%",
-    previous: "4.50%",
-  },
-  {
-    time: "08:00",
-    currency: "GBP",
-    impact: "medium",
-    event: "GDP m/m",
-    forecast: "0.2%",
-    previous: "0.1%",
-  },
-  {
-    time: "21:30",
-    currency: "JPY",
-    impact: "low",
-    event: "Unemployment Rate",
-    forecast: "2.5%",
-    previous: "2.5%",
-  },
-  { time: "15:30", currency: "USD", impact: "high", event: "FOMC Statement" },
-  {
-    time: "02:00",
-    currency: "CNY",
-    impact: "medium",
-    event: "CPI y/y",
-    forecast: "0.3%",
-    previous: "0.2%",
-  },
-];
-
-export interface NewsItem {
+interface NewsItem {
   time: string;
   title: string;
   source: string;

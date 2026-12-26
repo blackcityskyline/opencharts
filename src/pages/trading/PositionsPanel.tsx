@@ -27,12 +27,12 @@ import { nextPlannedAction } from "../../lib/trade-plans.ts";
 import { toast } from "../../services/toast.ts";
 import { useTradingStore } from "../../services/store.tsx";
 
-export interface PriceSpec {
+interface PriceSpec {
   tickSize: number;
   tickValue: number;
 }
 
-export interface PositionsPanelProps {
+interface PositionsPanelProps {
   store?: Pick<TradingStore, "getState" | "subscribe" | "resync">;
   /** Live price per symbol, for the open P&L column. */
   prices?: Record<string, number>;
@@ -42,7 +42,7 @@ export interface PositionsPanelProps {
   onSelectSymbol?: (symbol: string) => void;
 }
 
-export interface PanelRow {
+interface PanelRow {
   key: string;
   kind: "position" | "order";
   account: string;

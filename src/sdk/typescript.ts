@@ -109,7 +109,7 @@ export function stripTypeScript(source: string): string {
   }
 }
 
-export interface TypeDiagnostic {
+interface TypeDiagnostic {
   line: number;
   column: number;
   message: string;

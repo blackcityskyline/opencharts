@@ -232,7 +232,6 @@ export const TEMPLATE_PREF_KEYS = [
   "timeAxisStepMinutes",
 ] as const;
 
-export type TemplatePrefKey = (typeof TEMPLATE_PREF_KEYS)[number];
 
 function toMagnetMode(input: string | undefined): MagnetMode | undefined {
   return input === "weak" || input === "strong" || input === "none" ? input : undefined;
@@ -304,10 +303,6 @@ export function updateChartPreferences(patch: Partial<ChartPreferences>): Trader
   writeScopedTraderPrefs(next, userId);
   dispatchChartPrefsUpdated();
   return next;
-}
-
-export function notifyChartPreferencesUpdated(): void {
-  dispatchChartPrefsUpdated();
 }
 
 export function useChartPreferences(): ChartPreferences {

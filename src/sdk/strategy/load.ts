@@ -27,9 +27,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export class StrategyDeclarationError extends Error {}
+class StrategyDeclarationError extends Error {}
 
-export function validateStrategy(declaration: unknown): string[] {
+function validateStrategy(declaration: unknown): string[] {
   const errors: string[] = [];
   if (!isRecord(declaration)) return ["expected strategy({ ... })"];
   if (typeof declaration.id !== "string" || !declaration.id.trim()) {
@@ -117,7 +117,7 @@ export function normalizeTimeframe(value: string): string {
 }
 
 /** Seconds per declared timeframe; the step is the finest data. */
-export const TIMEFRAME_SECONDS: Record<string, number> = {
+const TIMEFRAME_SECONDS: Record<string, number> = {
   "1m": 60,
   "3m": 180,
   "5m": 300,

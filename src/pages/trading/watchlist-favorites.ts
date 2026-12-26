@@ -10,7 +10,7 @@ import { userData, USER_DATA_CHANGED } from "../../lib/user-data.ts";
  */
 export const WATCHLIST_KEY = "watchlist_favorites";
 
-export function parseWatchlistFavorites(raw: string | null): string[] {
+function parseWatchlistFavorites(raw: string | null): string[] {
   if (raw == null) return [];
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -35,7 +35,7 @@ export function addWatchlistFavorite(name: string): string[] {
 }
 
 /** Add or remove one symbol and persist the result. Returns the new list. */
-export function toggleWatchlistFavorite(name: string): string[] {
+function toggleWatchlistFavorite(name: string): string[] {
   const current = loadWatchlistFavorites();
   const next = current.includes(name)
     ? current.filter((item) => item !== name)

@@ -11,16 +11,17 @@ function candle(time: number, low: number, high: number, close: number, volume: 
   return { time, open: close, high, low, close, volume };
 }
 
+const SAMPLE_CANDLES = [
+  candle(1, 0, 2, 1, 10),
+  candle(2, 2, 4, 3, 30),
+  candle(3, 4, 6, 5, 10),
+  candle(4, 6, 8, 7, 5),
+  candle(5, 8, 10, 9, 5),
+];
+
 describe("61.16 fixed-range volume profile and anchored VWAP", () => {
   it("puts the POC in the bin with the most volume", () => {
-    const candles = [
-      candle(1, 0, 2, 1, 10),
-      candle(2, 2, 4, 3, 30),
-      candle(3, 4, 6, 5, 10),
-      candle(4, 6, 8, 7, 5),
-      candle(5, 8, 10, 9, 5),
-    ];
-    const profile = fixedRangeVolumeProfile(candles, { low: 0, high: 10, bins: 5 });
+    const profile = fixedRangeVolumeProfile(SAMPLE_CANDLES, { low: 0, high: 10, bins: 5 });
     const max = Math.max(...profile.bins.map((bin) => bin.volume));
     const pocBin = profile.bins[profile.pocBin];
     expect(pocBin!.volume).toBe(max);
@@ -30,14 +31,7 @@ describe("61.16 fixed-range volume profile and anchored VWAP", () => {
   });
 
   it("expands the value area to at least 70% around the POC", () => {
-    const candles = [
-      candle(1, 0, 2, 1, 10),
-      candle(2, 2, 4, 3, 30),
-      candle(3, 4, 6, 5, 10),
-      candle(4, 6, 8, 7, 5),
-      candle(5, 8, 10, 9, 5),
-    ];
-    const profile = fixedRangeVolumeProfile(candles, {
+    const profile = fixedRangeVolumeProfile(SAMPLE_CANDLES, {
       low: 0,
       high: 10,
       bins: 5,

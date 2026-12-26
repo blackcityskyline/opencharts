@@ -131,7 +131,7 @@ export interface ScriptLimits {
   fuel: number;
 }
 
-export const DEFAULT_LIMITS: ScriptLimits = {
+const DEFAULT_LIMITS: ScriptLimits = {
   maxBars: 5000,
   runMs: 1000,
   updateMs: 50,
@@ -282,7 +282,7 @@ export interface ScriptContext<
   log(...values: unknown[]): void;
 }
 
-export interface RunnerOptions {
+interface RunnerOptions {
   inputs?: Record<string, ScriptInputValue>;
   symbol?: string;
   timeframe?: string;

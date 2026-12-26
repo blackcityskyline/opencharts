@@ -34,7 +34,7 @@ export function clientId(): string {
   }
 }
 
-export interface PendingSend {
+interface PendingSend {
   symbol: string;
   intent: OrderIntent;
   legs: SizedLeg[];
@@ -71,7 +71,7 @@ function targets(): TargetAccount[] {
   });
 }
 
-export interface PendingUnprotected {
+interface PendingUnprotected {
   account: string;
   label: string;
   symbol: string;

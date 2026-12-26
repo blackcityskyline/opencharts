@@ -5,12 +5,12 @@ export interface CompareBar {
   close: number;
 }
 
-export interface ComparePoint {
+interface ComparePoint {
   time: number;
   percent: number;
 }
 
-export interface CompareSymbolSeries {
+interface CompareSymbolSeries {
   base: ComparePoint[];
   compare: ComparePoint[];
 }

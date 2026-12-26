@@ -9,7 +9,7 @@ import {
 
 export const FIB_LEVELS = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1] as const;
 export const FIB_EXT_LEVELS = [0, 0.618, 1, 1.618, 2.618] as const;
-export const FIB_COLORS = [
+const FIB_COLORS = [
   "#e91e63",
   "#ff5722",
   "#ff9800",
