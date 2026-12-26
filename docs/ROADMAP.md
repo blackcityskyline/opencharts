@@ -3715,7 +3715,7 @@ and 73.6. Each step greps current `main` first and does only what is missing.
   export or file is deleted or used. Raising a ceiling is not a fix and is not allowed; a ceiling may only go down.
   Add `check:shrink` to the gate list of the report from now on. Tests: the check passes on `main` after the fix; the
   counters before and after are in the report. — `fix(quality): bring the shrink ratchet back under its ceilings`
-- [ ] **73.13** Script alerts on the server (the go/no-go that 73.8 left to the planner, 2026-12-27; reads
+- [x] **73.13** Script alerts on the server (the go/no-go that 73.8 left to the planner, 2026-12-27; reads
   `docs/spikes/quickjs.md`). **Go**, with these answers to the three open questions. (1) Sandbox boundary: QuickJS in `ocd`
   is not an opaque-origin boundary, so only the **applied** version of a script the **owner** placed on a chart may run
   on the server; a draft, an agent's version, an imported file and a version waiting for confirmation never run there
