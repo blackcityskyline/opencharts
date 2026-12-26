@@ -18,6 +18,7 @@ pub mod journal_export;
 pub mod journal_import;
 pub mod journal_settings;
 pub mod journal_stats;
+pub mod journal_view;
 pub mod lab;
 pub mod manage;
 pub mod mcp_prompts;

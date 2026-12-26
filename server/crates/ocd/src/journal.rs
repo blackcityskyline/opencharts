@@ -25,6 +25,8 @@ use crate::{
     now_seconds,
 };
 
+use oc_core::journal_view::{fill_kind_text, fit_view_state, side_text, status_text};
+
 pub struct JournalService {
     pool: SqlitePool,
     specs: HashMap<String, SymbolSpec>,
@@ -1001,29 +1003,6 @@ impl JournalService {
     }
 }
 
-fn side_text(side: Side) -> &'static str {
-    match side {
-        Side::Buy => "buy",
-        Side::Sell => "sell",
-    }
-}
-
-fn status_text(status: oc_core::journal::TradeStatus) -> &'static str {
-    match status {
-        oc_core::journal::TradeStatus::Open => "open",
-        oc_core::journal::TradeStatus::Closed => "closed",
-    }
-}
-
-fn fill_kind_text(kind: FillKind) -> &'static str {
-    match kind {
-        FillKind::Entry => "entry",
-        FillKind::Add => "add",
-        FillKind::Partial => "partial",
-        FillKind::Exit => "exit",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use oc_core::broker::{BrokerAdapter, OrderIntent, OrderType, PaperBroker, PartClose};
@@ -1525,45 +1504,6 @@ mod context_tests {
                 mfe: 99.0
             })
         );
-    }
-}
-
-/// 256 KB, as 42.7 says. A larger state keeps the newest drawings and the
-/// indicators and is flagged, so a renderer knows the picture is incomplete.
-const VIEW_STATE_CAP: usize = 256 * 1024;
-
-fn view_state_bytes(state: &Value) -> usize {
-    serde_json::to_vec(state)
-        .map(|bytes| bytes.len())
-        .unwrap_or(0)
-}
-
-fn fit_view_state(state: &mut Value) {
-    if view_state_bytes(state) <= VIEW_STATE_CAP {
-        return;
-    }
-    state["truncated"] = json!(true);
-    // Halving per pass, not one item at a time: a 1 MB state is a handful of
-    // serialisations instead of thousands.
-    for key in ["drawings", "indicators"] {
-        while view_state_bytes(state) > VIEW_STATE_CAP {
-            let Some(list) = state[key].as_array_mut() else {
-                break;
-            };
-            if list.is_empty() {
-                break;
-            }
-            let keep = list.len() / 2;
-            list.truncate(keep);
-        }
-    }
-    if view_state_bytes(state) > VIEW_STATE_CAP {
-        *state = json!({
-            "truncated": true,
-            "chartType": "candlestick",
-            "drawings": [],
-            "indicators": [],
-        });
     }
 }
 
