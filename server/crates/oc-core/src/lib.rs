@@ -3,6 +3,7 @@
 
 pub mod agent;
 pub mod alerts;
+pub mod backtest;
 pub mod binance;
 pub mod broker;
 pub mod bybit;
