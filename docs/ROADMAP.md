@@ -3694,3 +3694,13 @@ and 73.6. Each step greps current `main` first and does only what is missing.
   pending request with its diff; Confirm moves the applied pointer and removes the row; Reject leaves the pointer; a
   request already resolved answers 409 and the screen shows it; the check fails on a changed bundle and passes on a
   fresh one. Red test first. — `feat(ui): owner screen for agent script requests`
+- [ ] **73.11** Flaky tests are bugs: make them deterministic (planner's review of 73.10, 61.15 and 56.4a, 2026-12-26).
+  Five tests fail under parallel load and pass alone: `auth::a_trusted_proxy_locks_only_the_forwarded_client` (five
+  failed logins stretch past a 60 s window), `backtest::tests::a_cancel_lands_inside_the_run_and_keeps_the_report`, and in
+  the front end the `sdk-runtime` operation-versus-time budget test, the `lab-panel` table test and the `script-history`
+  editor test. Rerunning until green hides a real race or a too narrow time window, and rule 70.22 asks for a red test
+  per bug. For each: find the cause (real clock, a sleep, a timeout, a shared port or file, an order that is not
+  guaranteed), write a test that fails on the cause without load (a controllable clock, a barrier or a channel instead of
+  a sleep, a step budget instead of wall seconds), then fix. Raising a timeout is not a fix and is not allowed. Run each
+  fixed test 200 times in a row and the whole suite three times in parallel; record the counts in the report. Red test
+  first. — `fix(test): deterministic time in flaky tests`
