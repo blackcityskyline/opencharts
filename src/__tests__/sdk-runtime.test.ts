@@ -107,7 +107,7 @@ describe("limits and errors are values", () => {
         }
       },
     };
-    const result = new Runner(script).run(synthetic(3));
+    const result = new Runner(script, { now: () => 10_000 }).run(synthetic(3));
     expect(result.ok).toBe(false);
     expect(result.error).toEqual({
       kind: "limit",
@@ -133,7 +133,7 @@ describe("limits and errors are values", () => {
       return now;
     });
     try {
-      const result = new Runner(script, { now: () => 0 } as never).run(synthetic(3));
+      const result = new Runner(script, { now: () => 0 }).run(synthetic(3));
       expect(result.ok).toBe(false);
       expect(result.error).toEqual({
         kind: "limit",
@@ -147,29 +147,24 @@ describe("limits and errors are values", () => {
 
   it("reports a time-budget failure before a bar starts and keeps the snapshot", () => {
     let now = 10_000;
-    const spy = vi.spyOn(Date, "now").mockImplementation(() => now);
-    try {
-      const script: ScriptDeclaration = {
-        id: "test.start-bar-limit",
-        name: "Start bar limit",
-        plots: { v: {} },
-        bar(c) {
-          c.plot("v", c.close.at(0));
-          if (c.i === 0) now += 10_000;
-        },
-      };
-      const candles = synthetic(3);
-      const result = new Runner(script, { limits: { runMs: 100 } }).run(candles);
-      expect(result.ok).toBe(false);
-      expect(result.error).toEqual({
-        kind: "limit",
-        message: "script exceeded its time budget",
-        bar: 1,
-      });
-      expect(result.plots.v).toEqual([{ time: candles[0]!.time, value: candles[0]!.close }]);
-    } finally {
-      spy.mockRestore();
-    }
+    const script: ScriptDeclaration = {
+      id: "test.start-bar-limit",
+      name: "Start bar limit",
+      plots: { v: {} },
+      bar(c) {
+        c.plot("v", c.close.at(0));
+        if (c.i === 0) now += 10_000;
+      },
+    };
+    const candles = synthetic(3);
+    const result = new Runner(script, { limits: { runMs: 100 }, now: () => now }).run(candles);
+    expect(result.ok).toBe(false);
+    expect(result.error).toEqual({
+      kind: "limit",
+      message: "script exceeded its time budget",
+      bar: 1,
+    });
+    expect(result.plots.v).toEqual([{ time: candles[0]!.time, value: candles[0]!.close }]);
   });
 
   it("charges setup TA calls and derived steps against the fuel budget", () => {

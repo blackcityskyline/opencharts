@@ -259,6 +259,8 @@ export interface RunnerOptions {
   tickSize?: number;
   live?: boolean;
   limits?: Partial<ScriptLimits>;
+  /** Controllable clock for deterministic time-budget tests. */
+  now?: () => number;
 }
 
 export class DeclarationError extends Error {}
@@ -591,6 +593,7 @@ export class Runner {
   private error?: ScriptError;
   private fuel = 0;
   private deadline = 0;
+  private readonly now: () => number;
 
   constructor(script: ScriptDeclaration, options: RunnerOptions = {}) {
     const errors = validateScript(script);
@@ -598,6 +601,7 @@ export class Runner {
     this.script = script;
     this.limits = { ...DEFAULT_LIMITS, ...options.limits };
     this.limits.maxBars = Math.min(Math.max(1, this.limits.maxBars), 20_000);
+    this.now = options.now ?? (() => Date.now());
     this.inputs = resolveInputs(script.inputs, options.inputs ?? {});
     this.live = options.live ?? false;
     this.symbol = options.symbol ?? "";
@@ -619,7 +623,7 @@ export class Runner {
   private initSetup(): void {
     // setup draws and reads inputs; give it the full-run budget.
     this.fuel = this.limits.fuel;
-    this.deadline = Date.now() + this.limits.runMs;
+    this.deadline = this.now() + this.limits.runMs;
     this.setupState = {};
     try {
       this.setupState = this.runSetup() ?? {};
@@ -658,7 +662,7 @@ export class Runner {
     // A first run or a catch-up of several bars is a full run, not a tick.
     const fullRun = this.committed === 0 || closedTarget - this.committed > 1;
     this.fuel = this.limits.fuel;
-    this.deadline = Date.now() + (fullRun ? this.limits.runMs : this.limits.updateMs);
+    this.deadline = this.now() + (fullRun ? this.limits.runMs : this.limits.updateMs);
 
     // The bar that was forming: roll it back and run it again when it is still
     // the forming one; keep its frame when it has just closed.
@@ -736,7 +740,7 @@ export class Runner {
   }
 
   private startBar(bar: Candle, closed = true): void {
-    if (Date.now() > this.deadline) throw new LimitError("script exceeded its time budget");
+    if (this.now() > this.deadline) throw new LimitError("script exceeded its time budget");
     this.series.open.push(bar.open);
     this.series.high.push(bar.high);
     this.series.low.push(bar.low);
@@ -1020,7 +1024,7 @@ export class Runner {
   private check(cost = 0): void {
     this.fuel -= cost;
     if (this.fuel < 0) throw new LimitError("script exceeded its operation budget");
-    if ((this.fuel & 1023) === 0 && Date.now() > this.deadline) {
+    if ((this.fuel & 1023) === 0 && this.now() > this.deadline) {
       throw new LimitError("script exceeded its time budget");
     }
   }

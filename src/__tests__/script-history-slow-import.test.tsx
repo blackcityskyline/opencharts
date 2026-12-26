@@ -1,8 +1,7 @@
-import { act, render, screen } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/pages/trading/ScriptEditor.tsx", async (importOriginal) => {
-  // A deterministic slow lazy chunk: no CPU load, just a slower module.
   await new Promise((resolve) => setTimeout(resolve, 1_100));
   return importOriginal();
 });
@@ -36,9 +35,7 @@ describe("script history editor loading", () => {
         onClose={() => undefined}
       />,
     );
-    await act(async () => {
-      await waitForScriptEditor();
-    });
+    await waitForScriptEditor();
     expect(screen.getByLabelText("Indicator source")).toBeInTheDocument();
   });
 });

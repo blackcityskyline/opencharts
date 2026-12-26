@@ -210,9 +210,9 @@ it("shows the account, its curve, drawdown, stats and the swap note", async () =
   const list = await screen.findByRole("list", { name: "Lab accounts" });
   expect(await within(list).findByText("London breakout")).toBeInTheDocument();
   expect(within(list).getByText("DD $90.00")).toBeInTheDocument();
-  expect(await within(screen.getByRole("table", { name: "Open positions" })).findByText("EURUSD"))
-    .toBeInTheDocument();
   releaseDetail();
+  const table = await screen.findByRole("table", { name: "Open positions" });
+  expect(await within(table).findByText("EURUSD")).toBeInTheDocument();
   // 52.7: a result must never read as swap-inclusive.
   expect(screen.getByText("swap: not charged")).toBeInTheDocument();
   // 70.16: the card names every cost feature that is on.

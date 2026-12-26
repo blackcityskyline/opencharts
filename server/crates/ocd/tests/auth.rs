@@ -95,6 +95,9 @@ async fn state() -> AppState {
 /// exercise the login throttle without spending seconds in the KDF.
 async fn fast_state() -> AppState {
     let state = state().await;
+    ocd::users::ensure_owner(&state.pool, &ocd::sources::owner())
+        .await
+        .expect("owner row");
     let salt = SaltString::generate(&mut OsRng);
     let params = Params::new(8, 1, 1, None).expect("argon2 params");
     let hash = Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
@@ -120,7 +123,7 @@ async fn wrong_password_is_401_without_a_cookie() {
 
 #[tokio::test]
 async fn five_failures_lock_the_ip_out() {
-    let state = state().await;
+    let state = fast_state().await.with_clock(1_000);
     for _ in 0..5 {
         assert_eq!(
             login(&state, "wrong").await.status(),
@@ -133,7 +136,10 @@ async fn five_failures_lock_the_ip_out() {
 
 #[tokio::test]
 async fn a_trusted_proxy_locks_only_the_forwarded_client() {
-    let state = state().await.with_trusted_proxies("127.0.0.0/8");
+    let state = fast_state()
+        .await
+        .with_trusted_proxies("127.0.0.0/8")
+        .with_clock(1_000);
     for _ in 0..5 {
         assert_eq!(
             login_from(&state, "wrong", Some("203.0.113.9"))
@@ -195,7 +201,10 @@ async fn a_lockout_window_uses_the_state_clock() {
 
 #[tokio::test]
 async fn an_untrusted_peer_cannot_spoof_the_header() {
-    let state = state().await.with_trusted_proxies("198.51.100.0/24");
+    let state = fast_state()
+        .await
+        .with_trusted_proxies("198.51.100.0/24")
+        .with_clock(1_000);
     for attempt in 0..6 {
         assert_eq!(
             login_from(&state, "wrong", Some(&format!("203.0.113.{attempt}")))

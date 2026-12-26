@@ -1089,12 +1089,11 @@ mod tests {
                 .unwrap_or_else(|poison| poison.into_inner());
             let paused = paused.clone();
             *hook = Some(Box::new(move |done, _| {
+                // The host reports the final count once more after cancelling,
+                // so pause on the first tick at the boundary only.
                 if done == PROGRESS_EVERY && !paused.swap(true, Ordering::Relaxed) {
-                    // Red reproduction of 73.11: the worker waits on the
-                    // channel before reporting progress; a wall-clock timeout
-                    // turns a healthy run into a failure without any load.
-                    go_rx.recv().expect("test releases the run");
                     seen_tx.send(()).expect("test is waiting");
+                    go_rx.recv().expect("test releases the run");
                 }
             }));
         }
@@ -1110,9 +1109,7 @@ mod tests {
                 )
             })
         };
-        seen_rx
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("the run reached a progress tick");
+        seen_rx.recv().expect("the run reached a progress tick");
         assert_eq!(signals.done(), PROGRESS_EVERY, "the run is mid-flight");
         signals.cancel();
         go_tx.send(()).expect("the run is waiting");

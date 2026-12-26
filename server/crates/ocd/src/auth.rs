@@ -314,7 +314,7 @@ pub async fn login(
         )
     })?;
     let ip = request_ip(addr.ip(), &headers, &state.trusted_proxies);
-    let now = now_seconds();
+    let now = state.clock_now();
     let name = body
         .name
         .as_deref()

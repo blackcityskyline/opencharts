@@ -1,19 +1,34 @@
 import { EditorView } from "@codemirror/view";
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen } from "@testing-library/react";
+
+/** Resolve from a DOM mutation instead of a wall-clock polling deadline. */
+function waitForDom<T>(read: () => T | null): Promise<T> {
+  const found = read();
+  if (found != null) return Promise.resolve(found);
+  return new Promise<T>((resolve) => {
+    const check = () => {
+      const value = read();
+      if (value == null) return;
+      observer.disconnect();
+      resolve(value);
+    };
+    const observer = new MutationObserver(check);
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true });
+  });
+}
 
 /** The CodeMirror view behind the source editor, once its lazy chunk loads. */
 export async function waitForScriptEditor(
   label = "Indicator source",
 ): Promise<EditorView> {
-  const dom = await waitFor(() => {
-    const element = screen.getByLabelText(label);
-    if (!element) throw new Error("editor label not found");
-    return element;
+  // A slow lazy chunk must not race a one-second polling deadline.
+  const dom = await waitForDom(() => {
+    const element = screen.queryByLabelText(label);
+    return element ?? null;
   });
-  return waitFor(() => {
+  return waitForDom(() => {
     const view = EditorView.findFromDOM(dom);
-    if (!view) throw new Error("CodeMirror view not found");
-    return view;
+    return view ?? null;
   });
 }
 
