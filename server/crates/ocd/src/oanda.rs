@@ -682,6 +682,12 @@ mod tests {
     }
 
     #[test]
+    fn a_symbol_row_carries_its_calendar_anchor() {
+        let row = serde_json::to_value(super::symbol(&parse(""))).expect("symbol json");
+        assert_eq!(row["rolloverAnchor"], "calendar_day");
+    }
+
+    #[test]
     fn an_instrument_margin_rate_accepts_the_wire_string_and_a_number() {
         assert_eq!(parse(r#", "marginRate":"0.02""#).margin_rate, 0.02);
         assert_eq!(parse(r#", "marginRate":0.02"#).margin_rate, 0.02);

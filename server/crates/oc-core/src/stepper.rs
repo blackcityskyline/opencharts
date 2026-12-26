@@ -712,6 +712,8 @@ mod tests {
         ctrader: CtraderCalendar,
         m1: M1Calendar,
         futures: FuturesCalendar,
+        #[serde(default)]
+        utc: Option<FuturesCalendar>,
     }
 
     fn calendar_fixture() -> CalendarFixture {
@@ -1098,6 +1100,24 @@ mod tests {
         assert_eq!(got.len(), futures.h4.len());
         for (got, want) in got.iter().zip(&futures.h4) {
             assert_same_bar(got, &want.bar(), "futures H4");
+        }
+        assert_eq!(got[0].time % 3_600, 0);
+    }
+
+    #[test]
+    fn a_utc_day_fixture_uses_its_own_buckets() {
+        let fixture = calendar_fixture();
+        let utc = fixture.utc.expect("calendar fixture has a utc block");
+        let anchor = Anchor::parse(&utc.anchor).expect("anchor");
+        assert_eq!(anchor, Anchor::UtcDay);
+        let mut stepper = Stepper::with_anchor(3_600, 14_400, 1_000, anchor).expect("stepper");
+        for step in &utc.steps {
+            stepper.push(step.bar()).expect("step");
+        }
+        let got = all_bars(&stepper);
+        assert_eq!(got.len(), utc.h4.len());
+        for (got, want) in got.iter().zip(&utc.h4) {
+            assert_same_bar(got, &want.bar(), "utc H4");
         }
         assert_eq!(got[0].time % 3_600, 0);
     }

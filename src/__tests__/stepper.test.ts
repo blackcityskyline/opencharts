@@ -262,6 +262,7 @@ interface CalendarFile {
   };
   m1: { symbol: string; steps: FixtureBar[]; h4: FixtureBar[] };
   futures: { anchor: Anchor; steps: FixtureBar[]; h4: FixtureBar[] };
+  utc: { anchor: Anchor; steps: FixtureBar[]; h4: FixtureBar[] };
 }
 
 const calendarFixture = calendar as CalendarFile;
@@ -312,6 +313,17 @@ describe("calendar anchors (56.4a)", () => {
     expect(got[0]!.time % 3_600).toBe(0);
   });
 
+  it("builds a utc-day fixture on its UTC midnight buckets", () => {
+    const { utc } = calendarFixture;
+    expect(utc.anchor).toBe("utc_day");
+    const stepper = new Stepper(3_600, 14_400, 1_000, "utc_day");
+    for (const step of utc.steps) stepper.push(step as Bar);
+    const got = allBars(stepper);
+    expect(got.length).toBe(utc.h4.length);
+    got.forEach((bar, index) => expectSameBar(bar, utc.h4[index]!, "utc H4"));
+    expect(got[0]!.time % 3_600).toBe(0);
+  });
+
   it("never forms a Saturday bar and opens a Sunday bar at 17:00 New York", () => {
     const stepper = new Stepper(3_600, 14_400, 10_000, "calendar_day");
     for (const step of calendarFixture.ctrader.h1) stepper.push(step as Bar);
@@ -336,6 +348,9 @@ describe("calendar anchors (56.4a)", () => {
     expect(anchorForSymbol({ category: "FUTURES" })).toBe("futures_day");
     expect(anchorForSymbol({ category: "CRYPTO" })).toBe("utc_day");
     expect(anchorForSymbol({ category: "FOREX", source: "binance" })).toBe("utc_day");
+    expect(anchorForSymbol({ category: "FOREX", rolloverAnchor: "futures_day" })).toBe(
+      "futures_day",
+    );
     expect(anchorForSymbol(undefined)).toBe("utc_day");
     expect(() => bucketStart(0, 14_400, "typo" as Anchor)).toThrow(/unknown anchor/);
   });

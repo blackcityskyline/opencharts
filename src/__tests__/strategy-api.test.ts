@@ -922,4 +922,33 @@ describe("strategy api (56.5)", () => {
       report.events.some((event) => event.kind === "cancelled" && event.reason === "end_of_run"),
     ).toBe(true);
   });
+
+  it("takes the run anchor from the symbol spec when omitted and lets a run override it", () => {
+    const source = strategy(
+      "test.anchor",
+      `onStep(c) { if (!c.state.done) { c.state.done = true; c.log(String(c.forming("1d")?.time)); } },`,
+      `timeframes: ["1d"], `,
+    );
+    const step: StrategyStep = {
+      time: 1_793_667_600,
+      open: 1.1,
+      high: 1.101,
+      low: 1.099,
+      close: 1.1,
+      volume: 1,
+    };
+    const base = config({ steps: [step] });
+    delete (base as Partial<StrategyRunConfig>).anchor;
+    const withSpec = (rolloverAnchor: "calendar_day" | "futures_day") => ({
+      ...base,
+      spec: { ...SPEC, rolloverAnchor },
+    }) as StrategyRunConfig;
+    // 17:00 New York (Tuesday) open = 2026-11-02 22:00 UTC.
+    expect(runStrategy(source, withSpec("calendar_day")).logs).toEqual(["1793656800"]);
+    // 18:00 New York open = 2026-11-02 23:00 UTC.
+    expect(runStrategy(source, withSpec("futures_day")).logs).toEqual(["1793660400"]);
+    expect(runStrategy(source, { ...withSpec("calendar_day"), anchor: "utc_day" }).logs).toEqual([
+      "1793664000",
+    ]);
+  });
 });
