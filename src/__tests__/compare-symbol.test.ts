@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   compareSymbolPercent,
   compareSymbolSupported,
+  firstVisibleBaseIndex,
   normalizeFromFirstVisible,
 } from "../lib/compare-symbol.ts";
 
@@ -47,6 +48,12 @@ describe("61.17 compare symbol overlay", () => {
     expect(compareSymbolSupported("Renko")).toBe(false);
     expect(compareSymbolSupported("candlestick")).toBe(true);
     expect(compareSymbolSupported(undefined)).toBe(true);
+  });
+
+  it("uses the floor logical index for a partially visible first bar", () => {
+    expect(firstVisibleBaseIndex(2.3, 5)).toBe(2);
+    expect(firstVisibleBaseIndex(-1, 5)).toBe(0);
+    expect(firstVisibleBaseIndex(9, 5)).toBe(4);
   });
 
   it("handles a zero reference close without NaN", () => {
