@@ -2,6 +2,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { TOKENS } from "../../styles/tokens.ts";
 import { attachTradeLayer, type TradeLayer } from "../../components/trading/trade-chart-layer.ts";
 import { isTickVolumeSource } from "../../lib/indicators.ts";
+import {
+  compareSymbolPercent,
+  compareSymbolSupported,
+  type CompareBar,
+} from "../../lib/compare-symbol.ts";
 import type { TabId } from "./ChartSettingsDialog.tsx";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
 import {
@@ -19,6 +24,7 @@ import {
   type ISeriesMarkersPluginApi,
   type ISeriesPrimitive,
   type ITextWatermarkPluginApi,
+  LineSeries,
   LineStyle,
   type LogicalRange,
   type SeriesMarker,
@@ -1350,6 +1356,20 @@ export function ChartPanel({
     emptyWindows: 0,
   });
   const volumeSeriesRef = useRef<VolumeSeriesPair>({ up: null, down: null });
+  const compareSeriesRef = useRef<{
+    base: ISeriesApi<"Line">;
+    compare: ISeriesApi<"Line">;
+  } | null>(null);
+  const [compareSymbol, setCompareSymbol] = useState("");
+  const [compareData, setCompareData] = useState<{ symbol: string; bars: CompareBar[] }>({
+    symbol: "",
+    bars: [],
+  });
+  const compareBars = useMemo(
+    () => (compareData.symbol === compareSymbol ? compareData.bars : []),
+    [compareData, compareSymbol],
+  );
+  const compareSymbols = useTradingStore((state) => state.symbols);
   /** Volume by bar time, so the crosshair legend needs no volume series. */
   const volumeByTimeRef = useRef<Map<number, number>>(new Map());
   const watermarkRef = useRef<ITextWatermarkPluginApi<Time> | null>(null);
@@ -1620,6 +1640,116 @@ export function ChartPanel({
     return extra.length === 0 ? candles : [...extra, ...candles];
   }, [historicalExtra, candles, selectedSymbol, timeframe]);
   const { chartData, volumeData } = useChartData(allCandles, colors);
+
+  // 61.17: the optional compare instrument is fetched for the charted view
+  // and rebased in percent from the first visible bar on every pan/zoom.
+  useEffect(() => {
+    if (!compareSymbol || compareSymbol === selectedSymbol) return;
+    let cancelled = false;
+    const limit = Math.max(200, Math.min(5000, allCandles.length || 500));
+    void api
+      .getCandles(compareSymbol, timeframe, limit)
+      .then((raw) => {
+        if (cancelled) return;
+        const sorted = raw
+          .map(toCandleRow)
+          .filter((c) => !Number.isNaN(c.time as number) && (c.time as number) > 0)
+          .sort((a, b) => (a.time as number) - (b.time as number));
+        setCompareData({
+          symbol: compareSymbol,
+          bars: dedupeByTime(sorted).map((row) => ({
+            time: row.time as number,
+            close: row.close,
+          })),
+        });
+      })
+      .catch(() => {
+        if (!cancelled) setCompareData({ symbol: compareSymbol, bars: [] });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [compareSymbol, selectedSymbol, timeframe, allCandles.length]);
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    const candleSeries = candleSeriesRef.current;
+    if (!chart || !candleSeries) return;
+    if (compareSeriesRef.current) {
+      chart.removeSeries(compareSeriesRef.current.compare);
+      chart.removeSeries(compareSeriesRef.current.base);
+      compareSeriesRef.current = null;
+    }
+    candleSeries.applyOptions({ visible: true });
+    if (
+      !compareSymbol ||
+      compareSymbol === selectedSymbol ||
+      !compareSymbolSupported("candlestick") ||
+      chartData.length === 0
+    ) {
+      return;
+    }
+    const baseRows: CompareBar[] = chartData.map((row) => ({
+      time: row.time as number,
+      close: row.close,
+    }));
+    const percentFormat = {
+      type: "custom" as const,
+      formatter: (value: number) => `${value.toFixed(2)}%`,
+    };
+    const base = chart.addSeries(
+      LineSeries,
+      {
+        color: TOKENS.accent,
+        lineWidth: 2,
+        priceScaleId: "right",
+        priceFormat: percentFormat,
+        lastValueVisible: true,
+        priceLineVisible: false,
+      },
+      0,
+    );
+    const compare = chart.addSeries(
+      LineSeries,
+      {
+        color: TOKENS.overlayLine,
+        lineWidth: 2,
+        priceScaleId: "right",
+        priceFormat: percentFormat,
+        lastValueVisible: true,
+        priceLineVisible: false,
+      },
+      0,
+    );
+    candleSeries.applyOptions({ visible: false });
+    const update = () => {
+      const range = chart.timeScale().getVisibleLogicalRange();
+      const start = range
+        ? Math.max(0, Math.min(baseRows.length - 1, Math.ceil(range.from)))
+        : 0;
+      const fromTime = baseRows[start]?.time ?? baseRows[0]?.time ?? 0;
+      const normalized = compareSymbolPercent(baseRows, compareBars, fromTime);
+      base.setData(
+        normalized.base.map((point) => ({ time: point.time as Time, value: point.percent })),
+      );
+      compare.setData(
+        normalized.compare.map((point) => ({ time: point.time as Time, value: point.percent })),
+      );
+    };
+    update();
+    const onRange = () => update();
+    chart.timeScale().subscribeVisibleLogicalRangeChange(onRange);
+    compareSeriesRef.current = { base, compare };
+    return () => {
+      chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange);
+      if (compareSeriesRef.current) {
+        chart.removeSeries(compareSeriesRef.current.compare);
+        chart.removeSeries(compareSeriesRef.current.base);
+        compareSeriesRef.current = null;
+      }
+      candleSeries.applyOptions({ visible: true });
+    };
+  }, [compareSymbol, compareBars, chartData, selectedSymbol, chartEpoch]);
 
   // The random-bar button lives in the replay HUD, which has no candles; the
   // request counter reaches the chart, which does.
@@ -2605,6 +2735,28 @@ export function ChartPanel({
           },
         }}
       />
+
+      {registerSnapshot && (
+        <label className="absolute top-2 right-24 z-10 flex items-center gap-1 text-[10px] text-muted-foreground">
+          <span className="sr-only">Compare symbol</span>
+          <select
+            aria-label="Compare symbol"
+            data-compare-symbol
+            value={compareSymbol}
+            onChange={(event) => setCompareSymbol(event.target.value)}
+            className="pointer-events-auto max-w-[110px] rounded border border-border bg-card/90 px-1.5 py-0.5 text-[10px] text-foreground"
+          >
+            <option value="">Compare…</option>
+            {compareSymbols
+              .filter((item) => item.name !== selectedSymbol)
+              .map((item) => (
+                <option key={item.name} value={item.name}>
+                  {item.name}
+                </option>
+              ))}
+          </select>
+        </label>
+      )}
 
       {chartPrefs.showRiskBar && !chromeHidden && (
         <Suspense fallback={null}>
