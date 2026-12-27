@@ -309,13 +309,13 @@ impl HistoryStore {
             .await
             .map_err(|error| format!("history meta: {error}"))?;
             tx.commit().await.map_err(|error| error.to_string())?;
+            // No await between a successful commit and disarming: cancelling
+            // during `pool.close()` must not delete the committed file.
+            cleanup.disarm();
             Ok::<(), String>(())
         }
         .await;
         pool.close().await;
-        if written.is_ok() {
-            cleanup.disarm();
-        }
         written?;
         // ponytail: writes are serialised by the CLI; add a file lock when
         // parallel import jobs land in 65.3a.
