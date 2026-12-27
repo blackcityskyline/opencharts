@@ -194,3 +194,17 @@ trusted overlap it shifts only the older history OHLC by the inverse median
 offset in the returned bars — it is never written into the history SQLite files.
 Bars are folded to the requested timeframe in UTC epoch buckets, so a DST shift
 does not move a bucket.
+
+## Consumers (65.11)
+
+`POST /api/backtest/jobs` (and MCP `backtest_run`, which goes through the same
+submit handler) accepts `config.history = {symbol, tf, from, to, mode?, source?,
+adjust?}`. The runner loads M1 bars through `history_read` only, fills
+`config.steps`/`stepSeconds`, and records `datasetHash` and `sources` on the
+experiment record. The result hash ignores the history provenance fields, so
+the same dataset reproduces the same result hash while changing the source
+changes `datasetHash` and the recorded source names. The statistics endpoints
+(`/api/stats/range`, `/api/stats/query`) obtain their M1 bars through the same
+reader window helper, including the previous-close seed for true range; when
+no history series exists the reader falls back to the live archive as a single
+source.

@@ -773,14 +773,108 @@ async fn handler_user(
 pub async fn submit(
     AxumState(state): AxumState<AppState>,
     auth: Option<axum::Extension<crate::auth::AuthInfo>>,
-    Json(request): Json<JobRequest>,
+    Json(mut request): Json<JobRequest>,
 ) -> Result<Json<Value>, ApiError> {
     let user_id = handler_user(&state, auth.as_ref().map(|axum::Extension(info)| info)).await?;
+    prepare_history(&state, &mut request).await?;
     let id = state
         .backtest()
         .submit(request, user_id)
         .map_err(|refused| refused.api_error())?;
     Ok(Json(json!({ "id": id })))
+}
+
+/// A backtest consumer of 65.11: when the config names a `history` request,
+/// load its M1 bars through `history_read` only, then put the resulting steps
+/// and dataset provenance into the same config the engine records.
+pub async fn prepare_history(state: &AppState, request: &mut JobRequest) -> Result<(), ApiError> {
+    let Some(history) = request.config.get("history").cloned() else {
+        return Ok(());
+    };
+    if history.is_null() {
+        return Ok(());
+    }
+    if !history.is_object() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bad_history",
+            "`config.history` must be an object",
+        ));
+    }
+    let symbol = history["symbol"]
+        .as_str()
+        .or_else(|| request.config["symbol"].as_str())
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "bad_history",
+                "`config.history.symbol` is required",
+            )
+        })?
+        .to_owned();
+    let timeframe = history["tf"].as_str().unwrap_or("1m").to_owned();
+    let from = history["from"].as_i64().ok_or_else(|| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bad_history",
+            "`config.history.from` must be epoch seconds",
+        )
+    })?;
+    let to = history["to"].as_i64().ok_or_else(|| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bad_history",
+            "`config.history.to` must be epoch seconds",
+        )
+    })?;
+    let mode = crate::history_read::ReadMode::parse(history["mode"].as_str())
+        .map_err(|error| ApiError::new(StatusCode::BAD_REQUEST, error.code, error.message))?;
+    let source = history["source"].as_str().map(str::to_owned);
+    let archive = crate::archive::Archive::new(state.reader().clone());
+    let result = crate::history_read::history_read(
+        &state.history(),
+        Some(&archive),
+        &crate::history_read::ReadRequest {
+            symbol: symbol.clone(),
+            timeframe: timeframe.clone(),
+            from,
+            to,
+            mode,
+            adjust: history["adjust"].as_bool().unwrap_or(false),
+            source,
+        },
+    )
+    .await
+    .map_err(|error| ApiError::new(StatusCode::BAD_REQUEST, error.code, error.message))?;
+    if result.bars.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "no_history_bars",
+            "the history request returned no bars",
+        ));
+    }
+    let tf = oc_core::history::Timeframe::parse(&timeframe)
+        .map_err(|error| ApiError::new(StatusCode::BAD_REQUEST, "bad_history", error))?;
+    let steps: Vec<Value> = result
+        .bars
+        .iter()
+        .map(|bar| {
+            json!({
+                "time": bar.time,
+                "open": bar.open,
+                "high": bar.high,
+                "low": bar.low,
+                "close": bar.close,
+                "volume": bar.volume,
+            })
+        })
+        .collect();
+    request.config["symbol"] = json!(result.symbol);
+    request.config["stepSeconds"] = json!(tf.seconds());
+    request.config["steps"] = Value::Array(steps);
+    request.config["datasetHash"] = json!(result.dataset_hash);
+    request.config["sources"] = json!(result.sources);
+    Ok(())
 }
 
 /// `GET /api/backtest/jobs`: every job, oldest first, finished reports included.

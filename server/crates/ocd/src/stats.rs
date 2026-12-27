@@ -24,11 +24,7 @@ use oc_core::stats::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{
-    archive::{split_id, Archive, RawBar},
-    auth::ApiError,
-    AppState,
-};
+use crate::{archive::Archive, auth::ApiError, AppState};
 
 /// `[from, to)` over session hours when a session is set, else clock hours.
 #[derive(Deserialize)]
@@ -213,8 +209,7 @@ async fn read_m1(
     from: i64,
     to: i64,
 ) -> Result<(u32, Vec<Bar>), ApiError> {
-    let (decimals, raw) = read_raw(state, archive, symbol, &[(from, to)], false).await?;
-    Ok((decimals, decode(&raw, decimals)))
+    read_raw(state, archive, symbol, &[(from, to)], false).await
 }
 
 /// The rows of the spans the spec can want, oldest span first. With
@@ -227,51 +222,43 @@ async fn read_raw(
     symbol: &str,
     windows: &[(i64, i64)],
     with_previous: bool,
-) -> Result<(u32, Vec<RawBar>), ApiError> {
-    let Some((source, _native, id)) = state.interest().entry(symbol) else {
+) -> Result<(u32, Vec<Bar>), ApiError> {
+    let Some((_source, _native, _id)) = state.interest().entry(symbol) else {
         return Err(bad(format!("unknown symbol {symbol:?}")));
     };
     let decimals = state.interest().decimals(symbol).unwrap_or(5);
-    let (key_source, key) = split_id(&id);
-    debug_assert_eq!(key_source, source.venue());
     let mut bars = Vec::new();
     for &(from, to) in windows {
-        if with_previous {
-            if let Some(previous) = archive
-                .read_tick_before(key_source, key, from)
-                .await
-                .map_err(ApiError::internal)?
-            {
-                bars.push(previous);
+        let window = crate::history_read::read_m1_window(
+            &state.history(),
+            Some(archive),
+            symbol,
+            from,
+            to,
+            with_previous,
+        )
+        .await
+        .map_err(|error| {
+            if error.code == "internal" {
+                ApiError::internal(error.message)
+            } else {
+                bad(error.message)
             }
-        }
-        bars.extend(
-            archive
-                .read_ticks(key_source, key, from, to)
-                .await
-                .map_err(ApiError::internal)?,
-        );
+        })?;
+        bars.extend(window.into_iter().map(|bar| Bar {
+            time: bar.time,
+            open: bar.open,
+            high: bar.high,
+            low: bar.low,
+            close: bar.close,
+            volume: bar.volume,
+        }));
     }
     if with_previous {
-        bars.sort_by_key(|bar| bar.ts);
-        bars.dedup_by_key(|bar| bar.ts);
+        bars.sort_by_key(|bar| bar.time);
+        bars.dedup_by_key(|bar| bar.time);
     }
     Ok((decimals, bars))
-}
-
-/// Integer ticks → the floats the engine computes with, once per row.
-fn decode(raw: &[RawBar], decimals: u32) -> Vec<Bar> {
-    let scale = 10_f64.powi(decimals as i32);
-    raw.iter()
-        .map(|bar| Bar {
-            time: bar.ts,
-            open: bar.open as f64 / scale,
-            high: bar.high as f64 / scale,
-            low: bar.low as f64 / scale,
-            close: bar.close as f64 / scale,
-            volume: bar.volume,
-        })
-        .collect()
 }
 
 /// One day either side of the UTC dates: every zone is within ±14 h.
@@ -439,7 +426,7 @@ pub(crate) async fn run(state: &AppState, body: QueryBody) -> Result<QueryReport
         .map(|(symbol, decimals, bars)| SymbolBars {
             symbol,
             decimals,
-            bars: decode(&bars, decimals),
+            bars,
         })
         .collect();
     let decode_ms = decode_started.elapsed().as_millis();

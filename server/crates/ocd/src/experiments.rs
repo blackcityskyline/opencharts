@@ -161,6 +161,23 @@ impl Store {
 
         let steps = request.config["steps"].as_array().map(Vec::len);
         let config = &request.config;
+        let dataset_hash = config["datasetHash"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                sha256_hex(&serde_json::to_vec(&config["steps"]).unwrap_or_default())
+            });
+        let sources = if config["sources"].is_array() {
+            config["sources"].clone()
+        } else {
+            json!([])
+        };
+        let mut hash_config = config.clone();
+        if let Some(object) = hash_config.as_object_mut() {
+            object.remove("history");
+            object.remove("datasetHash");
+            object.remove("sources");
+        }
         let summary = json!({
             "ok": report["ok"],
             "cancelled": report["cancelled"],
@@ -198,8 +215,10 @@ impl Store {
                 "from": config["steps"].get(0).and_then(|step| step["time"].as_i64()),
                 "to": config["steps"].as_array().and_then(|steps| steps.last()).and_then(|step| step["time"].as_i64()),
             },
+            "datasetHash": dataset_hash,
+            "sources": sources,
             "config": config,
-            "resultHash": result_hash(&request.source, config, report),
+            "resultHash": result_hash(&request.source, &hash_config, report),
             "summary": summary,
         });
         let brief = json!({
@@ -214,6 +233,8 @@ impl Store {
                 "strippedHash": record["strategy"]["strippedHash"],
             },
             "symbol": record["symbol"],
+            "datasetHash": record["datasetHash"],
+            "sources": record["sources"],
             "resultHash": record["resultHash"],
             "summary": record["summary"],
         });

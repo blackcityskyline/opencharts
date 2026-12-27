@@ -225,9 +225,9 @@ async fn statistics_reads_m1_through_the_history_reader() {
                 "from": "2024-01-01",
                 "to": "2024-01-02",
                 "timezone": "UTC",
-                "metric": "range",
+                "metric": "volume",
                 "group_by": "clock_hour",
-                "aggregates": ["count"]
+                "aggregates": ["max"]
             })),
             &session,
         ),
@@ -237,9 +237,9 @@ async fn statistics_reads_m1_through_the_history_reader() {
     let body = support::body(response).await;
     let groups = body["groups"].as_array().expect("groups");
     assert_eq!(groups.len(), 2, "two clock hours in 120 minutes: {body}");
-    let count: f64 = groups
+    let volume: f64 = groups
         .iter()
-        .map(|group| group["aggregates"]["count"].as_f64().expect("count"))
+        .map(|group| group["aggregates"]["max"].as_f64().expect("max"))
         .sum();
-    assert_eq!(count, 120.0, "statistics read the history store M1 bars");
+    assert_eq!(volume, 120.0, "statistics read the history store M1 bars");
 }
