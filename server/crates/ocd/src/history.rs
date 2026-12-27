@@ -608,6 +608,35 @@ impl HistoryStore {
         Ok(None)
     }
 
+    /// First and last M1 timestamp of one source in the store.
+    pub async fn bounds(&self, symbol: &str, source: &str) -> Result<Option<(i64, i64)>, String> {
+        let mut bounds: Option<(i64, i64)> = None;
+        for name in self.sqlite_files()? {
+            let (file_symbol, _) = parse_file_name(&name)?;
+            if file_symbol != symbol {
+                continue;
+            }
+            let path = self.root.join(&name);
+            let pool = open_read(&path).await?;
+            let row: Option<(Option<i64>, Option<i64>)> = sqlx::query_as(
+                "SELECT MIN(b.ts), MAX(b.ts) FROM bars b JOIN meta m ON m.batch_id = b.batch_id
+                 WHERE m.source = ? AND m.tf = '1m'",
+            )
+            .bind(source)
+            .fetch_optional(&pool)
+            .await
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+            pool.close().await;
+            if let Some((Some(from), Some(to))) = row {
+                bounds = Some(match bounds {
+                    Some((old_from, old_to)) => (old_from.min(from), old_to.max(to)),
+                    None => (from, to),
+                });
+            }
+        }
+        Ok(bounds)
+    }
+
     fn sqlite_files(&self) -> Result<Vec<String>, String> {
         if !self.root.is_dir() {
             return Ok(Vec::new());

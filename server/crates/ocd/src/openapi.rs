@@ -183,6 +183,7 @@ const PROTECTED_ROUTES: &[ProtectedRow] = &[
     (Method::GET, "/symbols", Access::Admitted, "read", || get(market::symbols), "Tradable symbols", &[], false),
     (Method::GET, "/history/symbols", Access::Admitted, "read", || get(history_api::symbols), "History series with dataset kinds", &[], false),
     (Method::GET, "/history/read", Access::Admitted, "read", || get(history_api::read), "Read history bars in single or composite mode", &["symbol", "tf", "from", "to", "mode", "adjust", "source"], false),
+    (Method::GET, "/history/quality", Access::Admitted, "read", || get(history_api::quality), "History quality report: coverage, gaps, jumps and live overlap", &["symbol", "from", "to", "source", "session", "holidays"], false),
     (Method::GET, "/candles", Access::Admitted, "read", || get(market::candles), "Live candles", &["symbol", "timeframe", "limit", "from_ms", "to_ms"], false),
     (Method::GET, "/archive/candles", Access::Admitted, "read", || get(archive::candles), "Archived candles", &["symbol", "tf", "from", "to"], false),
     (Method::GET, "/archive/gaps", Access::Admitted, "read", || get(archive::gaps), "Archive gaps", &["symbol", "from", "to"], false),

@@ -29,7 +29,7 @@ fn a_gap_and_a_price_jump_are_reported() {
     assert_eq!(report.gaps.len(), 1, "{:?}", report.gaps);
     assert_eq!(report.gaps[0].from, start + 20 * 60);
     assert_eq!(report.gaps[0].to, start + 40 * 60);
-    assert_eq!(report.gaps[0].seconds, 19 * 60);
+    assert_eq!(report.gaps[0].seconds, 20 * 60);
     assert!(!report.jumps.is_empty(), "the 0.05 jump must be reported");
     assert_eq!(report.jumps[0].time, start + 40 * 60);
     assert!(report.jumps[0].multiple > 5.0);

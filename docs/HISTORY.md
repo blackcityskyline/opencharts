@@ -208,3 +208,14 @@ changes `datasetHash` and the recorded source names. The statistics endpoints
 reader window helper, including the previous-close seed for true range; when
 no history series exists the reader falls back to the live archive as a single
 source.
+
+## Quality report (65.9)
+
+`GET /api/history/quality?symbol=&from=&to=[&source=&session=&holidays=]`
+and the MCP resource `ocd://history/coverage` (template
+`ocd://history/coverage/{symbol}`, name `history_coverage`) report per-series
+coverage by UTC day against the session/1440-minute expectation, gaps longer
+than 15 minutes (weekend and holiday closures are not gaps), price jumps above
+5× the 14-bar ATR, and the history-vs-live overlap comparison: sample count,
+return correlation, median signed close difference and p95 absolute
+difference. A perfect copy of the source reports zero difference.

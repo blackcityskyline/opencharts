@@ -14,6 +14,7 @@ pub mod ctrader;
 pub mod experiments;
 pub mod gateway;
 pub mod history;
+pub mod history_quality;
 pub mod indicators;
 pub mod journal;
 pub mod journal_export;

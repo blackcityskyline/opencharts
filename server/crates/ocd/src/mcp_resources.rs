@@ -45,6 +45,8 @@ pub const STRATEGY_URI: &str = "ocd://strategy/rules";
 pub const SESSIONS_URI: &str = "ocd://sessions";
 pub const CALENDAR_TODAY_URI: &str = "ocd://calendar/today";
 pub const ALERTS_URI: &str = "ocd://alerts";
+pub const HISTORY_COVERAGE_URI: &str = "ocd://history/coverage";
+pub const HISTORY_COVERAGE_PREFIX: &str = "ocd://history/coverage/";
 pub(crate) use oc_core::mcp_resources::valid_id;
 /// The indicator plugin contract, loaded by the `build_indicator` prompt (51.3).
 pub use oc_core::mcp_resources::DOC_INDICATOR_URI;
@@ -220,6 +222,7 @@ enum Target {
     CalendarToday,
     Strategy,
     DocIndicator,
+    HistoryCoverage(Option<String>),
 }
 
 /// Match a concrete URI against the templates. A segment with a `/` left in it
@@ -227,6 +230,12 @@ enum Target {
 fn target_of(uri: &str) -> Option<Target> {
     if uri == ALERTS_URI {
         return Some(Target::Alerts);
+    }
+    if uri == HISTORY_COVERAGE_URI {
+        return Some(Target::HistoryCoverage(None));
+    }
+    if let Some(symbol) = uri.strip_prefix(HISTORY_COVERAGE_PREFIX) {
+        return valid_id(symbol).then(|| Target::HistoryCoverage(Some(symbol.to_owned())));
     }
     if uri == SESSIONS_URI {
         return Some(Target::Sessions);
@@ -353,6 +362,13 @@ pub(crate) fn templates(token: &TokenRow) -> Value {
             "application/json",
             "read",
         ),
+        (
+            "ocd://history/coverage/{symbol}",
+            "history_coverage",
+            "Quality report for one history series: coverage, gaps, jumps and live overlap.",
+            "application/json",
+            "read",
+        ),
     ];
     let templates: Vec<Value> = rows
         .into_iter()
@@ -402,6 +418,12 @@ pub(crate) async fn list(state: &AppState, token: &TokenRow) -> Result<Value, Va
             "name": "Indicator SDK",
             "description": "The indicator plugin contract and the SDK v1 script playbook (language rules, allowed functions, examples).",
             "mimeType": "text/markdown",
+        }));
+        resources.push(json!({
+            "uri": HISTORY_COVERAGE_URI,
+            "name": "history_coverage",
+            "description": "History quality reports for every stored series: coverage, gaps, jumps and live overlap.",
+            "mimeType": "application/json",
         }));
 
         // A lab account is its token's, so it is listed only in the journal
@@ -694,6 +716,52 @@ async fn render(
                 .map(|row| serde_json::to_value(row).unwrap_or(Value::Null))
                 .collect();
             Ok((json, json!({ "symbols": found })))
+        }
+        Target::HistoryCoverage(symbol) => {
+            let store = state.history();
+            let series = store.list_series().await.map_err(ApiError::internal)?;
+            let chosen: Vec<_> = match symbol {
+                Some(symbol) => series
+                    .into_iter()
+                    .filter(|series| series.symbol.eq_ignore_ascii_case(&symbol))
+                    .collect(),
+                None => series,
+            };
+            if chosen.is_empty() {
+                return Err(ApiError::new(
+                    StatusCode::NOT_FOUND,
+                    "unknown_symbol",
+                    "no history series for that symbol",
+                ));
+            }
+            let mut reports = Vec::new();
+            for series in chosen {
+                let Some(source) = series.sources.first().cloned() else {
+                    continue;
+                };
+                let Some((from, to)) = store
+                    .bounds(&series.symbol, &source)
+                    .await
+                    .map_err(ApiError::internal)?
+                else {
+                    continue;
+                };
+                if to > from {
+                    reports.push(
+                        crate::history_quality::report(
+                            state,
+                            &series.symbol,
+                            Some(&source),
+                            from,
+                            to + 60,
+                            None,
+                            &[],
+                        )
+                        .await?,
+                    );
+                }
+            }
+            Ok((json, json!({ "reports": reports })))
         }
         Target::Alerts => {
             let value = mcp::armed_alerts(state, token.user_id)

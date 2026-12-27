@@ -26,6 +26,7 @@ pub mod gateway_broker;
 pub mod history;
 pub mod history_api;
 pub mod history_import;
+pub mod history_quality;
 pub mod history_read;
 pub mod journal;
 pub mod journal_api;
