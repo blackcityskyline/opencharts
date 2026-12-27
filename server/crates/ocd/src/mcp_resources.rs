@@ -727,7 +727,7 @@ async fn render(
                     .collect(),
                 None => series,
             };
-            if chosen.is_empty() {
+            if chosen.is_empty() && symbol.is_some() {
                 return Err(ApiError::new(
                     StatusCode::NOT_FOUND,
                     "unknown_symbol",
