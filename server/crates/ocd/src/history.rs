@@ -8,7 +8,7 @@
 
 use std::{
     collections::BTreeSet,
-    fs,
+    fs::{self, File, OpenOptions, TryLockError},
     io::Read,
     path::{Path, PathBuf},
     time::Duration,
@@ -24,6 +24,7 @@ use sqlx::{
 
 pub const MANIFEST_FILE: &str = "manifest.json";
 pub const MANIFEST_VERSION: u32 = 1;
+pub const WRITE_LOCK_FILE: &str = ".history.lock";
 
 /// `OCD_HISTORY_DIR`, or `/data/history` on the box.
 pub fn root_from_env() -> PathBuf {
@@ -242,12 +243,10 @@ impl HistoryStore {
         bars: &[Bar],
     ) -> Result<WrittenBatch, String> {
         validate_batch(symbol, year, batch, bars)?;
+        let lock = self.lock_writes().await?;
         let path = self.file_path(symbol, year);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-        }
         let hash = dataset_hash(symbol, year, batch, bars);
-        self.recover_partials().await?;
+        self.recover_partials(&lock).await?;
         if let Some(existing) = existing_batch_hash(&path, batch.batch_id).await? {
             if existing != hash {
                 return Err(format!(
@@ -258,7 +257,7 @@ impl HistoryStore {
             // A previous call may have committed the batch and then failed to
             // refresh the manifest. Same batch + same hash is an idempotent
             // retry, not a second write.
-            self.reconcile_manifest().await?;
+            self.reconcile_manifest_locked(&lock).await?;
             return Ok(WrittenBatch {
                 path,
                 batch_id: batch.batch_id.to_owned(),
@@ -336,15 +335,37 @@ impl HistoryStore {
         .await;
         pool.close().await;
         written?;
-        // ponytail: writes are serialised by the CLI; add a file lock when
-        // parallel import jobs land in 65.3a.
-        self.reconcile_manifest().await?;
+        self.reconcile_manifest_locked(&lock).await?;
         Ok(WrittenBatch {
             path,
             batch_id: batch.batch_id.to_owned(),
             dataset_hash: hash,
             bars: bars.len(),
         })
+    }
+
+    /// Advisory root write lock: all mutations and partial recovery take it;
+    /// readers do not. `File::lock` is std, no extra crate.
+    async fn lock_writes(&self) -> Result<HistoryWriteLock, String> {
+        fs::create_dir_all(&self.root).map_err(|error| error.to_string())?;
+        let path = self.root.join(WRITE_LOCK_FILE);
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(HistoryWriteLock { file }),
+                Err(TryLockError::WouldBlock) => {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                Err(TryLockError::Error(error)) => {
+                    return Err(format!("history write lock {}: {error}", path.display()));
+                }
+            }
+        }
     }
 
     /// Scan the files on disk without writing anything.
@@ -450,6 +471,8 @@ impl HistoryStore {
 
     /// Scan the files on disk and rewrite `manifest.json`.
     pub async fn rebuild_manifest(&self) -> Result<Manifest, String> {
+        let lock = self.lock_writes().await?;
+        self.recover_partials(&lock).await?;
         let manifest = self.scan_manifest().await?;
         self.write_manifest(&manifest)?;
         Ok(manifest)
@@ -475,7 +498,12 @@ impl HistoryStore {
     /// Recover abandoned staging files and make `manifest.json` match the
     /// files on disk. A valid manifest is left untouched.
     pub async fn reconcile_manifest(&self) -> Result<Manifest, String> {
-        self.recover_partials().await?;
+        let lock = self.lock_writes().await?;
+        self.reconcile_manifest_locked(&lock).await
+    }
+
+    async fn reconcile_manifest_locked(&self, lock: &HistoryWriteLock) -> Result<Manifest, String> {
+        self.recover_partials(lock).await?;
         let manifest = self.scan_manifest().await?;
         let current = fs::read(self.manifest_path())
             .ok()
@@ -491,7 +519,7 @@ impl HistoryStore {
     /// A process killed after creating a new SQLite file under `.partial` but
     /// before its final rename leaves either an uncommitted partial (removed)
     /// or a valid committed database (renamed back to its final name).
-    async fn recover_partials(&self) -> Result<(), String> {
+    async fn recover_partials(&self, _lock: &HistoryWriteLock) -> Result<(), String> {
         let staging_manifest = self.root.join("manifest.json.tmp");
         match fs::symlink_metadata(&staging_manifest) {
             Ok(metadata) if metadata.file_type().is_file() => {
@@ -792,6 +820,16 @@ fn remove_with_sidecars(path: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+struct HistoryWriteLock {
+    file: File,
+}
+
+impl Drop for HistoryWriteLock {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
 }
 
 /// Removes a newly created history file when the first batch fails or is
