@@ -720,6 +720,7 @@ async fn render(
         Target::HistoryCoverage(symbol) => {
             let store = state.history();
             let series = store.list_series().await.map_err(ApiError::internal)?;
+            let symbol_specific = symbol.is_some();
             let chosen: Vec<_> = match symbol {
                 Some(symbol) => series
                     .into_iter()
@@ -727,7 +728,7 @@ async fn render(
                     .collect(),
                 None => series,
             };
-            if chosen.is_empty() && symbol.is_some() {
+            if chosen.is_empty() && symbol_specific {
                 return Err(ApiError::new(
                     StatusCode::NOT_FOUND,
                     "unknown_symbol",
