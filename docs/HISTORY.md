@@ -167,3 +167,30 @@ ocd-cli history import \
   the user's own `ssh` to `--remote-dir` (default
   `OCD_CLI_HISTORY_REMOTE_DIR`, then `/data/history`), using a `.partial`
   rename so a partial upload never looks complete.
+
+## Reader, dataset kinds and the seam (65.7a, 65.7)
+
+Each batch carries a dataset kind: `live_extendable` (a series with a live
+counterpart, such as Dukascopy against cTrader/OANDA CFD) or `backtest_only`
+(futures history from the one-off pull, never a live feed and never composited).
+`GET /api/history/symbols` lists each series with its kind; `GET /api/history/read`
+takes `symbol`, `tf`, `from`, `to`, `mode` (`single` by default, or `composite`),
+optional `adjust`, and optional `source`. `composite` on a `backtest_only` series
+is a clear `400 backtest_only`.
+
+`single` reads one source from the history store and never mixes sources. If a
+source was imported more than once under different batch ids, the newest batch
+(then batch id) wins per minute; one source's minute is never counted twice.
+
+`composite` reads older bars (`time < seam time`) from the history store and
+newer bars (`time >= seam time`) from the live archive. The seam time is the
+start of the live archive's complete range covering the request. The offset
+between the sources is the signed close difference (history − live) measured on
+the overlap starting at the seam, capped at five days. The reader returns the
+median and 95th percentile offset, the overlap length and sample count. An
+overlap shorter than one day or an offset above 1% of the live price produces a
+warning and no adjustment. Adjustment is off by default; when requested on a
+trusted overlap it shifts only the older history OHLC by the inverse median
+offset in the returned bars — it is never written into the history SQLite files.
+Bars are folded to the requested timeframe in UTC epoch buckets, so a DST shift
+does not move a bucket.

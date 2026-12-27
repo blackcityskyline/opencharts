@@ -10,7 +10,7 @@ use crate::{
     experiments::sha256_hex,
     history::{Bar, DatasetKind, HistoryStore, ReadBar, Timeframe},
 };
-use oc_core::history::fold_m1;
+use oc_core::history::{compose_history, fold_m1, SeamOptions};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -48,6 +48,7 @@ pub struct ReadRequest {
 }
 
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SeamInfo {
     pub time: i64,
     pub median_offset: f64,
@@ -59,6 +60,7 @@ pub struct SeamInfo {
 }
 
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HistoryReadResult {
     pub symbol: String,
     pub tf: String,
@@ -181,20 +183,103 @@ pub async fn history_read(
             "composite mode is not available for a backtest_only history series; use single mode",
         ));
     }
-    if request.mode == ReadMode::Composite {
-        let _ = archive;
-        return Err(ReadError::code(
-            "composite_unavailable",
-            "composite mode requires the live archive seam",
-        ));
-    }
-
-    let m1 = store
+    let history_m1 = store
         .read_m1(&symbol, &source, request.from, request.to)
         .await
         .map_err(|error| ReadError::code("internal", error))?;
-    let bars = fold_m1(convert(m1), timeframe.seconds());
-    let sources = vec![source];
+    let history_bars = convert(history_m1);
+    let mut sources = vec![source.clone()];
+
+    if request.mode == ReadMode::Composite {
+        let archive = archive.ok_or_else(|| {
+            ReadError::code(
+                "live_unavailable",
+                "composite mode needs the live archive; none is configured",
+            )
+        })?;
+        let (live_source, live_symbol) = {
+            let (source, symbol) = crate::archive::split_id(&symbol);
+            (source.to_owned(), symbol.to_owned())
+        };
+        let live_candles = archive
+            .read(
+                &live_source,
+                &live_symbol,
+                request.from,
+                request.to,
+                crate::archive::Timeframe::M1,
+            )
+            .await
+            .map_err(|error| ReadError::code("internal", error.to_string()))?;
+        if live_candles.is_empty() {
+            return Err(ReadError::code(
+                "live_unavailable",
+                format!("the live archive has no bars for {symbol}"),
+            ));
+        }
+        let live_bars: Vec<ReadBar> = live_candles
+            .into_iter()
+            .map(|bar| ReadBar {
+                time: bar.time,
+                open: bar.open,
+                high: bar.high,
+                low: bar.low,
+                close: bar.close,
+                volume: bar.volume,
+            })
+            .collect();
+        let ranges = archive
+            .ranges(&live_source, &live_symbol)
+            .await
+            .map_err(|error| ReadError::code("internal", error.to_string()))?;
+        let seam_time = ranges
+            .iter()
+            .filter(|(start, end)| *end > request.from && *start < request.to)
+            .max_by_key(|(_, end)| *end)
+            .map(|(start, _)| (*start).max(request.from))
+            .unwrap_or_else(|| live_bars[0].time);
+        let composed = compose_history(
+            &history_bars,
+            &live_bars,
+            seam_time,
+            request.adjust,
+            &SeamOptions::default(),
+        );
+        let seam = Some(SeamInfo {
+            time: composed.measurement.seam_time,
+            median_offset: composed.measurement.median_offset,
+            p95_offset: composed.measurement.p95_offset,
+            overlap_seconds: composed.measurement.overlap_seconds,
+            samples: composed.measurement.samples,
+            adjusted: composed.measurement.adjusted,
+            warning: composed.measurement.warning,
+        });
+        if !sources.contains(&live_source) {
+            sources.push(live_source);
+        }
+        let bars = fold_m1(composed.bars, timeframe.seconds());
+        let dataset_hash = result_hash(
+            &symbol,
+            timeframe.name(),
+            request.mode,
+            kind,
+            &sources,
+            &seam,
+            &bars,
+        );
+        return Ok(HistoryReadResult {
+            symbol,
+            tf: timeframe.name().to_owned(),
+            mode: request.mode,
+            kind,
+            sources,
+            bars,
+            seam,
+            dataset_hash,
+        });
+    }
+
+    let bars = fold_m1(history_bars, timeframe.seconds());
     let seam = None;
     let dataset_hash = result_hash(
         &symbol,
