@@ -472,8 +472,9 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
         .filter_map(|tool| tool["name"].as_str())
         .collect();
     // 56.11 added four read tools beside `backtest_run`; 73.1 added
-    // `script_list` and `script_get`; 73.6 added `script_test`.
-    assert_eq!(read_names.len(), 16, "{read_list}");
+    // `script_list` and `script_get`; 73.6 added `script_test`; 73.15 added
+    // `links_get`.
+    assert_eq!(read_names.len(), 17, "{read_list}");
     assert_eq!(read_names[1], "stats_describe");
     assert!(!read_names.contains(&"journal_get"));
     assert!(!read_names.contains(&"alerts_create"));
