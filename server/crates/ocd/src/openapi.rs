@@ -26,9 +26,9 @@ use utoipa::ToSchema;
 
 use crate::{
     accounts, alerts, api_tokens, archive, audit, auth, backtest, backup, calendar, capabilities,
-    costs, experiments, journal_api, journal_attachments, journal_export, journal_import, kv,
-    lab_api, market, mcp, notifier, oauth, proxies, reconcile, robustness, scripts, settings,
-    sources, stats, trading, trading_api, ui_bridge, webpush, ws, AppState,
+    costs, experiments, history_api, journal_api, journal_attachments, journal_export,
+    journal_import, kv, lab_api, market, mcp, notifier, oauth, proxies, reconcile, robustness,
+    scripts, settings, sources, stats, trading, trading_api, ui_bridge, webpush, ws, AppState,
 };
 
 /// How a route is gated (docs/ROADMAP.md → 51.12).
@@ -181,6 +181,8 @@ const PROTECTED_ROUTES: &[ProtectedRow] = &[
     (Method::POST, "/trading/drafts/{id}/reject", Access::OwnerSession, "trade", || post(trading_api::reject_draft), "Reject an agent's draft", &[], false),
     (Method::POST, "/trading/agents/{id}/ui-money", Access::OwnerSession, "trade", || post(ui_bridge::set_ui_money), "Allow or stop one agent's money commands in the terminal UI", &[], true),
     (Method::GET, "/symbols", Access::Admitted, "read", || get(market::symbols), "Tradable symbols", &[], false),
+    (Method::GET, "/history/symbols", Access::Admitted, "read", || get(history_api::symbols), "History series with dataset kinds", &[], false),
+    (Method::GET, "/history/read", Access::Admitted, "read", || get(history_api::read), "Read history bars in single or composite mode", &["symbol", "tf", "from", "to", "mode", "adjust", "source"], false),
     (Method::GET, "/candles", Access::Admitted, "read", || get(market::candles), "Live candles", &["symbol", "timeframe", "limit", "from_ms", "to_ms"], false),
     (Method::GET, "/archive/candles", Access::Admitted, "read", || get(archive::candles), "Archived candles", &["symbol", "tf", "from", "to"], false),
     (Method::GET, "/archive/gaps", Access::Admitted, "read", || get(archive::gaps), "Archive gaps", &["symbol", "from", "to"], false),
@@ -533,6 +535,7 @@ pub fn document() -> Value {
             { "name": "auth", "description": "Session login, logout and identity" },
             { "name": "market", "description": "Symbols, candles and quotes" },
             { "name": "archive", "description": "Stored M1 data and backfills" },
+            { "name": "history", "description": "Deep history store and seam" },
             { "name": "stats", "description": "Session statistics" },
             { "name": "calendar", "description": "Economic calendar" },
             { "name": "journal", "description": "Trades, notes, tags and attachments" },

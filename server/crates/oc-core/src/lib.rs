@@ -13,6 +13,7 @@ pub mod costs;
 pub mod ctrader;
 pub mod experiments;
 pub mod gateway;
+pub mod history;
 pub mod indicators;
 pub mod journal;
 pub mod journal_export;

@@ -15,6 +15,7 @@ use std::{
 };
 
 use chrono::{Datelike, NaiveDate};
+pub use oc_core::history::{DatasetKind, ReadBar, Timeframe};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{
@@ -93,6 +94,13 @@ pub struct Manifest {
     pub files: Vec<ManifestFile>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SeriesInfo {
+    pub symbol: String,
+    pub kind: DatasetKind,
+    pub sources: Vec<String>,
+}
+
 const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS meta (
        source           TEXT NOT NULL,
@@ -100,6 +108,7 @@ const SCHEMA: &[&str] = &[
        symbol_in_source TEXT NOT NULL,
        price_side       TEXT NOT NULL,
        tf               TEXT NOT NULL,
+       kind             TEXT NOT NULL DEFAULT 'live_extendable',
        batch_id         TEXT PRIMARY KEY,
        imported_at      INTEGER NOT NULL,
        dataset_hash     TEXT NOT NULL
@@ -242,10 +251,22 @@ impl HistoryStore {
         batch: &NewBatch<'_>,
         bars: &[Bar],
     ) -> Result<WrittenBatch, String> {
+        self.write_batch_with_kind(symbol, year, batch, bars, DatasetKind::LiveExtendable)
+            .await
+    }
+
+    pub async fn write_batch_with_kind(
+        &self,
+        symbol: &str,
+        year: i32,
+        batch: &NewBatch<'_>,
+        bars: &[Bar],
+        kind: DatasetKind,
+    ) -> Result<WrittenBatch, String> {
         validate_batch(symbol, year, batch, bars)?;
         let lock = self.lock_writes().await?;
         let path = self.file_path(symbol, year);
-        let hash = dataset_hash(symbol, year, batch, bars);
+        let hash = dataset_hash(symbol, year, batch, bars, kind);
         self.recover_partials(&lock).await?;
         if let Some(existing) = existing_batch_hash(&path, batch.batch_id).await? {
             if existing != hash {
@@ -303,14 +324,15 @@ impl HistoryStore {
             }
             sqlx::query(
                 "INSERT INTO meta (source, venue, symbol_in_source, price_side, tf,
-                                   batch_id, imported_at, dataset_hash)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                                   kind, batch_id, imported_at, dataset_hash)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(batch.source)
             .bind(batch.venue)
             .bind(batch.symbol_in_source)
             .bind(batch.price_side)
             .bind(batch.tf)
+            .bind(kind.as_str())
             .bind(batch.batch_id)
             .bind(batch.imported_at)
             .bind(&hash)
@@ -366,6 +388,152 @@ impl HistoryStore {
                 }
             }
         }
+    }
+
+    /// Every series on disk with its sources and declared kind. A symbol
+    /// with any backtest_only batch is reported as backtest_only.
+    pub async fn list_series(&self) -> Result<Vec<SeriesInfo>, String> {
+        let mut map: std::collections::BTreeMap<String, (BTreeSet<String>, bool)> =
+            std::collections::BTreeMap::new();
+        for name in self.sqlite_files()? {
+            let (symbol, _) = parse_file_name(&name)?;
+            let path = self.root.join(&name);
+            let pool = open_read(&path).await?;
+            let rows: Vec<(String, String)> =
+                sqlx::query_as("SELECT DISTINCT source, kind FROM meta ORDER BY source")
+                    .fetch_all(&pool)
+                    .await
+                    .map_err(|error| format!("{}: {error}", path.display()))?;
+            pool.close().await;
+            let entry = map.entry(symbol).or_default();
+            for (source, kind) in rows {
+                entry.0.insert(source);
+                if DatasetKind::parse(&kind) == Ok(DatasetKind::BacktestOnly) {
+                    entry.1 = true;
+                }
+            }
+        }
+        Ok(map
+            .into_iter()
+            .map(|(symbol, (sources, backtest_only))| SeriesInfo {
+                symbol,
+                kind: if backtest_only {
+                    DatasetKind::BacktestOnly
+                } else {
+                    DatasetKind::LiveExtendable
+                },
+                sources: sources.into_iter().collect(),
+            })
+            .collect())
+    }
+
+    pub async fn source_kind(
+        &self,
+        symbol: &str,
+        source: &str,
+    ) -> Result<Option<DatasetKind>, String> {
+        let mut found = false;
+        let mut backtest_only = false;
+        for name in self.sqlite_files()? {
+            let (file_symbol, _) = parse_file_name(&name)?;
+            if file_symbol != symbol {
+                continue;
+            }
+            let path = self.root.join(&name);
+            let pool = open_read(&path).await?;
+            let kinds: Vec<String> =
+                sqlx::query_scalar("SELECT DISTINCT kind FROM meta WHERE source = ? ORDER BY kind")
+                    .bind(source)
+                    .fetch_all(&pool)
+                    .await
+                    .map_err(|error| format!("{}: {error}", path.display()))?;
+            pool.close().await;
+            for kind in kinds {
+                found = true;
+                if DatasetKind::parse(&kind) == Ok(DatasetKind::BacktestOnly) {
+                    backtest_only = true;
+                }
+            }
+        }
+        Ok(found.then_some(if backtest_only {
+            DatasetKind::BacktestOnly
+        } else {
+            DatasetKind::LiveExtendable
+        }))
+    }
+
+    /// M1 bars of one source in `[from, to)`. If the source was imported more
+    /// than once under different batch ids, the newest batch (by `imported_at`,
+    /// then batch id) wins for each minute; the source is never double-counted.
+    pub async fn read_m1(
+        &self,
+        symbol: &str,
+        source: &str,
+        from: i64,
+        to: i64,
+    ) -> Result<Vec<Bar>, String> {
+        if to <= from {
+            return Ok(Vec::new());
+        }
+        let from_year = timestamp_year(from.max(0))?;
+        let to_year = timestamp_year((to - 1).max(0))?;
+        let mut bars = Vec::new();
+        for year in from_year..=to_year {
+            let path = self.file_path(symbol, year);
+            if !path.is_file() {
+                continue;
+            }
+            let pool = open_read(&path).await?;
+            let rows: Vec<(i64, f64, f64, f64, f64, f64, i64)> = sqlx::query_as(
+                "SELECT ts, o, h, l, c, v, n_ticks FROM (
+                   SELECT b.ts, b.o, b.h, b.l, b.c, b.v, b.n_ticks,
+                          ROW_NUMBER() OVER (
+                            PARTITION BY b.ts
+                            ORDER BY m.imported_at DESC, m.batch_id DESC, b.rowid DESC
+                          ) AS rn
+                   FROM bars b JOIN meta m ON m.batch_id = b.batch_id
+                   WHERE m.source = ? AND b.ts >= ? AND b.ts < ?
+                 ) WHERE rn = 1 ORDER BY ts",
+            )
+            .bind(source)
+            .bind(from)
+            .bind(to)
+            .fetch_all(&pool)
+            .await
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+            pool.close().await;
+            bars.extend(rows.into_iter().map(|(ts, o, h, l, c, v, n_ticks)| Bar {
+                ts,
+                o,
+                h,
+                l,
+                c,
+                v,
+                n_ticks,
+            }));
+        }
+        bars.sort_by_key(|bar| bar.ts);
+        bars.dedup_by_key(|bar| bar.ts);
+        Ok(bars)
+    }
+
+    fn sqlite_files(&self) -> Result<Vec<String>, String> {
+        if !self.root.is_dir() {
+            return Ok(Vec::new());
+        }
+        let mut names = Vec::new();
+        for entry in fs::read_dir(&self.root).map_err(|error| error.to_string())? {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| "history file name is not UTF-8".to_owned())?;
+            if name.ends_with(".sqlite") {
+                names.push(name);
+            }
+        }
+        names.sort();
+        Ok(names)
     }
 
     /// Scan the files on disk without writing anything.
@@ -655,7 +823,13 @@ fn validate_batch(
 
 /// Content identity of one batch: source fields, symbol/year and bars, not the
 /// import timestamp or batch id.
-fn dataset_hash(symbol: &str, year: i32, batch: &NewBatch<'_>, bars: &[Bar]) -> String {
+fn dataset_hash(
+    symbol: &str,
+    year: i32,
+    batch: &NewBatch<'_>,
+    bars: &[Bar],
+    kind: DatasetKind,
+) -> String {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(b"oc-history-v1");
     for text in [
@@ -665,6 +839,7 @@ fn dataset_hash(symbol: &str, year: i32, batch: &NewBatch<'_>, bars: &[Bar]) -> 
         batch.symbol_in_source,
         batch.price_side,
         batch.tf,
+        kind.as_str(),
     ] {
         bytes.extend_from_slice(&(text.len() as u64).to_le_bytes());
         bytes.extend_from_slice(text.as_bytes());
@@ -732,6 +907,12 @@ fn parse_file_name(name: &str) -> Result<(String, i32), String> {
         return Err(format!("history file `{name}` has an out-of-range year"));
     }
     Ok((decode_symbol(encoded)?, year))
+}
+
+fn timestamp_year(ts: i64) -> Result<i32, String> {
+    chrono::DateTime::from_timestamp(ts, 0)
+        .map(|moment| moment.date_naive().year())
+        .ok_or_else(|| format!("history timestamp {ts} is out of range"))
 }
 
 fn year_start(year: i32) -> Result<i64, String> {

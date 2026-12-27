@@ -24,7 +24,9 @@ pub mod experiments;
 pub mod fixture;
 pub mod gateway_broker;
 pub mod history;
+pub mod history_api;
 pub mod history_import;
+pub mod history_read;
 pub mod journal;
 pub mod journal_api;
 pub mod journal_attachments;
@@ -207,6 +209,8 @@ pub struct AppState {
     backtest: Arc<backtest::Service>,
     /// The experiment records, one git repository under `/data/lab` (56.8).
     lab: experiments::Store,
+    /// The separate deep-history store under `/data/history` (65.2).
+    history: history::HistoryStore,
     /// `OCD_SESSIONS`, before the kv override is applied at read time.
     sessions: oc_core::sessions::Sessions,
     /// `None` until `main` opens `OCD_MASTER_KEY_FILE` (39.1).
@@ -373,6 +377,7 @@ impl AppState {
                 Arc::new(service)
             },
             lab: experiments::Store::from_env(),
+            history: history::HistoryStore::from_env(),
             sessions: oc_core::sessions::Sessions::defaults(),
             secrets: None,
             adapters: None,
@@ -400,6 +405,17 @@ impl AppState {
     /// The experiment record repository (56.8).
     pub fn lab(&self) -> experiments::Store {
         self.lab.clone()
+    }
+
+    /// The separate history store (65.2).
+    pub fn history(&self) -> history::HistoryStore {
+        self.history.clone()
+    }
+
+    /// Test seam: use this history directory instead of `OCD_HISTORY_DIR`.
+    pub fn with_history_dir(mut self, dir: impl Into<std::path::PathBuf>) -> Self {
+        self.history = history::HistoryStore::new(dir);
+        self
     }
 
     pub fn paper(&self) -> paper::PaperDesk {
