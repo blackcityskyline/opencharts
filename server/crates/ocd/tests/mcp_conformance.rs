@@ -428,6 +428,7 @@ fn args_for(name: &str, ids: &Ids) -> Value {
         "symbols_search" => json!({ "query": "eur" }),
         "journal_get" => json!({ "id": "t-1" }),
         "attachment_get" => json!({ "id": "a-1" }),
+        "links_get" => json!({ "from": "trade:t-1" }),
         "calendar_events" => json!({ "from": FROM, "to": FROM + 86_400 }),
         "alerts_create" => json!({
             "symbol": "EURUSD",
