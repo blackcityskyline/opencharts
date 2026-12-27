@@ -411,9 +411,9 @@ pub(crate) fn where_of(query: &TradeQuery) -> Result<(String, Vec<String>), ApiE
         }
         clauses.push("source = ?".to_owned());
         binds.push(source.clone());
-    } else {
+    } else if query.accounts.is_none() {
         // 73.15: paper fills stay out of the default (real) journal view;
-        // `?source=paper` asks for them explicitly.
+        // `?source=paper` or an explicit paper account asks for them.
         clauses.push("source <> 'paper'".to_owned());
     }
     if let Some(setup) = &query.setup {
