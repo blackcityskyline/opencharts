@@ -264,7 +264,7 @@ pub(crate) async fn describe(
                 { "name": "setup" },
                 { "name": "side", "values": ["buy", "sell"] },
                 { "name": "result", "values": ["win", "loss", "be"] },
-                { "name": "source", "values": ["broker", "manual", "import", "backtest"] },
+                { "name": "source", "values": ["broker", "manual", "import", "backtest", "paper"] },
                 { "name": "starred", "type": "boolean" },
                 { "name": "from", "description": "epoch seconds, inclusive" },
                 { "name": "to", "description": "epoch seconds, exclusive" },

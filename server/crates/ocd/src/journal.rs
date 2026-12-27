@@ -427,12 +427,33 @@ impl JournalService {
             .await
             .map_err(|error| error.to_string())?;
         let now = now_seconds();
-        let user_id = self.account_user(Some(account)).await;
-        sqlx::query(
+        let account_row: Option<(String, Option<i64>)> =
+            sqlx::query_as("SELECT platform, user_id FROM accounts WHERE id = ?")
+                .bind(account)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|error| error.to_string())?;
+        let user_id = match &account_row {
+            Some((_, Some(user_id))) => Some(*user_id),
+            _ => match crate::users::resolve_owner_id(&self.pool).await {
+                Some(user_id) => Some(user_id),
+                None => self.account_user(Some(account)).await,
+            },
+        };
+        let source = if account_row
+            .as_ref()
+            .is_some_and(|(platform, _)| platform == "paper")
+        {
+            "paper"
+        } else {
+            "broker"
+        };
+        let mut tx = self.pool.begin().await.map_err(|error| error.to_string())?;
+        let inserted = sqlx::query(
             "INSERT INTO trades (id, account_id, external_ref, symbol, side, opened_at, status, \
              tick_size, lots_total, entry_avg, gross, commission, swap, net, source, \
              created_at, updated_at, user_id) \
-             VALUES (?, ?, ?, ?, ?, ?, 'open', ?, 0, 0, 0, 0, 0, 0, 'broker', ?, ?, ?) \
+             VALUES (?, ?, ?, ?, ?, ?, 'open', ?, 0, 0, 0, 0, 0, 0, ?, ?, ?, ?) \
              ON CONFLICT DO NOTHING",
         )
         .bind(&id)
@@ -445,12 +466,24 @@ impl JournalService {
         })
         .bind(ts)
         .bind(spec.tick_size.to_string())
+        .bind(source)
         .bind(now)
         .bind(now)
         .bind(user_id)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| error.to_string())?
+        .rows_affected();
+        if inserted > 0 {
+            if let Some(user_id) = user_id {
+                crate::links::insert_on(
+                    &mut tx, user_id, "account", account, "trade", &id, "trade", "engine",
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+            }
+        }
+        tx.commit().await.map_err(|error| error.to_string())?;
         // Another caller may have won the insert; the row is what matters.
         let row = self
             .trade(account, external_ref)
@@ -778,6 +811,13 @@ impl JournalService {
             .map_err(|error| error.to_string())?;
         }
         self.set_tags_on(&mut tx, &id, &input.tags, user_id).await?;
+        if let (Some(account), Some(user_id)) = (input.account_id.as_deref(), user_id) {
+            crate::links::insert_on(
+                &mut tx, user_id, "account", account, "trade", &id, "trade", "owner",
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        }
         tx.commit().await.map_err(|error| error.to_string())?;
         if let Err(error) = self.freeze_view_state(&id, &input.symbol, user_id).await {
             tracing::warn!(%error, "view state capture");

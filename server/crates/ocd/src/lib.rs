@@ -36,6 +36,7 @@ pub mod journal_import;
 pub mod kv;
 pub mod lab;
 pub mod lab_api;
+pub mod links;
 pub mod liveness;
 pub mod manager;
 pub mod market;

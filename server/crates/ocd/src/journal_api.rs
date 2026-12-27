@@ -303,7 +303,7 @@ pub struct TradeQuery {
     pub include_unassigned: bool,
 }
 
-const SOURCES: [&str; 4] = ["broker", "manual", "import", "backtest"];
+const SOURCES: [&str; 5] = ["broker", "manual", "import", "backtest", "paper"];
 
 pub(crate) fn where_of(query: &TradeQuery) -> Result<(String, Vec<String>), ApiError> {
     let mut clauses: Vec<String> = Vec::new();
@@ -411,6 +411,10 @@ pub(crate) fn where_of(query: &TradeQuery) -> Result<(String, Vec<String>), ApiE
         }
         clauses.push("source = ?".to_owned());
         binds.push(source.clone());
+    } else {
+        // 73.15: paper fills stay out of the default (real) journal view;
+        // `?source=paper` asks for them explicitly.
+        clauses.push("source <> 'paper'".to_owned());
     }
     if let Some(setup) = &query.setup {
         clauses.push("setup = ?".to_owned());

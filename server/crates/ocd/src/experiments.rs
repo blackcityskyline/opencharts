@@ -749,6 +749,7 @@ pub async fn import(
             continue;
         };
         let id = sha256_hex(format!("{user_id}:{account}:{run_id}:{index}").as_bytes());
+        let trade_id = &id[..32];
         let inserted = sqlx::query(
             "INSERT INTO trades (id, account_id, external_ref, symbol, side, opened_at, closed_at, \
              status, tick_size, lots_total, entry_avg, exit_avg, gross, commission, swap, net, \
@@ -756,7 +757,7 @@ pub async fn import(
              VALUES (?, ?, ?, ?, ?, ?, ?, 'closed', ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'backtest', ?, ?, ?, ?, ?) \
              ON CONFLICT DO NOTHING",
         )
-        .bind(&id[..32])
+        .bind(trade_id)
         .bind(if account.is_empty() { None } else { Some(account) })
         .bind(format!("{run_id}:{index}"))
         .bind(symbol)
@@ -781,6 +782,18 @@ pub async fn import(
         .await
         .map_err(|error| error.to_string())?
         .rows_affected();
+        crate::links::insert_on(
+            &mut transaction,
+            user_id,
+            "run",
+            run_id,
+            "trade",
+            trade_id,
+            "trade",
+            "engine",
+        )
+        .await
+        .map_err(|error| error.to_string())?;
         written += inserted as usize;
     }
     transaction

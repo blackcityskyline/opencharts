@@ -455,6 +455,7 @@ async fn execute(
         "journal_get" => journal_get(state, token, args).await?,
         "journal_stats" => journal_stats(state, token, args).await?,
         "attachment_get" => attachment_get(state, token, args).await?,
+        "links_get" => Reply::Data(crate::links::mcp_get(state, token, args).await?),
         "calendar_events" => calendar_events(state, args).await?,
         "alerts_list" => alerts_list(state, token, args).await?,
         "alerts_create" => alerts_create(state, token, args).await?,
@@ -1660,7 +1661,7 @@ pub(crate) fn journal_search_schema() -> Value {
             "setup": { "type": "string" },
             "side": { "type": "string", "enum": ["buy","sell"] },
             "result": { "type": "string", "enum": ["win","loss","be"] },
-            "source": { "type": "string", "enum": ["broker","manual","import","backtest"] },
+            "source": { "type": "string", "enum": ["broker","manual","import","backtest","paper"] },
             "accounts": { "type": "string", "description": "Comma-separated account ids" },
             "group": { "type": "string", "description": "A tree group id" },
             "starred": { "type": "boolean" },
@@ -1669,6 +1670,16 @@ pub(crate) fn journal_search_schema() -> Value {
             "limit": { "type": "integer", "description": "Default 50, at most 500" },
             "offset": { "type": "integer" },
             "groupBy": { "type": "string", "enum": ["tag","session","weekday","hour","symbol","setup","account","month"], "description": "journal_stats only" }
+        }),
+        json!([]),
+    )
+}
+
+pub(crate) fn links_get_schema() -> Value {
+    object(
+        json!({
+            "from": { "type": "string", "description": "Object reference `<kind>:<id>`, e.g. run:run123 or account:lab1" },
+            "to": { "type": "string", "description": "Object reference `<kind>:<id>`, e.g. trade:abc123" }
         }),
         json!([]),
     )

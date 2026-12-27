@@ -27,8 +27,9 @@ use utoipa::ToSchema;
 use crate::{
     accounts, alerts, api_tokens, archive, audit, auth, backtest, backup, calendar, capabilities,
     costs, experiments, history_api, journal_api, journal_attachments, journal_export,
-    journal_import, kv, lab_api, market, mcp, notifier, oauth, proxies, reconcile, robustness,
-    scripts, settings, sources, stats, trading, trading_api, ui_bridge, webpush, ws, AppState,
+    journal_import, kv, lab_api, links, market, mcp, notifier, oauth, proxies, reconcile,
+    robustness, scripts, settings, sources, stats, trading, trading_api, ui_bridge, webpush, ws,
+    AppState,
 };
 
 /// How a route is gated (docs/ROADMAP.md → 51.12).
@@ -181,6 +182,7 @@ const PROTECTED_ROUTES: &[ProtectedRow] = &[
     (Method::POST, "/trading/drafts/{id}/reject", Access::OwnerSession, "trade", || post(trading_api::reject_draft), "Reject an agent's draft", &[], false),
     (Method::POST, "/trading/agents/{id}/ui-money", Access::OwnerSession, "trade", || post(ui_bridge::set_ui_money), "Allow or stop one agent's money commands in the terminal UI", &[], true),
     (Method::GET, "/symbols", Access::Admitted, "read", || get(market::symbols), "Tradable symbols", &[], false),
+    (Method::GET, "/links", Access::Admitted, "read", || get(links::list_links), "Links between runs, accounts, trades and sessions", &["from", "to"], false),
     (Method::GET, "/history/symbols", Access::Admitted, "read", || get(history_api::symbols), "History series with dataset kinds", &[], false),
     (Method::GET, "/history/read", Access::Admitted, "read", || get(history_api::read), "Read history bars in single or composite mode", &["symbol", "tf", "from", "to", "mode", "adjust", "source"], false),
     (Method::GET, "/history/quality", Access::Admitted, "read", || get(history_api::quality), "History quality report: coverage, gaps, jumps and live overlap", &["symbol", "from", "to", "source", "session", "holidays"], false),

@@ -55,7 +55,8 @@ pub async fn open(path: &Path) -> Result<Pools, sqlx::Error> {
     migrate(&write).await?;
     // The owner from `OCD_OWNER` and the assignment of pre-account rows
     // (69.1): a static migration cannot know the configured name.
-    crate::users::ensure_owner(&write, &crate::sources::owner()).await?;
+    let owner = crate::users::ensure_owner(&write, &crate::sources::owner()).await?;
+    crate::links::backfill_run_trades(&write, owner).await?;
     let read = SqlitePoolOptions::new()
         .max_connections(READERS)
         .connect_with(read_options(path))
@@ -75,6 +76,14 @@ pub async fn open_memory() -> Result<SqlitePool, sqlx::Error> {
 }
 
 async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
-    sqlx::migrate!("./migrations").run(pool).await?;
+    // A table rebuild migration (0055 trades source CHECK) drops the old
+    // table; foreign keys must be off on this one connection while SQLx runs
+    // the migrations, then back on for every query after it.
+    sqlx::query("PRAGMA foreign_keys = OFF")
+        .execute(pool)
+        .await?;
+    let result = sqlx::migrate!("./migrations").run(pool).await;
+    let _ = sqlx::query("PRAGMA foreign_keys = ON").execute(pool).await;
+    result?;
     Ok(())
 }

@@ -29,7 +29,11 @@ async fn login_as(state: &AppState, name: Option<&str>, password: &str) -> Strin
         Some(name) => support::login_as_response(state, name, password).await,
         None => support::login_response(state).await,
     };
-    assert_eq!(response.status(), StatusCode::OK, "login failed");
+    let status = response.status();
+    if status != StatusCode::OK {
+        let body = support::text(response).await;
+        panic!("login failed: {status} {body}");
+    }
     support::session_cookie(&response)
 }
 
@@ -39,8 +43,8 @@ async fn a_paper_fill_is_paper_linked_to_its_account_and_excluded_by_default_sta
     let state = AppState::new(pool.clone(), "secret");
     let user = owner(&state).await;
     sqlx::query(
-        "INSERT INTO accounts (id, label, platform, mode, group_name, created_at, updated_at, user_id) \
-         VALUES ('lab1', 'Lab', 'paper', 'demo', 'g', 1, 1, ?)",
+        "INSERT INTO accounts (id, label, platform, mode, group_name, created_at, user_id) \
+         VALUES ('lab1', 'Lab', 'paper', 'demo', 'g', 1, ?)",
     )
     .bind(user)
     .execute(&pool)
@@ -223,6 +227,7 @@ async fn run_trades_link_to_the_run_and_survive_delete_and_user_isolation() {
     )
     .await
     .expect("other link");
+    drop(conn);
     let other_session = login_as(&state, Some("other"), "other-password").await;
     let foreign = support::call(
         &state,
