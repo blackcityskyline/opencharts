@@ -269,7 +269,7 @@ impl HistoryStore {
         let hash = dataset_hash(symbol, year, batch, bars, kind);
         self.recover_partials(&lock).await?;
         if let Some(existing) = existing_batch_hash(&path, batch.batch_id).await? {
-            if existing != hash {
+            if existing != hash && existing != legacy_dataset_hash(symbol, year, batch, bars) {
                 return Err(format!(
                     "history batch `{}` already exists with a different dataset",
                     batch.batch_id
@@ -304,6 +304,20 @@ impl HistoryStore {
                     .execute(&mut *tx)
                     .await
                     .map_err(|error| format!("history schema: {error}"))?;
+            }
+            let has_kind: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM pragma_table_info('meta') WHERE name = 'kind'",
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|error| format!("history schema: {error}"))?;
+            if has_kind == 0 {
+                sqlx::query(
+                    "ALTER TABLE meta ADD COLUMN kind TEXT NOT NULL DEFAULT 'live_extendable'",
+                )
+                .execute(&mut *tx)
+                .await
+                .map_err(|error| format!("history schema migration: {error}"))?;
             }
             for bar in bars {
                 sqlx::query(
@@ -399,17 +413,28 @@ impl HistoryStore {
             let (symbol, _) = parse_file_name(&name)?;
             let path = self.root.join(&name);
             let pool = open_read(&path).await?;
-            let rows: Vec<(String, String)> =
+            let has_kind = meta_has_kind(&pool, &path).await?;
+            let rows: Vec<(String, String)> = if has_kind {
                 sqlx::query_as("SELECT DISTINCT source, kind FROM meta ORDER BY source")
                     .fetch_all(&pool)
                     .await
-                    .map_err(|error| format!("{}: {error}", path.display()))?;
+                    .map_err(|error| format!("{}: {error}", path.display()))?
+            } else {
+                sqlx::query_as(
+                    "SELECT DISTINCT source, 'live_extendable' FROM meta ORDER BY source",
+                )
+                .fetch_all(&pool)
+                .await
+                .map_err(|error| format!("{}: {error}", path.display()))?
+            };
             pool.close().await;
             let entry = map.entry(symbol).or_default();
             for (source, kind) in rows {
                 entry.0.insert(source);
-                if DatasetKind::parse(&kind) == Ok(DatasetKind::BacktestOnly) {
-                    entry.1 = true;
+                match DatasetKind::parse(&kind) {
+                    Ok(DatasetKind::BacktestOnly) => entry.1 = true,
+                    Ok(DatasetKind::LiveExtendable) => {}
+                    Err(error) => return Err(format!("{}: {error}", path.display())),
                 }
             }
         }
@@ -441,17 +466,32 @@ impl HistoryStore {
             }
             let path = self.root.join(&name);
             let pool = open_read(&path).await?;
-            let kinds: Vec<String> =
+            let has_kind = meta_has_kind(&pool, &path).await?;
+            let kinds: Vec<String> = if has_kind {
                 sqlx::query_scalar("SELECT DISTINCT kind FROM meta WHERE source = ? ORDER BY kind")
                     .bind(source)
                     .fetch_all(&pool)
                     .await
+                    .map_err(|error| format!("{}: {error}", path.display()))?
+            } else {
+                let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM meta WHERE source = ?")
+                    .bind(source)
+                    .fetch_one(&pool)
+                    .await
                     .map_err(|error| format!("{}: {error}", path.display()))?;
+                if count > 0 {
+                    vec!["live_extendable".to_owned()]
+                } else {
+                    Vec::new()
+                }
+            };
             pool.close().await;
             for kind in kinds {
                 found = true;
-                if DatasetKind::parse(&kind) == Ok(DatasetKind::BacktestOnly) {
-                    backtest_only = true;
+                match DatasetKind::parse(&kind) {
+                    Ok(DatasetKind::BacktestOnly) => backtest_only = true,
+                    Ok(DatasetKind::LiveExtendable) => {}
+                    Err(error) => return Err(format!("{}: {error}", path.display())),
                 }
             }
         }
@@ -492,7 +532,7 @@ impl HistoryStore {
                             ORDER BY m.imported_at DESC, m.batch_id DESC, b.rowid DESC
                           ) AS rn
                    FROM bars b JOIN meta m ON m.batch_id = b.batch_id
-                   WHERE m.source = ? AND b.ts >= ? AND b.ts < ?
+                   WHERE m.source = ? AND m.tf = '1m' AND b.ts >= ? AND b.ts < ?
                  ) WHERE rn = 1 ORDER BY ts",
             )
             .bind(source)
@@ -515,6 +555,57 @@ impl HistoryStore {
         bars.sort_by_key(|bar| bar.ts);
         bars.dedup_by_key(|bar| bar.ts);
         Ok(bars)
+    }
+
+    /// Newest M1 bar of one source strictly before `before`, using the same
+    /// latest-batch rule as [`HistoryStore::read_m1`].
+    pub async fn read_previous_m1(
+        &self,
+        symbol: &str,
+        source: &str,
+        before: i64,
+    ) -> Result<Option<Bar>, String> {
+        let mut years = Vec::new();
+        for name in self.sqlite_files()? {
+            let (file_symbol, year) = parse_file_name(&name)?;
+            if file_symbol == symbol && year_start(year)? < before {
+                years.push((year, name));
+            }
+        }
+        years.sort_by_key(|(year, _)| std::cmp::Reverse(*year));
+        for (_, name) in years {
+            let path = self.root.join(&name);
+            let pool = open_read(&path).await?;
+            let row: Option<(i64, f64, f64, f64, f64, f64, i64)> = sqlx::query_as(
+                "SELECT ts, o, h, l, c, v, n_ticks FROM (
+                   SELECT b.ts, b.o, b.h, b.l, b.c, b.v, b.n_ticks,
+                          ROW_NUMBER() OVER (
+                            PARTITION BY b.ts
+                            ORDER BY m.imported_at DESC, m.batch_id DESC, b.rowid DESC
+                          ) AS rn
+                   FROM bars b JOIN meta m ON m.batch_id = b.batch_id
+                   WHERE m.source = ? AND m.tf = '1m' AND b.ts < ?
+                 ) WHERE rn = 1 ORDER BY ts DESC LIMIT 1",
+            )
+            .bind(source)
+            .bind(before)
+            .fetch_optional(&pool)
+            .await
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+            pool.close().await;
+            if let Some((ts, o, h, l, c, v, n_ticks)) = row {
+                return Ok(Some(Bar {
+                    ts,
+                    o,
+                    h,
+                    l,
+                    c,
+                    v,
+                    n_ticks,
+                }));
+            }
+        }
+        Ok(None)
     }
 
     fn sqlite_files(&self) -> Result<Vec<String>, String> {
@@ -759,6 +850,15 @@ impl HistoryStore {
     }
 }
 
+async fn meta_has_kind(pool: &SqlitePool, path: &Path) -> Result<bool, String> {
+    let count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('meta') WHERE name = 'kind'")
+            .fetch_one(pool)
+            .await
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(count > 0)
+}
+
 fn validate_batch(
     symbol: &str,
     year: i32,
@@ -831,7 +931,7 @@ fn dataset_hash(
     kind: DatasetKind,
 ) -> String {
     let mut bytes = Vec::new();
-    bytes.extend_from_slice(b"oc-history-v1");
+    bytes.extend_from_slice(b"oc-history-v2");
     for text in [
         symbol,
         batch.source,
@@ -840,6 +940,32 @@ fn dataset_hash(
         batch.price_side,
         batch.tf,
         kind.as_str(),
+    ] {
+        bytes.extend_from_slice(&(text.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(text.as_bytes());
+    }
+    bytes.extend_from_slice(&year.to_le_bytes());
+    bytes.extend_from_slice(&(bars.len() as u64).to_le_bytes());
+    for bar in bars {
+        bytes.extend_from_slice(&bar.ts.to_le_bytes());
+        for value in [bar.o, bar.h, bar.l, bar.c, bar.v] {
+            bytes.extend_from_slice(&value.to_bits().to_le_bytes());
+        }
+        bytes.extend_from_slice(&bar.n_ticks.to_le_bytes());
+    }
+    hex(&Sha256::digest(bytes))
+}
+
+fn legacy_dataset_hash(symbol: &str, year: i32, batch: &NewBatch<'_>, bars: &[Bar]) -> String {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"oc-history-v1");
+    for text in [
+        symbol,
+        batch.source,
+        batch.venue,
+        batch.symbol_in_source,
+        batch.price_side,
+        batch.tf,
     ] {
         bytes.extend_from_slice(&(text.len() as u64).to_le_bytes());
         bytes.extend_from_slice(text.as_bytes());

@@ -8,7 +8,7 @@ use chrono::NaiveDate;
 
 use ocd::{
     experiments::sha256_hex,
-    history::{Bar, HistoryStore, Manifest, NewBatch},
+    history::{Bar, DatasetKind, HistoryStore, Manifest, NewBatch},
 };
 use sqlx::{sqlite::SqliteConnectOptions, SqlitePool};
 
@@ -757,7 +757,7 @@ async fn a_legacy_history_file_without_kind_is_migrated_and_readable() {
         .write_batch(
             "EURUSD",
             2024,
-            &batch("dukascopy", "new", 2),
+            &batch("dukascopy", "new"),
             &[bar(1_704_067_320, 1.16)],
         )
         .await

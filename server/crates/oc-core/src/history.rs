@@ -135,6 +135,7 @@ pub fn fold_m1(bars: impl IntoIterator<Item = ReadBar>, tf_seconds: i64) -> Vec<
 pub const MAX_OVERLAP_SECONDS: i64 = 5 * 86_400;
 pub const MIN_OVERLAP_SECONDS: i64 = 86_400;
 pub const OFFSET_TOLERANCE_RATIO: f64 = 0.01;
+pub const MIN_OVERLAP_SAMPLES: usize = 24;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SeamOptions {
@@ -229,15 +230,40 @@ pub fn compose_history(
     differences.sort_by(|left, right| left.total_cmp(right));
     let samples = differences.len();
     let median_offset = median_sorted(&differences);
-    let p95_offset = p95_sorted(&differences);
-    let overlap_seconds = match (common.first(), common.last()) {
-        (Some(first), Some(last)) => (last.0.time - first.0.time).max(0) + 60,
-        _ => 0,
+    let mut absolute: Vec<f64> = differences.iter().map(|value| value.abs()).collect();
+    absolute.sort_by(|left, right| left.total_cmp(right));
+    let p95_offset = p95_sorted(&absolute);
+    let overlap_seconds = if common.len() < 2 {
+        0
+    } else {
+        let mut gaps: Vec<i64> = common
+            .windows(2)
+            .map(|pair| pair[1].0.time - pair[0].0.time)
+            .filter(|gap| *gap > 0)
+            .collect();
+        gaps.sort_unstable();
+        let step = if gaps.is_empty() {
+            0
+        } else {
+            gaps[gaps.len() / 2]
+        };
+        let span = common
+            .last()
+            .expect("two")
+            .0
+            .time
+            .saturating_sub(common[0].0.time)
+            .max(0);
+        if step > 0 {
+            span.saturating_add(step)
+        } else {
+            span
+        }
     };
     let mut warning = None;
-    if samples == 0 || overlap_seconds < options.min_overlap_seconds {
+    if samples < MIN_OVERLAP_SAMPLES || overlap_seconds < options.min_overlap_seconds {
         warning = Some(format!(
-            "overlap shorter than one day ({overlap_seconds} s); offset not trusted and not adjusted"
+            "overlap has too few samples or is shorter than one day ({samples} samples, {overlap_seconds} s); offset not trusted and not adjusted"
         ));
     } else {
         let live_reference =
@@ -247,7 +273,7 @@ pub fn compose_history(
         } else {
             1.0
         };
-        let deviation = median_offset.abs().max(p95_offset.abs());
+        let deviation = median_offset.abs().max(p95_offset);
         if deviation > reference * options.tolerance_ratio {
             warning = Some(format!(
                 "source offset {median_offset:.6} (p95 {p95_offset:.6}) exceeds the stated tolerance {:.6} ({:.2}%)",
