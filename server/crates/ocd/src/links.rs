@@ -41,6 +41,7 @@ pub fn valid_kind(kind: &str) -> bool {
 
 /// Insert one link; returns whether a new row was created. `ON CONFLICT DO
 /// NOTHING` makes a repeated engine write harmless.
+#[allow(clippy::too_many_arguments)]
 pub async fn insert_on(
     conn: &mut SqliteConnection,
     user_id: i64,

@@ -640,6 +640,7 @@ async fn a_second_writer_waits_and_does_not_delete_another_writers_partial() {
     let lock_path = root.join(".history.lock");
     let lock = fs::OpenOptions::new()
         .create(true)
+        .truncate(false)
         .read(true)
         .write(true)
         .open(&lock_path)
