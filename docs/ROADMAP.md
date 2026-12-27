@@ -3748,3 +3748,19 @@ and 73.6. Each step greps current `main` first and does only what is missing.
   kv event arrives and when a tick has ask below bid. Tests: a script-level test with a fake server for each of the
   three (closed market skips with a reason; disconnected source fails; kv event with `key`/`rev` passes and a missing
   event fails). Red test first. — `fix(ops): smoke script follows the real kv message and closed markets`
+- [ ] **73.15** The spine of the lab: links between a run, an account, a trade and a session (design: section 2 of
+  `docs/design/LAB_BASE.md`, planner, 2026-12-27). (1) Migration: table `links(user_id, from_kind, from_id, to_kind,
+  to_id, kind, created_by, created_at)` with a unique key on all of from, to and kind, per user, cascading with the
+  objects; kinds of objects `run`, `account`, `trade`, `session` (the list grows later, a note or a plan are not needed
+  now). (2) The journal `trades.source` CHECK gains `paper`; a fill of a Lab (paper) account is written with it, a broker
+  fill stays `broker`, a backtest trade stays `backtest`; the statistics can filter by source and the default view does
+  not mix `paper` into real results. (3) The code that creates the second object writes the link in the same transaction:
+  the runner links a run to every trade it writes, the Lab links an account to its journal trades; nothing is rebuilt
+  later from times. (4) `GET /api/links?from=<kind>:<id>` and `?to=`, and an MCP read tool `links_get`; a token reads
+  only links of objects it may read and writes none except to its own session; `created_by` is `owner`, `engine` or
+  `agent:<token id>`. (5) Existing backtest trades (`run_id` is set) get their links once by a migration step that logs
+  the count. Tests: a run's trades link to the run and the link survives a re-read; a paper fill is `paper` and the
+  default statistics exclude it while an explicit filter includes it; a user never sees another's links; an agent token
+  cannot write a link to an object it does not own; deleting a trade removes its links; the migration of old run trades
+  is idempotent. Reviewer (not the author) reads the per-user isolation. Red test first. — `feat(ocd): links between
+  runs, accounts, trades and sessions`
