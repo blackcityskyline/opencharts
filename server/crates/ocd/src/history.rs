@@ -247,6 +247,7 @@ impl HistoryStore {
             fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
         let hash = dataset_hash(symbol, year, batch, bars);
+        self.recover_partials().await?;
         if let Some(existing) = existing_batch_hash(&path, batch.batch_id).await? {
             if existing != hash {
                 return Err(format!(
@@ -257,7 +258,7 @@ impl HistoryStore {
             // A previous call may have committed the batch and then failed to
             // refresh the manifest. Same batch + same hash is an idempotent
             // retry, not a second write.
-            self.rebuild_manifest().await?;
+            self.reconcile_manifest().await?;
             return Ok(WrittenBatch {
                 path,
                 batch_id: batch.batch_id.to_owned(),
@@ -265,8 +266,17 @@ impl HistoryStore {
                 bars: bars.len(),
             });
         }
-        let mut cleanup = NewFileGuard::new(&path);
-        let pool = open_write(&path).await?;
+        let existed = path.is_file();
+        // A new file is built under `.partial` and renamed only after commit:
+        // a cancel or crash while creating it never leaves a half-written
+        // database at the final `.sqlite` path.
+        let write_path = if existed {
+            path.clone()
+        } else {
+            sibling_with_suffix(&path, ".partial")
+        };
+        let mut cleanup = NewFileGuard::new(&write_path);
+        let pool = open_write(&write_path).await?;
         let written = async {
             let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
             for statement in SCHEMA {
@@ -312,6 +322,15 @@ impl HistoryStore {
             // No await between a successful commit and disarming: cancelling
             // during `pool.close()` must not delete the committed file.
             cleanup.disarm();
+            if !existed {
+                fs::rename(&write_path, &path).map_err(|error| {
+                    format!(
+                        "cannot rename committed history file {} to {}: {error}",
+                        write_path.display(),
+                        path.display()
+                    )
+                })?;
+            }
             Ok::<(), String>(())
         }
         .await;
@@ -319,7 +338,7 @@ impl HistoryStore {
         written?;
         // ponytail: writes are serialised by the CLI; add a file lock when
         // parallel import jobs land in 65.3a.
-        self.rebuild_manifest().await?;
+        self.reconcile_manifest().await?;
         Ok(WrittenBatch {
             path,
             batch_id: batch.batch_id.to_owned(),
@@ -328,24 +347,26 @@ impl HistoryStore {
         })
     }
 
-    /// Scan the files on disk and rewrite `manifest.json` atomically.
-    pub async fn rebuild_manifest(&self) -> Result<Manifest, String> {
-        fs::create_dir_all(&self.root).map_err(|error| error.to_string())?;
+    /// Scan the files on disk without writing anything.
+    async fn scan_manifest(&self) -> Result<Manifest, String> {
         let mut names = Vec::new();
-        for entry in fs::read_dir(&self.root).map_err(|error| error.to_string())? {
-            let entry = entry.map_err(|error| error.to_string())?;
-            let name = entry
-                .file_name()
-                .into_string()
-                .map_err(|_| "history file name is not UTF-8".to_owned())?;
-            if !name.ends_with(".sqlite") {
-                continue;
+        if self.root.is_dir() {
+            for entry in fs::read_dir(&self.root).map_err(|error| error.to_string())? {
+                let entry = entry.map_err(|error| error.to_string())?;
+                let name = entry
+                    .file_name()
+                    .into_string()
+                    .map_err(|_| "history file name is not UTF-8".to_owned())?;
+                if !name.ends_with(".sqlite") {
+                    continue;
+                }
+                let metadata =
+                    fs::symlink_metadata(entry.path()).map_err(|error| error.to_string())?;
+                if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
+                    return Err(format!("history entry `{name}` is not a regular file"));
+                }
+                names.push(name);
             }
-            let metadata = fs::symlink_metadata(entry.path()).map_err(|error| error.to_string())?;
-            if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
-                return Err(format!("history entry `{name}` is not a regular file"));
-            }
-            names.push(name);
         }
         names.sort();
         let mut files = Vec::with_capacity(names.len());
@@ -353,40 +374,45 @@ impl HistoryStore {
             let path = self.root.join(&name);
             let (symbol, year) = parse_file_name(&name)?;
             let pool = open_read(&path).await?;
-            let orphans: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM bars b LEFT JOIN meta m ON m.batch_id = b.batch_id
-                 WHERE m.batch_id IS NULL",
-            )
-            .fetch_one(&pool)
-            .await
-            .map_err(|error| format!("{}: {error}", path.display()))?;
-            if orphans != 0 {
-                return Err(format!(
-                    "{} has {orphans} bar(s) without meta provenance",
-                    path.display()
-                ));
+            let scanned = async {
+                let orphans: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM bars b LEFT JOIN meta m ON m.batch_id = b.batch_id
+                     WHERE m.batch_id IS NULL",
+                )
+                .fetch_one(&pool)
+                .await
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+                if orphans != 0 {
+                    return Err(format!(
+                        "{} has {orphans} bar(s) without meta provenance",
+                        path.display()
+                    ));
+                }
+                let empty: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM meta m LEFT JOIN bars b ON b.batch_id = m.batch_id
+                     WHERE b.batch_id IS NULL",
+                )
+                .fetch_one(&pool)
+                .await
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+                if empty != 0 {
+                    return Err(format!("{} has {empty} empty batch(es)", path.display()));
+                }
+                let coverage: (Option<i64>, Option<i64>, i64) =
+                    sqlx::query_as("SELECT MIN(ts), MAX(ts), COUNT(*) FROM bars")
+                        .fetch_one(&pool)
+                        .await
+                        .map_err(|error| format!("{}: {error}", path.display()))?;
+                let sources: Vec<String> =
+                    sqlx::query_scalar("SELECT DISTINCT source FROM meta ORDER BY source")
+                        .fetch_all(&pool)
+                        .await
+                        .map_err(|error| format!("{}: {error}", path.display()))?;
+                Ok::<_, String>((coverage, sources))
             }
-            let empty: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM meta m LEFT JOIN bars b ON b.batch_id = m.batch_id
-                 WHERE b.batch_id IS NULL",
-            )
-            .fetch_one(&pool)
-            .await
-            .map_err(|error| format!("{}: {error}", path.display()))?;
-            if empty != 0 {
-                return Err(format!("{} has {empty} empty batch(es)", path.display()));
-            }
-            let coverage: (Option<i64>, Option<i64>, i64) =
-                sqlx::query_as("SELECT MIN(ts), MAX(ts), COUNT(*) FROM bars")
-                    .fetch_one(&pool)
-                    .await
-                    .map_err(|error| format!("{}: {error}", path.display()))?;
-            let sources: Vec<String> =
-                sqlx::query_scalar("SELECT DISTINCT source FROM meta ORDER BY source")
-                    .fetch_all(&pool)
-                    .await
-                    .map_err(|error| format!("{}: {error}", path.display()))?;
+            .await;
             pool.close().await;
+            let (coverage, sources) = scanned?;
             let bytes = fs::metadata(&path)
                 .map_err(|error| format!("{}: {error}", path.display()))?
                 .len();
@@ -405,17 +431,135 @@ impl HistoryStore {
                 },
             });
         }
-        let manifest = Manifest {
+        Ok(Manifest {
             version: MANIFEST_VERSION,
             files,
-        };
-        let bytes = serde_json::to_vec_pretty(&manifest).map_err(|error| error.to_string())?;
-        let staging = self.root.join("manifest.json.tmp");
-        let mut bytes = bytes;
+        })
+    }
+
+    /// Rewrite `manifest.json` atomically from the scanned files.
+    fn write_manifest(&self, manifest: &Manifest) -> Result<(), String> {
+        fs::create_dir_all(&self.root).map_err(|error| error.to_string())?;
+        let mut bytes = serde_json::to_vec_pretty(manifest).map_err(|error| error.to_string())?;
         bytes.push(b'\n');
+        let staging = self.root.join("manifest.json.tmp");
         fs::write(&staging, bytes).map_err(|error| error.to_string())?;
         fs::rename(&staging, self.manifest_path()).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    /// Scan the files on disk and rewrite `manifest.json`.
+    pub async fn rebuild_manifest(&self) -> Result<Manifest, String> {
+        let manifest = self.scan_manifest().await?;
+        self.write_manifest(&manifest)?;
         Ok(manifest)
+    }
+
+    /// Compare `manifest.json` with the files on disk without changing either.
+    pub async fn verify_manifest(&self) -> Result<Manifest, String> {
+        let actual = self.scan_manifest().await?;
+        let bytes = fs::read(self.manifest_path())
+            .map_err(|error| format!("history manifest is missing or unreadable: {error}"))?;
+        let on_disk: Manifest = serde_json::from_slice(&bytes)
+            .map_err(|error| format!("history manifest is invalid JSON: {error}"))?;
+        if on_disk != actual {
+            return Err(format!(
+                "history manifest mismatch: manifest lists {} file(s), files on disk require {} file(s) or differ by hash/coverage",
+                on_disk.files.len(),
+                actual.files.len()
+            ));
+        }
+        Ok(actual)
+    }
+
+    /// Recover abandoned staging files and make `manifest.json` match the
+    /// files on disk. A valid manifest is left untouched.
+    pub async fn reconcile_manifest(&self) -> Result<Manifest, String> {
+        self.recover_partials().await?;
+        let manifest = self.scan_manifest().await?;
+        let current = fs::read(self.manifest_path())
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Manifest>(&bytes).ok());
+        let should_write = current.as_ref() != Some(&manifest)
+            && (self.root.is_dir() || !manifest.files.is_empty());
+        if should_write {
+            self.write_manifest(&manifest)?;
+        }
+        Ok(manifest)
+    }
+
+    /// A process killed after creating a new SQLite file under `.partial` but
+    /// before its final rename leaves either an uncommitted partial (removed)
+    /// or a valid committed database (renamed back to its final name).
+    async fn recover_partials(&self) -> Result<(), String> {
+        let staging_manifest = self.root.join("manifest.json.tmp");
+        match fs::symlink_metadata(&staging_manifest) {
+            Ok(metadata) if metadata.file_type().is_file() => {
+                fs::remove_file(&staging_manifest).map_err(|error| error.to_string())?;
+            }
+            Ok(_) => {
+                return Err(format!(
+                    "{} is not a regular staging file",
+                    staging_manifest.display()
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+        if !self.root.is_dir() {
+            return Ok(());
+        }
+        let mut partials = Vec::new();
+        for entry in fs::read_dir(&self.root).map_err(|error| error.to_string())? {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| "history file name is not UTF-8".to_owned())?;
+            if !name.ends_with(".sqlite.partial") {
+                continue;
+            }
+            let metadata = fs::symlink_metadata(entry.path()).map_err(|error| error.to_string())?;
+            if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
+                return Err(format!("history partial `{name}` is not a regular file"));
+            }
+            partials.push(name);
+        }
+        partials.sort();
+        for name in partials {
+            let partial = self.root.join(&name);
+            let final_name = name
+                .strip_suffix(".partial")
+                .ok_or_else(|| format!("invalid history partial `{name}`"))?
+                .to_owned();
+            parse_file_name(&final_name)?;
+            let final_path = self.root.join(&final_name);
+            if final_path.exists() {
+                remove_with_sidecars(&partial)?;
+                continue;
+            }
+            if sibling_with_suffix(&partial, "-journal").exists() {
+                // A journal sidecar means the transaction never committed.
+                remove_with_sidecars(&partial)?;
+                continue;
+            }
+            if validate_history_file(&partial).await.is_ok() {
+                fs::rename(&partial, &final_path).map_err(|error| {
+                    format!(
+                        "cannot recover committed history file {} to {}: {error}",
+                        partial.display(),
+                        final_path.display()
+                    )
+                })?;
+                for suffix in ["-wal", "-shm"] {
+                    let sidecar = sibling_with_suffix(&partial, suffix);
+                    let _ = fs::remove_file(sidecar);
+                }
+            } else {
+                remove_with_sidecars(&partial)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -583,6 +727,73 @@ async fn existing_batch_hash(path: &Path, batch_id: &str) -> Result<Option<Strin
     hash
 }
 
+async fn validate_history_file(path: &Path) -> Result<(), String> {
+    let pool = open_read(path).await?;
+    let checked = async {
+        let integrity: String = sqlx::query_scalar("PRAGMA integrity_check")
+            .fetch_one(&pool)
+            .await
+            .map_err(|error| error.to_string())?;
+        if integrity != "ok" {
+            return Err(format!("integrity_check failed: {integrity}"));
+        }
+        let metas: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM meta")
+            .fetch_one(&pool)
+            .await
+            .map_err(|error| error.to_string())?;
+        let bars: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bars")
+            .fetch_one(&pool)
+            .await
+            .map_err(|error| error.to_string())?;
+        let orphans: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM bars b LEFT JOIN meta m ON m.batch_id = b.batch_id
+             WHERE m.batch_id IS NULL",
+        )
+        .fetch_one(&pool)
+        .await
+        .map_err(|error| error.to_string())?;
+        let empty: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM meta m LEFT JOIN bars b ON b.batch_id = m.batch_id
+             WHERE b.batch_id IS NULL",
+        )
+        .fetch_one(&pool)
+        .await
+        .map_err(|error| error.to_string())?;
+        if metas == 0 || bars == 0 || orphans != 0 || empty != 0 {
+            return Err("history file is not a complete batch store".to_owned());
+        }
+        Ok::<(), String>(())
+    }
+    .await;
+    pool.close().await;
+    checked
+}
+
+fn sibling_with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path
+        .file_name()
+        .map(|name| name.to_os_string())
+        .unwrap_or_default();
+    name.push(suffix);
+    path.with_file_name(name)
+}
+
+fn remove_with_sidecars(path: &Path) -> Result<(), String> {
+    for suffix in ["", "-journal", "-wal", "-shm"] {
+        let target = if suffix.is_empty() {
+            path.to_path_buf()
+        } else {
+            sibling_with_suffix(path, suffix)
+        };
+        match fs::remove_file(&target) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{}: {error}", target.display())),
+        }
+    }
+    Ok(())
+}
+
 /// Removes a newly created history file when the first batch fails or is
 /// cancelled before commit; an existing file is never touched.
 struct NewFileGuard {
@@ -612,7 +823,7 @@ impl Drop for NewFileGuard {
             let path = if suffix.is_empty() {
                 self.path.clone()
             } else {
-                PathBuf::from(format!("{}{suffix}", self.path.display()))
+                sibling_with_suffix(&self.path, suffix)
             };
             let _ = fs::remove_file(path);
         }

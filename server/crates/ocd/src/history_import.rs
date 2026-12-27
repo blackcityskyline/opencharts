@@ -215,6 +215,12 @@ pub async fn import(
         return Err("`--symbol` is required".to_owned());
     }
     let days = date_range(options.from, options.to)?;
+    if !options.dry_run {
+        // A process killed after a SQLite commit but before the manifest write
+        // leaves a stale or missing manifest; every real import start heals it
+        // from the files without touching data. Dry runs still touch nothing.
+        store.reconcile_manifest().await?;
+    }
     let already = store
         .imported_days(&options.symbol, source.kind(), options.from, options.to)
         .await?;

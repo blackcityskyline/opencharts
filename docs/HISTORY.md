@@ -99,6 +99,17 @@ The manifest is deterministic for unchanged files. It is the file list a
 backup or a restore reads to know what history exists; the bar files themselves
 stay out of the main database backup (65.10).
 
+A crash or cancellation after the SQLite commit but before the manifest write
+leaves the committed `.sqlite` file intact and the manifest stale. On restart
+`reconcile_manifest()` rebuilds the manifest from the files (and every real
+`history import` runs it first); `verify_manifest()` reports the mismatch
+instead of blessing it, and neither path rewrites the data file or treats its
+committed batches as foreign. New history files are built as
+`<name>.sqlite.partial` and renamed to `.sqlite` only after commit; a cancelled
+create removes the partial, and a valid committed partial left by a crash is
+renamed back to its final name, while an uncommitted or malformed partial and a
+stale `manifest.json.tmp` are removed.
+
 ## Size budget
 
 The 65.1 report (`docs/spikes/history-sources.md`) records size per
