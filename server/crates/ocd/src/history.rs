@@ -7,13 +7,14 @@
 //! archive and uses no new database engine: SQLite files on disk only.
 
 use std::{
+    collections::BTreeSet,
     fs,
     io::Read,
     path::{Path, PathBuf},
     time::Duration,
 };
 
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{
@@ -33,7 +34,7 @@ pub fn root_from_env() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/data/history"))
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Bar {
     pub ts: i64,
     pub o: f64,
@@ -176,6 +177,56 @@ impl HistoryStore {
     pub fn file_path(&self, symbol: &str, year: i32) -> PathBuf {
         self.root
             .join(format!("{}-{}.sqlite", encode_symbol(symbol), year))
+    }
+
+    /// UTC days of one source that already have bars in this store, limited
+    /// to the closed range. Missing files are simply not imported.
+    pub async fn imported_days(
+        &self,
+        symbol: &str,
+        source: &str,
+        from: NaiveDate,
+        to: NaiveDate,
+    ) -> Result<BTreeSet<NaiveDate>, String> {
+        let mut imported = BTreeSet::new();
+        if from > to {
+            return Ok(imported);
+        }
+        let start = from
+            .and_hms_opt(0, 0, 0)
+            .map(|midnight| midnight.and_utc().timestamp())
+            .ok_or_else(|| format!("history date {from} is out of range"))?;
+        let end = to
+            .succ_opt()
+            .and_then(|next| next.and_hms_opt(0, 0, 0))
+            .map(|midnight| midnight.and_utc().timestamp())
+            .ok_or_else(|| format!("history date {to} is out of range"))?;
+        for year in from.year()..=to.year() {
+            let path = self.file_path(symbol, year);
+            if !path.is_file() {
+                continue;
+            }
+            let pool = open_read(&path).await?;
+            let dates: Vec<String> = sqlx::query_scalar(
+                "SELECT DISTINCT date(b.ts, 'unixepoch')
+                 FROM bars b JOIN meta m ON m.batch_id = b.batch_id
+                 WHERE m.source = ? AND b.ts >= ? AND b.ts < ?
+                 ORDER BY 1",
+            )
+            .bind(source)
+            .bind(start)
+            .bind(end)
+            .fetch_all(&pool)
+            .await
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+            pool.close().await;
+            for value in dates {
+                let day = NaiveDate::parse_from_str(&value, "%Y-%m-%d")
+                    .map_err(|_| format!("{}: invalid day `{value}`", path.display()))?;
+                imported.insert(day);
+            }
+        }
+        Ok(imported)
     }
 
     /// Append one immutable batch and update the root manifest.

@@ -14,6 +14,7 @@
 pub mod backtest;
 pub mod backup;
 pub mod client;
+pub mod history;
 pub mod key;
 pub mod restore;
 

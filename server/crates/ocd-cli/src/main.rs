@@ -10,10 +10,12 @@ use std::{
     process::ExitCode,
 };
 
+use chrono::NaiveDate;
 use ocd_cli::{
     backtest,
     backup::{self, Options, Ssh},
     block_on,
+    history::upload_history,
     restore::{self, Counts, Options as RestoreOptions},
     Client,
 };
@@ -52,6 +54,11 @@ fn run() -> Result<(), String> {
             Some("--help" | "-h") | None => Err(usage()),
             Some(other) => Err(format!("unknown backup command `{other}`\n{}", usage())),
         },
+        Some("history") => match args.get(1).map(String::as_str) {
+            Some("import") => history_import(&args[2..]),
+            Some("--help" | "-h") | None => Err(usage()),
+            Some(other) => Err(format!("unknown history command `{other}`\n{}", usage())),
+        },
         Some("--help" | "-h") | None => Err(usage()),
         Some(other) => Err(format!("unknown command `{other}`\n{}", usage())),
     }
@@ -70,6 +77,9 @@ fn usage() -> String {
         "  ocd-cli backup restore <snapshot> --to <dir> [--local <dir>] [--key <sealed>]",
         "                        [--force --confirm restore]",
         "  ocd-cli backup verify <snapshot> [--local <dir>]",
+        "  ocd-cli history import --source <kind> --symbol <id> --from <yyyy-mm-dd> --to <yyyy-mm-dd>",
+        "                        [--history-dir <dir>] [--fixture-dir <dir>] [--dry-run]",
+        "                        [--upload <ssh-target>] [--remote-dir <dir>]",
         "",
         "Defaults: OCD_CLI_BOX for the host, /data for the box's data directory,",
         "`ocd` for the box command, ~/.local/share/ocd-backups for the laptop's",
@@ -84,6 +94,13 @@ fn usage() -> String {
 
 #[derive(Default)]
 struct Flags {
+    dry_run: bool,
+    source: Option<String>,
+    symbol: Option<String>,
+    history_dir: Option<String>,
+    fixture_dir: Option<String>,
+    upload: Option<String>,
+    remote_dir: Option<String>,
     from: Option<String>,
     remote: Option<String>,
     local: Option<String>,
@@ -112,6 +129,11 @@ fn flags(args: &[String]) -> Result<Flags, String> {
             round += 1;
             continue;
         }
+        if flag == "--dry-run" {
+            flags.dry_run = true;
+            round += 1;
+            continue;
+        }
         if !flag.starts_with("--") {
             flags.rest.push(flag.to_owned());
             round += 1;
@@ -122,6 +144,12 @@ fn flags(args: &[String]) -> Result<Flags, String> {
             .cloned()
             .ok_or_else(|| format!("{flag} needs a value\n{}", usage()))?;
         match flag {
+            "--source" => flags.source = Some(value),
+            "--symbol" => flags.symbol = Some(value),
+            "--history-dir" => flags.history_dir = Some(value),
+            "--fixture-dir" => flags.fixture_dir = Some(value),
+            "--upload" => flags.upload = Some(value),
+            "--remote-dir" => flags.remote_dir = Some(value),
             "--from" => flags.from = Some(value),
             "--remote" => flags.remote = Some(value),
             "--local" => flags.local = Some(value),
@@ -296,6 +324,155 @@ fn verify(args: &[String]) -> Result<(), String> {
     );
     print_counts(&report.databases);
     Ok(())
+}
+
+/// `history import`: the 65.3 framework with the local fixture source; real
+/// vendor sources arrive with 65.4 and later.
+fn history_import(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        println!("{}", usage());
+        return Ok(());
+    }
+    let flags = flags(args)?;
+    if let Some(extra) = flags.rest.first() {
+        return Err(format!(
+            "history import takes no positional argument `{extra}`\n{}",
+            usage()
+        ));
+    }
+    let source_kind = flags
+        .source
+        .as_deref()
+        .ok_or_else(|| format!("history import needs --source <kind>\n{}", usage()))?;
+    let source: Box<dyn ocd::history_import::HistorySource> = match source_kind {
+        "fixture" => {
+            let dir = flags
+                .fixture_dir
+                .clone()
+                .or_else(|| variable("OCD_HISTORY_FIXTURE_DIR"))
+                .ok_or_else(|| {
+                    "the fixture source needs --fixture-dir <dir> or OCD_HISTORY_FIXTURE_DIR"
+                        .to_owned()
+                })?;
+            Box::new(ocd::history_import::FixtureSource::new(dir))
+        }
+        "dukascopy" => {
+            return Err(
+                "history source `dukascopy` is not enabled: 65.4 waits for the owner's terms"
+                    .to_owned(),
+            )
+        }
+        "databento" => {
+            return Err("history source `databento` is out of plan (65.5 is postponed)".to_owned())
+        }
+        other => {
+            return Err(format!(
+                "unknown history source `{other}`; only `fixture` is available until 65.4"
+            ))
+        }
+    };
+    let symbol = flags
+        .symbol
+        .clone()
+        .ok_or_else(|| format!("history import needs --symbol <id>\n{}", usage()))?;
+    let parse_date = |flag: &str, value: Option<&String>| {
+        let text = value.ok_or_else(|| format!("history import needs {flag} <yyyy-mm-dd>"))?;
+        NaiveDate::parse_from_str(text, "%Y-%m-%d")
+            .map_err(|_| format!("{flag}: `{text}` is not a yyyy-mm-dd date"))
+    };
+    let from = parse_date("--from", flags.from.as_ref())?;
+    let to = parse_date("--to", flags.to.as_ref())?;
+    let history_dir = flags
+        .history_dir
+        .clone()
+        .or_else(|| variable("OCD_HISTORY_DIR"))
+        .map(PathBuf::from)
+        .unwrap_or_else(ocd::history::root_from_env);
+    let store = ocd::history::HistoryStore::new(history_dir);
+    let options = ocd::history_import::ImportOptions {
+        symbol,
+        from,
+        to,
+        dry_run: flags.dry_run,
+    };
+    let summary = match block_on(ocd::history_import::import(
+        &store,
+        source.as_ref(),
+        &options,
+    )) {
+        Ok(summary) => summary,
+        Err(error) => {
+            print_import_log_days(store.root());
+            return Err(error);
+        }
+    };
+    if summary.dry_run {
+        for plan in &summary.plans {
+            println!(
+                "would download {} {} {} ({} bytes)",
+                summary.source, plan.day, plan.description, plan.bytes
+            );
+        }
+        println!(
+            "dry run: {} day(s), {} bytes, {} skipped",
+            summary.days_planned, summary.bytes, summary.days_skipped
+        );
+        return Ok(());
+    }
+    for day in &summary.imported {
+        println!(
+            "imported {}: {} bars, {} bytes, dataset {}",
+            day.day, day.bars, day.bytes, day.dataset_hash
+        );
+    }
+    println!(
+        "imported {} day(s), skipped {} day(s), {} bars, {} bytes, dataset {}",
+        summary.days_imported,
+        summary.days_skipped,
+        summary.bars,
+        summary.bytes,
+        summary.dataset_hash.as_deref().unwrap_or("-")
+    );
+    if let Some(target) = flags.upload.as_deref() {
+        if summary.days_imported == 0 {
+            println!("upload skipped: no new history files");
+        } else {
+            let remote = flags
+                .remote_dir
+                .clone()
+                .or_else(|| variable("OCD_CLI_HISTORY_REMOTE_DIR"))
+                .unwrap_or_else(|| "/data/history".to_owned());
+            let count = upload_history(target, &remote, store.root())?;
+            println!("uploaded {count} history file(s) to {target}:{remote}");
+        }
+    }
+    Ok(())
+}
+
+/// On a stopped run the already committed days are still visible in the
+/// import log; echo them so the output matches what was actually written.
+fn print_import_log_days(root: &std::path::Path) {
+    let Ok(text) = std::fs::read_to_string(root.join(ocd::history_import::IMPORT_LOG_FILE)) else {
+        return;
+    };
+    for line in text.lines() {
+        let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if entry["entry"] != "day" {
+            continue;
+        }
+        let Some(day) = entry["day"].as_str() else {
+            continue;
+        };
+        println!(
+            "imported {}: {} bars, {} bytes, dataset {}",
+            day,
+            entry["bars"].as_u64().unwrap_or(0),
+            entry["bytes"].as_u64().unwrap_or(0),
+            entry["datasetHash"].as_str().unwrap_or("-")
+        );
+    }
 }
 
 /// The box this CLI talks to: `--url`, `OCD_CLI_URL`, or the box's own port.

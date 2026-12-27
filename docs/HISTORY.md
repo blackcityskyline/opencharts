@@ -113,3 +113,46 @@ row including the primary-key index and page overhead, one million-row store
 is about 30–35 MiB, leaving room for the batch metadata and future indexes.
 This is a design ceiling, not a claim from 65.1; replace it with the measured
 number once 65.4/65.1 has a real vendor download.
+
+## Importer framework (65.3)
+
+`ocd-cli history import` is the framework; no vendor importer is enabled yet.
+Dukascopy is refused until 65.4 and the owner's terms are read; Databento is
+out of plan (65.5 stays postponed). The local `fixture` source is for tests
+and dry runs only.
+
+```bash
+ocd-cli history import \
+  --source fixture --symbol EURUSD \
+  --from 2024-01-01 --to 2024-01-03 \
+  [--history-dir <dir>] [--fixture-dir <fixture-dir>] [--dry-run] \
+  [--upload <user@host>] [--remote-dir <dir>]
+```
+
+- `--history-dir` defaults to `OCD_HISTORY_DIR`, then `/data/history`.
+- `--fixture-dir` defaults to `OCD_HISTORY_FIXTURE_DIR`; a fixture day is
+  `<fixture-dir>/<symbol>/<YYYY-MM-DD>.json`, an array of `bars` objects
+  `{ts,o,h,l,c,v,n_ticks}`. It is deliberately not a real source.
+- Days are UTC calendar days, inclusive of `--from` and `--to`. A day already
+  present in the store for the same source is skipped before any request, and
+  a committed day is one immutable batch with id
+  `<source>:<symbol>:<YYYY-MM-DD>`. Re-running a completed range changes no
+  file (not the SQLite file, manifest or log).
+- The source declares a minimum `request_interval`; the runner waits before
+  each day request so requests to one source are spaced by at least that
+  interval.
+- `--dry-run` calls only the source's `plan_day` (no download), prints each
+  missing day and its estimated bytes, and writes nothing — no history file,
+  manifest or log.
+- A real import appends JSON Lines to `<history-root>/import.log`: one `day`
+  entry per committed batch and one `run` summary with `days`, `bars`,
+  `bytes` and the 64-hex `datasetHash` (the day's batch content hash and the
+  aggregate hash of the run's imported days). The log carries only source
+  metadata, counts and hashes; credential/key fields are never part of it and
+  never printed.
+- The command runs on the box against `/data/history`, or on the laptop
+  against a local directory. With `--upload <user@host>`, the laptop streams
+  each `.sqlite` file, then `import.log`, then `manifest.json` last through
+  the user's own `ssh` to `--remote-dir` (default
+  `OCD_CLI_HISTORY_REMOTE_DIR`, then `/data/history`), using a `.partial`
+  rename so a partial upload never looks complete.
