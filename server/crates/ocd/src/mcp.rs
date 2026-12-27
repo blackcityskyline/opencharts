@@ -1983,7 +1983,11 @@ mod tests {
         // 51.1: the list lives in `capabilities.rs`; this only pins what
         // `tools/list` shows on top of it.
         let tools = capabilities::all();
-        assert_eq!(tools.len(), 46, "30 + five backtest + eleven script tools");
+        assert_eq!(
+            tools.len(),
+            47,
+            "30 + five backtest + eleven script tools + links_get"
+        );
         for tool in &tools {
             let schema = (tool.input_schema)();
             assert_eq!(schema["type"], "object", "{}", tool.name);
