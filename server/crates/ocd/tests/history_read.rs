@@ -57,6 +57,61 @@ fn series_of<'a>(body: &'a Value, symbol: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("{symbol} missing from {body}"))
 }
 
+async fn symbols_for(state: &AppState, session: &str) -> Value {
+    let response = support::call(
+        state,
+        support::session_request(Method::GET, "/api/history/symbols", None, session),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    support::body(response).await
+}
+
+fn hourly_bars(range: std::ops::Range<i64>, close: impl Fn(i64) -> f64) -> Vec<Bar> {
+    range
+        .step_by(3600)
+        .map(|time| {
+            let close = close(time);
+            Bar {
+                ts: time,
+                o: close - 0.0001,
+                h: close + 0.0002,
+                l: close - 0.0002,
+                c: close,
+                v: 1.0,
+                n_ticks: 1,
+            }
+        })
+        .collect()
+}
+
+async fn write_live(
+    archive: &ocd::archive::Archive,
+    seam: i64,
+    end: i64,
+    close: impl Fn(i64) -> f64,
+) {
+    let live: Vec<ocd::archive::Candle> = (seam..end)
+        .step_by(3600)
+        .map(|time| ocd::archive::Candle {
+            time,
+            open: close(time) - 0.0001,
+            high: close(time) + 0.0002,
+            low: close(time) - 0.0002,
+            close: close(time),
+            volume: 1.0,
+        })
+        .collect();
+    archive
+        .write_m1("oanda", "EURUSD", "0.00001", &live)
+        .await
+        .expect("live bars");
+    archive
+        .mark_range("oanda", "EURUSD", seam, end)
+        .await
+        .expect("complete live range");
+}
+
 #[tokio::test]
 async fn history_symbols_mark_backtest_only_kind_and_composite_is_400() {
     let root = temp("kind");
@@ -73,13 +128,7 @@ async fn history_symbols_mark_backtest_only_kind_and_composite_is_400() {
         .expect("backtest-only batch");
     let (state, session) = authed_state(&root).await;
 
-    let symbols = support::call(
-        &state,
-        support::session_request(Method::GET, "/api/history/symbols", None, &session),
-    )
-    .await;
-    assert_eq!(symbols.status(), StatusCode::OK);
-    let symbols = support::body(symbols).await;
+    let symbols = symbols_for(&state, &session).await;
     assert_eq!(series_of(&symbols, "NQ")["kind"], "backtest_only");
 
     let response = support::call(
@@ -140,13 +189,7 @@ async fn history_symbols_mark_live_extendable_by_default() {
         .await
         .expect("live batch");
     let (state, session) = authed_state(&root).await;
-    let symbols = support::call(
-        &state,
-        support::session_request(Method::GET, "/api/history/symbols", None, &session),
-    )
-    .await;
-    assert_eq!(symbols.status(), StatusCode::OK);
-    let symbols = support::body(symbols).await;
+    let symbols = symbols_for(&state, &session).await;
     assert_eq!(series_of(&symbols, "EURUSD")["kind"], "live_extendable");
 }
 
@@ -212,21 +255,7 @@ async fn composite_read_measures_the_injected_offset_and_never_rewrites_storage(
     let offset = 0.0005;
     let live_close =
         |time: i64| 1.10 + ((time.div_euclid(3600).rem_euclid(7) as f64) - 3.0) * 0.0001;
-    let history_bars: Vec<Bar> = (start..end)
-        .step_by(3600)
-        .map(|time| {
-            let close = live_close(time) + offset;
-            Bar {
-                ts: time,
-                o: close - 0.0001,
-                h: close + 0.0002,
-                l: close - 0.0002,
-                c: close,
-                v: 1.0,
-                n_ticks: 1,
-            }
-        })
-        .collect();
+    let history_bars = hourly_bars(start..end, |time| live_close(time) + offset);
     store
         .write_batch(
             "EURUSD",
@@ -242,25 +271,7 @@ async fn composite_read_measures_the_injected_offset_and_never_rewrites_storage(
     let state =
         AppState::new(ocd::db::open_memory().await.expect("db"), "secret").with_history_dir(&root);
     let archive = ocd::archive::Archive::new(state.pool.clone());
-    let live_candles: Vec<ocd::archive::Candle> = (seam..end)
-        .step_by(3600)
-        .map(|time| ocd::archive::Candle {
-            time,
-            open: live_close(time) - 0.0001,
-            high: live_close(time) + 0.0002,
-            low: live_close(time) - 0.0002,
-            close: live_close(time),
-            volume: 1.0,
-        })
-        .collect();
-    archive
-        .write_m1("oanda", "EURUSD", "0.00001", &live_candles)
-        .await
-        .expect("live bars");
-    archive
-        .mark_range("oanda", "EURUSD", seam, end)
-        .await
-        .expect("complete live range");
+    write_live(&archive, seam, end, live_close).await;
     let response = support::login_response(&state).await;
     assert_eq!(response.status(), StatusCode::OK);
     let session = support::session_cookie(&response);
@@ -368,21 +379,7 @@ async fn composite_serves_an_old_range_and_rejects_an_incomplete_live_archive() 
     let offset = 0.0005;
     let live_close =
         |time: i64| 1.10 + ((time.div_euclid(3600).rem_euclid(7) as f64) - 3.0) * 0.0001;
-    let history: Vec<Bar> = (ts..end)
-        .step_by(3600)
-        .map(|time| {
-            let close = live_close(time) + offset;
-            Bar {
-                ts: time,
-                o: close - 0.0001,
-                h: close + 0.0002,
-                l: close - 0.0002,
-                c: close,
-                v: 1.0,
-                n_ticks: 1,
-            }
-        })
-        .collect();
+    let history = hourly_bars(ts..end, |time| live_close(time) + offset);
     store
         .write_batch("EURUSD", 2024, &batch("dukascopy", "history", 1), &history)
         .await
@@ -390,25 +387,7 @@ async fn composite_serves_an_old_range_and_rejects_an_incomplete_live_archive() 
     let state =
         AppState::new(ocd::db::open_memory().await.expect("db"), "secret").with_history_dir(&root);
     let archive = ocd::archive::Archive::new(state.pool.clone());
-    let live: Vec<ocd::archive::Candle> = (seam..end)
-        .step_by(3600)
-        .map(|time| ocd::archive::Candle {
-            time,
-            open: live_close(time) - 0.0001,
-            high: live_close(time) + 0.0002,
-            low: live_close(time) - 0.0002,
-            close: live_close(time),
-            volume: 1.0,
-        })
-        .collect();
-    archive
-        .write_m1("oanda", "EURUSD", "0.00001", &live)
-        .await
-        .expect("live bars");
-    archive
-        .mark_range("oanda", "EURUSD", seam, end)
-        .await
-        .expect("complete live range");
+    write_live(&archive, seam, end, live_close).await;
     let live_close_gbp =
         |time: i64| 1.27 + ((time.div_euclid(3600).rem_euclid(5) as f64) - 2.0) * 0.0001;
     let gbp: Vec<Bar> = (seam - 86_400..end)
