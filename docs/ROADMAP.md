@@ -3735,3 +3735,16 @@ and 73.6. Each step greps current `main` first and does only what is missing.
   one user's scripts never see another's symbols or settings; a restart does not repeat an alert; a token cannot arm.
   The reviewer (not the author) reads sandbox, scheduling and notifier paths. Red test first. — `feat(ocd): script alerts
   at bar close on the server`
+- [ ] **73.14** The smoke script must tell a broken deploy from a closed market and from its own stale assertions
+  (planner's review of the deploy of `ee59bfe`, 2026-12-27). `scripts/smoke.sh` failed three checks on a healthy
+  deploy: `candles ctrader:EURUSD` wants 50 bars and got 42 in a holiday week, `tick ctrader:EURUSD` waited 15 s on a
+  closed market (the oanda check already skips with "market may be closed"), and the kv fan-out check still reads
+  `message.value` although the server sends `key` and `rev` since `a2bbd21` and the client re-reads the value. A smoke
+  that fails on a good deploy teaches the owner and the agent to ignore it, and then it will not be read on a bad one.
+  Fix all three: the candle floor is derived from the market (a threshold that a closed week still meets, or a skip with
+  the reason when the venue reports the market closed), the cTrader tick check skips like the oanda one when the feed is
+  connected and the market is closed, and the kv check follows the real message (`key`, `rev`, then a read of the value
+  equals what was written). The smoke must still fail when a source is disconnected, when a candle is malformed, when no
+  kv event arrives and when a tick has ask below bid. Tests: a script-level test with a fake server for each of the
+  three (closed market skips with a reason; disconnected source fails; kv event with `key`/`rev` passes and a missing
+  event fails). Red test first. — `fix(ops): smoke script follows the real kv message and closed markets`
