@@ -2,7 +2,7 @@
 //! immutable import batches, both sources on the same minute, and a manifest
 //! whose hashes and coverage describe the files on disk.
 
-use std::{fs, path::PathBuf};
+use std::{fs, path::PathBuf, time::Duration};
 
 use chrono::NaiveDate;
 
@@ -622,4 +622,77 @@ async fn cancelled_create_or_rename_leaves_no_unlisted_half_file() {
         .expect("bars preserved");
     pool.close().await;
     assert_eq!(bars, 1);
+}
+
+#[tokio::test]
+async fn a_second_writer_waits_and_does_not_delete_another_writers_partial() {
+    let root = temp("write-lock");
+    let store = HistoryStore::new(&root);
+    fs::create_dir_all(&root).expect("root");
+    // Writer A is in the middle of creating this file. It has no journal yet,
+    // so the old recover_partials() would treat it as abandoned and delete it.
+    let partial = PathBuf::from(format!(
+        "{}.partial",
+        store.file_path("EURUSD", 2024).display()
+    ));
+    fs::write(&partial, b"writer A's active partial database").expect("partial");
+    // Simulate writer A holding the advisory root lock.
+    let lock_path = root.join(".history.lock");
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .expect("lock file");
+    lock.lock().expect("hold write lock");
+
+    // Readers do not wait for the write lock.
+    let reader = tokio::time::timeout(
+        Duration::from_secs(2),
+        store.imported_days(
+            "EURUSD",
+            "dukascopy",
+            chrono::NaiveDate::from_ymd_opt(2024, 1, 1).expect("date"),
+            chrono::NaiveDate::from_ymd_opt(2024, 1, 2).expect("date"),
+        ),
+    )
+    .await
+    .expect("a reader must not block on the write lock")
+    .expect("reader");
+    assert!(reader.is_empty());
+
+    let mut second = tokio::spawn({
+        let store = store.clone();
+        async move {
+            store
+                .write_batch(
+                    "GBPUSD",
+                    2024,
+                    &batch("dukascopy", "gbp"),
+                    &[bar(1_704_067_200, 1.27)],
+                )
+                .await
+        }
+    });
+    let early = tokio::time::timeout(Duration::from_millis(150), &mut second).await;
+    assert!(
+        early.is_err(),
+        "a second writer must wait for the root write lock"
+    );
+    assert!(
+        partial.exists(),
+        "the second writer deleted another writer's partial file"
+    );
+
+    lock.unlock().expect("release write lock");
+    let written = tokio::time::timeout(Duration::from_secs(5), second)
+        .await
+        .expect("the second writer resumes after release")
+        .expect("join")
+        .expect("write");
+    assert!(written.path.is_file());
+    assert!(
+        !partial.exists(),
+        "the abandoned invalid partial is now cleaned"
+    );
 }
