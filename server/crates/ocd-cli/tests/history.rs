@@ -228,6 +228,46 @@ fn a_dry_run_lists_days_and_sizes_and_touches_nothing() {
     assert!(result.1.contains("dry run: 2 day(s)"), "{}", result.1);
 }
 
+#[test]
+fn a_restart_repairs_a_manifest_left_stale_after_a_committed_batch() {
+    let root = temp("crash-manifest");
+    let fixture = root.join("fixture");
+    let history = root.join("history");
+    let ts = 1_704_067_200;
+    fixture_day(&fixture, "EURUSD", "2024-01-01", ts);
+    fixture_day(&fixture, "EURUSD", "2024-01-02", ts + 86_400);
+    let day1 = cli(&args(&history, &fixture, "2024-01-01", "2024-01-01", false));
+    assert!(day1.0, "{}\n{}", day1.1, day1.2);
+    let stale = fs::read(history.join("manifest.json")).expect("manifest after day 1");
+    let day2 = cli(&args(&history, &fixture, "2024-01-02", "2024-01-02", false));
+    assert!(day2.0, "{}\n{}", day2.1, day2.2);
+    // Put back the day-1 manifest: the SQLite file already has both days.
+    fs::write(history.join("manifest.json"), &stale).expect("stale manifest");
+    let file = HistoryStore::new(&history).file_path("EURUSD", 2024);
+    let data_before = fs::read(&file).expect("history file");
+
+    let rerun = cli(&args(&history, &fixture, "2024-01-01", "2024-01-02", false));
+    assert!(rerun.0, "{}\n{}", rerun.1, rerun.2);
+    assert!(rerun.1.contains("imported 0 day(s)"), "{}", rerun.1);
+    let manifest: ocd::history::Manifest =
+        serde_json::from_slice(&fs::read(history.join("manifest.json")).expect("manifest"))
+            .expect("manifest json");
+    let entry = manifest
+        .files
+        .iter()
+        .find(|entry| entry.symbol == "EURUSD" && entry.year == 2024)
+        .expect("EURUSD entry");
+    assert_eq!(
+        entry.coverage.bars, 4,
+        "the restart rebuilt the manifest from both committed days"
+    );
+    assert_eq!(
+        fs::read(&file).expect("history file"),
+        data_before,
+        "reconciliation did not rewrite the data file"
+    );
+}
+
 struct FakeSource {
     interval: Duration,
     secret: &'static str,

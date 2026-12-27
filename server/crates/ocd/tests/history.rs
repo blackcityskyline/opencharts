@@ -4,6 +4,8 @@
 
 use std::{fs, path::PathBuf};
 
+use chrono::NaiveDate;
+
 use ocd::{
     experiments::sha256_hex,
     history::{Bar, HistoryStore, Manifest, NewBatch},
@@ -453,4 +455,171 @@ async fn paths_encode_symbols_and_dataset_hash_is_content_not_batch_metadata() {
         .files
         .iter()
         .any(|entry| entry.symbol == "binance:BTCUSDT" && entry.year == 2024));
+}
+
+#[tokio::test]
+async fn a_crash_between_commit_and_manifest_is_reported_and_repaired_without_losing_data() {
+    let root = temp("crash-manifest");
+    let store = HistoryStore::new(&root);
+    let ts = 1_704_067_200;
+    store
+        .write_batch(
+            "EURUSD",
+            2024,
+            &batch("dukascopy", "b1"),
+            &[bar(ts + 60, 1.10)],
+        )
+        .await
+        .expect("first batch");
+    let stale_manifest = fs::read(store.manifest_path()).expect("first manifest");
+    let second = store
+        .write_batch(
+            "EURUSD",
+            2024,
+            &batch("dukascopy", "b2"),
+            &[bar(ts + 86_400 + 60, 1.11)],
+        )
+        .await
+        .expect("second batch committed");
+    // Simulate a process death after the SQLite commit and before the manifest
+    // write: the file has both batches, the manifest lists only the first.
+    fs::write(store.manifest_path(), &stale_manifest).expect("restore stale manifest");
+    let data_before = fs::read(&second.path).expect("committed data");
+    let data_hash = sha256_hex(&data_before);
+
+    let restarted = HistoryStore::new(&root);
+    let error = restarted
+        .verify_manifest()
+        .await
+        .expect_err("a stale manifest must be reported, not trusted");
+    assert!(
+        error.contains("manifest") && (error.contains("mismatch") || error.contains("differ")),
+        "{error}"
+    );
+    assert_eq!(
+        fs::read(&second.path).expect("data still present"),
+        data_before,
+        "verification must not rewrite the data file"
+    );
+
+    let repaired = restarted
+        .reconcile_manifest()
+        .await
+        .expect("reconcile the manifest from the files");
+    let entry = repaired
+        .files
+        .iter()
+        .find(|entry| entry.symbol == "EURUSD" && entry.year == 2024)
+        .expect("EURUSD entry rebuilt from the committed file");
+    assert_eq!(entry.coverage.bars, 2, "both committed batches are covered");
+    assert_eq!(entry.sha256, data_hash);
+    assert_eq!(entry.bytes, data_before.len() as u64);
+    let on_disk: Manifest =
+        serde_json::from_slice(&fs::read(restarted.manifest_path()).expect("manifest"))
+            .expect("manifest json");
+    assert_eq!(on_disk, repaired);
+    restarted
+        .verify_manifest()
+        .await
+        .expect("the manifest now matches the files");
+    assert_eq!(
+        fs::read(&second.path).expect("data still present"),
+        data_before,
+        "reconciliation must not rewrite or replace the data file"
+    );
+
+    let days = restarted
+        .imported_days(
+            "EURUSD",
+            "dukascopy",
+            NaiveDate::from_ymd_opt(2024, 1, 1).expect("date"),
+            NaiveDate::from_ymd_opt(2024, 1, 2).expect("date"),
+        )
+        .await
+        .expect("imported days");
+    assert_eq!(
+        days.len(),
+        2,
+        "the committed batches are known data, not foreign"
+    );
+    let pool = open(&second.path).await;
+    let metas: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM meta")
+        .fetch_one(&pool)
+        .await
+        .expect("meta count");
+    let bars: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bars")
+        .fetch_one(&pool)
+        .await
+        .expect("bars count");
+    pool.close().await;
+    assert_eq!((metas, bars), (2, 2));
+}
+
+#[tokio::test]
+async fn cancelled_create_or_rename_leaves_no_unlisted_half_file() {
+    let root = temp("partials");
+    let store = HistoryStore::new(&root);
+    fs::create_dir_all(&root).expect("root");
+    let final_path = store.file_path("EURUSD", 2024);
+    let partial = PathBuf::from(format!("{}.partial", final_path.display()));
+    fs::write(&partial, b"uncommitted partial database").expect("partial");
+    fs::write(root.join("manifest.json.tmp"), b"half manifest").expect("staging manifest");
+
+    let reconciled = store
+        .reconcile_manifest()
+        .await
+        .expect("reconcile partial files");
+    assert!(!partial.exists(), "the abandoned partial file is removed");
+    assert!(
+        !root.join("manifest.json.tmp").exists(),
+        "the stale staging manifest is removed"
+    );
+    assert!(
+        !final_path.exists(),
+        "a half-written database never appears at the final path"
+    );
+    assert!(reconciled.files.is_empty());
+
+    // A valid committed file left under the staging name before its rename is
+    // recovered, not discarded and not treated as foreign.
+    let ts = 1_704_067_200;
+    let valid = store
+        .write_batch(
+            "GBPUSD",
+            2024,
+            &batch("dukascopy", "gbp"),
+            &[bar(ts + 60, 1.27)],
+        )
+        .await
+        .expect("valid file");
+    let gbp_final = valid.path;
+    let gbp_partial = PathBuf::from(format!("{}.partial", gbp_final.display()));
+    fs::rename(&gbp_final, &gbp_partial).expect("move committed file behind its rename");
+    fs::remove_file(store.manifest_path()).expect("simulate crash before manifest");
+    let recovered = HistoryStore::new(&root)
+        .reconcile_manifest()
+        .await
+        .expect("recover the valid committed partial");
+    assert!(!gbp_partial.exists());
+    assert!(
+        gbp_final.is_file(),
+        "the committed file is restored to its final path"
+    );
+    let entry = recovered
+        .files
+        .iter()
+        .find(|entry| entry.symbol == "GBPUSD" && entry.year == 2024)
+        .expect("recovered entry");
+    assert_eq!(entry.coverage.bars, 1);
+    assert_eq!(
+        entry.sha256,
+        sha256_hex(&fs::read(&gbp_final).expect("recovered bytes"))
+    );
+    let pool = open(&gbp_final).await;
+    let bars: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bars")
+        .fetch_one(&pool)
+        .await
+        .expect("bars preserved");
+    pool.close().await;
+    assert_eq!(bars, 1);
 }
