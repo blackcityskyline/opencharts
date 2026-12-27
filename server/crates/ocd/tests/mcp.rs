@@ -394,9 +394,9 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
     let listed = mcp(&state, &full, rpc(6, "tools/list", json!({}))).await;
     let tools = listed["result"]["tools"].as_array().expect("tools");
     // 52.6 added seven lab tools, 51.4 three statistics tools, 56.11 five
-    // backtest tools, 73.1 seven script tools, 56.5b script_check; this token
-    // carries `read` and `journal`.
-    assert_eq!(tools.len(), 36, "{listed}");
+    // backtest tools, 73.1 seven script tools, 56.5b script_check, 73.15
+    // links_get; this token carries `read` and `journal`.
+    assert_eq!(tools.len(), 37, "{listed}");
     for tool in tools {
         assert!(tool["inputSchema"].is_object(), "{tool}");
         // 51.1: no `outputSchema` in `tools/list` — replies are content blocks,
