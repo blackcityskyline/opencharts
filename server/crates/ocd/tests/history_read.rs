@@ -149,3 +149,167 @@ async fn history_symbols_mark_live_extendable_by_default() {
     let symbols = support::body(symbols).await;
     assert_eq!(series_of(&symbols, "EURUSD")["kind"], "live_extendable");
 }
+
+#[tokio::test]
+async fn single_read_uses_the_latest_batch_per_minute_without_double_counting() {
+    let root = temp("duplicate");
+    let store = HistoryStore::new(&root);
+    let ts = 1_704_067_200;
+    store
+        .write_batch(
+            "EURUSD",
+            2024,
+            &batch("dukascopy", "older-batch", 1),
+            &[bar(ts + 60, 1.10)],
+        )
+        .await
+        .expect("older batch");
+    store
+        .write_batch(
+            "EURUSD",
+            2024,
+            &batch("dukascopy", "newer-batch", 2),
+            &[bar(ts + 60, 1.20)],
+        )
+        .await
+        .expect("newer batch");
+    let (state, session) = authed_state(&root).await;
+    let response = support::call(
+        &state,
+        support::session_request(
+            Method::GET,
+            &format!(
+                "/api/history/read?symbol=EURUSD&tf=1m&from={}&to={}&mode=single",
+                ts,
+                ts + 3600
+            ),
+            None,
+            &session,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = support::body(response).await;
+    let bars = body["bars"].as_array().expect("bars");
+    assert_eq!(
+        bars.len(),
+        1,
+        "the source's minute must not be counted twice"
+    );
+    assert!((bars[0]["close"].as_f64().expect("close") - 1.20).abs() < 1e-12);
+    assert_eq!(body["sources"], serde_json::json!(["dukascopy"]));
+    assert_eq!(body["datasetHash"].as_str().map(str::len), Some(64));
+}
+
+#[tokio::test]
+async fn composite_read_measures_the_injected_offset_and_never_rewrites_storage() {
+    let root = temp("composite");
+    let store = HistoryStore::new(&root);
+    let ts = 1_704_067_200; // 2024-01-01T00:00:00Z
+    let seam = ts + 2 * 86_400;
+    let start = seam - 86_400;
+    let end = seam + 2 * 86_400;
+    let offset = 0.0005;
+    let live_close =
+        |time: i64| 1.10 + ((time.div_euclid(3600).rem_euclid(7) as f64) - 3.0) * 0.0001;
+    let history_bars: Vec<Bar> = (start..end)
+        .step_by(3600)
+        .map(|time| {
+            let close = live_close(time) + offset;
+            Bar {
+                ts: time,
+                o: close - 0.0001,
+                h: close + 0.0002,
+                l: close - 0.0002,
+                c: close,
+                v: 1.0,
+                n_ticks: 1,
+            }
+        })
+        .collect();
+    store
+        .write_batch(
+            "EURUSD",
+            2024,
+            &batch("dukascopy", "history", 1),
+            &history_bars,
+        )
+        .await
+        .expect("history batch");
+    let history_file = store.file_path("EURUSD", 2024);
+    let file_before = fs::read(&history_file).expect("history file");
+
+    let state =
+        AppState::new(ocd::db::open_memory().await.expect("db"), "secret").with_history_dir(&root);
+    let archive = ocd::archive::Archive::new(state.pool.clone());
+    let live_candles: Vec<ocd::archive::Candle> = (seam..end)
+        .step_by(3600)
+        .map(|time| ocd::archive::Candle {
+            time,
+            open: live_close(time) - 0.0001,
+            high: live_close(time) + 0.0002,
+            low: live_close(time) - 0.0002,
+            close: live_close(time),
+            volume: 1.0,
+        })
+        .collect();
+    archive
+        .write_m1("oanda", "EURUSD", "0.00001", &live_candles)
+        .await
+        .expect("live bars");
+    archive
+        .mark_range("oanda", "EURUSD", seam, end)
+        .await
+        .expect("complete live range");
+    let response = support::login_response(&state).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let session = support::session_cookie(&response);
+
+    let url = format!(
+        "/api/history/read?symbol=EURUSD&tf=1m&from={}&to={}&mode=composite",
+        start, end
+    );
+    let plain = support::call(
+        &state,
+        support::session_request(Method::GET, &url, None, &session),
+    )
+    .await;
+    assert_eq!(plain.status(), StatusCode::OK);
+    let body = support::body(plain).await;
+    let seam_info = &body["seam"];
+    assert_eq!(seam_info["time"], seam);
+    assert!((seam_info["medianOffset"].as_f64().expect("median") - offset).abs() < 1e-9);
+    assert!((seam_info["p95Offset"].as_f64().expect("p95") - offset).abs() < 1e-9);
+    assert_eq!(seam_info["adjusted"], false);
+    let bars = body["bars"].as_array().expect("bars");
+    let old = bars
+        .iter()
+        .find(|bar| bar["time"] == start)
+        .expect("old bar");
+    assert!((old["close"].as_f64().expect("close") - (live_close(start) + offset)).abs() < 1e-9);
+    let seam_bar = bars
+        .iter()
+        .find(|bar| bar["time"] == seam)
+        .expect("seam bar");
+    assert!((seam_bar["close"].as_f64().expect("close") - live_close(seam)).abs() < 1e-9);
+
+    let adjusted = support::call(
+        &state,
+        support::session_request(Method::GET, &format!("{url}&adjust=true"), None, &session),
+    )
+    .await;
+    assert_eq!(adjusted.status(), StatusCode::OK);
+    let body = support::body(adjusted).await;
+    assert_eq!(body["seam"]["adjusted"], true);
+    let bars = body["bars"].as_array().expect("bars");
+    let old = bars
+        .iter()
+        .find(|bar| bar["time"] == start)
+        .expect("old bar");
+    assert!((old["close"].as_f64().expect("close") - live_close(start)).abs() < 1e-9);
+    assert_eq!(
+        fs::read(&history_file).expect("history file"),
+        file_before,
+        "an adjusted read must not write the offset into storage"
+    );
+}
