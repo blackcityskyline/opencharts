@@ -153,6 +153,12 @@ async fn a_batch_cannot_be_edited_or_extended() {
         "DELETE FROM meta",
         "INSERT INTO bars (ts, o, h, l, c, v, n_ticks, batch_id)
          VALUES (1704067260, 1.2, 1.3, 1.1, 1.25, 1, 1, 'b1')",
+        "INSERT OR REPLACE INTO meta (source, venue, symbol_in_source, price_side, tf,
+         batch_id, imported_at, dataset_hash)
+         VALUES ('changed', 'v', 'x', 'mid', '1m', 'b1', 1, 'bad')",
+        "INSERT INTO meta (source, venue, symbol_in_source, price_side, tf,
+         batch_id, imported_at, dataset_hash)
+         VALUES ('dukascopy', 'v', 'EUR_USD', 'mid', '1m', 'empty-batch', 1, 'bad')",
     ] {
         let result = sqlx::query(statement).execute(&pool).await;
         assert!(result.is_err(), "immutable batch accepted `{statement}`");
@@ -298,4 +304,153 @@ async fn manifest_lists_coverage_and_hashes_matching_the_files() {
     // A rebuild describes the same files identically.
     let rebuilt = store.rebuild_manifest().await.expect("rebuild");
     assert_eq!(rebuilt.files, manifest.files);
+}
+
+#[tokio::test]
+async fn bars_must_belong_to_the_file_year_and_manifest_detects_unprovenanced_rows() {
+    let root = temp("integrity");
+    let store = HistoryStore::new(&root);
+    let ts = 1_704_067_200;
+    let next_year = 1_735_689_600; // 2025-01-01T00:00:00Z
+    let error = store
+        .write_batch(
+            "EURUSD",
+            2024,
+            &batch("dukascopy", "outside"),
+            &[bar(next_year, 1.10)],
+        )
+        .await
+        .expect_err("a 2025 bar does not belong in EURUSD-2024.sqlite");
+    assert!(error.contains("year") || error.contains("2024"), "{error}");
+    let error = store
+        .write_batch("EURUSD", 2024, &batch("dukascopy", "empty"), &[])
+        .await
+        .expect_err("an empty batch is refused");
+    assert!(error.contains("one bar"), "{error}");
+    let error = store
+        .write_batch(
+            "EURUSD",
+            2024,
+            &batch("dukascopy", "unsorted"),
+            &[bar(ts + 60, 1.10), bar(ts, 1.11)],
+        )
+        .await
+        .expect_err("unsorted bars are refused");
+    assert!(error.contains("ascending"), "{error}");
+
+    // Start from a valid file, then simulate an external writer with foreign
+    // keys off that adds a bar without a metadata row. The manifest must not
+    // bless it.
+    let valid = store
+        .write_batch("GBPUSD", 2024, &batch("dukascopy", "ok"), &[bar(ts, 1.27)])
+        .await
+        .expect("valid file");
+    let pool = SqlitePool::connect_with(
+        SqliteConnectOptions::new()
+            .filename(&valid.path)
+            .foreign_keys(false),
+    )
+    .await
+    .expect("open raw");
+    let inserted = sqlx::query(
+        "INSERT INTO bars (ts, o, h, l, c, v, n_ticks, batch_id)
+         VALUES (?, 1.2, 1.3, 1.1, 1.25, 1, 1, 'orphan')",
+    )
+    .bind(ts + 60)
+    .execute(&pool)
+    .await
+    .expect("raw orphan insert");
+    assert_eq!(inserted.rows_affected(), 1);
+    pool.close().await;
+    let error = store
+        .rebuild_manifest()
+        .await
+        .expect_err("an orphan bar must fail the manifest");
+    assert!(
+        error.contains("orphan") || error.contains("provenance") || error.contains("meta"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn paths_encode_symbols_and_dataset_hash_is_content_not_batch_metadata() {
+    let root = temp("paths");
+    let store = HistoryStore::new(&root);
+    let encoded = store.file_path("binance:BTCUSDT", 2024);
+    assert_eq!(
+        encoded.file_name().and_then(|name| name.to_str()),
+        Some("binance%3ABTCUSDT-2024.sqlite")
+    );
+    let traversal = store.file_path("../x", 2024);
+    assert_eq!(traversal.parent(), Some(store.root()));
+    assert_eq!(
+        traversal.file_name().and_then(|name| name.to_str()),
+        Some("..%2Fx-2024.sqlite")
+    );
+
+    let ts = 1_704_067_200;
+    let first = store
+        .write_batch(
+            "EURUSD",
+            2024,
+            &batch("dukascopy", "b-one"),
+            &[bar(ts, 1.10)],
+        )
+        .await
+        .expect("first");
+    let second = store
+        .write_batch(
+            "EURUSD",
+            2024,
+            &NewBatch {
+                batch_id: "b-two",
+                imported_at: 1_800_000_000,
+                ..batch("dukascopy", "b-two")
+            },
+            &[bar(ts, 1.10)],
+        )
+        .await
+        .expect("second");
+    assert_eq!(
+        first.dataset_hash, second.dataset_hash,
+        "batch id and import time are not data"
+    );
+    let changed = store
+        .write_batch(
+            "EURUSD",
+            2024,
+            &batch("dukascopy", "b-three"),
+            &[bar(ts, 1.11)],
+        )
+        .await
+        .expect("changed price");
+    assert_ne!(first.dataset_hash, changed.dataset_hash);
+    let retried = store
+        .write_batch(
+            "EURUSD",
+            2024,
+            &batch("dukascopy", "b-one"),
+            &[bar(ts, 1.10)],
+        )
+        .await
+        .expect("the same batch retried after a manifest failure is idempotent");
+    assert_eq!(retried.dataset_hash, first.dataset_hash);
+    let binance = store
+        .write_batch(
+            "binance:BTCUSDT",
+            2024,
+            &batch("fixture", "b-binance"),
+            &[bar(ts, 42000.0)],
+        )
+        .await
+        .expect("encoded symbol");
+    assert_eq!(
+        binance.path.file_name().and_then(|name| name.to_str()),
+        Some("binance%3ABTCUSDT-2024.sqlite")
+    );
+    let manifest = store.rebuild_manifest().await.expect("manifest");
+    assert!(manifest
+        .files
+        .iter()
+        .any(|entry| entry.symbol == "binance:BTCUSDT" && entry.year == 2024));
 }
