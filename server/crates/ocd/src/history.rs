@@ -13,6 +13,7 @@ use std::{
     time::Duration,
 };
 
+use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{
@@ -135,6 +136,18 @@ const SCHEMA: &[&str] = &[
        BEFORE DELETE ON meta BEGIN
          SELECT RAISE(ABORT, 'history batches are immutable');
        END",
+    "CREATE TRIGGER IF NOT EXISTS meta_immutable_insert
+       BEFORE INSERT ON meta
+       WHEN EXISTS (SELECT 1 FROM meta WHERE batch_id = NEW.batch_id)
+       BEGIN
+         SELECT RAISE(ABORT, 'history batch is immutable');
+       END",
+    "CREATE TRIGGER IF NOT EXISTS meta_requires_bars
+       AFTER INSERT ON meta
+       WHEN NOT EXISTS (SELECT 1 FROM bars WHERE batch_id = NEW.batch_id)
+       BEGIN
+         SELECT RAISE(ABORT, 'history batch is empty');
+       END",
 ];
 
 #[derive(Clone, Debug)]
@@ -183,6 +196,25 @@ impl HistoryStore {
             fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
         let hash = dataset_hash(symbol, year, batch, bars);
+        if let Some(existing) = existing_batch_hash(&path, batch.batch_id).await? {
+            if existing != hash {
+                return Err(format!(
+                    "history batch `{}` already exists with a different dataset",
+                    batch.batch_id
+                ));
+            }
+            // A previous call may have committed the batch and then failed to
+            // refresh the manifest. Same batch + same hash is an idempotent
+            // retry, not a second write.
+            self.rebuild_manifest().await?;
+            return Ok(WrittenBatch {
+                path,
+                batch_id: batch.batch_id.to_owned(),
+                dataset_hash: hash,
+                bars: bars.len(),
+            });
+        }
+        let mut cleanup = NewFileGuard::new(&path);
         let pool = open_write(&path).await?;
         let written = async {
             let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
@@ -230,6 +262,9 @@ impl HistoryStore {
         }
         .await;
         pool.close().await;
+        if written.is_ok() {
+            cleanup.disarm();
+        }
         written?;
         // ponytail: writes are serialised by the CLI; add a file lock when
         // parallel import jobs land in 65.3a.
@@ -245,21 +280,51 @@ impl HistoryStore {
     /// Scan the files on disk and rewrite `manifest.json` atomically.
     pub async fn rebuild_manifest(&self) -> Result<Manifest, String> {
         fs::create_dir_all(&self.root).map_err(|error| error.to_string())?;
-        let mut names = fs::read_dir(&self.root)
-            .map_err(|error| error.to_string())?
-            .filter_map(Result::ok)
-            .filter(|entry| entry.path().is_file())
-            .filter_map(|entry| {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                name.ends_with(".sqlite").then_some(name)
-            })
-            .collect::<Vec<_>>();
+        let mut names = Vec::new();
+        for entry in fs::read_dir(&self.root).map_err(|error| error.to_string())? {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| "history file name is not UTF-8".to_owned())?;
+            if !name.ends_with(".sqlite") {
+                continue;
+            }
+            let metadata = fs::symlink_metadata(entry.path()).map_err(|error| error.to_string())?;
+            if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
+                return Err(format!("history entry `{name}` is not a regular file"));
+            }
+            names.push(name);
+        }
         names.sort();
         let mut files = Vec::with_capacity(names.len());
         for name in names {
             let path = self.root.join(&name);
             let (symbol, year) = parse_file_name(&name)?;
             let pool = open_read(&path).await?;
+            let orphans: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM bars b LEFT JOIN meta m ON m.batch_id = b.batch_id
+                 WHERE m.batch_id IS NULL",
+            )
+            .fetch_one(&pool)
+            .await
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+            if orphans != 0 {
+                return Err(format!(
+                    "{} has {orphans} bar(s) without meta provenance",
+                    path.display()
+                ));
+            }
+            let empty: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM meta m LEFT JOIN bars b ON b.batch_id = m.batch_id
+                 WHERE b.batch_id IS NULL",
+            )
+            .fetch_one(&pool)
+            .await
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+            if empty != 0 {
+                return Err(format!("{} has {empty} empty batch(es)", path.display()));
+            }
             let coverage: (Option<i64>, Option<i64>, i64) =
                 sqlx::query_as("SELECT MIN(ts), MAX(ts), COUNT(*) FROM bars")
                     .fetch_one(&pool)
@@ -330,6 +395,8 @@ fn validate_batch(
     if bars.is_empty() {
         return Err("a history batch needs at least one bar".to_owned());
     }
+    let start = year_start(year)?;
+    let end = year_start(year + 1)?;
     let mut previous = None;
     for (index, bar) in bars.iter().enumerate() {
         if ![bar.o, bar.h, bar.l, bar.c, bar.v]
@@ -340,6 +407,12 @@ fn validate_batch(
         }
         if bar.ts <= 0 {
             return Err(format!("history bar {index} has a non-positive timestamp"));
+        }
+        if bar.ts < start || bar.ts >= end {
+            return Err(format!(
+                "history bar {index} timestamp {} is outside year {year}",
+                bar.ts
+            ));
         }
         if previous.is_some_and(|ts| bar.ts <= ts) {
             return Err("history bars must be strictly ascending by timestamp".to_owned());
@@ -432,7 +505,67 @@ fn parse_file_name(name: &str) -> Result<(String, i32), String> {
     let year = year
         .parse::<i32>()
         .map_err(|_| format!("history file `{name}` has an invalid year"))?;
+    if !(1900..=9999).contains(&year) {
+        return Err(format!("history file `{name}` has an out-of-range year"));
+    }
     Ok((decode_symbol(encoded)?, year))
+}
+
+fn year_start(year: i32) -> Result<i64, String> {
+    NaiveDate::from_ymd_opt(year, 1, 1)
+        .and_then(|date| date.and_hms_opt(0, 0, 0))
+        .map(|midnight| midnight.and_utc().timestamp())
+        .ok_or_else(|| format!("history year {year} is out of range"))
+}
+
+async fn existing_batch_hash(path: &Path, batch_id: &str) -> Result<Option<String>, String> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let pool = open_read(path).await?;
+    let hash = sqlx::query_scalar::<_, String>("SELECT dataset_hash FROM meta WHERE batch_id = ?")
+        .bind(batch_id)
+        .fetch_optional(&pool)
+        .await
+        .map_err(|error| format!("{}: {error}", path.display()));
+    pool.close().await;
+    hash
+}
+
+/// Removes a newly created history file when the first batch fails or is
+/// cancelled before commit; an existing file is never touched.
+struct NewFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl NewFileGuard {
+    fn new(path: &Path) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            armed: !path.exists(),
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for NewFileGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        for suffix in ["", "-journal", "-wal", "-shm"] {
+            let path = if suffix.is_empty() {
+                self.path.clone()
+            } else {
+                PathBuf::from(format!("{}{suffix}", self.path.display()))
+            };
+            let _ = fs::remove_file(path);
+        }
+    }
 }
 
 async fn open_write(path: &Path) -> Result<SqlitePool, String> {
