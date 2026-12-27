@@ -1,0 +1,306 @@
+//! 65.2 — the separate history store: one SQLite file per symbol and year,
+//! immutable import batches, both sources on the same minute, and a manifest
+//! whose hashes and coverage describe the files on disk.
+
+use std::{fs, path::PathBuf};
+
+use ocd::{
+    experiments::sha256_hex,
+    history::{Bar, HistoryStore, Manifest, NewBatch},
+};
+use sqlx::{sqlite::SqliteConnectOptions, SqlitePool};
+
+fn temp(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("ocd-history-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("temp dir");
+    dir
+}
+
+fn bar(ts: i64, close: f64) -> Bar {
+    Bar {
+        ts,
+        o: close - 0.1,
+        h: close + 0.2,
+        l: close - 0.3,
+        c: close,
+        v: 10.0,
+        n_ticks: 7,
+    }
+}
+
+fn batch<'a>(source: &'a str, batch_id: &'a str) -> NewBatch<'a> {
+    NewBatch {
+        source,
+        venue: "test-venue",
+        symbol_in_source: "EUR_USD",
+        price_side: "mid",
+        tf: "1m",
+        batch_id,
+        imported_at: 1_700_000_000,
+    }
+}
+
+async fn open(path: &PathBuf) -> SqlitePool {
+    SqlitePool::connect_with(SqliteConnectOptions::new().filename(path))
+        .await
+        .expect("open history file")
+}
+
+#[tokio::test]
+async fn history_file_has_the_schema_and_one_file_per_symbol_year() {
+    let root = temp("schema");
+    let store = HistoryStore::new(&root);
+    let outcome = store
+        .write_batch(
+            "EURUSD",
+            2024,
+            &batch("dukascopy", "b1"),
+            &[bar(1_704_067_200, 1.10), bar(1_704_067_260, 1.11)],
+        )
+        .await
+        .expect("write batch");
+    assert_eq!(outcome.bars, 2);
+    assert_eq!(outcome.path, store.file_path("EURUSD", 2024));
+    assert_ne!(
+        store.file_path("EURUSD", 2024),
+        store.file_path("EURUSD", 2025)
+    );
+    assert_ne!(
+        store.file_path("EURUSD", 2024),
+        store.file_path("GBPUSD", 2024)
+    );
+
+    let pool = open(&outcome.path).await;
+    let bars_columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('bars') ORDER BY cid")
+            .fetch_all(&pool)
+            .await
+            .expect("bars columns");
+    assert_eq!(
+        &bars_columns[..7],
+        &["ts", "o", "h", "l", "c", "v", "n_ticks"]
+    );
+    let meta_columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('meta') ORDER BY cid")
+            .fetch_all(&pool)
+            .await
+            .expect("meta columns");
+    for column in [
+        "source",
+        "venue",
+        "symbol_in_source",
+        "price_side",
+        "tf",
+        "batch_id",
+        "imported_at",
+        "dataset_hash",
+    ] {
+        assert!(
+            meta_columns.iter().any(|name| name == column),
+            "{column} missing from {meta_columns:?}"
+        );
+    }
+    let row: (i64, f64, f64, f64, f64, f64, i64) =
+        sqlx::query_as("SELECT ts, o, h, l, c, v, n_ticks FROM bars ORDER BY ts")
+            .fetch_one(&pool)
+            .await
+            .expect("bar row");
+    assert_eq!(row.0, 1_704_067_200);
+    assert!((row.4 - 1.10).abs() < 1e-12);
+    assert_eq!(row.6, 7);
+    let meta: (String, String, String, String, String, String, i64, String) = sqlx::query_as(
+        "SELECT source, venue, symbol_in_source, price_side, tf, batch_id, imported_at, dataset_hash
+         FROM meta",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("meta row");
+    assert_eq!(meta.0, "dukascopy");
+    assert_eq!(meta.1, "test-venue");
+    assert_eq!(meta.2, "EUR_USD");
+    assert_eq!(meta.3, "mid");
+    assert_eq!(meta.4, "1m");
+    assert_eq!(meta.5, "b1");
+    assert_eq!(meta.6, 1_700_000_000);
+    assert_eq!(meta.7, outcome.dataset_hash);
+    let integrity: String = sqlx::query_scalar("PRAGMA integrity_check")
+        .fetch_one(&pool)
+        .await
+        .expect("integrity");
+    assert_eq!(integrity, "ok");
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn a_batch_cannot_be_edited_or_extended() {
+    let root = temp("immutable");
+    let store = HistoryStore::new(&root);
+    let outcome = store
+        .write_batch(
+            "EURUSD",
+            2024,
+            &batch("dukascopy", "b1"),
+            &[bar(1_704_067_200, 1.10)],
+        )
+        .await
+        .expect("write batch");
+    let pool = open(&outcome.path).await;
+    for statement in [
+        "UPDATE bars SET c = c + 1",
+        "DELETE FROM bars",
+        "UPDATE meta SET source = 'changed'",
+        "DELETE FROM meta",
+        "INSERT INTO bars (ts, o, h, l, c, v, n_ticks, batch_id)
+         VALUES (1704067260, 1.2, 1.3, 1.1, 1.25, 1, 1, 'b1')",
+    ] {
+        let result = sqlx::query(statement).execute(&pool).await;
+        assert!(result.is_err(), "immutable batch accepted `{statement}`");
+    }
+    let bars: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bars")
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    let metas: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM meta")
+        .fetch_one(&pool)
+        .await
+        .expect("meta count");
+    assert_eq!((bars, metas), (1, 1));
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn two_sources_on_one_minute_coexist() {
+    let root = temp("sources");
+    let store = HistoryStore::new(&root);
+    let ts = 1_704_067_200;
+    let first = store
+        .write_batch(
+            "EURUSD",
+            2024,
+            &batch("dukascopy", "b-duk"),
+            &[bar(ts, 1.10)],
+        )
+        .await
+        .expect("first source");
+    let second = store
+        .write_batch(
+            "EURUSD",
+            2024,
+            &batch("ctrader", "b-ct"),
+            &[bar(ts, 1.12)],
+        )
+        .await
+        .expect("second source");
+    assert_eq!(first.path, second.path, "same symbol and year: one file");
+    assert_ne!(first.dataset_hash, second.dataset_hash);
+
+    let pool = open(&first.path).await;
+    let rows: Vec<(String, f64)> = sqlx::query_as(
+        "SELECT m.source, b.c FROM bars b JOIN meta m ON m.batch_id = b.batch_id
+         WHERE b.ts = ? ORDER BY m.source",
+    )
+    .bind(ts)
+    .fetch_all(&pool)
+    .await
+    .expect("rows");
+    assert_eq!(
+        rows,
+        vec![("ctrader".to_owned(), 1.12), ("dukascopy".to_owned(), 1.10)]
+    );
+    let batches: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM meta")
+        .fetch_one(&pool)
+        .await
+        .expect("batches");
+    assert_eq!(batches, 2);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn manifest_lists_coverage_and_hashes_matching_the_files() {
+    let root = temp("manifest");
+    let store = HistoryStore::new(&root);
+    let ts = 1_704_067_200;
+    store
+        .write_batch(
+            "EURUSD",
+            2024,
+            &batch("dukascopy", "b-duk"),
+            &[bar(ts, 1.10), bar(ts + 60, 1.11)],
+        )
+        .await
+        .expect("first batch");
+    store
+        .write_batch(
+            "EURUSD",
+            2024,
+            &batch("ctrader", "b-ct"),
+            &[bar(ts + 120, 1.12)],
+        )
+        .await
+        .expect("second batch");
+    store
+        .write_batch(
+            "GBPUSD",
+            2024,
+            &batch("dukascopy", "b-gbp"),
+            &[bar(ts, 1.27)],
+        )
+        .await
+        .expect("other file");
+
+    let manifest: Manifest =
+        serde_json::from_slice(&fs::read(store.manifest_path()).expect("manifest written"))
+            .expect("manifest json");
+    assert_eq!(manifest.version, 1);
+    let sqlite_files: Vec<String> = fs::read_dir(&root)
+        .expect("root")
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "sqlite"))
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(manifest.files.len(), sqlite_files.len());
+    for entry in &manifest.files {
+        assert!(
+            sqlite_files.contains(&entry.path),
+            "{} not on disk",
+            entry.path
+        );
+        let path = root.join(&entry.path);
+        let bytes = fs::read(&path).expect("file bytes");
+        assert_eq!(entry.bytes, bytes.len() as u64);
+        assert_eq!(entry.sha256, sha256_hex(&bytes));
+        let pool = open(&path).await;
+        let (from, to, bars): (Option<i64>, Option<i64>, i64) =
+            sqlx::query_as("SELECT MIN(ts), MAX(ts), COUNT(*) FROM bars")
+                .fetch_one(&pool)
+                .await
+                .expect("coverage");
+        let sources: Vec<String> =
+            sqlx::query_scalar("SELECT DISTINCT source FROM meta ORDER BY source")
+                .fetch_all(&pool)
+                .await
+                .expect("sources");
+        pool.close().await;
+        assert_eq!(entry.coverage.from, from);
+        assert_eq!(entry.coverage.to, to);
+        assert_eq!(entry.coverage.bars, bars as u64);
+        assert_eq!(entry.coverage.sources, sources);
+    }
+    let eur = manifest
+        .files
+        .iter()
+        .find(|entry| entry.symbol == "EURUSD" && entry.year == 2024)
+        .expect("EURUSD 2024 entry");
+    assert_eq!(eur.coverage.from, Some(ts));
+    assert_eq!(eur.coverage.to, Some(ts + 120));
+    assert_eq!(eur.coverage.bars, 3);
+    assert_eq!(
+        eur.coverage.sources,
+        vec!["ctrader".to_owned(), "dukascopy".to_owned()]
+    );
+
+    // A rebuild describes the same files identically.
+    let rebuilt = store.rebuild_manifest().await.expect("rebuild");
+    assert_eq!(rebuilt.files, manifest.files);
+}
