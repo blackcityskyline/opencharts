@@ -1917,6 +1917,8 @@ async fn lab_stats(state: &AppState, token: &TokenRow, args: &Value) -> Result<R
     lab_owned(state, token, id).await?;
     let query = crate::journal_api::TradeQuery {
         accounts: Some(id.to_owned()),
+        // Lab fills are written with source=paper; its own stats must see them.
+        source: Some("paper".to_owned()),
         ..Default::default()
     };
     let Json(stats) =

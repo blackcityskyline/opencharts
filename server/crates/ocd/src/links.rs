@@ -67,12 +67,32 @@ pub async fn insert_on(
             "link ids, kind and created_by must be non-empty".to_owned(),
         ));
     }
+    let actor_ok = created_by == "owner"
+        || created_by == "engine"
+        || created_by
+            .strip_prefix("agent:")
+            .is_some_and(|id| !id.trim().is_empty());
+    if !actor_ok {
+        return Err(sqlx::Error::Protocol(format!(
+            "invalid link created_by {created_by:?}"
+        )));
+    }
     if let Some(agent_id) = created_by.strip_prefix("agent:") {
         let own_session = (from_kind == "session" && from_id == agent_id)
             || (to_kind == "session" && to_id == agent_id);
         if !own_session {
             return Err(sqlx::Error::Protocol(
                 "an agent may link only its own session".to_owned(),
+            ));
+        }
+        let other = if from_kind == "session" && from_id == agent_id {
+            (to_kind, to_id)
+        } else {
+            (from_kind, from_id)
+        };
+        if !agent_owns_object(conn, user_id, other.0, other.1).await? {
+            return Err(sqlx::Error::Protocol(
+                "an agent may link its session only to an object it owns".to_owned(),
             ));
         }
     }
@@ -92,6 +112,38 @@ pub async fn insert_on(
     .execute(&mut *conn)
     .await?;
     Ok(result.rows_affected() > 0)
+}
+
+async fn agent_owns_object(
+    conn: &mut SqliteConnection,
+    user_id: i64,
+    kind: &str,
+    id: &str,
+) -> Result<bool, sqlx::Error> {
+    let count: i64 = match kind {
+        "account" => {
+            sqlx::query_scalar("SELECT COUNT(*) FROM accounts WHERE id = ? AND user_id = ?")
+                .bind(id)
+                .bind(user_id)
+                .fetch_one(&mut *conn)
+                .await?
+        }
+        "trade" => {
+            sqlx::query_scalar("SELECT COUNT(*) FROM trades WHERE id = ? AND user_id = ?")
+                .bind(id)
+                .bind(user_id)
+                .fetch_one(&mut *conn)
+                .await?
+        }
+        "run" => i64::from(
+            crate::experiments::Store::from_env()
+                .get(user_id, id)
+                .is_some(),
+        ),
+        "session" => i64::from(id == "session"),
+        _ => 0,
+    };
+    Ok(count > 0)
 }
 
 /// One-time startup backfill for pre-73.15 backtest trades: each trade with a
@@ -229,12 +281,21 @@ pub async fn list_links(
     auth: Option<Extension<AuthInfo>>,
     Query(query): Query<LinksQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let user_id =
-        crate::auth::acting_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let auth = auth.as_ref().map(|Extension(info)| info);
+    let user_id = crate::auth::acting_user(&state, auth).await?;
     let (from, to) = refs(&query)?;
-    let links = list_for(&state.pool, user_id, from.as_ref(), to.as_ref())
-        .await
-        .map_err(ApiError::internal)?;
+    let links = if let Some(token_id) = auth.and_then(AuthInfo::token_id) {
+        match crate::api_tokens::by_id(&state, token_id).await? {
+            Some(token) => {
+                list_visible(&state, &token, user_id, from.as_ref(), to.as_ref()).await?
+            }
+            None => Vec::new(),
+        }
+    } else {
+        list_for(&state.pool, user_id, from.as_ref(), to.as_ref())
+            .await
+            .map_err(ApiError::internal)?
+    };
     Ok(Json(json!({ "links": links })))
 }
 
@@ -271,31 +332,20 @@ async fn object_visible(
                 _ => false,
             })
         }
+        "session" => Ok(id == token.id || token.allowed_accounts.is_empty()),
         _ => Ok(true),
     }
 }
 
-/// MCP `links_get`: same query, restricted to the token's user and to the
-/// objects its visible accounts cover.
-pub(crate) async fn mcp_get(
+async fn list_visible(
     state: &AppState,
     token: &crate::api_tokens::TokenRow,
-    args: &Value,
-) -> Result<Value, ApiError> {
-    let query = LinksQuery {
-        from: args.get("from").and_then(Value::as_str).map(str::to_owned),
-        to: args.get("to").and_then(Value::as_str).map(str::to_owned),
-    };
-    let (from, to) = refs(&query)?;
-    let Some(user_id) = token
-        .user_id
-        .or_else(|| None)
-        .or(crate::users::resolve_owner_id(&state.pool).await)
-    else {
-        return Ok(json!({ "links": [] }));
-    };
+    user_id: i64,
+    from: Option<&ObjectRef>,
+    to: Option<&ObjectRef>,
+) -> Result<Vec<LinkView>, ApiError> {
     let visible = crate::agents::visible_accounts(state, token).await?;
-    let links = list_for(&state.pool, user_id, from.as_ref(), to.as_ref())
+    let links = list_for(&state.pool, user_id, from, to)
         .await
         .map_err(ApiError::internal)?;
     let mut kept = Vec::new();
@@ -315,5 +365,28 @@ pub(crate) async fn mcp_get(
         }
         kept.push(link);
     }
+    Ok(kept)
+}
+
+/// MCP `links_get`: same query, restricted to the token's user and to the
+/// objects its visible accounts cover.
+pub(crate) async fn mcp_get(
+    state: &AppState,
+    token: &crate::api_tokens::TokenRow,
+    args: &Value,
+) -> Result<Value, ApiError> {
+    let query = LinksQuery {
+        from: args.get("from").and_then(Value::as_str).map(str::to_owned),
+        to: args.get("to").and_then(Value::as_str).map(str::to_owned),
+    };
+    let (from, to) = refs(&query)?;
+    let Some(user_id) = token.user_id else {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "this token has no owner and cannot read links",
+        ));
+    };
+    let kept = list_visible(state, token, user_id, from.as_ref(), to.as_ref()).await?;
     Ok(json!({ "links": kept }))
 }

@@ -410,9 +410,9 @@ async fn lab_stats_sees_the_paper_fills_of_its_own_account() {
     .await
     .expect("token");
     sqlx::query(
-        "INSERT INTO trades (id, account_id, symbol, side, opened_at, status, tick_size, \
-         lots_total, entry_avg, gross, net, source, created_at, updated_at, user_id) \
-         VALUES ('paper-trade', 'lab1', 'EURUSD', 'buy', 1, 'closed', '0.0001', 0.1, 11000, 5, 5, 'paper', 1, 1, ?)",
+        "INSERT INTO trades (id, account_id, symbol, side, opened_at, closed_at, status, \
+         tick_size, lots_total, entry_avg, gross, net, source, created_at, updated_at, user_id) \
+         VALUES ('paper-trade', 'lab1', 'EURUSD', 'buy', 1, 10, 'closed', '0.0001', 0.1, 11000, 5, 5, 'paper', 1, 1, ?)",
     )
     .bind(user)
     .execute(&pool)
