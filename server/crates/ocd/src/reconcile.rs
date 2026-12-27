@@ -296,7 +296,7 @@ pub async fn scan(state: &AppState) -> Result<usize, ApiError> {
             // so an interrupted adopt is repaired by the next one.
             "SELECT id, external_ref, symbol, side, lots_total * 1.0 AS lots_total, \
              entry_avg * CAST(tick_size AS REAL) AS entry_avg, opened_at \
-             FROM trades WHERE account_id = ? AND status = 'open' AND source = 'broker' \
+             FROM trades WHERE account_id = ? AND status = 'open' AND source IN ('broker', 'paper') \
              AND lots_total > 0",
         )
         .bind(&account)
