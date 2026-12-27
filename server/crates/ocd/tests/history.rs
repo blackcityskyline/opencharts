@@ -696,3 +696,70 @@ async fn a_second_writer_waits_and_does_not_delete_another_writers_partial() {
         "the abandoned invalid partial is now cleaned"
     );
 }
+
+#[tokio::test]
+async fn a_legacy_history_file_without_kind_is_migrated_and_readable() {
+    let root = temp("legacy-kind");
+    fs::create_dir_all(&root).expect("root");
+    let store = HistoryStore::new(&root);
+    let path = store.file_path("EURUSD", 2024);
+    let pool = SqlitePool::connect_with(
+        SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true),
+    )
+    .await
+    .expect("old file");
+    for statement in [
+        "CREATE TABLE meta (
+           source TEXT NOT NULL, venue TEXT NOT NULL, symbol_in_source TEXT NOT NULL,
+           price_side TEXT NOT NULL, tf TEXT NOT NULL, batch_id TEXT PRIMARY KEY,
+           imported_at INTEGER NOT NULL, dataset_hash TEXT NOT NULL
+         )",
+        "CREATE TABLE bars (
+           ts INTEGER NOT NULL, o REAL NOT NULL, h REAL NOT NULL, l REAL NOT NULL,
+           c REAL NOT NULL, v REAL NOT NULL, n_ticks INTEGER NOT NULL,
+           batch_id TEXT NOT NULL, PRIMARY KEY (batch_id, ts)
+         )",
+    ] {
+        sqlx::query(statement)
+            .execute(&pool)
+            .await
+            .expect("old schema");
+    }
+    sqlx::query(
+        "INSERT INTO meta (source, venue, symbol_in_source, price_side, tf, batch_id,
+                           imported_at, dataset_hash)
+         VALUES ('dukascopy', 'test', 'EUR_USD', 'mid', '1m', 'old', 1, 'legacy-hash')",
+    )
+    .execute(&pool)
+    .await
+    .expect("old meta");
+    sqlx::query(
+        "INSERT INTO bars (ts, o, h, l, c, v, n_ticks, batch_id)
+         VALUES (1704067260, 1.1, 1.2, 1.0, 1.15, 1, 1, 'old')",
+    )
+    .execute(&pool)
+    .await
+    .expect("old bar");
+    pool.close().await;
+
+    let series = store.list_series().await.expect("list legacy file");
+    assert_eq!(series.len(), 1);
+    assert_eq!(series[0].symbol, "EURUSD");
+    assert_eq!(series[0].kind, DatasetKind::LiveExtendable);
+    let bars = store
+        .read_m1("EURUSD", "dukascopy", 1_704_067_200, 1_704_071_000)
+        .await
+        .expect("read legacy file");
+    assert_eq!(bars.len(), 1);
+    store
+        .write_batch(
+            "EURUSD",
+            2024,
+            &batch("dukascopy", "new", 2),
+            &[bar(1_704_067_320, 1.16)],
+        )
+        .await
+        .expect("write migrates the legacy meta table");
+}

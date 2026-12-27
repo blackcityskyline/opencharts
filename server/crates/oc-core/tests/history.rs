@@ -151,3 +151,54 @@ fn dst_does_not_move_the_seam_or_utc_buckets() {
         .windows(2)
         .all(|pair| pair[1].time - pair[0].time == 3600));
 }
+
+#[test]
+fn an_absolute_tail_of_offsets_warns_even_when_the_signed_median_is_zero() {
+    let seam = 1_700_000_040;
+    let history: Vec<ReadBar> = (0..48)
+        .map(|index| {
+            let time = seam + index * 3600;
+            let offset = if index >= 29 { -0.05 } else { 0.0 };
+            bar(time, live_close(time) + offset)
+        })
+        .collect();
+    let live: Vec<ReadBar> = (0..48)
+        .map(|index| {
+            let time = seam + index * 3600;
+            bar(time, live_close(time))
+        })
+        .collect();
+    let composed = compose_history(&history, &live, seam, true, &SeamOptions::default());
+    let warning = composed
+        .measurement
+        .warning
+        .expect("a 40% negative tail above tolerance must warn");
+    assert!(
+        warning.contains("tolerance") || warning.contains("offset"),
+        "{warning}"
+    );
+    assert!(!composed.measurement.adjusted);
+}
+
+#[test]
+fn a_sparse_overlap_with_too_few_samples_warns() {
+    let seam = 1_700_000_040;
+    let history = vec![
+        bar(seam, live_close(seam) + 0.0005),
+        bar(seam + 2 * 86_400, live_close(seam + 2 * 86_400) + 0.0005),
+    ];
+    let live = vec![
+        bar(seam, live_close(seam)),
+        bar(seam + 2 * 86_400, live_close(seam + 2 * 86_400)),
+    ];
+    let composed = compose_history(&history, &live, seam, true, &SeamOptions::default());
+    let warning = composed
+        .measurement
+        .warning
+        .expect("two sparse samples must warn");
+    assert!(
+        warning.contains("sample") || warning.contains("overlap"),
+        "{warning}"
+    );
+    assert!(!composed.measurement.adjusted);
+}

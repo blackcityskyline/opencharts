@@ -313,3 +313,181 @@ async fn composite_read_measures_the_injected_offset_and_never_rewrites_storage(
         "an adjusted read must not write the offset into storage"
     );
 }
+
+#[tokio::test]
+async fn composite_refuses_a_series_marked_backtest_only_even_from_a_live_source() {
+    let root = temp("mixed-kind");
+    let ts = 1_704_067_200;
+    let store = HistoryStore::new(&root);
+    store
+        .write_batch_with_kind(
+            "NQ",
+            2024,
+            &batch("databento", "b1", 1),
+            &[bar(ts + 60, 15_000.0)],
+            DatasetKind::BacktestOnly,
+        )
+        .await
+        .expect("backtest-only source");
+    store
+        .write_batch(
+            "NQ",
+            2024,
+            &batch("dukascopy", "live", 2),
+            &[bar(ts + 120, 15_001.0)],
+        )
+        .await
+        .expect("live source");
+    let (state, session) = authed_state(&root).await;
+    let response = support::call(
+        &state,
+        support::session_request(
+            Method::GET,
+            &format!(
+                "/api/history/read?symbol=NQ&tf=1m&from={}&to={}&mode=composite&source=dukascopy",
+                ts,
+                ts + 3600
+            ),
+            None,
+            &session,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = support::body(response).await;
+    assert_eq!(body["error"]["code"], "backtest_only", "{body}");
+}
+
+#[tokio::test]
+async fn composite_serves_an_old_range_and_rejects_an_incomplete_live_archive() {
+    let root = temp("old-composite");
+    let store = HistoryStore::new(&root);
+    let ts = 1_704_067_200;
+    let seam = ts + 2 * 86_400;
+    let end = seam + 2 * 86_400;
+    let offset = 0.0005;
+    let live_close =
+        |time: i64| 1.10 + ((time.div_euclid(3600).rem_euclid(7) as f64) - 3.0) * 0.0001;
+    let history: Vec<Bar> = (ts..end)
+        .step_by(3600)
+        .map(|time| {
+            let close = live_close(time) + offset;
+            Bar {
+                ts: time,
+                o: close - 0.0001,
+                h: close + 0.0002,
+                l: close - 0.0002,
+                c: close,
+                v: 1.0,
+                n_ticks: 1,
+            }
+        })
+        .collect();
+    store
+        .write_batch("EURUSD", 2024, &batch("dukascopy", "history", 1), &history)
+        .await
+        .expect("history");
+    let state =
+        AppState::new(ocd::db::open_memory().await.expect("db"), "secret").with_history_dir(&root);
+    let archive = ocd::archive::Archive::new(state.pool.clone());
+    let live: Vec<ocd::archive::Candle> = (seam..end)
+        .step_by(3600)
+        .map(|time| ocd::archive::Candle {
+            time,
+            open: live_close(time) - 0.0001,
+            high: live_close(time) + 0.0002,
+            low: live_close(time) - 0.0002,
+            close: live_close(time),
+            volume: 1.0,
+        })
+        .collect();
+    archive
+        .write_m1("oanda", "EURUSD", "0.00001", &live)
+        .await
+        .expect("live bars");
+    archive
+        .mark_range("oanda", "EURUSD", seam, end)
+        .await
+        .expect("complete live range");
+    let live_close_gbp =
+        |time: i64| 1.27 + ((time.div_euclid(3600).rem_euclid(5) as f64) - 2.0) * 0.0001;
+    let gbp: Vec<Bar> = (seam - 86_400..end)
+        .step_by(3600)
+        .map(|time| {
+            let close = live_close_gbp(time);
+            Bar {
+                ts: time,
+                o: close,
+                h: close + 0.0001,
+                l: close - 0.0001,
+                c: close,
+                v: 1.0,
+                n_ticks: 1,
+            }
+        })
+        .collect();
+    store
+        .write_batch("GBPUSD", 2024, &batch("dukascopy", "gbp", 1), &gbp)
+        .await
+        .expect("gbp history");
+    let gbp_live: Vec<ocd::archive::Candle> = (seam - 86_400..end)
+        .step_by(3600)
+        .map(|time| ocd::archive::Candle {
+            time,
+            open: live_close_gbp(time),
+            high: live_close_gbp(time) + 0.0001,
+            low: live_close_gbp(time) - 0.0001,
+            close: live_close_gbp(time),
+            volume: 1.0,
+        })
+        .collect();
+    archive
+        .write_m1("oanda", "GBPUSD", "0.00001", &gbp_live)
+        .await
+        .expect("gbp live bars without complete range");
+    let response = support::login_response(&state).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let session = support::session_cookie(&response);
+
+    let old_end = seam - 86_400;
+    let old = support::call(
+        &state,
+        support::session_request(
+            Method::GET,
+            &format!(
+                "/api/history/read?symbol=EURUSD&tf=1m&from={}&to={}&mode=composite&adjust=true",
+                ts, old_end
+            ),
+            None,
+            &session,
+        ),
+    )
+    .await;
+    assert_eq!(old.status(), StatusCode::OK);
+    let body = support::body(old).await;
+    assert_eq!(body["seam"]["time"], seam);
+    assert!((body["seam"]["medianOffset"].as_f64().expect("median") - offset).abs() < 1e-9);
+    assert_eq!(body["seam"]["adjusted"], true);
+    let bars = body["bars"].as_array().expect("bars");
+    let first = bars.first().expect("old bar");
+    assert_eq!(first["time"], ts);
+    assert!((first["close"].as_f64().expect("close") - live_close(ts)).abs() < 1e-9);
+
+    let incomplete = support::call(
+        &state,
+        support::session_request(
+            Method::GET,
+            &format!(
+                "/api/history/read?symbol=GBPUSD&tf=1m&from={}&to={}&mode=composite",
+                seam - 86_400,
+                end
+            ),
+            None,
+            &session,
+        ),
+    )
+    .await;
+    assert_eq!(incomplete.status(), StatusCode::BAD_REQUEST);
+    let body = support::body(incomplete).await;
+    assert_eq!(body["error"]["code"], "live_incomplete", "{body}");
+}
