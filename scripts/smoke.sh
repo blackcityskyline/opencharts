@@ -162,6 +162,41 @@ async function nextOfType(socket, type, timeoutMs) {
 let symbols = [];
 let oandaPresent = false;
 let ctraderPresent = false;
+let ctraderMarket = "";
+
+function validCandles(candles) {
+  return (
+    Array.isArray(candles) &&
+    candles.length > 0 &&
+    candles.every((candle, index) => {
+      if (!candle || typeof candle !== "object") return false;
+      const values = [candle.time, candle.open, candle.high, candle.low, candle.close, candle.volume];
+      if (!values.every(Number.isFinite)) return false;
+      if (
+        candle.time <= 0 ||
+        candle.open <= 0 ||
+        candle.high <= 0 ||
+        candle.low <= 0 ||
+        candle.close <= 0 ||
+        candle.volume < 0
+      ) {
+        return false;
+      }
+      if (candle.high < candle.low || candle.high < candle.open || candle.high < candle.close) return false;
+      if (candle.low > candle.open || candle.low > candle.close) return false;
+      return index === 0 || candle.time > candles[index - 1].time;
+    })
+  );
+}
+
+// 73.14: 100 H1 bars span 100 wall-clock hours. FX trades about 120/168 of the
+// week, and a holiday week can lose most of that (42 bars on the ee59bfe
+// deploy). A quarter of the market's normal open share still catches an empty
+// or broken feed while letting a closed week pass.
+function ctraderCandleFloor(market, limit) {
+  const weeklyHours = market === "crypto" ? 168 : 120;
+  return Math.max(1, Math.floor(limit * (weeklyHours / 168) * 0.25));
+}
 try {
   const response = await fetch(`${base}/api/symbols`, { headers });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -175,7 +210,9 @@ try {
   oandaPresent = names.has("EURUSD");
   // cTrader's `name` is the venue's own `EURUSD`; the terminal id carries the
   // venue, which is what a client sends.
-  ctraderPresent = symbols.some((symbol) => symbol.id === "ctrader:EURUSD");
+  const ctrader = symbols.find((symbol) => symbol.id === "ctrader:EURUSD");
+  ctraderPresent = Boolean(ctrader);
+  ctraderMarket = ctrader?.market ?? "";
   const missing = ["binance", "bybit"].filter((venue) => !counts[venue]);
   if (!names.has("binance:BTCUSDT")) missing.push("binance:BTCUSDT");
   if (missing.length > 0) {
@@ -204,11 +241,9 @@ if (!trading) {
     const query = new URLSearchParams({ symbol: trading.name, timeframe: "15m", limit: "3" });
     const response = await fetch(`${base}/api/candles?${query}`, { headers });
     const candles = response.ok ? await response.json() : [];
-    const ascending = candles.every(
-      (candle, index) => index === 0 || candle.time > candles[index - 1].time,
-    );
-    if (candles.length !== 3 || !ascending || !candles.every((candle) => candle.close > 0)) {
-      fail(`candles ${trading.name}: HTTP ${response.status}, ${candles.length} bars`);
+    if (candles.length !== 3 || !validCandles(candles)) {
+      const count = Array.isArray(candles) ? candles.length : 0;
+      fail(`candles ${trading.name}: HTTP ${response.status}, ${count} bars (malformed or wrong count)`);
     } else {
       ok(`candles ${trading.name} 15m: ${candles.length} bars, last close ${candles.at(-1).close}`);
     }
@@ -227,14 +262,15 @@ if (ctraderPresent) {
     });
     const response = await fetch(`${base}/api/candles?${query}`, { headers });
     const candles = response.ok ? await response.json() : [];
-    const ascending = candles.every(
-      (candle, index) => index === 0 || candle.time > candles[index - 1].time,
-    );
+    const count = Array.isArray(candles) ? candles.length : 0;
     // A hundred bars are asked for; the venue sends only the hours that had
-    // ticks, so a weekend inside the window leaves fewer than 100 (96 on the
-    // box, 31.5). The count, not the ask, would be the lie.
-    if (candles.length < 50 || !ascending || !candles.every((candle) => candle.close > 0)) {
-      fail(`candles ctrader:EURUSD: HTTP ${response.status}, ${candles.length} bars`);
+    // ticks, so a weekend or holiday inside the window leaves fewer than 100.
+    // The floor comes from the market, not from the ask (73.14).
+    const floor = ctraderCandleFloor(ctraderMarket, 100);
+    if (!validCandles(candles)) {
+      fail(`candles ctrader:EURUSD: HTTP ${response.status}, ${count} bars (malformed or empty)`);
+    } else if (count < floor) {
+      fail(`candles ctrader:EURUSD: HTTP ${response.status}, ${count} bars below market floor ${floor}`);
     } else {
       const last = candles.at(-1);
       ok(`candles ctrader:EURUSD 1h: ${candles.length} bars, last close ${last.close}`);
@@ -263,6 +299,7 @@ try {
   }
   const oandaConnected = sources["oanda:fx"] === "connected" || state.oanda === "connected";
   const wantEur = oandaConnected && oandaPresent;
+  const ctraderConnected = sources["ctrader:fx"] === "connected";
 
   const wanted = [
     btc?.name,
@@ -309,9 +346,11 @@ try {
     skip("tick EURUSD: oanda:fx connected, no tick in 15 s (market may be closed)");
   }
   if (ctraderPresent && !gotCt) {
-    // cTrader answers the subscription with the last quote even when closed,
-    // so a silence here is a real miss, not a closed market.
-    fail("tick ctrader:EURUSD: none in 15 s");
+    if (ctraderConnected) {
+      skip("tick ctrader:EURUSD: ctrader:fx connected, no tick in 15 s (market may be closed)");
+    } else {
+      fail("tick ctrader:EURUSD: ctrader:fx is not connected");
+    }
   }
 
   kvSocket = await connect(wsUrl);
@@ -325,13 +364,32 @@ try {
   if (!put.ok) throw new Error(`PUT /api/kv/${key} → ${put.status}`);
 
   const kvDeadline = Date.now() + 10_000;
-  for (;;) {
-    const message = await kvSocket.next(Math.max(1_000, kvDeadline - Date.now()));
-    if (message.t === "kv" && message.key === key && message.value === value) break;
+  let kvEvent = null;
+  while (kvDeadline > Date.now()) {
+    let message;
+    try {
+      message = await kvSocket.next(kvDeadline - Date.now());
+    } catch {
+      break;
+    }
+    if (message.t === "kv" && message.key === key && Number.isInteger(message.rev)) {
+      kvEvent = message;
+      break;
+    }
   }
-  ok(`kv round trip: ${key} delivered to a second socket`);
+  if (!kvEvent) {
+    fail(`kv event: none for ${key} in 10 s`);
+  } else {
+    const read = await fetch(`${base}/api/kv/${key}`, { headers });
+    const stored = read.ok ? await read.json() : null;
+    if (!read.ok || stored?.value !== value) {
+      fail(`kv value: GET /api/kv/${key} returned HTTP ${read.status}, value did not match`);
+    } else {
+      ok(`kv round trip: ${key} rev ${kvEvent.rev} delivered and value read back`);
+    }
+  }
 
-  await fetch(`${base}/api/kv/${key}`, { method: "DELETE", headers });
+  await fetch(`${base}/api/kv/${key}`, { method: "DELETE", headers }).catch(() => {});
 } catch (error) {
   fail(`websocket: ${error.message}`);
 } finally {

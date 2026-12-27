@@ -35,11 +35,12 @@ describe("deploy guards (54.1)", () => {
     expect(smoke).not.toContain('names.has("ctrader:EURUSD")');
   });
 
-  it("the ctrader candle check allows a gapped venue's short window", () => {
-    // 241ec32: 100 bars are asked for; a weekend inside the window leaves 96.
-    // The floor is 50 bars, so the count cannot be the lie.
-    expect(smoke).toContain("candles.length < 50");
+  it("the ctrader candle check derives its floor from the market", () => {
+    // 73.14: 100 H1 bars over a holiday week can be 42; a fixed floor of 50
+    // failed a healthy deploy. The floor comes from the symbol's market.
+    expect(smoke).not.toContain("candles.length < 50");
     expect(smoke).not.toContain("candles.length < 100");
+    expect(smoke).toContain("ctraderCandleFloor(ctraderMarket, 100)");
   });
 
   it("nginx never lets a browser cache the shell", () => {
@@ -107,8 +108,9 @@ describe("deploy guards (54.1)", () => {
     expect(smoke).toContain('"$TMP/session-cookie"');
   });
 
-  it("smoke checks the kv value and the real lockout transition", () => {
-    expect(smoke).toContain('message.t === "kv" && message.key === key && message.value === value');
+  it("smoke checks the real kv message and the lockout transition", () => {
+    expect(smoke).toContain('message.t === "kv" && message.key === key && Number.isInteger(message.rev)');
+    expect(smoke).toContain("stored?.value !== value");
     expect(smoke).toContain("first_five_ok == 1 && ${codes[5]} == 429");
   });
 });
