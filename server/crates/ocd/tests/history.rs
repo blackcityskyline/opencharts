@@ -184,12 +184,7 @@ async fn two_sources_on_one_minute_coexist() {
         .await
         .expect("first source");
     let second = store
-        .write_batch(
-            "EURUSD",
-            2024,
-            &batch("ctrader", "b-ct"),
-            &[bar(ts, 1.12)],
-        )
+        .write_batch("EURUSD", 2024, &batch("ctrader", "b-ct"), &[bar(ts, 1.12)])
         .await
         .expect("second source");
     assert_eq!(first.path, second.path, "same symbol and year: one file");

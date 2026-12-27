@@ -1,0 +1,491 @@
+//! Separate deep-history store (docs/ROADMAP.md → 65.2, docs/HISTORY.md).
+//!
+//! One SQLite file per instrument and UTC year under the history root
+//! (`/data/history`). Bars carry their batch id and batches carry provenance;
+//! triggers make both tables append-only, and a manifest at the root records
+//! every file's SHA-256 and coverage. This is deliberately not the live
+//! archive and uses no new database engine: SQLite files on disk only.
+
+use std::{
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use sqlx::{
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
+    SqlitePool,
+};
+
+pub const MANIFEST_FILE: &str = "manifest.json";
+pub const MANIFEST_VERSION: u32 = 1;
+
+/// `OCD_HISTORY_DIR`, or `/data/history` on the box.
+pub fn root_from_env() -> PathBuf {
+    std::env::var("OCD_HISTORY_DIR")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/data/history"))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bar {
+    pub ts: i64,
+    pub o: f64,
+    pub h: f64,
+    pub l: f64,
+    pub c: f64,
+    pub v: f64,
+    pub n_ticks: i64,
+}
+
+/// Provenance of one immutable import batch.
+#[derive(Clone, Debug)]
+pub struct NewBatch<'a> {
+    pub source: &'a str,
+    pub venue: &'a str,
+    pub symbol_in_source: &'a str,
+    pub price_side: &'a str,
+    pub tf: &'a str,
+    pub batch_id: &'a str,
+    pub imported_at: i64,
+}
+
+#[derive(Clone, Debug)]
+pub struct WrittenBatch {
+    pub path: PathBuf,
+    pub batch_id: String,
+    pub dataset_hash: String,
+    pub bars: usize,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Coverage {
+    pub from: Option<i64>,
+    pub to: Option<i64>,
+    pub bars: u64,
+    pub sources: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManifestFile {
+    pub path: String,
+    pub symbol: String,
+    pub year: i32,
+    pub sha256: String,
+    pub bytes: u64,
+    pub coverage: Coverage,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Manifest {
+    pub version: u32,
+    pub files: Vec<ManifestFile>,
+}
+
+const SCHEMA: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS meta (
+       source           TEXT NOT NULL,
+       venue            TEXT NOT NULL,
+       symbol_in_source TEXT NOT NULL,
+       price_side       TEXT NOT NULL,
+       tf               TEXT NOT NULL,
+       batch_id         TEXT PRIMARY KEY,
+       imported_at      INTEGER NOT NULL,
+       dataset_hash     TEXT NOT NULL
+     )",
+    "CREATE TABLE IF NOT EXISTS bars (
+       ts       INTEGER NOT NULL,
+       o        REAL NOT NULL,
+       h        REAL NOT NULL,
+       l        REAL NOT NULL,
+       c        REAL NOT NULL,
+       v        REAL NOT NULL,
+       n_ticks  INTEGER NOT NULL,
+       batch_id TEXT NOT NULL REFERENCES meta(batch_id)
+                  DEFERRABLE INITIALLY DEFERRED,
+       PRIMARY KEY (batch_id, ts)
+     )",
+    "CREATE TRIGGER IF NOT EXISTS bars_immutable_update
+       BEFORE UPDATE ON bars BEGIN
+         SELECT RAISE(ABORT, 'history bars are immutable');
+       END",
+    "CREATE TRIGGER IF NOT EXISTS bars_immutable_delete
+       BEFORE DELETE ON bars BEGIN
+         SELECT RAISE(ABORT, 'history bars are immutable');
+       END",
+    "CREATE TRIGGER IF NOT EXISTS bars_closed_batch
+       BEFORE INSERT ON bars
+       WHEN EXISTS (SELECT 1 FROM meta WHERE batch_id = NEW.batch_id)
+       BEGIN
+         SELECT RAISE(ABORT, 'history batch is immutable');
+       END",
+    "CREATE TRIGGER IF NOT EXISTS meta_immutable_update
+       BEFORE UPDATE ON meta BEGIN
+         SELECT RAISE(ABORT, 'history batches are immutable');
+       END",
+    "CREATE TRIGGER IF NOT EXISTS meta_immutable_delete
+       BEFORE DELETE ON meta BEGIN
+         SELECT RAISE(ABORT, 'history batches are immutable');
+       END",
+];
+
+#[derive(Clone, Debug)]
+pub struct HistoryStore {
+    root: PathBuf,
+}
+
+impl HistoryStore {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    pub fn from_env() -> Self {
+        Self::new(root_from_env())
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn manifest_path(&self) -> PathBuf {
+        self.root.join(MANIFEST_FILE)
+    }
+
+    /// One file per symbol and year: `<percent-encoded symbol>-<year>.sqlite`.
+    pub fn file_path(&self, symbol: &str, year: i32) -> PathBuf {
+        self.root
+            .join(format!("{}-{}.sqlite", encode_symbol(symbol), year))
+    }
+
+    /// Append one immutable batch and update the root manifest.
+    ///
+    /// Bars are inserted before their `meta` row so the closed-batch trigger
+    /// allows the first write and rejects any later extension; the deferred
+    /// foreign key is checked at commit.
+    pub async fn write_batch(
+        &self,
+        symbol: &str,
+        year: i32,
+        batch: &NewBatch<'_>,
+        bars: &[Bar],
+    ) -> Result<WrittenBatch, String> {
+        validate_batch(symbol, year, batch, bars)?;
+        let path = self.file_path(symbol, year);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        let hash = dataset_hash(symbol, year, batch, bars);
+        let pool = open_write(&path).await?;
+        let written = async {
+            let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+            for statement in SCHEMA {
+                sqlx::query(statement)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|error| format!("history schema: {error}"))?;
+            }
+            for bar in bars {
+                sqlx::query(
+                    "INSERT INTO bars (ts, o, h, l, c, v, n_ticks, batch_id)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                )
+                .bind(bar.ts)
+                .bind(bar.o)
+                .bind(bar.h)
+                .bind(bar.l)
+                .bind(bar.c)
+                .bind(bar.v)
+                .bind(bar.n_ticks)
+                .bind(batch.batch_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|error| format!("history bars: {error}"))?;
+            }
+            sqlx::query(
+                "INSERT INTO meta (source, venue, symbol_in_source, price_side, tf,
+                                   batch_id, imported_at, dataset_hash)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(batch.source)
+            .bind(batch.venue)
+            .bind(batch.symbol_in_source)
+            .bind(batch.price_side)
+            .bind(batch.tf)
+            .bind(batch.batch_id)
+            .bind(batch.imported_at)
+            .bind(&hash)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| format!("history meta: {error}"))?;
+            tx.commit().await.map_err(|error| error.to_string())?;
+            Ok::<(), String>(())
+        }
+        .await;
+        pool.close().await;
+        written?;
+        // ponytail: writes are serialised by the CLI; add a file lock when
+        // parallel import jobs land in 65.3a.
+        self.rebuild_manifest().await?;
+        Ok(WrittenBatch {
+            path,
+            batch_id: batch.batch_id.to_owned(),
+            dataset_hash: hash,
+            bars: bars.len(),
+        })
+    }
+
+    /// Scan the files on disk and rewrite `manifest.json` atomically.
+    pub async fn rebuild_manifest(&self) -> Result<Manifest, String> {
+        fs::create_dir_all(&self.root).map_err(|error| error.to_string())?;
+        let mut names = fs::read_dir(&self.root)
+            .map_err(|error| error.to_string())?
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().is_file())
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                name.ends_with(".sqlite").then_some(name)
+            })
+            .collect::<Vec<_>>();
+        names.sort();
+        let mut files = Vec::with_capacity(names.len());
+        for name in names {
+            let path = self.root.join(&name);
+            let (symbol, year) = parse_file_name(&name)?;
+            let pool = open_read(&path).await?;
+            let coverage: (Option<i64>, Option<i64>, i64) =
+                sqlx::query_as("SELECT MIN(ts), MAX(ts), COUNT(*) FROM bars")
+                    .fetch_one(&pool)
+                    .await
+                    .map_err(|error| format!("{}: {error}", path.display()))?;
+            let sources: Vec<String> =
+                sqlx::query_scalar("SELECT DISTINCT source FROM meta ORDER BY source")
+                    .fetch_all(&pool)
+                    .await
+                    .map_err(|error| format!("{}: {error}", path.display()))?;
+            pool.close().await;
+            let bytes = fs::metadata(&path)
+                .map_err(|error| format!("{}: {error}", path.display()))?
+                .len();
+            let sha256 = sha256_file(&path)?;
+            files.push(ManifestFile {
+                path: name,
+                symbol,
+                year,
+                sha256,
+                bytes,
+                coverage: Coverage {
+                    from: coverage.0,
+                    to: coverage.1,
+                    bars: coverage.2.max(0) as u64,
+                    sources,
+                },
+            });
+        }
+        let manifest = Manifest {
+            version: MANIFEST_VERSION,
+            files,
+        };
+        let bytes = serde_json::to_vec_pretty(&manifest).map_err(|error| error.to_string())?;
+        let staging = self.root.join("manifest.json.tmp");
+        let mut bytes = bytes;
+        bytes.push(b'\n');
+        fs::write(&staging, bytes).map_err(|error| error.to_string())?;
+        fs::rename(&staging, self.manifest_path()).map_err(|error| error.to_string())?;
+        Ok(manifest)
+    }
+}
+
+fn validate_batch(
+    symbol: &str,
+    year: i32,
+    batch: &NewBatch<'_>,
+    bars: &[Bar],
+) -> Result<(), String> {
+    if symbol.trim().is_empty() {
+        return Err("a history symbol is required".to_owned());
+    }
+    if !(1900..=9999).contains(&year) {
+        return Err(format!("history year {year} is out of range"));
+    }
+    for (name, value) in [
+        ("source", batch.source),
+        ("venue", batch.venue),
+        ("symbol_in_source", batch.symbol_in_source),
+        ("price_side", batch.price_side),
+        ("tf", batch.tf),
+        ("batch_id", batch.batch_id),
+    ] {
+        if value.trim().is_empty() {
+            return Err(format!("history batch needs a non-empty `{name}`"));
+        }
+    }
+    if bars.is_empty() {
+        return Err("a history batch needs at least one bar".to_owned());
+    }
+    let mut previous = None;
+    for (index, bar) in bars.iter().enumerate() {
+        if ![bar.o, bar.h, bar.l, bar.c, bar.v]
+            .iter()
+            .all(|value| value.is_finite())
+        {
+            return Err(format!("history bar {index} has a non-finite value"));
+        }
+        if bar.ts <= 0 {
+            return Err(format!("history bar {index} has a non-positive timestamp"));
+        }
+        if previous.is_some_and(|ts| bar.ts <= ts) {
+            return Err("history bars must be strictly ascending by timestamp".to_owned());
+        }
+        if bar.h < bar.l || bar.h < bar.o || bar.h < bar.c || bar.l > bar.o || bar.l > bar.c {
+            return Err(format!("history bar {index} has invalid OHLC bounds"));
+        }
+        if bar.v < 0.0 || bar.n_ticks < 0 {
+            return Err(format!(
+                "history bar {index} has a negative volume or tick count"
+            ));
+        }
+        previous = Some(bar.ts);
+    }
+    Ok(())
+}
+
+/// Content identity of one batch: source fields, symbol/year and bars, not the
+/// import timestamp or batch id.
+fn dataset_hash(symbol: &str, year: i32, batch: &NewBatch<'_>, bars: &[Bar]) -> String {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"oc-history-v1");
+    for text in [
+        symbol,
+        batch.source,
+        batch.venue,
+        batch.symbol_in_source,
+        batch.price_side,
+        batch.tf,
+    ] {
+        bytes.extend_from_slice(&(text.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(text.as_bytes());
+    }
+    bytes.extend_from_slice(&year.to_le_bytes());
+    bytes.extend_from_slice(&(bars.len() as u64).to_le_bytes());
+    for bar in bars {
+        bytes.extend_from_slice(&bar.ts.to_le_bytes());
+        for value in [bar.o, bar.h, bar.l, bar.c, bar.v] {
+            bytes.extend_from_slice(&value.to_bits().to_le_bytes());
+        }
+        bytes.extend_from_slice(&bar.n_ticks.to_le_bytes());
+    }
+    hex(&Sha256::digest(bytes))
+}
+
+fn encode_symbol(symbol: &str) -> String {
+    let mut out = String::with_capacity(symbol.len());
+    for byte in symbol.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.') {
+            out.push(*byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn decode_symbol(encoded: &str) -> Result<String, String> {
+    let bytes = encoded.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            if index + 2 >= bytes.len() {
+                return Err(format!(
+                    "invalid percent escape in history file name `{encoded}`"
+                ));
+            }
+            let pair = std::str::from_utf8(&bytes[index + 1..index + 3])
+                .map_err(|_| format!("invalid percent escape in `{encoded}`"))?;
+            let byte = u8::from_str_radix(pair, 16)
+                .map_err(|_| format!("invalid percent escape in `{encoded}`"))?;
+            out.push(byte);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| format!("history file name `{encoded}` is not UTF-8"))
+}
+
+fn parse_file_name(name: &str) -> Result<(String, i32), String> {
+    let stem = name
+        .strip_suffix(".sqlite")
+        .ok_or_else(|| format!("not a history file: `{name}`"))?;
+    let (encoded, year) = stem
+        .rsplit_once('-')
+        .ok_or_else(|| format!("history file `{name}` does not end in -<year>.sqlite"))?;
+    let year = year
+        .parse::<i32>()
+        .map_err(|_| format!("history file `{name}` has an invalid year"))?;
+    Ok((decode_symbol(encoded)?, year))
+}
+
+async fn open_write(path: &Path) -> Result<SqlitePool, String> {
+    SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(path)
+                .create_if_missing(true)
+                .journal_mode(SqliteJournalMode::Delete)
+                .synchronous(SqliteSynchronous::Full)
+                .foreign_keys(true)
+                .busy_timeout(Duration::from_secs(5)),
+        )
+        .await
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+async fn open_read(path: &Path) -> Result<SqlitePool, String> {
+    SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(path)
+                .create_if_missing(false)
+                .read_only(true)
+                .busy_timeout(Duration::from_secs(5)),
+        )
+        .await
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let mut file = fs::File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hex(&hasher.finalize()))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
