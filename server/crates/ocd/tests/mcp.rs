@@ -490,7 +490,7 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
         .iter()
         .filter_map(|tool| tool["name"].as_str())
         .collect();
-    assert_eq!(trade_names.len(), 39, "{trade_list}");
+    assert_eq!(trade_names.len(), 40, "{trade_list}");
     // 51.6: the order tools wait for a mode row on some account.
     assert!(!trade_names.contains(&"order_propose"));
     assert!(trade_names.contains(&"lab_create") && trade_names.contains(&"lab_finish"));
