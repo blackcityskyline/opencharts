@@ -9,7 +9,7 @@ use oc_core::{
     journal::SymbolSpec,
 };
 use ocd::{db, journal::JournalService, links, users, AppState};
-use serde_json::json;
+use serde_json::{json, Value};
 
 const SPEC: SymbolSpec = SymbolSpec {
     tick_size: 0.0001,
@@ -320,4 +320,156 @@ async fn legacy_run_trades_are_backfilled_idempotently_and_agents_link_only_thei
     )
     .await;
     assert!(own_session.is_ok(), "an agent may link its own session");
+}
+
+#[tokio::test]
+async fn a_bearer_token_reads_only_links_of_its_visible_accounts() {
+    let pool = db::open_memory().await.expect("db");
+    let state = AppState::new(pool.clone(), "secret");
+    let user = owner(&state).await;
+    for id in ["lab1", "lab2"] {
+        sqlx::query(
+            "INSERT INTO accounts (id, label, platform, mode, group_name, created_at, user_id) \
+             VALUES (?, ?, 'paper', 'demo', 'g', 1, ?)",
+        )
+        .bind(id)
+        .bind(id)
+        .bind(user)
+        .execute(&pool)
+        .await
+        .expect("account");
+    }
+    let plaintext = "ocd_link_scope_token_for_test_000000000";
+    let hash = ocd::experiments::sha256_hex(plaintext.as_bytes());
+    sqlx::query(
+        "INSERT INTO api_tokens (id, label, prefix, hash, scopes, allowed_accounts, created_at, user_id) \
+         VALUES ('tok-link', 'Scoped', 'ocd_link', ?, '[\"read\"]', '[\"lab1\"]', 1, ?)",
+    )
+    .bind(&hash)
+    .bind(user)
+    .execute(&pool)
+    .await
+    .expect("token");
+    let mut conn = pool.acquire().await.expect("conn");
+    for account in ["lab1", "lab2"] {
+        links::insert_on(
+            &mut conn, user, "session", "tok-link", "account", account, "context", "owner",
+        )
+        .await
+        .expect("link");
+    }
+    drop(conn);
+    let response = support::call(
+        &state,
+        support::bearer_request(
+            Method::POST,
+            "/mcp",
+            Some(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "links_get", "arguments": {"from": "session:tok-link"}}
+            })),
+            plaintext,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let envelope = support::body(response).await;
+    let text = envelope["result"]["content"][0]["text"]
+        .as_str()
+        .expect("mcp text");
+    let body: Value = serde_json::from_str(text).expect("links json");
+    let rows = body["links"].as_array().expect("links");
+    assert_eq!(rows.len(), 1, "{body}");
+    assert_eq!(rows[0]["toId"], "lab1");
+}
+
+#[tokio::test]
+async fn lab_stats_sees_the_paper_fills_of_its_own_account() {
+    let pool = db::open_memory().await.expect("db");
+    let state = AppState::new(pool.clone(), "secret");
+    let user = owner(&state).await;
+    sqlx::query(
+        "INSERT INTO accounts (id, label, platform, mode, group_name, created_at, user_id, lab_owner) \
+         VALUES ('lab1', 'Lab', 'paper', 'demo', 'g', 1, ?, 'tok-lab')",
+    )
+    .bind(user)
+    .execute(&pool)
+    .await
+    .expect("lab account");
+    let plaintext = "ocd_lab_stats_token_for_test_0000000000";
+    let hash = ocd::experiments::sha256_hex(plaintext.as_bytes());
+    sqlx::query(
+        "INSERT INTO api_tokens (id, label, prefix, hash, scopes, created_at, user_id, max_lab_accounts) \
+         VALUES ('tok-lab', 'Lab', 'ocd_lab', ?, '[\"read\",\"journal\"]', 1, ?, 6)",
+    )
+    .bind(&hash)
+    .bind(user)
+    .execute(&pool)
+    .await
+    .expect("token");
+    sqlx::query(
+        "INSERT INTO trades (id, account_id, symbol, side, opened_at, status, tick_size, \
+         lots_total, entry_avg, gross, net, source, created_at, updated_at, user_id) \
+         VALUES ('paper-trade', 'lab1', 'EURUSD', 'buy', 1, 'closed', '0.0001', 0.1, 11000, 5, 5, 'paper', 1, 1, ?)",
+    )
+    .bind(user)
+    .execute(&pool)
+    .await
+    .expect("paper trade");
+    let response = support::call(
+        &state,
+        support::bearer_request(
+            Method::POST,
+            "/mcp",
+            Some(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "lab_stats", "arguments": {"id": "lab1"}}
+            })),
+            plaintext,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let envelope = support::body(response).await;
+    assert!(envelope.get("error").is_none(), "{envelope}");
+    let text = envelope["result"]["content"][0]["text"]
+        .as_str()
+        .expect("stats text");
+    let stats: Value = serde_json::from_str(text).expect("stats json");
+    assert_eq!(stats["stats"]["count"], 1, "{stats}");
+}
+
+#[tokio::test]
+async fn an_agent_cannot_link_its_own_session_to_another_users_trade() {
+    let pool = db::open_memory().await.expect("db");
+    let user = users::ensure_owner(&pool, "owner").await.expect("owner");
+    let other = users::create_user(&pool, "other2", "pw-other-2")
+        .await
+        .expect("other");
+    sqlx::query(
+        "INSERT INTO trades (id, symbol, side, opened_at, status, tick_size, lots_total, \
+         entry_avg, source, created_at, updated_at, user_id) \
+         VALUES ('foreign-trade', 'EURUSD', 'buy', 1, 'open', '0.0001', 1, 1, 'manual', 1, 1, ?)",
+    )
+    .bind(other)
+    .execute(&pool)
+    .await
+    .expect("other trade");
+    let mut conn = pool.acquire().await.expect("conn");
+    let result = links::insert_on(
+        &mut conn,
+        user,
+        "session",
+        "tok-1",
+        "trade",
+        "foreign-trade",
+        "context",
+        "agent:tok-1",
+    )
+    .await;
+    assert!(result.is_err(), "agent linked to another user's trade");
 }
