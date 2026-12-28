@@ -1863,11 +1863,32 @@ function TokensTab({ baseUrl, unlocked }: { baseUrl: string; unlocked: boolean }
     }
   }
 
+  async function stopAll() {
+    try {
+      await agentsApi.stopAll(baseUrl);
+      toast.warning("Agents stopped", "Every agent and server script stopped");
+      await load();
+    } catch (error) {
+      toast.error("Stop agents failed", messageOf(error));
+    }
+  }
+
   const mcpUrl = `${(baseUrl || window.location.origin).replace(/\/$/, "")}/mcp`;
   const snippets = harnessSnippets(mcpUrl);
 
   return (
     <div className="space-y-2 pt-2 text-xs">
+      <div className="flex items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/5 p-2">
+        <div>
+          <p className="font-medium">Stop all agents</p>
+          <p className="text-muted-foreground">
+            Pause every agent and server script and clear in-flight keys.
+          </p>
+        </div>
+        <Button size="sm" variant="destructive" onClick={() => void stopAll()}>
+          Stop all agents
+        </Button>
+      </div>
       <div className="space-y-1 rounded-md border border-border/60 p-2">
         <div className="flex items-center justify-between gap-2">
           <p className="font-medium">MCP connection</p>
@@ -1942,6 +1963,11 @@ function TokensTab({ baseUrl, unlocked }: { baseUrl: string; unlocked: boolean }
                   ? `${token.callsToday} / ${token.dailyQuota} calls today`
                   : `${token.callsToday} calls today`}
               </span>
+              {token.dailyQuota > 0 && (
+                <span className="text-muted-foreground">
+                  {Math.min(100, Math.round((token.callsToday / token.dailyQuota) * 100))}% used
+                </span>
+              )}
               {token.rateLimitPerMinute > 0 && (
                 <span className="text-muted-foreground">{token.rateLimitPerMinute}/min</span>
               )}

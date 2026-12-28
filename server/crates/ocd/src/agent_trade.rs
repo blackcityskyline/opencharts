@@ -380,6 +380,58 @@ pub(crate) async fn modes_of(
         .collect())
 }
 
+/// 64.4: stop all of this user's agents at once. Every mode becomes `none`,
+/// the terminal UI money switch is cleared, server scripts are disarmed and
+/// in-flight idempotency keys are dropped; one audit row records the action.
+pub async fn stop_all(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    auth: Option<axum::Extension<crate::auth::AuthInfo>>,
+) -> Result<axum::Json<Value>, ApiError> {
+    let auth = auth.as_ref().map(|axum::Extension(info)| info);
+    let user_id = crate::auth::acting_user(&state, auth).await?;
+    let now = state.clock_now();
+    let paused = sqlx::query(
+        "UPDATE agent_modes SET mode = 'none', ui_money = 0, updated_at = ? \
+         WHERE token_id IN (SELECT id FROM api_tokens WHERE user_id = ?)",
+    )
+    .bind(now)
+    .bind(user_id)
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    let scripts = crate::scripts::disarm_user(&state, user_id)
+        .await
+        .map_err(ApiError::internal)?;
+    let keys = sqlx::query("DELETE FROM agent_acceptances WHERE user_id = ?")
+        .bind(user_id)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    if let Err(error) = crate::audit::record_for(
+        &state.pool,
+        Some(user_id),
+        &crate::audit::actor(auth),
+        "agents.stop_all",
+        None,
+        json!({
+            "paused": paused.rows_affected(),
+            "scriptsDisarmed": scripts,
+            "keysCleared": keys.rows_affected(),
+        }),
+        "ok",
+    )
+    .await
+    {
+        tracing::warn!("audit write failed for agents.stop_all: {error}");
+    }
+    Ok(axum::Json(json!({
+        "ok": true,
+        "paused": paused.rows_affected(),
+        "scriptsDisarmed": scripts,
+        "keysCleared": keys.rows_affected(),
+    })))
+}
+
 /// 51.7: the owner confirms a draft a `confirm`-mode agent wrote. The mode and
 /// the simulated-account rule do not apply (a human is the gate, and a live
 /// account is exactly what this mode is for); the caps still do.

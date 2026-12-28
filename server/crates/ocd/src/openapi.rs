@@ -181,6 +181,7 @@ const PROTECTED_ROUTES: &[ProtectedRow] = &[
     (Method::POST, "/trading/drafts/{id}/confirm", Access::OwnerSession, "trade", || post(trading_api::confirm_draft), "Confirm and place an agent's draft", &[], true),
     (Method::POST, "/trading/drafts/{id}/reject", Access::OwnerSession, "trade", || post(trading_api::reject_draft), "Reject an agent's draft", &[], false),
     (Method::POST, "/trading/agents/{id}/ui-money", Access::OwnerSession, "trade", || post(ui_bridge::set_ui_money), "Allow or stop one agent's money commands in the terminal UI", &[], true),
+    (Method::POST, "/trading/agents/stop-all", Access::OwnerSession, "trade", || post(crate::agent_trade::stop_all), "Stop every agent of this user and disarm server scripts", &[], false),
     (Method::GET, "/symbols", Access::Admitted, "read", || get(market::symbols), "Tradable symbols", &[], false),
     (Method::GET, "/links", Access::Admitted, "read", || get(links::list_links), "Links between runs, accounts, trades and sessions", &["from", "to"], false),
     (Method::GET, "/history/symbols", Access::Admitted, "read", || get(history_api::symbols), "History series with dataset kinds", &[], false),

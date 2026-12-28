@@ -90,14 +90,19 @@ pub(crate) async fn admit(state: &AppState, token: &TokenRow) -> Result<(), ApiE
     .map_err(ApiError::internal)?;
     if counted.rows_affected() == 0 {
         still_there(state, token).await?;
+        let resets = now - now.rem_euclid(86_400) + 86_400;
+        let reset = chrono::DateTime::from_timestamp(resets, 0)
+            .map(|moment| moment.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+            .unwrap_or_else(|| resets.to_string());
         return Err(ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             "quota_exhausted",
             format!(
-                "the agent has used its {} calls for {today}",
+                "the agent has used its {} calls for {today}; resets at {reset}",
                 token.daily_quota
             ),
-        ));
+        )
+        .with_extra(json!({ "resetsAt": resets })));
     }
     Ok(())
 }

@@ -273,6 +273,12 @@ export const agentsApi = {
       `/trading/agents/${id}/ui-money`,
       { method: "POST", body: JSON.stringify(body) },
     ),
+  stopAll: (baseUrl: string) =>
+    call<{ ok: true; paused: number; scriptsDisarmed: number; keysCleared: number }>(
+      baseUrl,
+      "/trading/agents/stop-all",
+      { method: "POST" },
+    ),
 };
 
 export interface NewAccount {
