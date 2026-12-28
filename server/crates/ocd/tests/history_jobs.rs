@@ -36,10 +36,30 @@ fn date(text: &str) -> NaiveDate {
 }
 
 fn bars(day: NaiveDate) -> Vec<ocd::history::Bar> {
-    let start = day.and_hms_opt(0, 0, 0).expect("midnight").and_utc().timestamp();
+    let start = day
+        .and_hms_opt(0, 0, 0)
+        .expect("midnight")
+        .and_utc()
+        .timestamp();
     vec![
-        ocd::history::Bar { ts: start + 60, o: 1.1, h: 1.12, l: 1.09, c: 1.11, v: 1.0, n_ticks: 2 },
-        ocd::history::Bar { ts: start + 120, o: 1.11, h: 1.13, l: 1.10, c: 1.12, v: 1.0, n_ticks: 2 },
+        ocd::history::Bar {
+            ts: start + 60,
+            o: 1.1,
+            h: 1.12,
+            l: 1.09,
+            c: 1.11,
+            v: 1.0,
+            n_ticks: 2,
+        },
+        ocd::history::Bar {
+            ts: start + 120,
+            o: 1.11,
+            h: 1.13,
+            l: 1.10,
+            c: 1.12,
+            v: 1.0,
+            n_ticks: 2,
+        },
     ]
 }
 
@@ -115,7 +135,7 @@ impl HistorySource for FakeSource {
             let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
             self.max_active.fetch_max(active, Ordering::SeqCst);
             if self.block_day == Some(day) {
-                self.started.notify_waiters();
+                self.started.notify_one();
                 self.gate.notified().await;
             }
             self.fetched
@@ -143,7 +163,7 @@ async fn mint(state: &AppState, session: &str, label: &str, scopes: &str) -> Str
         .fetch_one(&state.pool)
         .await
         .expect("owner");
-    let token = format!("ocd_{}", "a".repeat(64));
+    let token = format!("ocd_{label}_{}", "a".repeat(40));
     let hash: String = Sha256::digest(token.as_bytes())
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -172,11 +192,7 @@ async fn session_call(
     uri: &str,
     body: Option<Value>,
 ) -> (StatusCode, Value) {
-    let response = support::call(
-        state,
-        support::session_request(method, uri, body, session),
-    )
-    .await;
+    let response = support::call(state, support::session_request(method, uri, body, session)).await;
     let status = response.status();
     (status, support::body(response).await)
 }
@@ -188,21 +204,12 @@ async fn bearer_call(
     uri: &str,
     body: Option<Value>,
 ) -> (StatusCode, Value) {
-    let response = support::call(
-        state,
-        support::bearer_request(method, uri, body, token),
-    )
-    .await;
+    let response = support::call(state, support::bearer_request(method, uri, body, token)).await;
     let status = response.status();
     (status, support::body(response).await)
 }
 
-async fn wait_state(
-    state: &AppState,
-    session: &str,
-    id: &str,
-    wanted: &[&str],
-) -> Value {
+async fn wait_state(state: &AppState, session: &str, id: &str, wanted: &[&str]) -> Value {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         let (status, job) = session_call(
@@ -226,13 +233,7 @@ async fn wait_state(
     }
 }
 
-async fn create_job(
-    state: &AppState,
-    session: &str,
-    source: &str,
-    from: &str,
-    to: &str,
-) -> String {
+async fn create_job(state: &AppState, session: &str, source: &str, from: &str, to: &str) -> String {
     let (status, job) = session_call(
         state,
         session,
@@ -307,7 +308,10 @@ async fn one_job_runs_at_a_time() {
         None,
     )
     .await;
-    assert_ne!(queued["state"], "running", "second job ran concurrently: {queued}");
+    assert_ne!(
+        queued["state"], "running",
+        "second job ran concurrently: {queued}"
+    );
 
     // The first job holds the single running slot until its gate opens.
     sleep_gate(&gate).await;
@@ -317,7 +321,7 @@ async fn one_job_runs_at_a_time() {
 }
 
 async fn sleep_gate(gate: &Arc<Notify>) {
-    gate.notify_waiters();
+    gate.notify_one();
 }
 
 #[tokio::test]
@@ -330,14 +334,7 @@ async fn pause_and_resume_continue_on_the_next_day() {
         .with_history_dir(&root)
         .with_history_source(Arc::new(source));
     let session = login(&state).await;
-    let id = create_job(
-        &state,
-        &session,
-        "fake_pause",
-        "2024-01-01",
-        "2024-01-02",
-    )
-    .await;
+    let id = create_job(&state, &session, "fake_pause", "2024-01-01", "2024-01-02").await;
     let (status, _) = session_call(
         &state,
         &session,
@@ -360,11 +357,15 @@ async fn pause_and_resume_continue_on_the_next_day() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    gate.notify_waiters();
+    gate.notify_one();
     let paused = wait_state(&state, &session, &id, &["paused"]).await;
     assert_eq!(paused["nextDay"], "2024-01-02", "{paused}");
     assert_eq!(paused["daysDone"], 1, "{paused}");
-    assert_eq!(batch_count(&root).await, 1, "the loop did not stop after day 1");
+    assert_eq!(
+        batch_count(&root).await,
+        1,
+        "the loop did not stop after day 1"
+    );
 
     let (status, _) = session_call(
         &state,
@@ -398,14 +399,7 @@ async fn a_full_disk_budget_stops_before_writing_the_next_day() {
         .with_history_source(Arc::new(source))
         .with_history_budget(150_000);
     let session = login(&state).await;
-    let id = create_job(
-        &state,
-        &session,
-        "fake_budget",
-        "2024-01-01",
-        "2024-01-03",
-    )
-    .await;
+    let id = create_job(&state, &session, "fake_budget", "2024-01-01", "2024-01-03").await;
     let (status, _) = session_call(
         &state,
         &session,
@@ -474,7 +468,13 @@ async fn a_token_without_spend_can_estimate_but_not_start_a_paid_job() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
     assert_eq!(refused["error"]["code"], "scope", "{refused}");
-    assert!(refused["error"]["message"].as_str().unwrap_or_default().contains("spend"), "{refused}");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("spend"),
+        "{refused}"
+    );
 
     // Owner session creates the paid job; the token still may not start it.
     let id = create_job(&state, &session, "fake_paid", "2024-01-01", "2024-01-02").await;
@@ -538,10 +538,8 @@ async fn mcp_can_estimate_a_paid_pull_but_not_create_it() {
     .await;
     let result = &estimated["result"];
     assert_eq!(result["isError"], false, "{estimated}");
-    let data: Value = serde_json::from_str(
-        result["content"][0]["text"].as_str().expect("text"),
-    )
-    .expect("json");
+    let data: Value =
+        serde_json::from_str(result["content"][0]["text"].as_str().expect("text")).expect("json");
     assert_eq!(data["paid"], true, "{data}");
     assert_eq!(data["daysPlanned"], 2, "{data}");
 
