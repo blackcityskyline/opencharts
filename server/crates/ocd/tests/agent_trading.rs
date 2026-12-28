@@ -1132,3 +1132,100 @@ async fn an_agent_cannot_confirm_an_unknown_order_but_the_owner_can() {
     assert_eq!(confirmed["executed"], true, "{confirmed}");
     assert_eq!(positions(&state, &session, &account).await.len(), 1);
 }
+
+#[tokio::test]
+async fn accepted_is_not_filled_and_idempotency_keys_are_scoped_and_expire() {
+    let start = 1_000_000_i64;
+    let state = state().await.with_clock(start);
+    let session = login(&state).await;
+    let unlock = pin_and_unlock(&state, &session).await;
+    let account = paper(&state, &session).await;
+    state.announce(ocd::ServerEvent::Tick {
+        instrument: "EURUSD".to_owned(),
+        bid: 1.1000,
+        ask: 1.1002,
+        ts: start,
+    });
+    let auto = agent(&state, &session, &unlock, &account, "auto", json!({})).await;
+    let other = agent(&state, &session, &unlock, &account, "auto", json!({})).await;
+    let mut events = state.subscribe();
+
+    let body = json!({
+        "accountId": account,
+        "symbol": "EURUSD",
+        "side": "buy",
+        "kind": "market",
+        "lots": 0.1,
+        "stop": 1.0900,
+        "idempotencyKey": "retry-key"
+    });
+    let first = tool(&state, &auto, "order_execute", body.clone()).await;
+    assert!(!failed(&first), "{first}");
+    let first: Value = serde_json::from_str(&reason(&first)).expect("accepted json");
+    assert_eq!(first["accepted"], json!(true), "{first}");
+    assert_eq!(first["status"], json!("accepted"), "{first}");
+    let accepted_id = first["id"].as_str().expect("accepted id").to_owned();
+    for forbidden in ["executed", "filled", "order", "price", "positionId"] {
+        assert!(
+            first.get(forbidden).is_none(),
+            "accepted leaked {forbidden}: {first}"
+        );
+    }
+    assert_eq!(positions(&state, &session, &account).await.len(), 1);
+
+    // A retry with the same key returns the same answer and makes no order.
+    let retry = tool(&state, &auto, "order_execute", body.clone()).await;
+    let retry: Value = serde_json::from_str(&reason(&retry)).expect("retry json");
+    assert_eq!(retry, first);
+    assert_eq!(positions(&state, &session, &account).await.len(), 1);
+
+    // The outcome arrives as a filled event on the stream, not in the answer.
+    let mut filled = false;
+    while let Ok(event) = events.try_recv() {
+        if let ocd::ServerEvent::Trade { event, .. } = event {
+            if event["type"] == json!("filled") && event["order_id"] == json!(accepted_id) {
+                filled = true;
+            }
+        }
+    }
+    assert!(filled, "the accepted id must come back as a filled event");
+
+    // Another token's same key is a different key: it places its own order.
+    let other_reply = tool(&state, &other, "order_execute", body.clone()).await;
+    assert!(!failed(&other_reply), "{other_reply}");
+    let other_json: Value = serde_json::from_str(&reason(&other_reply)).expect("other json");
+    assert_ne!(other_json["id"], json!(accepted_id));
+    assert_eq!(positions(&state, &session, &account).await.len(), 2);
+
+    // A draft confirmation is a money call too: accepted, idempotent by key.
+    let draft = tool(&state, &auto, "order_propose", order(&account, 0.1)).await;
+    let draft: Value = serde_json::from_str(&reason(&draft)).expect("draft json");
+    let draft_id = draft["id"].as_str().expect("draft id");
+    let confirm_args = json!({ "id": draft_id, "idempotencyKey": "confirm-key" });
+    let confirmed = tool(&state, &auto, "order_confirm", confirm_args.clone()).await;
+    assert!(!failed(&confirmed), "{confirmed}");
+    let confirmed: Value = serde_json::from_str(&reason(&confirmed)).expect("confirm json");
+    assert_eq!(confirmed["accepted"], json!(true), "{confirmed}");
+    assert!(confirmed.get("executed").is_none(), "{confirmed}");
+    assert!(confirmed.get("order").is_none(), "{confirmed}");
+    let repeated = tool(&state, &auto, "order_confirm", confirm_args).await;
+    let repeated: Value = serde_json::from_str(&reason(&repeated)).expect("repeat confirm");
+    assert_eq!(repeated, confirmed);
+    assert_eq!(positions(&state, &session, &account).await.len(), 3);
+
+    // After a day the key is gone: the same key makes a new order.
+    let later = start + 86_401;
+    state.set_clock(later);
+    state.announce(ocd::ServerEvent::Tick {
+        instrument: "EURUSD".to_owned(),
+        bid: 1.1000,
+        ask: 1.1002,
+        ts: later,
+    });
+    let expired_retry = tool(&state, &auto, "order_execute", body).await;
+    assert!(!failed(&expired_retry), "{expired_retry}");
+    let expired_retry: Value =
+        serde_json::from_str(&reason(&expired_retry)).expect("expired retry json");
+    assert_ne!(expired_retry["id"], json!(accepted_id));
+    assert_eq!(positions(&state, &session, &account).await.len(), 4);
+}
