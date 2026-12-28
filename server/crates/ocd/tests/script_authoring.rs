@@ -803,3 +803,157 @@ async fn the_playbook_prompts_and_capabilities_call_work_together() {
         );
     }
 }
+
+#[tokio::test]
+async fn near_name_deletes_are_refused_with_the_current_difference() {
+    let cands = bars();
+    let (state, _) = support::seeded_candles(cands).await;
+    let (session, token, _id) = mint_token(&state, "owner", "secret").await;
+    let owner_id: i64 = sqlx::query_scalar("SELECT id FROM users ORDER BY id LIMIT 1")
+        .fetch_one(&state.pool)
+        .await
+        .expect("owner");
+
+    let created = tool_data(
+        &tool_call(
+            &state,
+            &token,
+            "script_save_draft",
+            json!({ "name": "Agent EMA", "kind": "indicator", "source": SOURCE_V1 }),
+        )
+        .await,
+    );
+    let script_id = created["id"].as_str().expect("script id");
+
+    // A near script name names the difference; the exact name still hits the
+    // 73.6 token-delete prohibition, it never deletes.
+    let near = tool_call(
+        &state,
+        &token,
+        "script_delete",
+        json!({ "id": script_id, "name": "Agent EM" }),
+    )
+    .await;
+    let near_error: Value = serde_json::from_str(&tool_error(&near)).expect("name mismatch json");
+    assert_eq!(
+        near_error["error"]["code"],
+        json!("name_mismatch"),
+        "{near_error}"
+    );
+    let message = near_error["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("Agent EMA") && message.contains("difference"),
+        "{message}"
+    );
+    let exact = tool_call(
+        &state,
+        &token,
+        "script_delete",
+        json!({ "id": script_id, "name": "Agent EMA" }),
+    )
+    .await;
+    assert_eq!(exact["result"]["isError"], true, "{exact}");
+    assert!(
+        tool_error(&exact).contains("agent_cannot_delete"),
+        "{exact}"
+    );
+
+    // Watchlist: the exact visible name deletes the list, a near name refuses
+    // and names the difference.
+    sqlx::query(
+        "INSERT INTO kv (user_id, key, value, rev, updated_at, deleted) \
+         VALUES (?, 'watchlist_favorites', '[\"EURUSD\"]', 1, 1, 0)",
+    )
+    .bind(owner_id)
+    .execute(&state.pool)
+    .await
+    .expect("watchlist kv");
+    let watch_near = tool_call(
+        &state,
+        &token,
+        "watchlist_delete",
+        json!({ "name": "Watchlis" }),
+    )
+    .await;
+    let watch_error: Value =
+        serde_json::from_str(&tool_error(&watch_near)).expect("watch name json");
+    assert_eq!(
+        watch_error["error"]["code"],
+        json!("name_mismatch"),
+        "{watch_error}"
+    );
+    let watch_deleted = tool_data(
+        &tool_call(
+            &state,
+            &token,
+            "watchlist_delete",
+            json!({ "name": "Watchlist" }),
+        )
+        .await,
+    );
+    assert_eq!(watch_deleted["deleted"], true, "{watch_deleted}");
+    let watch_changed: i64 = sqlx::query_scalar(
+        "SELECT deleted FROM kv WHERE user_id = ? AND key = 'watchlist_favorites'",
+    )
+    .bind(owner_id)
+    .fetch_one(&state.pool)
+    .await
+    .expect("watchlist row");
+    assert_eq!(watch_changed, 1);
+
+    // Alert group: its current name is the symbol on screen; a near symbol is
+    // refused and the exact one removes the armed group.
+    let alerts = tool_data(
+        &tool_call(
+            &state,
+            &token,
+            "alerts_create",
+            json!({ "symbol": "EURUSD", "price": 1.1, "message": "up" }),
+        )
+        .await,
+    );
+    assert!(alerts["alertId"].is_string(), "{alerts}");
+    let group_near = tool_call(
+        &state,
+        &token,
+        "alert_group_delete",
+        json!({ "symbol": "EURUSD", "name": "EURUS" }),
+    )
+    .await;
+    let group_error: Value =
+        serde_json::from_str(&tool_error(&group_near)).expect("group name json");
+    assert_eq!(
+        group_error["error"]["code"],
+        json!("name_mismatch"),
+        "{group_error}"
+    );
+    let group_deleted = tool_data(
+        &tool_call(
+            &state,
+            &token,
+            "alert_group_delete",
+            json!({ "symbol": "EURUSD", "name": "EURUSD" }),
+        )
+        .await,
+    );
+    assert_eq!(group_deleted["deleted"], 1, "{group_deleted}");
+    let listed = tool_data(&tool_call(&state, &token, "alerts_list", json!({})).await);
+    assert_eq!(
+        listed["alerts"].as_array().map(Vec::len),
+        Some(0),
+        "{listed}"
+    );
+
+    // The owner session still sees the script (token never deleted it).
+    let response = call(
+        &state,
+        support::session_request(
+            Method::GET,
+            &format!("/api/scripts/{script_id}"),
+            None,
+            &session,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+}
