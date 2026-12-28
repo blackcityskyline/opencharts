@@ -536,3 +536,22 @@ async fn the_ui_tools_relay_to_a_tab_and_gate_money_like_an_order() {
         .iter()
         .any(|name| name.contains("money")));
 }
+
+#[test]
+fn the_chart_state_tool_set_is_read_only() {
+    let state_tools: Vec<_> = ocd::capabilities::all()
+        .into_iter()
+        .filter(|capability| matches!(capability.name, "ui_state" | "ui_screenshot"))
+        .collect();
+    assert_eq!(state_tools.len(), 2);
+    for capability in state_tools {
+        assert_eq!(
+            capability.effect,
+            ocd::capabilities::Effect::ReadOnly,
+            "{} must be read-only",
+            capability.name
+        );
+        assert!(capability.idempotent, "{}", capability.name);
+        assert!(!capability.destructive, "{}", capability.name);
+    }
+}
