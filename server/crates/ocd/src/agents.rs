@@ -42,6 +42,15 @@ pub(crate) struct Visible {
     pub unassigned: bool,
 }
 
+/// The next UTC midnight: the moment a daily quota resets.
+pub(crate) fn quota_reset(now: i64) -> (i64, String) {
+    let resets = now - now.rem_euclid(86_400) + 86_400;
+    let label = chrono::DateTime::from_timestamp(resets, 0)
+        .map(|moment| moment.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+        .unwrap_or_else(|| resets.to_string());
+    (resets, label)
+}
+
 /// The admission check: refuses when the agent is over its per-minute limit or
 /// its daily quota, and takes one slot of each. `Ok(())` means the call runs.
 pub(crate) async fn admit(state: &AppState, token: &TokenRow) -> Result<(), ApiError> {
@@ -90,10 +99,7 @@ pub(crate) async fn admit(state: &AppState, token: &TokenRow) -> Result<(), ApiE
     .map_err(ApiError::internal)?;
     if counted.rows_affected() == 0 {
         still_there(state, token).await?;
-        let resets = now - now.rem_euclid(86_400) + 86_400;
-        let reset = chrono::DateTime::from_timestamp(resets, 0)
-            .map(|moment| moment.format("%Y-%m-%dT%H:%M:%SZ").to_string())
-            .unwrap_or_else(|| resets.to_string());
+        let (_resets, reset) = quota_reset(now);
         return Err(ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             "quota_exhausted",
@@ -101,8 +107,7 @@ pub(crate) async fn admit(state: &AppState, token: &TokenRow) -> Result<(), ApiE
                 "the agent has used its {} calls for {today}; resets at {reset}",
                 token.daily_quota
             ),
-        )
-        .with_extra(json!({ "resetsAt": resets })));
+        ));
     }
     Ok(())
 }

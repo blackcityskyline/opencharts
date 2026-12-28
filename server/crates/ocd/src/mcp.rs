@@ -347,7 +347,7 @@ pub(crate) async fn capabilities_summary(
     } else {
         None
     };
-    let resets_at = now - now.rem_euclid(86_400) + 86_400;
+    let (resets_at, _) = crate::agents::quota_reset(now);
     Ok(json!({
         "label": token.label,
         "kind": token.kind,
@@ -550,10 +550,7 @@ async fn execute(
         }
         "order_execute" => {
             let (account, body) = order_body(state, token, args, true).await?;
-            let policy = crate::agent_trade::policy(state, token, &account).await?;
-            Reply::Data(
-                crate::agent_trade::execute_direct(state, token, &account, body, &policy).await?,
-            )
+            Reply::Data(crate::agent_trade::execute_direct(state, token, &account, body).await?)
         }
         "order_cancel_draft" => {
             let id = required(args, "id")?;

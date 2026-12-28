@@ -388,25 +388,34 @@ pub async fn stop_all(
     auth: Option<axum::Extension<crate::auth::AuthInfo>>,
 ) -> Result<axum::Json<Value>, ApiError> {
     let auth = auth.as_ref().map(|axum::Extension(info)| info);
+    crate::api_tokens::session_only(auth).await?;
     let user_id = crate::auth::acting_user(&state, auth).await?;
+    let _orders = ORDERS.lock().await;
     let now = state.clock_now();
+    let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
     let paused = sqlx::query(
         "UPDATE agent_modes SET mode = 'none', ui_money = 0, updated_at = ? \
          WHERE token_id IN (SELECT id FROM api_tokens WHERE user_id = ?)",
     )
     .bind(now)
     .bind(user_id)
-    .execute(&state.pool)
+    .execute(&mut *tx)
     .await
     .map_err(ApiError::internal)?;
-    let scripts = crate::scripts::disarm_user(&state, user_id)
-        .await
-        .map_err(ApiError::internal)?;
+    let scripts = sqlx::query(
+        "UPDATE scripts SET armed = 0, arm_last_bar_time = NULL, arm_limit_failures = 0 \
+         WHERE user_id = ? AND armed = 1",
+    )
+    .bind(user_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(ApiError::internal)?;
     let keys = sqlx::query("DELETE FROM agent_acceptances WHERE user_id = ?")
         .bind(user_id)
-        .execute(&state.pool)
+        .execute(&mut *tx)
         .await
         .map_err(ApiError::internal)?;
+    tx.commit().await.map_err(ApiError::internal)?;
     if let Err(error) = crate::audit::record_for(
         &state.pool,
         Some(user_id),
@@ -415,7 +424,7 @@ pub async fn stop_all(
         None,
         json!({
             "paused": paused.rows_affected(),
-            "scriptsDisarmed": scripts,
+            "scriptsDisarmed": scripts.rows_affected(),
             "keysCleared": keys.rows_affected(),
         }),
         "ok",
@@ -427,7 +436,7 @@ pub async fn stop_all(
     Ok(axum::Json(json!({
         "ok": true,
         "paused": paused.rows_affected(),
-        "scriptsDisarmed": scripts,
+        "scriptsDisarmed": scripts.rows_affected(),
         "keysCleared": keys.rows_affected(),
     })))
 }
@@ -465,6 +474,8 @@ pub(crate) async fn guard_ui(
     symbol: &str,
     lots: f64,
 ) -> Result<(), ApiError> {
+    // Same lock as stop-all and the placing paths: read the mode fresh.
+    let _orders = ORDERS.lock().await;
     let policy = policy(state, token, account).await?;
     if policy.mode() == "none" {
         return Err(refuse(
@@ -478,11 +489,6 @@ pub(crate) async fn guard_ui(
             "money commands through the terminal UI are off for this agent and account",
         ));
     }
-    // `owner`, not `propose`: the arm is the owner's action and a live account
-    // with an unmeasurable open-lots cap is refused, exactly as 51.7 does. The
-    // order lock serialises the cap check with the placing paths, and a command
-    // that names a size (`trade.close` with `lots`) gets `max_lots` too.
-    let _orders = ORDERS.lock().await;
     guard_caps(state, token, account, &policy, "owner", symbol, lots).await
 }
 
@@ -753,7 +759,6 @@ pub(crate) async fn execute_direct(
     token: &TokenRow,
     account: &str,
     mut body: PlaceBody,
-    policy: &Policy,
 ) -> Result<Value, ApiError> {
     if body.confirm_unknown {
         return Err(human_confirmation_required());
@@ -770,7 +775,9 @@ pub(crate) async fn execute_direct(
         return Ok(answer);
     }
     body.idempotency_key = scoped_broker_key(state, token, &raw_key);
-    guard(state, token, account, policy, "auto", &body).await?;
+    // Re-read under the lock: stop-all may have paused this agent meanwhile.
+    let current_policy = policy(state, token, account).await?;
+    guard(state, token, account, &current_policy, "auto", &body).await?;
     let placed = crate::trading_api::submit(
         state,
         token.user_id,
