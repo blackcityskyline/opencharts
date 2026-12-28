@@ -614,6 +614,8 @@ async fn revoking_an_agent_removes_its_modes_and_drafts() {
     quote(&state, "EURUSD", 1.1000, 1.1002);
     let auto = agent(&state, &session, &unlock, &account, "auto", json!({})).await;
     tool(&state, &auto, "order_propose", order(&account, 0.1)).await;
+    let placed = tool(&state, &auto, "order_execute", order(&account, 0.1)).await;
+    assert!(!failed(&placed), "{placed}");
 
     let id: String = sqlx::query_scalar(
         "SELECT id FROM api_tokens WHERE label = 'agent' ORDER BY rowid DESC LIMIT 1",
@@ -643,7 +645,17 @@ async fn revoking_an_agent_removes_its_modes_and_drafts() {
         .fetch_one(&state.pool)
         .await
         .expect("drafts");
-    assert_eq!((modes, drafts), (0, 0), "a revoked agent leaves nothing");
+    let acceptances: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM agent_acceptances WHERE token_id = ?")
+            .bind(&id)
+            .fetch_one(&state.pool)
+            .await
+            .expect("acceptances");
+    assert_eq!(
+        (modes, drafts, acceptances),
+        (0, 0, 0),
+        "a revoked agent leaves nothing"
+    );
 }
 
 async fn drags(state: &AppState, session: &str) -> Vec<Value> {
@@ -1319,4 +1331,49 @@ async fn quota_refusal_names_reset_and_stop_all_stops_agents_scripts_and_keys() 
     .await
     .expect("audit");
     assert_eq!(events, 1, "stop-all writes one journal event");
+}
+
+#[tokio::test]
+async fn accepted_key_reuse_is_refused_and_confirm_recovers_after_ledger_loss() {
+    let state = state().await;
+    let session = login(&state).await;
+    let unlock = pin_and_unlock(&state, &session).await;
+    let account = paper(&state, &session).await;
+    quote(&state, "EURUSD", 1.1000, 1.1002);
+    let auto = agent(&state, &session, &unlock, &account, "auto", json!({})).await;
+
+    let mut body = order(&account, 0.1);
+    body["idempotencyKey"] = json!("same-key");
+    let first = tool(&state, &auto, "order_execute", body.clone()).await;
+    assert!(!failed(&first), "{first}");
+    let mut different = body;
+    different["lots"] = json!(0.2);
+    let reused = tool(&state, &auto, "order_execute", different).await;
+    assert!(
+        failed(&reused),
+        "a different request under the same key must be refused: {reused}"
+    );
+    assert!(reason(&reused).contains("idempotency"), "{reused}");
+    assert_eq!(positions(&state, &session, &account).await.len(), 1);
+
+    // A draft that already executed still answers accepted if its ledger row
+    // was lost between the placement and the reply.
+    let draft = tool(&state, &auto, "order_propose", order(&account, 0.1)).await;
+    let draft: Value = serde_json::from_str(&reason(&draft)).expect("draft json");
+    let args = json!({
+        "id": draft["id"].as_str().expect("draft id"),
+        "idempotencyKey": "confirm-recover"
+    });
+    let first_confirm = tool(&state, &auto, "order_confirm", args.clone()).await;
+    assert!(!failed(&first_confirm), "{first_confirm}");
+    let first_confirm: Value = serde_json::from_str(&reason(&first_confirm)).expect("accepted");
+    sqlx::query("DELETE FROM agent_acceptances WHERE idempotency_key = 'confirm-recover'")
+        .execute(&state.pool)
+        .await
+        .expect("drop ledger row");
+    let recovered = tool(&state, &auto, "order_confirm", args).await;
+    assert!(!failed(&recovered), "{recovered}");
+    let recovered: Value = serde_json::from_str(&reason(&recovered)).expect("recovered");
+    assert_eq!(recovered, first_confirm);
+    assert_eq!(positions(&state, &session, &account).await.len(), 2);
 }
