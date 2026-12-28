@@ -1293,6 +1293,12 @@ async fn quota_refusal_names_reset_and_stop_all_stops_agents_scripts_and_keys() 
     .execute(&state.pool)
     .await
     .expect("armed script");
+    sqlx::query(
+        "UPDATE agent_modes SET ui_money = 1 WHERE token_id IN (SELECT id FROM api_tokens)",
+    )
+    .execute(&state.pool)
+    .await
+    .expect("ui money on");
     let keys_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_acceptances")
         .fetch_one(&state.pool)
         .await
@@ -1376,4 +1382,21 @@ async fn accepted_key_reuse_is_refused_and_confirm_recovers_after_ledger_loss() 
     let recovered: Value = serde_json::from_str(&reason(&recovered)).expect("recovered");
     assert_eq!(recovered, first_confirm);
     assert_eq!(positions(&state, &session, &account).await.len(), 2);
+}
+
+#[tokio::test]
+async fn stop_all_agents_needs_a_password_session_not_an_open_network_client() {
+    let state = state().await.with_open_nets("127.0.0.1/32");
+    let response = call(
+        &state,
+        support::anonymous_request(Method::POST, "/api/trading/agents/stop-all"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let payload = body(response).await;
+    assert_eq!(
+        payload["error"]["code"],
+        json!("session_required"),
+        "{payload}"
+    );
 }
