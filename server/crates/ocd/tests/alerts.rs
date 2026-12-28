@@ -572,6 +572,7 @@ async fn preview_matches_a_hand_count_and_does_not_fire_alerts() {
         "{payload}"
     );
     assert_eq!(payload["bars"], json!(6), "{payload}");
+    assert_eq!(payload["basis"], json!("m1_close"), "{payload}");
     let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM alert_events")
         .fetch_one(&state.pool)
         .await

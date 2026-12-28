@@ -110,3 +110,23 @@ fn a_fired_drawing_is_remembered_for_the_cooldown() {
         1
     );
 }
+
+#[test]
+fn channel_bounds_use_the_rendered_vertical_offset() {
+    let channel = serde_json::from_value::<DrawingLine>(serde_json::json!({
+        "id": "off",
+        "type": "channel",
+        "price": 1.0,
+        "price2": 2.0,
+        "time": 1_000,
+        "time2": 3_000,
+        "time3": 2_000,
+        "price3": 1.4,
+        "alertEnabled": true,
+        "alertCondition": "leave"
+    }))
+    .expect("channel");
+    let (low, high) = oc_core::alerts::geometry_bounds(&channel, 2_000.0).expect("bounds");
+    assert!((low - 1.5).abs() < 1e-12, "low {low}");
+    assert!((high - 1.9).abs() < 1e-12, "high {high}");
+}

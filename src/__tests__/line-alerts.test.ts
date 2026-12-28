@@ -114,3 +114,33 @@ describe("geometry alerts", () => {
     expect(detectEvents([channel], 1.35, 1.25, 2_000, new Map())).toEqual([]);
   });
 });
+
+describe("channel geometry parity", () => {
+  it("uses the rendered vertical offset when time3 differs from time", () => {
+    const channel = drawing({
+      id: "off",
+      type: "channel",
+      price: 1,
+      price2: 2,
+      time: 1_000,
+      time2: 3_000,
+      time3: 2_000,
+      price3: 1.4,
+      alertEnabled: true,
+      alertCondition: "leave",
+    });
+    // At t=2000 upper=1.5, rendered lower=upper+(1.4-1)=1.9.
+    expect(detectEvents([channel], 1.6, 1.95, 2_000, new Map())[0]?.condition).toBe("leave");
+  });
+
+  it("treats cross/both the same in the browser and server", () => {
+    const line = drawing({
+      id: "c1",
+      type: "horizontal",
+      price: 1.2,
+      alertEnabled: true,
+      alertCondition: "cross",
+    } as unknown as DrawingLine);
+    expect(detectEvents([line], 1.19, 1.21, 2_000, new Map())[0]?.condition).toBe("crossUp");
+  });
+});
