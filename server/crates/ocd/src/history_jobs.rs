@@ -8,8 +8,6 @@
 //! cross the configured disk budget.
 
 use std::{
-    fs,
-    path::Path,
     sync::{Arc, Mutex},
     time::Instant,
 };
@@ -31,6 +29,8 @@ use crate::{
 };
 
 pub const DEFAULT_DISK_BUDGET: u64 = 5 * 1024 * 1024 * 1024;
+/// Finished job records kept before the oldest are pruned.
+pub const KEEP: usize = 50;
 
 /// `OCD_HISTORY_BUDGET_BYTES`, default 5 GiB.
 pub fn budget_from_env() -> u64 {
@@ -220,6 +220,18 @@ impl Service {
         };
         let view = job.view();
         inner.jobs.push(job);
+        let finished: Vec<usize> = inner
+            .jobs
+            .iter()
+            .enumerate()
+            .filter(|(_, job)| job.state.finished())
+            .map(|(index, _)| index)
+            .collect();
+        if finished.len() > KEEP {
+            for index in finished.iter().take(finished.len() - KEEP).rev() {
+                inner.jobs.remove(*index);
+            }
+        }
         Ok(view)
     }
 
@@ -309,7 +321,13 @@ impl Service {
                 job.pause_requested = false;
                 Ok(Some(job.view()))
             }
-            State::Queued | State::Running => Ok(Some(job.view())),
+            State::Running => {
+                // Pause + resume before the current day finishes is not a stop:
+                // clear the pending pause so the running worker carries on.
+                job.pause_requested = false;
+                Ok(Some(job.view()))
+            }
+            State::Queued => Ok(Some(job.view())),
             _ => Err(Self::conflict("only a paused job can be resumed")),
         }
     }
@@ -440,25 +458,6 @@ impl Service {
     }
 }
 
-fn dir_bytes(path: &Path) -> u64 {
-    let Ok(entries) = fs::read_dir(path) else {
-        return 0;
-    };
-    let mut total = 0;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(metadata) = fs::metadata(&path) else {
-            continue;
-        };
-        if metadata.is_dir() {
-            total += dir_bytes(&path);
-        } else {
-            total += metadata.len();
-        }
-    }
-    total
-}
-
 /// Spawn the worker for one created/started job. The service's slot mutex
 /// serialises it against every other job worker.
 pub fn spawn_job(state: AppState, id: String) {
@@ -514,20 +513,6 @@ async fn run_job(state: AppState, id: String) {
                 return;
             }
         };
-        let used = dir_bytes(store.root());
-        if used.saturating_add(plan.bytes) > service.budget() {
-            service.fail(
-                &id,
-                State::Stopped,
-                format!(
-                    "disk budget exceeded: {} bytes used + {} bytes planned for {day} > {} byte budget",
-                    used,
-                    plan.bytes,
-                    service.budget()
-                ),
-            );
-            return;
-        }
         if let Some(last) = last_fetch {
             let interval = source.request_interval();
             let next = last + interval;
@@ -542,6 +527,7 @@ async fn run_job(state: AppState, id: String) {
             &request.symbol,
             day,
             crate::now_seconds(),
+            Some((service.budget(), plan.bytes)),
         )
         .await;
         match result {
@@ -549,6 +535,10 @@ async fn run_job(state: AppState, id: String) {
                 if !service.finish_day(&id, day, imported) {
                     return;
                 }
+            }
+            Err(error) if error.starts_with("disk budget exceeded") => {
+                service.fail(&id, State::Stopped, error);
+                return;
             }
             Err(error) => {
                 service.fail(&id, State::Failed, error);

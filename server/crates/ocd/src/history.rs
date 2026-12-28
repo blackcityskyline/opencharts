@@ -263,6 +263,36 @@ impl HistoryStore {
         bars: &[Bar],
         kind: DatasetKind,
     ) -> Result<WrittenBatch, String> {
+        self.write_batch_inner(symbol, year, batch, bars, kind, None)
+            .await
+    }
+
+    /// Same write under the same 65.2 root lock, refusing before writing when
+    /// the planned/conservative bytes would cross `budget`. The check and the
+    /// write share one lock, so a concurrent importer cannot slip in between.
+    pub async fn write_batch_with_budget(
+        &self,
+        symbol: &str,
+        year: i32,
+        batch: &NewBatch<'_>,
+        bars: &[Bar],
+        kind: DatasetKind,
+        budget: u64,
+        planned: u64,
+    ) -> Result<WrittenBatch, String> {
+        self.write_batch_inner(symbol, year, batch, bars, kind, Some((budget, planned)))
+            .await
+    }
+
+    async fn write_batch_inner(
+        &self,
+        symbol: &str,
+        year: i32,
+        batch: &NewBatch<'_>,
+        bars: &[Bar],
+        kind: DatasetKind,
+        budget: Option<(u64, u64)>,
+    ) -> Result<WrittenBatch, String> {
         validate_batch(symbol, year, batch, bars)?;
         let lock = self.lock_writes().await?;
         let path = self.file_path(symbol, year);
@@ -285,6 +315,17 @@ impl HistoryStore {
                 dataset_hash: hash,
                 bars: bars.len(),
             });
+        }
+        if let Some((budget, planned)) = budget {
+            let used = root_bytes(&self.root);
+            // A plan may understate what SQLite actually writes; keep a
+            // conservative floor for the file page overhead and per-bar row.
+            let estimate = planned.max(bars.len() as u64 * 256 + 32_768);
+            if used.saturating_add(estimate) > budget {
+                return Err(format!(
+                    "disk budget exceeded: {used} bytes used + {estimate} bytes needed > {budget} byte budget"
+                ));
+            }
         }
         let existed = path.is_file();
         // A new file is built under `.partial` and renamed only after commit:
@@ -1141,6 +1182,25 @@ fn sibling_with_suffix(path: &Path, suffix: &str) -> PathBuf {
         .unwrap_or_default();
     name.push(suffix);
     path.with_file_name(name)
+}
+
+fn root_bytes(path: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        if meta.is_dir() {
+            total += root_bytes(&path);
+        } else {
+            total += meta.len();
+        }
+    }
+    total
 }
 
 fn remove_with_sidecars(path: &Path) -> Result<(), String> {

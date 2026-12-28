@@ -260,6 +260,16 @@ pub(crate) fn scope_allows(token: &TokenRow, scope: &str) -> bool {
     token.scopes.iter().any(|held| held == scope)
 }
 
+/// 65.3a: history jobs are readable with read and usable with journal; the
+/// handler itself requires journal for write actions and spend for paid pulls.
+fn tool_allowed(token: &TokenRow, capability: &Capability) -> bool {
+    if capability.name == "history_jobs" {
+        scope_allows(token, "read") || scope_allows(token, "journal")
+    } else {
+        scope_allows(token, capability.scope)
+    }
+}
+
 /// One capability as `tools/list` shows it, annotations derived from `effect`
 /// and `idempotent` (docs/ROADMAP.md → 51.1).
 fn listed(capability: &Capability) -> Value {
@@ -298,7 +308,7 @@ async fn tools_list(state: &AppState, token: &TokenRow) -> Result<Value, Value> 
     let auto = modes.iter().any(|mode| mode == "auto");
     let listed = capabilities::all()
         .iter()
-        .filter(|capability| scope_allows(token, capability.scope))
+        .filter(|capability| tool_allowed(token, capability))
         .filter(|capability| match capability.name {
             "order_propose" | "order_cancel_draft" => any,
             "order_confirm" => auto,
@@ -327,7 +337,7 @@ pub(crate) async fn capabilities_summary(
     let visible = crate::agents::visible_accounts(state, token).await?;
     let tools: Vec<&str> = capabilities::all()
         .iter()
-        .filter(|capability| scope_allows(token, capability.scope))
+        .filter(|capability| tool_allowed(token, capability))
         .filter(|capability| match capability.name {
             "order_propose" | "order_cancel_draft" => any,
             "order_confirm" | "order_execute" => auto,
@@ -364,6 +374,7 @@ pub(crate) async fn capabilities_summary(
             "journal": scope_allows(token, "journal"),
             "trade": scope_allows(token, "trade"),
             "ui": scope_allows(token, "ui"),
+            "spend": scope_allows(token, "spend"),
             "executeOrders": auto,
         },
         "tools": tools,
@@ -384,7 +395,7 @@ async fn call_tool(state: &AppState, token: &TokenRow, params: &Value) -> Result
     let Some(tool) = capabilities::find(name) else {
         return Err(rpc_error(-32602, format!("unknown tool {name:?}")));
     };
-    if !scope_allows(token, tool.scope) {
+    if !tool_allowed(token, &tool) {
         return Err(json!({
             "code": -32001,
             "message": format!("the token does not carry the {:?} scope", tool.scope),

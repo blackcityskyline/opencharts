@@ -268,7 +268,8 @@ pub async fn import(
             continue;
         }
         limiter.wait().await;
-        let Some(imported) = write_day(store, source, &options.symbol, day, imported_at).await?
+        let Some(imported) =
+            write_day(store, source, &options.symbol, day, imported_at, None).await?
         else {
             summary.days_skipped += 1;
             continue;
@@ -314,6 +315,7 @@ pub(crate) async fn write_day(
     symbol: &str,
     day: NaiveDate,
     imported_at: i64,
+    budget: Option<(u64, u64)>,
 ) -> Result<Option<ImportedDay>, String> {
     let download = source.fetch_day(symbol, day).await?;
     if download.bars.is_empty() {
@@ -321,22 +323,35 @@ pub(crate) async fn write_day(
     }
     let symbol_in_source = source.symbol_in_source(symbol);
     let batch_id = format!("{}:{}:{}", source.kind(), symbol, day.format("%Y-%m-%d"));
-    let written = store
-        .write_batch(
-            symbol,
-            day.year(),
-            &NewBatch {
-                source: source.kind(),
-                venue: source.venue(),
-                symbol_in_source: &symbol_in_source,
-                price_side: source.price_side(),
-                tf: source.timeframe(),
-                batch_id: &batch_id,
-                imported_at,
-            },
-            &download.bars,
-        )
-        .await?;
+    let batch = NewBatch {
+        source: source.kind(),
+        venue: source.venue(),
+        symbol_in_source: &symbol_in_source,
+        price_side: source.price_side(),
+        tf: source.timeframe(),
+        batch_id: &batch_id,
+        imported_at,
+    };
+    let written = match budget {
+        Some((budget, planned)) => {
+            store
+                .write_batch_with_budget(
+                    symbol,
+                    day.year(),
+                    &batch,
+                    &download.bars,
+                    oc_core::history::DatasetKind::LiveExtendable,
+                    budget,
+                    planned,
+                )
+                .await?
+        }
+        None => {
+            store
+                .write_batch(symbol, day.year(), &batch, &download.bars)
+                .await?
+        }
+    };
     let bars = download.bars.len() as u64;
     append_log(
         store.root(),

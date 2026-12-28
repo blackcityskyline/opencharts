@@ -183,9 +183,11 @@ yet, so it uses the `fixture` source (tests register a fake source through
   Cancellation stops before the next day.
 - Data is written one immutable day batch at a time through
   `history_import::write_day`, so the 65.2 root write lock and manifest stay
-  single-sourced. Before each day the job checks
-  `OCD_HISTORY_BUDGET_BYTES` (default 5 GiB) and stops (`stopped`) before
-  writing a day whose estimated bytes would cross the budget.
+  single-sourced. The budget check (`OCD_HISTORY_BUDGET_BYTES`, default 5 GiB)
+  runs under the same 65.2 root write lock as the batch write, using the
+  day's plan and a conservative SQLite page/row floor, so a concurrent writer
+  cannot slip between the check and the write; a day that would cross the
+  budget stops the job (`stopped`) without writing it.
 - A paid source (`HistorySource::costs_money`) additionally requires the `spend`
   token scope; no token has it by default. A journal token can still dry-run,
   so an MCP agent can estimate but cannot start a paid pull. The MCP tool
