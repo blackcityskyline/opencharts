@@ -33,7 +33,7 @@ async fn fake(
     )
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn history_jobs_commands_call_the_rest_routes() {
     let seen = Seen::default();
     let app = Router::new().fallback(fake).with_state(seen.clone());
