@@ -15,7 +15,7 @@ use std::{
 use axum::http::{Method, StatusCode};
 use chrono::NaiveDate;
 use ocd::{
-    history::{HistoryStore, NewBatch},
+    history::HistoryStore,
     history_import::{DayDownload, DayPlan, HistorySource, SourceFuture},
     AppState,
 };
@@ -267,7 +267,7 @@ async fn batch_count(root: &PathBuf) -> i64 {
 #[tokio::test]
 async fn one_job_runs_at_a_time() {
     let root = temp("serial");
-    let source = FakeSource::new("fake_serial");
+    let source = FakeSource::new("fake_serial").hold_day("2024-01-01");
     let started = source.started.clone();
     let gate = source.gate.clone();
     let max_active = source.max_active.clone();
@@ -515,6 +515,7 @@ async fn mcp_can_estimate_a_paid_pull_but_not_create_it() {
     let mcp = |name: &str, args: Value| {
         let token = token.clone();
         let state = state.clone();
+        let name = name.to_owned();
         async move {
             let payload = json!({
                 "jsonrpc": "2.0", "id": 1, "method": "tools/call",
