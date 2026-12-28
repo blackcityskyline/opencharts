@@ -429,6 +429,7 @@ fn args_for(name: &str, ids: &Ids) -> Value {
         "journal_get" => json!({ "id": "t-1" }),
         "attachment_get" => json!({ "id": "a-1" }),
         "links_get" => json!({ "from": "trade:t-1" }),
+        "capabilities" => json!({}),
         "calendar_events" => json!({ "from": FROM, "to": FROM + 86_400 }),
         "alerts_create" => json!({
             "symbol": "EURUSD",
@@ -524,6 +525,10 @@ fn prompt_args(name: &str, ids: &Ids) -> Value {
             "to": "2026-03-24"
         }),
         "build_indicator" => json!({ "idea": "session VWAP" }),
+        "write_indicator" => json!({ "idea": "session VWAP", "symbol": "EURUSD" }),
+        "fix_script" => json!({ "error": "line 1: reference error" }),
+        "explain_script" => json!({ "source": "indicator({ bar(c) {} });" }),
+        "build_backtest" => json!({ "idea": "ema cross", "symbol": "EURUSD" }),
         "lab_report" => json!({ "lab_id": ids.lab }),
         other => panic!("no scripted arguments for prompt {other}"),
     }
@@ -774,7 +779,7 @@ async fn every_capability_resource_and_prompt_answers_over_the_real_transport() 
         .iter()
         .filter_map(|prompt| prompt["name"].as_str().map(str::to_owned))
         .collect();
-    assert_eq!(prompts.len(), 6, "{listed}");
+    assert_eq!(prompts.len(), 10, "{listed}");
     let expected: Vec<String> = mcp_prompts::all()
         .iter()
         .map(|prompt| prompt.name.to_owned())

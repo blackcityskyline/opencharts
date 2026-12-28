@@ -104,12 +104,12 @@ pub(crate) struct TokenRow {
     /// 52.6: the cap on this token's active lab accounts.
     pub(crate) max_lab_accounts: i64,
     /// 51.5: the agent description and its limits.
-    kind: String,
+    pub(crate) kind: String,
     pub(crate) allowed_accounts: Vec<String>,
     pub(crate) rate_limit_per_minute: i64,
     pub(crate) daily_quota: i64,
-    calls_day: Option<String>,
-    calls_today: i64,
+    pub(crate) calls_day: Option<String>,
+    pub(crate) calls_today: i64,
     /// 69.3: the user who minted (and owns) this token.
     pub(crate) user_id: Option<i64>,
 }

@@ -396,7 +396,7 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
     // 52.6 added seven lab tools, 51.4 three statistics tools, 56.11 five
     // backtest tools, 73.1 seven script tools, 56.5b script_check, 73.15
     // links_get; this token carries `read` and `journal`.
-    assert_eq!(tools.len(), 37, "{listed}");
+    assert_eq!(tools.len(), 38, "{listed}");
     for tool in tools {
         assert!(tool["inputSchema"].is_object(), "{tool}");
         // 51.1: no `outputSchema` in `tools/list` — replies are content blocks,
@@ -474,7 +474,7 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
     // 56.11 added four read tools beside `backtest_run`; 73.1 added
     // `script_list` and `script_get`; 73.6 added `script_test`; 73.15 added
     // `links_get`.
-    assert_eq!(read_names.len(), 17, "{read_list}");
+    assert_eq!(read_names.len(), 18, "{read_list}");
     assert_eq!(read_names[1], "stats_describe");
     assert!(!read_names.contains(&"journal_get"));
     assert!(!read_names.contains(&"alerts_create"));
@@ -490,7 +490,7 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
         .iter()
         .filter_map(|tool| tool["name"].as_str())
         .collect();
-    assert_eq!(trade_names.len(), 40, "{trade_list}");
+    assert_eq!(trade_names.len(), 41, "{trade_list}");
     // 51.6: the order tools wait for a mode row on some account.
     assert!(!trade_names.contains(&"order_propose"));
     assert!(trade_names.contains(&"lab_create") && trade_names.contains(&"lab_finish"));
@@ -1035,10 +1035,13 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
             .collect()
     };
     let full_prompts = names(&prompts);
-    assert_eq!(full_prompts.len(), 6, "{prompts}");
+    assert_eq!(full_prompts.len(), 10, "{prompts}");
     assert!(full_prompts.contains(&"review_trade".to_owned()));
     let read_prompts = names(&mcp(&state, &read, rpc(31, "prompts/list", json!({}))).await);
-    assert_eq!(read_prompts, vec!["session_stats", "build_indicator"]);
+    assert_eq!(
+        read_prompts,
+        vec!["session_stats", "build_indicator", "explain_script"]
+    );
 
     let reviewed = mcp(
         &state,

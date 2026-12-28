@@ -230,5 +230,160 @@ pub fn all() -> Vec<Prompt> {
                 ))
             },
         },
+        Prompt {
+            name: "write_indicator",
+            title: "Write an indicator",
+            description: "Write, test and request an indicator script using the SDK playbook.",
+            scope: "journal",
+            arguments: &[
+                Arg {
+                    name: "idea",
+                    description: "The indicator idea in plain words",
+                    required: true,
+                },
+                Arg {
+                    name: "symbol",
+                    description: "Archive symbol for the test, default EURUSD",
+                    required: false,
+                },
+            ],
+            build: |args| {
+                let idea = required(args, "idea")?;
+                let symbol = optional(args, "symbol");
+                let symbol = if symbol.is_empty() {
+                    "EURUSD".to_owned()
+                } else {
+                    symbol
+                };
+                Ok(format!(
+                    "Write an indicator script for this idea: {idea}.\n\n\
+                     1. Call capabilities, then read ocd://docs/indicator-sdk; use only the \
+                     documented SDK v1 functions and the script tools the token may call.\n\
+                     2. Call script_test on {symbol} over a small archive range; fix compile \
+                     or runtime errors before saving.\n\
+                     3. Call script_save_draft for the new script (or a new draft version with \
+                     the parent you read), never expect it to apply itself.\n\
+                     4. Call script_apply with the draft version when asked; the owner confirms \
+                     the diff in the terminal."
+                ))
+            },
+        },
+        Prompt {
+            name: "fix_script",
+            title: "Fix a script from its error",
+            description: "Diagnose a script error with the tools and request a corrected version.",
+            scope: "journal",
+            arguments: &[
+                Arg {
+                    name: "error",
+                    description: "The compiler or runtime error text",
+                    required: true,
+                },
+                Arg {
+                    name: "script_id",
+                    description: "Existing script id, when the source is stored",
+                    required: false,
+                },
+            ],
+            build: |args| {
+                let error = required(args, "error")?;
+                let script_id = optional(args, "script_id");
+                let target = if script_id.is_empty() {
+                    "the script source".to_owned()
+                } else {
+                    format!("script {script_id}")
+                };
+                Ok(format!(
+                    "Fix {target} from this error: {error}\n\n\
+                     1. Read ocd://docs/indicator-sdk, especially Common errors and fixes.\n\
+                     2. If the id is given, call script_get; otherwise use the source the \
+                     caller supplied. Call script_check on the current source and script_test \
+                     over archive candles with script_test.\n\
+                     3. Save the smallest correction with script_save_draft naming the current \
+                     parent version; keep the previous version untouched.\n\
+                     4. Explain the cause in one sentence and ask for script_apply; never claim \
+                     the chart runs the draft until the owner confirms."
+                ))
+            },
+        },
+        Prompt {
+            name: "explain_script",
+            title: "Explain a script",
+            description: "Explain what a stored or pasted indicator script does.",
+            scope: "read",
+            arguments: &[
+                Arg {
+                    name: "script_id",
+                    description: "Stored script id",
+                    required: false,
+                },
+                Arg {
+                    name: "source",
+                    description: "Inline source when no id is given",
+                    required: false,
+                },
+            ],
+            build: |args| {
+                let script_id = optional(args, "script_id");
+                let source = optional(args, "source");
+                let target = if !script_id.is_empty() {
+                    format!("stored script {script_id} via script_get")
+                } else if !source.is_empty() {
+                    "the inline source".to_owned()
+                } else {
+                    return Err(json!({
+                        "code": -32602,
+                        "message": "give `arguments.script_id` or `arguments.source`",
+                    }));
+                };
+                Ok(format!(
+                    "Explain {target}.\n\n\
+                     1. Read ocd://docs/indicator-sdk for the SDK v1 execution model.\n\
+                     2. Inspect the source with script_get when an id was given; call \
+                     script_check and a short script_test when you need to confirm behavior.\n\n\
+                     Describe inputs, plots, alerts and drawings, the per-bar state, and any \
+                     repainting or look-ahead risk. Quote the relevant lines; do not run or \
+                     change anything that is not read-only."
+                ))
+            },
+        },
+        Prompt {
+            name: "build_backtest",
+            title: "Build a backtest",
+            description: "Turn an idea into a recorded backtest job and read its report.",
+            scope: "journal",
+            arguments: &[
+                Arg {
+                    name: "idea",
+                    description: "The strategy idea or configuration in plain words",
+                    required: true,
+                },
+                Arg {
+                    name: "symbol",
+                    description: "Archive symbol, default EURUSD",
+                    required: false,
+                },
+            ],
+            build: |args| {
+                let idea = required(args, "idea")?;
+                let symbol = optional(args, "symbol");
+                let symbol = if symbol.is_empty() {
+                    "EURUSD".to_owned()
+                } else {
+                    symbol
+                };
+                Ok(format!(
+                    "Build a backtest for this idea: {idea}.\n\n\
+                     1. Call capabilities to see whether this token may run backtests and \
+                     which accounts/limits are visible.\n\
+                     2. Compose a backtest_run with symbol {symbol}, the strategy source and \
+                     the config (steps, spec, account, costs, history if requested).\n\
+                     3. Poll backtest_status until it finishes, then call backtest_report for \
+                     the run id; use experiments_compare for a variant.\n\n\
+                     Report the dataset/source, net, drawdown, trade count and the main \
+                     weakness; never present a backtest as a live fill."
+                ))
+            },
+        },
     ]
 }

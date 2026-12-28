@@ -25,16 +25,14 @@ indicator({
   alerts: { cross: { title: "EMA cross" } },
 
   setup(c) {                                  // once per full run
-    return {
-      fast: c.ta.ema(c.close, c.inputs.fast),
-      slow: c.ta.ema(c.close, c.inputs.slow),
-    };
+    const fast = c.ta.ema(c.close, c.inputs.fast);
+    const slow = c.ta.ema(c.close, c.inputs.slow);
+    return { fast, slow, up: c.ta.crossover(fast, slow) };  // a Series of 0/1
   },
   bar(c, s) {                                 // once per bar, oldest → newest
     c.plot("fast", s.fast.at(0));
     c.plot("slow", s.slow.at(0));
-    const up = c.ta.crossover(s.fast, s.slow);   // a Series of 0/1
-    if (up.at(0) === 1) {
+    if (s.up.at(0) === 1) {
       c.mark({ shape: "arrowUp", position: "belowBar", color: c.inputs.up });
       c.alert("cross", "Fast EMA crossed above slow EMA");
     }
@@ -222,3 +220,117 @@ a diff; the owner confirms it in the terminal (`GET /api/scripts/apply-requests`
 `POST /api/scripts/apply-requests/{id}/confirm`), and only then does the chart
 run the new version. A token cannot apply a version, delete a script or
 version, or read another user's script.
+
+## Common errors and fixes
+
+| error | why it happens | fix |
+|---|---|---|
+| `undeclared plot` or `undeclared alert` | `c.plot("x", …)` / `c.alert("x")` names a key missing from the declaration | add `x` under `plots` or `alerts` at the top of the indicator |
+| `c.ta.*` fails before the first bar | an indicator was created inside `bar` instead of `setup` | create every `c.ta.*`, `c.derive` and `c.request` in `setup`, read it in `bar` |
+| `not available in the sandbox` | the script touched `window`, `document`, `fetch`, timers or another page global | use only the SDK context `c`; scripts are pure and never do I/O |
+| `NaN` gaps in a plot | a lookback was shorter than the requested length, or a division by zero happened | guard with `Number.isNaN(x)` or write a neutral value; plots skip `NaN` |
+| `limit` error at a bar | too many drawings/log lines, or the run exceeded the time/memory budget | keep the per-bar work linear and bounded; respect the listed limits |
+| `compile` error with line/column | the source is not valid JavaScript or declares no `indicator({...})` | fix the line named in the error, keep `indicator(...)` as the only top level call |
+
+## Worked examples
+
+Each example is a complete script; `script_test` runs it in the sandbox over archive candles.
+
+### 1. EMA line
+
+```js
+indicator({
+  id: "examples.ema",
+  name: "EMA line",
+  overlay: true,
+  inputs: { length: input.int(2, { min: 1, max: 50, label: "Length" }) },
+  plots: { ema: { title: "EMA", kind: "line", color: "#0ecb81", width: 2 } },
+  setup(c) { return { ema: c.ta.ema(c.close, c.inputs.length) }; },
+  bar(c, s) { c.plot("ema", s.ema.at(0)); },
+});
+```
+
+### 2. Fast and slow averages
+
+```js
+indicator({
+  id: "examples.cross",
+  name: "Fast and slow averages",
+  overlay: true,
+  plots: {
+    fast: { title: "Fast", kind: "line", color: "#f0b90b" },
+    slow: { title: "Slow", kind: "line", color: "#2962ff" },
+  },
+  alerts: { cross: { title: "Average cross" } },
+  setup(c) {
+    const fast = c.ta.sma(c.close, 2);
+    const slow = c.ta.sma(c.close, 3);
+    return { fast, slow, up: c.ta.crossover(fast, slow) };
+  },
+  bar(c, s) {
+    c.plot("fast", s.fast.at(0));
+    c.plot("slow", s.slow.at(0));
+    if (s.up.at(0) === 1) {
+      c.alert("cross", "Fast crossed above slow");
+    }
+  },
+});
+```
+
+### 3. High/low envelope
+
+```js
+indicator({
+  id: "examples.envelope",
+  name: "High/low envelope",
+  overlay: true,
+  plots: {
+    high: { title: "High", kind: "line", color: "#0ecb81" },
+    low: { title: "Low", kind: "line", color: "#f6465d" },
+  },
+  setup(c) {
+    return {
+      high: c.ta.highest(c.high, 2),
+      low: c.ta.lowest(c.low, 2),
+    };
+  },
+  bar(c, s) {
+    c.plot("high", s.high.at(0));
+    c.plot("low", s.low.at(0));
+  },
+});
+```
+
+### 4. Volatility band
+
+```js
+indicator({
+  id: "examples.band",
+  name: "Volatility band",
+  overlay: true,
+  plots: { sigma: { title: "StdDev", kind: "line", color: "#9c27b0" } },
+  setup(c) { return { sigma: c.ta.stdev(c.close, 2) }; },
+  bar(c, s) { c.plot("sigma", s.sigma.at(0)); },
+});
+```
+
+### 5. Coloured bars and a level
+
+```js
+indicator({
+  id: "examples.level",
+  name: "Coloured bars and a level",
+  overlay: true,
+  plots: { close: { title: "Close", kind: "line", color: "#2196f3" } },
+  setup(c) { return { seen: c.var(0) }; },
+  bar(c, s) {
+    c.plot("close", c.close.at(0));
+    if (s.seen.value === 0) {
+      c.hline(1.1, { title: "Reference", color: "#9e9e9e", lineStyle: "dashed" });
+      s.seen.value = 1;
+    }
+    c.bg(c.close.at(0) >= c.open.at(0) ? "#0ecb8120" : "#f6465d20");
+    c.mark({ shape: "circle", position: "aboveBar", color: "#2196f3", text: "bar" });
+  },
+});
+```

@@ -38,7 +38,7 @@ use crate::{
     auth::ApiError,
     calendar,
     capabilities::{self, Capability, Effect},
-    journal_api, market, stats, AppState,
+    journal_api, market, now_seconds, stats, AppState,
 };
 
 use oc_core::mcp::audit_detail;
@@ -310,6 +310,73 @@ async fn tools_list(state: &AppState, token: &TokenRow) -> Result<Value, Value> 
     Ok(json!({ "tools": listed }))
 }
 
+/// 64.2: what this token may do in its current mode, limits and next reset.
+pub(crate) async fn capabilities_summary(
+    state: &AppState,
+    token: &TokenRow,
+) -> Result<Value, ApiError> {
+    let modes: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT account_id, mode, ui_money FROM agent_modes WHERE token_id = ? ORDER BY account_id",
+    )
+    .bind(&token.id)
+    .fetch_all(state.reader())
+    .await
+    .map_err(ApiError::internal)?;
+    let any = modes.iter().any(|(_, mode, _)| mode != "none");
+    let auto = modes.iter().any(|(_, mode, _)| mode == "auto");
+    let visible = crate::agents::visible_accounts(state, token).await?;
+    let tools: Vec<&str> = capabilities::all()
+        .iter()
+        .filter(|capability| scope_allows(token, capability.scope))
+        .filter(|capability| match capability.name {
+            "order_propose" | "order_cancel_draft" => any,
+            "order_confirm" | "order_execute" => auto,
+            _ => true,
+        })
+        .map(|capability| capability.name)
+        .collect();
+    let now = now_seconds();
+    let today = crate::agents::utc_day(now);
+    let calls_today = if token.calls_day.as_deref() == Some(today.as_str()) {
+        token.calls_today
+    } else {
+        0
+    };
+    let remaining = if token.daily_quota > 0 {
+        Some((token.daily_quota - calls_today).max(0))
+    } else {
+        None
+    };
+    let resets_at = now - now.rem_euclid(86_400) + 86_400;
+    Ok(json!({
+        "label": token.label,
+        "kind": token.kind,
+        "scopes": token.scopes,
+        "allowedAccounts": token.allowed_accounts,
+        "visibleAccounts": visible.accounts,
+        "modes": modes.into_iter().map(|(account_id, mode, ui_money)| json!({
+            "accountId": account_id,
+            "mode": mode,
+            "uiMoney": ui_money != 0,
+        })).collect::<Vec<_>>(),
+        "can": {
+            "read": scope_allows(token, "read"),
+            "journal": scope_allows(token, "journal"),
+            "trade": scope_allows(token, "trade"),
+            "ui": scope_allows(token, "ui"),
+            "executeOrders": auto,
+        },
+        "tools": tools,
+        "limits": {
+            "rateLimitPerMinute": token.rate_limit_per_minute,
+            "dailyQuota": token.daily_quota,
+            "callsToday": calls_today,
+            "remainingToday": remaining,
+            "resetsAt": resets_at,
+        },
+    }))
+}
+
 async fn call_tool(state: &AppState, token: &TokenRow, params: &Value) -> Result<Value, Value> {
     let Some(name) = params.get("name").and_then(Value::as_str) else {
         return Err(rpc_error(-32602, "`params.name` is required".to_owned()));
@@ -441,6 +508,7 @@ async fn execute(
     let reply = match name {
         "stats_query" => stats_query(state, token, args).await?,
         "stats_describe" => Reply::Data(crate::stats_registry::describe(state, token).await?),
+        "capabilities" => Reply::Data(capabilities_summary(state, token).await?),
         "metric_define" => {
             Reply::Data(crate::stats_registry::metric_define(state, token.user_id, args).await?)
         }
@@ -1985,7 +2053,7 @@ mod tests {
         let tools = capabilities::all();
         assert_eq!(
             tools.len(),
-            47,
+            48,
             "30 + five backtest + eleven script tools + links_get"
         );
         for tool in &tools {

@@ -110,6 +110,8 @@ mod tests {
             "from": "2026-01-01",
             "to": "2026-01-02",
             "idea": "session VWAP",
+            "error": "reference error at line 2",
+            "script_id": "s-1",
         });
         for prompt in all() {
             let text =

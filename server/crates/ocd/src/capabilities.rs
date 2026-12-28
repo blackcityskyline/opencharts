@@ -705,6 +705,19 @@ pub fn all() -> Vec<Capability> {
             input_schema: mcp::script_id_schema,
             output_schema: object_output,
         },
+        Capability {
+            name: "capabilities",
+            title: "What this agent may do",
+            summary: "The token's scopes, visible accounts, per-account trading modes, allowed tools and quota with the next reset time.",
+            scope: "read",
+            effect: Effect::ReadOnly,
+            side: Side::Server,
+            idempotent: true,
+            destructive: false,
+            max_output_bytes: mcp::CAP_BYTES,
+            input_schema: mcp::empty_schema,
+            output_schema: object_output,
+        },
     ]
 }
 
