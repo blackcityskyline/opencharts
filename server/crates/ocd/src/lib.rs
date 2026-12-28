@@ -44,6 +44,7 @@ pub mod mcp;
 pub mod mcp_prompts;
 pub mod mcp_resources;
 pub mod migration_check;
+pub mod names;
 pub mod net;
 pub mod notifier;
 pub mod oanda;

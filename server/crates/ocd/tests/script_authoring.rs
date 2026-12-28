@@ -912,7 +912,7 @@ async fn near_name_deletes_are_refused_with_the_current_difference() {
         )
         .await,
     );
-    assert!(alerts["alertId"].is_string(), "{alerts}");
+    assert!(alerts["id"].is_string(), "{alerts}");
     let group_near = tool_call(
         &state,
         &token,

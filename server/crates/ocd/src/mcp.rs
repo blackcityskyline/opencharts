@@ -528,6 +528,8 @@ async fn execute(
         "alerts_list" => alerts_list(state, token, args).await?,
         "alerts_create" => alerts_create(state, token, args).await?,
         "alerts_delete" => alerts_delete(state, token, args).await?,
+        "watchlist_delete" => watchlist_delete(state, token, args).await?,
+        "alert_group_delete" => alert_group_delete(state, token, args).await?,
         "order_propose" => {
             let (account, body) = order_body(state, token, args, false).await?;
             let policy = crate::agent_trade::policy(state, token, &account).await?;
@@ -785,6 +787,15 @@ async fn execute(
             Reply::Data(crate::scripts::request_apply_for(state, &actor, id, version).await?)
         }
         "script_delete" => {
+            let id = required(args, "id")?;
+            let name = required(args, "name")?;
+            let actor = crate::scripts::Actor::token(token)?;
+            let current = crate::scripts::current_name(state, actor.user_id, id)
+                .await?
+                .ok_or_else(|| {
+                    ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such script")
+                })?;
+            crate::names::require_exact("script", &current, name)?;
             return Err(ApiError::new(
                 StatusCode::FORBIDDEN,
                 "agent_cannot_delete",
@@ -1407,6 +1418,79 @@ async fn alerts_create(
     ))
 }
 
+/// 64.5: delete the single visible watchlist only when its current name is
+/// given exactly. The watchlist lives in `watchlist_favorites`.
+async fn watchlist_delete(
+    state: &AppState,
+    token: &TokenRow,
+    args: &Value,
+) -> Result<Reply, ApiError> {
+    const NAME: &str = "Watchlist";
+    let given = required(args, "name")?;
+    crate::names::require_exact("watchlist", NAME, given)?;
+    let user_id = drawing_owner(state, token.user_id).await?;
+    let now = now_seconds();
+    let current: Option<(String, i64, i64)> = sqlx::query_as(
+        "SELECT value, rev, updated_at FROM kv \
+         WHERE user_id = ? AND key = 'watchlist_favorites' AND deleted = 0",
+    )
+    .bind(user_id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    let Some((value, rev, updated_at)) = current else {
+        return Ok(Reply::Data(
+            json!({ "deleted": false, "name": NAME, "truncated": false }),
+        ));
+    };
+    let next = rev + 1;
+    sqlx::query(
+        "UPDATE kv SET value = '', rev = ?, updated_at = ?, deleted = 1 \
+         WHERE user_id = ? AND key = 'watchlist_favorites'",
+    )
+    .bind(next)
+    .bind(now)
+    .bind(user_id)
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    state.announce(crate::ServerEvent::Kv {
+        key: "watchlist_favorites".to_owned(),
+        rev: next,
+        user_id,
+    });
+    let _ = (value, updated_at);
+    Ok(Reply::Data(
+        json!({ "deleted": true, "name": NAME, "rev": next, "truncated": false }),
+    ))
+}
+
+/// 64.5: delete every armed alert of one symbol, only when the caller repeats
+/// the symbol's exact current name.
+async fn alert_group_delete(
+    state: &AppState,
+    token: &TokenRow,
+    args: &Value,
+) -> Result<Reply, ApiError> {
+    let symbol = required(args, "symbol")?.to_owned();
+    let given = required(args, "name")?;
+    crate::names::require_exact("alert group", &symbol, given)?;
+    let user_id = drawing_owner(state, token.user_id).await?;
+    let rows = drawings_of(state, user_id, &symbol).await?;
+    let before = rows.len();
+    let remaining: Vec<Value> = rows
+        .into_iter()
+        .filter(|row| row.get("alertEnabled") != Some(&json!(true)))
+        .collect();
+    let deleted = before - remaining.len();
+    if deleted > 0 {
+        write_drawings(state, user_id, &symbol, &remaining).await?;
+    }
+    Ok(Reply::Data(
+        json!({ "deleted": deleted, "symbol": symbol, "name": symbol, "truncated": false }),
+    ))
+}
+
 async fn alerts_delete(
     state: &AppState,
     token: &TokenRow,
@@ -1792,6 +1876,33 @@ pub(crate) fn alerts_create_schema() -> Value {
     )
 }
 
+pub(crate) fn script_delete_schema() -> Value {
+    object(
+        json!({
+            "id": { "type": "string", "description": "Script id" },
+            "name": { "type": "string", "description": "Exact current script name" }
+        }),
+        json!(["id", "name"]),
+    )
+}
+
+pub(crate) fn watchlist_delete_schema() -> Value {
+    object(
+        json!({ "name": { "type": "string", "description": "Exact current watchlist name" } }),
+        json!(["name"]),
+    )
+}
+
+pub(crate) fn alert_group_delete_schema() -> Value {
+    object(
+        json!({
+            "symbol": { "type": "string", "description": "The alert group's symbol" },
+            "name": { "type": "string", "description": "Exact current group name" }
+        }),
+        json!(["symbol", "name"]),
+    )
+}
+
 pub(crate) fn alerts_delete_schema() -> Value {
     object(
         json!({
@@ -2061,7 +2172,7 @@ mod tests {
         let tools = capabilities::all();
         assert_eq!(
             tools.len(),
-            48,
+            50,
             "30 + five backtest + eleven script tools + links_get"
         );
         for tool in &tools {

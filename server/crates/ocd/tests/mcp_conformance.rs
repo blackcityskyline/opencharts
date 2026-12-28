@@ -437,6 +437,8 @@ fn args_for(name: &str, ids: &Ids) -> Value {
             "message": "conformance above"
         }),
         "alerts_delete" => json!({ "symbol": "EURUSD", "id": ids.alert }),
+        "watchlist_delete" => json!({ "name": "Watchlist" }),
+        "alert_group_delete" => json!({ "symbol": "EURUSD", "name": "EURUSD" }),
         "order_propose" => json!({
             "accountId": ids.account,
             "symbol": "EURUSD",
@@ -510,7 +512,7 @@ fn args_for(name: &str, ids: &Ids) -> Value {
             "message": "conformance restore"
         }),
         "script_rename" => json!({ "id": ids.script, "name": "conformance renamed" }),
-        "script_delete" => json!({ "id": ids.script }),
+        "script_delete" => json!({ "id": ids.script, "name": "conformance script" }),
         other => panic!("no scripted arguments for {other}"),
     }
 }

@@ -396,7 +396,7 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
     // 52.6 added seven lab tools, 51.4 three statistics tools, 56.11 five
     // backtest tools, 73.1 seven script tools, 56.5b script_check, 73.15
     // links_get; this token carries `read` and `journal`.
-    assert_eq!(tools.len(), 38, "{listed}");
+    assert_eq!(tools.len(), 40, "{listed}");
     for tool in tools {
         assert!(tool["inputSchema"].is_object(), "{tool}");
         // 51.1: no `outputSchema` in `tools/list` — replies are content blocks,
@@ -413,6 +413,8 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
             name,
             "alerts_create"
                 | "alerts_delete"
+                | "watchlist_delete"
+                | "alert_group_delete"
                 | "lab_create"
                 | "lab_finish"
                 | "lab_clone"
@@ -433,7 +435,12 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
         assert_eq!(annotations["openWorldHint"], json!(false), "{name}");
         let destructive = matches!(
             name,
-            "alerts_delete" | "lab_finish" | "stats_saved" | "script_delete"
+            "alerts_delete"
+                | "watchlist_delete"
+                | "alert_group_delete"
+                | "lab_finish"
+                | "stats_saved"
+                | "script_delete"
         );
         assert_eq!(annotations["destructiveHint"], json!(destructive), "{name}");
         let idempotent = !matches!(
@@ -486,7 +493,7 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
         .iter()
         .filter_map(|tool| tool["name"].as_str())
         .collect();
-    assert_eq!(trade_names.len(), 41, "{trade_list}");
+    assert_eq!(trade_names.len(), 43, "{trade_list}");
     // 51.6: the order tools wait for a mode row on some account.
     assert!(!trade_names.contains(&"order_propose"));
     assert!(trade_names.contains(&"lab_create") && trade_names.contains(&"lab_finish"));

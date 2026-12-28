@@ -374,6 +374,18 @@ pub async fn import_legacy(state: &AppState) -> Result<usize, ApiError> {
     Ok(imported)
 }
 
+/// The current display name of a script, for exact-name confirmation (64.5).
+pub async fn current_name(
+    state: &AppState,
+    user_id: i64,
+    script_id: &str,
+) -> Result<Option<String>, ApiError> {
+    ensure_imported(state, user_id).await?;
+    Ok(script_row(&state.pool, user_id, script_id)
+        .await?
+        .map(|script| script.name))
+}
+
 pub async fn list_for(state: &AppState, user_id: i64) -> Result<Value, ApiError> {
     ensure_imported(state, user_id).await?;
     type ScriptListRow = (
