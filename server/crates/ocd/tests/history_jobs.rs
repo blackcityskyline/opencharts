@@ -5,7 +5,7 @@ mod support;
 
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
@@ -15,7 +15,7 @@ use std::{
 use axum::http::{Method, StatusCode};
 use chrono::NaiveDate;
 use ocd::{
-    history::HistoryStore,
+    history::{HistoryStore, NewBatch},
     history_import::{DayDownload, DayPlan, HistorySource, SourceFuture},
     AppState,
 };
@@ -68,6 +68,7 @@ struct FakeSource {
     kind: &'static str,
     paid: bool,
     plan_bytes: u64,
+    interval_ms: u64,
     block_day: Option<NaiveDate>,
     started: Arc<Notify>,
     gate: Arc<Notify>,
@@ -82,6 +83,7 @@ impl FakeSource {
             kind,
             paid: false,
             plan_bytes: 10,
+            interval_ms: 0,
             block_day: None,
             started: Arc::new(Notify::new()),
             gate: Arc::new(Notify::new()),
@@ -98,6 +100,11 @@ impl FakeSource {
 
     fn bytes(mut self, bytes: u64) -> Self {
         self.plan_bytes = bytes;
+        self
+    }
+
+    fn interval_ms(mut self, ms: u64) -> Self {
+        self.interval_ms = ms;
         self
     }
 
@@ -118,7 +125,7 @@ impl HistorySource for FakeSource {
         "mid"
     }
     fn request_interval(&self) -> std::time::Duration {
-        std::time::Duration::ZERO
+        std::time::Duration::from_millis(self.interval_ms)
     }
     fn costs_money(&self) -> bool {
         self.paid
@@ -245,6 +252,48 @@ async fn create_job(state: &AppState, session: &str, source: &str, from: &str, t
     assert_eq!(status, StatusCode::OK, "{job}");
     assert_eq!(job["state"], "pending", "{job}");
     job["id"].as_str().expect("job id").to_owned()
+}
+
+fn dir_bytes(path: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        if meta.is_dir() {
+            total += dir_bytes(&path);
+        } else {
+            total += meta.len();
+        }
+    }
+    total
+}
+
+async fn write_other_day(root: &PathBuf, day: &str) {
+    let store = HistoryStore::new(root);
+    let day = date(day);
+    let bars = bars(day);
+    store
+        .write_batch(
+            "GBPUSD",
+            2024,
+            &NewBatch {
+                source: "other",
+                venue: "other",
+                symbol_in_source: "GBPUSD",
+                price_side: "mid",
+                tf: "1m",
+                batch_id: "other-batch",
+                imported_at: 1,
+            },
+            &bars,
+        )
+        .await
+        .expect("other batch");
 }
 
 async fn batch_count(root: &PathBuf) -> i64 {
@@ -557,4 +606,152 @@ async fn mcp_can_estimate_a_paid_pull_but_not_create_it() {
         .as_str()
         .unwrap_or_default();
     assert!(error.contains("spend"), "{refused}");
+}
+
+#[tokio::test]
+async fn the_budget_check_happens_under_the_history_write_lock() {
+    let root = temp("budget-lock");
+    let source = FakeSource::new("fake_lock").bytes(10).interval_ms(400);
+    let fetched = source.fetched.clone();
+    let state = AppState::new(ocd::db::open_memory().await.expect("db"), "secret")
+        .with_history_dir(&root)
+        .with_history_source(Arc::new(source))
+        .with_history_budget(35_000);
+    let session = login(&state).await;
+    let id = create_job(&state, &session, "fake_lock", "2024-01-01", "2024-01-03").await;
+    let (status, _) = session_call(
+        &state,
+        &session,
+        Method::POST,
+        &format!("/api/history/jobs/{id}/start"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    // Wait for day 1 to finish, then let the worker enter day 2's rate sleep
+    // before another writer adds history bytes.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while fetched.lock().expect("fetched").len() < 1 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "day 1 never fetched"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    write_other_day(&root, "2024-01-01").await;
+    let stopped = wait_state(&state, &session, &id, &["stopped", "failed"]).await;
+    assert_eq!(stopped["state"], "stopped", "{stopped}");
+    assert!(
+        dir_bytes(&root) <= 35_000,
+        "history root grew past the budget: {} bytes",
+        dir_bytes(&root)
+    );
+}
+
+#[tokio::test]
+async fn a_small_estimate_cannot_write_a_database_past_the_disk_budget() {
+    let root = temp("budget-actual");
+    let source = FakeSource::new("fake_actual").bytes(10);
+    let state = AppState::new(ocd::db::open_memory().await.expect("db"), "secret")
+        .with_history_dir(&root)
+        .with_history_source(Arc::new(source))
+        .with_history_budget(1_500);
+    let session = login(&state).await;
+    let id = create_job(&state, &session, "fake_actual", "2024-01-01", "2024-01-02").await;
+    let (status, _) = session_call(
+        &state,
+        &session,
+        Method::POST,
+        &format!("/api/history/jobs/{id}/start"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let stopped = wait_state(&state, &session, &id, &["stopped", "failed"]).await;
+    assert_eq!(stopped["state"], "stopped", "{stopped}");
+    assert!(
+        dir_bytes(&root) <= 1_500,
+        "history root grew past the budget: {} bytes",
+        dir_bytes(&root)
+    );
+}
+
+#[tokio::test]
+async fn resume_before_the_paused_day_finishes_continues_to_done() {
+    let root = temp("pause-resume-race");
+    let source = FakeSource::new("fake_race").hold_day("2024-01-01");
+    let started = source.started.clone();
+    let gate = source.gate.clone();
+    let state = AppState::new(ocd::db::open_memory().await.expect("db"), "secret")
+        .with_history_dir(&root)
+        .with_history_source(Arc::new(source));
+    let session = login(&state).await;
+    let id = create_job(&state, &session, "fake_race", "2024-01-01", "2024-01-02").await;
+    let (status, _) = session_call(
+        &state,
+        &session,
+        Method::POST,
+        &format!("/api/history/jobs/{id}/start"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    timeout(Duration::from_secs(5), started.notified())
+        .await
+        .expect("day 1 started");
+    let (status, _) = session_call(
+        &state,
+        &session,
+        Method::POST,
+        &format!("/api/history/jobs/{id}/pause"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = session_call(
+        &state,
+        &session,
+        Method::POST,
+        &format!("/api/history/jobs/{id}/resume"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    gate.notify_one();
+    let done = timeout(
+        Duration::from_secs(5),
+        wait_state(&state, &session, &id, &["done"]),
+    )
+    .await
+    .expect("job stayed paused after an early resume");
+    assert_eq!(done["state"], "done", "{done}");
+}
+
+#[tokio::test]
+async fn a_journal_only_token_can_dry_run_over_mcp() {
+    let root = temp("mcp-journal");
+    let source = FakeSource::new("fake_paid_journal").paid();
+    let state = AppState::new(ocd::db::open_memory().await.expect("db"), "secret")
+        .with_history_dir(&root)
+        .with_history_source(Arc::new(source));
+    let session = login(&state).await;
+    let token = mint(&state, &session, "journal-only", r#"["journal"]"#).await;
+    let payload = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {
+            "name": "history_jobs",
+            "arguments": {
+                "action": "dry_run", "source": "fake_paid_journal",
+                "symbol": "EURUSD", "from": "2024-01-01", "to": "2024-01-02"
+            }
+        }
+    });
+    let response = support::call(
+        &state,
+        support::bearer_request(Method::POST, "/mcp", Some(payload), &token),
+    )
+    .await;
+    let reply = support::body(response).await;
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
 }
