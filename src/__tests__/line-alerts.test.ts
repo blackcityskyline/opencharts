@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import fixture from "../../server/fixtures/line-alerts.json";
 import type { DrawingLine } from "@/pages/trading/constants";
-import { detectCrossings, linePriceAt } from "@/lib/chart-plugins/drawing-tools/line-alerts";
+import {
+  detectCrossings,
+  detectEvents,
+  linePriceAt,
+} from "@/lib/chart-plugins/drawing-tools/line-alerts";
 
 /**
  * Pins the browser implementation to `server/fixtures/line-alerts.json`, which
@@ -54,5 +58,59 @@ describe("line alerts", () => {
     expect(fired.get("h1")).toBe(2_000);
     expect(detectCrossings([line], 1.19, 1.21, 2_029, fired)).toEqual([]);
     expect(detectCrossings([line], 1.19, 1.21, 2_030, fired)).toHaveLength(1);
+  });
+});
+
+describe("geometry alerts", () => {
+  it("fires cross up and cross down on a sloped line when asked", () => {
+    const line = drawing({
+      id: "slope",
+      type: "trendline",
+      price: 1,
+      price2: 2,
+      time: 1_000,
+      time2: 3_000,
+      alertEnabled: true,
+      alertCondition: "crossUp",
+    });
+    const fired = detectEvents([line], 1.49, 1.51, 2_000, new Map());
+    expect(fired.map((event) => event.condition)).toEqual(["crossUp"]);
+    expect(fired[0]!.price).toBeCloseTo(1.5);
+    // The downward crossing is not crossUp.
+    expect(detectEvents([line], 1.51, 1.49, 3_000, new Map())).toEqual([]);
+    const down = { ...line, id: "down", price: 2, price2: 1, alertCondition: "crossDown" as const };
+    expect(detectEvents([down], 1.51, 1.49, 2_000, new Map()).map((event) => event.condition)).toEqual([
+      "crossDown",
+    ]);
+  });
+
+  it("handles rectangle enter/leave and channel enter/leave", () => {
+    const rectangle = drawing({
+      id: "box",
+      type: "rectangle",
+      price: 1.2,
+      price2: 1.3,
+      time: 1_000,
+      time2: 3_000,
+      alertEnabled: true,
+      alertCondition: "enter",
+    });
+    expect(detectEvents([rectangle], 1.1, 1.25, 2_000, new Map())[0]?.condition).toBe("enter");
+    expect(detectEvents([rectangle], 1.25, 1.1, 2_000, new Map())).toEqual([]);
+
+    const channel = drawing({
+      id: "band",
+      type: "channel",
+      price: 1.3,
+      price2: 1.3,
+      time: 1_000,
+      time2: 3_000,
+      time3: 1_000,
+      price3: 1.2,
+      alertEnabled: true,
+      alertCondition: "leave",
+    });
+    expect(detectEvents([channel], 1.25, 1.35, 2_000, new Map())[0]?.condition).toBe("leave");
+    expect(detectEvents([channel], 1.35, 1.25, 2_000, new Map())).toEqual([]);
   });
 });
