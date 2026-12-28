@@ -199,7 +199,13 @@ async fn an_expired_draft_never_executes_and_a_scope_is_not_a_mode() {
         .execute(&state.pool)
         .await
         .expect("expire");
-    let refused = tool(&state, &auto, "order_confirm", json!({ "id": id })).await;
+    let refused = tool(
+        &state,
+        &auto,
+        "order_confirm",
+        json!({ "id": id, "idempotencyKey": "expired-confirm" }),
+    )
+    .await;
     assert!(failed(&refused), "{refused}");
     assert!(reason(&refused).contains("draft_expired"), "{refused}");
     assert!(positions(&state, &session, &account).await.is_empty());
@@ -766,7 +772,7 @@ async fn the_mode_decides_what_reaches_the_broker() {
         &state,
         &propose,
         "order_confirm",
-        json!({ "id": parsed["id"] }),
+        json!({ "id": parsed["id"], "idempotencyKey": "propose-confirm" }),
     )
     .await;
     assert!(failed(&confirm), "{confirm}");
@@ -804,7 +810,7 @@ async fn the_mode_decides_what_reaches_the_broker() {
         &state,
         &confirm_token,
         "order_confirm",
-        json!({ "id": parsed["id"] }),
+        json!({ "id": parsed["id"], "idempotencyKey": "self-confirm" }),
     )
     .await;
     assert!(failed(&self_confirm), "{self_confirm}");
@@ -821,24 +827,15 @@ async fn the_mode_decides_what_reaches_the_broker() {
             .expect("text"),
     )
     .expect("draft json");
-    let placed = tool(
-        &state,
-        &auto_token,
-        "order_confirm",
-        json!({ "id": parsed["id"] }),
-    )
-    .await;
+    let confirm_args = json!({ "id": parsed["id"], "idempotencyKey": "auto-confirm" });
+    let placed = tool(&state, &auto_token, "order_confirm", confirm_args.clone()).await;
     assert!(!failed(&placed), "{placed}");
-    assert!(reason(&placed).contains("executed"), "{placed}");
+    let placed: Value = serde_json::from_str(&reason(&placed)).expect("accepted json");
+    assert_eq!(placed["accepted"], json!(true), "{placed}");
     assert_eq!(positions(&state, &session, &account).await.len(), 2);
-    let again = tool(
-        &state,
-        &auto_token,
-        "order_confirm",
-        json!({ "id": parsed["id"] }),
-    )
-    .await;
-    assert!(failed(&again), "{again}");
+    let again = tool(&state, &auto_token, "order_confirm", confirm_args).await;
+    let again: Value = serde_json::from_str(&reason(&again)).expect("repeat json");
+    assert_eq!(again, placed, "same key returns the same accepted answer");
     assert_eq!(
         positions(&state, &session, &account).await.len(),
         2,

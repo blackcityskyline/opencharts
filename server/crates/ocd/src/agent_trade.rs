@@ -60,6 +60,81 @@ const MODE_COLUMNS: &str = "mode, max_lots_per_order, max_open_lots, symbols, \
 /// global lock; per-account locks if a farm of agents ever needs the throughput.
 pub(crate) static ORDERS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// 64.3: one-day idempotency ledger for accepted money calls.
+const ACCEPT_SECONDS: i64 = 86_400;
+/// ponytail: one global lock serialises acceptance lookup and placement;
+/// per-(user, token) locks if an agent farm ever needs concurrent throughput.
+static ACCEPTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn accepted(value_id: &str) -> Value {
+    json!({ "accepted": true, "status": "accepted", "id": value_id })
+}
+
+/// The broker key is namespaced by user, token and UTC day so two agents
+/// choosing the same key never collide, and an expired key can be reused after
+/// a day without hitting the broker's own idempotency table.
+fn scoped_broker_key(state: &AppState, token: &TokenRow, key: &str) -> String {
+    let day = state.clock_now().div_euclid(ACCEPT_SECONDS);
+    let digest = oc_core::experiments::sha256_hex(
+        format!("{}:{}:{}", token.user_id.unwrap_or(0), token.id, key).as_bytes(),
+    );
+    format!("ag:{}:{day}", &digest[..24])
+}
+
+async fn remembered_answer(
+    state: &AppState,
+    token: &TokenRow,
+    key: &str,
+) -> Result<Option<Value>, ApiError> {
+    let now = state.clock_now();
+    sqlx::query("DELETE FROM agent_acceptances WHERE expires_at <= ?")
+        .bind(now)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    let stored: Option<String> = sqlx::query_scalar(
+        "SELECT response_json FROM agent_acceptances          WHERE user_id = ? AND token_id = ? AND idempotency_key = ?",
+    )
+    .bind(token.user_id.unwrap_or(0))
+    .bind(&token.id)
+    .bind(key)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    Ok(stored.and_then(|text| serde_json::from_str(&text).ok()))
+}
+
+async fn remember_answer(
+    state: &AppState,
+    token: &TokenRow,
+    key: &str,
+    answer: &Value,
+) -> Result<(), ApiError> {
+    let now = state.clock_now();
+    sqlx::query(
+        "INSERT OR REPLACE INTO agent_acceptances          (user_id, token_id, idempotency_key, accepted_id, response_json, created_at, expires_at)          VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(token.user_id.unwrap_or(0))
+    .bind(&token.id)
+    .bind(key)
+    .bind(answer["id"].as_str().unwrap_or_default())
+    .bind(answer.to_string())
+    .bind(now)
+    .bind(now + ACCEPT_SECONDS)
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    Ok(())
+}
+
+fn find_order_id(value: &Value) -> Option<String> {
+    let object = value.as_object()?;
+    if let Some(id) = object.get("order_id").and_then(Value::as_str) {
+        return Some(id.to_owned());
+    }
+    object.values().find_map(find_order_id)
+}
+
 /// The row for this token and account, or the default `none` policy.
 pub(crate) async fn policy(
     state: &AppState,
@@ -91,6 +166,10 @@ pub(crate) async fn policy(
 
 fn refuse(code: &'static str, message: impl Into<String>) -> ApiError {
     ApiError::new(StatusCode::FORBIDDEN, code, message)
+}
+
+fn bad_request(message: impl Into<String>) -> ApiError {
+    ApiError::new(StatusCode::BAD_REQUEST, "bad_request", message)
 }
 
 pub(crate) fn human_confirmation_required() -> ApiError {
@@ -497,7 +576,16 @@ pub(crate) async fn confirm(
     state: &AppState,
     token: &TokenRow,
     id: &str,
+    idempotency_key: &str,
 ) -> Result<Value, ApiError> {
+    let raw_key = idempotency_key.trim();
+    if raw_key.is_empty() {
+        return Err(bad_request("`idempotencyKey` is required"));
+    }
+    let _accept = ACCEPTS.lock().await;
+    if let Some(answer) = remembered_answer(state, token, raw_key).await? {
+        return Ok(answer);
+    }
     let row: Option<DraftRow> = sqlx::query_as(
         "SELECT account_id, symbol, side, kind, lots, price, stop, take, expires_at, state, \
              token_id FROM order_drafts WHERE id = ?",
@@ -521,7 +609,7 @@ pub(crate) async fn confirm(
         return Err(refuse("draft_expired", "the draft expired unconfirmed"));
     }
     let body = PlaceBody {
-        idempotency_key: format!("draft:{id}"),
+        idempotency_key: scoped_broker_key(state, token, raw_key),
         symbol,
         side: serde_json::from_str(&side).map_err(|_| not_found())?,
         kind: serde_json::from_str(&kind).map_err(|_| not_found())?,
@@ -538,7 +626,7 @@ pub(crate) async fn confirm(
     let _slot = ORDERS.lock().await;
     sweep(state).await?;
     guard(state, token, &account, &policy, "auto", &body).await?;
-    execute_draft(
+    let placed = execute_draft(
         state,
         token,
         id,
@@ -547,7 +635,11 @@ pub(crate) async fn confirm(
         &crate::agents::actor(&token.id),
         "agent",
     )
-    .await
+    .await?;
+    let accepted_id = find_order_id(&placed).unwrap_or_else(|| id.to_owned());
+    let answer = accepted(&accepted_id);
+    remember_answer(state, token, raw_key, &answer).await?;
+    Ok(answer)
 }
 
 /// `order_execute`: `auto` only, no draft.
@@ -555,12 +647,21 @@ pub(crate) async fn execute_direct(
     state: &AppState,
     token: &TokenRow,
     account: &str,
-    body: PlaceBody,
+    mut body: PlaceBody,
     policy: &Policy,
 ) -> Result<Value, ApiError> {
     if body.confirm_unknown {
         return Err(human_confirmation_required());
     }
+    let raw_key = body.idempotency_key.trim().to_owned();
+    if raw_key.is_empty() {
+        return Err(bad_request("`idempotencyKey` is required"));
+    }
+    let _accept = ACCEPTS.lock().await;
+    if let Some(answer) = remembered_answer(state, token, &raw_key).await? {
+        return Ok(answer);
+    }
+    body.idempotency_key = scoped_broker_key(state, token, &raw_key);
     // The caps check and the placement it authorises share one lock, so two
     // parallel calls cannot both fit the last open-lot slot.
     let _slot = ORDERS.lock().await;
@@ -578,7 +679,10 @@ pub(crate) async fn execute_direct(
         "agent",
     )
     .await?;
-    Ok(json!({ "executed": true, "accountId": account, "order": placed }))
+    let accepted_id = find_order_id(&placed).unwrap_or_default();
+    let answer = accepted(&accepted_id);
+    remember_answer(state, token, &raw_key, &answer).await?;
+    Ok(answer)
 }
 
 /// Mark the draft executed, then place it. The conditional update is the only

@@ -545,7 +545,8 @@ async fn execute(
         }
         "order_confirm" => {
             let id = required(args, "id")?;
-            Reply::Data(crate::agent_trade::confirm(state, token, id).await?)
+            let key = required(args, "idempotencyKey")?;
+            Reply::Data(crate::agent_trade::confirm(state, token, id, key).await?)
         }
         "order_execute" => {
             let (account, body) = order_body(state, token, args, true).await?;
@@ -1696,6 +1697,16 @@ pub(crate) fn order_draft_schema() -> Value {
     object(
         json!({ "id": { "type": "string", "description": "The draft id" } }),
         json!(["id"]),
+    )
+}
+
+pub(crate) fn order_confirm_schema() -> Value {
+    object(
+        json!({
+            "id": { "type": "string", "description": "The draft id" },
+            "idempotencyKey": { "type": "string", "description": "Required: a retry with the same key returns the same accepted answer" }
+        }),
+        json!(["id", "idempotencyKey"]),
     )
 }
 

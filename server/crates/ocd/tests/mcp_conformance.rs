@@ -444,7 +444,8 @@ fn args_for(name: &str, ids: &Ids) -> Value {
             "lots": 0.1,
             "note": "conformance"
         }),
-        "order_confirm" | "order_cancel_draft" => json!({ "id": ids.draft }),
+        "order_confirm" => json!({ "id": ids.draft, "idempotencyKey": "conformance-confirm" }),
+        "order_cancel_draft" => json!({ "id": ids.draft }),
         "order_execute" => json!({
             "accountId": ids.account,
             "symbol": "EURUSD",
