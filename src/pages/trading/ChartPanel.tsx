@@ -102,7 +102,11 @@ import {
 } from "./constants.ts";
 import { clockText, resolveZone } from "./chart-timezone.ts";
 import { TimezoneClock } from "./TimezoneClock.tsx";
-import { releaseActiveChart, setActiveChart } from "./chart-snapshot.ts";
+import {
+  releaseActiveChart,
+  setActiveChart,
+  setActiveSelection,
+} from "./chart-snapshot.ts";
 import type { VolumeSeriesPair } from "./useIndicators.ts";
 import { startReplayAtBar } from "./replay-actions.ts";
 import { barCenterX, barTimeToSec, randomBarTime } from "./replay-start.ts";
@@ -2221,15 +2225,18 @@ export function ChartPanel({
         onToolFinished: () => onDrawingCompleteRef.current?.(),
         onSelectionChange: (ids) => {
           setSelectedDrawingIds(ids);
+          if (registerSnapshot) setActiveSelection(ids);
           setShowDrawingSettings(false);
         },
         onRequestSettings: (id) => {
           setSelectedDrawingIds([id]);
+          if (registerSnapshot) setActiveSelection([id]);
           setShowDrawingSettings(true);
         },
         onContextMenu: (id, clientX, clientY) => {
           drawingMenuOpenedRef.current = true;
           setSelectedDrawingIds([id]);
+          if (registerSnapshot) setActiveSelection([id]);
           setContextMenu({ id, x: clientX, y: clientY });
         },
         onSelectTool: (t) => onDrawingToolSelectRef.current?.(t),
@@ -2293,6 +2300,7 @@ export function ChartPanel({
       drawingManager.destroy();
       drawingManagerRef.current = null;
       setSelectedDrawingIds([]);
+      if (registerSnapshot) setActiveSelection([]);
       setShowDrawingSettings(false);
       chart.remove();
       // Only the chart that registered may clear the registration: with a grid

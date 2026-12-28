@@ -7,7 +7,7 @@
  */
 
 import { useEffect, useRef } from "react";
-import { getActiveChart } from "../pages/trading/chart-snapshot.ts";
+import { getActiveChart, getActiveSelection } from "../pages/trading/chart-snapshot.ts";
 import {
   contentToPrefsPatch,
   useChartTemplates,
@@ -21,7 +21,7 @@ import { api } from "../services/api.ts";
 import { useTradingStore } from "../services/store.tsx";
 import { useTerminal } from "../terminal/use-terminal.ts";
 import { setUiBridge } from "./sync.ts";
-import { handleUiRequest, type UiDeps } from "./ui-bridge.ts";
+import { chartState, handleUiRequest, type UiDeps } from "./ui-bridge.ts";
 
 function fail(
   code: string,
@@ -42,29 +42,30 @@ export function UiBridge() {
         const store = useTradingStore.getState();
         const chart = getActiveChart();
         const visible = chart?.timeScale().getVisibleLogicalRange() ?? null;
-        return {
+        return chartState({
           symbol: terminal.selectedSymbol,
-          timeframe: terminal.timeframe,
+          interval: terminal.timeframe,
           layout: terminal.chartPrefs.activeChartTemplate || null,
           indicators: terminal.activeIndicators.map((instance) => ({
             indicator: instance.type,
             params: instance.params,
           })),
-          drawings: terminal.drawings.map((drawing) => ({
-            id: drawing.id,
-            type: drawing.type,
-            price: drawing.price,
-            time: drawing.time ?? null,
-            origin: drawing.origin ?? null,
-          })),
+          drawings: terminal.drawings,
+          selectedIds: getActiveSelection(),
           visible: visible ? { from: visible.from, to: visible.to } : null,
+          panels: {
+            header: terminal.chartPrefs.showHeader,
+            side: terminal.chartPrefs.showSidePanel,
+            bottom: terminal.chartPrefs.showBottomPanel,
+            riskBar: terminal.chartPrefs.showRiskBar,
+          },
           replay: {
             isReplaying: store.isReplaying,
             paused: store.replayPaused,
             sessionDate: store.replaySessionDate,
             cursorTimestamp: store.replayCursorTimestamp,
           },
-        };
+        });
       },
       setSymbol: terminal.setSelectedSymbol,
       setTimeframe: (timeframe) =>

@@ -25,6 +25,17 @@ export function getActiveChart(): IChartApi | null {
   return activeChart;
 }
 
+let activeSelection: string[] = [];
+
+/** 64.1: the selected drawings of the active chart, read by `ui_state`. */
+export function setActiveSelection(ids: string[]): void {
+  activeSelection = [...ids];
+}
+
+export function getActiveSelection(): string[] {
+  return [...activeSelection];
+}
+
 /** `EURUSD-15m-2026-12-04-1530.png` — stable, sorts by symbol and time. */
 export function snapshotFileName(symbol: string, timeframe: string, now = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, "0");

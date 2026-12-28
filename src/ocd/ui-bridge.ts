@@ -85,6 +85,63 @@ function optionalNumber(
 /** One agent drawing; the id is local and the tag is what the owner sees. */
 const DRAWING_KINDS = ["horizontal", "trendline", "rectangle"] as const;
 
+export interface ChartStateInput {
+  symbol: string;
+  interval: string;
+  layout: string | null;
+  indicators: unknown[];
+  drawings: DrawingLine[];
+  selectedIds: string[];
+  visible: { from: number; to: number } | null;
+  panels: Record<string, boolean>;
+  replay: Record<string, unknown>;
+}
+
+function drawingView(drawing: DrawingLine): Record<string, unknown> {
+  const points: Array<{ price: number | null; time: number | null }> = [
+    { price: drawing.price, time: drawing.time ?? null },
+  ];
+  if (drawing.price2 !== undefined || drawing.time2 !== undefined) {
+    points.push({ price: drawing.price2 ?? null, time: drawing.time2 ?? null });
+  }
+  if (drawing.price3 !== undefined || drawing.time3 !== undefined) {
+    points.push({ price: drawing.price3 ?? null, time: drawing.time3 ?? null });
+  }
+  const {
+    id,
+    type,
+    price: _price,
+    time: _time,
+    price2: _price2,
+    time2: _time2,
+    price3: _price3,
+    time3: _time3,
+    ...properties
+  } = drawing;
+  return { id, kind: type, points, properties };
+}
+
+/** 64.1: the read-only chart state an agent sees through `ui_state`. */
+export function chartState(input: ChartStateInput): Record<string, unknown> {
+  const drawings = input.drawings.map(drawingView);
+  const selected = new Set(input.selectedIds);
+  return {
+    symbol: input.symbol,
+    interval: input.interval,
+    timeframe: input.interval,
+    layout: input.layout,
+    indicators: input.indicators,
+    drawings,
+    selection: {
+      ids: input.selectedIds,
+      drawings: drawings.filter((drawing) => selected.has(String(drawing.id))),
+    },
+    visible: input.visible,
+    panels: input.panels,
+    replay: input.replay,
+  };
+}
+
 interface DrawingRef {
   id?: unknown;
   origin?: unknown;
