@@ -8,7 +8,7 @@
 
 use std::{
     fmt, fs,
-    path::Path,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -77,6 +77,7 @@ async fn table_count(pool: &SqlitePool, table: &str) -> Result<i64, sqlx::Error>
 pub enum MigrationCheckError {
     Io(std::io::Error),
     Database(sqlx::Error),
+    Invalid(String),
     LostRows(Vec<(&'static str, i64, i64)>),
 }
 
@@ -85,6 +86,7 @@ impl fmt::Display for MigrationCheckError {
         match self {
             MigrationCheckError::Io(error) => write!(f, "{error}"),
             MigrationCheckError::Database(error) => write!(f, "{error}"),
+            MigrationCheckError::Invalid(message) => f.write_str(message),
             MigrationCheckError::LostRows(changes) => {
                 write!(f, "migration changed row counts: ")?;
                 for (index, (table, before, after)) in changes.iter().enumerate() {
@@ -104,7 +106,7 @@ impl std::error::Error for MigrationCheckError {
         match self {
             MigrationCheckError::Io(error) => Some(error),
             MigrationCheckError::Database(error) => Some(error),
-            MigrationCheckError::LostRows(_) => None,
+            MigrationCheckError::Invalid(_) | MigrationCheckError::LostRows(_) => None,
         }
     }
 }
@@ -147,14 +149,8 @@ pub async fn check_copy(path: &Path) -> Result<RowCounts, MigrationCheckError> {
         )
         .into());
     }
-    let copy = std::env::temp_dir().join(format!(
-        "ocd-migration-check-{}-{}.sqlite",
-        std::process::id(),
-        NEXT_COPY.fetch_add(1, Ordering::Relaxed)
-    ));
-    remove_copy(&copy);
+    let copy = create_copy(path)?;
     let result: Result<RowCounts, MigrationCheckError> = async {
-        fs::copy(path, &copy)?;
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(
@@ -163,6 +159,24 @@ pub async fn check_copy(path: &Path) -> Result<RowCounts, MigrationCheckError> {
                     .create_if_missing(false),
             )
             .await?;
+        let applied = match sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM _sqlx_migrations")
+            .fetch_one(&pool)
+            .await
+        {
+            Ok(applied) => applied,
+            Err(error) => {
+                pool.close().await;
+                return Err(MigrationCheckError::Invalid(format!(
+                    "not a migrated ocd database: {error}"
+                )));
+            }
+        };
+        if applied == 0 {
+            pool.close().await;
+            return Err(MigrationCheckError::Invalid(
+                "not a migrated ocd database: _sqlx_migrations is empty".to_owned(),
+            ));
+        }
         let before = RowCounts::read(&pool).await?;
         crate::db::migrate(&pool).await?;
         let after = RowCounts::read(&pool).await?;
@@ -171,12 +185,55 @@ pub async fn check_copy(path: &Path) -> Result<RowCounts, MigrationCheckError> {
         Ok(after)
     }
     .await;
-    remove_copy(&copy);
-    result
+    let cleanup = remove_copy(&copy);
+    match (result, cleanup) {
+        (Ok(counts), Ok(())) => Ok(counts),
+        (Err(error), _) => Err(error),
+        (Ok(_), Err(error)) => Err(error.into()),
+    }
 }
 
-fn remove_copy(path: &Path) {
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = fs::remove_file(format!("{}{suffix}", path.display()));
+fn create_copy(path: &Path) -> Result<PathBuf, MigrationCheckError> {
+    for _ in 0..64 {
+        let copy = std::env::temp_dir().join(format!(
+            "ocd-migration-check-{}-{}.sqlite",
+            std::process::id(),
+            NEXT_COPY.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&copy) {
+            Ok(mut output) => {
+                let copied = (|| -> Result<(), std::io::Error> {
+                    let mut input = fs::File::open(path)?;
+                    std::io::copy(&mut input, &mut output)?;
+                    output.sync_all()
+                })();
+                if let Err(error) = copied {
+                    let _ = remove_copy(&copy);
+                    return Err(error.into());
+                }
+                return Ok(copy);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
     }
+    Err(std::io::Error::other("could not create a unique migration-check copy").into())
+}
+
+fn remove_copy(path: &Path) -> Result<(), std::io::Error> {
+    for suffix in ["", "-wal", "-shm"] {
+        match fs::remove_file(format!("{}{suffix}", path.display())) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }

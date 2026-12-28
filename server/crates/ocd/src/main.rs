@@ -63,10 +63,18 @@ async fn backup_command() -> Result<(), Box<dyn std::error::Error>> {
 /// of the backup and fail when any child-table row count changed.
 async fn migration_check_command() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(2).collect();
-    let [path] = args.as_slice() else {
-        return Err("usage: ocd migrate-check <backup-copy.sqlite>".into());
+    let path = match args.as_slice() {
+        [path] => std::path::PathBuf::from(path),
+        [] => {
+            let data_dir = std::env::var("OCD_DATA_DIR")
+                .ok()
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "/data".to_owned());
+            ocd::backup::latest_database(std::path::Path::new(&data_dir))?
+        }
+        _ => return Err("usage: ocd migrate-check [backup-copy.sqlite]".into()),
     };
-    let counts = ocd::migration_check::check_copy(std::path::Path::new(path)).await?;
+    let counts = ocd::migration_check::check_copy(&path).await?;
     println!(
         "migration-check: ok trades={} trade_fills={} trade_tags={} notes={} attachments={} links={}",
         counts.trades,

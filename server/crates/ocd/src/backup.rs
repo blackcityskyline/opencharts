@@ -476,6 +476,45 @@ pub fn status_of(data_dir: &Path) -> Result<serde_json::Value, BackupError> {
     Ok(status)
 }
 
+/// The newest completed snapshot's database file. Uses the same snapshot
+/// ordering and validation as [`status_of`], then reads the file name from
+/// the manifest instead of assuming `ocd.sqlite`.
+pub fn latest_database(data_dir: &Path) -> Result<PathBuf, BackupError> {
+    let status = status_of(data_dir)?;
+    let name = status
+        .pointer("/last/name")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| {
+            error(format!(
+                "no backup snapshot under {}",
+                data_dir.join("backups").display()
+            ))
+        })?;
+    let dir = data_dir.join("backups").join(name);
+    let manifest: SnapshotFiles = fs::read(dir.join("manifest.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .ok_or_else(|| error(format!("cannot read the manifest of snapshot {name}")))?;
+    let file = manifest
+        .files
+        .first()
+        .ok_or_else(|| error(format!("snapshot {name} lists no database")))?;
+    let db = dir.join(&file.name);
+    if !db.is_file() {
+        return Err(error(format!(
+            "snapshot {name} has no database file {}",
+            file.name
+        )));
+    }
+    Ok(db)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SnapshotFiles {
+    files: Vec<FileEntry>,
+}
+
 /// `2026-12-11T08-00-00Z` (or `…-2`, a second snapshot that second) → seconds.
 /// An unreadable stamp is as old as time: the line must not claim freshness.
 fn age_seconds(stamp: &str, now: i64) -> i64 {

@@ -37,26 +37,10 @@ fi
 cd "$SRC/deploy"
 docker compose pull
 
-# 73.16: prove the new image's migrations keep every child row on a copy of the
-# newest backup before the live API container runs them on the real database.
-docker compose run --rm --no-deps --entrypoint sh api -c '
-  set -eu
-  latest=""
-  for manifest in /data/backups/*/manifest.json; do
-    [ -f "$manifest" ] || continue
-    dir="${manifest%/manifest.json}"
-    candidate="$dir/ocd.sqlite"
-    [ -f "$candidate" ] || continue
-    if [ -z "$latest" ] || [ "$candidate" -nt "$latest" ]; then
-      latest="$candidate"
-    fi
-  done
-  if [ -z "$latest" ]; then
-    echo "migrate-check: no backup snapshot under /data/backups; create one before deploying" >&2
-    exit 1
-  fi
-  exec /ocd migrate-check "$latest"
-'
+# 73.16: verify the new image's migrations on a copy of the newest backup
+# under /data/backups/ before the live API container runs them; a lost child
+# row stops the deploy.
+docker compose run --rm --no-deps --entrypoint sh api -c 'exec /ocd migrate-check'
 
 SITE_DIR="$SITE" docker compose up -d
 # nginx.conf is a single-file bind mount: the container keeps the inode it

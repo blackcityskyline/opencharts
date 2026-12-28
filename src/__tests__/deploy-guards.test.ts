@@ -120,8 +120,7 @@ describe("deploy guards (54.1)", () => {
     const up = deployScript.indexOf("docker compose up -d");
     expect(check, "the migration row-count check").toBeGreaterThan(-1);
     expect(up, "the compose up").toBeGreaterThan(check);
-    expect(deployScript).toContain("/data/backups/");
-    expect(deployScript).toContain("no backup snapshot");
+    expect(deployScript).toContain("--rm --no-deps --entrypoint sh api");
     expect(deployScript).toContain("exec /ocd migrate-check");
   });
 });
