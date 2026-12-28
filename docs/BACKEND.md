@@ -1174,9 +1174,13 @@ same `authorize`/`enforce`/kill-switch/audit code.
   calling `order_confirm` would be approving itself; the tool is not listed for
   that mode and the call is refused with `agent_mode`. 51.7 is the owner's
   surface and reads the same `order_drafts` rows.
-- `order_execute` requires `idempotencyKey` (the broker's own table enforces it,
-  so a retried tool call cannot double the order); `order_propose` does not need
-  one, because the draft id is the key at execution.
+- `order_execute` and `order_confirm` are money calls: both require an
+  `idempotencyKey`. The key is scoped by user and token, remembered for one day
+  in `agent_acceptances` (with a request fingerprint, so reusing it for another
+  request is `idempotency_mismatch`), and the first answer is always
+  `{accepted, status, id}`; the filled/rejected/cancelled outcome arrives as a
+  trade event on the stream, never inside the accepted reply. `order_propose`
+  does not need one, because it places nothing.
 - A draft is a row (`migrations/0033_agent_trading.sql`), so it survives a
   restart. It carries `origin: agent:<token id>` and expires 900 s after it was
   written: a late `order_confirm` refuses with `draft_expired`, and every

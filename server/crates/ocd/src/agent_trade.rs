@@ -50,6 +50,7 @@ type DraftRow = (
     i64,
     String,
     String,
+    Option<String>,
 );
 
 const MODE_COLUMNS: &str = "mode, max_lots_per_order, max_open_lots, symbols, \
@@ -62,9 +63,29 @@ pub(crate) static ORDERS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new
 
 /// 64.3: one-day idempotency ledger for accepted money calls.
 const ACCEPT_SECONDS: i64 = 86_400;
-/// ponytail: one global lock serialises acceptance lookup and placement;
-/// per-(user, token) locks if an agent farm ever needs concurrent throughput.
-static ACCEPTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn fingerprint(value: &Value) -> String {
+    oc_core::experiments::sha256_hex(value.to_string().as_bytes())
+}
+
+fn execute_fingerprint(account: &str, body: &PlaceBody) -> String {
+    fingerprint(&json!({
+        "tool": "order_execute",
+        "account": account,
+        "symbol": body.symbol,
+        "side": serde_json::to_value(body.side).ok(),
+        "kind": serde_json::to_value(body.kind).ok(),
+        "lots": body.lots,
+        "price": body.price,
+        "stop": body.stop,
+        "take": body.take,
+        "plan": body.plan,
+    }))
+}
+
+fn confirm_fingerprint(id: &str) -> String {
+    fingerprint(&json!({ "tool": "order_confirm", "id": id }))
+}
 
 fn accepted(value_id: &str) -> Value {
     json!({ "accepted": true, "status": "accepted", "id": value_id })
@@ -85,6 +106,7 @@ async fn remembered_answer(
     state: &AppState,
     token: &TokenRow,
     key: &str,
+    request_fingerprint: &str,
 ) -> Result<Option<Value>, ApiError> {
     let now = state.clock_now();
     sqlx::query("DELETE FROM agent_acceptances WHERE expires_at <= ?")
@@ -92,8 +114,8 @@ async fn remembered_answer(
         .execute(&state.pool)
         .await
         .map_err(ApiError::internal)?;
-    let stored: Option<String> = sqlx::query_scalar(
-        "SELECT response_json FROM agent_acceptances          WHERE user_id = ? AND token_id = ? AND idempotency_key = ?",
+    let stored: Option<(String, String)> = sqlx::query_as(
+        "SELECT request_fingerprint, response_json FROM agent_acceptances          WHERE user_id = ? AND token_id = ? AND idempotency_key = ?",
     )
     .bind(token.user_id.unwrap_or(0))
     .bind(&token.id)
@@ -101,38 +123,38 @@ async fn remembered_answer(
     .fetch_optional(&state.pool)
     .await
     .map_err(ApiError::internal)?;
-    Ok(stored.and_then(|text| serde_json::from_str(&text).ok()))
+    match stored {
+        None => Ok(None),
+        Some((stored, _text)) if stored != request_fingerprint => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "idempotency_mismatch",
+            "this idempotency key belongs to a different request",
+        )),
+        Some((_, text)) => Ok(serde_json::from_str(&text).ok()),
+    }
 }
 
 async fn remember_answer(
     state: &AppState,
     token: &TokenRow,
     key: &str,
+    request_fingerprint: &str,
     answer: &Value,
 ) -> Result<(), ApiError> {
     let now = state.clock_now();
     sqlx::query(
-        "INSERT OR REPLACE INTO agent_acceptances          (user_id, token_id, idempotency_key, accepted_id, response_json, created_at, expires_at)          VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT OR REPLACE INTO agent_acceptances          (user_id, token_id, idempotency_key, request_fingerprint, response_json, expires_at)          VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(token.user_id.unwrap_or(0))
     .bind(&token.id)
     .bind(key)
-    .bind(answer["id"].as_str().unwrap_or_default())
+    .bind(request_fingerprint)
     .bind(answer.to_string())
-    .bind(now)
     .bind(now + ACCEPT_SECONDS)
     .execute(&state.pool)
     .await
     .map_err(ApiError::internal)?;
     Ok(())
-}
-
-fn find_order_id(value: &Value) -> Option<String> {
-    let object = value.as_object()?;
-    if let Some(id) = object.get("order_id").and_then(Value::as_str) {
-        return Some(id.to_owned());
-    }
-    object.values().find_map(find_order_id)
 }
 
 /// The row for this token and account, or the default `none` policy.
@@ -582,19 +604,35 @@ pub(crate) async fn confirm(
     if raw_key.is_empty() {
         return Err(bad_request("`idempotencyKey` is required"));
     }
-    let _accept = ACCEPTS.lock().await;
-    if let Some(answer) = remembered_answer(state, token, raw_key).await? {
+    let request_fingerprint = confirm_fingerprint(id);
+    // One lock covers ledger lookup and placement; ORDERS already serialises
+    // money calls, so there is no second lock order.
+    let _orders = ORDERS.lock().await;
+    if let Some(answer) = remembered_answer(state, token, raw_key, &request_fingerprint).await? {
         return Ok(answer);
     }
     let row: Option<DraftRow> = sqlx::query_as(
         "SELECT account_id, symbol, side, kind, lots, price, stop, take, expires_at, state, \
-             token_id FROM order_drafts WHERE id = ?",
+             token_id, result_json FROM order_drafts WHERE id = ?",
     )
     .bind(id)
     .fetch_optional(&state.pool)
     .await
     .map_err(ApiError::internal)?;
-    let Some((account, symbol, side, kind, lots, price, stop, take, expires, _state, owner)) = row
+    let Some((
+        account,
+        symbol,
+        side,
+        kind,
+        lots,
+        price,
+        stop,
+        take,
+        expires,
+        draft_state,
+        owner,
+        result_json,
+    )) = row
     else {
         return Err(not_found());
     };
@@ -603,6 +641,20 @@ pub(crate) async fn confirm(
     }
     if !crate::agents::account_visible(state, token, &account).await? {
         return Err(not_found());
+    }
+    // A ledger row can be lost between the placement and the reply; the
+    // executed draft still carries the order id, so return the same accepted.
+    if draft_state == "executed" {
+        if let Some(result) = result_json
+            .as_deref()
+            .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        {
+            if let Some(order_id) = result.pointer("/order/order_id").and_then(Value::as_str) {
+                let answer = accepted(order_id);
+                remember_answer(state, token, raw_key, &request_fingerprint, &answer).await?;
+                return Ok(answer);
+            }
+        }
     }
     sweep(state).await?;
     if expires <= state.clock_now() {
@@ -623,8 +675,6 @@ pub(crate) async fn confirm(
     // A human confirmation is 51.7's job: an agent may only place a draft
     // itself in `auto` mode, so `confirm` cannot be self-approved.
     let policy = policy(state, token, &account).await?;
-    let _slot = ORDERS.lock().await;
-    sweep(state).await?;
     guard(state, token, &account, &policy, "auto", &body).await?;
     let placed = execute_draft(
         state,
@@ -636,9 +686,12 @@ pub(crate) async fn confirm(
         "agent",
     )
     .await?;
-    let accepted_id = find_order_id(&placed).unwrap_or_else(|| id.to_owned());
-    let answer = accepted(&accepted_id);
-    remember_answer(state, token, raw_key, &answer).await?;
+    let accepted_id = placed
+        .pointer("/order/order/order_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ApiError::internal("the confirmed draft returned no order id"))?;
+    let answer = accepted(accepted_id);
+    remember_answer(state, token, raw_key, &request_fingerprint, &answer).await?;
     Ok(answer)
 }
 
@@ -657,14 +710,14 @@ pub(crate) async fn execute_direct(
     if raw_key.is_empty() {
         return Err(bad_request("`idempotencyKey` is required"));
     }
-    let _accept = ACCEPTS.lock().await;
-    if let Some(answer) = remembered_answer(state, token, &raw_key).await? {
+    let request_fingerprint = execute_fingerprint(account, &body);
+    // The caps check and the placement it authorises share one lock, so two
+    // parallel calls cannot both fit the last open-lot slot.
+    let _orders = ORDERS.lock().await;
+    if let Some(answer) = remembered_answer(state, token, &raw_key, &request_fingerprint).await? {
         return Ok(answer);
     }
     body.idempotency_key = scoped_broker_key(state, token, &raw_key);
-    // The caps check and the placement it authorises share one lock, so two
-    // parallel calls cannot both fit the last open-lot slot.
-    let _slot = ORDERS.lock().await;
     guard(state, token, account, policy, "auto", &body).await?;
     let placed = crate::trading_api::submit(
         state,
@@ -679,9 +732,12 @@ pub(crate) async fn execute_direct(
         "agent",
     )
     .await?;
-    let accepted_id = find_order_id(&placed).unwrap_or_default();
-    let answer = accepted(&accepted_id);
-    remember_answer(state, token, &raw_key, &answer).await?;
+    let accepted_id = placed
+        .pointer("/order/order_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ApiError::internal("the placement returned no order id"))?;
+    let answer = accepted(accepted_id);
+    remember_answer(state, token, &raw_key, &request_fingerprint, &answer).await?;
     Ok(answer)
 }
 

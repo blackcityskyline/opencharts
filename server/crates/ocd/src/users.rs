@@ -49,6 +49,7 @@ pub const OWNED_TABLES: &[&str] = &[
     "saved_queries",
     "agent_modes",
     "order_drafts",
+    "agent_acceptances",
     "trading_pins",
     "proxies",
     "cost_profiles",

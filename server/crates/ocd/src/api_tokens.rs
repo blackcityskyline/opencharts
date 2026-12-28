@@ -568,6 +568,7 @@ pub async fn revoke(
     for statement in [
         "DELETE FROM agent_modes WHERE token_id = ?",
         "DELETE FROM order_drafts WHERE token_id = ?",
+        "DELETE FROM agent_acceptances WHERE token_id = ?",
     ] {
         sqlx::query(statement)
             .bind(&id)
