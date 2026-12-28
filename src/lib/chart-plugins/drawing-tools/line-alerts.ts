@@ -58,8 +58,9 @@ export function geometryBounds(d: DrawingLine, timeSec: number): [number, number
     case "channel": {
       const upper = slopedPrice(d, timeSec);
       if (upper == null || d.time == null || d.time2 == null || d.price3 == null) return null;
-      const anchorTime = d.time3 ?? d.time;
-      const lower = d.price3 + ((d.price2! - d.price) / (d.time2 - d.time)) * (timeSec - anchorTime);
+      // The renderer draws the lower line as a vertical price offset of the
+      // upper line, independent of time3; keep the alert band identical.
+      const lower = upper + (d.price3 - d.price);
       if (d.time != null && d.time2 != null) {
         const from = Math.min(d.time, d.time2);
         const to = Math.max(d.time, d.time2);
@@ -74,10 +75,11 @@ export function geometryBounds(d: DrawingLine, timeSec: number): [number, number
 
 function allowedCondition(d: DrawingLine, fired: AlertCondition): boolean {
   const isLine = d.type === "horizontal" || d.type === "trendline";
-  if (d.alertCondition == null) {
+  const condition = d.alertCondition as string | undefined;
+  if (condition == null || condition === "cross" || condition === "both") {
     return isLine ? true : fired === "enter";
   }
-  return d.alertCondition === fired;
+  return condition === fired;
 }
 
 /**

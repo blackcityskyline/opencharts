@@ -17,6 +17,9 @@ export interface ServerAlert {
   price: number;
   ts: number;
   message: string;
+  /** 64.6: the drawing id and geometry condition for per-alert history. */
+  drawingId?: string;
+  condition?: string;
 }
 
 type Listener = (alert: ServerAlert) => void;
@@ -53,6 +56,8 @@ export function parseServerAlert(message: unknown): ServerAlert | null {
     price: value.price,
     ts: value.ts,
     message: value.message,
+    ...(typeof value.drawingId === "string" ? { drawingId: value.drawingId } : {}),
+    ...(typeof value.condition === "string" ? { condition: value.condition } : {}),
   };
 }
 

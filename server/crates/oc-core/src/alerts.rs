@@ -135,18 +135,10 @@ pub fn geometry_bounds(drawing: &DrawingLine, time_sec: f64) -> Option<(f64, f64
         }
         "channel" => {
             let upper = slope_and_price(drawing, time_sec)?;
-            let time = drawing.time?;
-            let time2 = drawing.time2?;
-            let lower = if let (Some(time3), Some(price3)) = (drawing.time3, drawing.price3) {
-                let dt = time2 - time;
-                if dt == 0.0 {
-                    return None;
-                }
-                let slope = (drawing.price2? - drawing.price) / dt;
-                price3 + slope * (time_sec - time3)
-            } else {
-                return None;
-            };
+            let price3 = drawing.price3?;
+            // The renderer draws the lower line as a vertical price offset of
+            // the upper line, independent of time3; keep the alert band equal.
+            let lower = upper + (price3 - drawing.price);
             let (from, to) = (
                 drawing
                     .time

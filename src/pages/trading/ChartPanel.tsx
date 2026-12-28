@@ -64,7 +64,7 @@ import {
 } from "../../lib/chart-plugins/price-plates.ts";
 import { DeltaTooltipPrimitive } from "../../lib/chart-plugins/delta-tooltip/delta-tooltip.ts";
 import {
-  detectCrossings,
+  detectEvents,
   playAlertBeep,
 } from "../../lib/chart-plugins/drawing-tools/line-alerts.ts";
 import {
@@ -118,6 +118,7 @@ import {
   DeleteAlertChoice,
 } from "./DrawingToolsOverlay.tsx";
 import { DRAWING_STYLES_EVENT, getStyleDefaults } from "./drawingStyles.ts";
+import { planDrawingDelete, type DrawingDeletePlan } from "./drawing-delete.ts";
 import { useChallengeLevels } from "./useChallengeLevels.ts";
 import { useIndicators } from "./useIndicators.ts";
 import { useNewsOverlay } from "./useNewsOverlay.ts";
@@ -1509,7 +1510,7 @@ export function ChartPanel({
     null,
   );
   const [showChartSettings, setShowChartSettings] = useState(false);
-  const [pendingAlertDelete, setPendingAlertDelete] = useState<DrawingLine[] | null>(null);
+  const [pendingAlertDelete, setPendingAlertDelete] = useState<DrawingDeletePlan | null>(null);
   /** Which tab the Settings dialog opens on; the context menu's About sets it. */
   const [settingsTab, setSettingsTab] = useState<TabId>("appearance");
   // The alerts panel's gear opens the settings dialog that lives here. The
@@ -1547,30 +1548,37 @@ export function ChartPanel({
     });
   }, [drawings, timeframe, isReplaying, replayCursor]);
 
+  const removeIds = useCallback((ids: string[]) => {
+    if (ids.length === 0) return;
+    if (onRemoveDrawingsRef.current) onRemoveDrawingsRef.current(ids);
+    else for (const id of ids) onRemoveDrawingRef.current?.(id);
+  }, []);
+
   const requestRemoveDrawing = useCallback((id: string) => {
-    const drawing = drawingsRef.current.find((item) => item.id === id);
-    if (drawing?.alertEnabled) {
-      setPendingAlertDelete([drawing]);
+    const plan = planDrawingDelete(allDrawingsRef.current, [id]);
+    if (plan.armed.length > 0) {
+      setPendingAlertDelete(plan);
       return;
     }
     onRemoveDrawingRef.current?.(id);
   }, []);
 
-  const requestRemoveDrawings = useCallback((ids: string[]) => {
-    const wanted = new Set(ids);
-    const armed = drawingsRef.current.filter((item) => wanted.has(item.id) && item.alertEnabled);
-    if (armed.length > 0) {
-      setPendingAlertDelete(armed);
-      return;
-    }
-    if (onRemoveDrawingsRef.current) onRemoveDrawingsRef.current(ids);
-    else for (const id of ids) onRemoveDrawingRef.current?.(id);
-  }, []);
+  const requestRemoveDrawings = useCallback(
+    (ids: string[]) => {
+      const plan = planDrawingDelete(allDrawingsRef.current, ids);
+      if (plan.armed.length > 0) {
+        setPendingAlertDelete(plan);
+        return;
+      }
+      removeIds(ids);
+    },
+    [removeIds],
+  );
 
   const requestClearDrawings = useCallback(() => {
-    const armed = drawingsRef.current.filter((item) => item.alertEnabled);
-    if (armed.length > 0) {
-      setPendingAlertDelete(armed);
+    const plan = planDrawingDelete(allDrawingsRef.current, null);
+    if (plan.armed.length > 0) {
+      setPendingAlertDelete(plan);
       return;
     }
     onClearDrawings?.();
@@ -1582,21 +1590,31 @@ export function ChartPanel({
       setPendingAlertDelete(null);
       if (!pending) return;
       if (!detach) {
-        for (const drawing of pending) onRemoveDrawingRef.current?.(drawing.id);
+        removeIds([...pending.armed.map((drawing) => drawing.id), ...pending.rest]);
         return;
       }
-      // Detach: hide the visible drawing, keep the same id/geometry armed.
-      for (const drawing of pending) {
-        onUpdateDrawing?.({ ...drawing, hidden: true, detached: true, alertEnabled: true });
+      // Detach: hide the armed drawings but keep them armed with the same ids;
+      // every unarmed drawing in the original selection still goes away.
+      const updates = pending.armed.map((drawing) => ({
+        ...drawing,
+        hidden: true,
+        detached: true,
+        alertEnabled: true,
+      }));
+      if (updates.length > 0) {
+        if (onUpdateDrawings) onUpdateDrawings(updates);
+        else for (const drawing of updates) onUpdateDrawing?.(drawing);
       }
+      removeIds(pending.rest);
     },
-    [pendingAlertDelete, onUpdateDrawing],
+    [pendingAlertDelete, onUpdateDrawing, onUpdateDrawings, removeIds],
   );
 
   // Stable refs so the chart-create effect doesn't re-run on every parent render
   // when these props are unstable (e.g. inline onAddDrawing).
   const drawingToolRef = useRef(drawingTool);
   const drawingsRef = useRef(visibleDrawings);
+  const allDrawingsRef = useRef(drawings);
   const magnetRef = useRef(magnetMode);
   const stayInModeRef = useRef(stayInDrawingMode);
   const accountEquityRef = useRef(accountEquity);
@@ -1619,6 +1637,9 @@ export function ChartPanel({
     drawingToolRef.current = drawingTool;
     drawingManagerRef.current?.setTool(drawingTool);
   }, [drawingTool]);
+  useEffect(() => {
+    allDrawingsRef.current = drawings;
+  }, [drawings]);
   useEffect(() => {
     drawingsRef.current = visibleDrawings;
     drawingManagerRef.current?.setDrawings(visibleDrawings);
@@ -2669,11 +2690,13 @@ export function ChartPanel({
     alertMidRef.current = mid;
     if (prev === null) return;
     const nowSec = Math.floor(tick.timestamp / 1000);
-    const crossed = detectCrossings(drawingsRef.current, prev, mid, nowSec, alertFiredRef.current);
-    for (const d of crossed) {
+    const crossed = detectEvents(allDrawingsRef.current, prev, mid, nowSec, alertFiredRef.current);
+    for (const event of crossed) {
+      const d = event.drawing;
       toast.info(
         "Price alert",
-        d.alertMessage ?? `${selectedSymbol} crossed your ${d.type} @ ${mid.toFixed(pipDigits)}`,
+        d.alertMessage ??
+          `${selectedSymbol} ${event.condition} your ${d.type} @ ${mid.toFixed(pipDigits)}`,
       );
       playAlertBeep();
     }
@@ -2890,9 +2913,9 @@ export function ChartPanel({
         onCloseSettings={() => setShowDrawingSettings(false)}
       />
 
-      {pendingAlertDelete && pendingAlertDelete[0] && (
+      {pendingAlertDelete && pendingAlertDelete.armed[0] && (
         <DeleteAlertChoice
-          drawing={pendingAlertDelete[0]}
+          drawing={pendingAlertDelete.armed[0]}
           onDeleteAlert={() => finishPendingAlertDelete(false)}
           onDetachAlert={() => finishPendingAlertDelete(true)}
           onCancel={() => setPendingAlertDelete(null)}

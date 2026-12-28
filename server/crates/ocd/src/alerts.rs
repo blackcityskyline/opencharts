@@ -661,6 +661,8 @@ pub struct PreviewReply {
     pub to: i64,
     pub bars: usize,
     pub count: usize,
+    /// Preview basis: close-to-close on archived M1 bars (not intrabar wicks).
+    pub basis: &'static str,
     pub events: Vec<PreviewEvent>,
 }
 
@@ -727,6 +729,7 @@ pub async fn preview(
         to,
         bars: bars.len(),
         count: events.len(),
+        basis: "m1_close",
         events,
     }))
 }

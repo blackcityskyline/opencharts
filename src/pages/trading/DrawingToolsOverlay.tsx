@@ -12,9 +12,14 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useDragOffset } from "../../hooks/useDragOffset.ts";
-import { previewAlert, type AlertPreview } from "../../ocd/alerts.ts";
+import {
+  fetchAlertEvents,
+  previewAlert,
+  type AlertPreview,
+  type ServerAlert,
+} from "../../ocd/alerts.ts";
 import { FIB_EXT_LEVELS, FIB_LEVELS } from "../../lib/chart-plugins/drawing-tools/resolve.ts";
 import { cn } from "../../lib/utils.ts";
 import {
@@ -593,6 +598,14 @@ function AlertSettingsSection({
   const [days, setDays] = useState(7);
   const [preview, setPreview] = useState<AlertPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [history, setHistory] = useState<ServerAlert[] | null>(null);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  useEffect(() => {
+    setPreview(null);
+    setError(null);
+    setHistory(null);
+    setHistoryError(null);
+  }, [drawing.id, drawing.alertCondition, symbol, days]);
   const isLine = drawing.type === "horizontal" || drawing.type === "trendline";
   const options = isLine
     ? [
@@ -671,6 +684,34 @@ function AlertSettingsSection({
             </p>
           )}
           {error && <p className="text-[10px] text-destructive">{error}</p>}
+          <button
+            type="button"
+            onClick={() => {
+              setHistoryError(null);
+              void fetchAlertEvents(undefined, 20, drawing.id)
+                .then(setHistory)
+                .catch((reason: unknown) =>
+                  setHistoryError(String((reason as Error).message ?? reason)),
+                );
+            }}
+            className="w-full rounded bg-secondary px-2 py-1 text-xs hover:bg-secondary/70"
+          >
+            Alert history
+          </button>
+          {history && (
+            <div className="max-h-24 space-y-1 overflow-y-auto text-[10px] text-muted-foreground">
+              {history.length === 0 ? (
+                <p>No firings yet.</p>
+              ) : (
+                history.map((event) => (
+                  <p key={event.id} className="truncate" title={event.message}>
+                    {event.message}
+                  </p>
+                ))
+              )}
+            </div>
+          )}
+          {historyError && <p className="text-[10px] text-destructive">{historyError}</p>}
         </div>
       )}
     </div>

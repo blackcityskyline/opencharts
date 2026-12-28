@@ -1045,7 +1045,8 @@ a native `BTCUSDT` never has to be guessed between venues.
   `drawingId` is the per-alert history (each row carries `drawingId` and `condition`)
 - `POST /api/alerts/preview` → `{ symbol, days, drawing }` evaluates the drawing
   against archived M1 closes in the last N days and returns the events/count;
-  it never writes alert events
+  the reply names `basis: "m1_close"` (close-to-close, not intrabar wicks) and
+  never writes alert events
 - `POST /api/notify/test` → sends a test message through every channel
 
 ### MCP and the capability registry (51.1)
