@@ -14,7 +14,7 @@ use ocd::{
     oanda::Instrument,
     AppState, ServerEvent,
 };
-use serde_json::json;
+use serde_json::{json, Value};
 use tokio::time::{timeout, Duration};
 
 const KEY: &str = "oc_drawings_EURUSD";
@@ -443,7 +443,7 @@ async fn geometry_alerts_fire_for_each_shape_and_direction() {
             instrument: "EURUSD".into(),
             bid: 1.10,
             ask: 1.10,
-            ts: 3_000,
+            ts: 2_100,
         })
         .await;
     engine
@@ -451,18 +451,16 @@ async fn geometry_alerts_fire_for_each_shape_and_direction() {
             instrument: "EURUSD".into(),
             bid: 1.25,
             ask: 1.25,
-            ts: 3_000,
+            ts: 2_100,
         })
         .await;
-    // Channel leave [1.20, 1.30]: from inside to outside. The horizontal 1.20
-    // is crossed down from 1.25 to 1.35? no: 1.35 -> 1.15 would cross both;
-    // use a separate tick sequence where 1.25 -> 1.35 only leaves the channel.
+    // Channel leave [1.20, 1.30]: from inside to outside.
     engine
         .handle(ServerEvent::Tick {
             instrument: "EURUSD".into(),
             bid: 1.25,
             ask: 1.25,
-            ts: 4_000,
+            ts: 2_200,
         })
         .await;
     engine
@@ -470,7 +468,7 @@ async fn geometry_alerts_fire_for_each_shape_and_direction() {
             instrument: "EURUSD".into(),
             bid: 1.35,
             ask: 1.35,
-            ts: 4_000,
+            ts: 2_200,
         })
         .await;
     // Horizontal cross down: 1.31 -> 1.15 passes down through 1.20.
@@ -479,7 +477,7 @@ async fn geometry_alerts_fire_for_each_shape_and_direction() {
             instrument: "EURUSD".into(),
             bid: 1.31,
             ask: 1.31,
-            ts: 5_000,
+            ts: 2_300,
         })
         .await;
     engine
@@ -487,7 +485,7 @@ async fn geometry_alerts_fire_for_each_shape_and_direction() {
             instrument: "EURUSD".into(),
             bid: 1.15,
             ask: 1.15,
-            ts: 5_000,
+            ts: 2_300,
         })
         .await;
 
