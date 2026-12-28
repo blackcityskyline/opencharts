@@ -341,8 +341,7 @@ pub(crate) async fn write_day(
                     &batch,
                     &download.bars,
                     oc_core::history::DatasetKind::LiveExtendable,
-                    budget,
-                    planned,
+                    (budget, planned),
                 )
                 .await?
         }

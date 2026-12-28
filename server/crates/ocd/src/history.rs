@@ -277,10 +277,9 @@ impl HistoryStore {
         batch: &NewBatch<'_>,
         bars: &[Bar],
         kind: DatasetKind,
-        budget: u64,
-        planned: u64,
+        budget: (u64, u64),
     ) -> Result<WrittenBatch, String> {
-        self.write_batch_inner(symbol, year, batch, bars, kind, Some((budget, planned)))
+        self.write_batch_inner(symbol, year, batch, bars, kind, Some(budget))
             .await
     }
 
