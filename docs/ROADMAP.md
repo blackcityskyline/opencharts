@@ -3764,3 +3764,17 @@ and 73.6. Each step greps current `main` first and does only what is missing.
   cannot write a link to an object it does not own; deleting a trade removes its links; the migration of old run trades
   is idempotent. Reviewer (not the author) reads the per-user isolation. Red test first. — `feat(ocd): links between
   runs, accounts, trades and sessions`
+- [ ] **73.16** A table-rebuild migration must be proven not to lose child rows (planner's review of 73.15, 2026-12-28).
+  Migration `0055_trade_source_paper.sql` rebuilds `trades` (copy, `DROP TABLE trades`, rename) while `trade_fills`,
+  `trade_tags`, `notes`, `attachments` and the import table of 0021 reference it with `ON DELETE CASCADE`; with foreign
+  keys on, that drop would delete every child row. `db.rs::migrate` switches foreign keys off for the one write connection
+  and the columns and indexes were checked by the planner, but **no test shows the children survive**, and the deploy
+  check only reads the schema version. Add: (1) a test that builds a database at schema 54 with a trade that has fills,
+  tags, a note, an attachment and an import row, runs the migrations to the head, and asserts every child row and every
+  trade column value is unchanged, that the five indexes exist, and that deleting the trade afterwards still cascades;
+  (2) the same assertion for any other earlier migration that rebuilds a table with children (search
+  `DROP TABLE` in `migrations/`; list them in the report); (3) in the deploy procedure (`docs/` deploy section or
+  `deploy/`), a row-count comparison on the **copy** of the backup before the real migration: counts of `trades`,
+  `trade_fills`, `trade_tags`, `notes`, `attachments` and `links` before and after must match, and a mismatch stops the
+  deploy. Red test first (a deliberately broken variant of the migration that leaves the pragma on must fail the test).
+  — `test(ocd): migrations that rebuild a table keep their children`
