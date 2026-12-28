@@ -558,6 +558,7 @@ async fn execute(
             let id = required(args, "id")?;
             Reply::Data(crate::agent_trade::cancel(state, token, id).await?)
         }
+        "history_jobs" => Reply::Data(crate::history_jobs::mcp_tool(state, token, args).await?),
         "backtest_run" => {
             let request: crate::backtest::JobRequest = serde_json::from_value(args.clone())
                 .map_err(|error| bad(format!("bad run: {error}")))?;
@@ -1557,6 +1558,25 @@ pub(crate) fn experiments_compare_schema() -> Value {
     )
 }
 
+pub(crate) fn history_jobs_schema() -> Value {
+    object(
+        json!({
+            "action": {
+                "type": "string",
+                "enum": ["list", "get", "log", "dry_run", "create", "start", "pause", "resume", "cancel"],
+                "description": "list/get/log read; dry_run/create/start/pause/resume/cancel need journal; a paid create or start also needs spend"
+            },
+            "id": { "type": "string", "description": "Job id for get/log/start/pause/resume/cancel" },
+            "source": { "type": "string", "description": "History source kind, e.g. fixture" },
+            "symbol": { "type": "string", "description": "Instrument id, e.g. EURUSD" },
+            "from": { "type": "string", "description": "First UTC day, yyyy-mm-dd" },
+            "to": { "type": "string", "description": "Last UTC day, yyyy-mm-dd" },
+            "dryRun": { "type": "boolean", "description": "Estimate only, never write" }
+        }),
+        json!(["action"]),
+    )
+}
+
 pub(crate) fn empty_schema() -> Value {
     object(json!({}), json!([]))
 }
@@ -2172,7 +2192,7 @@ mod tests {
         let tools = capabilities::all();
         assert_eq!(
             tools.len(),
-            50,
+            51,
             "30 + five backtest + eleven script tools + links_get"
         );
         for tool in &tools {

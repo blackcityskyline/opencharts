@@ -26,10 +26,10 @@ use utoipa::ToSchema;
 
 use crate::{
     accounts, alerts, api_tokens, archive, audit, auth, backtest, backup, calendar, capabilities,
-    costs, experiments, history_api, journal_api, journal_attachments, journal_export,
-    journal_import, kv, lab_api, links, market, mcp, notifier, oauth, proxies, reconcile,
-    robustness, scripts, settings, sources, stats, trading, trading_api, ui_bridge, webpush, ws,
-    AppState,
+    costs, experiments, history_api, history_jobs, journal_api, journal_attachments,
+    journal_export, journal_import, kv, lab_api, links, market, mcp, notifier, oauth, proxies,
+    reconcile, robustness, scripts, settings, sources, stats, trading, trading_api, ui_bridge,
+    webpush, ws, AppState,
 };
 
 /// How a route is gated (docs/ROADMAP.md → 51.12).
@@ -187,6 +187,14 @@ const PROTECTED_ROUTES: &[ProtectedRow] = &[
     (Method::GET, "/history/symbols", Access::Admitted, "read", || get(history_api::symbols), "History series with dataset kinds", &[], false),
     (Method::GET, "/history/read", Access::Admitted, "read", || get(history_api::read), "Read history bars in single or composite mode", &["symbol", "tf", "from", "to", "mode", "adjust", "source"], false),
     (Method::GET, "/history/quality", Access::Admitted, "read", || get(history_api::quality), "History quality report: coverage, gaps, jumps and live overlap", &["symbol", "from", "to", "source", "session", "holidays"], false),
+    (Method::GET, "/history/jobs", Access::Admitted, "read", || get(history_jobs::list), "List this user's background history download jobs", &[], false),
+    (Method::POST, "/history/jobs", Access::Admitted, "journal", || post(history_jobs::create), "Create a history download job or a dry-run estimate", &[], true),
+    (Method::GET, "/history/jobs/{id}", Access::Admitted, "read", || get(history_jobs::get), "One history download job", &[], false),
+    (Method::GET, "/history/jobs/{id}/log", Access::Admitted, "read", || get(history_jobs::log_route), "The import log of one history job", &[], false),
+    (Method::POST, "/history/jobs/{id}/start", Access::Admitted, "journal", || post(history_jobs::start), "Start a pending history job (paid sources need spend)", &[], false),
+    (Method::POST, "/history/jobs/{id}/pause", Access::Admitted, "journal", || post(history_jobs::pause), "Pause a history job after its current day", &[], false),
+    (Method::POST, "/history/jobs/{id}/resume", Access::Admitted, "journal", || post(history_jobs::resume), "Resume a paused history job on its next day", &[], false),
+    (Method::POST, "/history/jobs/{id}/cancel", Access::Admitted, "journal", || post(history_jobs::cancel), "Cancel a history job", &[], false),
     (Method::GET, "/candles", Access::Admitted, "read", || get(market::candles), "Live candles", &["symbol", "timeframe", "limit", "from_ms", "to_ms"], false),
     (Method::GET, "/archive/candles", Access::Admitted, "read", || get(archive::candles), "Archived candles", &["symbol", "tf", "from", "to"], false),
     (Method::GET, "/archive/gaps", Access::Admitted, "read", || get(archive::gaps), "Archive gaps", &["symbol", "from", "to"], false),

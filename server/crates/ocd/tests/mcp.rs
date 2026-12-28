@@ -396,7 +396,7 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
     // 52.6 added seven lab tools, 51.4 three statistics tools, 56.11 five
     // backtest tools, 73.1 seven script tools, 56.5b script_check, 73.15
     // links_get; this token carries `read` and `journal`.
-    assert_eq!(tools.len(), 40, "{listed}");
+    assert_eq!(tools.len(), 41, "{listed}");
     for tool in tools {
         assert!(tool["inputSchema"].is_object(), "{tool}");
         // 51.1: no `outputSchema` in `tools/list` — replies are content blocks,
@@ -423,6 +423,7 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
                 | "order_propose"
                 | "order_cancel_draft"
                 | "backtest_run"
+                | "history_jobs"
                 | "script_create"
                 | "script_save_draft"
                 | "script_save_version"
@@ -451,6 +452,7 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
                 | "lab_clone"
                 | "order_propose"
                 | "backtest_run"
+                | "history_jobs"
                 | "script_create"
                 | "script_save_draft"
                 | "script_save_version"
@@ -477,7 +479,7 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
     // 56.11 added four read tools beside `backtest_run`; 73.1 added
     // `script_list` and `script_get`; 73.6 added `script_test`; 73.15 added
     // `links_get`.
-    assert_eq!(read_names.len(), 18, "{read_list}");
+    assert_eq!(read_names.len(), 19, "{read_list}");
     assert_eq!(read_names[1], "stats_describe");
     assert!(!read_names.contains(&"journal_get"));
     assert!(!read_names.contains(&"alerts_create"));
@@ -493,7 +495,7 @@ async fn the_mcp_endpoint_speaks_json_rpc_with_per_tool_scopes_caps_and_audit() 
         .iter()
         .filter_map(|tool| tool["name"].as_str())
         .collect();
-    assert_eq!(trade_names.len(), 43, "{trade_list}");
+    assert_eq!(trade_names.len(), 44, "{trade_list}");
     // 51.6: the order tools wait for a mode row on some account.
     assert!(!trade_names.contains(&"order_propose"));
     assert!(trade_names.contains(&"lab_create") && trade_names.contains(&"lab_finish"));

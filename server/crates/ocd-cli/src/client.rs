@@ -88,6 +88,45 @@ impl Client {
         Ok(Some(value))
     }
 
+    /// One REST call under `/api` (history jobs and other plain HTTP routes),
+    /// returning the decoded JSON body.
+    pub async fn rest(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value, String> {
+        let base = self.url.strip_suffix("/mcp").unwrap_or(&self.url);
+        let url = format!("{base}/api{path}");
+        let method = reqwest::Method::from_bytes(method.as_bytes())
+            .map_err(|error| format!("bad method: {error}"))?;
+        let mut builder = self.http.request(method, &url).bearer_auth(&self.token);
+        if let Some(body) = body {
+            builder = builder.json(&body);
+        }
+        let response = builder
+            .send()
+            .await
+            .map_err(|error| format!("cannot reach {url}: {error}"))?;
+        let status = response.status();
+        let text = response
+            .text()
+            .await
+            .map_err(|error| format!("cannot read {url}: {error}"))?;
+        if !status.is_success() {
+            let trimmed = text.trim();
+            return Err(if trimmed.is_empty() {
+                format!("{}: HTTP {}", url, status.as_u16())
+            } else {
+                format!("{}: HTTP {}: {trimmed}", url, status.as_u16())
+            });
+        }
+        if text.trim().is_empty() {
+            return Ok(Value::Null);
+        }
+        serde_json::from_str(&text).map_err(|error| format!("{url}: {error}"))
+    }
+
     /// One registry command: its own JSON, not the envelope around it.
     pub async fn call(&self, name: &str, arguments: Value) -> Result<Value, String> {
         let payload = json!({

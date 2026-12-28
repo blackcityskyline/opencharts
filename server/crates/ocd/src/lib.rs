@@ -26,6 +26,7 @@ pub mod gateway_broker;
 pub mod history;
 pub mod history_api;
 pub mod history_import;
+pub mod history_jobs;
 pub mod history_quality;
 pub mod history_read;
 pub mod journal;
@@ -215,6 +216,10 @@ pub struct AppState {
     lab: experiments::Store,
     /// The separate deep-history store under `/data/history` (65.2).
     history: history::HistoryStore,
+    /// The background history download jobs (65.3a).
+    history_jobs: Arc<history_jobs::Service>,
+    /// Test seam / registry of history sources; no real vendor lives here.
+    history_sources: Arc<Mutex<HashMap<String, Arc<dyn history_import::HistorySource>>>>,
     /// `OCD_SESSIONS`, before the kv override is applied at read time.
     sessions: oc_core::sessions::Sessions,
     /// `None` until `main` opens `OCD_MASTER_KEY_FILE` (39.1).
@@ -382,6 +387,8 @@ impl AppState {
             },
             lab: experiments::Store::from_env(),
             history: history::HistoryStore::from_env(),
+            history_jobs: Arc::new(history_jobs::Service::default()),
+            history_sources: Arc::new(Mutex::new(HashMap::new())),
             sessions: oc_core::sessions::Sessions::defaults(),
             secrets: None,
             adapters: None,
@@ -420,6 +427,49 @@ impl AppState {
     pub fn with_history_dir(mut self, dir: impl Into<std::path::PathBuf>) -> Self {
         self.history = history::HistoryStore::new(dir);
         self
+    }
+
+    /// The background history download jobs (65.3a).
+    pub fn history_jobs(&self) -> Arc<history_jobs::Service> {
+        self.history_jobs.clone()
+    }
+
+    /// Test seam: use a specific disk budget for history jobs.
+    pub fn with_history_budget(mut self, bytes: u64) -> Self {
+        self.history_jobs = Arc::new(history_jobs::Service::new(bytes));
+        self
+    }
+
+    /// Register a history source for jobs (fixture/tests; no real vendor).
+    pub fn with_history_source(self, source: Arc<dyn history_import::HistorySource>) -> Self {
+        self.history_sources
+            .lock()
+            .expect("history sources lock")
+            .insert(source.kind().to_owned(), source);
+        self
+    }
+
+    /// Resolve a source kind: registered fake/test sources first, then the
+    /// local fixture when `OCD_HISTORY_FIXTURE_DIR` is configured.
+    pub(crate) fn history_source(
+        &self,
+        kind: &str,
+    ) -> Option<Arc<dyn history_import::HistorySource>> {
+        if let Some(source) = self
+            .history_sources
+            .lock()
+            .expect("history sources lock")
+            .get(kind)
+        {
+            return Some(source.clone());
+        }
+        if kind == "fixture" {
+            let dir = std::env::var("OCD_HISTORY_FIXTURE_DIR")
+                .ok()
+                .filter(|value| !value.trim().is_empty())?;
+            return Some(Arc::new(history_import::FixtureSource::new(dir)));
+        }
+        None
     }
 
     pub fn paper(&self) -> paper::PaperDesk {

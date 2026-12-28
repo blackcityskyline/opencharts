@@ -51,6 +51,11 @@ pub trait HistorySource: Send + Sync {
     fn timeframe(&self) -> &str {
         "1m"
     }
+    /// Whether a real pull from this source costs money (65.3a). The fixture
+    /// is free; no real vendor source lives here yet.
+    fn costs_money(&self) -> bool {
+        false
+    }
     /// Minimum spacing between two requests to this source.
     fn request_interval(&self) -> Duration;
     /// Describe one day without downloading it; a dry run calls only this.
@@ -263,62 +268,16 @@ pub async fn import(
             continue;
         }
         limiter.wait().await;
-        let download = source.fetch_day(&options.symbol, day).await?;
-        if download.bars.is_empty() {
+        let Some(imported) = write_day(store, source, &options.symbol, day, imported_at).await?
+        else {
             summary.days_skipped += 1;
             continue;
-        }
-        let symbol_in_source = source.symbol_in_source(&options.symbol);
-        let batch_id = format!(
-            "{}:{}:{}",
-            source.kind(),
-            options.symbol,
-            day.format("%Y-%m-%d")
-        );
-        let written = store
-            .write_batch(
-                &options.symbol,
-                day.year(),
-                &NewBatch {
-                    source: source.kind(),
-                    venue: source.venue(),
-                    symbol_in_source: &symbol_in_source,
-                    price_side: source.price_side(),
-                    tf: source.timeframe(),
-                    batch_id: &batch_id,
-                    imported_at,
-                },
-                &download.bars,
-            )
-            .await?;
-        let bars = download.bars.len() as u64;
+        };
         summary.days_imported += 1;
-        summary.bars += bars;
-        summary.bytes += download.bytes;
-        summary.imported.push(ImportedDay {
-            day,
-            bars,
-            bytes: download.bytes,
-            dataset_hash: written.dataset_hash.clone(),
-        });
-        day_hashes.push((day, written.dataset_hash.clone()));
-        append_log(
-            store.root(),
-            &ImportLogEntry {
-                entry: "day".to_owned(),
-                source: source.kind().to_owned(),
-                venue: source.venue().to_owned(),
-                symbol: options.symbol.clone(),
-                day: Some(day.format("%Y-%m-%d").to_string()),
-                from: None,
-                to: None,
-                days: 1,
-                bars,
-                bytes: download.bytes,
-                dataset_hash: written.dataset_hash,
-                at: imported_at,
-            },
-        )?;
+        summary.bars += imported.bars;
+        summary.bytes += imported.bytes;
+        day_hashes.push((day, imported.dataset_hash.clone()));
+        summary.imported.push(imported);
     }
 
     if !summary.imported.is_empty() {
@@ -346,7 +305,65 @@ pub async fn import(
     Ok(summary)
 }
 
-fn date_range(from: NaiveDate, to: NaiveDate) -> Result<Vec<NaiveDate>, String> {
+/// Fetch, write and log one day. The caller owns rate limiting and already-day
+/// skipping; this is shared by the CLI importer and the 65.3a server jobs so
+/// there is one writer path.
+pub(crate) async fn write_day(
+    store: &HistoryStore,
+    source: &dyn HistorySource,
+    symbol: &str,
+    day: NaiveDate,
+    imported_at: i64,
+) -> Result<Option<ImportedDay>, String> {
+    let download = source.fetch_day(symbol, day).await?;
+    if download.bars.is_empty() {
+        return Ok(None);
+    }
+    let symbol_in_source = source.symbol_in_source(symbol);
+    let batch_id = format!("{}:{}:{}", source.kind(), symbol, day.format("%Y-%m-%d"));
+    let written = store
+        .write_batch(
+            symbol,
+            day.year(),
+            &NewBatch {
+                source: source.kind(),
+                venue: source.venue(),
+                symbol_in_source: &symbol_in_source,
+                price_side: source.price_side(),
+                tf: source.timeframe(),
+                batch_id: &batch_id,
+                imported_at,
+            },
+            &download.bars,
+        )
+        .await?;
+    let bars = download.bars.len() as u64;
+    append_log(
+        store.root(),
+        &ImportLogEntry {
+            entry: "day".to_owned(),
+            source: source.kind().to_owned(),
+            venue: source.venue().to_owned(),
+            symbol: symbol.to_owned(),
+            day: Some(day.format("%Y-%m-%d").to_string()),
+            from: None,
+            to: None,
+            days: 1,
+            bars,
+            bytes: download.bytes,
+            dataset_hash: written.dataset_hash.clone(),
+            at: imported_at,
+        },
+    )?;
+    Ok(Some(ImportedDay {
+        day,
+        bars,
+        bytes: download.bytes,
+        dataset_hash: written.dataset_hash,
+    }))
+}
+
+pub(crate) fn date_range(from: NaiveDate, to: NaiveDate) -> Result<Vec<NaiveDate>, String> {
     let mut days = Vec::new();
     let mut day = from;
     loop {

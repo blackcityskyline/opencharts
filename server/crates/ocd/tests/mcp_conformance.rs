@@ -513,6 +513,7 @@ fn args_for(name: &str, ids: &Ids) -> Value {
         }),
         "script_rename" => json!({ "id": ids.script, "name": "conformance renamed" }),
         "script_delete" => json!({ "id": ids.script, "name": "conformance script" }),
+        "history_jobs" => json!({ "action": "list" }),
         other => panic!("no scripted arguments for {other}"),
     }
 }

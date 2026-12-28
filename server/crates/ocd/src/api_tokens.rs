@@ -32,7 +32,7 @@ use crate::{
 };
 
 /// The scopes; anything else is a 400. `admin` is the backup route (53.1).
-pub const SCOPES: [&str; 5] = ["read", "journal", "trade", "admin", "ui"];
+pub const SCOPES: [&str; 6] = ["read", "journal", "trade", "admin", "ui", "spend"];
 /// A token with no explicit scopes can read and write the journal only.
 const DEFAULT_SCOPES: [&str; 2] = ["read", "journal"];
 
@@ -635,6 +635,14 @@ pub fn required_scope(method: &Method, path: &str) -> &'static str {
     } else if path.starts_with("/settings") {
         // 69.4: a synced document is user data like kv; reads need `read`,
         // writes need `journal`, exactly like `/kv`.
+        if *method == Method::GET || *method == Method::HEAD {
+            "read"
+        } else {
+            "journal"
+        }
+    } else if path.starts_with("/history") {
+        // 65.3a: history reads need `read`; jobs need `journal`. A paid pull
+        // additionally checks `spend` inside the handler.
         if *method == Method::GET || *method == Method::HEAD {
             "read"
         } else {

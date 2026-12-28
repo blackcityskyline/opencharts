@@ -56,6 +56,7 @@ fn run() -> Result<(), String> {
         },
         Some("history") => match args.get(1).map(String::as_str) {
             Some("import") => history_import(&args[2..]),
+            Some("jobs") => history_jobs_command(&args[2..]),
             Some("--help" | "-h") | None => Err(usage()),
             Some(other) => Err(format!("unknown history command `{other}`\n{}", usage())),
         },
@@ -80,6 +81,9 @@ fn usage() -> String {
         "  ocd-cli history import --source <kind> --symbol <id> --from <yyyy-mm-dd> --to <yyyy-mm-dd>",
         "                        [--history-dir <dir>] [--fixture-dir <dir>] [--dry-run]",
         "                        [--upload <ssh-target>] [--remote-dir <dir>]",
+        "  ocd-cli history jobs list|get <id>|log <id>|dry-run|create|start <id>|pause <id>|resume <id>|cancel <id>",
+        "                        [--source <kind> --symbol <id> --from <yyyy-mm-dd> --to <yyyy-mm-dd>]",
+        "                        [--dry-run] [--url <url>] [--token <token>]",
         "",
         "Defaults: OCD_CLI_BOX for the host, /data for the box's data directory,",
         "`ocd` for the box command, ~/.local/share/ocd-backups for the laptop's",
@@ -446,6 +450,56 @@ fn history_import(args: &[String]) -> Result<(), String> {
             println!("uploaded {count} history file(s) to {target}:{remote}");
         }
     }
+    Ok(())
+}
+
+/// `history jobs`: the server's 65.3a REST routes, one CLI command each.
+fn history_jobs_command(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        println!("{}", usage());
+        return Ok(());
+    }
+    let flags = flags(args)?;
+    let action = flags
+        .rest
+        .first()
+        .ok_or_else(|| format!("history jobs needs an action\n{}", usage()))?;
+    let id = flags.rest.get(1);
+    let need_id = || {
+        id.cloned()
+            .ok_or_else(|| format!("history jobs {action} needs a job id\n{}", usage()))
+    };
+    let base = "/history/jobs";
+    let body_for_create = |dry_run: bool| -> Result<serde_json::Value, String> {
+        Ok(serde_json::json!({
+            "source": flags.source.clone().ok_or_else(|| "history jobs needs --source <kind>".to_owned())?,
+            "symbol": flags.symbol.clone().ok_or_else(|| "history jobs needs --symbol <id>".to_owned())?,
+            "from": flags.from.clone().ok_or_else(|| "history jobs needs --from <yyyy-mm-dd>".to_owned())?,
+            "to": flags.to.clone().ok_or_else(|| "history jobs needs --to <yyyy-mm-dd>".to_owned())?,
+            "dryRun": dry_run || flags.dry_run,
+        }))
+    };
+    let (method, path, body) = match action.as_str() {
+        "list" => ("GET", base.to_owned(), None),
+        "get" => ("GET", format!("{base}/{}", need_id()?), None),
+        "log" => ("GET", format!("{base}/{}/log", need_id()?), None),
+        "create" => ("POST", base.to_owned(), Some(body_for_create(false)?)),
+        "dry-run" | "dry_run" => ("POST", base.to_owned(), Some(body_for_create(true)?)),
+        "start" | "pause" | "resume" | "cancel" => {
+            ("POST", format!("{base}/{}/{}", need_id()?, action), None)
+        }
+        other => {
+            return Err(format!(
+                "unknown history jobs action `{other}`\n{}",
+                usage()
+            ))
+        }
+    };
+    let result = block_on(client(&flags)?.rest(method, &path, body))?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&result).map_err(|error| error.to_string())?
+    );
     Ok(())
 }
 

@@ -168,6 +168,32 @@ ocd-cli history import \
   `OCD_CLI_HISTORY_REMOTE_DIR`, then `/data/history`), using a `.partial`
   rename so a partial upload never looks complete.
 
+## Background download jobs (65.3a)
+
+The same day importer runs as a server job; no real vendor source is enabled
+yet, so it uses the `fixture` source (tests register a fake source through
+`AppState::with_history_source`). The REST surface is `/api/history/jobs`:
+
+- `GET /api/history/jobs` and `GET /api/history/jobs/{id}` / `.../log` — list,
+  inspect and read the per-job import log (`read` scope).
+- `POST /api/history/jobs` — create a pending job; `{ "dryRun": true }` returns
+  the day plan and byte estimate without touching disk (`journal` scope).
+- `POST /api/history/jobs/{id}/start|pause|resume|cancel` — one job runs at a
+  time; pause finishes the current day and resume continues on the next day.
+  Cancellation stops before the next day.
+- Data is written one immutable day batch at a time through
+  `history_import::write_day`, so the 65.2 root write lock and manifest stay
+  single-sourced. Before each day the job checks
+  `OCD_HISTORY_BUDGET_BYTES` (default 5 GiB) and stops (`stopped`) before
+  writing a day whose estimated bytes would cross the budget.
+- A paid source (`HistorySource::costs_money`) additionally requires the `spend`
+  token scope; no token has it by default. A journal token can still dry-run,
+  so an MCP agent can estimate but cannot start a paid pull. The MCP tool
+  `history_jobs` exposes the same actions and the same gate.
+
+The CLI mirrors the routes: `ocd-cli history jobs list|get|log|dry-run|create|start|pause|resume|cancel`
+with `--source --symbol --from --to [--dry-run] [--url --token]`.
+
 ## Reader, dataset kinds and the seam (65.7a, 65.7)
 
 Each batch carries a dataset kind: `live_extendable` (a series with a live
