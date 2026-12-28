@@ -1041,7 +1041,11 @@ a native `BTCUSDT` never has to be guessed between venues.
 
 ### Alerts
 
-- `GET /api/alerts/events?limit=` → fired alerts, newest first
+- `GET /api/alerts/events?limit=&drawingId=` → fired alerts, newest first;
+  `drawingId` is the per-alert history (each row carries `drawingId` and `condition`)
+- `POST /api/alerts/preview` → `{ symbol, days, drawing }` evaluates the drawing
+  against archived M1 closes in the last N days and returns the events/count;
+  it never writes alert events
 - `POST /api/notify/test` → sends a test message through every channel
 
 ### MCP and the capability registry (51.1)
@@ -1528,11 +1532,20 @@ Source of truth for line alerts is the drawing itself (`alertEnabled` on a
 engine rebuilds its in-memory index whenever an `oc_drawings_*` key changes.
 
 On every tick for a symbol: `mid = (bid+ask)/2`, run
-`oc_core::alerts::detect_crossings(drawings, prev_mid, mid, now, &mut fired_at)`
-— the same function as `detectCrossings` in
+`oc_core::alerts::detect_events(drawings, prev_mid, mid, now, &mut fired_at)`
+— the same function as `detectEvents` in
 `src/lib/chart-plugins/drawing-tools/line-alerts.ts`, same 30 s cooldown.
-Fired alerts are written to `alert_events`, pushed to `/ws`, and handed to the
-notifier. `fired_at` is persisted so a restart does not re-fire.
+Horizontal and sloped lines fire `crossUp`/`crossDown`; channels and
+rectangles fire `enter`/`leave` when the mid crosses their price band (their
+time anchors bound the band). `alertCondition` narrows one drawing; absent
+keeps the base line behaviour. `detect_crossings` remains the line-only
+wrapper over the same detector.
+Fired alerts are written to `alert_events` (with `condition`), pushed to `/ws`,
+and handed to the notifier. `fired_at` is persisted so a restart does not
+re-fire. Deleting a drawing whose alert is armed asks the owner first, in the
+UI, whether to delete the alert with it or detach it: a detached alert keeps
+the same drawing record (`hidden: true`, `detached: true`) and stays armed
+without a visible drawing.
 
 Indicator alerts (`IndicatorAlert` on indicator instances) need the indicator
 computed server-side; they come after the line alerts, one indicator at a time,

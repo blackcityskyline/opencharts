@@ -160,7 +160,7 @@ impl TickedCandle {
 /// 57.8: a configured name as the terminal id the archive keys rows by. An
 /// unparsable name is kept as written, so the error names what the operator
 /// typed instead of the wrapped form.
-fn canonical_id(id: &str) -> String {
+pub(crate) fn canonical_id(id: &str) -> String {
     VenueSymbol::parse(id)
         .map(|symbol| symbol.canonical().format())
         .unwrap_or_else(|_| id.trim().to_ascii_uppercase())

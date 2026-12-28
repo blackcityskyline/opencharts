@@ -17,10 +17,10 @@ use axum::{
 };
 pub use oc_core::alerts::AlertEvent;
 use oc_core::alerts::{
-    detect_crossings, drawing_symbol, line_price_at, parse_drawings as parse_drawings_core,
-    DrawingLine,
+    detect_events, drawing_symbol, parse_drawings as parse_drawings_core, AlertCondition,
+    DrawingLine, FiredAlert,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     auth::ApiError,
@@ -31,6 +31,9 @@ use crate::{
 #[derive(Debug, Deserialize)]
 pub struct EventsQuery {
     pub limit: Option<usize>,
+    /// History of one alert: the drawing id that fired.
+    #[serde(rename = "drawingId")]
+    pub drawing_id: Option<String>,
 }
 
 /// Newest first; the log the terminal shows in the alerts tab.
@@ -40,6 +43,8 @@ type AlertEventRow = (
     String,
     f64,
     i64,
+    String,
+    String,
     String,
     Option<String>,
     Option<i64>,
@@ -54,20 +59,46 @@ pub async fn events(
     let user_id =
         crate::auth::acting_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
     let limit = query.limit.unwrap_or(50).clamp(1, 500) as i64;
-    let rows: Vec<AlertEventRow> = sqlx::query_as(
-        "SELECT id, symbol, kind, price, ts, message, script_id, script_version, bar_time \
+    let rows: Vec<AlertEventRow> = if let Some(drawing_id) = query.drawing_id.as_deref() {
+        sqlx::query_as(
+            "SELECT id, symbol, kind, price, ts, message, drawing_id, condition, script_id, script_version, bar_time \
+             FROM alert_events WHERE user_id = ? AND drawing_id = ? \
+             ORDER BY ts DESC, id DESC LIMIT ?",
+        )
+        .bind(user_id)
+        .bind(drawing_id)
+        .bind(limit)
+        .fetch_all(&state.pool)
+        .await
+        .map_err(ApiError::internal)?
+    } else {
+        sqlx::query_as(
+            "SELECT id, symbol, kind, price, ts, message, drawing_id, condition, script_id, script_version, bar_time \
              FROM alert_events WHERE user_id = ? ORDER BY ts DESC, id DESC LIMIT ?",
-    )
-    .bind(user_id)
-    .bind(limit)
-    .fetch_all(&state.pool)
-    .await
-    .map_err(ApiError::internal)?;
+        )
+        .bind(user_id)
+        .bind(limit)
+        .fetch_all(&state.pool)
+        .await
+        .map_err(ApiError::internal)?
+    };
 
     Ok(Json(
         rows.into_iter()
             .map(
-                |(id, symbol, kind, price, ts, message, script_id, script_version, bar_time)| {
+                |(
+                    id,
+                    symbol,
+                    kind,
+                    price,
+                    ts,
+                    message,
+                    drawing_id,
+                    condition,
+                    script_id,
+                    script_version,
+                    bar_time,
+                )| {
                     AlertEvent {
                         id,
                         symbol,
@@ -75,6 +106,8 @@ pub async fn events(
                         price,
                         ts,
                         message,
+                        drawing_id,
+                        condition,
                         script_id,
                         script_version,
                         bar_time,
@@ -279,27 +312,36 @@ impl Engine {
         };
         let now = if ts > 0 { ts } else { now_seconds() };
 
-        let fired = detect_crossings(&drawings, prev_mid, mid, now, &mut self.fired_at);
-        for drawing in fired {
-            let price = line_price_at(drawing, now as f64).unwrap_or(mid);
-            self.record(drawing, instrument, price, now, mid > prev_mid)
-                .await;
+        let fired = detect_events(&drawings, prev_mid, mid, now, &mut self.fired_at);
+        for event in fired {
+            self.record(event, instrument, now, mid > prev_mid).await;
         }
     }
 
-    async fn record(&self, drawing: &DrawingLine, instrument: &str, price: f64, ts: i64, up: bool) {
+    async fn record(&self, event: FiredAlert<'_>, instrument: &str, ts: i64, up: bool) {
+        let drawing = event.drawing;
         let symbol = instrument.to_owned();
         // The same precision as the Telegram body, so the log does not print
         // `1.0845199999999998` for a computed trendline level (70.3 batch D).
         let decimals = self.state.interest().decimals(&symbol).unwrap_or(2) as usize;
+        let price = event.price;
+        let condition = event.condition;
+        let verb = match condition {
+            AlertCondition::CrossUp if drawing.alert_condition.is_none() => "crossed",
+            AlertCondition::CrossDown if drawing.alert_condition.is_none() => "crossed",
+            AlertCondition::CrossUp => "crossed up",
+            AlertCondition::CrossDown => "crossed down",
+            AlertCondition::Enter => "entered",
+            AlertCondition::Leave => "left",
+        };
         let message = drawing
             .alert_message
             .clone()
-            .unwrap_or_else(|| format!("{symbol} crossed {} at {price:.decimals$}", drawing.kind));
+            .unwrap_or_else(|| format!("{symbol} {verb} {} at {price:.decimals$}", drawing.kind));
 
         let inserted = match sqlx::query(
-            "INSERT INTO alert_events (drawing_id, symbol, kind, price, ts, message, user_id)
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO alert_events (drawing_id, symbol, kind, price, ts, message, user_id, condition)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&drawing.id)
         .bind(&symbol)
@@ -308,6 +350,7 @@ impl Engine {
         .bind(ts)
         .bind(&message)
         .bind(self.user_id)
+        .bind(condition.as_str())
         .execute(&self.state.pool)
         .await
         {
@@ -589,4 +632,105 @@ mod tests {
         assert_eq!(drawings.len(), 1);
         assert_eq!(drawings[0].id, "ok");
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewBody {
+    pub symbol: String,
+    pub days: i64,
+    pub drawing: DrawingLine,
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PreviewEvent {
+    pub ts: i64,
+    pub price: f64,
+    pub condition: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewReply {
+    pub symbol: String,
+    pub drawing_id: String,
+    pub days: i64,
+    pub from: i64,
+    pub to: i64,
+    pub bars: usize,
+    pub count: usize,
+    pub events: Vec<PreviewEvent>,
+}
+
+/// 64.6: what would have fired in the last N days, evaluated on the archive.
+pub async fn preview(
+    State(state): State<AppState>,
+    auth: Option<Extension<crate::auth::AuthInfo>>,
+    Json(body): Json<PreviewBody>,
+) -> Result<Json<PreviewReply>, ApiError> {
+    crate::auth::acting_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    if !(1..=366).contains(&body.days) {
+        return Err(ApiError::new(
+            axum::http::StatusCode::BAD_REQUEST,
+            "bad_request",
+            "`days` must be between 1 and 366",
+        ));
+    }
+    if body.symbol.trim().is_empty() {
+        return Err(ApiError::new(
+            axum::http::StatusCode::BAD_REQUEST,
+            "bad_request",
+            "`symbol` is required",
+        ));
+    }
+    let mut drawing = body.drawing;
+    drawing.alert_enabled = true;
+    let to = state.clock_now();
+    let from = to.saturating_sub(body.days.saturating_mul(86_400));
+    let id = crate::archive::canonical_id(&body.symbol);
+    let (source, symbol) = match body.source.as_deref() {
+        Some(source) if !source.trim().is_empty() => (source, symbol_part(&id)),
+        _ => crate::archive::split_id(&id),
+    };
+    let bars = crate::archive::Archive::new(state.reader().clone())
+        .read(source, symbol, from, to, crate::archive::Timeframe::M1)
+        .await
+        .map_err(ApiError::internal)?;
+    let mut fired_at = HashMap::new();
+    let mut events = Vec::new();
+    let mut previous: Option<f64> = None;
+    for bar in &bars {
+        if let Some(prev) = previous {
+            for event in detect_events(
+                std::slice::from_ref(&drawing),
+                prev,
+                bar.close,
+                bar.time,
+                &mut fired_at,
+            ) {
+                events.push(PreviewEvent {
+                    ts: bar.time,
+                    price: event.price,
+                    condition: event.condition.as_str().to_owned(),
+                });
+            }
+        }
+        previous = Some(bar.close);
+    }
+    Ok(Json(PreviewReply {
+        symbol: symbol.to_owned(),
+        drawing_id: drawing.id,
+        days: body.days,
+        from,
+        to,
+        bars: bars.len(),
+        count: events.len(),
+        events,
+    }))
+}
+
+fn symbol_part(id: &str) -> &str {
+    id.split_once(':').map_or(id, |(_, symbol)| symbol)
 }

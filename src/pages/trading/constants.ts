@@ -467,6 +467,8 @@ export type DrawingType = Exclude<
 
 export type DrawingLineStyle = "solid" | "dashed" | "dotted";
 
+export type DrawingAlertCondition = "crossUp" | "crossDown" | "enter" | "leave";
+
 /** Magnet snapping mode: off, weak (snap within a few px), or strong (always). */
 export type MagnetMode = "none" | "weak" | "strong";
 
@@ -538,6 +540,10 @@ export interface DrawingLine {
   /** When set, the platform alerts when price crosses this line. */
   alertEnabled?: boolean;
   alertMessage?: string;
+  /** 64.6: crossUp/crossDown for lines, enter/leave for shapes. */
+  alertCondition?: DrawingAlertCondition;
+  /** 64.6: alert kept armed after its visible drawing was deleted. */
+  detached?: boolean;
   /** 61.16: volume profile label uses tick volume for tick-count feeds. */
   tickVolume?: boolean;
   /** 51.9: `agent:<name>` when an MCP caller drew it, absent for the owner. */

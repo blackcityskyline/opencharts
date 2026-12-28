@@ -640,6 +640,9 @@ pub fn required_scope(method: &Method, path: &str) -> &'static str {
         } else {
             "journal"
         }
+    } else if path == "/alerts/preview" {
+        // 64.6: preview reads the archive only; it never creates an alert.
+        "read"
     } else if path.starts_with("/scripts") {
         // 73.1: same split as settings — reading needs `read`, writes `journal`.
         if *method == Method::GET || *method == Method::HEAD {

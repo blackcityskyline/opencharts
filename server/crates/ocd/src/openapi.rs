@@ -222,6 +222,7 @@ const PROTECTED_ROUTES: &[ProtectedRow] = &[
     (Method::DELETE, "/api-tokens/{id}", Access::OwnerSession, "trade", || delete(api_tokens::revoke), "Revoke an API token", &[], false),
     (Method::GET, "/quotes", Access::Admitted, "read", || get(market::quotes), "Latest quotes", &["symbols"], false),
     (Method::GET, "/alerts/events", Access::Admitted, "read", || get(alerts::events), "Recent alert events", &["limit"], false),
+    (Method::POST, "/alerts/preview", Access::Admitted, "read", || post(alerts::preview), "Preview what a drawing alert would have fired on the archive", &[], true),
     (Method::POST, "/notify/test", Access::Admitted, "trade", || post(notifier::test), "Send a test notification", &[], true),
     (Method::POST, "/push/subscribe", Access::Admitted, "trade", || post(webpush::subscribe), "Register a web-push subscription", &[], true),
     (Method::GET, "/push/key", Access::Admitted, "read", || get(webpush::key), "VAPID public key", &[], false),

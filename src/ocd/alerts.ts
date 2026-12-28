@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { DrawingLine } from "../pages/trading/constants.ts";
 
 /**
  * Server-fired price alerts (docs/BACKEND.md → WebSocket `/ws`).
@@ -77,15 +78,61 @@ export function ocdBaseUrl(): string {
   return import.meta.env.VITE_OCD_URL?.trim() ?? "";
 }
 
+export interface PreviewEvent {
+  ts: number;
+  price: number;
+  condition: string;
+}
+
+export interface AlertPreview {
+  symbol: string;
+  drawingId: string;
+  days: number;
+  from: number;
+  to: number;
+  bars: number;
+  count: number;
+  events: PreviewEvent[];
+}
+
+/** 64.6: what a drawing alert would have fired in the last N days. */
+export async function previewAlert(
+  symbol: string,
+  drawing: DrawingLine,
+  days: number,
+  baseUrl = ocdBaseUrl(),
+): Promise<AlertPreview> {
+  const response = await fetch(`${baseUrl}/api/alerts/preview`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ symbol, days, drawing }),
+  });
+  if (!response.ok) throw new Error(`ocd: alert preview → ${response.status}`);
+  const body = (await response.json()) as Partial<AlertPreview>;
+  return {
+    symbol: String(body.symbol ?? symbol),
+    drawingId: String(body.drawingId ?? drawing.id),
+    days: Number(body.days ?? days),
+    from: Number(body.from ?? 0),
+    to: Number(body.to ?? 0),
+    bars: Number(body.bars ?? 0),
+    count: Number(body.count ?? 0),
+    events: Array.isArray(body.events) ? body.events : [],
+  };
+}
+
 /** Newest first, as the server returns them. */
 export async function fetchAlertEvents(
   baseUrl = ocdBaseUrl(),
   limit = 50,
+  drawingId?: string,
 ): Promise<ServerAlert[]> {
-  const response = await fetch(
-    `${baseUrl}/api/alerts/events?limit=${encodeURIComponent(String(limit))}`,
-    { credentials: "include" },
-  );
+  const query = new URLSearchParams({ limit: String(limit) });
+  if (drawingId) query.set("drawingId", drawingId);
+  const response = await fetch(`${baseUrl}/api/alerts/events?${query.toString()}`, {
+    credentials: "include",
+  });
   if (!response.ok) throw new Error(`ocd: alerts → ${response.status}`);
   const body = (await response.json()) as unknown;
   if (!Array.isArray(body)) return [];

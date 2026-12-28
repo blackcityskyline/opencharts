@@ -115,6 +115,7 @@ import {
   DrawingContextMenu,
   DrawingFloatingToolbar,
   DrawingSettingsDialog,
+  DeleteAlertChoice,
 } from "./DrawingToolsOverlay.tsx";
 import { DRAWING_STYLES_EVENT, getStyleDefaults } from "./drawingStyles.ts";
 import { useChallengeLevels } from "./useChallengeLevels.ts";
@@ -1182,6 +1183,7 @@ function DrawingOverlays({
   drawing,
   showSettings,
   currentTf,
+  symbol,
   onUpdate,
   onClone,
   onRemove,
@@ -1191,6 +1193,7 @@ function DrawingOverlays({
   drawing: DrawingLine | null;
   showSettings: boolean;
   currentTf: string;
+  symbol?: string;
   onUpdate: (d: DrawingLine) => void;
   onClone: () => void;
   onRemove: () => void;
@@ -1203,6 +1206,7 @@ function DrawingOverlays({
       <DrawingSettingsDialog
         drawing={drawing}
         currentTf={currentTf}
+        symbol={symbol}
         onUpdate={onUpdate}
         onRemove={onRemove}
         onClose={onCloseSettings}
@@ -1505,6 +1509,7 @@ export function ChartPanel({
     null,
   );
   const [showChartSettings, setShowChartSettings] = useState(false);
+  const [pendingAlertDelete, setPendingAlertDelete] = useState<DrawingLine[] | null>(null);
   /** Which tab the Settings dialog opens on; the context menu's About sets it. */
   const [settingsTab, setSettingsTab] = useState<TabId>("appearance");
   // The alerts panel's gear opens the settings dialog that lives here. The
@@ -1541,6 +1546,52 @@ export function ChartPanel({
       return (d.time == null || d.time <= cutoff) && (d.time2 == null || d.time2 <= cutoff);
     });
   }, [drawings, timeframe, isReplaying, replayCursor]);
+
+  const requestRemoveDrawing = useCallback((id: string) => {
+    const drawing = drawingsRef.current.find((item) => item.id === id);
+    if (drawing?.alertEnabled) {
+      setPendingAlertDelete([drawing]);
+      return;
+    }
+    onRemoveDrawingRef.current?.(id);
+  }, []);
+
+  const requestRemoveDrawings = useCallback((ids: string[]) => {
+    const wanted = new Set(ids);
+    const armed = drawingsRef.current.filter((item) => wanted.has(item.id) && item.alertEnabled);
+    if (armed.length > 0) {
+      setPendingAlertDelete(armed);
+      return;
+    }
+    if (onRemoveDrawingsRef.current) onRemoveDrawingsRef.current(ids);
+    else for (const id of ids) onRemoveDrawingRef.current?.(id);
+  }, []);
+
+  const requestClearDrawings = useCallback(() => {
+    const armed = drawingsRef.current.filter((item) => item.alertEnabled);
+    if (armed.length > 0) {
+      setPendingAlertDelete(armed);
+      return;
+    }
+    onClearDrawings?.();
+  }, [onClearDrawings]);
+
+  const finishPendingAlertDelete = useCallback(
+    (detach: boolean) => {
+      const pending = pendingAlertDelete;
+      setPendingAlertDelete(null);
+      if (!pending) return;
+      if (!detach) {
+        for (const drawing of pending) onRemoveDrawingRef.current?.(drawing.id);
+        return;
+      }
+      // Detach: hide the visible drawing, keep the same id/geometry armed.
+      for (const drawing of pending) {
+        onUpdateDrawing?.({ ...drawing, hidden: true, detached: true, alertEnabled: true });
+      }
+    },
+    [pendingAlertDelete, onUpdateDrawing],
+  );
 
   // Stable refs so the chart-create effect doesn't re-run on every parent render
   // when these props are unstable (e.g. inline onAddDrawing).
@@ -2216,12 +2267,8 @@ export function ChartPanel({
           if (many) many(ds);
           else for (const d of ds) onUpdateDrawingRef.current?.(d);
         },
-        onRemove: (id) => onRemoveDrawingRef.current?.(id),
-        onRemoveMany: (ids) => {
-          const many = onRemoveDrawingsRef.current;
-          if (many) many(ids);
-          else for (const id of ids) onRemoveDrawingRef.current?.(id);
-        },
+        onRemove: (id) => requestRemoveDrawing(id),
+        onRemoveMany: (ids) => requestRemoveDrawings(ids),
         onToolFinished: () => onDrawingCompleteRef.current?.(),
         onSelectionChange: (ids) => {
           setSelectedDrawingIds(ids);
@@ -2835,12 +2882,22 @@ export function ChartPanel({
         drawing={selectedDrawing}
         showSettings={showDrawingSettings}
         currentTf={timeframe}
+        symbol={selectedSymbol}
         onUpdate={(d) => onUpdateDrawing?.(d)}
         onClone={handleCloneDrawing}
-        onRemove={() => selectedDrawing && onRemoveDrawing?.(selectedDrawing.id)}
+        onRemove={() => selectedDrawing && requestRemoveDrawing(selectedDrawing.id)}
         onOpenSettings={() => setShowDrawingSettings(true)}
         onCloseSettings={() => setShowDrawingSettings(false)}
       />
+
+      {pendingAlertDelete && pendingAlertDelete[0] && (
+        <DeleteAlertChoice
+          drawing={pendingAlertDelete[0]}
+          onDeleteAlert={() => finishPendingAlertDelete(false)}
+          onDetachAlert={() => finishPendingAlertDelete(true)}
+          onCancel={() => setPendingAlertDelete(null)}
+        />
+      )}
 
       {contextMenu && selectedDrawing && (
         <DrawingContextMenu
@@ -2857,7 +2914,7 @@ export function ChartPanel({
           onToggleAlert={() =>
             onUpdateDrawing?.({ ...selectedDrawing, alertEnabled: !selectedDrawing.alertEnabled })
           }
-          onRemove={() => onRemoveDrawing?.(selectedDrawing.id)}
+          onRemove={() => selectedDrawing && requestRemoveDrawing(selectedDrawing.id)}
         />
       )}
 
@@ -2871,7 +2928,7 @@ export function ChartPanel({
         onToggle={() => setShowObjectTree((v) => !v)}
         onSelect={handleObjectTreeSelect}
         onUpdate={(d) => onUpdateDrawing?.(d)}
-        onRemove={(id) => onRemoveDrawing?.(id)}
+        onRemove={(id) => requestRemoveDrawing(id)}
         onReorder={handleReorderDrawing}
       />
 
@@ -2911,7 +2968,7 @@ export function ChartPanel({
           onAddAlert={drawingsEditable ? handleAddAlert : undefined}
           onQuickOrder={onQuickOrder}
           onOpenObjectTree={() => setShowObjectTree(true)}
-          onRemoveAllDrawings={drawingsEditable ? onClearDrawings : undefined}
+          onRemoveAllDrawings={drawingsEditable ? requestClearDrawings : undefined}
           onClearIndicators={onClearIndicators}
           onOpenSettings={() => {
             setSettingsTab("appearance");

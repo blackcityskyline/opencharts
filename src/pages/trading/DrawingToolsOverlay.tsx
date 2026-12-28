@@ -12,7 +12,9 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { useState } from "react";
 import { useDragOffset } from "../../hooks/useDragOffset.ts";
+import { previewAlert, type AlertPreview } from "../../ocd/alerts.ts";
 import { FIB_EXT_LEVELS, FIB_LEVELS } from "../../lib/chart-plugins/drawing-tools/resolve.ts";
 import { cn } from "../../lib/utils.ts";
 import {
@@ -36,6 +38,8 @@ export interface DrawingToolbarProps {
   onRemove: () => void;
   onOpenSettings: () => void;
 }
+
+const ALERTABLE = new Set(["horizontal", "trendline", "channel", "rectangle"]);
 
 const LINE_STYLES: Array<{ style: DrawingLineStyle; dash: string }> = [
   { style: "solid", dash: "" },
@@ -177,7 +181,7 @@ export function DrawingFloatingToolbar({
       >
         {drawing.locked ? <Lock className="h-3.5 w-3.5" /> : <LockOpen className="h-3.5 w-3.5" />}
       </IconButton>
-      {(drawing.type === "horizontal" || drawing.type === "trendline") && (
+      {ALERTABLE.has(drawing.type) && (
         <IconButton
           title={drawing.alertEnabled ? "Remove price alert" : "Add price alert"}
           active={drawing.alertEnabled}
@@ -205,6 +209,8 @@ export interface DrawingSettingsProps {
   drawing: DrawingLine;
   /** Current chart timeframe — stamped as createdTf when scoping visibility. */
   currentTf: string;
+  /** Terminal symbol for the archive alert preview (64.6). */
+  symbol?: string;
   onUpdate: (d: DrawingLine) => void;
   onRemove: () => void;
   onClose: () => void;
@@ -575,6 +581,102 @@ function LineStyleSection({
   );
 }
 
+function AlertSettingsSection({
+  drawing,
+  patch,
+  symbol,
+}: {
+  drawing: DrawingLine;
+  patch: (p: Partial<DrawingLine>) => void;
+  symbol?: string;
+}) {
+  const [days, setDays] = useState(7);
+  const [preview, setPreview] = useState<AlertPreview | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const isLine = drawing.type === "horizontal" || drawing.type === "trendline";
+  const options = isLine
+    ? [
+        { value: "", label: "Cross either way" },
+        { value: "crossUp", label: "Cross up" },
+        { value: "crossDown", label: "Cross down" },
+      ]
+    : [
+        { value: "enter", label: "Enter" },
+        { value: "leave", label: "Leave" },
+      ];
+  return (
+    <div className="space-y-2 pt-1 border-t border-border/60">
+      <SettingsRow label="Alert">
+        <button
+          type="button"
+          onClick={() => patch({ alertEnabled: !drawing.alertEnabled })}
+          className={cn(
+            "flex items-center gap-1 px-2 py-1 rounded text-xs",
+            drawing.alertEnabled
+              ? "bg-primary/20 text-primary"
+              : "bg-secondary text-muted-foreground hover:text-foreground",
+          )}
+        >
+          <Bell className="h-3 w-3" />
+          {drawing.alertEnabled ? "Remove alert" : "Add alert"}
+        </button>
+      </SettingsRow>
+      {drawing.alertEnabled && (
+        <SettingsRow label="When">
+          <select
+            aria-label="Alert condition"
+            value={drawing.alertCondition ?? (isLine ? "" : "enter")}
+            onChange={(e) => patch({ alertCondition: (e.target.value || undefined) as DrawingLine["alertCondition"] })}
+            className="bg-secondary text-xs rounded px-1.5 py-1 border border-border"
+          >
+            {options.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </SettingsRow>
+      )}
+      {symbol && (
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-1.5">
+            <select
+              aria-label="Preview days"
+              value={days}
+              onChange={(e) => setDays(Number.parseInt(e.target.value, 10))}
+              className="bg-secondary text-xs rounded px-1.5 py-1 border border-border"
+            >
+              {[1, 7, 30, 90].map((value) => (
+                <option key={value} value={value}>
+                  {value}d
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
+                void previewAlert(symbol, { ...drawing, alertEnabled: true }, days)
+                  .then(setPreview)
+                  .catch((reason: unknown) => setError(String((reason as Error).message ?? reason)));
+              }}
+              className="flex-1 rounded bg-secondary px-2 py-1 text-xs hover:bg-secondary/70"
+            >
+              Preview
+            </button>
+          </div>
+          {preview && (
+            <p className="text-[10px] text-muted-foreground">
+              Would have fired {preview.count} time{preview.count === 1 ? "" : "s"} in {preview.days}d
+            </p>
+          )}
+          {error && <p className="text-[10px] text-destructive">{error}</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // Save the drawing's look as the per-type default (new drawings inherit it) or
 // as a named template that can be re-applied to any drawing.
 function StyleTools({
@@ -631,6 +733,7 @@ function StyleTools({
 export function DrawingSettingsDialog({
   drawing,
   currentTf,
+  symbol,
   onUpdate,
   onRemove,
   onClose,
@@ -689,6 +792,10 @@ export function DrawingSettingsDialog({
             <option value="tf">Only {drawing.createdTf ?? currentTf}</option>
           </select>
         </SettingsRow>
+
+        {ALERTABLE.has(drawing.type) && (
+          <AlertSettingsSection drawing={drawing} patch={patch} symbol={symbol} />
+        )}
 
         <StyleTools drawing={drawing} patch={patch} />
 
@@ -770,7 +877,7 @@ export function DrawingContextMenu({
   onToggleAlert,
   onRemove,
 }: DrawingContextMenuProps) {
-  const canAlert = drawing.type === "horizontal" || drawing.type === "trendline";
+  const canAlert = ALERTABLE.has(drawing.type);
   const act = (fn: () => void) => () => {
     fn();
     onClose();
@@ -811,5 +918,59 @@ export function DrawingContextMenu({
         <MenuItem icon={Trash2} label="Delete" danger onClick={act(onRemove)} />
       </div>
     </>
+  );
+}
+
+
+/** 64.6: deleting a drawing with an armed alert asks before acting. */
+export function DeleteAlertChoice({
+  drawing,
+  onDeleteAlert,
+  onDetachAlert,
+  onCancel,
+}: {
+  drawing: DrawingLine;
+  onDeleteAlert: () => void;
+  onDetachAlert: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/40">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Delete drawing with alert"
+        className="w-80 space-y-3 rounded-lg border border-border bg-card p-4 shadow-2xl"
+      >
+        <h3 className="text-sm font-semibold">Delete this drawing?</h3>
+        <p className="text-xs text-muted-foreground">
+          {drawing.type} drawing has an armed alert. Remove the alert with the drawing, or detach
+          the alert so it stays armed without the drawing.
+        </p>
+        <div className="flex flex-col gap-1.5">
+          <button
+            type="button"
+            onClick={onDetachAlert}
+            className="rounded bg-primary px-3 py-1.5 text-xs text-primary-foreground hover:opacity-90"
+          >
+            Detach alert and keep it armed
+          </button>
+          <button
+            type="button"
+            onClick={onDeleteAlert}
+            className="rounded bg-destructive/20 px-3 py-1.5 text-xs text-destructive hover:bg-destructive/30"
+          >
+            Delete alert and drawing
+          </button>
+          <button
+            type="button"
+            onClick={onCancel}
+            className="rounded px-3 py-1.5 text-xs text-muted-foreground hover:bg-secondary"
+          >
+            Cancel
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
