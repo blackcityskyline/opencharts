@@ -7,6 +7,7 @@ use ocd::{
     db,
     migration_check::{self, RowCounts},
 };
+use serde_json::json;
 use sqlx::{
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
     SqlitePool,
@@ -252,6 +253,15 @@ async fn rebuild_trades_keeps_every_child_row_and_directory_index_and_cascade() 
         "missing primary-key index: {indexes:?}"
     );
 
+    sqlx::query(
+        "INSERT INTO links \
+         (user_id, from_kind, from_id, to_kind, to_id, kind, created_by, created_at) \
+         VALUES (1, 'run', 'run-1', 'trade', 't1', 'tested', 'engine', 1)",
+    )
+    .execute(pool)
+    .await
+    .expect("link");
+    assert_eq!(count(pool, "links").await, 1, "the seeded link exists");
     sqlx::query("DELETE FROM trades WHERE id = 't1'")
         .execute(pool)
         .await
@@ -325,6 +335,24 @@ async fn rebuild_scripts_keeps_every_script_version_and_cascade() {
         snapshot(pool, "script_versions").await,
         before_versions,
         "script_versions changed during the rebuild"
+    );
+    let indexes: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master \
+         WHERE type = 'index' AND name NOT LIKE 'sqlite_%' \
+           AND tbl_name IN ('scripts', 'script_versions') \
+         ORDER BY name",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("script indexes");
+    assert_eq!(
+        indexes,
+        vec![
+            "script_versions_script",
+            "script_versions_user",
+            "scripts_user"
+        ],
+        "the rebuild lost a script index"
     );
 
     sqlx::query(
@@ -422,4 +450,102 @@ async fn the_deploy_check_fails_on_a_copy_whose_migration_dropped_rows() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("trade_fills=2"), "{stdout}");
+}
+
+#[tokio::test]
+async fn the_check_and_cli_refuse_a_file_that_is_not_a_migrated_ocd_database() {
+    let root = scratch("empty");
+    let empty = root.join("empty.sqlite");
+    fs::write(&empty, b"").expect("empty database file");
+
+    let error = migration_check::check_copy(&empty)
+        .await
+        .expect_err("an empty file must not pass as a migrated backup");
+    assert!(
+        error.to_string().contains("not a migrated ocd database"),
+        "{error}"
+    );
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ocd"))
+        .arg("migrate-check")
+        .arg(&empty)
+        .output()
+        .expect("run ocd migrate-check");
+    assert!(
+        !output.status.success(),
+        "migrate-check accepted an empty file"
+    );
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        combined.contains("not a migrated ocd database"),
+        "{combined}"
+    );
+}
+
+fn write_snapshot_manifest(dir: &Path, created_at: &str, database: &str) {
+    let manifest = json!({
+        "createdAt": created_at,
+        "schemaVersion": 54,
+        "ocdVersion": "0.1.0",
+        "withArchive": false,
+        "files": [{ "name": database, "bytes": 1, "sha256": "00" }],
+        "bytes": 1,
+    });
+    fs::write(
+        dir.join("manifest.json"),
+        serde_json::to_vec(&manifest).expect("manifest"),
+    )
+    .expect("manifest file");
+}
+
+#[tokio::test]
+async fn migrate_check_without_a_path_uses_the_newest_snapshot_manifest_database() {
+    let root = scratch("latest");
+    let backups = root.join("backups");
+
+    // The newer snapshot is created first, with a non-default database name.
+    let newer = backups.join("2026-12-28T00-00-00Z-2");
+    fs::create_dir_all(&newer).expect("newer snapshot");
+    seed_schema_54(&newer.join("custom.sqlite")).await;
+    write_snapshot_manifest(&newer, "2026-12-28T00-00-00Z-2", "custom.sqlite");
+
+    // Its mtime is deliberately older than the stale base snapshot, which is
+    // not a database and must never be chosen over the `-2` snapshot.
+    let stale = backups.join("2026-12-28T00-00-00Z");
+    fs::create_dir_all(&stale).expect("stale snapshot");
+    fs::write(stale.join("custom.sqlite"), b"not a database").expect("stale db");
+    write_snapshot_manifest(&stale, "2026-12-28T00-00-00Z", "custom.sqlite");
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ocd"))
+        .arg("migrate-check")
+        .env("OCD_DATA_DIR", &root)
+        .output()
+        .expect("run ocd migrate-check");
+    assert!(
+        output.status.success(),
+        "migrate-check failed: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("trade_fills=2"), "{stdout}");
+
+    let empty_data = root.join("empty-data");
+    fs::create_dir_all(empty_data.join("backups")).expect("empty backups");
+    let missing = std::process::Command::new(env!("CARGO_BIN_EXE_ocd"))
+        .arg("migrate-check")
+        .env("OCD_DATA_DIR", &empty_data)
+        .output()
+        .expect("run ocd migrate-check without a snapshot");
+    assert!(!missing.status.success());
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&missing.stdout),
+        String::from_utf8_lossy(&missing.stderr)
+    );
+    assert!(combined.contains("no backup snapshot"), "{combined}");
 }
