@@ -264,7 +264,12 @@ impl Service {
         ApiError::new(StatusCode::CONFLICT, "bad_state", message)
     }
 
-    pub fn start(&self, id: &str, user_id: Option<i64>) -> Result<Option<JobView>, ApiError> {
+    fn mutate(
+        &self,
+        id: &str,
+        user_id: Option<i64>,
+        change: impl FnOnce(&mut Job) -> Result<(), ApiError>,
+    ) -> Result<Option<JobView>, ApiError> {
         let mut inner = self.lock();
         let Some(job) = inner
             .jobs
@@ -273,87 +278,66 @@ impl Service {
         else {
             return Ok(None);
         };
-        match job.state {
+        change(job)?;
+        Ok(Some(job.view()))
+    }
+
+    pub fn start(&self, id: &str, user_id: Option<i64>) -> Result<Option<JobView>, ApiError> {
+        self.mutate(id, user_id, |job| match job.state {
             State::Pending => {
                 job.state = State::Queued;
-                Ok(Some(job.view()))
+                Ok(())
             }
-            State::Queued | State::Running => Ok(Some(job.view())),
+            State::Queued | State::Running => Ok(()),
             _ => Err(Self::conflict("only a pending job can be started")),
-        }
+        })
     }
 
     pub fn pause(&self, id: &str, user_id: Option<i64>) -> Result<Option<JobView>, ApiError> {
-        let mut inner = self.lock();
-        let Some(job) = inner
-            .jobs
-            .iter_mut()
-            .find(|job| job.id == id && job.user_id == user_id)
-        else {
-            return Ok(None);
-        };
-        match job.state {
+        self.mutate(id, user_id, |job| match job.state {
             State::Pending | State::Queued | State::Paused => {
                 job.state = State::Paused;
                 job.pause_requested = false;
-                Ok(Some(job.view()))
+                Ok(())
             }
             State::Running => {
                 job.pause_requested = true;
-                Ok(Some(job.view()))
+                Ok(())
             }
             _ => Err(Self::conflict("a finished job cannot be paused")),
-        }
+        })
     }
 
     pub fn resume(&self, id: &str, user_id: Option<i64>) -> Result<Option<JobView>, ApiError> {
-        let mut inner = self.lock();
-        let Some(job) = inner
-            .jobs
-            .iter_mut()
-            .find(|job| job.id == id && job.user_id == user_id)
-        else {
-            return Ok(None);
-        };
-        match job.state {
+        self.mutate(id, user_id, |job| match job.state {
             State::Paused => {
                 job.state = State::Queued;
                 job.pause_requested = false;
-                Ok(Some(job.view()))
+                Ok(())
             }
             State::Running => {
                 // Pause + resume before the current day finishes is not a stop:
                 // clear the pending pause so the running worker carries on.
                 job.pause_requested = false;
-                Ok(Some(job.view()))
+                Ok(())
             }
-            State::Queued => Ok(Some(job.view())),
+            State::Queued => Ok(()),
             _ => Err(Self::conflict("only a paused job can be resumed")),
-        }
+        })
     }
 
     pub fn cancel(&self, id: &str, user_id: Option<i64>) -> Result<Option<JobView>, ApiError> {
-        let mut inner = self.lock();
-        let Some(job) = inner
-            .jobs
-            .iter_mut()
-            .find(|job| job.id == id && job.user_id == user_id)
-        else {
-            return Ok(None);
-        };
-        if job.state.finished() {
-            return Ok(Some(job.view()));
-        }
-        job.cancel_requested = true;
-        match job.state {
-            State::Pending | State::Queued | State::Paused => {
+        self.mutate(id, user_id, |job| {
+            if job.state.finished() {
+                return Ok(());
+            }
+            job.cancel_requested = true;
+            if matches!(job.state, State::Pending | State::Queued | State::Paused) {
                 job.state = State::Cancelled;
                 job.finished_at = Some(crate::now_seconds());
             }
-            State::Running => {}
-            _ => {}
-        }
-        Ok(Some(job.view()))
+            Ok(())
+        })
     }
 
     fn next_task(&self, id: &str) -> Option<JobRequest> {
@@ -768,21 +752,39 @@ async fn view_or_404(state: &AppState, id: &str, user_id: i64) -> Result<JobView
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_found", "unknown history job"))
 }
 
+async fn control(
+    state: AppState,
+    auth: Option<Extension<AuthInfo>>,
+    id: String,
+    action: &'static str,
+) -> Result<Json<Value>, ApiError> {
+    let auth_ref = auth.as_ref().map(|Extension(info)| info);
+    let user_id = crate::auth::acting_user(&state, auth_ref).await?;
+    if matches!(action, "start" | "resume") {
+        let current = view_or_404(&state, &id, user_id).await?;
+        require_spend(&state, auth_ref, current.paid).await?;
+    }
+    let service = state.history_jobs();
+    let result = match action {
+        "start" => service.start(&id, Some(user_id))?,
+        "resume" => service.resume(&id, Some(user_id))?,
+        "pause" => service.pause(&id, Some(user_id))?,
+        _ => service.cancel(&id, Some(user_id))?,
+    };
+    let view = result
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_found", "unknown history job"))?;
+    if matches!(action, "start" | "resume") {
+        spawn_job(state, id);
+    }
+    Ok(Json(json!(view)))
+}
+
 pub async fn start(
     AxumState(state): AxumState<AppState>,
     auth: Option<Extension<AuthInfo>>,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let auth_ref = auth.as_ref().map(|Extension(info)| info);
-    let user_id = crate::auth::acting_user(&state, auth_ref).await?;
-    let current = view_or_404(&state, &id, user_id).await?;
-    require_spend(&state, auth_ref, current.paid).await?;
-    let view = state
-        .history_jobs()
-        .start(&id, Some(user_id))?
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_found", "unknown history job"))?;
-    spawn_job(state.clone(), id);
-    Ok(Json(json!(view)))
+    control(state, auth, id, "start").await
 }
 
 pub async fn resume(
@@ -790,16 +792,7 @@ pub async fn resume(
     auth: Option<Extension<AuthInfo>>,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let auth_ref = auth.as_ref().map(|Extension(info)| info);
-    let user_id = crate::auth::acting_user(&state, auth_ref).await?;
-    let current = view_or_404(&state, &id, user_id).await?;
-    require_spend(&state, auth_ref, current.paid).await?;
-    let view = state
-        .history_jobs()
-        .resume(&id, Some(user_id))?
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_found", "unknown history job"))?;
-    spawn_job(state.clone(), id);
-    Ok(Json(json!(view)))
+    control(state, auth, id, "resume").await
 }
 
 pub async fn pause(
@@ -807,13 +800,7 @@ pub async fn pause(
     auth: Option<Extension<AuthInfo>>,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let auth_ref = auth.as_ref().map(|Extension(info)| info);
-    let user_id = crate::auth::acting_user(&state, auth_ref).await?;
-    let view = state
-        .history_jobs()
-        .pause(&id, Some(user_id))?
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_found", "unknown history job"))?;
-    Ok(Json(json!(view)))
+    control(state, auth, id, "pause").await
 }
 
 pub async fn cancel(
@@ -821,13 +808,7 @@ pub async fn cancel(
     auth: Option<Extension<AuthInfo>>,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let auth_ref = auth.as_ref().map(|Extension(info)| info);
-    let user_id = crate::auth::acting_user(&state, auth_ref).await?;
-    let view = state
-        .history_jobs()
-        .cancel(&id, Some(user_id))?
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_found", "unknown history job"))?;
-    Ok(Json(json!(view)))
+    control(state, auth, id, "cancel").await
 }
 
 /// MCP `history_jobs`: read lists/reads, journal tokens may estimate, a paid
