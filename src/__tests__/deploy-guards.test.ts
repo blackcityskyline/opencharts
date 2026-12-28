@@ -14,6 +14,7 @@ import { createServer } from "node:http";
 // @ts-expect-error node builtins are untyped in the app tsconfig
 import { join } from "node:path";
 
+import deployScript from "../../deploy/deploy.sh?raw";
 import nginx from "../../deploy/nginx.conf?raw";
 import smoke from "../../scripts/smoke.sh?raw";
 
@@ -112,6 +113,16 @@ describe("deploy guards (54.1)", () => {
     expect(smoke).toContain('message.t === "kv" && message.key === key && Number.isInteger(message.rev)');
     expect(smoke).toContain("stored?.value !== value");
     expect(smoke).toContain("first_five_ok == 1 && ${codes[5]} == 429");
+  });
+
+  it("deploy checks row counts on a backup copy before the live migration", () => {
+    const check = deployScript.indexOf("/ocd migrate-check");
+    const up = deployScript.indexOf("docker compose up -d");
+    expect(check, "the migration row-count check").toBeGreaterThan(-1);
+    expect(up, "the compose up").toBeGreaterThan(check);
+    expect(deployScript).toContain("/data/backups/");
+    expect(deployScript).toContain("no backup snapshot");
+    expect(deployScript).toContain("exec /ocd migrate-check");
   });
 });
 
