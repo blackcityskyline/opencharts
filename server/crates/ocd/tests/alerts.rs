@@ -422,51 +422,96 @@ async fn geometry_alerts_fire_for_each_shape_and_direction() {
     // Sloped line: at t=2000 the line is at 1.50. Up crosses, the later down
     // crossing must not fire because the condition is crossUp only.
     engine
-        .handle(ServerEvent::Tick { instrument: "EURUSD".into(), bid: 1.49, ask: 1.49, ts: 2_000 })
+        .handle(ServerEvent::Tick {
+            instrument: "EURUSD".into(),
+            bid: 1.49,
+            ask: 1.49,
+            ts: 2_000,
+        })
         .await;
     engine
-        .handle(ServerEvent::Tick { instrument: "EURUSD".into(), bid: 1.51, ask: 1.51, ts: 2_000 })
+        .handle(ServerEvent::Tick {
+            instrument: "EURUSD".into(),
+            bid: 1.51,
+            ask: 1.51,
+            ts: 2_000,
+        })
         .await;
     // Rectangle enter [1.20, 1.30]: from outside to inside.
     engine
-        .handle(ServerEvent::Tick { instrument: "EURUSD".into(), bid: 1.10, ask: 1.10, ts: 3_000 })
+        .handle(ServerEvent::Tick {
+            instrument: "EURUSD".into(),
+            bid: 1.10,
+            ask: 1.10,
+            ts: 3_000,
+        })
         .await;
     engine
-        .handle(ServerEvent::Tick { instrument: "EURUSD".into(), bid: 1.25, ask: 1.25, ts: 3_000 })
+        .handle(ServerEvent::Tick {
+            instrument: "EURUSD".into(),
+            bid: 1.25,
+            ask: 1.25,
+            ts: 3_000,
+        })
         .await;
     // Channel leave [1.20, 1.30]: from inside to outside. The horizontal 1.20
     // is crossed down from 1.25 to 1.35? no: 1.35 -> 1.15 would cross both;
     // use a separate tick sequence where 1.25 -> 1.35 only leaves the channel.
     engine
-        .handle(ServerEvent::Tick { instrument: "EURUSD".into(), bid: 1.25, ask: 1.25, ts: 4_000 })
+        .handle(ServerEvent::Tick {
+            instrument: "EURUSD".into(),
+            bid: 1.25,
+            ask: 1.25,
+            ts: 4_000,
+        })
         .await;
     engine
-        .handle(ServerEvent::Tick { instrument: "EURUSD".into(), bid: 1.35, ask: 1.35, ts: 4_000 })
+        .handle(ServerEvent::Tick {
+            instrument: "EURUSD".into(),
+            bid: 1.35,
+            ask: 1.35,
+            ts: 4_000,
+        })
         .await;
     // Horizontal cross down: 1.31 -> 1.15 passes down through 1.20.
     engine
-        .handle(ServerEvent::Tick { instrument: "EURUSD".into(), bid: 1.31, ask: 1.31, ts: 5_000 })
+        .handle(ServerEvent::Tick {
+            instrument: "EURUSD".into(),
+            bid: 1.31,
+            ask: 1.31,
+            ts: 5_000,
+        })
         .await;
     engine
-        .handle(ServerEvent::Tick { instrument: "EURUSD".into(), bid: 1.15, ask: 1.15, ts: 5_000 })
+        .handle(ServerEvent::Tick {
+            instrument: "EURUSD".into(),
+            bid: 1.15,
+            ask: 1.15,
+            ts: 5_000,
+        })
         .await;
 
-    let rows: Vec<(String, String, f64)> = sqlx::query_as(
-        "SELECT drawing_id, condition, price FROM alert_events ORDER BY id",
-    )
-    .fetch_all(&state.pool)
-    .await
-    .expect("alert rows");
+    let rows: Vec<(String, String, f64)> =
+        sqlx::query_as("SELECT drawing_id, condition, price FROM alert_events ORDER BY id")
+            .fetch_all(&state.pool)
+            .await
+            .expect("alert rows");
     let ids: Vec<&str> = rows.iter().map(|row| row.0.as_str()).collect();
     assert!(ids.contains(&"slope"), "sloped line did not fire: {rows:?}");
-    assert!(ids.contains(&"box"), "rectangle enter did not fire: {rows:?}");
-    assert!(ids.contains(&"band"), "channel leave did not fire: {rows:?}");
+    assert!(
+        ids.contains(&"box"),
+        "rectangle enter did not fire: {rows:?}"
+    );
+    assert!(
+        ids.contains(&"band"),
+        "channel leave did not fire: {rows:?}"
+    );
     assert!(ids.contains(&"down"), "crossDown did not fire: {rows:?}");
     let slope = rows.iter().find(|row| row.0 == "slope").expect("slope row");
     assert_eq!(slope.1, "crossUp");
     assert!((slope.2 - 1.5).abs() < 1e-9, "{slope:?}");
-    let box = rows.iter().find(|row| row.0 == "box").expect("box row");
-    assert_eq!(box.1, "enter");
+    let rect_row = rows.iter().find(|row| row.0 == "box").expect("box row");
+    assert_eq!(rect_row.1, "enter");
     let band = rows.iter().find(|row| row.0 == "band").expect("band row");
     assert_eq!(band.1, "leave");
     let down = rows.iter().find(|row| row.0 == "down").expect("down row");
@@ -481,8 +526,8 @@ async fn geometry_alerts_fire_for_each_shape_and_direction() {
 #[tokio::test]
 async fn preview_matches_a_hand_count_and_does_not_fire_alerts() {
     let start = 1_704_067_200i64;
-    let state = AppState::new(db::open_memory().await.expect("db"), "secret")
-        .with_clock(start + 600);
+    let state =
+        AppState::new(db::open_memory().await.expect("db"), "secret").with_clock(start + 600);
     let closes = [1.19, 1.21, 1.19, 1.21, 1.19, 1.19];
     let bars: Vec<ocd::archive::Candle> = closes
         .iter()
@@ -523,7 +568,11 @@ async fn preview_matches_a_hand_count_and_does_not_fire_alerts() {
     assert_eq!(response.status(), StatusCode::OK);
     let payload: Value = support::body(response).await;
     assert_eq!(payload["count"], json!(4), "{payload}");
-    assert_eq!(payload["events"].as_array().map(Vec::len), Some(4), "{payload}");
+    assert_eq!(
+        payload["events"].as_array().map(Vec::len),
+        Some(4),
+        "{payload}"
+    );
     assert_eq!(payload["bars"], json!(6), "{payload}");
     let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM alert_events")
         .fetch_one(&state.pool)
@@ -540,7 +589,11 @@ async fn alert_history_is_filtered_per_alert() {
         .fetch_one(&state.pool)
         .await
         .expect("owner");
-    for (drawing, ts, message) in [("d1", 1_000, "first"), ("d2", 2_000, "second"), ("d1", 3_000, "third")] {
+    for (drawing, ts, message) in [
+        ("d1", 1_000, "first"),
+        ("d2", 2_000, "second"),
+        ("d1", 3_000, "third"),
+    ] {
         sqlx::query(
             "INSERT INTO alert_events (drawing_id, symbol, kind, price, ts, message, user_id, condition)
              VALUES (?, 'EURUSD', 'horizontal', 1.2, ?, ?, ?, 'crossUp')",
@@ -567,7 +620,10 @@ async fn alert_history_is_filtered_per_alert() {
     let events: Value = support::body(response).await;
     let rows = events.as_array().expect("array");
     assert_eq!(rows.len(), 2, "{events}");
-    assert!(rows.iter().all(|row| row["drawingId"] == json!("d1")), "{events}");
+    assert!(
+        rows.iter().all(|row| row["drawingId"] == json!("d1")),
+        "{events}"
+    );
     assert_eq!(rows[0]["condition"], json!("crossUp"), "{events}");
     assert_eq!(rows[0]["message"], json!("third"), "{events}");
 }
