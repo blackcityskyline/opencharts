@@ -707,3 +707,99 @@ async fn typescript_source_runs_and_script_check_reports_type_errors() {
         "runtime line maps to the original TypeScript source: {failed}"
     );
 }
+
+#[tokio::test]
+async fn the_playbook_prompts_and_capabilities_call_work_together() {
+    let cands = bars();
+    let (state, cands) = support::seeded_candles(cands).await;
+    let (_session, token, _id) = mint_token(&state, "owner", "secret").await;
+
+    let prompts = mcp_call(&state, &token, rpc(10, "prompts/list", json!({}))).await;
+    let names: Vec<&str> = prompts["result"]["prompts"]
+        .as_array()
+        .expect("prompts")
+        .iter()
+        .filter_map(|prompt| prompt["name"].as_str())
+        .collect();
+    for name in [
+        "write_indicator",
+        "fix_script",
+        "explain_script",
+        "build_backtest",
+        "review_trade",
+    ] {
+        assert!(names.contains(&name), "missing prompt {name}: {names:?}");
+    }
+
+    let capabilities = tool_call(&state, &token, "capabilities", json!({})).await;
+    let capabilities = tool_data(&capabilities);
+    assert_eq!(capabilities["scopes"], json!(["read", "journal"]));
+    assert!(capabilities["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .any(|name| name == "script_test"));
+    assert!(
+        !capabilities["tools"]
+            .as_array()
+            .expect("tools")
+            .iter()
+            .any(|name| name == "order_execute"),
+        "a read/journal token cannot execute orders: {capabilities}"
+    );
+    assert!(
+        capabilities["limits"]["resetsAt"]
+            .as_i64()
+            .expect("resetsAt")
+            > 0
+    );
+
+    let resource = mcp_call(
+        &state,
+        &token,
+        rpc(
+            11,
+            "resources/read",
+            json!({ "uri": "ocd://docs/indicator-sdk" }),
+        ),
+    )
+    .await;
+    let playbook = resource["result"]["contents"][0]["text"]
+        .as_str()
+        .expect("playbook text");
+    assert!(playbook.contains("Common errors"), "{playbook:.200}");
+    let examples: Vec<&str> = playbook
+        .split("```js")
+        .skip(1)
+        .filter_map(|block| block.split("```").next())
+        .map(str::trim)
+        .filter(|source| source.starts_with("indicator({"))
+        .collect();
+    assert!(
+        examples.len() >= 5,
+        "expected five worked examples, found {}",
+        examples.len()
+    );
+    for (index, source) in examples.iter().enumerate() {
+        let tested = tool_call(
+            &state,
+            &token,
+            "script_test",
+            json!({
+                "source": source,
+                "symbol": "EURUSD",
+                "interval": "1m",
+                "from": cands[0].time,
+                "to": cands.last().unwrap().time + 60
+            }),
+        )
+        .await;
+        let report = tool_data(&tested);
+        assert_eq!(report["ok"], true, "example {index} failed: {report}");
+        assert_eq!(
+            report["bars"],
+            cands.len() as i64,
+            "example {index}: {report}"
+        );
+    }
+}
