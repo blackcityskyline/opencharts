@@ -75,7 +75,7 @@ pub async fn open_memory() -> Result<SqlitePool, sqlx::Error> {
     Ok(pool)
 }
 
-async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+pub(crate) async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     // A table rebuild migration (0055 trades source CHECK) drops the old
     // table; foreign keys must be off on this one connection while SQLx runs
     // the migrations, then back on for every query after it.

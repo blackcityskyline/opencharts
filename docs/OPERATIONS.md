@@ -247,6 +247,14 @@ The static site does not depend on the API: nginx resolves `api` at request
 time, so an `ocd` restart or crash makes `/api/` answer 502 while the terminal
 still loads, and a new container is picked up without restarting nginx.
 
+Before `docker compose up -d`, `deploy.sh` runs the pulled image's
+`ocd migrate-check` on a temporary copy of the newest snapshot in
+`/data/backups/`. The check migrates the copy and compares row counts of
+`trades`, `trade_fills`, `trade_tags`, `notes`, `attachments` and `links`
+before and after; any change stops the deploy before the live database is
+touched. A box without a backup snapshot refuses the deploy: run
+`ocd backup create` first.
+
 ### Master key
 
 The encrypted secret store (Roadmap 39.1) uses one key: 32 random bytes in a

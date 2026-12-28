@@ -59,11 +59,36 @@ async fn backup_command() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// `ocd migrate-check <backup-copy.sqlite>` (73.16): migrate a temporary copy
+/// of the backup and fail when any child-table row count changed.
+async fn migration_check_command() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    let [path] = args.as_slice() else {
+        return Err("usage: ocd migrate-check <backup-copy.sqlite>".into());
+    };
+    let counts = ocd::migration_check::check_copy(std::path::Path::new(path)).await?;
+    println!(
+        "migration-check: ok trades={} trade_fills={} trade_tags={} notes={} attachments={} links={}",
+        counts.trades,
+        counts.trade_fills,
+        counts.trade_tags,
+        counts.notes,
+        counts.attachments,
+        counts.links
+    );
+    Ok(())
+}
+
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // The backup reads `OCD_DB` and `OCD_DATA_DIR` and nothing else: a box
     // whose trader password changed can still snapshot itself (53.1).
     if std::env::args().nth(1).as_deref() == Some("backup") {
         return backup_command().await;
+    }
+    // 73.16: the deploy procedure proves the migrations on a backup copy before
+    // the live container runs them; this needs no server config or network.
+    if std::env::args().nth(1).as_deref() == Some("migrate-check") {
+        return migration_check_command().await;
     }
     let config = Config::from_env()?;
     let pools = db::open(&config.db).await?;

@@ -33,6 +33,12 @@ merges rewrite history), pulls both images and re-creates the compose project:
 keeps its SQLite data and master key in the `ocd-data` volume. Static files are
 mounted read-only.
 
+Before `docker compose up -d`, the script runs `ocd migrate-check` in the pulled
+API image on a temporary copy of the newest `/data/backups/*` snapshot. The
+check migrates the copy and compares row counts of `trades`, `trade_fills`,
+`trade_tags`, `notes`, `attachments` and `links` before and after; a mismatch
+or a missing backup snapshot stops the deploy before the live database changes.
+
 The same files are served on `http://<ip>:3001` and `https://<ip>:3443`. Use the
 HTTPS URL for the clipboard: Copy image only works in a secure context. The
 certificate is self-signed, so the browser warns once. Delete `deploy/certs/`
