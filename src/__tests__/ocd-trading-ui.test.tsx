@@ -44,6 +44,7 @@ function installServer() {
     accounts: [] as FakeAccount[],
     proxies: [] as { id: string; name: string; kind: string }[],
     tokens: [] as Record<string, unknown>[],
+    stopAll: 0,
     bodies: [] as string[],
     // 69.9: the account screen reads this; revoking removes the row.
     sessions: [
@@ -82,6 +83,18 @@ function installServer() {
     if (url.endsWith("/api/trading/kill")) {
       server.killSwitch = true;
       server.unlocked = false;
+      return json({ ok: true });
+    }
+    if (url.endsWith("/api/trading/agents/stop-all") && method === "POST") {
+      server.stopAll += 1;
+      server.tokens = server.tokens.map((token) => ({
+        ...token,
+        modes: ((token.modes as Array<Record<string, unknown>> | undefined) ?? []).map((mode) => ({
+          ...mode,
+          mode: "none",
+          uiMoney: false,
+        })),
+      }));
       return json({ ok: true });
     }
     if (url.endsWith("/api/account") && method === "GET") {
@@ -386,6 +399,43 @@ describe("the agents tab (51.5)", () => {
     expect(server.tokens).toHaveLength(1);
     await user.click(screen.getByRole("button", { name: "Confirm revoke" }));
     await waitFor(() => expect(server.tokens).toHaveLength(0));
+  });
+});
+
+describe("agent quotas and stop-all (64.4)", () => {
+  it("shows the used share and stops every agent from the visible button", async () => {
+    const server = installServer();
+    server.tokens = [
+      {
+        id: "ag-1",
+        label: "Claude",
+        prefix: "ocd_ab12",
+        scopes: ["read", "trade"],
+        maxLots: 0.5,
+        symbols: ["EURUSD"],
+        createdAt: 1_765_000_000,
+        lastUsedAt: 1_765_000_000,
+        kind: "assistant",
+        allowedAccounts: ["paper-1"],
+        rateLimitPerMinute: 30,
+        dailyQuota: 5,
+        callsToday: 2,
+        recentCalls: [],
+        modes: [{ accountId: "paper-1", mode: "auto", uiMoney: true }],
+      },
+    ];
+    const user = userEvent.setup();
+    render(<TradingGuard baseUrl="http://ocd.test" />);
+
+    await screen.findByRole("button", { name: "Trading locked" });
+    await user.click(screen.getByRole("button", { name: "Trading settings" }));
+    await user.click(screen.getByRole("button", { name: "Agents" }));
+    await screen.findByText("Claude");
+    expect(screen.getByText("40% used")).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Stop all agents" }));
+    await waitFor(() => expect(server.stopAll).toBe(1));
+    expect(await screen.findByText("paper-1: none")).toBeTruthy();
   });
 });
 

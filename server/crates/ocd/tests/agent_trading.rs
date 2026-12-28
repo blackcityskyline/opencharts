@@ -1226,3 +1226,97 @@ async fn accepted_is_not_filled_and_idempotency_keys_are_scoped_and_expire() {
     assert_ne!(expired_retry["id"], json!(accepted_id));
     assert_eq!(positions(&state, &session, &account).await.len(), 4);
 }
+
+#[tokio::test]
+async fn quota_refusal_names_reset_and_stop_all_stops_agents_scripts_and_keys() {
+    let state = state().await;
+    let session = login(&state).await;
+    let unlock = pin_and_unlock(&state, &session).await;
+    let account = paper(&state, &session).await;
+    quote(&state, "EURUSD", 1.1000, 1.1002);
+    let first = agent(&state, &session, &unlock, &account, "auto", json!({})).await;
+    let second = agent(&state, &session, &unlock, &account, "auto", json!({})).await;
+    let owner_id: i64 = sqlx::query_scalar("SELECT id FROM users ORDER BY id LIMIT 1")
+        .fetch_one(&state.pool)
+        .await
+        .expect("owner");
+
+    // Quota exhaustion carries the next reset time (UTC midnight).
+    let quota_token = agent(&state, &session, &unlock, &account, "auto", json!({})).await;
+    let quota_id: String = sqlx::query_scalar(
+        "SELECT id FROM api_tokens WHERE label = 'agent' ORDER BY created_at DESC, rowid DESC LIMIT 1",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("quota token id");
+    sqlx::query(
+        "UPDATE api_tokens SET daily_quota = 1, calls_day = NULL, calls_today = 0 WHERE id = ?",
+    )
+    .bind(&quota_id)
+    .execute(&state.pool)
+    .await
+    .expect("set quota");
+    let one = tool(&state, &quota_token, "capabilities", json!({})).await;
+    assert!(!failed(&one), "{one}");
+    let exhausted = tool(&state, &quota_token, "capabilities", json!({})).await;
+    assert!(failed(&exhausted), "{exhausted}");
+    let reason = reason(&exhausted);
+    assert!(reason.contains("quota_exhausted"), "{reason}");
+    assert!(reason.contains("resets at"), "{reason}");
+    assert!(reason.contains("Z"), "{reason}");
+
+    // Two agents run an order and leave acceptance keys behind; a server
+    // script is armed for the same owner.
+    let mut body = order(&account, 0.1);
+    body["idempotencyKey"] = json!("stop-all-key");
+    let placed = tool(&state, &first, "order_execute", body.clone()).await;
+    assert!(!failed(&placed), "{placed}");
+    let placed_two = tool(&state, &second, "order_execute", body).await;
+    assert!(!failed(&placed_two), "{placed_two}");
+    sqlx::query(
+        "INSERT INTO scripts (id, user_id, name, kind, created_at, armed) \
+         VALUES ('stop-script', ?, 'Armed', 'indicator', 1, 1)",
+    )
+    .bind(owner_id)
+    .execute(&state.pool)
+    .await
+    .expect("armed script");
+    let keys_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_acceptances")
+        .fetch_one(&state.pool)
+        .await
+        .expect("keys");
+    assert_eq!(keys_before, 2);
+
+    let stopped = call(
+        &state,
+        support::session_request(Method::POST, "/api/trading/agents/stop-all", None, &session),
+    )
+    .await;
+    assert_eq!(stopped.status(), StatusCode::OK);
+    let modes: Vec<(String, i64)> =
+        sqlx::query_as("SELECT mode, ui_money FROM agent_modes ORDER BY token_id")
+            .fetch_all(&state.pool)
+            .await
+            .expect("modes");
+    assert!(modes.len() >= 2);
+    assert!(modes
+        .iter()
+        .all(|(mode, ui_money)| mode == "none" && *ui_money == 0));
+    let armed: i64 = sqlx::query_scalar("SELECT armed FROM scripts WHERE id = 'stop-script'")
+        .fetch_one(&state.pool)
+        .await
+        .expect("armed");
+    assert_eq!(armed, 0);
+    let keys_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_acceptances")
+        .fetch_one(&state.pool)
+        .await
+        .expect("keys");
+    assert_eq!(keys_after, 0, "stop-all clears in-flight idempotency keys");
+    let events: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit WHERE action = 'agents.stop_all' AND result = 'ok'",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("audit");
+    assert_eq!(events, 1, "stop-all writes one journal event");
+}
