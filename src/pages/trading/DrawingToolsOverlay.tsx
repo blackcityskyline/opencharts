@@ -12,7 +12,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useDragOffset } from "../../hooks/useDragOffset.ts";
 import {
   fetchAlertEvents,
@@ -600,12 +600,12 @@ function AlertSettingsSection({
   const [error, setError] = useState<string | null>(null);
   const [history, setHistory] = useState<ServerAlert[] | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
-  useEffect(() => {
+  const resetPreview = () => {
     setPreview(null);
     setError(null);
     setHistory(null);
     setHistoryError(null);
-  }, [drawing.id, drawing.alertCondition, symbol, days]);
+  };
   const isLine = drawing.type === "horizontal" || drawing.type === "trendline";
   const options = isLine
     ? [
@@ -656,7 +656,10 @@ function AlertSettingsSection({
             <select
               aria-label="Preview days"
               value={days}
-              onChange={(e) => setDays(Number.parseInt(e.target.value, 10))}
+              onChange={(e) => {
+                resetPreview();
+                setDays(Number.parseInt(e.target.value, 10));
+              }}
               className="bg-secondary text-xs rounded px-1.5 py-1 border border-border"
             >
               {[1, 7, 30, 90].map((value) => (
@@ -835,7 +838,12 @@ export function DrawingSettingsDialog({
         </SettingsRow>
 
         {ALERTABLE.has(drawing.type) && (
-          <AlertSettingsSection drawing={drawing} patch={patch} symbol={symbol} />
+          <AlertSettingsSection
+            key={`${drawing.id}:${symbol ?? ""}`}
+            drawing={drawing}
+            patch={patch}
+            symbol={symbol}
+          />
         )}
 
         <StyleTools drawing={drawing} patch={patch} />

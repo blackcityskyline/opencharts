@@ -1548,73 +1548,66 @@ export function ChartPanel({
     });
   }, [drawings, timeframe, isReplaying, replayCursor]);
 
-  const removeIds = useCallback((ids: string[]) => {
+  const removeIds = (ids: string[]) => {
     if (ids.length === 0) return;
-    if (onRemoveDrawingsRef.current) onRemoveDrawingsRef.current(ids);
-    else for (const id of ids) onRemoveDrawingRef.current?.(id);
-  }, []);
+    if (onRemoveDrawings) onRemoveDrawings(ids);
+    else for (const id of ids) onRemoveDrawing?.(id);
+  };
 
-  const requestRemoveDrawing = useCallback((id: string) => {
-    const plan = planDrawingDelete(allDrawingsRef.current, [id]);
+  const requestRemoveDrawing = (id: string) => {
+    const plan = planDrawingDelete(drawings, [id]);
     if (plan.armed.length > 0) {
       setPendingAlertDelete(plan);
       return;
     }
-    onRemoveDrawingRef.current?.(id);
-  }, []);
+    onRemoveDrawing?.(id);
+  };
 
-  const requestRemoveDrawings = useCallback(
-    (ids: string[]) => {
-      const plan = planDrawingDelete(allDrawingsRef.current, ids);
-      if (plan.armed.length > 0) {
-        setPendingAlertDelete(plan);
-        return;
-      }
-      removeIds(ids);
-    },
-    [removeIds],
-  );
+  const requestRemoveDrawings = (ids: string[]) => {
+    const plan = planDrawingDelete(drawings, ids);
+    if (plan.armed.length > 0) {
+      setPendingAlertDelete(plan);
+      return;
+    }
+    removeIds(ids);
+  };
 
-  const requestClearDrawings = useCallback(() => {
-    const plan = planDrawingDelete(allDrawingsRef.current, null);
+  const requestClearDrawings = () => {
+    const plan = planDrawingDelete(drawings, null);
     if (plan.armed.length > 0) {
       setPendingAlertDelete(plan);
       return;
     }
     onClearDrawings?.();
-  }, [onClearDrawings]);
+  };
 
-  const finishPendingAlertDelete = useCallback(
-    (detach: boolean) => {
-      const pending = pendingAlertDelete;
-      setPendingAlertDelete(null);
-      if (!pending) return;
-      if (!detach) {
-        removeIds([...pending.armed.map((drawing) => drawing.id), ...pending.rest]);
-        return;
-      }
-      // Detach: hide the armed drawings but keep them armed with the same ids;
-      // every unarmed drawing in the original selection still goes away.
-      const updates = pending.armed.map((drawing) => ({
-        ...drawing,
-        hidden: true,
-        detached: true,
-        alertEnabled: true,
-      }));
-      if (updates.length > 0) {
-        if (onUpdateDrawings) onUpdateDrawings(updates);
-        else for (const drawing of updates) onUpdateDrawing?.(drawing);
-      }
-      removeIds(pending.rest);
-    },
-    [pendingAlertDelete, onUpdateDrawing, onUpdateDrawings, removeIds],
-  );
+  const finishPendingAlertDelete = (detach: boolean) => {
+    const pending = pendingAlertDelete;
+    setPendingAlertDelete(null);
+    if (!pending) return;
+    if (!detach) {
+      removeIds([...pending.armed.map((drawing) => drawing.id), ...pending.rest]);
+      return;
+    }
+    // Detach: hide the armed drawings but keep them armed with the same ids;
+    // every unarmed drawing in the original selection still goes away.
+    const updates = pending.armed.map((drawing) => ({
+      ...drawing,
+      hidden: true,
+      detached: true,
+      alertEnabled: true,
+    }));
+    if (updates.length > 0) {
+      if (onUpdateDrawings) onUpdateDrawings(updates);
+      else for (const drawing of updates) onUpdateDrawing?.(drawing);
+    }
+    removeIds(pending.rest);
+  };
 
   // Stable refs so the chart-create effect doesn't re-run on every parent render
   // when these props are unstable (e.g. inline onAddDrawing).
   const drawingToolRef = useRef(drawingTool);
   const drawingsRef = useRef(visibleDrawings);
-  const allDrawingsRef = useRef(drawings);
   const magnetRef = useRef(magnetMode);
   const stayInModeRef = useRef(stayInDrawingMode);
   const accountEquityRef = useRef(accountEquity);
@@ -1626,8 +1619,8 @@ export function ChartPanel({
   const onAddDrawingRef = useRef(onAddDrawing);
   const onUpdateDrawingRef = useRef(onUpdateDrawing);
   const onUpdateDrawingsRef = useRef(onUpdateDrawings);
-  const onRemoveDrawingRef = useRef(onRemoveDrawing);
-  const onRemoveDrawingsRef = useRef(onRemoveDrawings);
+  const requestRemoveDrawingRef = useRef(requestRemoveDrawing);
+  const requestRemoveDrawingsRef = useRef(requestRemoveDrawings);
   const onDrawingCompleteRef = useRef(onDrawingComplete);
   const onDrawingToolSelectRef = useRef(onDrawingToolSelect);
   const onUndoDrawingRef = useRef(onUndoDrawing);
@@ -1637,9 +1630,6 @@ export function ChartPanel({
     drawingToolRef.current = drawingTool;
     drawingManagerRef.current?.setTool(drawingTool);
   }, [drawingTool]);
-  useEffect(() => {
-    allDrawingsRef.current = drawings;
-  }, [drawings]);
   useEffect(() => {
     drawingsRef.current = visibleDrawings;
     drawingManagerRef.current?.setDrawings(visibleDrawings);
@@ -1668,8 +1658,8 @@ export function ChartPanel({
     onAddDrawingRef.current = onAddDrawing;
     onUpdateDrawingRef.current = onUpdateDrawing;
     onUpdateDrawingsRef.current = onUpdateDrawings;
-    onRemoveDrawingRef.current = onRemoveDrawing;
-    onRemoveDrawingsRef.current = onRemoveDrawings;
+    requestRemoveDrawingRef.current = requestRemoveDrawing;
+    requestRemoveDrawingsRef.current = requestRemoveDrawings;
     onDrawingCompleteRef.current = onDrawingComplete;
     onDrawingToolSelectRef.current = onDrawingToolSelect;
     onUndoDrawingRef.current = onUndoDrawing;
@@ -2288,8 +2278,8 @@ export function ChartPanel({
           if (many) many(ds);
           else for (const d of ds) onUpdateDrawingRef.current?.(d);
         },
-        onRemove: (id) => requestRemoveDrawing(id),
-        onRemoveMany: (ids) => requestRemoveDrawings(ids),
+        onRemove: (id) => requestRemoveDrawingRef.current(id),
+        onRemoveMany: (ids) => requestRemoveDrawingsRef.current(ids),
         onToolFinished: () => onDrawingCompleteRef.current?.(),
         onSelectionChange: (ids) => {
           setSelectedDrawingIds(ids);
@@ -2690,7 +2680,7 @@ export function ChartPanel({
     alertMidRef.current = mid;
     if (prev === null) return;
     const nowSec = Math.floor(tick.timestamp / 1000);
-    const crossed = detectEvents(allDrawingsRef.current, prev, mid, nowSec, alertFiredRef.current);
+    const crossed = detectEvents(drawings, prev, mid, nowSec, alertFiredRef.current);
     for (const event of crossed) {
       const d = event.drawing;
       toast.info(
@@ -2700,7 +2690,7 @@ export function ChartPanel({
       );
       playAlertBeep();
     }
-  }, [tick, selectedSymbol, pipDigits]);
+  }, [tick, selectedSymbol, pipDigits, drawings]);
 
   // ── Staleness watchdog ────────────────────────────────────────
   // Guards against the case where CandleUpdates stop arriving entirely
