@@ -631,7 +631,7 @@ async fn the_budget_check_happens_under_the_history_write_lock() {
     // Wait for day 1 to finish, then let the worker enter day 2's rate sleep
     // before another writer adds history bytes.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while fetched.lock().expect("fetched").len() < 1 {
+    while fetched.lock().expect("fetched").is_empty() {
         assert!(
             tokio::time::Instant::now() < deadline,
             "day 1 never fetched"
