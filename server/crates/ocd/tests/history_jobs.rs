@@ -616,9 +616,9 @@ async fn the_budget_check_happens_under_the_history_write_lock() {
     let state = AppState::new(ocd::db::open_memory().await.expect("db"), "secret")
         .with_history_dir(&root)
         .with_history_source(Arc::new(source))
-        .with_history_budget(35_000);
+        .with_history_budget(50_000);
     let session = login(&state).await;
-    let id = create_job(&state, &session, "fake_lock", "2024-01-01", "2024-01-03").await;
+    let id = create_job(&state, &session, "fake_lock", "2024-12-31", "2025-01-01").await;
     let (status, _) = session_call(
         &state,
         &session,
@@ -643,7 +643,7 @@ async fn the_budget_check_happens_under_the_history_write_lock() {
     let stopped = wait_state(&state, &session, &id, &["stopped", "failed"]).await;
     assert_eq!(stopped["state"], "stopped", "{stopped}");
     assert!(
-        dir_bytes(&root) <= 35_000,
+        dir_bytes(&root) <= 50_000,
         "history root grew past the budget: {} bytes",
         dir_bytes(&root)
     );
