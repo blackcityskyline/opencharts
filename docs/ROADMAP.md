@@ -3778,3 +3778,20 @@ and 73.6. Each step greps current `main` first and does only what is missing.
   `trade_fills`, `trade_tags`, `notes`, `attachments` and `links` before and after must match, and a mismatch stops the
   deploy. Red test first (a deliberately broken variant of the migration that leaves the pragma on must fail the test).
   — `test(ocd): migrations that rebuild a table keep their children`
+- [ ] **73.19** Login enters the terminal without a page reload (owner report, 2026-12-29). The owner types the password,
+  presses Log in, nothing happens, and the terminal appears only after a manual reload (the cookie is set, so the login
+  itself succeeded). Likely cause, to be proved by a test before any fix, in `src/ocd/LoginGate.tsx`: `submit` takes an
+  epoch (`++sessionEpoch.current`) and after the `/api/login` answer does `if (sessionEpoch.current !== epoch) return;`,
+  silently, with no error and no state change; but `onSessionExpired` also does `sessionEpoch.current += 1`, and
+  `guardUnauthorizedResponses` fires it on **every** 401 from any other `/api` call. While the password form is on screen,
+  a background call (settings sync, a kv read, a socket close 4401) can answer 401 at that moment, the epoch moves, the
+  successful login is treated as stale and dropped; `enter(epoch)` has the same silent drop after the sync. Fix: (1) a
+  401 seen while the gate is already on the login form is not a session loss and must not move the epoch (there is no
+  session to expire); (2) a login answer that is stale for any reason must not vanish: either enter anyway when the
+  cookie is valid (re-ask `/api/me` and call `enter`) or show an error, never nothing; (3) a failed or rejected
+  `sync.ready` after login shows the form again with the reason instead of leaving "Syncing…" or a blank screen; (4) the
+  Log in button shows its busy state for the whole login-and-sync, and Enter in the password field submits. Tests on the
+  real component with a fake fetch: a 401 from another `/api` call arriving between the click and the login answer still
+  ends in the terminal; a 401 before the click changes nothing; a stale login answer ends in the terminal or in a visible
+  error, never in silence; a rejected sync shows the form with a message; a wrong password shows the server's message and
+  keeps the form. Red test first. — `fix(ui): login enters the terminal without a reload`
