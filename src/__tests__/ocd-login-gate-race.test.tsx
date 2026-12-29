@@ -200,6 +200,63 @@ describe("ocd login gate races", () => {
     );
   });
 
+  it("sends the visible password when browser autofill skipped the change event", async () => {
+    const sent: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (input, init) => {
+        const url = String(input);
+        if (url.endsWith("/api/login")) {
+          const body = JSON.parse(String(init?.body ?? "{}")) as { password?: string };
+          sent.push(String(body.password ?? ""));
+          if (body.password === "secret") return jsonResponse(200, { ok: true, user_id: 1 });
+          return jsonResponse(401, { error: { message: "wrong name or password" } });
+        }
+        return jsonResponse(401, { error: { code: "unauthorized" } });
+      }),
+    );
+
+    render(
+      <OcdLoginGate baseUrl="http://ocd.test">
+        <div>terminal</div>
+      </OcdLoginGate>,
+    );
+    const input = (await screen.findByLabelText("Password")) as HTMLInputElement;
+    // Password managers can fill the DOM without firing React's onChange.
+    input.value = "secret";
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    expect(await screen.findByText("terminal")).toBeInTheDocument();
+    expect(sent).toEqual(["secret"]);
+  });
+
+  it("submits the visible autofilled password when Log in is clicked", async () => {
+    const sent: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (input, init) => {
+        const url = String(input);
+        if (url.endsWith("/api/login")) {
+          const body = JSON.parse(String(init?.body ?? "{}")) as { password?: string };
+          sent.push(String(body.password ?? ""));
+          if (body.password === "secret") return jsonResponse(200, { ok: true, user_id: 1 });
+          return jsonResponse(401, { error: { message: "wrong name or password" } });
+        }
+        return jsonResponse(401, { error: { code: "unauthorized" } });
+      }),
+    );
+
+    render(
+      <OcdLoginGate baseUrl="http://ocd.test">
+        <div>terminal</div>
+      </OcdLoginGate>,
+    );
+    const input = (await screen.findByLabelText("Password")) as HTMLInputElement;
+    input.value = "secret";
+    fireEvent.click(screen.getByRole("button", { name: "Log in" }));
+    expect(await screen.findByText("terminal")).toBeInTheDocument();
+    expect(sent).toEqual(["secret"]);
+  });
+
   it("shows the server's message for a wrong password and keeps the form", async () => {
     vi.stubGlobal(
       "fetch",
