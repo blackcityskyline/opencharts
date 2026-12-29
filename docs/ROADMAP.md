@@ -3811,3 +3811,27 @@ and 73.6. Each step greps current `main` first and does only what is missing.
   `session` and the PIN call goes through; a `session_required` answer from any security route shows the message; the
   server still answers 403 for the PIN from an open network with no session (a test that fails if someone loosens it); on an open network a valid session cookie gives `auth: "session"` and the PIN call passes; a stale cookie from an open network is answered as `network`, not 401; a token request is unchanged. The reviewer (not the author) reads the change in `require_session`. Red test first.
   — `feat(ui): sign in with a password from an open network`
+- [ ] **73.18** A cTrader trading account reuses the authorization of the cTrader data source (owner report,
+  2026-12-29). The owner connected cTrader once as a data source; adding the trading account in Settings → Trading
+  settings → Accounts → Add asks for Client ID, Secret, Access token and Refresh token again, which he no longer has and
+  will not create anew. The source and the account are two rows with two encrypted credentials (`sources.secret_id`,
+  `accounts.secret_id`), so the pair is entered twice. Add a way to link them without showing or copying a secret.
+  **One token pair, one owner of it.** cTrader rotates the pair on refresh, so two stored copies of the same refresh
+  token break one of them; the design must keep a single stored pair. Build it as `accounts.credential_source`
+  (nullable id of a `ctrader` source of the **same user**): when it is set, the account reads its credential through the
+  source row (`sources::credential`), takes `environment` from the account's `mode`, takes `login` from the account's
+  own field, and the refresh callback of the broker writes the new pair back to the **source** (`store_fields`), so the
+  feed and the account always hold the same, current pair. Rules: only the owner's own source of kind `ctrader`; the
+  source's environment must equal the account mode (a demo credential cannot become a `live` account and the other way
+  round; mismatch is refused with a plain message); the credential is never returned by any route, never logged and never
+  in a test fixture; deleting the source while an account links to it is refused naming the account (or detaches after
+  an explicit choice shown first); deleting the account leaves the source untouched. UI: in the cTrader account form a
+  button **Use the cTrader data source** (shown when such a source exists and is connected) hides the four fields; **Test**
+  then lists the trader accounts of that credential (those of the chosen environment) and the owner picks one, which is
+  saved as the account's `login`; the card says "uses the data source credential". Tests: the account created from the
+  source gets no secret row of its own and answers a test and a snapshot on the fake venue; a refresh done by the account
+  is read by the source and a refresh done by the source is read by the account (one pair); mode mismatch is refused;
+  another user's source cannot be linked; the credential never appears in any response, log line or fixture (a grep test
+  over the responses of the new routes); deleting a linked source is refused with the account name; a live account still
+  cannot reach the wire from the routes. The reviewer (not the author) reads secret handling. Red test first.
+  — `feat(ocd): cTrader account uses the data source credential`
