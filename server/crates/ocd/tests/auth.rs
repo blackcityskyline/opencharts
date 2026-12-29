@@ -644,3 +644,22 @@ async fn an_open_network_with_a_bearer_token_stays_a_token() {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(json_body(response).await["auth"], "token");
 }
+
+#[tokio::test]
+async fn outside_an_open_network_a_stale_or_unknown_cookie_is_401() {
+    let state = state().await;
+    let expired = session_token(&login(&state, "secret").await);
+    sqlx::query("UPDATE sessions SET expires_at = 0 WHERE token = ?")
+        .bind(&expired)
+        .execute(&state.pool)
+        .await
+        .expect("expire session");
+    for cookie in [Some(expired.as_str()), Some("not-a-session")] {
+        let response = call(
+            &state,
+            request_as("203.0.113.7", Method::GET, "/api/me", None, cookie, None),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+}

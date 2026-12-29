@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { currentAuth, refreshAuth, setAuth } from "@/ocd/auth";
 import { TradingGuard } from "@/ocd/TradingGuard";
+import { ProxiesPanel } from "@/pages/trading/ProxiesPanel";
 
 const OPEN_MESSAGE = "You are on an open network, security settings need a password session";
 
@@ -93,6 +94,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   setAuth(null);
+  localStorage.clear();
 });
 
 describe("open network password session", () => {
@@ -171,5 +173,56 @@ describe("open network password session", () => {
     await waitFor(() => expect(server.logouts).toBe(1));
     expect(await screen.findByText(OPEN_MESSAGE)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Sign in with password" })).toBeInTheDocument();
+  });
+});
+
+
+describe("session_required outside the trading guard", () => {
+  it("shows the open-network notice with its button for a proxy refusal", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+        const url = String(input);
+        const method = init.method ?? "GET";
+        if (url.endsWith("/api/proxies") && method === "GET") return json([]);
+        if (url.endsWith("/api/proxies") && method === "POST") {
+          return json(
+            {
+              error: {
+                code: "session_required",
+                message: "only a password session may change a proxy",
+              },
+            },
+            403,
+          );
+        }
+        return json({ error: { message: "not found" } }, 404);
+      }),
+    );
+    const user = userEvent.setup();
+    render(<ProxiesPanel />);
+    await user.click(await screen.findByRole("button", { name: /Add proxy/ }));
+    await user.type(screen.getByLabelText("Proxy name"), "box");
+    await user.type(screen.getByLabelText("Proxy host"), "127.0.0.1");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText(OPEN_MESSAGE)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sign in with password" })).toBeInTheDocument();
+    expect(screen.queryByText(/only a password session may change a proxy/)).toBeNull();
+  });
+
+  it("clears the previous user's local state on sign out", async () => {
+    const server = installServer();
+    server.auth = "session";
+    localStorage.setItem("ocd.session_user", "1");
+    localStorage.setItem("oc_indicators", "old-user-cache");
+    const user = userEvent.setup();
+    render(<TradingGuard baseUrl="http://ocd.test" />);
+    await screen.findByRole("button", { name: "Trading locked" });
+    await user.click(screen.getByRole("button", { name: "Trading settings" }));
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await waitFor(() => expect(server.logouts).toBe(1));
+    expect(localStorage.getItem("ocd.session_user")).toBeNull();
+    expect(localStorage.getItem("oc_indicators")).toBeNull();
+    expect(await screen.findByText(OPEN_MESSAGE)).toBeInTheDocument();
   });
 });

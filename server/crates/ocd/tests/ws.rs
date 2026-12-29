@@ -868,3 +868,66 @@ async fn a_control_bus_lag_closes_with_4000_resync() {
         .expect("a close frame, not a bare EOF");
     assert_eq!(code, Some(4000));
 }
+
+#[tokio::test]
+async fn a_valid_session_cookie_wins_on_an_open_network_socket() {
+    let mut state =
+        AppState::new(db::open_memory().await.expect("db"), "secret").with_open_nets("127.0.0.0/8");
+    state.interest().set_instruments(&[support::instrument(
+        "EUR_USD", "CURRENCY", "EUR/USD", 5, 0.05,
+    )]);
+    let response = app(state.clone())
+        .oneshot(request(
+            Method::POST,
+            "/api/login",
+            Some(json!({ "password": "secret" })),
+            "",
+        ))
+        .await
+        .expect("router");
+    assert_eq!(response.status(), StatusCode::OK);
+    let _owner = response
+        .headers()
+        .get(header::SET_COOKIE)
+        .expect("set-cookie")
+        .to_str()
+        .expect("ascii")
+        .split(';')
+        .next()
+        .expect("pair")
+        .strip_prefix("ocd_session=")
+        .expect("cookie")
+        .to_owned();
+    let second = user_session(&state, "second", "pw2").await;
+    let second_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE name = 'second'")
+        .fetch_one(&state.pool)
+        .await
+        .expect("second user");
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let served = state.clone();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app(served).into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .expect("serve");
+    });
+    let (status, socket) = Client::connect(addr, Some(&second)).await;
+    assert_eq!(status, 101);
+    let mut socket = socket.expect("upgraded");
+    state.announce(ServerEvent::Kv {
+        key: "second-user-fence".to_owned(),
+        rev: 1,
+        user_id: second_id,
+    });
+    loop {
+        let message = timeout(Duration::from_secs(5), socket.next_text())
+            .await
+            .expect("event arrived");
+        if message["t"] == "kv" && message["key"] == "second-user-fence" {
+            break;
+        }
+    }
+}
