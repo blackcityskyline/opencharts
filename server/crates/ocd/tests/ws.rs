@@ -871,7 +871,7 @@ async fn a_control_bus_lag_closes_with_4000_resync() {
 
 #[tokio::test]
 async fn a_valid_session_cookie_wins_on_an_open_network_socket() {
-    let mut state =
+    let state =
         AppState::new(db::open_memory().await.expect("db"), "secret").with_open_nets("127.0.0.0/8");
     state.interest().set_instruments(&[support::instrument(
         "EUR_USD", "CURRENCY", "EUR/USD", 5, 0.05,
