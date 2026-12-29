@@ -168,6 +168,22 @@ async fn start() -> (SocketAddr, AppState, String) {
     start_with(None).await
 }
 
+fn serve_ws(state: AppState) -> SocketAddr {
+    let bound = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    bound.set_nonblocking(true).expect("nonblocking");
+    let addr = bound.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let listener = TcpListener::from_std(bound).expect("listener");
+        axum::serve(
+            listener,
+            app(state).into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .expect("serve");
+    });
+    addr
+}
+
 async fn start_with(idle: Option<Duration>) -> (SocketAddr, AppState, String) {
     let mut state = AppState::new(db::open_memory().await.expect("db"), "secret");
     state.interest().set_instruments(&[
@@ -199,17 +215,7 @@ async fn start_with(idle: Option<Duration>) -> (SocketAddr, AppState, String) {
         .expect("cookie")
         .to_owned();
 
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    let served = state.clone();
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app(served).into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .expect("serve");
-    });
+    let addr = serve_ws(state.clone());
     (addr, state, token)
 }
 
@@ -903,17 +909,7 @@ async fn a_valid_session_cookie_wins_on_an_open_network_socket() {
         .fetch_one(&state.pool)
         .await
         .expect("second user");
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    let served = state.clone();
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app(served).into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .expect("serve");
-    });
+    let addr = serve_ws(state.clone());
     let (status, socket) = Client::connect(addr, Some(&second)).await;
     assert_eq!(status, 101);
     let mut socket = socket.expect("upgraded");
