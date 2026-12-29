@@ -6653,7 +6653,7 @@ async fn a_linked_account_shares_one_token_pair_and_never_copies_the_secret() {
     assert_eq!(account["login"], json!("1001"), "{body}");
 
     // The source test now uses the pair written by the account; no refresh.
-    let before = fake.tokens().len();
+    let before = fake.frames().iter().filter(|kind| **kind == 2173).count();
     let response = call(
         &state,
         request(
@@ -6668,7 +6668,7 @@ async fn a_linked_account_shares_one_token_pair_and_never_copies_the_secret() {
     let probe: Value = serde_json::from_str(&body).expect("source test");
     assert_eq!(probe["ok"], json!(true), "{body}");
     assert_eq!(
-        fake.tokens().len(),
+        fake.frames().iter().filter(|kind| **kind == 2173).count(),
         before,
         "the source refreshed unnecessarily"
     );
@@ -6751,7 +6751,7 @@ async fn a_source_refresh_is_read_by_the_linked_account() {
     );
 
     // The account reads that same pair: no second refresh.
-    let before = fake.tokens().len();
+    let before = fake.frames().iter().filter(|kind| **kind == 2173).count();
     let response = call(
         &state,
         request(
