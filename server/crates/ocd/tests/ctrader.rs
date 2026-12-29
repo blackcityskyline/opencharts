@@ -6502,7 +6502,7 @@ async fn unresolved_unknown_orders_survive_a_restart() {
 
 // ── 73.18: a cTrader account linked to the data source credential ──────────
 
-async fn create_source(state: &AppState, token: &str, environment: &str) -> String {
+async fn create_linked_source(state: &AppState, token: &str, environment: &str) -> String {
     let response = call(
         state,
         request(
@@ -6585,7 +6585,7 @@ async fn a_linked_account_shares_one_token_pair_and_never_copies_the_secret() {
     let (state, _store) = state().await;
     state.set_ctrader_url(&url);
     let token = login(&state).await;
-    let source = create_source(&state, &token, "demo").await;
+    let source = create_linked_source(&state, &token, "demo").await;
 
     let (status, created) =
         create_linked(&state, &token, &source, "demo", "Pepperstone linked").await;
@@ -6725,7 +6725,7 @@ async fn a_source_refresh_is_read_by_the_linked_account() {
     let (state, _store) = state().await;
     state.set_ctrader_url(&url);
     let token = login(&state).await;
-    let source = create_source(&state, &token, "demo").await;
+    let source = create_linked_source(&state, &token, "demo").await;
     let (status, created) =
         create_linked(&state, &token, &source, "demo", "Pepperstone linked").await;
     assert_eq!(status, StatusCode::OK, "{created}");
@@ -6776,7 +6776,7 @@ async fn a_source_refresh_is_read_by_the_linked_account() {
 async fn linked_account_mode_and_other_users_source_are_refused() {
     let (state, _store) = state().await;
     let token = login(&state).await;
-    let source = create_source(&state, &token, "demo").await;
+    let source = create_linked_source(&state, &token, "demo").await;
 
     let (status, refused) = create_linked(&state, &token, &source, "live", "Wrong mode").await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
@@ -6808,7 +6808,7 @@ async fn linked_account_mode_and_other_users_source_are_refused() {
 async fn linked_account_responses_carry_no_credential() {
     let (state, _store) = state().await;
     let token = login(&state).await;
-    let source = create_source(&state, &token, "demo").await;
+    let source = create_linked_source(&state, &token, "demo").await;
     let (status, created) =
         create_linked(&state, &token, &source, "demo", "Pepperstone linked").await;
     assert_eq!(status, StatusCode::OK, "{created}");
