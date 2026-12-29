@@ -8,6 +8,8 @@
  */
 
 import { useEffect, useState } from "react";
+import { errorText, useOcdAuth } from "../../ocd/auth.ts";
+import { OpenNetworkNotice } from "../../ocd/OpenNetwork.tsx";
 import { Loader2, Pencil, Plus, Trash2, Zap } from "lucide-react";
 
 import {
@@ -35,11 +37,14 @@ const EMPTY: Form = { name: "", kind: "socks5h", host: "", port: "1080", usernam
 export function ProxiesPanel({
   baseUrl = "",
   onChanged,
+  showNotice = true,
 }: {
   baseUrl?: string;
   /** The Sources rows above show a profile's last test; they reload on it. */
   onChanged?: () => void;
+  showNotice?: boolean;
 }) {
+  const auth = useOcdAuth();
   const [rows, setRows] = useState<ProxyProfile[]>([]);
   const [editing, setEditing] = useState<ProxyProfile | "new" | null>(null);
   const [form, setForm] = useState<Form>(EMPTY);
@@ -50,7 +55,7 @@ export function ProxiesPanel({
 
   const load = () =>
     listProxies(baseUrl || undefined).then(setRows, (problem: unknown) => {
-      setError(problem instanceof Error ? problem.message : "the proxies are unavailable");
+      setError(errorText(problem, "the proxies are unavailable"));
     });
 
   useEffect(() => {
@@ -102,7 +107,7 @@ export function ProxiesPanel({
       onChanged?.();
       setNote("saved");
     } catch (problem) {
-      setError((problem as Error).message);
+      setError(errorText(problem));
     }
   };
 
@@ -113,7 +118,7 @@ export function ProxiesPanel({
       await load();
       onChanged?.();
     } catch (problem) {
-      setError((problem as Error).message);
+      setError(errorText(problem));
     } finally {
       setBusy("");
     }
@@ -138,7 +143,7 @@ export function ProxiesPanel({
       await load();
       onChanged?.();
     } catch (problem) {
-      setError((problem as Error).message);
+      setError(errorText(problem));
     } finally {
       setBusy("");
     }
@@ -322,6 +327,7 @@ export function ProxiesPanel({
         )}
       </div>
 
+      {showNotice && auth === "network" && <OpenNetworkNotice baseUrl={baseUrl} />}
       {error && <p className="text-[11px] text-red-500">{error}</p>}
       {note && <p className="text-[11px] text-emerald-500">{note}</p>}
     </div>

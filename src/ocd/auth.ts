@@ -62,3 +62,15 @@ export async function refreshAuth(baseUrl = ""): Promise<OcdAuth> {
     return null;
   }
 }
+
+/** Hide the raw server text for a refusal the notice already explains. */
+export function errorText(problem: unknown, fallback = "Request failed"): string {
+  if (
+    typeof problem === "object" &&
+    problem !== null &&
+    (problem as { code?: unknown }).code === "session_required"
+  ) {
+    return "";
+  }
+  return problem instanceof Error ? problem.message : fallback;
+}

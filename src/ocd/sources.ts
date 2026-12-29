@@ -7,6 +7,8 @@
  */
 
 import { ocdBaseUrl } from "./alerts.ts";
+import { setAuth } from "./auth.ts";
+import { ApiFailure } from "./trading.ts";
 
 export interface SourceField {
   key: string;
@@ -94,20 +96,27 @@ export interface SourceBody {
 }
 
 /** The server's own message, never a credential: it is what the screen shows. */
-async function failure(response: Response): Promise<Error> {
+async function failure(response: Response): Promise<ApiFailure> {
   const text = await response.text();
   try {
-    const parsed = JSON.parse(text) as { error?: { message?: string } };
-    return new Error(parsed.error?.message ?? `ocd: ${response.status}`);
+    const parsed = JSON.parse(text) as { error?: { code?: string; message?: string } };
+    return new ApiFailure(
+      parsed.error?.message ?? `ocd: ${response.status}`,
+      parsed.error?.code,
+    );
   } catch {
-    return new Error(text || `ocd: ${response.status}`);
+    return new ApiFailure(text || `ocd: ${response.status}`);
   }
 }
 
 /** Shared with the other settings clients (proxies, 66.1). */
 export async function call<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, { credentials: "include", ...init });
-  if (!response.ok) throw await failure(response);
+  if (!response.ok) {
+    const error = await failure(response);
+    if (error.code === "session_required") setAuth("network");
+    throw error;
+  }
   return (await response.json()) as T;
 }
 

@@ -53,34 +53,40 @@ pub async fn handler(
         )
         .into_response();
     }
-    // A client from `OCD_OPEN_NETS` skips the cookie entirely (29.1).
     let ip = auth::request_ip(addr.ip(), &headers, &state.trusted_proxies);
-    // 69.3: whose kv changes this socket may hear. An open-network client is
-    // the owner (29.3), as in the HTTP middleware.
-    let mut socket_user: Option<i64>;
-    if state.is_open(ip) {
-        socket_user = auth::resolve_owner(&state).await.ok().flatten();
-    } else {
-        let Some(token) = auth::cookie_token(&headers) else {
-            // A browser never opens the socket without the gate's cookie; a plain
-            // rejection keeps non-browser clients honest.
-            return auth::ApiError::unauthorized().into_response();
-        };
-        match auth::session_valid(&state, &token).await {
-            Ok(user_id) => {
-                socket_user = user_id;
-                if socket_user.is_none() {
-                    // A legacy session predating user binding: the owner (69.2).
-                    socket_user = auth::resolve_owner(&state).await.ok().flatten();
-                }
-            }
+    let open = state.is_open(ip);
+    let cookie = auth::cookie_token(&headers);
+    // 73.17: a valid password session is the stronger credential and wins
+    // even on an open network; the socket then belongs to that user.
+    let session_user = match cookie.as_deref() {
+        Some(token) => match auth::session_valid(&state, token).await {
+            Ok(user_id) => Some(user_id),
+            Err(error) if open && error.parts().2 == StatusCode::UNAUTHORIZED => None,
             Err(_) => {
                 // The cookie is still sent after it expires. A 401 here would surface
                 // in the browser as an opaque 1006 and it would reconnect forever, so
                 // accept the upgrade and close with 4401 (24.5).
                 return ws.on_upgrade(close_expired);
             }
+        },
+        None => None,
+    };
+    let mut socket_user: Option<i64>;
+    if let Some(user_id) = session_user {
+        socket_user = user_id;
+        if socket_user.is_none() {
+            // A legacy session predating user binding: the owner (69.2).
+            socket_user = auth::resolve_owner(&state).await.ok().flatten();
         }
+    } else if open {
+        // 69.3: an open-network client with no valid cookie is the owner (29.3).
+        socket_user = auth::resolve_owner(&state).await.ok().flatten();
+    } else if cookie.is_some() {
+        return ws.on_upgrade(close_expired);
+    } else {
+        // A browser never opens the socket without the gate's cookie; a plain
+        // rejection keeps non-browser clients honest.
+        return auth::ApiError::unauthorized().into_response();
     }
     // Subscribe before the 101 goes out, so no write between handshake and the
     // first poll is missed (the channel buffers while the callback starts).

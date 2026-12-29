@@ -14,6 +14,8 @@ import { useEffect, useState } from "react";
 import { Loader2, Pencil, Plus, Trash2, Zap } from "lucide-react";
 
 import { ProxiesPanel } from "./ProxiesPanel.tsx";
+import { errorText, useOcdAuth } from "../../ocd/auth.ts";
+import { OpenNetworkNotice } from "../../ocd/OpenNetwork.tsx";
 import { listProxies, type ProxyProfile } from "../../ocd/proxies.ts";
 import {
   createSource,
@@ -266,6 +268,7 @@ function KindForm({
 }
 
 export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
+  const auth = useOcdAuth();
   const [sources, setSources] = useState<Source[]>([]);
   const [kinds, setKinds] = useState<SourceKind[]>([]);
   const [adding, setAdding] = useState<SourceKind | null>(null);
@@ -297,7 +300,7 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
         setProxies(routes);
       },
       (problem: unknown) => {
-        setError(problem instanceof Error ? problem.message : "the sources are unavailable");
+        setError(errorText(problem, "the sources are unavailable"));
       },
     );
 
@@ -320,7 +323,7 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
         await load();
         setNote("saved");
       } catch (problem) {
-        setError((problem as Error).message);
+        setError(errorText(problem));
       }
       return;
     }
@@ -366,7 +369,7 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
       await load();
       setNote("saved");
     } catch (problem) {
-      setError((problem as Error).message);
+      setError(errorText(problem));
     }
   };
 
@@ -382,7 +385,7 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
       await load();
       setNote("key replaced");
     } catch (problem) {
-      setError((problem as Error).message);
+      setError(errorText(problem));
     }
   };
 
@@ -414,7 +417,7 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
       );
       await load();
     } catch (problem) {
-      setError((problem as Error).message);
+      setError(errorText(problem));
     } finally {
       setBusy("");
     }
@@ -426,7 +429,7 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
       await patchSource(source.id, { enabled: !source.enabled }, baseUrl || undefined);
       await load();
     } catch (problem) {
-      setError((problem as Error).message);
+      setError(errorText(problem));
     } finally {
       setBusy("");
     }
@@ -438,7 +441,7 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
       await deleteSource(source.id, baseUrl || undefined);
       await load();
     } catch (problem) {
-      setError((problem as Error).message);
+      setError(errorText(problem));
     } finally {
       setBusy("");
     }
@@ -454,7 +457,7 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
       else setError(result.error ?? "the test failed");
       await load();
     } catch (problem) {
-      setError((problem as Error).message);
+      setError(errorText(problem));
     } finally {
       setBusy("");
     }
@@ -584,6 +587,7 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
         />
       )}
 
+      {auth === "network" && <OpenNetworkNotice baseUrl={baseUrl} />}
       {error && <p className="text-[11px] text-red-500">{error}</p>}
       {note && <p className="text-[11px] text-emerald-500">{note}</p>}
 
@@ -606,7 +610,7 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
         </div>
       )}
 
-      <ProxiesPanel baseUrl={baseUrl} onChanged={() => void load()} />
+      <ProxiesPanel baseUrl={baseUrl} showNotice={false} onChanged={() => void load()} />
     </div>
   );
 }

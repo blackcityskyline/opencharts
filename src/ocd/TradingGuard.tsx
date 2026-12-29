@@ -3,9 +3,9 @@ import { Lock, LockOpen, OctagonX, Settings } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { settingsSync } from "../lib/settings-sync.ts";
-import { openNetworkMessage, refreshAuth, useOcdAuth, type OcdAuth } from "./auth.ts";
-import { PasswordForm } from "./PasswordForm.tsx";
-import { beginSession, passwordLogin } from "./session.ts";
+import { refreshAuth, useOcdAuth, type OcdAuth } from "./auth.ts";
+import { OpenNetworkNotice } from "./OpenNetwork.tsx";
+import { clearSessionLocalState } from "./session.ts";
 import { toast } from "@/services/toast.ts";
 import { HARNESS_TLS_NOTE, harnessSnippets } from "./harness-snippets";
 import { listProxies, type ProxyProfile } from "./proxies.ts";
@@ -72,7 +72,6 @@ function Guard({
 }) {
   const [state, setState] = useState<TradingState | null>(null);
   const [dialog, setDialog] = useState<"unlock" | "settings" | null>(null);
-  const [signingIn, setSigningIn] = useState(false);
   const auth = useOcdAuth();
 
   const refresh = useCallback(async () => {
@@ -112,6 +111,7 @@ function Guard({
         credentials: "include",
       });
       if (!response.ok) throw new Error(`Sign out failed (${response.status})`);
+      clearSessionLocalState();
       await refreshAuth(baseUrl);
       await refresh();
     } catch (error) {
@@ -177,7 +177,6 @@ function Guard({
           baseUrl={baseUrl}
           pinSet={state.pinSet}
           auth={auth}
-          onSignIn={() => setSigningIn(true)}
           onClose={() => setDialog(null)}
           onDone={async () => {
             setDialog(null);
@@ -191,23 +190,11 @@ function Guard({
           unlocked={state.unlocked}
           pinSet={state.pinSet}
           auth={auth}
-          onSignIn={() => setSigningIn(true)}
           onSignOut={signOut}
           selectedSymbol={selectedSymbol}
           timeframe={timeframe}
           onChanged={refresh}
           onClose={() => setDialog(null)}
-        />
-      )}
-      {signingIn && (
-        <SignInOverlay
-          baseUrl={baseUrl}
-          onClose={() => setSigningIn(false)}
-          onSignedIn={async () => {
-            setSigningIn(false);
-            await refreshAuth(baseUrl);
-            await refresh();
-          }}
         />
       )}
     </div>
@@ -219,84 +206,6 @@ function messageOf(error: unknown): string {
   // refusal; callers must not also print the raw server text.
   if (codeOf(error) === "session_required") return "";
   return error instanceof Error ? error.message : "Request failed";
-}
-
-/** 73.17: the one open-network hint with the shared password sign-in entry. */
-export function OpenNetworkNotice({ onSignIn }: { onSignIn: () => void }) {
-  return (
-    <div
-      data-open-network-notice
-      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs"
-    >
-      <p>{openNetworkMessage()}</p>
-      <Button size="sm" variant="outline" onClick={onSignIn}>
-        Sign in with password
-      </Button>
-    </div>
-  );
-}
-
-function SignInOverlay({
-  baseUrl,
-  onClose,
-  onSignedIn,
-}: {
-  baseUrl: string;
-  onClose: () => void;
-  onSignedIn: () => Promise<void>;
-}) {
-  const [password, setPassword] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  async function submit() {
-    if (busy || !password) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const { response, body } = await passwordLogin(baseUrl, password);
-      if (!response.ok) {
-        setError(body?.error?.message ?? "Login failed");
-        return;
-      }
-      const raw = body?.user_id;
-      beginSession(typeof raw === "string" || typeof raw === "number" ? raw : null);
-      setPassword("");
-      await onSignedIn();
-    } catch {
-      setError("Server unreachable");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Overlay onClose={onClose} labelledBy="open-network-sign-in-title">
-      <div className="flex items-center justify-between">
-        <h2 id="open-network-sign-in-title" className="font-semibold">
-          Sign in with password
-        </h2>
-        <Button variant="ghost" size="sm" onClick={onClose}>
-          Close
-        </Button>
-      </div>
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          void submit();
-        }}
-        className="space-y-2"
-      >
-        <PasswordForm
-          password={password}
-          onPasswordChange={setPassword}
-          onSubmit={() => void submit()}
-          error={error}
-          busy={busy}
-        />
-      </form>
-    </Overlay>
-  );
 }
 
 function Overlay({
@@ -330,14 +239,12 @@ function UnlockDialog({
   baseUrl,
   pinSet,
   auth,
-  onSignIn,
   onClose,
   onDone,
 }: {
   baseUrl: string;
   pinSet: boolean;
   auth: OcdAuth;
-  onSignIn: () => void;
   onClose: () => void;
   onDone: () => Promise<void>;
 }) {
@@ -378,7 +285,7 @@ function UnlockDialog({
           : "Six or more digits. The PIN is hashed on the server; only this browser may unlock trading."}
       </p>
       {auth === "network" ? (
-        <OpenNetworkNotice onSignIn={onSignIn} />
+        <OpenNetworkNotice baseUrl={baseUrl} />
       ) : (
         <form onSubmit={submit} className="space-y-2">
         <label className="block text-xs font-medium" htmlFor="trading-pin">
@@ -421,7 +328,6 @@ function SettingsDialog({
   unlocked,
   pinSet,
   auth,
-  onSignIn,
   onSignOut,
   selectedSymbol,
   timeframe,
@@ -432,7 +338,6 @@ function SettingsDialog({
   unlocked: boolean;
   pinSet: boolean;
   auth: OcdAuth;
-  onSignIn: () => void;
   onSignOut: () => Promise<void>;
   selectedSymbol?: string;
   timeframe?: string;
@@ -455,7 +360,7 @@ function SettingsDialog({
           </Button>
         </div>
       </div>
-      {auth === "network" && <OpenNetworkNotice onSignIn={onSignIn} />}
+      {auth === "network" && <OpenNetworkNotice baseUrl={baseUrl} onSignedIn={onChanged} />}
       <div className="flex gap-1 border-b border-border pb-1">
         {SETTINGS_TABS.map((name) => (
           <button
@@ -483,7 +388,6 @@ function SettingsDialog({
             baseUrl={baseUrl}
             pinSet={pinSet}
             auth={auth}
-            onSignIn={onSignIn}
             onChanged={onChanged}
           />
         )}
@@ -1035,13 +939,11 @@ function DraftsTab({
   baseUrl,
   pinSet,
   auth,
-  onSignIn,
   onChanged,
 }: {
   baseUrl: string;
   pinSet: boolean;
   auth: OcdAuth;
-  onSignIn: () => void;
   onChanged: () => Promise<void>;
 }) {
   const [drafts, setDrafts] = useState<OrderDraft[] | null>(null);
@@ -1217,7 +1119,6 @@ function DraftsTab({
           baseUrl={baseUrl}
           pinSet={pinSet}
           auth={auth}
-          onSignIn={onSignIn}
           onClose={() => setUnlocking(null)}
           onDone={async () => {
             const draft = unlocking;

@@ -84,8 +84,8 @@ export function onSessionExpired(listener: Listener): () => void {
   };
 }
 
-/** The server no longer accepts this session. */
-export function sessionExpired(): void {
+/** Clear per-user browser state on sign-out (no session listeners). */
+export function clearSessionLocalState(): void {
   settingsSync.clear();
   clearUserLocalData();
   try {
@@ -93,6 +93,11 @@ export function sessionExpired(): void {
   } catch {
     // Storage disabled: the marker was never persisted.
   }
+}
+
+/** The server no longer accepts this session. */
+export function sessionExpired(): void {
+  clearSessionLocalState();
   for (const listener of [...listeners]) {
     try {
       listener();
