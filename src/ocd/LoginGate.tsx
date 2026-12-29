@@ -3,9 +3,10 @@ import { Button } from "@/components/ui/button";
 import { toast } from "@/services/toast.ts";
 import { onServerAlert } from "./alerts.ts";
 import { setAuth } from "./auth.ts";
-import { PasswordForm, passwordFromEvent } from "./PasswordForm.tsx";
+import { PasswordForm } from "./PasswordForm.tsx";
 import {
   beginSession,
+  formPassword,
   guardUnauthorizedResponses,
   onSessionExpired,
   passwordLogin,
@@ -146,7 +147,7 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
   async function submit(event?: FormEvent<HTMLFormElement>, typed?: string) {
     event?.preventDefault();
     if (busy) return;
-    const value = typed ?? (event ? passwordFromEvent(event, password) : password);
+    const value = typed ?? (event ? formPassword(event.currentTarget, password) : password);
     if (!value) return;
     setPassword(value);
     setBusy(true);

@@ -138,6 +138,12 @@ export function guardUnauthorizedResponses(
   };
 }
 
+/** Read the password from the form DOM, not only React state, so autofill wins. */
+export function formPassword(form: HTMLFormElement, fallback = ""): string {
+  const value = new FormData(form).get("password");
+  return typeof value === "string" ? value : fallback;
+}
+
 export interface PasswordLoginResult {
   response: Response;
   body: {

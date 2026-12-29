@@ -1,11 +1,5 @@
-import { useRef, type FormEvent } from "react";
+import { useRef } from "react";
 import { Button } from "@/components/ui/button";
-
-/** Read the password from the form DOM, not only React state, so autofill wins. */
-export function passwordFromEvent(event: FormEvent<HTMLFormElement>, fallback = ""): string {
-  const value = new FormData(event.currentTarget).get("password");
-  return typeof value === "string" ? value : fallback;
-}
 
 export function PasswordForm({
   password,

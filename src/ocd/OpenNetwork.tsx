@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { openNetworkMessage, refreshAuth, setAuth } from "./auth.ts";
-import { PasswordForm, passwordFromEvent } from "./PasswordForm.tsx";
-import { beginSession, passwordLogin } from "./session.ts";
+import { PasswordForm } from "./PasswordForm.tsx";
+import { beginSession, formPassword, passwordLogin } from "./session.ts";
 
 /** The one open-network notice and its self-contained password sign-in. */
 export function OpenNetworkNotice({
@@ -75,7 +75,7 @@ export function OpenNetworkNotice({
             <form
               onSubmit={(event) => {
                 event.preventDefault();
-                void submit(passwordFromEvent(event, password));
+                void submit(formPassword(event.currentTarget, password));
               }}
               className="space-y-2"
             >
