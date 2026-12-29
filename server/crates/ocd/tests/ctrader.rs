@@ -24,8 +24,8 @@ use tokio_tungstenite::tungstenite::Message;
 #[path = "../../oc-core/tests/support/broker_contract.rs"]
 mod broker_contract;
 
-use ocd::{accounts, db, secrets::SecretStore, AppState};
-use serde_json::{json, Value};
+use ocd::{accounts, db, secrets::SecretStore, sources, AppState};
+use serde_json::{json, Map, Value};
 
 const ACCESS: &str = "tok-LIVE-SECRET-7fa2";
 const REFRESH: &str = "ref-LIVE-SECRET-9c31";
@@ -6498,4 +6498,351 @@ async fn unresolved_unknown_orders_survive_a_restart() {
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(path.with_extension("db-wal"));
     let _ = std::fs::remove_file(path.with_extension("db-shm"));
+}
+
+// ── 73.18: a cTrader account linked to the data source credential ──────────
+
+async fn create_source(state: &AppState, token: &str, environment: &str) -> String {
+    let response = call(
+        state,
+        request(
+            Method::POST,
+            "/api/sources",
+            Some(json!({
+                "kind": "ctrader",
+                "label": "cTrader data",
+                "environment": environment,
+                "fields": {
+                    "client_id": "app-1",
+                    "client_secret": CLIENT_SECRET,
+                    "access_token": ACCESS,
+                    "refresh_token": REFRESH
+                }
+            })),
+            Some(token),
+        ),
+    )
+    .await;
+    let status = response.status();
+    let body = text(response).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    serde_json::from_str::<Value>(&body).expect("source json")["id"]
+        .as_str()
+        .expect("source id")
+        .to_owned()
+}
+
+async fn create_linked(
+    state: &AppState,
+    token: &str,
+    source: &str,
+    mode: &str,
+    label: &str,
+) -> (StatusCode, Value) {
+    let response = call(
+        state,
+        request(
+            Method::POST,
+            "/api/accounts",
+            Some(json!({
+                "label": label,
+                "platform": "ctrader",
+                "mode": mode,
+                "credentialSource": source,
+                "login": "1001"
+            })),
+            Some(token),
+        ),
+    )
+    .await;
+    let status = response.status();
+    let body = text(response).await;
+    (
+        status,
+        serde_json::from_str(&body).unwrap_or(Value::String(body)),
+    )
+}
+
+async fn source_fields(state: &AppState, source: &str) -> Map<String, Value> {
+    let user_id: i64 = sqlx::query_scalar("SELECT user_id FROM sources WHERE id = ?")
+        .bind(source)
+        .fetch_one(&state.pool)
+        .await
+        .expect("source owner");
+    let row = sources::one(&state.pool, user_id, source)
+        .await
+        .expect("source query")
+        .expect("source row");
+    sources::credential(state, &row)
+        .await
+        .expect("source credential")
+        .expect("stored fields")
+}
+
+#[tokio::test]
+async fn a_linked_account_shares_one_token_pair_and_never_copies_the_secret() {
+    let (fake, url) = Fake::start(FRESH_ACCESS).await;
+    let (state, _store) = state().await;
+    state.set_ctrader_url(&url);
+    let token = login(&state).await;
+    let source = create_source(&state, &token, "demo").await;
+
+    let (status, created) =
+        create_linked(&state, &token, &source, "demo", "Pepperstone linked").await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["id"].as_str().expect("id").to_owned();
+    assert_eq!(created["credentialSource"], json!(source));
+    assert!(created.get("credential").is_none(), "{created}");
+
+    let (secret_id, credential_source): (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT secret_id, credential_source FROM accounts WHERE id = ?")
+            .bind(&id)
+            .fetch_one(&state.pool)
+            .await
+            .expect("account row");
+    assert!(
+        secret_id.is_none(),
+        "the account stored a secret of its own"
+    );
+    assert_eq!(credential_source.as_deref(), Some(source.as_str()));
+    let secrets: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM secrets")
+        .fetch_one(&state.pool)
+        .await
+        .expect("secrets");
+    assert_eq!(secrets, 1, "only the data source owns a secret");
+
+    // Test through the account: the fake forces a refresh, which must land on
+    // the source row, not in a second account secret.
+    let response = call(
+        &state,
+        request(
+            Method::POST,
+            &format!("/api/accounts/{id}/test"),
+            None,
+            Some(&token),
+        ),
+    )
+    .await;
+    let body = text(response).await;
+    let result: Value = serde_json::from_str(&body).expect("test result");
+    assert_eq!(result["ok"], json!(true), "{body}");
+    assert_eq!(
+        result["accounts"].as_array().map(Vec::len),
+        Some(2),
+        "{body}"
+    );
+
+    let fields = source_fields(&state, &source).await;
+    assert_eq!(fields.get("access_token"), Some(&json!(FRESH_ACCESS)));
+    assert_eq!(fields.get("refresh_token"), Some(&json!(FRESH_REFRESH)));
+
+    let response = call(
+        &state,
+        request(
+            Method::GET,
+            &format!("/api/accounts/{id}"),
+            None,
+            Some(&token),
+        ),
+    )
+    .await;
+    let body = text(response).await;
+    let account: Value = serde_json::from_str(&body).expect("account");
+    assert_eq!(account["connected"], json!(true), "{body}");
+    assert_eq!(account["environment"], json!("demo"), "{body}");
+    assert_eq!(account["login"], json!("1001"), "{body}");
+
+    // The source test now uses the pair written by the account; no refresh.
+    let before = fake.tokens().len();
+    let response = call(
+        &state,
+        request(
+            Method::POST,
+            &format!("/api/sources/{source}/test"),
+            None,
+            Some(&token),
+        ),
+    )
+    .await;
+    let body = text(response).await;
+    let probe: Value = serde_json::from_str(&body).expect("source test");
+    assert_eq!(probe["ok"], json!(true), "{body}");
+    assert_eq!(
+        fake.tokens().len(),
+        before,
+        "the source refreshed unnecessarily"
+    );
+
+    // Deleting the linked source is refused, naming the account.
+    let refused = call(
+        &state,
+        request(
+            Method::DELETE,
+            &format!("/api/sources/{source}"),
+            None,
+            Some(&token),
+        ),
+    )
+    .await;
+    let status = refused.status();
+    let body = text(refused).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.contains("Pepperstone linked"), "{body}");
+
+    // Deleting the account leaves the source and its pair alone.
+    let gone = call(
+        &state,
+        request(
+            Method::DELETE,
+            &format!("/api/accounts/{id}"),
+            None,
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(gone.status(), StatusCode::OK);
+    assert!(sources::one(
+        &state.pool,
+        sqlx::query_scalar::<_, i64>("SELECT user_id FROM sources WHERE id = ?")
+            .bind(&source)
+            .fetch_one(&state.pool)
+            .await
+            .expect("owner"),
+        &source
+    )
+    .await
+    .expect("query")
+    .is_some());
+    assert_eq!(
+        source_fields(&state, &source).await.get("access_token"),
+        Some(&json!(FRESH_ACCESS))
+    );
+}
+
+#[tokio::test]
+async fn a_source_refresh_is_read_by_the_linked_account() {
+    let (fake, url) = Fake::start(FRESH_ACCESS).await;
+    let (state, _store) = state().await;
+    state.set_ctrader_url(&url);
+    let token = login(&state).await;
+    let source = create_source(&state, &token, "demo").await;
+    let (status, created) =
+        create_linked(&state, &token, &source, "demo", "Pepperstone linked").await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["id"].as_str().expect("id").to_owned();
+
+    // The source test refreshes the dead initial pair into the source row.
+    let response = call(
+        &state,
+        request(
+            Method::POST,
+            &format!("/api/sources/{source}/test"),
+            None,
+            Some(&token),
+        ),
+    )
+    .await;
+    let body = text(response).await;
+    let probe: Value = serde_json::from_str(&body).expect("source test");
+    assert_eq!(probe["ok"], json!(true), "{body}");
+    assert_eq!(
+        source_fields(&state, &source).await.get("access_token"),
+        Some(&json!(FRESH_ACCESS))
+    );
+
+    // The account reads that same pair: no second refresh.
+    let before = fake.tokens().len();
+    let response = call(
+        &state,
+        request(
+            Method::POST,
+            &format!("/api/accounts/{id}/test"),
+            None,
+            Some(&token),
+        ),
+    )
+    .await;
+    let body = text(response).await;
+    let result: Value = serde_json::from_str(&body).expect("account test");
+    assert_eq!(result["ok"], json!(true), "{body}");
+    assert_eq!(
+        fake.tokens().len(),
+        before,
+        "the account refreshed a current pair"
+    );
+}
+
+#[tokio::test]
+async fn linked_account_mode_and_other_users_source_are_refused() {
+    let (state, _store) = state().await;
+    let token = login(&state).await;
+    let source = create_source(&state, &token, "demo").await;
+
+    let (status, refused) = create_linked(&state, &token, &source, "live", "Wrong mode").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    let message = refused["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("demo") && message.contains("live"),
+        "{refused}"
+    );
+
+    ocd::users::create_user(&state.pool, "second", "pw2")
+        .await
+        .expect("second user");
+    let second = support::login_as(&state, "second", "pw2").await;
+    let (status, refused) = create_linked(&state, &second, &source, "demo", "Stolen").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    let second_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE name = 'second'")
+        .fetch_one(&state.pool)
+        .await
+        .expect("second id");
+    let owned: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts WHERE user_id = ?")
+        .bind(second_id)
+        .fetch_one(&state.pool)
+        .await
+        .expect("count");
+    assert_eq!(owned, 0);
+}
+
+#[tokio::test]
+async fn linked_account_responses_carry_no_credential() {
+    let (state, _store) = state().await;
+    let token = login(&state).await;
+    let source = create_source(&state, &token, "demo").await;
+    let (status, created) =
+        create_linked(&state, &token, &source, "demo", "Pepperstone linked").await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["id"].as_str().expect("id").to_owned();
+    let mut bodies = vec![created.to_string()];
+    for (method, uri, body) in [
+        (Method::GET, "/api/accounts".to_owned(), None),
+        (Method::GET, format!("/api/accounts/{id}"), None),
+        (
+            Method::PATCH,
+            format!("/api/accounts/{id}"),
+            Some(json!({ "login": "1001" })),
+        ),
+        (Method::GET, "/api/sources".to_owned(), None),
+        (Method::DELETE, format!("/api/sources/{source}"), None),
+    ] {
+        bodies.push(text(call(&state, request(method, &uri, body, Some(&token))).await).await);
+    }
+    let joined = bodies.join("\n");
+    for secret in [ACCESS, REFRESH, CLIENT_SECRET, FRESH_ACCESS, FRESH_REFRESH] {
+        assert!(
+            !joined.contains(secret),
+            "a linked response carries {secret}: {joined}"
+        );
+    }
+    let audit: String =
+        sqlx::query_scalar("SELECT COALESCE(GROUP_CONCAT(detail_json, ' '), '') FROM audit")
+            .fetch_one(&state.pool)
+            .await
+            .expect("audit");
+    for secret in [ACCESS, REFRESH, CLIENT_SECRET, FRESH_ACCESS, FRESH_REFRESH] {
+        assert!(
+            !audit.contains(secret),
+            "an audit row carries {secret}: {audit}"
+        );
+    }
 }
