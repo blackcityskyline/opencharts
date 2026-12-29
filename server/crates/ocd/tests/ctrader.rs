@@ -6808,23 +6808,59 @@ async fn linked_account_mode_and_other_users_source_are_refused() {
 
 #[tokio::test]
 async fn linked_account_responses_carry_no_credential() {
+    let logs = Logs::default();
+    let _ = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(logs.clone())
+        .with_max_level(tracing::Level::DEBUG)
+        .try_init();
+    let (_fake, url) = Fake::start(FRESH_ACCESS).await;
     let (state, _store) = state().await;
+    state.set_ctrader_url(&url);
     let token = login(&state).await;
-    let source = create_linked_source(&state, &token, "demo").await;
+    let mut bodies = Vec::new();
+    let response = call(
+        &state,
+        request(
+            Method::POST,
+            "/api/sources",
+            Some(json!({
+                "kind": "ctrader",
+                "label": "cTrader data",
+                "environment": "demo",
+                "fields": {
+                    "client_id": "app-1",
+                    "client_secret": CLIENT_SECRET,
+                    "access_token": ACCESS,
+                    "refresh_token": REFRESH
+                }
+            })),
+            Some(&token),
+        ),
+    )
+    .await;
+    let source_body = text(response).await;
+    let source = serde_json::from_str::<Value>(&source_body).expect("source")["id"]
+        .as_str()
+        .expect("source id")
+        .to_owned();
+    bodies.push(source_body);
     let (status, created) =
         create_linked(&state, &token, &source, "demo", "Pepperstone linked").await;
     assert_eq!(status, StatusCode::OK, "{created}");
     let id = created["id"].as_str().expect("id").to_owned();
-    let mut bodies = vec![created.to_string()];
+    bodies.push(created.to_string());
     for (method, uri, body) in [
         (Method::GET, "/api/accounts".to_owned(), None),
         (Method::GET, format!("/api/accounts/{id}"), None),
+        (Method::POST, format!("/api/accounts/{id}/test"), None),
         (
             Method::PATCH,
             format!("/api/accounts/{id}"),
             Some(json!({ "login": "1001" })),
         ),
         (Method::GET, "/api/sources".to_owned(), None),
+        (Method::POST, format!("/api/sources/{source}/test"), None),
         (Method::DELETE, format!("/api/sources/{source}"), None),
     ] {
         bodies.push(text(call(&state, request(method, &uri, body, Some(&token))).await).await);
@@ -6841,10 +6877,87 @@ async fn linked_account_responses_carry_no_credential() {
             .fetch_one(&state.pool)
             .await
             .expect("audit");
-    for secret in [ACCESS, REFRESH, CLIENT_SECRET, FRESH_ACCESS, FRESH_REFRESH] {
-        assert!(
-            !audit.contains(secret),
-            "an audit row carries {secret}: {audit}"
-        );
+    for (what, haystack) in [("an audit row", audit), ("the log", logs.text())] {
+        for secret in [ACCESS, REFRESH, CLIENT_SECRET, FRESH_ACCESS, FRESH_REFRESH] {
+            assert!(
+                !haystack.contains(secret),
+                "{what} carries {secret}: {haystack}"
+            );
+        }
     }
+}
+
+#[tokio::test]
+async fn linked_account_keeps_ctrader_credentials_loaded_from_the_source() {
+    let (state, _store) = state().await;
+    let token = login(&state).await;
+    let source = create_linked_source(&state, &token, "demo").await;
+    let (status, created) =
+        create_linked(&state, &token, &source, "demo", "Pepperstone linked").await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let found = accounts::ctrader_credentials(&state, |_| None).await;
+    assert_eq!(
+        found.len(),
+        1,
+        "linked account missing from the feed credentials"
+    );
+    assert_eq!(found[0].tokens.access_token, ACCESS);
+    assert_eq!(found[0].environment.as_str(), "demo");
+}
+
+#[tokio::test]
+async fn clearing_a_linked_sources_fields_is_refused() {
+    let (state, _store) = state().await;
+    let token = login(&state).await;
+    let source = create_linked_source(&state, &token, "demo").await;
+    let (status, created) =
+        create_linked(&state, &token, &source, "demo", "Pepperstone linked").await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let response = call(
+        &state,
+        request(
+            Method::PATCH,
+            &format!("/api/sources/{source}"),
+            Some(json!({ "fields": {} })),
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn replacing_a_linked_sources_fields_needs_the_pin_when_the_account_has_a_route() {
+    let (state, _store) = state().await;
+    let token = login(&state).await;
+    let source = create_linked_source(&state, &token, "demo").await;
+    let (status, created) =
+        create_linked(&state, &token, &source, "demo", "Pepperstone linked").await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["id"].as_str().expect("id");
+    sqlx::query("UPDATE accounts SET proxy_id = 'direct', fallback_direct = 1 WHERE id = ?")
+        .bind(id)
+        .execute(&state.pool)
+        .await
+        .expect("route");
+    let response = call(
+        &state,
+        request(
+            Method::PATCH,
+            &format!("/api/sources/{source}"),
+            Some(json!({
+                "fields": {
+                    "client_id": "app-1",
+                    "client_secret": CLIENT_SECRET,
+                    "access_token": FRESH_ACCESS,
+                    "refresh_token": FRESH_REFRESH
+                }
+            })),
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let body: Value = serde_json::from_str(&text(response).await).expect("refusal");
+    assert_eq!(body["error"]["code"], json!("pin_required"), "{body}");
 }

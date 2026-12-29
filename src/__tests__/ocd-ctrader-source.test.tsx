@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TradingGuard } from "@/ocd/TradingGuard";
@@ -135,5 +135,26 @@ describe("cTrader account from the data source (73.18)", () => {
     expect(server.accounts[0]?.login).toBe("1001");
     expect(server.bodies.some((body) => "credential" in body)).toBe(false);
     expect(server.bodies.some((body) => body.credentialSource === "src-ct")).toBe(true);
+  });
+});
+
+
+describe("cTrader source environment match (73.18)", () => {
+  it("shows the link button only for a connected source of the chosen environment", async () => {
+    const server = installServer();
+    server.sources = [{ ...server.sources[0]!, environment: "live", label: "cTrader live" }];
+    const user = userEvent.setup();
+    render(<TradingGuard baseUrl="http://ocd.test" />);
+    await user.click(await screen.findByRole("button", { name: "Trading locked" }));
+    await user.click(screen.getByRole("button", { name: "Trading settings" }));
+    await user.click(screen.getByRole("button", { name: "Add account" }));
+    await user.selectOptions(screen.getByLabelText("Platform"), "ctrader");
+    await waitFor(() => expect(server.sources).toHaveLength(1));
+    expect(screen.queryByRole("button", { name: "Use the cTrader data source" })).toBeNull();
+
+    await user.selectOptions(screen.getByLabelText("Environment"), "live");
+    expect(
+      await screen.findByRole("button", { name: "Use the cTrader data source" }),
+    ).toBeTruthy();
   });
 });
