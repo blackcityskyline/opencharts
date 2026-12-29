@@ -404,7 +404,7 @@ pub fn field<'a>(fields: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
 /// replaced, so a refresh keeps the client id, secret and login the form wrote
 /// and only swaps the pair. The old secret row is deleted; a failure to delete
 /// is logged, not fatal — the fresh one is already in place.
-async fn store_fields(
+pub(crate) async fn store_fields(
     state: &AppState,
     user_id: i64,
     id: &str,
@@ -1027,6 +1027,23 @@ pub async fn patch(
         Some(choice) => check_proxy(&state, user_id, Some(choice)).await?,
     };
     let fallback_direct = body.fallback_direct.unwrap_or(current.fallback_direct);
+    // 73.18: a linked trading account takes its environment from its mode, so
+    // changing the source under it to another environment would break it.
+    if environment != current.environment {
+        let linked: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT mode FROM accounts WHERE user_id = ? AND credential_source = ?",
+        )
+        .bind(user_id)
+        .bind(&id)
+        .fetch_all(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+        if let Some(mode) = linked.iter().find(|mode| mode.as_str() != environment) {
+            return Err(bad(format!(
+                "the data source environment must match its linked account mode ({mode})"
+            )));
+        }
+    }
 
     let mut secret_id = current.secret_id.clone();
     let mut replaced = None;
@@ -1113,6 +1130,22 @@ pub async fn remove(
         .await
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such source"))?;
+    let linked: Option<String> = sqlx::query_scalar(
+        "SELECT label FROM accounts WHERE user_id = ? AND credential_source = ? \
+         ORDER BY created_at LIMIT 1",
+    )
+    .bind(user_id)
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    if let Some(label) = linked {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "source_linked",
+            format!("the data source is used by account {label:?}"),
+        ));
+    }
     sqlx::query("DELETE FROM sources WHERE user_id = ? AND id = ?")
         .bind(user_id)
         .bind(&id)

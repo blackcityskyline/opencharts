@@ -60,6 +60,64 @@ pub type AdapterFactory = Arc<
 
 const MODES: [&str; 3] = ["demo", "live", "prop"];
 
+/// 73.18: per-account cTrader login metadata kept in the owned tags array
+/// (there is no second migration column; it is not a secret, and the public
+/// view hides the marker from `tags`).
+const LOGIN_TAG_PREFIX: &str = "ocd-ctrader-login:";
+
+fn account_login(account: &StoredAccount) -> Option<String> {
+    account
+        .tags
+        .iter()
+        .find_map(|tag| tag.strip_prefix(LOGIN_TAG_PREFIX).map(str::to_owned))
+}
+
+fn visible_tags(tags: &[String]) -> Vec<String> {
+    tags.iter()
+        .filter(|tag| !tag.starts_with(LOGIN_TAG_PREFIX))
+        .cloned()
+        .collect()
+}
+
+fn with_login_tag(tags: &[String], login: Option<&str>) -> Vec<String> {
+    let mut out = visible_tags(tags);
+    if let Some(login) = login.map(str::trim).filter(|value| !value.is_empty()) {
+        out.push(format!("{LOGIN_TAG_PREFIX}{login}"));
+    }
+    out
+}
+
+async fn update_account_login(
+    state: &AppState,
+    user_id: Option<i64>,
+    account_id: &str,
+    login: Option<&str>,
+) -> Result<(), ApiError> {
+    let current = require(&state.pool, user_id, account_id).await?;
+    let tags =
+        serde_json::to_string(&with_login_tag(&current.tags, login)).expect("tags serialise");
+    match user_id {
+        Some(user_id) => {
+            sqlx::query("UPDATE accounts SET tags = ? WHERE id = ? AND user_id = ?")
+                .bind(tags)
+                .bind(account_id)
+                .bind(user_id)
+                .execute(&state.pool)
+                .await
+                .map_err(ApiError::internal)?;
+        }
+        None => {
+            sqlx::query("UPDATE accounts SET tags = ? WHERE id = ?")
+                .bind(tags)
+                .bind(account_id)
+                .execute(&state.pool)
+                .await
+                .map_err(ApiError::internal)?;
+        }
+    }
+    Ok(())
+}
+
 /// One row from `accounts`, including the pointer that never leaves the server.
 #[derive(Clone)]
 pub struct StoredAccount {
@@ -71,6 +129,9 @@ pub struct StoredAccount {
     pub tags: Vec<String>,
     pub policy_note: String,
     pub secret_id: Option<String>,
+    /// 73.18: nullable id of the same user's cTrader data source whose
+    /// credential this account reuses; no secret copy lives on the account.
+    pub credential_source: Option<String>,
     pub trading_enabled: bool,
     pub created_at: i64,
     // The lab model (52.1); 44.2's balance, currency and accounting mode stay
@@ -111,6 +172,7 @@ struct AccountRow {
     tags: String,
     policy_note: String,
     secret_id: Option<String>,
+    credential_source: Option<String>,
     trading_enabled: i64,
     created_at: i64,
     description: String,
@@ -140,6 +202,7 @@ fn stored(row: AccountRow) -> StoredAccount {
         tags: serde_json::from_str(&row.tags).unwrap_or_default(),
         policy_note: row.policy_note,
         secret_id: row.secret_id,
+        credential_source: row.credential_source,
         trading_enabled: row.trading_enabled != 0,
         created_at: row.created_at,
         description: row.description,
@@ -166,9 +229,9 @@ fn stored(row: AccountRow) -> StoredAccount {
 }
 
 const COLUMNS: &str = "id, label, platform, mode, group_name, tags, policy_note, secret_id, \
-                       trading_enabled, created_at, description, goal, hypothesis, leverage, \
-                       cost_model, cost_profile, limits, kind, status, status_reason, finished_at, \
-                       period, proxy_id, fallback_direct, user_id";
+                       credential_source, trading_enabled, created_at, description, goal, \
+                       hypothesis, leverage, cost_model, cost_profile, limits, kind, status, \
+                       status_reason, finished_at, period, proxy_id, fallback_direct, user_id";
 
 /// The wire shape: no `secret_id`, only whether one exists.
 #[derive(Serialize)]
@@ -182,6 +245,9 @@ pub struct AccountView {
     pub tags: Vec<String>,
     pub policy_note: String,
     pub has_secret: bool,
+    /// 73.18: the data source id this account reuses, if linked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credential_source: Option<String>,
     pub trading_enabled: bool,
     pub created_at: i64,
     // The lab model (52.1).
@@ -225,9 +291,10 @@ impl From<StoredAccount> for AccountView {
             platform: account.platform,
             mode: account.mode,
             group_name: account.group_name,
-            tags: account.tags,
+            tags: visible_tags(&account.tags),
             policy_note: account.policy_note,
             has_secret: account.secret_id.is_some(),
+            credential_source: account.credential_source,
             trading_enabled: account.trading_enabled,
             created_at: account.created_at,
             description: account.description,
@@ -272,6 +339,12 @@ pub struct CreateBody {
     /// the field object (`client_id`, `client_secret`, `access_token`, …).
     #[serde(default)]
     pub credential: Option<Value>,
+    /// 73.18: reuse a cTrader data source credential instead of pasting one.
+    #[serde(default)]
+    pub credential_source: Option<String>,
+    /// 73.18: chosen cTrader login for a linked account.
+    #[serde(default)]
+    pub login: Option<String>,
     #[serde(default)]
     pub trading_enabled: bool,
     /// An explicit acknowledgement is required to enable trading on `live`.
@@ -619,6 +692,26 @@ pub(crate) async fn credential_fields(
     state: &AppState,
     account: &StoredAccount,
 ) -> Option<Map<String, Value>> {
+    if let Some(source_id) = account.credential_source.as_deref() {
+        let user_id = account.user_id?;
+        let row = crate::sources::one(&state.pool, user_id, source_id)
+            .await
+            .ok()??;
+        let mut fields = crate::sources::credential(state, &row).await.ok()??;
+        // 73.18: environment follows the account mode and login is the
+        // account's own; the source's own login/account pick stays untouched.
+        fields.insert("environment".to_owned(), json!(account.mode));
+        fields.remove("account_id");
+        match account_login(account) {
+            Some(login) => {
+                fields.insert("login".to_owned(), json!(login));
+            }
+            None => {
+                fields.remove("login");
+            }
+        }
+        return Some(fields);
+    }
     let secret_id = account.secret_id.as_deref()?;
     let store = state.secrets()?;
     let text = store.get(account.user_id, secret_id).await.ok()??;
@@ -668,6 +761,36 @@ pub(crate) async fn store_fields(
     account_id: &str,
     fields: Map<String, Value>,
 ) -> Result<(), ApiError> {
+    let linked = require(&state.pool, user_id, account_id).await?;
+    if let Some(source_id) = linked.credential_source.clone() {
+        let owner = linked.user_id.ok_or_else(|| {
+            ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+                "the linked account has no owner",
+            )
+        })?;
+        if let Some(login) = fields.get("login").and_then(Value::as_str) {
+            update_account_login(state, Some(owner), account_id, Some(login)).await?;
+        }
+        let source = crate::sources::one(&state.pool, owner, &source_id)
+            .await
+            .map_err(ApiError::internal)?
+            .ok_or_else(|| bad("the linked cTrader data source is gone"))?;
+        let mut source_fields = crate::sources::credential(state, &source)
+            .await
+            .map_err(bad)?
+            .ok_or_else(|| bad("the cTrader data source has no stored credential"))?;
+        for key in ["access_token", "refresh_token", "expires_at", "last_ok"] {
+            if let Some(value) = fields.get(key) {
+                source_fields.insert(key.to_owned(), value.clone());
+            }
+        }
+        crate::sources::store_fields(state, owner, &source_id, source_fields)
+            .await
+            .map_err(ApiError::internal)?;
+        return Ok(());
+    }
     let store = state
         .secrets()
         .ok_or_else(|| bad("the secret store is not configured (OCD_MASTER_KEY_FILE)"))?;
@@ -854,6 +977,46 @@ pub async fn create(
     let trading_enabled = body.trading_enabled || paper;
     live_guard(&body.mode, trading_enabled, body.confirm_live)?;
 
+    let requested_source = body
+        .credential_source
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let credential_source = match requested_source {
+        Some(source_id) => {
+            if body.platform.trim() != "ctrader" {
+                return Err(bad("`credentialSource` is only for cTrader accounts"));
+            }
+            if body.credential.is_some() {
+                return Err(bad(
+                    "send either `credential` or `credentialSource`, not both",
+                ));
+            }
+            let source = crate::sources::one(&state.pool, user_id, source_id)
+                .await
+                .map_err(ApiError::internal)?
+                .ok_or_else(|| bad("no such cTrader data source"))?;
+            if source.kind != "ctrader" {
+                return Err(bad("`credentialSource` must name a cTrader data source"));
+            }
+            if source.environment != body.mode {
+                return Err(bad(format!(
+                    "the data source environment is {} but the account mode is {}",
+                    source.environment, body.mode
+                )));
+            }
+            if crate::sources::credential(&state, &source)
+                .await
+                .map_err(bad)?
+                .is_none()
+            {
+                return Err(bad("the cTrader data source has no stored credential"));
+            }
+            Some(source_id.to_owned())
+        }
+        None => None,
+    };
+
     let secret_id = match body.credential.as_ref() {
         Some(credential) => {
             let store = state
@@ -903,12 +1066,14 @@ pub async fn create(
         broker.set_leverage(body.leverage);
     }
 
-    let tags = serde_json::to_string(&body.tags).expect("tags serialise");
+    let login = credential_source.as_ref().and(body.login.as_deref());
+    let tags = serde_json::to_string(&with_login_tag(&body.tags, login)).expect("tags serialise");
     sqlx::query(
         "INSERT INTO accounts (id, label, platform, mode, group_name, tags, policy_note, \
-         secret_id, trading_enabled, created_at, description, goal, hypothesis, leverage, \
-         cost_model, cost_profile, limits, kind, status, lab_owner, user_id) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         secret_id, credential_source, trading_enabled, created_at, description, goal, \
+         hypothesis, leverage, cost_model, cost_profile, limits, kind, status, lab_owner, \
+         user_id) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(body.label.trim())
@@ -918,6 +1083,7 @@ pub async fn create(
     .bind(tags)
     .bind(&body.policy_note)
     .bind(&secret_id)
+    .bind(&credential_source)
     .bind(i64::from(trading_enabled))
     .bind(state.clock_now())
     .bind(&body.description)
@@ -975,6 +1141,7 @@ pub async fn patch(
 ) -> Result<Json<AccountView>, ApiError> {
     let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
     let current = require(&state.pool, Some(user_id), &id).await?;
+    let current_login = account_login(&current);
     if current.status == "finished" {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -1008,6 +1175,24 @@ pub async fn patch(
     let trading_enabled = body.trading_enabled.unwrap_or(current.trading_enabled);
     validate(&label, &platform, &mode)?;
     live_guard(&mode, trading_enabled, body.confirm_live)?;
+    if let Some(source_id) = current.credential_source.as_deref() {
+        if body.credential.is_some() {
+            return Err(bad(
+                "this account uses the data source credential; change it at the source",
+            ));
+        }
+        let owner = current.user_id.unwrap_or(user_id);
+        let source = crate::sources::one(&state.pool, owner, source_id)
+            .await
+            .map_err(ApiError::internal)?
+            .ok_or_else(|| bad("the linked cTrader data source is gone"))?;
+        if source.environment != mode {
+            return Err(bad(format!(
+                "the data source environment is {} but the account mode is {mode}",
+                source.environment
+            )));
+        }
+    }
 
     // 66.5: the route is the one field of an account that decides where money
     // leaves from. A bearer token may trade, it may not move a live account to
@@ -1071,7 +1256,11 @@ pub async fn patch(
             .map_err(ApiError::internal)?;
         replaced = secret_id.replace(fresh);
     }
-    let tags = serde_json::to_string(&body.tags.unwrap_or(current.tags)).expect("tags serialise");
+    let tags_list = match body.tags {
+        Some(tags) => with_login_tag(&tags, current_login.as_deref()),
+        None => current.tags.clone(),
+    };
+    let tags = serde_json::to_string(&tags_list).expect("tags serialise");
     let description = body.description.unwrap_or(current.description);
     let goal = body.goal.unwrap_or(current.goal);
     let hypothesis = body.hypothesis.unwrap_or(current.hypothesis);
@@ -1153,7 +1342,9 @@ pub async fn patch(
     // credential replacement, so the stored pair stays as it is.
     if let (Some(login), "ctrader") = (body.login.as_deref(), platform.as_str()) {
         let fresh = require(&state.pool, Some(user_id), &id).await?;
-        if let Some(mut fields) = credential_fields(&state, &fresh).await {
+        if fresh.credential_source.is_some() {
+            update_account_login(&state, Some(user_id), &id, Some(login)).await?;
+        } else if let Some(mut fields) = credential_fields(&state, &fresh).await {
             fields.insert("login".to_owned(), json!(login.trim()));
             store_fields(&state, Some(user_id), &id, fields).await?;
         }

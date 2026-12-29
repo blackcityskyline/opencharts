@@ -30,6 +30,8 @@ export interface OcdAccount {
   connected?: boolean;
   environment?: string;
   login?: string;
+  /** 73.18: the cTrader data source whose credential this account reuses. */
+  credentialSource?: string;
   expiresAt?: number;
   lastOk?: number;
   /** The route (66.5): the stored choice and the label a human reads. */
@@ -289,6 +291,8 @@ export interface NewAccount {
   platform: string;
   mode: OcdAccount["mode"];
   credential?: string | CtraderFields;
+  /** 73.18: reuse a connected cTrader data source instead of a credential. */
+  credentialSource?: string;
   /** The chosen `traderLogin`, written without touching the pair. */
   login?: string;
   tradingEnabled?: boolean;

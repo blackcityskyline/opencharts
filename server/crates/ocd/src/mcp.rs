@@ -2041,6 +2041,8 @@ async fn lab_create(state: &AppState, token: &TokenRow, args: &Value) -> Result<
         tags: Vec::new(),
         policy_note: String::new(),
         credential: None,
+        credential_source: None,
+        login: None,
         trading_enabled: true,
         confirm_live: false,
         starting_balance: Some(starting_balance),

@@ -9,6 +9,7 @@ import { clearSessionLocalState } from "./session.ts";
 import { toast } from "@/services/toast.ts";
 import { HARNESS_TLS_NOTE, harnessSnippets } from "./harness-snippets";
 import { listProxies, type ProxyProfile } from "./proxies.ts";
+import { listSources, type Source } from "./sources.ts";
 import { accountApi, type AccountInfo } from "./account.ts";
 import {
   accountsApi,
@@ -1360,7 +1361,11 @@ function AccountsTab({ baseUrl }: { baseUrl: string }) {
                   {account.tradingEnabled ? "trading on" : "trading off"}
                 </span>
                 <span className="text-muted-foreground">
-                  {account.hasSecret ? "credential saved" : "no credential"}
+                  {account.credentialSource
+                    ? "uses the data source credential"
+                    : account.hasSecret
+                      ? "credential saved"
+                      : "no credential"}
                 </span>
               </div>
               {account.platform === "ctrader" && (
@@ -1507,6 +1512,8 @@ function NewAccountForm({
   const [ctrader, setCtrader] = useState<CtraderFields>(() =>
     emptyCtrader(account?.environment === "live" ? "live" : "demo"),
   );
+  const [sources, setSources] = useState<Source[]>([]);
+  const [linkedSource, setLinkedSource] = useState<Source | null>(null);
   // A test needs a stored account: the first one creates a draft that Save
   // promotes and Cancel deletes, so testing never leaves a stray row.
   const [draftId, setDraftId] = useState<string | null>(null);
@@ -1519,6 +1526,17 @@ function NewAccountForm({
 
   const isCtrader = platform === "ctrader";
   const environment = ctrader.environment;
+  const ctraderSources = sources.filter(
+    (source) =>
+      source.kind === "ctrader" &&
+      source.enabled &&
+      source.hasSecret &&
+      source.status === "ok",
+  );
+  const availableSource =
+    ctraderSources.find((source) => source.environment === environment) ??
+    ctraderSources[0] ??
+    null;
 
   useEffect(() => {
     unmountedRef.current = false;
@@ -1530,9 +1548,25 @@ function NewAccountForm({
     };
   }, [baseUrl]);
 
+  useEffect(() => {
+    let cancelled = false;
+    void listSources(baseUrl || undefined).then(
+      (rows) => {
+        if (!cancelled) setSources(rows);
+      },
+      () => {
+        if (!cancelled) setSources([]);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [baseUrl]);
+
   /** The credential as the server wants it, or `undefined` for "no change". */
   function typedCredential(): CtraderFields | string | undefined {
     if (!isCtrader) return credential || undefined;
+    if (linkedSource) return undefined;
     if (!ctrader.client_id.trim()) return undefined;
     return {
       ...ctrader,
@@ -1551,7 +1585,10 @@ function NewAccountForm({
           label: label.trim() || platform,
           platform,
           mode: environment,
-          credential: { ...ctrader, login: ctrader.login?.trim() || undefined },
+          ...(linkedSource
+            ? { credentialSource: linkedSource.id }
+            : { credential: { ...ctrader, login: ctrader.login?.trim() || undefined } }),
+          ...(ctrader.login?.trim() ? { login: ctrader.login.trim() } : {}),
         });
         if (unmountedRef.current) {
           void accountsApi.remove(baseUrl, created.id).catch(() => {});
@@ -1617,12 +1654,15 @@ function NewAccountForm({
           label: label.trim(),
           platform,
           mode: isCtrader ? environment : mode,
-          credential: replacement,
+          ...(linkedSource
+            ? { credentialSource: linkedSource.id }
+            : { credential: replacement }),
           ...(isCtrader && picked ? { login: picked } : {}),
         });
       }
       setCredential("");
       setCtrader(emptyCtrader(environment));
+      setLinkedSource(null);
       toast.success("Account saved", label.trim());
       await onSaved();
     } catch (problem) {
@@ -1643,6 +1683,7 @@ function NewAccountForm({
         // A draft the server already dropped is not an error to the owner.
       }
     }
+    setLinkedSource(null);
     onCancel();
   }
 
@@ -1709,16 +1750,38 @@ function NewAccountForm({
         </div>
       </div>
 
+      {isCtrader && !account && availableSource && !linkedSource && (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => {
+            setLinkedSource(availableSource);
+            setCtrader({ ...emptyCtrader(availableSource.environment as "demo" | "live"), login: "" });
+            setTraders(null);
+            setError("");
+          }}
+        >
+          Use the cTrader data source
+        </Button>
+      )}
+      {isCtrader && linkedSource && (
+        <p className="rounded border border-border/60 bg-secondary/20 px-2 py-1 text-[11px] text-muted-foreground">
+          Uses the {linkedSource.label} data source credential
+        </p>
+      )}
+
       {isCtrader ? (
         <>
-          {(
-            [
-              ["client_id", "Client ID", "text"],
-              ["client_secret", "Secret", "password"],
-              ["access_token", "Access token", "password"],
-              ["refresh_token", "Refresh token", "password"],
-            ] as const
-          ).map(([key, title, type]) => (
+          {!linkedSource &&
+            (
+              [
+                ["client_id", "Client ID", "text"],
+                ["client_secret", "Secret", "password"],
+                ["access_token", "Access token", "password"],
+                ["refresh_token", "Refresh token", "password"],
+              ] as const
+            ).map(([key, title, type]) => (
             <label key={key} className="block text-xs font-medium" htmlFor={`ctrader-${key}`}>
               {title}
               <input
@@ -1800,7 +1863,10 @@ function NewAccountForm({
           type="submit"
           size="sm"
           loading={busy}
-          disabled={label.trim().length === 0 || (isCtrader && !account && !draftId && !typedCredential())}
+          disabled={
+            label.trim().length === 0 ||
+            (isCtrader && !account && !draftId && !linkedSource && !typedCredential())
+          }
         >
           {account ? "Replace key" : "Save account"}
         </Button>

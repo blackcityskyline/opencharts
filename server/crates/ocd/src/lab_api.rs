@@ -307,6 +307,8 @@ pub async fn clone(
         tags: source.tags,
         policy_note: source.policy_note,
         credential: None,
+        credential_source: None,
+        login: None,
         trading_enabled: source.trading_enabled,
         confirm_live: false,
         starting_balance: Some(funded),
