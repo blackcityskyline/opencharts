@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { toast } from "@/services/toast.ts";
 import { onServerAlert } from "./alerts.ts";
 import { setAuth } from "./auth.ts";
-import { PasswordForm } from "./PasswordForm.tsx";
+import { PasswordForm, passwordFromEvent } from "./PasswordForm.tsx";
 import {
   beginSession,
   guardUnauthorizedResponses,
@@ -143,14 +143,17 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
     return onServerAlert((alert) => toast.info("Price alert", alert.message));
   }, [status]);
 
-  async function submit(event?: FormEvent) {
+  async function submit(event?: FormEvent<HTMLFormElement>, typed?: string) {
     event?.preventDefault();
     if (busy) return;
+    const value = typed ?? (event ? passwordFromEvent(event, password) : password);
+    if (!value) return;
+    setPassword(value);
     setBusy(true);
     setError(null);
     const epoch = ++sessionEpoch.current;
     try {
-      const { response, body } = await passwordLogin(baseUrl, password);
+      const { response, body } = await passwordLogin(baseUrl, value);
       if (sessionEpoch.current !== epoch) {
         // A stale successful answer must not disappear: ask /api/me whether
         // the new cookie is valid, then enter (or show why it did not).
@@ -234,7 +237,7 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
             <PasswordForm
               password={password}
               onPasswordChange={setPassword}
-              onSubmit={() => void submit()}
+              onSubmit={(value) => void submit(undefined, value)}
               error={error}
               busy={busy}
             />

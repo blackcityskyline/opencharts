@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { openNetworkMessage, refreshAuth, setAuth } from "./auth.ts";
-import { PasswordForm } from "./PasswordForm.tsx";
+import { PasswordForm, passwordFromEvent } from "./PasswordForm.tsx";
 import { beginSession, passwordLogin } from "./session.ts";
 
 /** The one open-network notice and its self-contained password sign-in. */
@@ -17,12 +17,14 @@ export function OpenNetworkNotice({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  async function submit() {
-    if (busy || !password) return;
+  async function submit(typed?: string) {
+    const value = typed ?? password;
+    if (busy || !value) return;
+    setPassword(value);
     setBusy(true);
     setError(null);
     try {
-      const { response, body } = await passwordLogin(baseUrl, password);
+      const { response, body } = await passwordLogin(baseUrl, value);
       if (!response.ok) {
         setError(body?.error?.message ?? "Login failed");
         return;
@@ -73,14 +75,14 @@ export function OpenNetworkNotice({
             <form
               onSubmit={(event) => {
                 event.preventDefault();
-                void submit();
+                void submit(passwordFromEvent(event, password));
               }}
               className="space-y-2"
             >
               <PasswordForm
                 password={password}
                 onPasswordChange={setPassword}
-                onSubmit={() => void submit()}
+                onSubmit={(value) => void submit(value)}
                 error={error}
                 busy={busy}
               />
