@@ -6766,9 +6766,11 @@ async fn a_source_refresh_is_read_by_the_linked_account() {
     let result: Value = serde_json::from_str(&body).expect("account test");
     assert_eq!(result["ok"], json!(true), "{body}");
     assert_eq!(
-        fake.tokens().len(),
+        fake.frames().iter().filter(|kind| **kind == 2173).count(),
         before,
-        "the account refreshed a current pair"
+        "the account refreshed a current pair: frames={:?} tokens={:?}",
+        fake.frames(),
+        fake.tokens()
     );
 }
 
