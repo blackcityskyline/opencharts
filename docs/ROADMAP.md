@@ -3795,3 +3795,19 @@ and 73.6. Each step greps current `main` first and does only what is missing.
   ends in the terminal; a 401 before the click changes nothing; a stale login answer ends in the terminal or in a visible
   error, never in silence; a rejected sync shows the form with a message; a wrong password shows the server's message and
   keeps the form. Red test first. — `fix(ui): login enters the terminal without a reload`
+- [ ] **73.17** Security actions from an open network (owner report, 2026-12-29). A client whose address is in
+  `OCD_OPEN_NETS` gets `/api/me` = `{"auth":"network"}`, the login form never shows, and every action that needs a password
+  session (set the PIN, unlock trading, tokens, account, watch and proxy settings, cost profiles) answers 403
+  `session_required` with the text "only a password session may manage the account". The owner who uses the terminal
+  from such a network can never obtain a session in the UI, so the PIN cannot be set and the trading tests cannot start.
+  The server is right to refuse (an open network must never set a PIN); the interface has no way out. Add: (1) the
+  client reads `auth` from `/api/me` and keeps it in one place; (2) on `auth: "network"` the settings show a visible
+  line "You are on an open network, security settings need a password session" with a **Sign in with password** button
+  that opens the password form over the terminal (the same form and `/api/login` as the login gate, which already works
+  from an open network); after a successful login the cookie is set and the line goes away; a **Sign out** returns to the
+  open state; (3) every `session_required` answer is shown as that same message with the button, not as a raw error;
+  (4) **server**: `require_session` in `auth.rs` checks the open network before the cookie, so a client from `OCD_OPEN_NETS` stays `network` even with a valid password session and the button would change nothing. Check the cookie first: a valid, unexpired session cookie makes the request a `session` even from an open network; no cookie, or an expired or unknown one, falls back to `network` as today (an open-network client is never answered 401 because of a stale cookie); a bearer token is unchanged. No route accepts an open network where it did not before: the only change is that the stronger credential wins. Tests: on `auth:
+  "network"` the PIN screen shows the message and the button; the button opens the form; a login makes the next `/api/me`
+  `session` and the PIN call goes through; a `session_required` answer from any security route shows the message; the
+  server still answers 403 for the PIN from an open network with no session (a test that fails if someone loosens it); on an open network a valid session cookie gives `auth: "session"` and the PIN call passes; a stale cookie from an open network is answered as `network`, not 401; a token request is unchanged. The reviewer (not the author) reads the change in `require_session`. Red test first.
+  — `feat(ui): sign in with a password from an open network`
