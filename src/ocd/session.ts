@@ -106,7 +106,9 @@ export function sessionExpired(): void {
  * Wraps `window.fetch` so every `/api` 401 reaches the gate. A successful
  * login is not a session loss, so `/api/login` is ignored. Returns the undo.
  */
-export function guardUnauthorizedResponses(): () => void {
+export function guardUnauthorizedResponses(
+  isSessionActive: () => boolean = () => true,
+): () => void {
   if (typeof window === "undefined") return () => {};
   const original = window.fetch;
   const wrapped: typeof fetch = async (...args) => {
@@ -119,7 +121,9 @@ export function guardUnauthorizedResponses(): () => void {
             ? args[0]
             : args[0].url,
       );
-      if (url.includes("/api/") && !url.includes("/api/login")) sessionExpired();
+      if (url.includes("/api/") && !url.includes("/api/login") && isSessionActive()) {
+        sessionExpired();
+      }
     }
     return response;
   };

@@ -39,6 +39,9 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
   const mounted = useRef(true);
   // Bumped when a session ends; async sync/login work from before is stale.
   const sessionEpoch = useRef(0);
+  // What the gate currently shows, so a background 401 on the login form is
+  // not mistaken for the loss of a session that does not exist.
+  const statusRef = useRef<Status>("checking");
 
   useEffect(() => {
     mounted.current = true;
@@ -49,9 +52,18 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
     };
   }, []);
 
+  useEffect(() => {
+    statusRef.current = status;
+  }, [status]);
+
   // Every `/api` 401 and a 4401 socket close land on the form again.
   useEffect(() => {
-    const restore = guardUnauthorizedResponses();
+    const restore = guardUnauthorizedResponses(
+      () =>
+        statusRef.current !== "login" &&
+        statusRef.current !== "checking" &&
+        statusRef.current !== "offline",
+    );
     const off = onSessionExpired(() => {
       sessionEpoch.current += 1;
       stopSync.current?.();
@@ -71,9 +83,25 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
     if (import.meta.env.VITE_OCD === "1") {
       const sync = startOcdSync(baseUrl);
       stopSync.current = sync.stop;
-      await sync.ready;
+      try {
+        await sync.ready;
+      } catch (reason) {
+        if (mounted.current && sessionEpoch.current === epoch) {
+          stopSync.current?.();
+          stopSync.current = null;
+          setStatus("login");
+          setError(
+            `Sync failed: ${reason instanceof Error ? reason.message : String(reason)}`,
+          );
+        }
+        return false;
+      }
     }
-    if (mounted.current && sessionEpoch.current === epoch) setStatus("ready");
+    if (mounted.current && sessionEpoch.current === epoch) {
+      setStatus("ready");
+      return true;
+    }
+    return false;
   }, [baseUrl]);
 
   useEffect(() => {
@@ -107,8 +135,9 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
     return onServerAlert((alert) => toast.info("Price alert", alert.message));
   }, [status]);
 
-  async function submit(event: FormEvent) {
-    event.preventDefault();
+  async function submit(event?: FormEvent) {
+    event?.preventDefault();
+    if (busy) return;
     setBusy(true);
     setError(null);
     const epoch = ++sessionEpoch.current;
@@ -123,7 +152,33 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
         error?: { message?: string };
         user_id?: unknown;
       } | null;
-      if (sessionEpoch.current !== epoch) return;
+      if (sessionEpoch.current !== epoch) {
+        // A stale successful answer must not disappear: ask /api/me whether
+        // the new cookie is valid, then enter (or show why it did not).
+        if (!response.ok) {
+          setStatus("login");
+          setError(body?.error?.message ?? "Login failed");
+          return;
+        }
+        try {
+          const me = await fetch(`${baseUrl}/api/me`, { credentials: "include" });
+          const meBody = (await me.json().catch(() => null)) as unknown;
+          if (!me.ok) {
+            setStatus("login");
+            setError("Login expired; try again");
+            return;
+          }
+          const userId = userIdOf(meBody);
+          if (userId !== null) beginSession(userId);
+          setPassword("");
+          const fresh = ++sessionEpoch.current;
+          await enter(fresh);
+        } catch {
+          setStatus("login");
+          setError("Server unreachable");
+        }
+        return;
+      }
       if (response.ok) {
         const userId = userIdOf(body);
         if (userId !== null) beginSession(userId);
@@ -133,7 +188,7 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
       }
       setError(body?.error?.message ?? "Login failed");
     } catch {
-      setError("Server unreachable");
+      if (sessionEpoch.current === epoch) setError("Server unreachable");
     } finally {
       setBusy(false);
     }
@@ -149,7 +204,7 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
         </p>
       ) : (
         <form
-          onSubmit={submit}
+          onSubmit={(event) => void submit(event)}
           className="w-80 space-y-3 rounded-lg border border-border bg-card p-5 shadow-lg"
         >
           <h1 className="text-sm font-semibold">Sign in</h1>
@@ -185,6 +240,12 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
                 autoComplete="current-password"
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void submit();
+                  }
+                }}
                 className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
               />
               {error ? <p className="text-xs text-destructive">{error}</p> : null}
