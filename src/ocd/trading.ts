@@ -98,6 +98,8 @@ export function codeOf(error: unknown): string | undefined {
   return error instanceof ApiFailure ? error.code : undefined;
 }
 
+import { setAuth } from "./auth.ts";
+
 export async function call<T>(baseUrl: string, path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(`${baseUrl}/api${path}`, {
     credentials: "include",
@@ -108,6 +110,7 @@ export async function call<T>(baseUrl: string, path: string, init: RequestInit =
     | (T & { error?: { code?: string; message?: string } })
     | null;
   if (!response.ok) {
+    if (payload?.error?.code === "session_required") setAuth("network");
     throw new ApiFailure(
       payload?.error?.message ?? `Request failed (${response.status})`,
       payload?.error?.code,

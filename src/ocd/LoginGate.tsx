@@ -2,7 +2,14 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import { Button } from "@/components/ui/button";
 import { toast } from "@/services/toast.ts";
 import { onServerAlert } from "./alerts.ts";
-import { beginSession, guardUnauthorizedResponses, onSessionExpired } from "./session.ts";
+import { setAuth } from "./auth.ts";
+import { PasswordForm } from "./PasswordForm.tsx";
+import {
+  beginSession,
+  guardUnauthorizedResponses,
+  onSessionExpired,
+  passwordLogin,
+} from "./session.ts";
 import { startOcdSync } from "./sync.ts";
 
 /**
@@ -116,6 +123,7 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
           setStatus("login");
           return;
         }
+        setAuth(body);
         const userId = userIdOf(body);
         if (userId !== null) beginSession(userId);
         await enter(epoch);
@@ -142,16 +150,7 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
     setError(null);
     const epoch = ++sessionEpoch.current;
     try {
-      const response = await fetch(`${baseUrl}/api/login`, {
-        method: "POST",
-        credentials: "include",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ password }),
-      });
-      const body = (await response.json().catch(() => null)) as {
-        error?: { message?: string };
-        user_id?: unknown;
-      } | null;
+      const { response, body } = await passwordLogin(baseUrl, password);
       if (sessionEpoch.current !== epoch) {
         // A stale successful answer must not disappear: ask /api/me whether
         // the new cookie is valid, then enter (or show why it did not).
@@ -164,10 +163,12 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
           const me = await fetch(`${baseUrl}/api/me`, { credentials: "include" });
           const meBody = (await me.json().catch(() => null)) as unknown;
           if (!me.ok) {
+            setAuth(null);
             setStatus("login");
             setError("Login expired; try again");
             return;
           }
+          setAuth(meBody);
           const userId = userIdOf(meBody);
           if (userId !== null) beginSession(userId);
           setPassword("");
@@ -180,6 +181,7 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
         return;
       }
       if (response.ok) {
+        setAuth("session");
         const userId = userIdOf(body);
         if (userId !== null) beginSession(userId);
         setPassword("");
@@ -229,30 +231,13 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
               </Button>
             </div>
           ) : (
-            <>
-              <label className="block text-xs" htmlFor="ocd-password">
-                Password
-              </label>
-              <input
-                id="ocd-password"
-                type="password"
-                autoFocus
-                autoComplete="current-password"
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    void submit();
-                  }
-                }}
-                className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              />
-              {error ? <p className="text-xs text-destructive">{error}</p> : null}
-              <Button type="submit" className="w-full" disabled={busy || !password}>
-                Log in
-              </Button>
-            </>
+            <PasswordForm
+              password={password}
+              onPasswordChange={setPassword}
+              onSubmit={() => void submit()}
+              error={error}
+              busy={busy}
+            />
           )}
         </form>
       )}

@@ -723,43 +723,54 @@ pub async fn require_session(
         // whether the token is real and whether its scope covers this route,
         // owner-only ones included (it answers `session_required` there).
         request.extensions_mut().insert(AuthInfo::api_token());
-    } else if let Some(ip) = ip.filter(|ip| state.is_open(*ip)) {
-        // An open-network client acts as the owner (29.3): what is reachable
-        // with no cookie was reachable before users existed, and he owns it.
-        let owner_id = match resolve_owner(&state).await {
-            Ok(id) => id,
-            Err(error) => {
-                tracing::warn!("resolving the owner for an open-network client: {error}");
-                None
-            }
-        };
-        request.extensions_mut().insert(AuthInfo {
-            kind: "network",
-            ip: Some(ip),
-            id: None,
-            user_id: owner_id,
-        });
     } else {
-        let Some(token) = cookie_token(request.headers()) else {
-            return ApiError::unauthorized().into_response();
+        let open_ip = ip.filter(|ip| state.is_open(*ip));
+        let cookie = cookie_token(request.headers());
+        let session = match cookie {
+            Some(token) => match session_valid(&state, &token).await {
+                Ok(user_id) => Some((token, user_id)),
+                Err(error) if open_ip.is_some() && error.parts().2 == StatusCode::UNAUTHORIZED => {
+                    None
+                }
+                Err(error) => return error.into_response(),
+            },
+            None => None,
         };
-        let user_id = match session_valid(&state, &token).await {
-            Ok(user_id) => user_id,
-            Err(error) => return error.into_response(),
-        };
-        // A session minted before 69.2 has no `user_id` yet; it belongs to the
-        // owner until its next login binds it (69.1 backfilled the rest).
-        let user_id = match user_id {
-            Some(id) => Some(id),
-            None => resolve_owner(&state).await.unwrap_or(None),
-        };
-        request.extensions_mut().insert(SessionToken(token));
-        request.extensions_mut().insert(AuthInfo {
-            kind: "session",
-            ip: None,
-            id: None,
-            user_id,
-        });
+        if let Some((token, user_id)) = session {
+            // 73.17: a valid password session is the stronger credential and
+            // wins even when the client also comes from an open network.
+            let user_id = match user_id {
+                Some(id) => Some(id),
+                None => resolve_owner(&state).await.unwrap_or(None),
+            };
+            request.extensions_mut().insert(SessionToken(token));
+            request.extensions_mut().insert(AuthInfo {
+                kind: "session",
+                ip: None,
+                id: None,
+                user_id,
+            });
+        } else {
+            let Some(ip) = open_ip else {
+                return ApiError::unauthorized().into_response();
+            };
+            // An open-network client acts as the owner (29.3): what is reachable
+            // with no cookie was reachable before users existed, and he owns it.
+            // No cookie, an expired one or an unknown one all land here.
+            let owner_id = match resolve_owner(&state).await {
+                Ok(id) => id,
+                Err(error) => {
+                    tracing::warn!("resolving the owner for an open-network client: {error}");
+                    None
+                }
+            };
+            request.extensions_mut().insert(AuthInfo {
+                kind: "network",
+                ip: Some(ip),
+                id: None,
+                user_id: owner_id,
+            });
+        }
     }
     // 69.11: an owner-only route is the whole box, not a user's rows. Refused
     // by name, after the actor resolved, so the answer says why. Every branch

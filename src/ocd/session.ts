@@ -132,3 +132,26 @@ export function guardUnauthorizedResponses(
     if (window.fetch === wrapped) window.fetch = original;
   };
 }
+
+export interface PasswordLoginResult {
+  response: Response;
+  body: {
+    error?: { message?: string };
+    user_id?: unknown;
+  } | null;
+}
+
+/** The one `/api/login` exchange shared by the gate and the open-network dialog. */
+export async function passwordLogin(
+  baseUrl: string,
+  password: string,
+): Promise<PasswordLoginResult> {
+  const response = await fetch(`${baseUrl}/api/login`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ password }),
+  });
+  const body = (await response.json().catch(() => null)) as PasswordLoginResult["body"];
+  return { response, body };
+}
