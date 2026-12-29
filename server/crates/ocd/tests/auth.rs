@@ -515,3 +515,132 @@ async fn cross_site_fetch_metadata_is_refused() {
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert_eq!(json_body(response).await["error"]["code"], "cross_origin");
 }
+
+#[tokio::test]
+async fn an_open_network_client_with_a_valid_cookie_is_a_session_and_can_set_the_pin() {
+    let state = state().await.with_open_nets("198.51.100.0/24");
+    let token = session_token(&login(&state, "secret").await);
+
+    let response = call(
+        &state,
+        request_as(
+            "198.51.100.10",
+            Method::GET,
+            "/api/me",
+            None,
+            Some(&token),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_body(response).await["auth"], "session");
+
+    let pin = call(
+        &state,
+        request_as(
+            "198.51.100.10",
+            Method::POST,
+            "/api/trading/pin",
+            Some(json!({ "pin": "123456" })),
+            Some(&token),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(
+        pin.status(),
+        StatusCode::OK,
+        "a session from an open network sets the PIN"
+    );
+}
+
+#[tokio::test]
+async fn an_open_network_cookie_that_is_missing_stale_or_unknown_is_still_network() {
+    let state = state().await.with_open_nets("198.51.100.0/24");
+
+    for cookie in [None, Some("not-a-session")] {
+        let response = call(
+            &state,
+            request_as("198.51.100.10", Method::GET, "/api/me", None, cookie, None),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(json_body(response).await["auth"], "network");
+    }
+
+    let expired = session_token(&login(&state, "secret").await);
+    sqlx::query("UPDATE sessions SET expires_at = 0 WHERE token = ?")
+        .bind(&expired)
+        .execute(&state.pool)
+        .await
+        .expect("expire session");
+    let response = call(
+        &state,
+        request_as(
+            "198.51.100.10",
+            Method::GET,
+            "/api/me",
+            None,
+            Some(&expired),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_body(response).await["auth"], "network");
+}
+
+#[tokio::test]
+async fn an_open_network_without_a_session_still_cannot_set_the_pin() {
+    let state = state().await.with_open_nets("198.51.100.0/24");
+    let response = call(
+        &state,
+        request_as(
+            "198.51.100.10",
+            Method::POST,
+            "/api/trading/pin",
+            Some(json!({ "pin": "123456" })),
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        json_body(response).await["error"]["code"],
+        "session_required"
+    );
+}
+
+#[tokio::test]
+async fn an_open_network_with_a_bearer_token_stays_a_token() {
+    use sha2::{Digest, Sha256};
+    let state = state().await.with_open_nets("198.51.100.0/24");
+    let token = "ocd_auth_token_test";
+    let hash: String = Sha256::digest(token.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    sqlx::query(
+        "INSERT INTO api_tokens (id, label, prefix, hash, scopes, created_at) \
+         VALUES ('t1', 'agent', 'ocd_', ?, '[\"read\"]', 1)",
+    )
+    .bind(&hash)
+    .execute(&state.pool)
+    .await
+    .expect("token row");
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri("/api/me")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .expect("request");
+    let mut request = request;
+    request.extensions_mut().insert(ConnectInfo(
+        "198.51.100.10:40000".parse::<SocketAddr>().expect("peer"),
+    ));
+    let response = call(&state, request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_body(response).await["auth"], "token");
+}
