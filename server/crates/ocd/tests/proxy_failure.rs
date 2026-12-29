@@ -8,7 +8,8 @@ use std::sync::{
     Arc,
 };
 
-use axum::extract::{Path, State};
+use axum::extract::{ConnectInfo, Path, State};
+use axum::http::HeaderMap;
 use axum::Json;
 use ocd::{
     db,
@@ -245,6 +246,8 @@ async fn the_fallback_flag_and_the_route_label_come_from_the_row() {
         State(state.clone()),
         None,
         Path("src-2".to_owned()),
+        ConnectInfo("127.0.0.1:40000".parse().expect("peer")),
+        HeaderMap::new(),
         Json(serde_json::from_value(serde_json::json!({ "fallbackDirect": true })).expect("body")),
     )
     .await
