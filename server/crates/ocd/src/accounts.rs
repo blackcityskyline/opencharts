@@ -1555,31 +1555,24 @@ pub async fn ctrader_credentials(
     let owner = crate::auth::resolve_owner(state).await.ok().flatten();
     let mut found = Vec::new();
     if let Some(user_id) = owner {
-        let rows: Vec<(String, Option<String>)> = sqlx::query_as(
-            "SELECT id, secret_id FROM accounts WHERE platform = 'ctrader' AND user_id = ? \
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM accounts WHERE platform = 'ctrader' AND user_id = ? \
              ORDER BY created_at",
         )
         .bind(user_id)
         .fetch_all(&state.pool)
         .await
         .unwrap_or_default();
-        for (id, secret_id) in rows {
-            let Some(secret_id) = secret_id else { continue };
-            let Some(store) = state.secrets() else {
+        for id in rows {
+            let Ok(account) = require(&state.pool, Some(user_id), &id).await else {
                 continue;
             };
-            // 69.7: the credential is encrypted with its owner's key, so the
-            // read names him; a `None` read would fail authentication.
-            let Ok(Some(text)) = store.get(Some(user_id), &secret_id).await else {
-                continue;
-            };
-            let Ok(fields) = serde_json::from_str::<Map<String, Value>>(&text) else {
+            let Some(fields) = credential_fields(state, &account).await else {
                 continue;
             };
             if let Ok(credentials) = ctrader::Credentials::from_fields(&fields) {
                 found.push(credentials);
             }
-            let _ = id;
         }
     }
     if found.is_empty() {

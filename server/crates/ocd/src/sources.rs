@@ -13,9 +13,11 @@
 //!   marker row exists they are ignored, so editing them does nothing; the
 //!   settings screen is the only way in.
 
+use std::net::SocketAddr;
+
 use axum::{
-    extract::{Path, State},
-    http::StatusCode,
+    extract::{ConnectInfo, Path, State},
+    http::{HeaderMap, StatusCode},
     Extension, Json,
 };
 use serde::{Deserialize, Serialize};
@@ -623,6 +625,10 @@ pub struct PatchBody {
     /// (66.4/66.5), which the accounts endpoint owns.
     #[serde(default)]
     pub fallback_direct: Option<bool>,
+    /// 73.18: replacing the shared credential under a routed linked account
+    /// needs the PIN, like an account credential swap.
+    #[serde(default)]
+    pub pin: Option<String>,
 }
 
 fn bad(message: impl Into<String>) -> ApiError {
@@ -998,9 +1004,12 @@ pub async fn patch(
     State(state): State<AppState>,
     auth: Option<Extension<AuthInfo>>,
     Path(id): Path<String>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(body): Json<PatchBody>,
 ) -> Result<Json<SourceView>, ApiError> {
-    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let auth_ref = auth.as_ref().map(|Extension(info)| info);
+    let user_id = handler_user(&state, auth_ref).await?;
     let current = one(&state.pool, user_id, &id)
         .await
         .map_err(ApiError::internal)?
@@ -1045,13 +1054,44 @@ pub async fn patch(
         }
     }
 
+    let linked_accounts: Vec<(String, Option<String>, i64)> = sqlx::query_as(
+        "SELECT id, proxy_id, fallback_direct FROM accounts \
+         WHERE user_id = ? AND credential_source = ?",
+    )
+    .bind(user_id)
+    .bind(&id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+
     let mut secret_id = current.secret_id.clone();
     let mut replaced = None;
     if let Some(fields) = body.fields.as_ref() {
         let cleaned = check_fields(kind, Some(fields))?;
         if cleaned.is_empty() {
+            if !linked_accounts.is_empty() {
+                return Err(bad(
+                    "the data source credential is in use by a linked account",
+                ));
+            }
             replaced = secret_id.take();
         } else {
+            if linked_accounts
+                .iter()
+                .any(|(_, proxy, fallback)| proxy.is_some() || *fallback != 0)
+            {
+                crate::proxies::session_only(auth_ref)?;
+                let Some(pin) = body.pin.clone() else {
+                    return Err(ApiError::new(
+                        StatusCode::FORBIDDEN,
+                        "pin_required",
+                        "replacing the credential under a linked account with a route needs the PIN",
+                    ));
+                };
+                let ip = crate::auth::request_ip(addr.ip(), &headers, &state.trusted_proxies);
+                let pin_owner = crate::auth::acting_user(&state, auth_ref).await?;
+                crate::trading::check_pin(&state, ip, pin_owner, pin).await?;
+            }
             let store = state
                 .secrets()
                 .ok_or_else(|| bad("the secret store is not configured (OCD_MASTER_KEY_FILE)"))?;
@@ -1087,6 +1127,13 @@ pub async fn patch(
         )),
         other => ApiError::internal(other),
     })?;
+
+    // A replaced credential invalidates every linked account's cached adapter.
+    if body.fields.is_some() {
+        for (account_id, _, _) in &linked_accounts {
+            state.broker_adapters().forget(account_id);
+        }
+    }
 
     // After the row points at the new secret: a crash between the two leaves
     // an orphan, never a dangling pointer.

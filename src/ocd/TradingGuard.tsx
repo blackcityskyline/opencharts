@@ -1534,9 +1534,7 @@ function NewAccountForm({
       source.status === "ok",
   );
   const availableSource =
-    ctraderSources.find((source) => source.environment === environment) ??
-    ctraderSources[0] ??
-    null;
+    ctraderSources.find((source) => source.environment === environment) ?? null;
 
   useEffect(() => {
     unmountedRef.current = false;
