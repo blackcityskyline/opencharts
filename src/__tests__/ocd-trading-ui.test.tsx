@@ -257,7 +257,7 @@ describe("the trading guard", () => {
 
     await screen.findByRole("button", { name: "Trading locked" });
     await user.click(screen.getByRole("button", { name: "Trading settings" }));
-    await user.click(screen.getByRole("button", { name: "Account" }));
+    await user.click(screen.getByRole("button", { name: "Profile and security" }));
 
     await screen.findByText("owner");
     expect(screen.getByText("This device", { exact: false })).toBeTruthy();

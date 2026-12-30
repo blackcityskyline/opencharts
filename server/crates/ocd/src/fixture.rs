@@ -272,6 +272,16 @@ mod tests {
     }
 
     #[test]
+    fn the_fixture_offers_a_crypto_pair_for_the_paper_ticket() {
+        let symbols = FixtureSource::new().symbols(&instruments());
+        let crypto = symbols
+            .iter()
+            .find(|symbol| symbol.id == "BTCUSD")
+            .expect("BTCUSD is listed for the paper ticket");
+        assert_eq!(crypto.category, "CRYPTO");
+    }
+
+    #[test]
     fn the_stream_line_parses_back_into_a_tick() {
         let source = FixtureSource::new();
         let tick = source

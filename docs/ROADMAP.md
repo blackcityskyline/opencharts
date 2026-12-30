@@ -3899,5 +3899,14 @@ author) required on 74.3 (the trading sections carry secrets and the PIN gate).
   the tab is hidden outside the ocd build. — `feat(ui): accounts tab in the bottom bar`
 
 - [ ] **74.5** Manual e2e: sign in, open the trading PIN dialog, enter a wrong PIN → the dialog shows "wrong PIN" and the chart stays; enter the right PIN → "Trading unlocked" (covered in `e2e/ocd.spec.ts` when Playwright is available). — `test(e2e): wrong PIN stays on the chart`
+- [ ] **74.6** Settings labels and browser e2e in the gate. Rename the settings group **Account** to **Access**, the
+  section **Account** to **Profile and security** and **Accounts** to **Trading accounts** (headings and the `Manage`
+  link open the renamed section). Wire `npm run e2e:ocd` into the local gate and CI: it builds `ocd`, starts it on a
+  fresh temporary database with a per-run password supplied only through the test environment (no password literal in
+  the repository), and runs with `retries: 0` (a flaky e2e is a finding with a red test, never a rerun). Browser cases:
+  password sign-in both typed and autofilled, top-bar settings and chart right-click open the same window, a paper
+  account order on a crypto symbol opens a position, a trading-off account has its order button disabled with a reason,
+  the Accounts tab shows the accounts and Manage opens Trading accounts, and any `console.error` on the page fails the
+  test. Report line: `e2e: N сценариев passed`. — `feat(ui): rename settings labels and gate on the ocd e2e`
 ||||||| d95a92f
 

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SettingsHub } from "@/pages/trading/SettingsHub";
@@ -170,7 +170,7 @@ describe("SettingsHub shell (74.1)", () => {
     expect(screen.getByRole("button", { name: "Colors" }).getAttribute("aria-current")).toBe(
       "page",
     );
-    for (const heading of ["Chart", "Data", "Journal and strategy", "Account"]) {
+    for (const heading of ["Chart", "Data", "Journal and strategy", "Access"]) {
       expect(screen.getAllByText(heading).length).toBeGreaterThan(0);
     }
     for (const section of [
@@ -183,8 +183,8 @@ describe("SettingsHub shell (74.1)", () => {
       "Sources",
       "Journal",
       "Strategy",
-      "Account",
-      "Accounts",
+      "Profile and security",
+      "Trading accounts",
       "Tokens",
       "Drafts",
       "Scripts",
@@ -192,6 +192,9 @@ describe("SettingsHub shell (74.1)", () => {
     ]) {
       expect(screen.getAllByRole("button", { name: section }).length).toBeGreaterThan(0);
     }
+    const nav = screen.getByRole("navigation", { name: "Settings sections" });
+    expect(within(nav).queryByText("Account")).toBeNull();
+    expect(within(nav).queryByRole("button", { name: "Accounts" })).toBeNull();
   });
 
   it("hides sections that do not exist in this build and keeps Hyperliquid rules", () => {
@@ -200,8 +203,8 @@ describe("SettingsHub shell (74.1)", () => {
     render(<SettingsHub {...hubProps()} initialSection="appearance" />);
 
     for (const hidden of [
-      "Account",
-      "Accounts",
+      "Profile and security",
+      "Trading accounts",
       "Tokens",
       "Drafts",
       "Scripts",
@@ -256,7 +259,7 @@ describe("SettingsHub shell (74.1)", () => {
 });
 
 describe("SettingsHub entry points (74.1)", () => {
-  it("opens from the top-bar button at Accounts", async () => {
+  it("opens from the top-bar button at Trading accounts", async () => {
     vi.stubEnv("VITE_OCD", "1");
     stubTradingServer();
     const user = userEvent.setup();
@@ -264,10 +267,10 @@ describe("SettingsHub entry points (74.1)", () => {
 
     await user.click(await screen.findByRole("button", { name: "Trading settings" }));
     expect(await screen.findByRole("dialog", { name: "Settings" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Accounts" }).getAttribute("aria-current")).toBe(
-      "page",
-    );
-    expect(screen.getByRole("heading", { name: "Accounts" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Trading accounts" }).getAttribute("aria-current"),
+    ).toBe("page");
+    expect(screen.getByRole("heading", { name: "Trading accounts" })).toBeTruthy();
   });
 
   it("opens the same component from the chart's right-click menu", async () => {

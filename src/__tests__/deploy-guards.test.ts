@@ -407,10 +407,11 @@ describe("smoke script against a fake server (73.14)", () => {
 
 
 describe("pipeline guards (73.20)", () => {
-  it("CI runs both jobs on Node 22 and package engines require it", () => {
+  it("CI runs every job on Node 22 and package engines require it", () => {
     const ci = workflows["ci.yml"] as string;
     const versions = [...ci.matchAll(/node-version:\s*(\d+)/g)].map((m) => m[1]);
-    expect(versions).toEqual(["22", "22"]);
+    expect(versions.length).toBeGreaterThanOrEqual(3);
+    expect(versions.every((version) => version === "22")).toBe(true);
     expect(ci).not.toMatch(/node-version:\s*20/);
     const pkg = JSON.parse(
       readFileSync(join(runtime.process.cwd(), "package.json"), "utf8"),
@@ -469,5 +470,72 @@ describe("pipeline guards (73.20)", () => {
     expect(deploy).toContain("workflow_dispatch:");
     expect(deploy).toContain("allow_red");
     expect(deploy).toMatch(/::warning::/);
+  });
+});
+
+
+describe("settings labels and ocd e2e gate (74.6)", () => {
+  it("CI runs the built ocd browser suite and the local gate includes it", () => {
+    const ci = workflows["ci.yml"] as string;
+    expect(ci).toContain("npm run e2e:ocd");
+    const pkg = JSON.parse(
+      readFileSync(join(runtime.process.cwd(), "package.json"), "utf8"),
+    ) as { scripts?: Record<string, string> };
+    expect(pkg.scripts?.["e2e:ocd"]).toContain("cargo build");
+    expect(pkg.scripts?.["e2e:ocd"]).toContain("playwright test --config playwright.ocd.config.ts");
+    const loop = readFileSync(
+      join(runtime.process.cwd(), "scripts", "agent-loop", "loop.sh"),
+      "utf8",
+    );
+    expect(loop).toMatch(/GATE_TS=.*npm run e2e:ocd/);
+    const prompt = readFileSync(
+      join(runtime.process.cwd(), "scripts", "agent-loop", "prompt.md"),
+      "utf8",
+    );
+    expect(prompt).toContain("npm run e2e:ocd");
+    const roadmap = readFileSync(join(runtime.process.cwd(), "docs", "ROADMAP.md"), "utf8");
+    expect(roadmap).toContain("npm run e2e:ocd");
+  });
+
+  it("ocd e2e uses a temp database, an env-only password and no retries", () => {
+    const config = readFileSync(
+      join(runtime.process.cwd(), "playwright.ocd.config.ts"),
+      "utf8",
+    );
+    const spec = readFileSync(join(runtime.process.cwd(), "e2e", "ocd.spec.ts"), "utf8");
+    expect(config).not.toContain("e2e-password");
+    expect(spec).not.toContain("e2e-password");
+    expect(config).toContain("mkdtempSync");
+    expect(config).toContain("OCD_E2E_PASSWORD");
+    expect(spec).toContain("process.env.OCD_E2E_PASSWORD");
+    expect(config).toMatch(/retries:\s*0/);
+    expect(config).toContain("server/target/debug/ocd");
+  });
+
+  it("ocd e2e fails on console.error and covers every 74.6 scenario", () => {
+    const spec = readFileSync(join(runtime.process.cwd(), "e2e", "ocd.spec.ts"), "utf8");
+    expect(spec).toContain("console.error");
+    for (const title of [
+      "manual",
+      "autofill",
+      "top-bar",
+      "Chart Settings",
+      "BTCUSD",
+      "Trading is off",
+      "Accounts",
+      "Manage",
+    ]) {
+      expect(spec, `missing e2e coverage: ${title}`).toContain(title);
+    }
+  });
+
+  it("PIPELINE records the e2e report line and no-rerun rule", () => {
+    const pipeline = readFileSync(
+      join(runtime.process.cwd(), "docs", "PIPELINE.md"),
+      "utf8",
+    );
+    expect(pipeline).toContain("e2e: N сценариев passed");
+    expect(pipeline).toMatch(/flaky/i);
+    expect(pipeline).toMatch(/never rerun|never retried|without retries/i);
   });
 });

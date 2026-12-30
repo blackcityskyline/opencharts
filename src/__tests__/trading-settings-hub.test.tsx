@@ -133,17 +133,23 @@ describe("trading settings in the hub (74.3)", () => {
   it("reaches every old trading tab as a hub section", async () => {
     installServer();
     const user = await openSettings();
-    for (const section of ["Account", "Accounts", "Tokens", "Drafts", "Scripts"]) {
+    for (const section of [
+      "Profile and security",
+      "Trading accounts",
+      "Tokens",
+      "Drafts",
+      "Scripts",
+    ]) {
       await user.click(screen.getByRole("button", { name: section }));
       expect(screen.getByRole("heading", { name: section })).toBeTruthy();
     }
   });
 
-  it("puts sign-out and the open-network notice only at the top of Account", async () => {
+  it("puts sign-out and the open-network notice only at the top of Profile and security", async () => {
     const server = installServer({ auth: "session" });
     const user = await openSettings();
     expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Account" }));
+    await user.click(screen.getByRole("button", { name: "Profile and security" }));
     await user.click(screen.getByRole("button", { name: "Sign out" }));
     await waitFor(() => expect(server.logouts).toBe(1));
     expect(await screen.findByText(OPEN_MESSAGE)).toBeTruthy();
@@ -153,7 +159,7 @@ describe("trading settings in the hub (74.3)", () => {
     installServer({ auth: "network" });
     const user = await openSettings();
     expect(screen.queryByText(OPEN_MESSAGE)).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Account" }));
+    await user.click(screen.getByRole("button", { name: "Profile and security" }));
     expect(await screen.findByText(OPEN_MESSAGE)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Sign in with password" })).toBeTruthy();
   });
@@ -179,7 +185,7 @@ describe("trading settings in the hub (74.3)", () => {
   it("shows a 403 session_required message inside the hub", async () => {
     installServer({ auth: "session", accountForbidden: true });
     const user = await openSettings();
-    await user.click(screen.getByRole("button", { name: "Account" }));
+    await user.click(screen.getByRole("button", { name: "Profile and security" }));
     const hub = screen.getByRole("dialog", { name: "Settings" });
     expect(await within(hub).findByText(OPEN_MESSAGE)).toBeTruthy();
     expect(within(hub).getByRole("button", { name: "Sign in with password" })).toBeTruthy();
