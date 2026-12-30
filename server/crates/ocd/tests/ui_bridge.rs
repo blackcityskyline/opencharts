@@ -500,7 +500,8 @@ async fn the_ui_tools_relay_to_a_tab_and_gate_money_like_an_order() {
         ),
     )
     .await;
-    assert_eq!(wrong_pin.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(wrong_pin.status(), StatusCode::FORBIDDEN);
+    assert_eq!(body(wrong_pin).await["error"]["code"], "wrong_pin");
 
     let enabled = call(
         &state,

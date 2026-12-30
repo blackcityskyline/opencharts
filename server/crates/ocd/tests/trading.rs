@@ -182,10 +182,9 @@ async fn pin_unlock_and_the_four_conditions_of_a_trading_route() {
     let off = disabled_account(&state, &session).await;
 
     // Wrong PIN twice, then the right one.
-    assert_eq!(
-        unlock(&state, &session, "000000").await.status(),
-        StatusCode::UNAUTHORIZED
-    );
+    let wrong = unlock(&state, &session, "000000").await;
+    assert_eq!(wrong.status(), StatusCode::FORBIDDEN);
+    assert_eq!(body(wrong).await["error"]["code"], "wrong_pin");
     let ok = unlock(&state, &session, "123456").await;
     assert_eq!(ok.status(), StatusCode::OK);
     let token = cookie(&ok, COOKIE).expect("unlock cookie");
@@ -320,10 +319,9 @@ async fn five_wrong_pins_lock_the_address() {
     let session = login(&state).await;
     set_pin(&state, &session, "999000").await;
     for _ in 0..5 {
-        assert_eq!(
-            unlock(&state, &session, "000000").await.status(),
-            StatusCode::UNAUTHORIZED
-        );
+        let wrong = unlock(&state, &session, "000000").await;
+        assert_eq!(wrong.status(), StatusCode::FORBIDDEN);
+        assert_eq!(body(wrong).await["error"]["code"], "wrong_pin");
     }
     // Even the correct PIN is refused while the address is locked.
     assert_eq!(
@@ -355,7 +353,8 @@ async fn wrong_current_pins_lock_the_change_as_unlock_does() {
             ),
         )
         .await;
-        assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(wrong.status(), StatusCode::FORBIDDEN);
+        assert_eq!(body(wrong).await["error"]["code"], "wrong_pin");
     }
     let locked = call(
         &state,
@@ -386,7 +385,8 @@ async fn the_pin_can_change_and_a_network_may_kill_but_not_set_it() {
         ),
     )
     .await;
-    assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(wrong.status(), StatusCode::FORBIDDEN);
+    assert_eq!(body(wrong).await["error"]["code"], "wrong_pin");
     let changed = call(
         &state,
         request(
@@ -398,10 +398,9 @@ async fn the_pin_can_change_and_a_network_may_kill_but_not_set_it() {
     )
     .await;
     assert_eq!(changed.status(), StatusCode::OK);
-    assert_eq!(
-        unlock(&state, &session, "123456").await.status(),
-        StatusCode::UNAUTHORIZED
-    );
+    let old = unlock(&state, &session, "123456").await;
+    assert_eq!(old.status(), StatusCode::FORBIDDEN);
+    assert_eq!(body(old).await["error"]["code"], "wrong_pin");
     assert_eq!(
         unlock(&state, &session, "777777").await.status(),
         StatusCode::OK

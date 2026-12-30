@@ -49,6 +49,19 @@ async fn openapi_is_served_without_a_session() {
             .is_some(),
         "draft confirm accepts an optional confirmUnknown body"
     );
+    for (path, code) in [
+        ("/api/trading/unlock", "wrong_pin"),
+        ("/api/trading/pin", "wrong_pin"),
+        ("/api/account/password", "wrong_password"),
+    ] {
+        let description = doc["paths"][path]["post"]["responses"]["403"]["description"]
+            .as_str()
+            .expect("403 description");
+        assert!(
+            description.contains(code),
+            "{path} 403 must name {code}: {description}"
+        );
+    }
 }
 
 #[tokio::test]

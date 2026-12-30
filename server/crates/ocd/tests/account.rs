@@ -239,7 +239,8 @@ async fn a_password_change_needs_the_old_one_and_ends_other_sessions() {
         ),
     )
     .await;
-    assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(wrong.status(), StatusCode::FORBIDDEN);
+    assert_eq!(body_of(wrong).await["error"]["code"], "wrong_password");
 
     let short = call(
         &state,

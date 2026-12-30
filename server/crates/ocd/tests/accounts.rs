@@ -509,7 +509,8 @@ async fn a_live_accounts_route_change_needs_the_pin_and_is_audited() {
         ),
     )
     .await;
-    assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(wrong.status(), StatusCode::FORBIDDEN);
+    assert_eq!(body(wrong).await["error"]["code"], "wrong_pin");
 
     // A label-only patch is not a route change and still needs no PIN.
     let renamed = call(
