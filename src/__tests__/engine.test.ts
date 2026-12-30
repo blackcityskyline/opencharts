@@ -31,7 +31,7 @@ describe("placeOrder — validation", () => {
         type: "MARKET",
         quantity: 1,
       }),
-    ).toThrow(/Unknown symbol/);
+    ).toThrow(/paper engine has no NOTREAL/);
   });
 
   it("rejects a market order before any price has arrived", () => {
