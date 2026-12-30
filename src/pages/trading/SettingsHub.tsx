@@ -272,32 +272,15 @@ export function SettingsHub({
               Settings
             </h2>
           </div>
-          <div className="flex items-center gap-1">
-            {isOcd && auth === "session" && (
-              <button
-                type="button"
-                onClick={() => void (onSignOut ? onSignOut() : signOut())}
-                className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground"
-              >
-                Sign out
-              </button>
-            )}
-            <button
-              type="button"
-              aria-label="Close"
-              onClick={onClose}
-              className="rounded-md p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
+          <button
+            type="button"
+            aria-label="Close"
+            onClick={onClose}
+            className="rounded-md p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
-
-        {isOcd && auth === "network" && (
-          <div className="shrink-0 border-b border-border px-4 py-2">
-            <OpenNetworkNotice baseUrl={base} onSignedIn={refreshTrading} />
-          </div>
-        )}
 
         <div className="flex min-h-0 flex-1">
           <nav
@@ -353,7 +336,26 @@ export function SettingsHub({
           <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
             <h3 className="mb-3 text-sm font-semibold text-foreground">{activeLabel}</h3>
             {section === "account" && (
-              <AccountTab baseUrl={base} pinSet={pinSet} onChanged={refreshTrading} />
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <p className="text-xs text-muted-foreground">
+                    Who you are signed in as, your password and PIN, sessions and data.
+                  </p>
+                  {isOcd && auth === "session" && (
+                    <button
+                      type="button"
+                      onClick={() => void (onSignOut ? onSignOut() : signOut())}
+                      className="rounded-md border border-border px-2 py-1 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground"
+                    >
+                      Sign out
+                    </button>
+                  )}
+                </div>
+                {isOcd && auth === "network" && (
+                  <OpenNetworkNotice baseUrl={base} onSignedIn={refreshTrading} />
+                )}
+                <AccountTab baseUrl={base} pinSet={pinSet} onChanged={refreshTrading} />
+              </div>
             )}
             {section === "accounts" && <AccountsTab baseUrl={base} />}
             {section === "tokens" && <TokensTab baseUrl={base} unlocked={unlocked} />}

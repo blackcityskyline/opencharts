@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Lock, LockOpen, OctagonX, Settings } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -218,34 +218,7 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : "Request failed";
 }
 
-function Overlay({
-  children,
-  onClose,
-  labelledBy,
-}: {
-  children: ReactNode;
-  onClose: () => void;
-  labelledBy?: string;
-}) {
-  return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby={labelledBy}
-      className="fixed inset-0 z-[95] flex items-center justify-center bg-black/50 p-4"
-      onClick={onClose}
-    >
-      <div
-        className="w-full max-w-md space-y-3 rounded-lg border border-border bg-card p-4 text-sm shadow-2xl"
-        onClick={(event) => event.stopPropagation()}
-      >
-        {children}
-      </div>
-    </div>
-  );
-}
-
-function UnlockDialog({
+function PinPrompt({
   baseUrl,
   pinSet,
   auth,
@@ -282,7 +255,7 @@ function UnlockDialog({
   }
 
   return (
-    <Overlay onClose={onClose}>
+    <>
       <div className="flex items-center justify-between">
         <h2 className="font-semibold">{pinSet ? "Unlock trading" : "Set a trading PIN"}</h2>
         <Button variant="ghost" size="sm" onClick={onClose}>
@@ -298,123 +271,67 @@ function UnlockDialog({
         <OpenNetworkNotice baseUrl={baseUrl} />
       ) : (
         <form onSubmit={submit} className="space-y-2">
-        <label className="block text-xs font-medium" htmlFor="trading-pin">
-          PIN
-        </label>
-        <input
-          id="trading-pin"
-          type="password"
-          inputMode="numeric"
-          autoComplete="off"
-          value={pin}
-          onChange={(event) => setPin(event.target.value)}
-          className="w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono text-base tracking-widest"
-        />
-        <div className="flex justify-end gap-2">
-          <Button type="submit" size="sm" loading={busy} disabled={pin.length < 6}>
-            {pinSet ? "Unlock" : "Set PIN"}
-          </Button>
-        </div>
+          <label className="block text-xs font-medium" htmlFor="trading-pin">
+            PIN
+          </label>
+          <input
+            id="trading-pin"
+            type="password"
+            inputMode="numeric"
+            autoComplete="off"
+            value={pin}
+            onChange={(event) => setPin(event.target.value)}
+            className="w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono text-base tracking-widest"
+          />
+          <div className="flex justify-end gap-2">
+            <Button type="submit" size="sm" loading={busy} disabled={pin.length < 6}>
+              {pinSet ? "Unlock" : "Set PIN"}
+            </Button>
+          </div>
         </form>
       )}
-    </Overlay>
+    </>
+  );
+}
+
+function UnlockDialog({
+  baseUrl,
+  pinSet,
+  auth,
+  onClose,
+  onDone,
+}: {
+  baseUrl: string;
+  pinSet: boolean;
+  auth: OcdAuth;
+  onClose: () => void;
+  onDone: () => Promise<void>;
+}) {
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-black/50 p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-md space-y-3 rounded-lg border border-border bg-card p-4 text-sm shadow-2xl"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <PinPrompt
+          baseUrl={baseUrl}
+          pinSet={pinSet}
+          auth={auth}
+          onClose={onClose}
+          onDone={onDone}
+        />
+      </div>
+    </div>
   );
 }
 
 /** The server's PIN rule (digits, six or more); the button only mirrors it. */
 const PIN = /^\d{6,}$/;
-
-const SETTINGS_TABS = ["account", "accounts", "tokens", "drafts", "scripts"] as const;
-const SETTINGS_LABELS = {
-  account: "Account",
-  accounts: "Accounts",
-  tokens: "Agents",
-  drafts: "Drafts",
-  scripts: "Scripts",
-} as const;
-
-function SettingsDialog({
-  baseUrl,
-  unlocked,
-  pinSet,
-  auth,
-  onSignOut,
-  selectedSymbol,
-  timeframe,
-  onChanged,
-  onClose,
-}: {
-  baseUrl: string;
-  unlocked: boolean;
-  pinSet: boolean;
-  auth: OcdAuth;
-  onSignOut: () => Promise<void>;
-  selectedSymbol?: string;
-  timeframe?: string;
-  onChanged: () => Promise<void>;
-  onClose: () => void;
-}) {
-  const [tab, setTab] = useState<(typeof SETTINGS_TABS)[number]>("accounts");
-  return (
-    <Overlay onClose={onClose}>
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="font-semibold">Trading settings</h2>
-        <div className="flex items-center gap-1">
-          {auth === "session" && (
-            <Button variant="ghost" size="sm" onClick={() => void onSignOut()}>
-              Sign out
-            </Button>
-          )}
-          <Button variant="ghost" size="sm" onClick={onClose}>
-            Close
-          </Button>
-        </div>
-      </div>
-      {auth === "network" && <OpenNetworkNotice baseUrl={baseUrl} onSignedIn={onChanged} />}
-      <div className="flex gap-1 border-b border-border pb-1">
-        {SETTINGS_TABS.map((name) => (
-          <button
-            key={name}
-            type="button"
-            onClick={() => setTab(name)}
-            className={
-              tab === name
-                ? "rounded-md bg-secondary px-2 py-1 text-xs font-medium"
-                : "rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-secondary/60"
-            }
-          >
-            {SETTINGS_LABELS[name]}
-          </button>
-        ))}
-      </div>
-      <div className="max-h-[65vh] overflow-y-auto pr-1">
-        {tab === "account" && (
-          <AccountTab baseUrl={baseUrl} pinSet={pinSet} onChanged={onChanged} />
-        )}
-        {tab === "accounts" && <AccountsTab baseUrl={baseUrl} />}
-        {tab === "tokens" && <TokensTab baseUrl={baseUrl} unlocked={unlocked} />}
-        {tab === "drafts" && (
-          <DraftsTab
-            baseUrl={baseUrl}
-            pinSet={pinSet}
-            auth={auth}
-            onChanged={onChanged}
-          />
-        )}
-        {tab === "scripts" && (
-          <ScriptRequestsTab
-            baseUrl={baseUrl}
-            selectedSymbol={selectedSymbol}
-            timeframe={timeframe}
-          />
-        )}
-      </div>
-    </Overlay>
-  );
-}
-
-// Kept until roadmap 74.3 deletes the old shell.
-void SettingsDialog;
 
 /** 69.9: who I am, my password and PIN, every session of mine, and my data. */
 export function AccountTab({
@@ -528,7 +445,7 @@ export function AccountTab({
   }
 
   return (
-    <div className="space-y-3 p-1 text-xs">
+    <div className="space-y-4 text-xs">
       <p>
         Signed in as <span className="font-medium">{info?.name ?? "…"}</span>
       </p>
@@ -558,7 +475,7 @@ export function AccountTab({
         ))}
       </section>
 
-      <form className="space-y-1" onSubmit={savePassword}>
+      <form className="space-y-2 rounded-md border border-border/60 bg-background/30 p-3" onSubmit={savePassword}>
         <h3 className="font-medium">Password</h3>
         <div className="flex flex-wrap items-center gap-1">
           <input
@@ -591,7 +508,7 @@ export function AccountTab({
         </p>
       </form>
 
-      <form className="space-y-1" onSubmit={savePin}>
+      <form className="space-y-2 rounded-md border border-border/60 bg-background/30 p-3" onSubmit={savePin}>
         <h3 className="font-medium">Trading PIN</h3>
         <div className="flex flex-wrap items-center gap-1">
           {pinSet && (
@@ -791,7 +708,7 @@ export function ScriptRequestsTab({
     createdAt > 0 ? new Date(createdAt * 1000).toLocaleString() : "unknown time";
 
   return (
-    <div className="space-y-2 p-1" data-script-requests>
+    <div className="space-y-4" data-script-requests>
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-xs font-semibold">Script requests</h3>
         <Button
@@ -838,7 +755,7 @@ export function ScriptRequestsTab({
           </p>
           <div
             data-request-diff
-            className="mt-1 max-h-40 overflow-auto rounded border border-border bg-background py-1 font-mono text-[11px] leading-5"
+            className="mt-1 rounded border border-border bg-background py-1 font-mono text-[11px] leading-5"
           >
             {request.diff.lines.length === 0 ? (
               <p className="px-2 text-muted-foreground">No textual changes.</p>
@@ -1025,7 +942,7 @@ export function DraftsTab({
   const sheet = drafts?.find((draft) => draft.id === sheetId) ?? null;
 
   return (
-    <div className="space-y-2 p-1">
+    <div className="space-y-3">
       {drafts === null && (
         <p className="p-2 text-xs text-muted-foreground">Loading drafts…</p>
       )}
@@ -1075,7 +992,11 @@ export function DraftsTab({
       ))}
 
       {sheet && (
-        <Overlay onClose={() => setSheetId(null)} labelledBy="draft-sheet-title">
+        <section
+          role="region"
+          aria-labelledby="draft-sheet-title"
+          className="space-y-3 rounded-md border border-border bg-background/40 p-3 text-sm"
+        >
           <div className="flex items-center justify-between">
             <h2 id="draft-sheet-title" className="font-semibold">
               {sheet.symbol} · {sheet.side} {sheet.lots}
@@ -1124,24 +1045,29 @@ export function DraftsTab({
               Confirm
             </Button>
           </div>
-        </Overlay>
+        </section>
       )}
 
       {unlocking && (
-        <UnlockDialog
-          baseUrl={baseUrl}
-          pinSet={pinSet}
-          auth={auth}
-          onClose={() => setUnlocking(null)}
-          onDone={async () => {
-            const draft = unlocking;
-            setUnlocking(null);
-            if (draft) {
-              await onChanged();
-              await resolve(draft, "confirm");
-            }
-          }}
-        />
+        <div
+          data-draft-pin
+          className="space-y-3 rounded-md border border-border bg-background/40 p-3 text-sm"
+        >
+          <PinPrompt
+            baseUrl={baseUrl}
+            pinSet={pinSet}
+            auth={auth}
+            onClose={() => setUnlocking(null)}
+            onDone={async () => {
+              const draft = unlocking;
+              setUnlocking(null);
+              if (draft) {
+                await onChanged();
+                await resolve(draft, "confirm");
+              }
+            }}
+          />
+        </div>
       )}
     </div>
   );
@@ -1349,7 +1275,7 @@ export function AccountsTab({ baseUrl }: { baseUrl: string }) {
   }
 
   return (
-    <div className="space-y-2 pt-2">
+    <div className="space-y-3">
       <p className="text-[11px] text-muted-foreground">
         {"Plain-text ws:// gateway accounts use OCD_GATEWAY_PLAIN_NETS; OCD_OPEN_NETS only decides which clients skip the login. wss:// needs neither."}
       </p>
@@ -1358,11 +1284,12 @@ export function AccountsTab({ baseUrl }: { baseUrl: string }) {
       ) : accounts.length === 0 ? (
         <p className="text-xs text-muted-foreground">No accounts yet.</p>
       ) : (
-        <ul className="space-y-1">
+        <ul className="space-y-2">
           {accounts.map((account) => (
             <li
               key={account.id}
-              className="rounded-md border border-border/60 px-2 py-1.5 text-xs"
+              data-account-card
+              className="space-y-2 rounded-lg border border-border bg-background/30 p-3 text-xs"
             >
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="font-medium">{account.label}</span>
@@ -1372,29 +1299,33 @@ export function AccountsTab({ baseUrl }: { baseUrl: string }) {
                 <span className={account.tradingEnabled ? "text-primary" : "text-muted-foreground"}>
                   {account.tradingEnabled ? "trading on" : "trading off"}
                 </span>
-                <span className="text-muted-foreground">
-                  {account.credentialSource
-                    ? "uses the data source credential"
-                    : account.hasSecret
-                      ? "credential saved"
-                      : "no credential"}
-                </span>
               </div>
-              {account.platform === "ctrader" && (
-                <div className="mt-0.5 flex flex-wrap gap-1.5 text-[11px] text-muted-foreground">
-                  <span className={account.connected ? "text-primary" : "text-amber-500"}>
-                    {account.connected
-                      ? tokenExpired(account)
-                        ? "token expired"
-                        : "connected"
-                      : "not connected"}
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                {account.platform === "ctrader" ? (
+                  <>
+                    <span className={account.connected ? "text-primary" : "text-amber-500"}>
+                      {account.connected
+                        ? tokenExpired(account)
+                          ? "token expired"
+                          : "connected"
+                        : "not connected"}
+                    </span>
+                    {account.environment && <span>· {account.environment}</span>}
+                    <span>· login {account.login ?? "not picked"}</span>
+                    {account.expiresAt && <span>· expires {shortDate(account.expiresAt)}</span>}
+                    {account.lastOk && <span>· last ok {shortDate(account.lastOk)}</span>}
+                    {account.credentialSource && <span>· uses the data source credential</span>}
+                  </>
+                ) : (
+                  <span>
+                    {account.credentialSource
+                      ? "uses the data source credential"
+                      : account.hasSecret
+                        ? "credential saved"
+                        : "no credential"}
                   </span>
-                  {account.environment && <span>· {account.environment}</span>}
-                  <span>· login {account.login ?? "not picked"}</span>
-                  {account.expiresAt && <span>· expires {shortDate(account.expiresAt)}</span>}
-                  {account.lastOk && <span>· last ok {shortDate(account.lastOk)}</span>}
-                </div>
-              )}
+                )}
+              </div>
               {account.proxyName && (
                 <div className="mt-0.5 text-[11px] text-muted-foreground">
                   route: {account.proxyName}
@@ -2008,7 +1939,7 @@ export function TokensTab({ baseUrl, unlocked }: { baseUrl: string; unlocked: bo
   const snippets = harnessSnippets(mcpUrl);
 
   return (
-    <div className="space-y-2 pt-2 text-xs">
+    <div className="space-y-3 text-xs">
       <div className="flex items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/5 p-2">
         <div>
           <p className="font-medium">Stop all agents</p>
@@ -2072,13 +2003,13 @@ export function TokensTab({ baseUrl, unlocked }: { baseUrl: string; unlocked: bo
       ) : tokens.length === 0 ? (
         <p className="text-muted-foreground">No agents yet.</p>
       ) : (
-        <ul className="space-y-1">
+        <ul className="space-y-2">
           {tokens.map((token) => {
             const last = token.recentCalls[0];
             return (
             <li
               key={token.id}
-              className="flex flex-wrap items-center gap-1.5 rounded-md border border-border/60 px-2 py-1.5"
+              className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border bg-background/30 p-3"
             >
               <span className="font-medium">{token.label}</span>
               <span className="rounded bg-muted px-1 text-muted-foreground">{token.kind}</span>

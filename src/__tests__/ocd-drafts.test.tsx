@@ -168,7 +168,7 @@ describe("agent drafts", () => {
     expect(screen.getByText("break of the box")).toBeTruthy();
 
     await user.click(screen.getByRole("button", { name: "Review" }));
-    const sheet = screen.getAllByRole("dialog").at(-1)!;
+    const sheet = screen.getByRole("region", { name: /EURUSD · Buy 0.1/ });
     expect(sheet.textContent).toContain("1.09000");
     expect(sheet.textContent).toContain("1.12000");
     await user.click(screen.getByRole("button", { name: "Confirm" }));
