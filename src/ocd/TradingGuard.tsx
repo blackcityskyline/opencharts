@@ -248,22 +248,38 @@ function PinPrompt({
   onDone: () => Promise<void>;
 }) {
   const [pin, setPin] = useState("");
+  const [repeatPin, setRepeatPin] = useState("");
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const pinInput = useRef<HTMLInputElement>(null);
+  const repeatInput = useRef<HTMLInputElement>(null);
+  const mismatch = !pinSet && repeatPin.length > 0 && pin !== repeatPin;
+  const shownError = mismatch ? "PINs do not match" : errorText;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    const visiblePin = pinInput.current?.value ?? pin;
+    const visibleRepeat = repeatInput.current?.value ?? repeatPin;
+    if (!pinSet && visiblePin !== visibleRepeat) {
+      setErrorText("PINs do not match");
+      return;
+    }
+    if (visiblePin.length < 6) {
+      setErrorText("the PIN must be at least 6 digits");
+      return;
+    }
     setBusy(true);
     setErrorText(null);
     try {
       if (pinSet) {
-        await tradingApi.unlock(baseUrl, pin);
+        await tradingApi.unlock(baseUrl, visiblePin);
         toast.success("Trading unlocked", "It locks again when idle");
       } else {
-        await tradingApi.setPin(baseUrl, pin);
+        await tradingApi.setPin(baseUrl, visiblePin);
         toast.success("PIN saved", "Unlock trading with it");
       }
       setPin("");
+      setRepeatPin("");
       await onDone();
     } catch (error) {
       const text = pinErrorText(error);
@@ -295,22 +311,46 @@ function PinPrompt({
             PIN
           </label>
           <input
+            ref={pinInput}
             id="trading-pin"
             type="password"
             inputMode="numeric"
             autoComplete="off"
             value={pin}
-            onChange={(event) => setPin(event.target.value)}
+            onChange={(event) => {
+              setPin(event.target.value);
+              if (errorText) setErrorText(null);
+            }}
             className="w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono text-base tracking-widest"
           />
+          {!pinSet && (
+            <>
+              <label className="block text-xs font-medium" htmlFor="trading-pin-repeat">
+                Repeat PIN
+              </label>
+              <input
+                ref={repeatInput}
+                id="trading-pin-repeat"
+                type="password"
+                inputMode="numeric"
+                autoComplete="off"
+                value={repeatPin}
+                onChange={(event) => {
+                  setRepeatPin(event.target.value);
+                  if (errorText) setErrorText(null);
+                }}
+                className="w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono text-base tracking-widest"
+              />
+            </>
+          )}
           <div className="flex justify-end gap-2">
-            <Button type="submit" size="sm" loading={busy} disabled={pin.length < 6}>
+            <Button type="submit" size="sm" loading={busy} disabled={busy || mismatch}>
               {pinSet ? "Unlock" : "Set PIN"}
             </Button>
           </div>
-          {errorText && (
+          {shownError && (
             <p role="alert" className="text-xs text-destructive">
-              {errorText}
+              {shownError}
             </p>
           )}
         </form>

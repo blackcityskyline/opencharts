@@ -119,6 +119,7 @@ describe("open network password session", () => {
     await waitFor(() => expect(screen.queryByText(OPEN_MESSAGE)).toBeNull());
 
     await user.type(await screen.findByLabelText("PIN"), "123456");
+    await user.type(screen.getByLabelText("Repeat PIN"), "123456");
     await user.click(screen.getByRole("button", { name: "Set PIN" }));
     await waitFor(() => expect(server.pinCalls).toBe(1));
     expect(server.pinSet).toBe(true);

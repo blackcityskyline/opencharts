@@ -59,6 +59,29 @@ async fn backup_command() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// `ocd reset-pin [user]` (74.7): clear the owner's PIN, unlock tokens and
+/// failed-PIN counter, and revoke money-right agent tokens. Needs only the
+/// database, not `OCD_PASSWORD` or the network.
+async fn reset_pin_command() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    let name = match args.as_slice() {
+        [] => ocd::sources::owner(),
+        [name] if !name.starts_with('-') => name.clone(),
+        _ => return Err("usage: ocd reset-pin [user]".into()),
+    };
+    let db = std::env::var("OCD_DB")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "/data/ocd.sqlite".to_owned());
+    let pools = db::open(std::path::Path::new(&db)).await?;
+    let user_id = ocd::users::owner_id_by_name(&pools.write, &name)
+        .await?
+        .ok_or_else(|| format!("no enabled user `{name}`"))?;
+    let revoked = ocd::trading::reset_pin(&pools.write, user_id).await?;
+    println!("reset-pin: ok user={name} tokens_revoked={revoked}");
+    Ok(())
+}
+
 /// `ocd migrate-check <backup-copy.sqlite>` (73.16): migrate a temporary copy
 /// of the backup and fail when any child-table row count changed.
 async fn migration_check_command() -> Result<(), Box<dyn std::error::Error>> {
@@ -97,6 +120,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // the live container runs them; this needs no server config or network.
     if std::env::args().nth(1).as_deref() == Some("migrate-check") {
         return migration_check_command().await;
+    }
+    // 74.7: resetting a PIN is a box-side repair, not a server start; no
+    // password or master key is needed to clear the PIN and unlock tokens.
+    if std::env::args().nth(1).as_deref() == Some("reset-pin") {
+        return reset_pin_command().await;
     }
     let config = Config::from_env()?;
     let pools = db::open(&config.db).await?;

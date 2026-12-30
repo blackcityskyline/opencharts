@@ -228,6 +228,7 @@ describe("agent drafts", () => {
     await user.click(screen.getByRole("button", { name: "Confirm" }));
 
     await user.type(await screen.findByLabelText("PIN"), "654321");
+    await user.type(screen.getByLabelText("Repeat PIN"), "654321");
     await user.click(screen.getByRole("button", { name: "Set PIN" }));
 
     // The guard now knows a PIN exists: ask to unlock instead of setting it again.

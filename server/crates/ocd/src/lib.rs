@@ -227,8 +227,6 @@ pub struct AppState {
     /// Builds a platform adapter for `POST /api/accounts/:id/test` (39.2).
     /// Empty until a real platform adapter exists; tests install a fake.
     adapters: Option<accounts::AdapterFactory>,
-    /// Wrong-PIN throttle, separate from the login one (39.3).
-    pub(crate) pin_failures: Arc<Mutex<HashMap<IpAddr, auth::FailureWindow>>>,
     /// `OCD_TRADING_IDLE_SECS`, default 900.
     trading_idle: i64,
     /// `OCD_CONVERSION_TTL_SECS`, default 120 (70.23).
@@ -392,7 +390,6 @@ impl AppState {
             sessions: oc_core::sessions::Sessions::defaults(),
             secrets: None,
             adapters: None,
-            pin_failures: Arc::new(Mutex::new(HashMap::new())),
             trading_idle: 900,
             conversion_ttl: 120,
             clock: Arc::new(AtomicI64::new(0)),

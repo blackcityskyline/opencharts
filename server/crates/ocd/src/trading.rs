@@ -128,6 +128,66 @@ async fn pin_hash(state: &AppState, user_id: Option<i64>) -> Result<Option<Strin
         .map_err(ApiError::internal)
 }
 
+fn pin_failure_key(ip: std::net::IpAddr) -> String {
+    format!("pin_failures:{ip}")
+}
+
+async fn pin_locked(state: &AppState, ip: std::net::IpAddr, now: i64) -> Result<bool, ApiError> {
+    let row: Option<(String,)> = sqlx::query_as("SELECT value FROM meta WHERE key = ?")
+        .bind(pin_failure_key(ip))
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    let Some((value,)) = row else {
+        return Ok(false);
+    };
+    let parsed = value.split_once(':').and_then(|(started, count)| {
+        Some((started.parse::<i64>().ok()?, count.parse::<u32>().ok()?))
+    });
+    Ok(parsed.is_some_and(|(started, count)| {
+        now - started < PIN_WINDOW_SECONDS && count >= auth::MAX_FAILURES
+    }))
+}
+
+async fn record_pin_failure(
+    state: &AppState,
+    ip: std::net::IpAddr,
+    now: i64,
+) -> Result<(), ApiError> {
+    let key = pin_failure_key(ip);
+    let previous: Option<(String,)> = sqlx::query_as("SELECT value FROM meta WHERE key = ?")
+        .bind(&key)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    let (started, count) = previous
+        .and_then(|(value,)| {
+            let (started, count) = value.split_once(':')?;
+            Some((started.parse::<i64>().ok()?, count.parse::<u32>().ok()?))
+        })
+        .filter(|(started, _)| now - started < PIN_WINDOW_SECONDS)
+        .unwrap_or((now, 0));
+    sqlx::query(
+        "INSERT INTO meta (key, value) VALUES (?, ?) \
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+    )
+    .bind(&key)
+    .bind(format!("{started}:{}", count + 1))
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    Ok(())
+}
+
+async fn clear_pin_failure(state: &AppState, ip: std::net::IpAddr) -> Result<(), ApiError> {
+    sqlx::query("DELETE FROM meta WHERE key = ?")
+        .bind(pin_failure_key(ip))
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(())
+}
+
 /// 51.9: verify the PIN for one owner action (enabling a live agent's money
 /// commands) without issuing an unlock token. Throttled like `unlock`.
 pub(crate) async fn check_pin(
@@ -140,7 +200,7 @@ pub(crate) async fn check_pin(
         return Err(bad("no PIN is set yet"));
     };
     let now = now_seconds();
-    if auth::is_locked(&state.pin_failures, ip, now, PIN_WINDOW_SECONDS) {
+    if pin_locked(state, ip, now).await? {
         return Err(ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             "too_many_attempts",
@@ -148,15 +208,79 @@ pub(crate) async fn check_pin(
         ));
     }
     if !verify(pin, existing).await? {
-        auth::record_failure(&state.pin_failures, ip, now, PIN_WINDOW_SECONDS);
+        record_pin_failure(state, ip, now).await?;
         return Err(forbidden("wrong_pin", "wrong PIN"));
     }
-    state
-        .pin_failures
-        .lock()
-        .expect("pin failure map")
-        .remove(&ip);
+    clear_pin_failure(state, ip).await?;
     Ok(())
+}
+
+/// `ocd reset-pin` (74.7): clear one user's PIN and unlocks, drop the
+/// failed-PIN counter and revoke money-right agent tokens. Kill switch,
+/// account modes and live read-only rules are left alone.
+pub async fn reset_pin(pool: &sqlx::SqlitePool, user_id: i64) -> Result<usize, sqlx::Error> {
+    sqlx::query("DELETE FROM trading_pins WHERE user_id = ?")
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    sqlx::query("DELETE FROM unlock_tokens WHERE user_id = ?")
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    sqlx::query("DELETE FROM meta WHERE key LIKE 'pin_failures:%'")
+        .execute(pool)
+        .await?;
+
+    let tokens: Vec<(String, String)> =
+        sqlx::query_as("SELECT id, scopes FROM api_tokens WHERE user_id = ?")
+            .bind(user_id)
+            .fetch_all(pool)
+            .await?;
+    let mut revoked = 0;
+    for (id, scopes) in tokens {
+        let scopes: Vec<String> = serde_json::from_str(&scopes).unwrap_or_default();
+        let money_scope = scopes
+            .iter()
+            .any(|scope| scope == "trade" || scope == "spend");
+        let money_mode: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM agent_modes WHERE token_id = ? \
+             AND (mode != 'none' OR ui_money != 0) LIMIT 1",
+        )
+        .bind(&id)
+        .fetch_optional(pool)
+        .await?;
+        if !money_scope && money_mode.is_none() {
+            continue;
+        }
+        sqlx::query("DELETE FROM api_tokens WHERE id = ? AND user_id = ?")
+            .bind(&id)
+            .bind(user_id)
+            .execute(pool)
+            .await?;
+        for statement in [
+            "DELETE FROM agent_modes WHERE token_id = ?",
+            "DELETE FROM order_drafts WHERE token_id = ?",
+            "DELETE FROM agent_acceptances WHERE token_id = ?",
+        ] {
+            sqlx::query(statement).bind(&id).execute(pool).await?;
+        }
+        sqlx::query("DELETE FROM script_apply_requests WHERE requested_by = ?")
+            .bind(crate::agents::actor(&id))
+            .execute(pool)
+            .await?;
+        revoked += 1;
+    }
+    audit::record_for(
+        pool,
+        Some(user_id),
+        "cli",
+        "trading.pin_reset",
+        None,
+        json!({ "source": "cli", "tokensRevoked": revoked }),
+        "ok",
+    )
+    .await?;
+    Ok(revoked)
 }
 
 pub(crate) async fn kill_switch(state: &AppState, user_id: Option<i64>) -> Result<bool, ApiError> {
@@ -306,27 +430,9 @@ pub async fn unlock(
     }
     let pin_owner =
         crate::auth::acting_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
-    let Some(existing) = pin_hash(&state, Some(pin_owner)).await? else {
-        return Err(bad("no PIN is set yet"));
-    };
     let ip = auth::request_ip(addr.ip(), &headers, &state.trusted_proxies);
+    check_pin(&state, ip, pin_owner, body.pin).await?;
     let now = now_seconds();
-    if auth::is_locked(&state.pin_failures, ip, now, PIN_WINDOW_SECONDS) {
-        return Err(ApiError::new(
-            StatusCode::TOO_MANY_REQUESTS,
-            "too_many_attempts",
-            "too many wrong PINs, retry in ten minutes",
-        ));
-    }
-    if !verify(body.pin, existing).await? {
-        auth::record_failure(&state.pin_failures, ip, now, PIN_WINDOW_SECONDS);
-        return Err(forbidden("wrong_pin", "wrong PIN"));
-    }
-    state
-        .pin_failures
-        .lock()
-        .expect("pin failure map")
-        .remove(&ip);
 
     // The token belongs to the PIN's user, which `unlock` resolved above.
     let user_id = pin_owner;
