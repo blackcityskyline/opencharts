@@ -3835,3 +3835,44 @@ and 73.6. Each step greps current `main` first and does only what is missing.
   over the responses of the new routes); deleting a linked source is refused with the account name; a live account still
   cannot reach the wire from the routes. The reviewer (not the author) reads secret handling. Red test first.
   — `feat(ocd): cTrader account uses the data source credential`
+
+## 74. One settings window and an Accounts tab in the bottom bar (owner's request, 2026-12-30)
+
+Today there are two small windows. **Chart Settings** (`ChartSettingsDialog.tsx`, 560×440, a tab list on the left; opens from the
+chart's right-click menu via the `oc:open-chart-settings` event) and **Trading settings** (`SettingsDialog` in `ocd/TradingGuard.tsx`,
+tabs in a row on top, opens from the top-bar button). The owner wants one place: one window, a section list on the left, both entry
+points open the same window. Each step greps current `main` first and does only what is missing. Reviewer (read-only, not the
+author) required on 74.3 (the trading sections carry secrets and the PIN gate).
+
+- [ ] **74.1** One settings window, shell only. A new `SettingsHub` (a large dialog, about 900×620, at most 94vw/90vh, full screen
+  under 640 px) with a left section list, grouped: **Chart** (Appearance, Colors, Trading, Events, Calendar, Challenge),
+  **Data** (Data, Sources), **Journal and strategy** (Journal, Strategy), **Account** (Account, Accounts, Tokens, Drafts, Scripts),
+  **About**. It takes `initialSection`. The top-bar button opens it at `accounts`; the chart's right-click "Settings" and the command
+  palette open it at `appearance`; the old `oc:open-chart-settings` event stays as the one way to open it (its `detail` may name a
+  section). No section body is rewritten here: the existing tab bodies are mounted as they are. The old two windows are deleted in
+  74.3, not here. Tests (red first): the top-bar button and the chart menu open the same component; `initialSection` selects the
+  section; the left list shows only sections that exist in this build (ocd-only ones hidden when `VITE_OCD` is not `1`, Hyperliquid
+  rules kept); Escape and a click on the backdrop close it; the last open section is remembered per viewer. —
+  `feat(ui): one settings window with a section list`
+- [ ] **74.2** Chart sections move into the hub. Appearance, Colors, Trading, Events, Calendar, Challenge, Data, Sources, Journal,
+  Strategy bodies render inside `SettingsHub` with the existing "Reset to defaults" per section kept in a footer; the draggable
+  small dialog and its footer "Ok" go. Tests: every section that existed in `ChartSettingsDialog` is reachable; a changed value is
+  written to the same preferences store as before; reset restores the same defaults as before (reuse the old assertions, do not
+  weaken them). — `refactor(ui): chart settings live in the hub`
+- [ ] **74.3** Trading sections move into the hub and the old windows are deleted. Account, Accounts, Tokens, Drafts, Scripts render
+  as hub sections (not as a row of top tabs); the sign-out button and the open-network notice sit at the top of the Account
+  section; the PIN gate behaves exactly as before (a locked section asks for the PIN inside the hub, no second overlay on top of the
+  hub). The sections are restyled to the hub's layout: one column, section title, grouped rows, the account list as cards with a
+  state line, forms in a panel, no nested scroll areas. Then delete `ChartSettingsDialog`'s shell, the `SettingsDialog` and `Overlay`
+  of `TradingGuard`, and everything left unused (`check:shrink` must go down, not up). Tests: every old trading tab is reachable;
+  PIN-locked actions still refuse without the PIN; a 403 `session_required` still shows its message in the hub. —
+  `refactor(ui): trading settings live in the hub`
+- [ ] **74.4** The **Accounts** tab in the bottom bar. A new tab after History showing the trading accounts of the signed-in user,
+  one row per account: name (label), company/broker (platform; for cTrader the broker name when the server knows it), type (demo,
+  live, prop), login, currency, balance, equity, margin used, free margin, connected state, trading on/off, last update. Balance,
+  equity and margins come from the broker's `Balance` (`oc-core/src/broker.rs`) through the trading state the panel already
+  reads; if a field is not exposed yet, add it to the state response (one additive field, never a secret) with a test. An account
+  that is not connected shows "not connected" and dashes, never zeros. A row has a "Manage" action that opens the hub at
+  `accounts`. A live account shows a "read-only" badge until 57.7. Tests (red first): rows render from state; an unreachable
+  account shows dashes; the numbers use the account currency; no secret, token or login password reaches the response or the DOM;
+  the tab is hidden outside the ocd build. — `feat(ui): accounts tab in the bottom bar`
