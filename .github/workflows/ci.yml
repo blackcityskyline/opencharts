@@ -212,7 +212,8 @@ jobs:
   # contacted; the run gets a fresh temporary database and a random password.
   ocd-e2e:
     name: Browser e2e against a real ocd
-    runs-on: ubuntu-latest
+    # Playwright 1.60 does not support the 26.04 latest image yet.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
 
     steps:

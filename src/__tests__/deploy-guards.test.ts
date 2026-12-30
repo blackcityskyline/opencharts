@@ -478,6 +478,10 @@ describe("settings labels and ocd e2e gate (74.6)", () => {
   it("CI runs the built ocd browser suite and the local gate includes it", () => {
     const ci = workflows["ci.yml"] as string;
     expect(ci).toContain("npm run e2e:ocd");
+    const ocdJob = ci.slice(ci.indexOf("ocd-e2e:"));
+    expect(ocdJob).toMatch(/runs-on:\s*ubuntu-24\.04/);
+    const e2e = workflows["e2e.yml"] as string;
+    expect(e2e).toMatch(/runs-on:\s*ubuntu-24\.04/);
     const pkg = JSON.parse(
       readFileSync(join(runtime.process.cwd(), "package.json"), "utf8"),
     ) as { scripts?: Record<string, string> };
