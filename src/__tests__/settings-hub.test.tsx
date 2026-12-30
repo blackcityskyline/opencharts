@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SettingsHub } from "@/pages/trading/SettingsHub";
@@ -44,6 +45,7 @@ vi.mock("lightweight-charts", async (importOriginal) => {
     const timeScale = {
       applyOptions: vi.fn(),
       width: () => 800,
+      height: () => 0,
       fitContent: vi.fn(),
       scrollToRealTime: vi.fn(),
       scrollToPosition: vi.fn(),
@@ -155,7 +157,6 @@ function hubProps() {
   return {
     open: true,
     onClose: vi.fn(),
-    prefs: undefined,
     isDark: true,
   };
 }
@@ -163,14 +164,14 @@ function hubProps() {
 describe("SettingsHub shell (74.1)", () => {
   it("selects initialSection and groups the left list", () => {
     vi.stubEnv("VITE_OCD", "1");
-    render(<SettingsHub {...(hubProps() as never)} initialSection="colors" />);
+    render(<SettingsHub {...hubProps()} initialSection="colors" />);
 
     expect(screen.getByRole("heading", { name: "Colors" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Colors" }).getAttribute("aria-current")).toBe(
       "page",
     );
     for (const heading of ["Chart", "Data", "Journal and strategy", "Account"]) {
-      expect(screen.getByText(heading)).toBeTruthy();
+      expect(screen.getAllByText(heading).length).toBeGreaterThan(0);
     }
     for (const section of [
       "Appearance",
@@ -196,7 +197,7 @@ describe("SettingsHub shell (74.1)", () => {
   it("hides sections that do not exist in this build and keeps Hyperliquid rules", () => {
     vi.stubEnv("VITE_OCD", "0");
     setAdapter({ ...createDemoAdapter(), name: "hyperliquid" });
-    render(<SettingsHub {...(hubProps() as never)} initialSection="appearance" />);
+    render(<SettingsHub {...hubProps()} initialSection="appearance" />);
 
     for (const hidden of [
       "Account",
@@ -219,35 +220,35 @@ describe("SettingsHub shell (74.1)", () => {
   it("closes on Escape and on a backdrop click", () => {
     vi.stubEnv("VITE_OCD", "0");
     const onClose = vi.fn();
-    const view = render(<SettingsHub {...(hubProps() as never)} onClose={onClose} />);
+    const view = render(<SettingsHub {...hubProps()} onClose={onClose} />);
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByTestId("settings-hub-backdrop"));
     expect(onClose).toHaveBeenCalledTimes(2);
 
-    view.rerender(<SettingsHub {...(hubProps() as never)} onClose={onClose} open={false} />);
+    view.rerender(<SettingsHub {...hubProps()} onClose={onClose} open={false} />);
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("remembers the last open section per viewer", () => {
     vi.stubEnv("VITE_OCD", "0");
     useAuthStore.setState({ user: { id: "u1" } as never });
-    const first = render(<SettingsHub {...(hubProps() as never)} initialSection="appearance" />);
+    const first = render(<SettingsHub {...hubProps()} initialSection="appearance" />);
     fireEvent.click(screen.getByRole("button", { name: "Colors" }));
     expect(screen.getByRole("button", { name: "Colors" }).getAttribute("aria-current")).toBe(
       "page",
     );
     first.unmount();
 
-    const again = render(<SettingsHub {...(hubProps() as never)} />);
+    const again = render(<SettingsHub {...hubProps()} />);
     expect(screen.getByRole("button", { name: "Colors" }).getAttribute("aria-current")).toBe(
       "page",
     );
     again.unmount();
 
     useAuthStore.setState({ user: { id: "u2" } as never });
-    render(<SettingsHub {...(hubProps() as never)} />);
+    render(<SettingsHub {...hubProps()} />);
     expect(screen.getByRole("button", { name: "Appearance" }).getAttribute("aria-current")).toBe(
       "page",
     );
@@ -272,20 +273,23 @@ describe("SettingsHub entry points (74.1)", () => {
   it("opens the same component from the chart's right-click menu", async () => {
     vi.stubEnv("VITE_OCD", "0");
     const user = userEvent.setup();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
-      <ChartPanel
-        candles={[]}
-        selectedSymbol="EURUSD"
-        timeframe="5m"
-        isDark
-        activeIndicators={[]}
-        drawingTool="none"
-        drawings={[]}
-        onAddDrawing={() => {}}
-        positions={[]}
-        orders={[]}
-        pipDigits={5}
-      />,
+      <QueryClientProvider client={client}>
+        <ChartPanel
+          candles={[]}
+          selectedSymbol="EURUSD"
+          timeframe="5m"
+          isDark
+          activeIndicators={[]}
+          drawingTool="none"
+          drawings={[]}
+          onAddDrawing={() => {}}
+          positions={[]}
+          orders={[]}
+          pipDigits={5}
+        />
+      </QueryClientProvider>,
     );
 
     const surface = document.querySelector("[data-chart-surface]");

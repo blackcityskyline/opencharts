@@ -4,6 +4,8 @@ import { Lock, LockOpen, OctagonX, Settings } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { settingsSync } from "../lib/settings-sync.ts";
 import { refreshAuth, useOcdAuth, type OcdAuth } from "./auth.ts";
+import { OPEN_CHART_SETTINGS } from "../pages/trading/settings-event.ts";
+import { SettingsHub, type SettingsSection } from "../pages/trading/SettingsHub.tsx";
 import { OpenNetworkNotice } from "./OpenNetwork.tsx";
 import { clearSessionLocalState } from "./session.ts";
 import { toast } from "@/services/toast.ts";
@@ -72,7 +74,8 @@ function Guard({
   timeframe?: string;
 }) {
   const [state, setState] = useState<TradingState | null>(null);
-  const [dialog, setDialog] = useState<"unlock" | "settings" | null>(null);
+  const [dialog, setDialog] = useState<"unlock" | null>(null);
+  const [hub, setHub] = useState<SettingsSection | null>(null);
   const auth = useOcdAuth();
 
   const refresh = useCallback(async () => {
@@ -167,7 +170,14 @@ function Guard({
         type="button"
         aria-label="Trading settings"
         title="Accounts and API tokens"
-        onClick={() => setDialog("settings")}
+        onClick={() => {
+          const event = new CustomEvent(OPEN_CHART_SETTINGS, {
+            detail: "accounts",
+            cancelable: true,
+          });
+          window.dispatchEvent(event);
+          if (!event.defaultPrevented) setHub("accounts");
+        }}
         className="rounded-md p-1.5 text-muted-foreground hover:bg-secondary hover:text-foreground"
       >
         <Settings className="h-4 w-4" />
@@ -185,17 +195,16 @@ function Guard({
           }}
         />
       )}
-      {dialog === "settings" && (
-        <SettingsDialog
+      {hub && (
+        <SettingsHub
+          open
+          initialSection={hub}
+          onClose={() => setHub(null)}
           baseUrl={baseUrl}
-          unlocked={state.unlocked}
-          pinSet={state.pinSet}
-          auth={auth}
-          onSignOut={signOut}
           selectedSymbol={selectedSymbol}
           timeframe={timeframe}
-          onChanged={refresh}
-          onClose={() => setDialog(null)}
+          onTradingChanged={refresh}
+          onSignOut={signOut}
         />
       )}
     </div>
@@ -403,6 +412,9 @@ function SettingsDialog({
     </Overlay>
   );
 }
+
+// Kept until roadmap 74.3 deletes the old shell.
+void SettingsDialog;
 
 /** 69.9: who I am, my password and PIN, every session of mine, and my data. */
 export function AccountTab({
@@ -936,7 +948,7 @@ export function ScriptRequestsTab({
   );
 }
 
-function DraftsTab({
+export function DraftsTab({
   baseUrl,
   pinSet,
   auth,
@@ -1254,7 +1266,7 @@ function RouteEditor({
   );
 }
 
-function AccountsTab({ baseUrl }: { baseUrl: string }) {
+export function AccountsTab({ baseUrl }: { baseUrl: string }) {
   const [accounts, setAccounts] = useState<OcdAccount[] | null>(null);
   const [proxies, setProxies] = useState<ProxyProfile[]>([]);
   const [showForm, setShowForm] = useState(false);
@@ -1897,7 +1909,7 @@ async function copy(text: string) {
   }
 }
 
-function TokensTab({ baseUrl, unlocked }: { baseUrl: string; unlocked: boolean }) {
+export function TokensTab({ baseUrl, unlocked }: { baseUrl: string; unlocked: boolean }) {
   const [tokens, setTokens] = useState<OcdToken[] | null>(null);
   const [minted, setMinted] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);

@@ -8,7 +8,8 @@ import {
   firstVisibleBaseIndex,
   type CompareBar,
 } from "../../lib/compare-symbol.ts";
-import type { TabId } from "./ChartSettingsDialog.tsx";
+import type { SettingsSection } from "./SettingsHub.tsx";
+import { OPEN_CHART_SETTINGS } from "./settings-event.ts";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
 import {
   type CandlestickData,
@@ -135,8 +136,8 @@ import {
 // Surfaces that only appear after a click or a tab switch — settings, the
 // indicator legend/SDK editor, the risk bar — are fetched when they mount
 // (docs/ROADMAP.md → 47.1). The chart, toolbar, watchlist and quotes stay eager.
-const ChartSettingsDialog = lazy(() =>
-  import("./ChartSettingsDialog.tsx").then((module) => ({ default: module.ChartSettingsDialog })),
+const SettingsHub = lazy(() =>
+  import("./SettingsHub.tsx").then((module) => ({ default: module.SettingsHub })),
 );
 const ChartContextMenu = lazy(() =>
   import("./ChartContextMenu.tsx").then((module) => ({ default: module.ChartContextMenu })),
@@ -1291,7 +1292,7 @@ function ObjectTreeOverlay({
 const MID_LABEL_BG = TOKENS.midLabelBackground;
 
 /** Another surface (the alerts panel) asks for the chart settings dialog. */
-export const OPEN_CHART_SETTINGS = "oc:open-chart-settings";
+export { OPEN_CHART_SETTINGS } from "./settings-event.ts";
 
 export function ChartPanel({
   candles,
@@ -1511,17 +1512,18 @@ export function ChartPanel({
   );
   const [showChartSettings, setShowChartSettings] = useState(false);
   const [pendingAlertDelete, setPendingAlertDelete] = useState<DrawingDeletePlan | null>(null);
-  /** Which tab the Settings dialog opens on; the context menu's About sets it. */
-  const [settingsTab, setSettingsTab] = useState<TabId>("appearance");
+  /** Which section the Settings hub opens on; absent means the remembered one. */
+  const [settingsTab, setSettingsTab] = useState<SettingsSection | undefined>(undefined);
   // The alerts panel's gear opens the settings dialog that lives here. The
   // event carries no target, so only the primary chart answers it — a grid
   // would otherwise open one stacked dialog per cell.
   useEffect(() => {
     if (!registerSnapshot) return;
     const open = (event: Event) => {
-      const tab = (event as CustomEvent<string | undefined>).detail;
-      if (tab) setSettingsTab(tab as TabId);
+      const detail = (event as CustomEvent<string | undefined>).detail;
+      setSettingsTab(detail ? (detail as SettingsSection) : undefined);
       setShowChartSettings(true);
+      event.preventDefault();
     };
     window.addEventListener(OPEN_CHART_SETTINGS, open);
     return () => window.removeEventListener(OPEN_CHART_SETTINGS, open);
@@ -2984,12 +2986,14 @@ export function ChartPanel({
           onRemoveAllDrawings={drawingsEditable ? requestClearDrawings : undefined}
           onClearIndicators={onClearIndicators}
           onOpenSettings={() => {
-            setSettingsTab("appearance");
-            setShowChartSettings(true);
+            window.dispatchEvent(
+              new CustomEvent(OPEN_CHART_SETTINGS, { detail: "appearance", cancelable: true }),
+            );
           }}
           onOpenAbout={() => {
-            setSettingsTab("about");
-            setShowChartSettings(true);
+            window.dispatchEvent(
+              new CustomEvent(OPEN_CHART_SETTINGS, { detail: "about", cancelable: true }),
+            );
           }}
         />
         </Suspense>
@@ -2997,9 +3001,9 @@ export function ChartPanel({
 
       {showChartSettings && (
         <Suspense fallback={null}>
-          <ChartSettingsDialog
+          <SettingsHub
             open
-            initialTab={settingsTab}
+            initialSection={settingsTab}
             onClose={() => setShowChartSettings(false)}
             prefs={chartPrefs}
             isDark={isDark}
@@ -3007,6 +3011,8 @@ export function ChartPanel({
             onTogglePlugin={onTogglePlugin}
             onOpenNewsConfig={() => setShowNewsConfigDialog(true)}
             hasAccount={!!accountId}
+            selectedSymbol={selectedSymbol}
+            timeframe={timeframe}
             journal={{
               symbol: selectedSymbol,
               candles,

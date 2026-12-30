@@ -385,7 +385,7 @@ describe("the agents tab (51.5)", () => {
 
     await screen.findByRole("button", { name: "Trading locked" });
     await user.click(screen.getByRole("button", { name: "Trading settings" }));
-    await user.click(screen.getByRole("button", { name: "Agents" }));
+    await user.click(screen.getByRole("button", { name: "Tokens" }));
 
     await screen.findByText("Claude");
     expect(screen.getByText("assistant")).toBeTruthy();
@@ -429,7 +429,7 @@ describe("agent quotas and stop-all (64.4)", () => {
 
     await screen.findByRole("button", { name: "Trading locked" });
     await user.click(screen.getByRole("button", { name: "Trading settings" }));
-    await user.click(screen.getByRole("button", { name: "Agents" }));
+    await user.click(screen.getByRole("button", { name: "Tokens" }));
     await screen.findByText("Claude");
     expect(screen.getByText("40% used")).toBeTruthy();
 
@@ -448,7 +448,7 @@ describe("the connection page (51.8)", () => {
 
     await screen.findByRole("button", { name: "Trading unlocked" });
     await user.click(screen.getByRole("button", { name: "Trading settings" }));
-    await user.click(screen.getByRole("button", { name: "Agents" }));
+    await user.click(screen.getByRole("button", { name: "Tokens" }));
 
     expect(screen.getByText("http://ocd.test/mcp")).toBeTruthy();
     await user.click(screen.getByText("Client snippets"));
@@ -674,7 +674,7 @@ describe("the settings dialog stays reachable", () => {
 
     await screen.findByRole("button", { name: "Trading locked" });
     await user.click(screen.getByRole("button", { name: "Trading settings" }));
-    expect(await screen.findByText("Trading settings")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Settings" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });

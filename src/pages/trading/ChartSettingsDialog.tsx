@@ -42,6 +42,7 @@ import { StrategyTab } from "./StrategyTab.tsx";
 import { BackupStatus } from "./BackupStatus.tsx";
 import { WatchForm } from "./WatchForm.tsx";
 import { DataSourcesTab } from "./DataSourcesPanel.tsx";
+import { RESET_BY_TAB } from "./chart-settings-resets.ts";
 
 // ── Chart Settings dialog ─────────────────────────────────────────────────────
 // Opened from the chart context menu. Every control writes straight through
@@ -91,53 +92,6 @@ const TABS: Array<{ id: TabId; label: string; icon: ReactNode }> = [
   { id: "strategy", label: "Strategy", icon: <ScrollText className="h-3.5 w-3.5" /> },
   { id: "about", label: "About", icon: <Info className="h-3.5 w-3.5" /> },
 ];
-
-/** Per-tab "Reset to defaults" payloads. Events tab has none (plugin-driven). */
-const RESET_BY_TAB: Partial<Record<TabId, Partial<ChartPreferences>>> = {
-  appearance: {
-    themeId: "",
-    showWicks: true,
-    showCandleBorders: true,
-    showBidAsk: true,
-    showGrid: true,
-    showWatermark: true,
-    showCountdown: true,
-    showOhlcLegend: true,
-    timeAxisStepMinutes: 0,
-  },
-  colors: {
-    candleUpColor: "",
-    candleDownColor: "",
-    candleBorderUpColor: "",
-    candleBorderDownColor: "",
-    candleWickUpColor: "",
-    candleWickDownColor: "",
-    colorBackground: "",
-    colorGrid: "",
-    colorScaleText: "",
-    colorCrosshair: "",
-    colorBidLine: "",
-    colorAskLine: "",
-    colorPositionLong: "",
-    colorPositionShort: "",
-    colorOrderLine: "",
-    colorTpLine: "",
-    colorSlLine: "",
-  },
-  trading: { showBidLine: true, showAskLine: true, overlayPositionsOnChart: true },
-  calendar: {
-    calendarEnabled: true,
-    calendarShowOnChart: false,
-    calendarCurrencies: [],
-    calendarImpacts: ["high", "medium", "low", "holiday"],
-  },
-  challenge: {
-    challengeOverlay: true,
-    challengeDailyLossLine: true,
-    challengeMaxDrawdownLine: true,
-    challengeProfitTargetLine: true,
-  },
-};
 
 function Switch({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
   // In-flow flex knob with explicit p-0/border-0 — relying on absolute
@@ -846,7 +800,7 @@ export function DataTab() {
   );
 }
 
-function TabBody({
+export function TabBody({
   tab,
   props,
 }: {
