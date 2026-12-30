@@ -70,9 +70,9 @@ let store: TradingStore | undefined;
 function server(): Server {
   return {
     accounts: [
-      { id: "acc1", label: "One", platform: "paper", mode: "demo", group_name: "A", trading_enabled: true },
-      { id: "acc2", label: "Two", platform: "paper", mode: "demo", group_name: "A", trading_enabled: true },
-      { id: "acc3", label: "Three", platform: "paper", mode: "demo", group_name: "B", trading_enabled: false },
+      { id: "acc1", label: "One", platform: "paper", mode: "demo", groupName: "A", tradingEnabled: true },
+      { id: "acc2", label: "Two", platform: "paper", mode: "demo", groupName: "A", tradingEnabled: true },
+      { id: "acc3", label: "Three", platform: "paper", mode: "demo", groupName: "B", tradingEnabled: false },
     ],
     positions: { acc1: [POSITION], acc2: [], acc3: [] },
     orders: { acc1: [], acc2: [], acc3: [] },
@@ -116,6 +116,9 @@ describe("trading store", () => {
     await connected(server(), ["acc1"]);
     const state = store!.getState();
     expect(state.accounts).toHaveLength(3);
+    // The server's AccountView is camelCase (accounts.rs → AccountView).
+    expect(state.accounts[0]).toMatchObject({ groupName: "A", tradingEnabled: true });
+    expect(state.accounts[2]).toMatchObject({ groupName: "B", tradingEnabled: false });
     expect(state.positions.acc1).toEqual([
       {
         id: "p1",
