@@ -84,7 +84,8 @@ if (gzip / KB > BUDGET.gzipKB) failures.push(`gzip ${fmt(gzip)} exceeds ${BUDGET
 // Lazy surfaces (docs/ROADMAP.md → 47.1). A refactor that imports one of these
 // eagerly merges it into the entry chunk, so require a file named after it.
 const REQUIRED_CHUNKS = [
-  "ChartSettingsDialog",
+  "SettingsHub",
+  "AccountsPanel",
   "IndicatorLegends",
   "OcdJournalPanel",
   "CalendarPanel",
