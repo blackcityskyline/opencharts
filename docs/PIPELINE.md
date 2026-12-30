@@ -60,7 +60,7 @@ ONCE=1 scripts/agent-loop/loop.sh      # one step
 NO_PUSH=1 ONCE=1 scripts/agent-loop/loop.sh   # dry run, nothing pushed
 ```
 
-Needs `git`, `python3`, `curl`, `opencode`, Node 20 and a Rust toolchain. Logs
+Needs `git`, `python3`, `curl`, `opencode`, Node 22 and a Rust toolchain. Logs
 of every attempt are in `.agent-loop/` (gitignored). The runner pushes to
 `main` after every step, which triggers the existing deploy workflow for the
 static site; the server image is only rebuilt when `server/**` changes.
@@ -88,6 +88,10 @@ static site; the server image is only rebuilt when `server/**` changes.
   report, 71.x included, with the reviewer line for 71.2. The report carries
   before and after lines for every step, production and tests counted apart, not
   deltas only. Every commit has a body that says what was wrong and what changed.
+- **GitHub CI is part of every report (73.20).** Every report carries the line
+  `GitHub CI on the pushed commit: <conclusion of each workflow from gh run list>`,
+  filled after the push. A red run is a finding of the step, not a note, and the
+  step is not done until CI is green on the pushed commit.
 - Behaviour is stated as observable outcomes, not implementation wishes.
 - Sized for a flash model: one concern, few files, the test named. When in
   doubt, split before the agent sees it, not after it fails.

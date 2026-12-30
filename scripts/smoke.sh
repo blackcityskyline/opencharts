@@ -23,6 +23,13 @@ BASE=${BASE%/}
 for tool in curl node; do
   command -v "$tool" >/dev/null || { echo "smoke: $tool is required" >&2; exit 2; }
 done
+NODE_VERSION=$(node --version 2>/dev/null || true)
+NODE_MAJOR=${NODE_VERSION#v}
+NODE_MAJOR=${NODE_MAJOR%%.*}
+if [[ ! $NODE_MAJOR =~ ^[0-9]+$ ]] || (( NODE_MAJOR < 22 )); then
+  echo "smoke: node 22 or newer is required (running ${NODE_VERSION:-unknown})" >&2
+  exit 2
+fi
 
 INSECURE=${SMOKE_INSECURE:-0}
 CURL=(curl -sS --max-time 20)

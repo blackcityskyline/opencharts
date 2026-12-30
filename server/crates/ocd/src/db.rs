@@ -85,5 +85,6 @@ pub(crate) async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     let result = sqlx::migrate!("./migrations").run(pool).await;
     let _ = sqlx::query("PRAGMA foreign_keys = ON").execute(pool).await;
     result?;
+    crate::accounts::migrate_login_tags(pool).await?;
     Ok(())
 }

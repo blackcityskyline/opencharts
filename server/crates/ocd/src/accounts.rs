@@ -60,17 +60,9 @@ pub type AdapterFactory = Arc<
 
 const MODES: [&str; 3] = ["demo", "live", "prop"];
 
-/// 73.18: per-account cTrader login metadata kept in the owned tags array
-/// (there is no second migration column; it is not a secret, and the public
-/// view hides the marker from `tags`).
+/// 73.20: the key of the legacy hidden label. Only the one-time migration reads
+/// it; new writes use `accounts.login`.
 const LOGIN_TAG_PREFIX: &str = "ocd-ctrader-login:";
-
-fn account_login(account: &StoredAccount) -> Option<String> {
-    account
-        .tags
-        .iter()
-        .find_map(|tag| tag.strip_prefix(LOGIN_TAG_PREFIX).map(str::to_owned))
-}
 
 fn visible_tags(tags: &[String]) -> Vec<String> {
     tags.iter()
@@ -79,12 +71,46 @@ fn visible_tags(tags: &[String]) -> Vec<String> {
         .collect()
 }
 
-fn with_login_tag(tags: &[String], login: Option<&str>) -> Vec<String> {
-    let mut out = visible_tags(tags);
-    if let Some(login) = login.map(str::trim).filter(|value| !value.is_empty()) {
-        out.push(format!("{LOGIN_TAG_PREFIX}{login}"));
+/// 73.20: move legacy `ocd-ctrader-login:<login>` tags into `accounts.login`.
+/// Idempotent: only rows still carrying the hidden label are touched, and the
+/// count is logged only when something changed.
+pub async fn migrate_login_tags(pool: &SqlitePool) -> Result<usize, sqlx::Error> {
+    let rows: Vec<(String, String, Option<String>)> =
+        sqlx::query_as("SELECT id, tags, login FROM accounts WHERE tags LIKE ? ORDER BY id")
+            .bind(format!("%{LOGIN_TAG_PREFIX}%"))
+            .fetch_all(pool)
+            .await?;
+    let mut tx = pool.begin().await?;
+    let mut changed = 0usize;
+    for (id, raw_tags, existing_login) in rows {
+        let existing_login = existing_login.filter(|value| !value.trim().is_empty());
+        let tags: Vec<String> = serde_json::from_str(&raw_tags).unwrap_or_default();
+        let hidden = tags.iter().find_map(|tag| {
+            tag.strip_prefix(LOGIN_TAG_PREFIX)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        });
+        if hidden.is_none() {
+            continue;
+        }
+        let visible: Vec<String> = visible_tags(&tags);
+        let next_tags = serde_json::to_string(&visible).unwrap_or_else(|_| "[]".to_owned());
+        let result = sqlx::query("UPDATE accounts SET login = ?, tags = ? WHERE id = ?")
+            .bind(existing_login.or(hidden))
+            .bind(next_tags)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+        if result.rows_affected() > 0 {
+            changed += 1;
+        }
     }
-    out
+    tx.commit().await?;
+    if changed > 0 {
+        tracing::info!(count = changed, "migrated legacy cTrader login tags");
+    }
+    Ok(changed)
 }
 
 async fn update_account_login(
@@ -93,13 +119,11 @@ async fn update_account_login(
     account_id: &str,
     login: Option<&str>,
 ) -> Result<(), ApiError> {
-    let current = require(&state.pool, user_id, account_id).await?;
-    let tags =
-        serde_json::to_string(&with_login_tag(&current.tags, login)).expect("tags serialise");
+    let login = login.map(str::trim).filter(|value| !value.is_empty());
     match user_id {
         Some(user_id) => {
-            sqlx::query("UPDATE accounts SET tags = ? WHERE id = ? AND user_id = ?")
-                .bind(tags)
+            sqlx::query("UPDATE accounts SET login = ? WHERE id = ? AND user_id = ?")
+                .bind(login)
                 .bind(account_id)
                 .bind(user_id)
                 .execute(&state.pool)
@@ -107,8 +131,8 @@ async fn update_account_login(
                 .map_err(ApiError::internal)?;
         }
         None => {
-            sqlx::query("UPDATE accounts SET tags = ? WHERE id = ?")
-                .bind(tags)
+            sqlx::query("UPDATE accounts SET login = ? WHERE id = ?")
+                .bind(login)
                 .bind(account_id)
                 .execute(&state.pool)
                 .await
@@ -132,6 +156,8 @@ pub struct StoredAccount {
     /// 73.18: nullable id of the same user's cTrader data source whose
     /// credential this account reuses; no secret copy lives on the account.
     pub credential_source: Option<String>,
+    /// 73.20: the chosen cTrader trader login (own column, never a tag).
+    pub login: Option<String>,
     pub trading_enabled: bool,
     pub created_at: i64,
     // The lab model (52.1); 44.2's balance, currency and accounting mode stay
@@ -173,6 +199,7 @@ struct AccountRow {
     policy_note: String,
     secret_id: Option<String>,
     credential_source: Option<String>,
+    login: Option<String>,
     trading_enabled: i64,
     created_at: i64,
     description: String,
@@ -203,6 +230,7 @@ fn stored(row: AccountRow) -> StoredAccount {
         policy_note: row.policy_note,
         secret_id: row.secret_id,
         credential_source: row.credential_source,
+        login: row.login,
         trading_enabled: row.trading_enabled != 0,
         created_at: row.created_at,
         description: row.description,
@@ -229,7 +257,7 @@ fn stored(row: AccountRow) -> StoredAccount {
 }
 
 const COLUMNS: &str = "id, label, platform, mode, group_name, tags, policy_note, secret_id, \
-                       credential_source, trading_enabled, created_at, description, goal, \
+                       credential_source, login, trading_enabled, created_at, description, goal, \
                        hypothesis, leverage, cost_model, cost_profile, limits, kind, status, \
                        status_reason, finished_at, period, proxy_id, fallback_direct, user_id";
 
@@ -706,7 +734,7 @@ pub(crate) async fn credential_fields(
         // account's own; the source's own login/account pick stays untouched.
         fields.insert("environment".to_owned(), json!(account.mode));
         fields.remove("account_id");
-        match account_login(account) {
+        match account.login.as_deref() {
             Some(login) => {
                 fields.insert("login".to_owned(), json!(login));
             }
@@ -750,7 +778,7 @@ pub(crate) async fn view_with(
         !credentials.tokens.access_token.is_empty() || !credentials.tokens.refresh_token.is_empty(),
     );
     view.environment = Some(credentials.environment.as_str().to_owned());
-    view.login = credentials.login.clone();
+    view.login = account.login.clone().or_else(|| credentials.login.clone());
     view.broker = fields
         .get("broker")
         .and_then(Value::as_str)
@@ -1162,14 +1190,19 @@ pub async fn create(
         broker.set_leverage(body.leverage);
     }
 
-    let login = credential_source.as_ref().and(body.login.as_deref());
-    let tags = serde_json::to_string(&with_login_tag(&body.tags, login)).expect("tags serialise");
+    let login = body
+        .login
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    let tags = serde_json::to_string(&visible_tags(&body.tags)).expect("tags serialise");
     sqlx::query(
         "INSERT INTO accounts (id, label, platform, mode, group_name, tags, policy_note, \
-         secret_id, credential_source, trading_enabled, created_at, description, goal, \
+         secret_id, credential_source, login, trading_enabled, created_at, description, goal, \
          hypothesis, leverage, cost_model, cost_profile, limits, kind, status, lab_owner, \
          user_id) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(body.label.trim())
@@ -1180,6 +1213,7 @@ pub async fn create(
     .bind(&body.policy_note)
     .bind(&secret_id)
     .bind(&credential_source)
+    .bind(&login)
     .bind(i64::from(trading_enabled))
     .bind(state.clock_now())
     .bind(&body.description)
@@ -1237,7 +1271,6 @@ pub async fn patch(
 ) -> Result<Json<AccountView>, ApiError> {
     let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
     let current = require(&state.pool, Some(user_id), &id).await?;
-    let current_login = account_login(&current);
     if current.status == "finished" {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -1353,10 +1386,17 @@ pub async fn patch(
         replaced = secret_id.replace(fresh);
     }
     let tags_list = match body.tags {
-        Some(tags) => with_login_tag(&tags, current_login.as_deref()),
-        None => current.tags.clone(),
+        Some(tags) => visible_tags(&tags),
+        None => visible_tags(&current.tags),
     };
     let tags = serde_json::to_string(&tags_list).expect("tags serialise");
+    let next_login = body
+        .login
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .or_else(|| current.login.clone());
     let description = body.description.unwrap_or(current.description);
     let goal = body.goal.unwrap_or(current.goal);
     let hypothesis = body.hypothesis.unwrap_or(current.hypothesis);
@@ -1379,7 +1419,7 @@ pub async fn patch(
 
     sqlx::query(
         "UPDATE accounts SET label = ?, platform = ?, mode = ?, group_name = ?, tags = ?, \
-         policy_note = ?, secret_id = ?, trading_enabled = ?, description = ?, goal = ?, \
+         policy_note = ?, secret_id = ?, login = ?, trading_enabled = ?, description = ?, goal = ?, \
          hypothesis = ?, leverage = ?, cost_model = ?, cost_profile = ?, limits = ?, \
          kind = ?, status = ?, proxy_id = ?, fallback_direct = ? WHERE id = ? AND user_id = ?",
     )
@@ -1390,6 +1430,7 @@ pub async fn patch(
     .bind(tags)
     .bind(body.policy_note.unwrap_or(current.policy_note))
     .bind(&secret_id)
+    .bind(&next_login)
     .bind(i64::from(trading_enabled))
     .bind(&description)
     .bind(&goal)
@@ -1434,15 +1475,16 @@ pub async fn patch(
             .map_err(ApiError::internal)?;
     }
 
-    // The picker writes `login` alone: it is metadata inside the secret, not a
+    // The picker writes `login` alone: it is metadata (its own column for
+    // linked accounts, and the secret field for a pasted pair), not a
     // credential replacement, so the stored pair stays as it is.
     if let (Some(login), "ctrader") = (body.login.as_deref(), platform.as_str()) {
         let fresh = require(&state.pool, Some(user_id), &id).await?;
-        if fresh.credential_source.is_some() {
-            update_account_login(&state, Some(user_id), &id, Some(login)).await?;
-        } else if let Some(mut fields) = credential_fields(&state, &fresh).await {
-            fields.insert("login".to_owned(), json!(login.trim()));
-            store_fields(&state, Some(user_id), &id, fields).await?;
+        if fresh.credential_source.is_none() {
+            if let Some(mut fields) = credential_fields(&state, &fresh).await {
+                fields.insert("login".to_owned(), json!(login.trim()));
+                store_fields(&state, Some(user_id), &id, fields).await?;
+            }
         }
     }
 
