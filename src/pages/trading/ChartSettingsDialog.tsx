@@ -1,20 +1,3 @@
-import {
-  CalendarDays,
-  Camera,
-  Info,
-  CandlestickChart,
-  Crosshair,
-  Database,
-  GripVertical,
-  Newspaper,
-  Palette,
-  Plug,
-  RotateCcw,
-  ScrollText,
-  Target,
-  X,
-} from "lucide-react";
-import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
 import { CALENDAR_IMPACTS } from "../../ocd/calendar.ts";
 import { sendTestNotification } from "../../ocd/alerts.ts";
 import type { Candle } from "../../adapter/types.ts";
@@ -33,7 +16,6 @@ import { enablePush, isPushSupported } from "../../ocd/push.ts";
 import { toast } from "../../services/toast.ts";
 import { useEffect, useState, type ReactNode } from "react";
 import { type ChartPreferences, updateChartPreferences } from "../../hooks/useChartPreferences.ts";
-import { useDragOffset } from "../../hooks/useDragOffset.ts";
 import { PlansSettings } from "../../components/trading/PlansSettings.tsx";
 import { cn } from "../../lib/utils.ts";
 import { CHART_THEMES, chartThemeFor, type ChartColors } from "./constants.ts";
@@ -42,17 +24,13 @@ import { StrategyTab } from "./StrategyTab.tsx";
 import { BackupStatus } from "./BackupStatus.tsx";
 import { WatchForm } from "./WatchForm.tsx";
 import { DataSourcesTab } from "./DataSourcesPanel.tsx";
-import { RESET_BY_TAB } from "./chart-settings-resets.ts";
 
-// ── Chart Settings dialog ─────────────────────────────────────────────────────
-// Opened from the chart context menu. Every control writes straight through
+// ── Chart Settings sections ─────────────────────────────────────────────────
+// Rendered inside SettingsHub. Every control writes straight through
 // updateChartPreferences, which broadcasts to all useChartPreferences
 // subscribers — the chart applies changes live, no Save button needed.
-// The dialog is draggable by its header so it can be moved off the chart area.
 
-export interface ChartSettingsDialogProps {
-  open: boolean;
-  onClose: () => void;
+interface ChartSettingsTabProps {
   prefs: ChartPreferences;
   isDark: boolean;
   activePlugins: string[];
@@ -62,8 +40,6 @@ export interface ChartSettingsDialogProps {
   hasAccount: boolean;
   /** The visible chart, for the Journal tab's test screenshots (42.9a). */
   journal?: JournalTabProps;
-  /** Opened from the chart's "About" item straight onto that tab (55.1). */
-  initialTab?: TabId;
 }
 
 export type TabId =
@@ -79,19 +55,6 @@ export type TabId =
   | "strategy"
   | "about";
 
-const TABS: Array<{ id: TabId; label: string; icon: ReactNode }> = [
-  { id: "appearance", label: "Appearance", icon: <CandlestickChart className="h-3.5 w-3.5" /> },
-  { id: "colors", label: "Colors", icon: <Palette className="h-3.5 w-3.5" /> },
-  { id: "trading", label: "Trading", icon: <Crosshair className="h-3.5 w-3.5" /> },
-  { id: "events", label: "Events", icon: <Newspaper className="h-3.5 w-3.5" /> },
-  { id: "calendar", label: "Calendar", icon: <CalendarDays className="h-3.5 w-3.5" /> },
-  { id: "challenge", label: "Challenge", icon: <Target className="h-3.5 w-3.5" /> },
-  { id: "data", label: "Data", icon: <Database className="h-3.5 w-3.5" /> },
-  { id: "sources", label: "Sources", icon: <Plug className="h-3.5 w-3.5" /> },
-  { id: "journal", label: "Journal", icon: <Camera className="h-3.5 w-3.5" /> },
-  { id: "strategy", label: "Strategy", icon: <ScrollText className="h-3.5 w-3.5" /> },
-  { id: "about", label: "About", icon: <Info className="h-3.5 w-3.5" /> },
-];
 
 function Switch({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
   // In-flow flex knob with explicit p-0/border-0 — relying on absolute
@@ -806,7 +769,7 @@ export function TabBody({
 }: {
   tab: TabId;
   props: Pick<
-    ChartSettingsDialogProps,
+    ChartSettingsTabProps,
     | "prefs"
     | "isDark"
     | "activePlugins"
@@ -1129,98 +1092,6 @@ export function JournalTab({
           </button>
         </div>
       )}
-    </div>
-  );
-}
-
-export function ChartSettingsDialog(props: ChartSettingsDialogProps) {
-  const { open, onClose, initialTab } = props;
-  const [tab, setTab] = useState<TabId>(initialTab ?? "appearance");
-  const drag = useDragOffset();
-  if (!open) return null;
-
-  const close = () => {
-    drag.reset();
-    onClose();
-  };
-  const resetPayload = RESET_BY_TAB[tab];
-  // Challenge-rule levels belong to prop-firm accounts; a brokerage account has
-  // none. Archive progress only exists in an ocd build.
-  const isOcd = import.meta.env.VITE_OCD === "1";
-  const tabs = TABS.filter(
-    (t) =>
-      (t.id !== "challenge" || !isHyperliquidMode()) &&
-      (t.id !== "data" || isOcd) &&
-      (t.id !== "sources" || isOcd) &&
-      (t.id !== "journal" || isOcd),
-  );
-
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
-      onClick={close}
-    >
-      <div
-        className="flex h-[440px] w-[560px] max-w-[94vw] flex-col overflow-hidden rounded-lg border border-border bg-card shadow-2xl"
-        style={drag.style}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Drag handle header */}
-        <div
-          onPointerDown={drag.onPointerDown}
-          className="flex cursor-grab select-none items-center justify-between border-b border-border px-3 py-2.5 active:cursor-grabbing"
-        >
-          <div className="flex items-center gap-1.5">
-            <GripVertical className="h-3.5 w-3.5 text-muted-foreground/60" />
-            <h2 className="text-sm font-semibold text-foreground">Chart Settings</h2>
-          </div>
-          <button onClick={close} className="text-muted-foreground hover:text-foreground">
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-        <div className="flex min-h-0 flex-1">
-          <div className="w-36 shrink-0 border-r border-border p-2">
-            {tabs.map((t) => (
-              <button
-                key={t.id}
-                onClick={() => setTab(t.id)}
-                className={cn(
-                  "flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs transition-colors",
-                  tab === t.id
-                    ? "bg-primary/15 text-primary"
-                    : "text-muted-foreground hover:bg-secondary hover:text-foreground",
-                )}
-              >
-                {t.icon}
-                {t.label}
-              </button>
-            ))}
-          </div>
-          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
-            <TabBody tab={tab} props={{ ...props, onClose: close }} />
-          </div>
-        </div>
-        {/* Footer */}
-        <div className="flex items-center justify-between border-t border-border px-3 py-2">
-          {resetPayload ? (
-            <button
-              onClick={() => updateChartPreferences(resetPayload)}
-              className="flex items-center gap-1.5 text-[11px] text-muted-foreground hover:text-foreground"
-            >
-              <RotateCcw className="h-3 w-3" />
-              Reset to defaults
-            </button>
-          ) : (
-            <span />
-          )}
-          <button
-            onClick={close}
-            className="rounded bg-secondary px-3 py-1 text-xs text-foreground hover:bg-secondary/70"
-          >
-            Ok
-          </button>
-        </div>
-      </div>
     </div>
   );
 }
