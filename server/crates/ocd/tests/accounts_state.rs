@@ -94,8 +94,13 @@ async fn trading_state_lists_accounts_with_balance_and_no_secrets() {
     assert!(unreachable["marginUsed"].is_null());
     assert!(unreachable["freeMargin"].is_null());
 
-    let rendered = Value::String(state_json.to_string()).to_string().to_lowercase();
+    let rendered = Value::String(state_json.to_string())
+        .to_string()
+        .to_lowercase();
     for forbidden in ["secret", "token", "password", "credential"] {
-        assert!(!rendered.contains(forbidden), "state leaked {forbidden}: {state_json}");
+        assert!(
+            !rendered.contains(forbidden),
+            "state leaked {forbidden}: {state_json}"
+        );
     }
 }

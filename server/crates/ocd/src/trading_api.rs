@@ -336,6 +336,11 @@ impl AdapterDesk {
             .cloned()
     }
 
+    /// 74.4: read an already-open adapter without opening a new connection.
+    pub(crate) fn peek(&self, id: &str) -> Option<Arc<StdMutex<AdapterEntry>>> {
+        self.get(id)
+    }
+
     fn put_if_absent(&self, id: &str, entry: AdapterEntry) -> Arc<StdMutex<AdapterEntry>> {
         let mut map = self.inner.lock().expect("adapter desk lock");
         if let Some(existing) = map.get(id) {

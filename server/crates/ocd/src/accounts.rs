@@ -271,6 +271,9 @@ pub struct AccountView {
     pub environment: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub login: Option<String>,
+    /// 74.4: the cTrader broker name learned during the handshake, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub broker: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -316,6 +319,7 @@ impl From<StoredAccount> for AccountView {
             connected: None,
             environment: None,
             login: None,
+            broker: None,
             expires_at: None,
             last_ok: None,
         }
@@ -747,9 +751,101 @@ pub(crate) async fn view_with(
     );
     view.environment = Some(credentials.environment.as_str().to_owned());
     view.login = credentials.login.clone();
+    view.broker = fields
+        .get("broker")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
     view.expires_at = credentials.expires_at;
     view.last_ok = fields.get("last_ok").and_then(Value::as_i64);
     view
+}
+
+/// 74.4: the signed-in user's trading accounts and their broker balances for
+/// `/api/trading/state`. Never a secret, token or password: only metadata and
+/// numeric readings; a disconnected account has null readings, not zeros.
+pub(crate) async fn state_accounts(
+    state: &AppState,
+    user_id: Option<i64>,
+) -> Result<Vec<Value>, ApiError> {
+    let Some(user_id) = user_id else {
+        return Ok(Vec::new());
+    };
+    let rows: Vec<AccountRow> = sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM accounts WHERE user_id = ? ORDER BY created_at, id"
+    ))
+    .bind(user_id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    let labels = crate::net::labels(state).await;
+    let store = BrokerStore::new(state.pool.clone());
+    let conversion_ttl = crate::liveness::conversion_ttl(state).await;
+    let now = state.clock_now();
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let view = view_with(state, stored(row), &labels).await;
+        let mut balance: Option<oc_core::broker::Balance> = None;
+        let mut currency: Option<String> = None;
+        let mut connected = false;
+        let last_update;
+        if view.platform == "paper" {
+            if let Ok(cell) = state.paper().broker(&store, &view.id).await {
+                let mut broker = cell.lock().await;
+                broker.set_freshness_time(now);
+                broker.set_conversion_ttl(conversion_ttl);
+                balance = broker.balance(&view.id);
+                currency = Some(broker.currency().to_owned());
+                connected = balance.is_some();
+            }
+            last_update = sqlx::query_scalar("SELECT updated_at FROM paper_broker WHERE id = ?")
+                .bind(&view.id)
+                .fetch_optional(&state.pool)
+                .await
+                .map_err(ApiError::internal)?
+                .flatten();
+        } else {
+            connected = match view.platform.as_str() {
+                "ctrader" => {
+                    let not_expired = view
+                        .expires_at
+                        .is_none_or(|expires| expires > crate::now_seconds());
+                    view.connected == Some(true) && not_expired
+                }
+                _ => view.has_secret,
+            };
+            last_update = view.last_ok;
+            if let Some(cell) = state.broker_adapters().peek(&view.id) {
+                let entry = cell.lock().expect("adapter lock");
+                balance = entry.adapter.balance(&entry.venue_account);
+                currency = entry
+                    .adapter
+                    .accounts()
+                    .into_iter()
+                    .find(|account| account.id == entry.venue_account)
+                    .or_else(|| entry.adapter.accounts().into_iter().next())
+                    .map(|account| account.currency);
+            }
+        }
+        out.push(json!({
+            "id": view.id,
+            "label": view.label,
+            "platform": view.platform,
+            "broker": view.broker,
+            "mode": view.mode,
+            "login": view.login,
+            "currency": currency,
+            "balance": balance.as_ref().map(|row| row.balance),
+            "equity": balance.as_ref().map(|row| row.equity),
+            "marginUsed": balance.as_ref().map(|row| row.margin_used),
+            "freeMargin": balance.as_ref().map(|row| row.free_margin),
+            "connected": connected,
+            "tradingEnabled": view.trading_enabled,
+            "lastUpdate": last_update,
+        }));
+    }
+    Ok(out)
 }
 
 /// Make `fields` the account's new secret: a fresh row, the row repointed, the
@@ -1685,13 +1781,12 @@ async fn ctrader_test(
             if stored.login.is_none() {
                 stored.login = Some(session.account.trader_login.to_string());
             }
-            store_fields(
-                &state,
-                Some(user_id),
-                &account.id,
-                stored.to_fields(Some(state.clock_now())),
-            )
-            .await?;
+            let mut fields = stored.to_fields(Some(state.clock_now()));
+            let broker_name = session.account.broker_title_short.trim();
+            if !broker_name.is_empty() {
+                fields.insert("broker".to_owned(), json!(broker_name));
+            }
+            store_fields(&state, Some(user_id), &account.id, fields).await?;
             TestResult {
                 ok: true,
                 error: None,

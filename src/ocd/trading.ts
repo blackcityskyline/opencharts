@@ -6,11 +6,29 @@
  * failure carries the server's message, never a credential.
  */
 
+export interface TradingAccountSummary {
+  id: string;
+  label: string;
+  platform: string;
+  broker?: string | null;
+  mode: "demo" | "live" | "prop";
+  login?: string | null;
+  currency?: string | null;
+  balance?: number | null;
+  equity?: number | null;
+  marginUsed?: number | null;
+  freeMargin?: number | null;
+  connected: boolean;
+  tradingEnabled: boolean;
+  lastUpdate?: number | null;
+}
+
 export interface TradingState {
   pinSet: boolean;
   unlocked: boolean;
   killSwitch: boolean;
   idleSecs: number;
+  accounts?: TradingAccountSummary[];
 }
 
 export interface OcdAccount {
@@ -30,6 +48,7 @@ export interface OcdAccount {
   connected?: boolean;
   environment?: string;
   login?: string;
+  broker?: string;
   /** 73.18: the cTrader data source whose credential this account reuses. */
   credentialSource?: string;
   expiresAt?: number;

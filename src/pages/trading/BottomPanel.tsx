@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, lazy, Suspense } from "react";
-import { BookOpen, Clock, FlaskConical, Globe, History, Newspaper, TrendingUp } from "lucide-react";
+import { BookOpen, Clock, FlaskConical, Globe, History, Newspaper, TrendingUp, Wallet } from "lucide-react";
 import { useAuthStore } from "../../services/store.tsx";
 import { useTradingStore } from "../../services/store.tsx";
 import {
@@ -50,6 +50,9 @@ const TradeJournalPanel = lazy(() =>
     default: module.TradeJournalPanel,
   })),
 );
+const AccountsPanel = lazy(() =>
+  import("./AccountsPanel.tsx").then((module) => ({ default: module.AccountsPanel })),
+);
 
 type AccountOption = Pick<Account, "id"> & { label?: string | null };
 
@@ -61,9 +64,25 @@ function getErrorMessage(error: unknown): string {
 export interface BottomPanelProps {
   /** The active symbol, for the calendar's default currency filter. */
   symbol: string;
-  tab: "positions" | "orders" | "history" | "journal" | "lab" | "calendar" | "news";
+  tab:
+    | "positions"
+    | "orders"
+    | "history"
+    | "accounts"
+    | "journal"
+    | "lab"
+    | "calendar"
+    | "news";
   onTabChange: (
-    t: "positions" | "orders" | "history" | "journal" | "lab" | "calendar" | "news",
+    t:
+      | "positions"
+      | "orders"
+      | "history"
+      | "accounts"
+      | "journal"
+      | "lab"
+      | "calendar"
+      | "news",
   ) => void;
   positions: Position[];
   orders: Order[];
@@ -243,6 +262,7 @@ export function BottomPanel({
       count: pendingOrders.length,
     },
     { key: "history", label: "Trade History", icon: History },
+    { key: "accounts", label: "Accounts", icon: Wallet },
     {
       key: "journal",
       label: "Journal",
@@ -254,9 +274,13 @@ export function BottomPanel({
     { key: "news", label: "News", icon: Newspaper },
   ];
   // The calendar and news tabs are sample data; a live broker must not show it.
-  const visibleTabs = isHyperliquidMode()
-    ? tabs.filter((t) => t.key !== "calendar" && t.key !== "news")
-    : tabs.filter((t) => t.key !== "lab" || import.meta.env.VITE_OCD === "1");
+  const hyperliquid = isHyperliquidMode();
+  const isOcd = import.meta.env.VITE_OCD === "1";
+  const visibleTabs = tabs.filter((t) => {
+    if (hyperliquid && (t.key === "calendar" || t.key === "news")) return false;
+    if ((t.key === "lab" || t.key === "accounts") && !isOcd) return false;
+    return true;
+  });
 
   return (
     <div
@@ -343,6 +367,11 @@ export function BottomPanel({
           />
         )}
         {tab === "history" && <TradeHistoryTable accountId={accountId} />}
+        {tab === "accounts" && import.meta.env.VITE_OCD === "1" && (
+          <Suspense fallback={<PanelSkeleton />}>
+            <AccountsPanel />
+          </Suspense>
+        )}
         {tab === "journal" && import.meta.env.VITE_OCD === "1" && (
           <Suspense fallback={<PanelSkeleton />}>
             <OcdJournalPanel />

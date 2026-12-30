@@ -507,6 +507,7 @@ pub async fn state_of(
         "unlocked": unlocked,
         "killSwitch": kill_switch(&state, user_id).await?,
         "idleSecs": state.trading_idle(),
+        "accounts": crate::accounts::state_accounts(&state, user_id).await?,
     })))
 }
 
