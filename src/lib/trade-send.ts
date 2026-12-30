@@ -89,6 +89,9 @@ export interface SendResult {
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
+/** The ticket's protection levels are optional; the chart's staged intent has a stop. */
+export type SendIntent = Omit<OrderIntent, "stop"> & { stop?: number };
+
 /**
  * `POST /api/trading/orders` per leg. The idempotency key is minted once per
  * leg, so a retried request cannot double an order. `client` is the tab that
@@ -98,7 +101,7 @@ export async function sendLegs(
   baseUrl: string,
   client: string,
   symbol: string,
-  intent: OrderIntent,
+  intent: SendIntent,
   legs: SizedLeg[],
   fetchImpl: FetchLike = fetch,
   plan?: TradePlan,
@@ -116,7 +119,7 @@ export async function sendLegs(
         kind: intent.type,
         lots: leg.lots,
         ...(intent.entry != null ? { price: intent.entry } : {}),
-        stop: intent.stop,
+        ...(intent.stop != null ? { stop: intent.stop } : {}),
         ...(intent.take != null ? { take: intent.take } : {}),
         ...(plan ? { plan } : {}),
       };
@@ -177,4 +180,18 @@ export async function sendLegs(
       }
     }),
   );
+}
+
+/** One leg through the same route and idempotency key as every other sender. */
+export async function sendLeg(
+  baseUrl: string,
+  client: string,
+  symbol: string,
+  intent: SendIntent,
+  leg: SizedLeg,
+  fetchImpl: FetchLike = fetch,
+  plan?: TradePlan,
+): Promise<SendResult> {
+  const [result] = await sendLegs(baseUrl, client, symbol, intent, [leg], fetchImpl, plan);
+  return result ?? { account: leg.account, label: leg.label, ok: false, message: "order was not sent" };
 }

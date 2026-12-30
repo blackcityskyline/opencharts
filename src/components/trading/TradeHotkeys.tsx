@@ -20,7 +20,7 @@ import {
   subscribeTradeConfirm,
 } from "../../lib/trade-confirm.ts";
 import { dispatchTrade } from "../../lib/trade-session.ts";
-import { sendLegs, type SizedLeg } from "../../lib/trade-send.ts";
+import { sendLeg, type SizedLeg } from "../../lib/trade-send.ts";
 import { clampRisk, readTradingPrefs, writeTradingPrefs } from "../../lib/trading-prefs.ts";
 import { tradingStore, type TradingPosition, type TradingStore } from "../../lib/trading-store.ts";
 import { toast } from "../../services/toast.ts";
@@ -103,7 +103,7 @@ export function TradeHotkeys({
         stop,
         lots: row.lots,
       };
-      const [result] = await sendLegs("", clientId(), row.symbol, intent, [leg]);
+      const result = await sendLeg("", clientId(), row.symbol, intent, leg);
       if (result?.unprotected) {
         trackUnprotected(result, row.symbol, intent);
         toast.warning(

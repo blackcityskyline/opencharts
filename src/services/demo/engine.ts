@@ -118,7 +118,7 @@ export function getClosedPositionsSummary(): {
 
 function requireSymbol(name: string): Symbol {
   const symbol = getDemoSymbol(name);
-  if (!symbol) throw new EngineError("UNKNOWN_SYMBOL", `Unknown symbol: ${name}`);
+  if (!symbol) throw new EngineError("UNKNOWN_SYMBOL", `paper engine has no ${name}`);
   return symbol;
 }
 

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import {
   Minus,
   Plus,
@@ -9,7 +9,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { useAuthStore } from "../../services/store.tsx";
+import { useAuthStore, useTradingStore } from "../../services/store.tsx";
 import { usePlaceOrder } from "../../services/queries.ts";
 import { readTraderPrefs } from "../../hooks/useTraderPreferences.ts";
 import { Button } from "../../components/ui/button.tsx";
@@ -23,6 +23,10 @@ import { formatCurrency, formatNumber, cn } from "../../lib/utils.ts";
 
 import type { ConfirmOrderState } from "../../terminal/use-terminal.ts";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
+import { tradingStore } from "../../lib/trading-store.ts";
+import { clientId, report } from "../../lib/trade-actions.ts";
+import { sendLeg, type SendIntent, type SizedLeg } from "../../lib/trade-send.ts";
+import { tradingApi, type TradingState } from "../../ocd/trading.ts";
 
 type ConfirmableOrder = NonNullable<ConfirmOrderState>;
 
@@ -83,6 +87,7 @@ function GenericOrderPanel({
   onOrderSuccess,
 }: OrderPanelProps) {
   const isDemo = useAuthStore((s) => s.isDemo);
+  const isReplaying = useTradingStore((s) => s.isReplaying);
   // The banner follows a 2 s debounce; the trade button follows the socket
   // itself, so a blip never paints "Data Feed Disconnected" (28.2).
   const feedDown = useFeedDown();
@@ -103,13 +108,92 @@ function GenericOrderPanel({
   const [stopLoss, setStopLoss] = useState("");
 
   const placeOrder = usePlaceOrder();
+  const trading = useSyncExternalStore(
+    tradingStore.subscribe,
+    tradingStore.getState,
+    tradingStore.getState,
+  );
+  const selectedId = trading.selected[0] ?? null;
+  const selectedAccount = selectedId
+    ? (trading.accounts.find((account) => account.id === selectedId) ?? null)
+    : null;
+  const serverSelected = selectedId != null;
+  const paperAccount = selectedAccount?.platform === "paper";
+  const serverRoute =
+    serverSelected && selectedAccount != null && !paperAccount && !isReplaying;
+  const effectiveAccountId = serverRoute ? selectedId : accountId;
+  const [remoteCheck, setRemoteCheck] = useState<{
+    id: string;
+    state: TradingState | null;
+  } | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (import.meta.env.VITE_OCD !== "1") return;
+    if (tradingStore.getState().accounts.length === 0) void tradingStore.start();
+  }, []);
+
+  useEffect(() => {
+    if (!serverRoute || !selectedId) return;
+    let cancelled = false;
+    const refresh = () => {
+      void tradingApi
+        .state("")
+        .then((next) => {
+          if (!cancelled) setRemoteCheck({ id: selectedId, state: next });
+        })
+        .catch(() => {
+          if (!cancelled) setRemoteCheck({ id: selectedId, state: null });
+        });
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 10_000);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [selectedId, serverRoute]);
+
+  const remoteInfo = remoteCheck && remoteCheck.id === selectedId ? remoteCheck : null;
+  const remote = remoteInfo?.state ?? null;
+
+  let disabledReason: string | null = null;
+  if (serverSelected && !isReplaying) {
+    if (!selectedAccount) disabledReason = "Selected account is not available";
+    else if (selectedAccount.tradingEnabled === false) {
+      disabledReason = `Trading is off for ${selectedAccount.label || selectedAccount.id}`;
+    } else if (serverRoute) {
+      if (remoteInfo && !remote) disabledReason = "Trading status unavailable";
+      else if (!remote) disabledReason = "Checking trading status…";
+      else if (remote.killSwitch === true) disabledReason = "Kill switch is on";
+      else if (remote.pinSet === false) disabledReason = "No trading PIN set";
+      else if (remote.unlocked === false) {
+        disabledReason = "Trading is locked — unlock with your PIN";
+      } else if (selectedAccount.mode === "live") {
+        disabledReason = "Live account stays read-only until 57.7";
+      }
+    }
+  }
+  const isPending = submitting || placeOrder.isPending;
 
   const handleSubmit = () => {
     if (!isFeedConnected) {
       toast.warning("No Data Feed", "Cannot place orders while disconnected from the data feed");
       return;
     }
-    if (!accountId) {
+    if (disabledReason) {
+      toast.warning("Trading Disabled", disabledReason);
+      return;
+    }
+    if (!effectiveAccountId) {
       toast.warning("No Account", "Please select a trading account first");
       return;
     }
@@ -135,8 +219,9 @@ function GenericOrderPanel({
     }
     const effectiveType = orderType;
 
+    const account = effectiveAccountId;
     const input: PlaceOrderInput = {
-      accountId,
+      accountId: account,
       symbol,
       side,
       type: effectiveType as PlaceOrderInput["type"],
@@ -148,8 +233,48 @@ function GenericOrderPanel({
     if (takeProfit) input.takeProfit = parseFloat(takeProfit) || undefined;
     if (stopLoss) input.stopLoss = parseFloat(stopLoss) || undefined;
 
-    const doSubmit = () =>
-      placeOrder.mutateAsync(input, {
+    const submitServer = async () => {
+      setSubmitting(true);
+      setSubmitError(null);
+      try {
+        const entry =
+          orderType === "LIMIT"
+            ? parseFloat(price)
+            : orderType === "STOP"
+              ? parseFloat(stopPrice)
+              : undefined;
+        const intent: SendIntent = {
+          side: side === "BUY" ? "long" : "short",
+          type: effectiveType.toLowerCase() as SendIntent["type"],
+          ...(entry != null ? { entry } : {}),
+          ...(stopLoss ? { stop: parseFloat(stopLoss) } : {}),
+          ...(takeProfit ? { take: parseFloat(takeProfit) } : {}),
+          lots: qty,
+        };
+        const leg: SizedLeg = {
+          account,
+          label: selectedAccount?.label || account,
+          lots: qty,
+          riskAmount: 0,
+          actualRisk: 0,
+          error: null,
+        };
+        const result = await sendLeg("", clientId(), symbol, intent, leg);
+        report([result], symbol, intent);
+        if (!result.ok) {
+          setSubmitError(result.message);
+          throw new Error(result.message);
+        }
+        onOrderSuccess?.();
+        return result;
+      } finally {
+        setSubmitting(false);
+      }
+    };
+
+    const submitLocal = () => {
+      setSubmitError(null);
+      return placeOrder.mutateAsync(input, {
         onSuccess: () => {
           toast.success("Order Sent", `${side} ${qty} ${symbol} (${effectiveType})`);
           onOrderSuccess?.();
@@ -176,6 +301,9 @@ function GenericOrderPanel({
           }
         },
       });
+    };
+
+    const doSubmit = serverRoute ? submitServer : submitLocal;
 
     if (oneClick && orderType === "MARKET") {
       doSubmit().catch(() => {});
@@ -184,7 +312,7 @@ function GenericOrderPanel({
 
     if (onConfirmOrder) {
       onConfirmOrder({
-        accountId,
+        accountId: account,
         symbol,
         side,
         type: effectiveType,
@@ -498,28 +626,40 @@ function GenericOrderPanel({
           </div>
         )}
         {!isDemo && feedDown && <DisconnectedTradingBanner />}
+        {disabledReason && (
+          <p
+            role="status"
+            className="text-xs mt-1 p-1.5 rounded bg-warning/10 text-warning border border-warning/30"
+          >
+            {disabledReason}
+          </p>
+        )}
         <Button
           variant={side === "BUY" ? "buy" : "sell"}
           className="w-full"
           onClick={handleSubmit}
-          loading={placeOrder.isPending}
-          disabled={!accountId || placeOrder.isPending || isDemo || !isFeedConnected}
+          loading={isPending}
+          disabled={
+            !effectiveAccountId || isPending || isDemo || !isFeedConnected || Boolean(disabledReason)
+          }
         >
           {isDemo
             ? "Demo — Trading Disabled"
             : !isFeedConnected
               ? "Disconnected — Trading Disabled"
-              : placeOrder.isPending
+              : isPending
                 ? "Placing…"
                 : `${side === "BUY" ? "Buy" : "Sell"} ${quantity} ${symbol}`}
         </Button>
 
-        {placeOrder.isError && (
+        {(submitError || placeOrder.isError) && (
           <p className="text-destructive text-xs mt-1 p-1.5 bg-destructive/10 rounded">
-            {(placeOrder.error as { message?: string } | null)?.message || "Order failed"}
+            {submitError ||
+              (placeOrder.error as { message?: string } | null)?.message ||
+              "Order failed"}
           </p>
         )}
-        {placeOrder.isSuccess && (
+        {placeOrder.isSuccess && !serverRoute && (
           <p className="text-buy text-xs mt-1 p-1.5 bg-buy/10 rounded">Order placed successfully</p>
         )}
       </div>

@@ -3,6 +3,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { clearUnprotectedFills, getUnprotectedFills } from "@/lib/trade-actions";
 import { tradingStore, type TradingState } from "@/lib/trading-store";
 import { OrderPanel } from "@/pages/trading/OrderPanel";
 import { toast, type ToastPayload } from "@/services/toast";
@@ -60,6 +61,7 @@ function stubFetch(options: {
   pinSet?: boolean;
   unlocked?: boolean;
   killSwitch?: boolean;
+  stateFails?: boolean;
   orderResponse?: { status: number; body: unknown };
 } = {}) {
   const calls: Call[] = [];
@@ -75,6 +77,12 @@ function stubFetch(options: {
       account: new Headers(init.headers).get("x-ocd-account"),
     });
     if (url.endsWith("/api/trading/state")) {
+      if (options.stateFails) {
+        return new Response(JSON.stringify({ error: { message: "unavailable" } }), {
+          status: 503,
+          headers: { "content-type": "application/json" },
+        });
+      }
       return new Response(
         JSON.stringify({
           pinSet: options.pinSet ?? true,
@@ -129,6 +137,7 @@ beforeEach(() => {
   localStorage.clear();
   engine.__resetForTests();
   __resetBus();
+  clearUnprotectedFills();
   engine.mark("BTCUSD", 50_000);
   toasts = [];
   stopToasts = toast.subscribe((entry) => toasts.push(entry));
@@ -189,6 +198,33 @@ describe("OrderPanel account routing", () => {
     expect(calls.some((call) => call.url.endsWith("/api/trading/orders"))).toBe(false);
   });
 
+
+  it("warns and tracks a fill the broker returned without protection", async () => {
+    const user = userEvent.setup();
+    selectAccount(tradingState());
+    stubFetch({
+      orderResponse: {
+        status: 200,
+        body: {
+          order: {
+            warning: "open without protection",
+            position_id: "pos-1",
+            warning_reason: "INVALID_STOP_LOSS",
+          },
+        },
+      },
+    });
+
+    renderOrderPanel({ symbol: "EURUSD" });
+    await user.click(screen.getByRole("button", { name: /Buy .* EURUSD/i }));
+
+    await waitFor(() => expect(getUnprotectedFills()).toHaveLength(1));
+    expect(getUnprotectedFills()[0]?.positionId).toBe("pos-1");
+    expect(
+      toasts.some((entry) => /open without protection/i.test(entry.title)),
+    ).toBe(true);
+  });
+
   it("explains that the paper engine has no symbol outside the demo list", async () => {
     const user = userEvent.setup();
     selectAccount(tradingState({ accounts: [PAPER], selected: ["paper-1"] }));
@@ -237,6 +273,17 @@ describe("OrderPanel disabled reasons", () => {
     renderOrderPanel({ symbol: "EURUSD" });
 
     expect(await screen.findByText(/Kill switch is on/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Buy .* EURUSD/i })).toBeDisabled();
+  });
+
+
+  it("disables the ticket when the trading status cannot be read", async () => {
+    selectAccount(tradingState());
+    stubFetch({ stateFails: true });
+
+    renderOrderPanel({ symbol: "EURUSD" });
+
+    expect(await screen.findByText(/Trading status unavailable/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Buy .* EURUSD/i })).toBeDisabled();
   });
 

@@ -14,7 +14,14 @@ import { useReplayPaperStore } from "../pages/trading/replay-paper.ts";
 import { closePosition, setProtection, type FetchLike } from "./position-actions.ts";
 import { tradingStore } from "./trading-store.ts";
 import { getTradeConfig, getTradeState } from "./trade-session.ts";
-import { sendLegs, sizeLegs, type SendResult, type SizedLeg, type TargetAccount } from "./trade-send.ts";
+import {
+  sendLegs,
+  sizeLegs,
+  type SendIntent,
+  type SendResult,
+  type SizedLeg,
+  type TargetAccount,
+} from "./trade-send.ts";
 import type { OrderIntent } from "./trade-tool.ts";
 import { uid } from "./uid.ts";
 import type { TradePlan } from "./trade-plan.ts";
@@ -116,7 +123,7 @@ function removeUnprotected(account: string, positionId: string): void {
 export function trackUnprotected(
   result: SendResult,
   symbol: string,
-  intent: Pick<OrderIntent, "stop" | "take">,
+  intent: Pick<SendIntent, "stop" | "take">,
 ): void {
   if (!result.unprotected) return;
   const { positionId, reason } = result.unprotected;
@@ -138,7 +145,7 @@ export function trackUnprotected(
   notifyUnprotected();
 }
 
-function report(results: SendResult[], symbol: string, intent: OrderIntent): void {
+export function report(results: SendResult[], symbol: string, intent: SendIntent): void {
   for (const result of results) {
     if (result.ok && result.unprotected) {
       trackUnprotected(result, symbol, intent);
