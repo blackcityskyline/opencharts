@@ -3908,4 +3908,13 @@ author) required on 74.3 (the trading sections carry secrets and the PIN gate).
   account order on a crypto symbol opens a position, a trading-off account has its order button disabled with a reason,
   the Accounts tab shows the accounts and Manage opens Trading accounts, and any `console.error` on the page fails the
   test. Report line: `e2e: N сценариев passed`. — `feat(ui): rename settings labels and gate on the ocd e2e`
+- [ ] **74.7** Reset a forgotten or mistyped PIN and guard against a typo when creating one. Add CLI `ocd reset-pin`
+  (on the server, with access to the database and `OCD_DATA_DIR`): delete the user's `trading_pins` row, clear their
+  `unlock_tokens` and failed-attempt counter, revoke money-right agent tokens (new ones only after a new PIN), and
+  write audit `trading.pin_reset` with source `cli`. The reset does not enable trading: the kill switch, account modes
+  and live read-only rules stay unchanged. In the PIN creation dialog add a second field "Repeat PIN"; Set PIN stays
+  disabled while the values differ and shows "PINs do not match". Component tests (red first, each in its own red
+  commit): a mismatch blocks submission; a match sends one PIN; autofill and manual typing behave the same. Rust test:
+  after reset unlock says "no PIN set", setting a new PIN works, agent tokens are revoked and the audit row exists.
+  Reviewer (not the author) required. — `feat(ocd): reset-pin CLI and repeat PIN confirmation`
 
