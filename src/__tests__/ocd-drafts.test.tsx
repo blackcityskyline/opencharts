@@ -85,13 +85,15 @@ function installServer() {
       });
     }
     if (url.endsWith("/api/trading/unlock")) {
-      if (body.pin !== server.pin) return json({ error: { message: "wrong PIN" } }, 401);
+      if (body.pin !== server.pin) {
+        return json({ error: { code: "wrong_pin", message: "wrong PIN" } }, 403);
+      }
       server.unlocked = true;
       return json({ ok: true, idleSecs: 900 });
     }
     if (url.endsWith("/api/trading/pin")) {
       if (server.pinSet && body.currentPin !== server.pin) {
-        return json({ error: { message: "wrong current PIN" } }, 401);
+        return json({ error: { code: "wrong_pin", message: "wrong PIN" } }, 403);
       }
       server.pin = String(body.pin);
       server.pinSet = true;

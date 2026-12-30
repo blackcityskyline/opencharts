@@ -14,12 +14,9 @@ async fn login(state: &AppState) -> String {
 }
 
 async fn me(state: &AppState, session: &str) -> StatusCode {
-    call(
-        state,
-        request(Method::GET, "/api/me", None, Some(session)),
-    )
-    .await
-    .status()
+    call(state, request(Method::GET, "/api/me", None, Some(session)))
+        .await
+        .status()
 }
 
 #[tokio::test]
@@ -77,6 +74,9 @@ async fn wrong_pin_and_wrong_current_password_are_403_and_keep_the_session() {
     )
     .await;
     assert_eq!(wrong_password.status(), StatusCode::FORBIDDEN);
-    assert_eq!(body(wrong_password).await["error"]["code"], "wrong_password");
+    assert_eq!(
+        body(wrong_password).await["error"]["code"],
+        "wrong_password"
+    );
     assert_eq!(me(&state, &session).await, StatusCode::OK);
 }

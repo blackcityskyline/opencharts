@@ -481,7 +481,9 @@ fn operation(route: &ApiRoute) -> Value {
         );
         responses.insert(
             "403".into(),
-            json!({ "description": "Token lacks the scope in x-ocd-scope" }),
+            json!({
+                "description": "Forbidden: token scope, wrong_pin, wrong_password, or a rule refusal"
+            }),
         );
     }
     if route.body {

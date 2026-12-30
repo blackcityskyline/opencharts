@@ -3876,3 +3876,5 @@ author) required on 74.3 (the trading sections carry secrets and the PIN gate).
   `accounts`. A live account shows a "read-only" badge until 57.7. Tests (red first): rows render from state; an unreachable
   account shows dashes; the numbers use the account currency; no secret, token or login password reaches the response or the DOM;
   the tab is hidden outside the ocd build. — `feat(ui): accounts tab in the bottom bar`
+
+- [ ] **74.5** Manual e2e: sign in, open the trading PIN dialog, enter a wrong PIN → the dialog shows "wrong PIN" and the chart stays; enter the right PIN → "Trading unlocked" (covered in `e2e/ocd.spec.ts` when Playwright is available). — `test(e2e): wrong PIN stays on the chart`

@@ -35,6 +35,11 @@ Errors are JSON:
 { "error": { "code": "scope", "message": "the API token does not carry the required scope" } }
 ```
 
+A wrong supplied secret is a refusal, not a lost session: a wrong PIN or current
+PIN is `403 wrong_pin`, a wrong current password is `403 wrong_password`, and
+too many wrong PINs is `429 too_many_attempts`. `401` stays for an expired or
+missing session or an invalid API token.
+
 `public` means no credential at all. `GET /ws` is public in the table but the
 handler still requires the session cookie (or an `OCD_OPEN_NETS` client IP), and
 closes an expired cookie with code 4401.

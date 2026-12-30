@@ -562,8 +562,8 @@ pub async fn change_password(
         .is_some();
     if !ok {
         return Err(ApiError::new(
-            StatusCode::UNAUTHORIZED,
-            "unauthorized",
+            StatusCode::FORBIDDEN,
+            "wrong_password",
             "wrong current password",
         ));
     }

@@ -43,19 +43,13 @@ async function paintedPixels(page: Page): Promise<number> {
 async function openChartSettings(page: Page) {
   await page.locator("[data-chart-surface]").click({ button: "right", position: { x: 420, y: 260 } });
   await page.getByText("Chart Settings…").click();
-  // The bottom panel also has a Journal tab; scope everything to the dialog.
-  const dialog = page
-    .getByRole("heading", { name: "Chart Settings" })
-    .locator("xpath=ancestor::div[contains(@class,'fixed inset-0')][1]");
+  const dialog = page.getByRole("dialog", { name: "Settings" });
   await expect(dialog).toBeVisible();
   return dialog;
 }
 
 async function closeChartSettings(page: Page): Promise<void> {
-  await page
-    .getByRole("heading", { name: "Chart Settings" })
-    .locator("xpath=ancestor::div[contains(@class,'cursor-grab')]//button")
-    .click();
+  await page.getByRole("dialog", { name: "Settings" }).getByRole("button", { name: "Close" }).click();
 }
 
 test.describe.configure({ mode: "serial" });
@@ -210,4 +204,32 @@ test("a drawing alert fires and arrives on /ws", async ({ page }) => {
     () => (window as unknown as { __alerts: Array<{ symbol: string }> }).__alerts[0],
   );
   expect(alert?.symbol).toBe("EURUSD");
+});
+
+test("a wrong PIN stays on the chart and the right PIN unlocks trading", async ({ page }) => {
+  await login(page);
+  const state = await page.evaluate(async () => {
+    const response = await fetch("/api/trading/state", { credentials: "same-origin" });
+    return (await response.json()) as { pinSet: boolean };
+  });
+  if (!state.pinSet) {
+    const set = await postJson(page, "/api/trading/pin", { pin: "123456" });
+    expect(set.status, set.text).toBe(200);
+  }
+
+  const locked = page.getByRole("button", { name: "Trading locked" });
+  await expect(locked).toBeVisible({ timeout: 30_000 });
+  await locked.click();
+  const dialog = page.getByRole("dialog").last();
+  await expect(dialog).toBeVisible();
+  await dialog.getByLabel("PIN").fill("000000");
+  await dialog.getByRole("button", { name: "Unlock" }).click();
+  await expect(dialog.getByText("wrong PIN")).toBeVisible();
+  await expect(page.locator("[data-chart-surface]")).toBeVisible();
+  await expect(page.locator("#ocd-password")).toHaveCount(0);
+  await expect(dialog).toBeVisible();
+
+  await dialog.getByLabel("PIN").fill("123456");
+  await dialog.getByRole("button", { name: "Unlock" }).click();
+  await expect(page.getByRole("button", { name: "Trading unlocked" })).toBeVisible();
 });

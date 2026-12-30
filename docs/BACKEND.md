@@ -325,7 +325,8 @@ All under `/api`, JSON, cookie session after login. Errors are
   caller's own also clears the cookie; an unknown id is 404).
   `POST /api/account/password {currentPassword, newPassword}` checks the stored
   hash (never the env fallback), wants eight characters or more, and deletes
-  every other session of the user. `POST /api/journal/export` also writes the
+  every other session of the user. A wrong current password is
+  `403 wrong_password`, never a `401` that would look like a lost session. `POST /api/journal/export` also writes the
   user's settings documents as `settings/<ns>.json`; the encrypted secrets live
   in another table and are never in a zip.
 
@@ -1271,6 +1272,10 @@ contract spec means `null`, never a guess.
 - A live or prop account needs the unlock (`locked` comes from the same
   `trading_api::authorize` the owner's order route uses); a paper account does
   not. The terminal catches `locked` and opens the PIN dialog, then retries once.
+A wrong PIN (`POST /api/trading/unlock` or a change with the wrong `currentPin`)
+is `403 wrong_pin`; five wrong attempts in ten minutes is `429
+too_many_attempts`. Only `401` means the session itself is gone, so the UI
+never drops to the login page over a mistyped PIN.
 - The order is audited as the agent's (`trade.place`, `actor: agent:<id>`); the
   confirmation itself is `draft.confirm` with the owner's actor and
   `channel: "terminal"` or `"telegram"`, and a rejection is `draft.reject`.
@@ -1669,7 +1674,8 @@ keeps, `""` the global default, `"direct"` no proxy, else a checked profile
 id. The change is session-only (a bearer token may trade, it may not move an
 account to another exit address). When the account is not simulated — a live
 broker — the request needs `pin`, checked by the same `trading::check_pin` as
-the unlock, with the same failure window; a patch that replaces the credential
+the unlock, with the same failure window; a wrong PIN is `403 wrong_pin`, not a
+lost session; a patch that replaces the credential
 *under an existing route* is gated the same way, because set-while-demo then
 swap-the-pair is the same change in two steps. A refused PIN writes an
 `account.route_denied` audit row and leaves the account untouched. The audit

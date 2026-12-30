@@ -107,9 +107,36 @@ export function sessionExpired(): void {
   }
 }
 
+/** Endpoints where a 401 is a wrong supplied secret, not a lost session. */
+const WRONG_SECRET_PATHS = new Set([
+  "/api/login",
+  "/api/trading/unlock",
+  "/api/trading/pin",
+  "/api/account/password",
+]);
+const WRONG_SECRET_CODES = new Set(["wrong_pin", "wrong_password", "invalid_token"]);
+
+function pathOf(url: string): string | null {
+  try {
+    return new URL(url, window.location.origin).pathname;
+  } catch {
+    return null;
+  }
+}
+
+async function isWrongSecretResponse(response: Response): Promise<boolean> {
+  try {
+    const body = (await response.clone().json()) as { error?: { code?: unknown } } | null;
+    return typeof body?.error?.code === "string" && WRONG_SECRET_CODES.has(body.error.code);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Wraps `window.fetch` so every `/api` 401 reaches the gate. A successful
- * login is not a session loss, so `/api/login` is ignored. Returns the undo.
+ * login and a wrong PIN/password are not session losses, so those endpoints
+ * and wrong-secret error codes are ignored. Returns the undo.
  */
 export function guardUnauthorizedResponses(
   isSessionActive: () => boolean = () => true,
@@ -126,7 +153,13 @@ export function guardUnauthorizedResponses(
             ? args[0]
             : args[0].url,
       );
-      if (url.includes("/api/") && !url.includes("/api/login") && isSessionActive()) {
+      const path = url.includes("/api/") ? pathOf(url) : null;
+      if (
+        path !== null &&
+        !WRONG_SECRET_PATHS.has(path) &&
+        !(await isWrongSecretResponse(response)) &&
+        isSessionActive()
+      ) {
         sessionExpired();
       }
     }

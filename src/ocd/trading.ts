@@ -108,10 +108,15 @@ export interface OcdToken {
 /** A refused request; `code` is the server's, for the paths that branch on it. */
 export class ApiFailure extends Error {
   code: string | undefined;
+  status: number;
+  attemptsLeft?: number;
 
-  constructor(message: string, code?: string) {
+  constructor(message: string, code?: string, status = 0, attemptsLeft?: number) {
     super(message);
+    this.name = "ApiFailure";
     this.code = code;
+    this.status = status;
+    this.attemptsLeft = attemptsLeft;
   }
 }
 
@@ -132,9 +137,24 @@ export async function call<T>(baseUrl: string, path: string, init: RequestInit =
     | null;
   if (!response.ok) {
     if (payload?.error?.code === "session_required") setAuth("network");
+    const error = payload?.error as
+      | {
+          code?: string;
+          message?: string;
+          attemptsLeft?: unknown;
+          attemptsRemaining?: unknown;
+          remainingAttempts?: unknown;
+        }
+      | undefined;
+    const rawAttempts =
+      error?.attemptsLeft ?? error?.attemptsRemaining ?? error?.remainingAttempts;
+    const attemptsLeft =
+      typeof rawAttempts === "number" && Number.isFinite(rawAttempts) ? rawAttempts : undefined;
     throw new ApiFailure(
-      payload?.error?.message ?? `Request failed (${response.status})`,
-      payload?.error?.code,
+      error?.message ?? `Request failed (${response.status})`,
+      error?.code,
+      response.status,
+      attemptsLeft,
     );
   }
   return payload as T;

@@ -76,7 +76,9 @@ function installServer() {
       });
     }
     if (url.endsWith("/api/trading/unlock")) {
-      if (body.pin !== server.pin) return json({ error: { message: "wrong PIN" } }, 401);
+      if (body.pin !== server.pin) {
+        return json({ error: { code: "wrong_pin", message: "wrong PIN" } }, 403);
+      }
       server.unlocked = true;
       return json({ ok: true, idleSecs: 900 });
     }
@@ -107,7 +109,7 @@ function installServer() {
     }
     if (url.endsWith("/api/account/password") && method === "POST") {
       if (body.currentPassword !== "secret") {
-        return json({ error: { message: "wrong current password" } }, 401);
+        return json({ error: { code: "wrong_password", message: "wrong current password" } }, 403);
       }
       if (String(body.newPassword).length < 8) {
         return json({ error: { message: "the password must be at least 8 characters" } }, 400);

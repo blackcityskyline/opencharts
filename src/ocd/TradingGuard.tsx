@@ -22,6 +22,7 @@ import {
   scriptsApi,
   tokensApi,
   tradingApi,
+  ApiFailure,
   type CtraderFields,
   type OcdAccount,
   type OcdToken,
@@ -218,6 +219,21 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : "Request failed";
 }
 
+/** A wrong PIN is a refusal inside the dialog, not a lost session. */
+function pinErrorText(error: unknown): string {
+  const failure = error instanceof ApiFailure ? error : null;
+  if (failure?.status === 429 || failure?.code === "too_many_attempts") {
+    return "too many attempts, retry in ten minutes";
+  }
+  const message = error instanceof Error ? error.message : "Request failed";
+  if (failure?.code === "wrong_pin" || /wrong (?:current )?pin/i.test(message)) {
+    return failure?.attemptsLeft != null
+      ? `wrong PIN, ${failure.attemptsLeft} attempts left`
+      : "wrong PIN";
+  }
+  return messageOf(error);
+}
+
 function PinPrompt({
   baseUrl,
   pinSet,
@@ -233,10 +249,12 @@ function PinPrompt({
 }) {
   const [pin, setPin] = useState("");
   const [busy, setBusy] = useState(false);
+  const [errorText, setErrorText] = useState<string | null>(null);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
+    setErrorText(null);
     try {
       if (pinSet) {
         await tradingApi.unlock(baseUrl, pin);
@@ -248,7 +266,9 @@ function PinPrompt({
       setPin("");
       await onDone();
     } catch (error) {
-      toast.error(pinSet ? "Unlock failed" : "PIN refused", messageOf(error));
+      const text = pinErrorText(error);
+      setErrorText(text);
+      toast.error(pinSet ? "Unlock failed" : "PIN refused", text);
     } finally {
       setBusy(false);
     }
@@ -288,6 +308,11 @@ function PinPrompt({
               {pinSet ? "Unlock" : "Set PIN"}
             </Button>
           </div>
+          {errorText && (
+            <p role="alert" className="text-xs text-destructive">
+              {errorText}
+            </p>
+          )}
         </form>
       )}
     </>
@@ -414,7 +439,7 @@ export function AccountTab({
       await onChanged();
       toast.success(pinSet ? "PIN changed" : "PIN set", "Six or more digits.");
     } catch (failure) {
-      setError(messageOf(failure));
+      setError(pinErrorText(failure));
     } finally {
       setBusy(null);
     }
@@ -1133,7 +1158,7 @@ function RouteEditor({
       setPin("");
       await onSaved();
     } catch (failure) {
-      setError(messageOf(failure));
+      setError(pinErrorText(failure));
     } finally {
       setSaving(false);
     }
@@ -1912,7 +1937,7 @@ export function TokensTab({ baseUrl, unlocked }: { baseUrl: string; unlocked: bo
       setAsking(null);
       await load();
     } catch (error) {
-      toast.error("Agent permission", messageOf(error));
+      toast.error("Agent permission", pinErrorText(error));
     }
   }
 

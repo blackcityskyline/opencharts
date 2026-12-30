@@ -149,11 +149,7 @@ pub(crate) async fn check_pin(
     }
     if !verify(pin, existing).await? {
         auth::record_failure(&state.pin_failures, ip, now, PIN_WINDOW_SECONDS);
-        return Err(ApiError::new(
-            StatusCode::UNAUTHORIZED,
-            "unauthorized",
-            "wrong PIN",
-        ));
+        return Err(forbidden("wrong_pin", "wrong PIN"));
     }
     state
         .pin_failures
@@ -324,11 +320,7 @@ pub async fn unlock(
     }
     if !verify(body.pin, existing).await? {
         auth::record_failure(&state.pin_failures, ip, now, PIN_WINDOW_SECONDS);
-        return Err(ApiError::new(
-            StatusCode::UNAUTHORIZED,
-            "unauthorized",
-            "wrong PIN",
-        ));
+        return Err(forbidden("wrong_pin", "wrong PIN"));
     }
     state
         .pin_failures
