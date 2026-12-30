@@ -9,6 +9,7 @@
 - [ ] `npm run typecheck`
 - [ ] `npm run lint` (CI runs it with `--max-warnings=0`)
 - [ ] `npm run test`
+- [ ] `npm run e2e:ocd`
 - [ ] `npm run build && npm run check:size`
 
 ## Notes for review

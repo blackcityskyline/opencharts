@@ -92,6 +92,10 @@ static site; the server image is only rebuilt when `server/**` changes.
   `GitHub CI on the pushed commit: <conclusion of each workflow from gh run list>`,
   filled after the push. A red run is a finding of the step, not a note, and the
   step is not done until CI is green on the pushed commit.
+- **The ocd browser suite is part of the gate (74.6).** `npm run e2e:ocd` runs
+  inside the TS gate and CI on a built `ocd` with a temporary database and a
+  per-run password from the test environment only. Every report carries the line
+  `e2e: N сценариев passed`. A flaky e2e is a finding with a red test, never rerun.
 - Behaviour is stated as observable outcomes, not implementation wishes.
 - Sized for a flash model: one concern, few files, the test named. When in
   doubt, split before the agent sees it, not after it fails.

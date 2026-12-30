@@ -1696,17 +1696,20 @@ drift from the schema.
 
 ## Browser e2e against the fixture feed
 
-`server/crates/ocd/src/fixture.rs` is a `MarketSource` + `PriceSource` with two
-FX pairs, deterministic bars and a sawtooth tick. It is off unless
-`OCD_FIXTURE_FEED=1`, and when on it replaces the venue list wholesale, so a
-stray registry row cannot open a socket. `playwright.ocd.config.ts` starts
-`ocd` with that flag plus a throwaway data directory and master key, runs the
-Vite dev server with `VITE_OCD=1` and proxies `/api`/`/ws` to it (Host
-preserved: the login guard rejects a mismatched Origin). `e2e/ocd.spec.ts`
-then drives the real terminal: login, chart paint, settings tabs, a source
-with an empty secret on reopen, an indicator across a reload, a paper order
-that reaches the journal, and a drawing alert that arrives on `/ws`.
-`npm run e2e:ocd`; CI builds `ocd` first.
+`server/crates/ocd/src/fixture.rs` is a `MarketSource` + `PriceSource` with
+two FX pairs and BTCUSD, deterministic bars and a sawtooth tick. It is off
+unless `OCD_FIXTURE_FEED=1`, and when on it replaces the venue list wholesale,
+so a stray registry row cannot open a socket. `playwright.ocd.config.ts` starts
+`ocd` with that flag plus a fresh temporary data directory, master key and a
+per-run password supplied only through the test environment. It runs the Vite
+dev server with `VITE_OCD=1` and proxies `/api`/`/ws` to it (Host preserved:
+the login guard rejects a mismatched Origin). `e2e/ocd.spec.ts` then drives
+the real terminal: typed and autofilled login, chart paint, settings tabs and
+the same hub from the top bar or chart menu, a source with an empty secret on
+reopen, an indicator across a reload, paper orders (including BTCUSD), a
+trading-off ticket, the Accounts tab, the journal, and a drawing alert that
+arrives on `/ws`; any `console.error` on the page fails the test.
+`npm run e2e:ocd` builds `ocd` first; the gate and CI run it with no retries.
 
 ## Remote access
 

@@ -29,7 +29,7 @@ cd "$ROOT" || exit 2
 MAX_ATTEMPTS="${MAX_ATTEMPTS:-3}"
 STEP_TIMEOUT="${STEP_TIMEOUT:-40m}"
 RATE_SLEEP="${RATE_SLEEP:-30m}"
-GATE_TS="${GATE_TS:-npm run typecheck && npm run lint && npm test}"
+GATE_TS="${GATE_TS:-npm run typecheck && npm run lint && npm test && npm run e2e:ocd}"
 GATE_RUST="${GATE_RUST:-cd server && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test}"
 BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 LOGDIR="$ROOT/.agent-loop"

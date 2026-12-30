@@ -16,10 +16,11 @@ npm run dev                      # Vite, port 5173
 npm run typecheck                # tsc --noEmit, strict
 npm run lint                     # CI runs this with --max-warnings=0
 npm run test                     # Vitest, all suites
+npm run e2e:ocd                  # Playwright against a built ocd + temp DB
 npm run build && npm run check:size
 ```
 
-The gate is all four, in that order, plus `check:size`. A build that prints
+The gate is all four, in that order, plus `e2e:ocd` and `check:size`. A build that prints
 `[100%]` is not a passing build; read the tail of the output. Bundle budget is
 1250 KB raw / 380 KB gzip and `scripts/check-bundle-size.mjs` enforces it — do not
 raise it without a reason written in the same commit.

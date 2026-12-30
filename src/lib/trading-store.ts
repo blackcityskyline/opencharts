@@ -112,9 +112,9 @@ function accountOf(row: Json): TradingAccount {
     label: text(row.label),
     platform: text(row.platform),
     mode: text(row.mode),
-    groupName: text(row.group_name),
+    groupName: text(row.groupName ?? row.group_name),
     tags: Array.isArray(row.tags) ? row.tags.filter((tag): tag is string => typeof tag === "string") : [],
-    tradingEnabled: row.trading_enabled === true,
+    tradingEnabled: (row.tradingEnabled ?? row.trading_enabled) === true,
   };
 }
 
@@ -433,14 +433,22 @@ export function createTradingStore(baseUrl = ""): TradingStore {
       try {
         const accounts = await loadAccounts();
         set({ accounts, error: null });
-        // Nothing selected yet (first run): the first trading account is the
-        // sensible default, the panel can change it later.
-        if (state.selected.length === 0) {
+        // Keep only selections that still exist; a deleted account's id from
+        // the sync cache must not hide every remaining account.
+        const available = new Set(accounts.map((account) => account.id));
+        let selected = state.selected.filter((id) => available.has(id));
+        // Nothing valid selected: the first trading account that may trade is
+        // the sensible default, the panel can change it later.
+        if (selected.length === 0) {
           const first = accounts.find((account) => account.tradingEnabled) ?? accounts[0];
-          if (first) {
-            safeStorage.setJSON(SELECTION_KEY, [first.id]);
-            set({ selected: [first.id] });
-          }
+          selected = first ? [first.id] : [];
+        }
+        if (
+          selected.length !== state.selected.length ||
+          selected.some((id, index) => id !== state.selected[index])
+        ) {
+          safeStorage.setJSON(SELECTION_KEY, selected);
+          set({ selected });
         }
       } catch (error) {
         set({ error: error instanceof Error ? error.message : String(error) });

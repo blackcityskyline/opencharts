@@ -206,6 +206,18 @@ describe("trading store", () => {
     expect(JSON.parse(localStorage.getItem("oc_trading_selection")!)).toEqual(["acc1"]);
   });
 
+  it("keeps reading snake_case account rows from older servers", async () => {
+    const state = server();
+    state.accounts = [
+      { id: "old", label: "Old", platform: "paper", mode: "demo", group_name: "Legacy", trading_enabled: true },
+    ];
+    await connected(state, ["old"]);
+    expect(store!.getState().accounts[0]).toMatchObject({
+      groupName: "Legacy",
+      tradingEnabled: true,
+    });
+  });
+
   it("keeps one, a group or several accounts and persists the choice", async () => {
     await connected(server(), ["acc1"]);
     expect(store!.getState().selected).toEqual(["acc1"]);

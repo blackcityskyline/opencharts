@@ -170,7 +170,7 @@ function Guard({
       <button
         type="button"
         aria-label="Trading settings"
-        title="Accounts and API tokens"
+        title="Access and trading accounts"
         onClick={() => {
           const event = new CustomEvent(OPEN_CHART_SETTINGS, {
             detail: "accounts",

@@ -1,7 +1,7 @@
 //! A deterministic market feed for the browser end-to-end run (docs/ROADMAP.md
 //! → 54.2). It exists so CI can drive the real terminal against a real `ocd`
-//! with no network: fixed bars, a sawtooth tick stream around 1.1000 and two
-//! symbols. Off unless `OCD_FIXTURE_FEED=1`, and never on the box — the split
+//! with no network: fixed bars, a sawtooth tick stream and two FX pairs plus
+//! BTCUSD. Off unless `OCD_FIXTURE_FEED=1`, and never on the box — the split
 //! `index.html` check and the `fixture` kind both read the environment.
 
 use chrono::Utc;
@@ -16,7 +16,32 @@ use crate::{
 const INSTRUMENTS: &[(&str, &str, u32, f64)] = &[
     ("EUR_USD", "EUR/USD", 5, 0.000_01),
     ("GBP_USD", "GBP/USD", 5, 0.000_01),
+    // A crypto pair for the browser paper ticket: the bundled paper engine
+    // knows BTCUSD, and the fixture feed gives it a quote to fill against.
+    ("BTC_USD", "BTC/USD", 2, 0.01),
 ];
+
+fn is_crypto(instrument: &str) -> bool {
+    instrument.starts_with("BTC")
+}
+
+fn base_of(instrument: &str) -> f64 {
+    if instrument.starts_with("GBP") {
+        1.270_0
+    } else if is_crypto(instrument) {
+        50_000.0
+    } else {
+        1.100_0
+    }
+}
+
+fn tick_of(instrument: &str) -> f64 {
+    if is_crypto(instrument) {
+        0.01
+    } else {
+        0.000_01
+    }
+}
 
 /// Read at call time, so a test can stub it and the box can never list it by
 /// accident.
@@ -42,12 +67,16 @@ fn instruments() -> Vec<Instrument> {
 /// One bar's close, deterministic in the bar's own index: a slow wave worth a
 /// few pips, so a chart has shape and a horizontal alert can be crossed.
 fn close_at(instrument: &str, bar: i64) -> f64 {
-    let base = if instrument.starts_with("GBP") {
-        1.270_0
+    let amplitude = if is_crypto(instrument) { 25.0 } else { 0.002_0 };
+    base_of(instrument) + amplitude * (bar as f64 / 7.0).sin()
+}
+
+fn wick_of(instrument: &str) -> f64 {
+    if is_crypto(instrument) {
+        2.0
     } else {
-        1.100_0
-    };
-    base + 0.002_0 * (bar as f64 / 7.0).sin()
+        0.000_2
+    }
 }
 
 fn seconds(granularity: &str) -> i64 {
@@ -98,11 +127,12 @@ fn bars(request: &CandleRequest) -> Vec<Candle> {
     for bar in (first..=to).step_by(step as usize) {
         let close = close_at(&request.instrument, bar / step);
         let open = previous;
+        let wick = wick_of(&request.instrument);
         out.push(Candle {
             time: bar,
             open,
-            high: open.max(close) + 0.000_2,
-            low: open.min(close) - 0.000_2,
+            high: open.max(close) + wick,
+            low: open.min(close) - wick,
             close,
             volume: 1,
         });
@@ -138,29 +168,61 @@ impl MarketSource for FixtureSource {
     fn symbols(&self, instruments: &[Instrument]) -> Vec<Symbol> {
         instruments
             .iter()
-            .map(|instrument| Symbol {
-                id: from_instrument(&instrument.name),
-                name: instrument.name.clone(),
-                display_name: Some(instrument.display_name.clone()),
-                category: "FOREX".to_owned(),
-                contract_size: 100_000.0,
-                tick_size: 0.000_01,
-                tick_value: 0.1,
-                margin_percent: 2.0,
-                max_leverage: 50.0,
-                commission: 0.0,
-                swap_long: 0.0,
-                swap_short: 0.0,
-                trading_hours_start: None,
-                trading_hours_end: None,
-                is_active: true,
-                source: "oanda".to_owned(),
-                market: "fx".to_owned(),
-                rollover_anchor: oc_core::stepper::Anchor::CalendarDay,
-                lot_step: 0.0,
-                min_lot: 0.0,
-                max_lot: 0.0,
-                min_stop: 0.0,
+            .map(|instrument| {
+                // The terminal's id is the underscore-free form (`EURUSD`),
+                // matching OANDA's real `oanda::symbol` and the paper engine.
+                let name = from_instrument(&instrument.name);
+                let category = if is_crypto(&instrument.name) {
+                    "CRYPTO"
+                } else {
+                    "FOREX"
+                };
+                let tick_size = tick_of(&instrument.name);
+                Symbol {
+                    id: name.clone(),
+                    name,
+                    display_name: Some(instrument.display_name.clone()),
+                    category: category.to_owned(),
+                    contract_size: if is_crypto(&instrument.name) {
+                        1.0
+                    } else {
+                        100_000.0
+                    },
+                    tick_size,
+                    tick_value: if is_crypto(&instrument.name) {
+                        tick_size
+                    } else {
+                        0.1
+                    },
+                    margin_percent: if is_crypto(&instrument.name) {
+                        1.0
+                    } else {
+                        2.0
+                    },
+                    max_leverage: if is_crypto(&instrument.name) {
+                        100.0
+                    } else {
+                        50.0
+                    },
+                    commission: 0.0,
+                    swap_long: 0.0,
+                    swap_short: 0.0,
+                    trading_hours_start: None,
+                    trading_hours_end: None,
+                    is_active: true,
+                    source: "oanda".to_owned(),
+                    market: if is_crypto(&instrument.name) {
+                        "spot"
+                    } else {
+                        "fx"
+                    }
+                    .to_owned(),
+                    rollover_anchor: oc_core::stepper::Anchor::for_symbol(category, Some("oanda")),
+                    lot_step: 0.0,
+                    min_lot: 0.0,
+                    max_lot: 0.0,
+                    min_stop: 0.0,
+                }
             })
             .collect()
     }
@@ -197,17 +259,11 @@ impl PriceSource for FixtureSource {
                     let pips = (step % 12 - 6) as f64;
                     let now = Utc::now().timestamp();
                     for instrument in &instruments {
-                        let base = if instrument.starts_with("GBP") {
-                            1.270_0
-                        } else {
-                            1.100_0
-                        };
-                        let mid = base + pips * 0.000_1;
-                        let line = format!(
-                            "{instrument} {:.5} {:.5} {now}",
-                            mid - 0.000_1,
-                            mid + 0.000_1
-                        );
+                        let step_price = if is_crypto(instrument) { 1.0 } else { 0.000_1 };
+                        let half = if is_crypto(instrument) { 0.5 } else { 0.000_1 };
+                        let mid = base_of(instrument) + pips * step_price;
+                        let line =
+                            format!("{instrument} {:.5} {:.5} {now}", mid - half, mid + half);
                         if sender.send(Ok(line)).await.is_err() {
                             return;
                         }

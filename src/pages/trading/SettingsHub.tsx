@@ -73,8 +73,8 @@ const SECTION_LABELS: Record<SettingsSection, string> = {
   sources: "Sources",
   journal: "Journal",
   strategy: "Strategy",
-  account: "Account",
-  accounts: "Accounts",
+  account: "Profile and security",
+  accounts: "Trading accounts",
   tokens: "Tokens",
   drafts: "Drafts",
   scripts: "Scripts",
@@ -104,7 +104,7 @@ const GROUPS: Array<{ title: string; sections: SettingsSection[] }> = [
   { title: "Chart", sections: ["appearance", "colors", "trading", "events", "calendar", "challenge"] },
   { title: "Data", sections: ["data", "sources"] },
   { title: "Journal and strategy", sections: ["journal", "strategy"] },
-  { title: "Account", sections: ["account", "accounts", "tokens", "drafts", "scripts"] },
+  { title: "Access", sections: ["account", "accounts", "tokens", "drafts", "scripts"] },
 ];
 
 const ACCOUNT_SECTIONS: SettingsSection[] = ["account", "accounts", "tokens", "drafts", "scripts"];

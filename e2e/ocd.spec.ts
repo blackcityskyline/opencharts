@@ -1,24 +1,78 @@
 import { expect, test, type Page } from "@playwright/test";
 
 /**
- * 54.2 — the real terminal against a real `ocd`.
+ * 54.2 / 74.6 — the real terminal against a real `ocd`.
  *
  * The server runs with `OCD_FIXTURE_FEED=1` (fixed bars, a sawtooth tick and
- * two FX pairs), so nothing here touches a venue. Every case builds on the one
- * before; `playwright.ocd.config.ts` runs them in one worker, in order.
+ * FX/crypto pairs), so nothing here touches a venue. Every case builds on the
+ * one before; `playwright.ocd.config.ts` runs them in one worker, in order.
+ * `npm run e2e:ocd` builds the binary and supplies a fresh temporary database
+ * plus a random password through `OCD_E2E_PASSWORD`.
  */
 
-const PASSWORD = "e2e-password";
-// A retry is a new run against the same data directory: unique labels keep the
-// rows from the failed attempt out of the selectors.
+const PASSWORD = process.env.OCD_E2E_PASSWORD;
+if (!PASSWORD) throw new Error("OCD_E2E_PASSWORD is not set; run npm run e2e:ocd");
+// Unique labels keep rows from earlier runs out of the selectors.
 const RUN = Date.now().toString(36);
 const SOURCE_LABEL = `E2E OANDA ${RUN}`;
-const PAPER_LABEL = `E2E paper ${RUN}`;
+
+/**
+ * Any JavaScript `console.error` on the page fails the test. Network 4xx logs
+ * Chrome emits itself are not `console.error` calls; wrapping the function
+ * keeps the signal on application errors only.
+ */
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => {
+    const key = "ocd_e2e_console_errors";
+    const store = window as unknown as { __consoleErrors?: string[] };
+    let previous: unknown = [];
+    try {
+      previous = JSON.parse(sessionStorage.getItem(key) ?? "[]");
+    } catch {
+      previous = [];
+    }
+    store.__consoleErrors = Array.isArray(previous) ? (previous as string[]) : [];
+    const original = console.error.bind(console);
+    console.error = (...args: unknown[]) => {
+      store.__consoleErrors!.push(
+        args
+          .map((arg) => {
+            if (typeof arg === "string") return arg;
+            if (arg instanceof Error) return arg.message;
+            try {
+              return JSON.stringify(arg);
+            } catch {
+              return String(arg);
+            }
+          })
+          .join(" "),
+      );
+      try {
+        sessionStorage.setItem(key, JSON.stringify(store.__consoleErrors));
+      } catch {
+        /* storage unavailable; this document's list still holds the error */
+      }
+      original(...args);
+    };
+  });
+});
+
+test.afterEach(async ({ page }) => {
+  const errors = await page.evaluate(
+    () => (window as unknown as { __consoleErrors?: string[] }).__consoleErrors ?? [],
+  );
+  expect(errors, "console.error on the page").toEqual([]);
+});
 
 async function login(page: Page): Promise<void> {
   await page.goto("/");
+  await page.waitForFunction(
+    () => Boolean(document.querySelector("#ocd-password") || document.querySelector("[data-chart-surface]")),
+    undefined,
+    { timeout: 60_000 },
+  );
   const password = page.locator("#ocd-password");
-  if (await password.count()) {
+  if (await password.isVisible().catch(() => false)) {
     await password.fill(PASSWORD);
     await page.getByRole("button", { name: "Log in" }).click();
   }
@@ -63,6 +117,45 @@ test("logs in and draws candles from the fixture feed", async ({ page }) => {
   for (const tab of ["Data", "Sources", "Journal"]) {
     await expect(settings.getByRole("button", { name: tab, exact: true })).toBeVisible();
   }
+});
+
+test("manual password login and autofill both sign in", async ({ page }) => {
+  await page.goto("/");
+  const password = page.locator("#ocd-password");
+  await expect(password).toBeVisible({ timeout: 60_000 });
+  await password.fill(PASSWORD);
+  await page.getByRole("button", { name: "Log in" }).click();
+  await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 60_000 });
+
+  // Sign out and simulate a password manager filling the DOM value without a
+  // React input event: the submit path must read the form, not stale state.
+  await page.evaluate(() =>
+    fetch("/api/logout", { method: "POST", credentials: "same-origin" }),
+  );
+  await page.reload();
+  const autofilled = page.locator("#ocd-password");
+  await expect(autofilled).toBeVisible({ timeout: 60_000 });
+  await autofilled.evaluate((element, value) => {
+    (element as HTMLInputElement).value = value;
+  }, PASSWORD);
+  await page.getByRole("button", { name: "Log in" }).click();
+  await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 60_000 });
+});
+
+test("top-bar settings and chart right-click open the same window", async ({ page }) => {
+  await login(page);
+  await page.getByRole("button", { name: "Trading settings" }).click();
+  const dialog = page.getByRole("dialog", { name: "Settings" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("heading", { name: "Trading accounts" })).toBeVisible();
+  await expect(dialog.getByText("Access", { exact: true })).toBeVisible();
+  await closeChartSettings(page);
+  await expect(dialog).toHaveCount(0);
+
+  const chartSettings = await openChartSettings(page);
+  await expect(chartSettings.getByRole("heading", { name: "Appearance" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Settings" })).toHaveCount(1);
+  await closeChartSettings(page);
 });
 
 test("adds a source and never shows its secret again", async ({ page }) => {
@@ -121,6 +214,90 @@ async function postJson(
   );
 }
 
+async function clearAccounts(page: Page): Promise<void> {
+  const rows = await page.evaluate(async () => {
+    const response = await fetch("/api/accounts", { credentials: "same-origin" });
+    return (await response.json()) as Array<{ id: string }>;
+  });
+  for (const row of rows) {
+    const status = await page.evaluate(async (id) => {
+      const response = await fetch(`/api/accounts/${id}`, {
+        method: "DELETE",
+        credentials: "same-origin",
+      });
+      return response.status;
+    }, row.id);
+    expect(status, `deleting account ${row.id}`).toBe(200);
+  }
+}
+
+test("a paper account order on BTCUSD opens a position", async ({ page }) => {
+  await login(page);
+  await clearAccounts(page);
+  const label = `E2E crypto paper ${RUN}`;
+  const created = await postJson(page, "/api/accounts", {
+    label,
+    platform: "paper",
+    mode: "demo",
+    startingBalance: 10_000,
+  });
+  expect(created.status, created.text).toBe(200);
+  await page.reload();
+  await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 60_000 });
+
+  // Pick the demo engine's crypto symbol through the real symbol search.
+  await page.getByRole("button", { name: /^BTCUSD$/ }).click();
+  const search = page.getByPlaceholder("Search symbols...");
+  await expect(search).toBeVisible();
+  await search.fill("BTCUSD");
+  const picker = page.getByRole("dialog", { name: "Symbol search" });
+  await picker.getByRole("button", { name: /^BTCUSD\b/ }).click();
+  await expect(search).toHaveCount(0);
+
+  const buy = page.getByRole("button", { name: /^Buy .* BTCUSD$/i });
+  await expect(buy).toBeEnabled({ timeout: 30_000 });
+  await buy.click();
+  await page.getByRole("button", { name: "Confirm BUY", exact: true }).click();
+
+  const bottom = page.getByTestId("bottom-panel");
+  await expect(bottom.getByText("BTCUSD")).toBeVisible({ timeout: 30_000 });
+});
+
+test("a trading-off account disables the order button with a reason", async ({ page }) => {
+  await login(page);
+  await clearAccounts(page);
+  const label = `E2E off ${RUN}`;
+  const created = await postJson(page, "/api/accounts", {
+    label,
+    platform: "ctrader",
+    mode: "demo",
+  });
+  expect(created.status, created.text).toBe(200);
+  await page.reload();
+  await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 60_000 });
+
+  await expect(page.getByText(`Trading is off for ${label}`)).toBeVisible({ timeout: 30_000 });
+  await expect(
+    page.getByTestId("order-form").getByRole("button", { name: /^Buy .* BTCUSD$/i }),
+  ).toBeDisabled();
+});
+
+test("the Accounts tab shows accounts and Manage opens Trading accounts", async ({ page }) => {
+  await login(page);
+  const label = `E2E off ${RUN}`;
+  await page.getByRole("button", { name: "Accounts", exact: true }).click();
+  const row = page.locator("[data-account-row]").filter({ hasText: label });
+  await expect(row).toBeVisible({ timeout: 30_000 });
+  await expect(row).toContainText("ctrader");
+  await expect(row).toContainText("not connected");
+  await row.getByRole("button", { name: "Manage" }).click();
+
+  const dialog = page.getByRole("dialog", { name: "Settings" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("heading", { name: "Trading accounts" })).toBeVisible();
+  await closeChartSettings(page);
+});
+
 test("a paper order lands in the journal", async ({ page }) => {
   await login(page);
 
@@ -128,7 +305,7 @@ test("a paper order lands in the journal", async ({ page }) => {
   // the server-side account and order are driven through the same endpoints
   // the terminal's server panels read. Same origin, same session cookie.
   const created = await postJson(page, "/api/accounts", {
-    label: PAPER_LABEL,
+    label: `E2E paper ${RUN}`,
     platform: "paper",
     mode: "demo",
     startingBalance: 10_000,
@@ -153,6 +330,9 @@ test("a paper order lands in the journal", async ({ page }) => {
   await page.reload();
   await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 60_000 });
   await page.getByRole("button", { name: /^Journal/ }).click();
+  // 73.15 keeps paper fills out of the all-accounts default view; an explicit
+  // account filter asks for them.
+  await page.getByLabel("Account").selectOption(account.id);
   await expect(page.locator("table").getByText("EURUSD").first()).toBeVisible({ timeout: 30_000 });
 });
 
@@ -215,6 +395,9 @@ test("a wrong PIN stays on the chart and the right PIN unlocks trading", async (
   if (!state.pinSet) {
     const set = await postJson(page, "/api/trading/pin", { pin: "123456" });
     expect(set.status, set.text).toBe(200);
+    // Reload so the toolbar reads the new pinSet state before opening the dialog.
+    await page.reload();
+    await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 60_000 });
   }
 
   const locked = page.getByRole("button", { name: "Trading locked" });

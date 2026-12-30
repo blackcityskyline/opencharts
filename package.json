@@ -90,7 +90,7 @@
     "coverage": "vitest run --coverage",
     "test:watch": "vitest",
     "e2e:hl": "playwright test",
-    "e2e:ocd": "playwright test --config playwright.ocd.config.ts",
+    "e2e:ocd": "cargo build --manifest-path server/Cargo.toml -p ocd && playwright test --config playwright.ocd.config.ts",
     "prepublishOnly": "npm run typecheck && npm run lint -- --max-warnings=0 && npm run test && npm run build:lib && npm run check:package"
   },
   "peerDependencies": {

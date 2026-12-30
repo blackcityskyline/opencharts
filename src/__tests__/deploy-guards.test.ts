@@ -503,8 +503,9 @@ describe("settings labels and ocd e2e gate (74.6)", () => {
       "utf8",
     );
     const spec = readFileSync(join(runtime.process.cwd(), "e2e", "ocd.spec.ts"), "utf8");
-    expect(config).not.toContain("e2e-password");
-    expect(spec).not.toContain("e2e-password");
+    const retiredLiteral = ["e2e", "password"].join("-");
+    expect(config).not.toContain(retiredLiteral);
+    expect(spec).not.toContain(retiredLiteral);
     expect(config).toContain("mkdtempSync");
     expect(config).toContain("OCD_E2E_PASSWORD");
     expect(spec).toContain("process.env.OCD_E2E_PASSWORD");

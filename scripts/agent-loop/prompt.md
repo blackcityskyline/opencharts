@@ -17,7 +17,7 @@ Lines starting with `> hint:` under the step come from the planner. Follow them.
   runner checks your work, commits it and ticks the step.
 - Run the gate yourself before you finish and fix what it reports:
   - TS (when you touched `src/`, `examples/`, `e2e/` or config):
-    `npm run typecheck && npm run lint && npm test`
+    `npm run typecheck && npm run lint && npm test && npm run e2e:ocd`
   - Rust (when you touched `server/`):
     `cd server && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`
 - Never weaken, delete or skip an existing test or assertion to get green.
