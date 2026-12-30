@@ -77,4 +77,17 @@ describe("PIN creation confirmation (74.7)", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(server.pinCalls).toEqual([]);
   });
+
+  it("sends exactly one matching PIN", async () => {
+    const server = installServer();
+    const { user, dialog } = await openCreatePin();
+    await user.type(within(dialog).getByLabelText("PIN"), "123456");
+    await user.type(within(dialog).getByLabelText("Repeat PIN"), "123456");
+
+    expect(within(dialog).queryByText("PINs do not match")).toBeNull();
+    const button = within(dialog).getByRole("button", { name: "Set PIN" });
+    expect(button).toBeEnabled();
+    await user.click(button);
+    await waitFor(() => expect(server.pinCalls).toEqual(["123456"]));
+  });
 });
