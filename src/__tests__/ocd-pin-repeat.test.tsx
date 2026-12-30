@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TradingGuard } from "@/ocd/TradingGuard";
@@ -90,4 +90,25 @@ describe("PIN creation confirmation (74.7)", () => {
     await user.click(button);
     await waitFor(() => expect(server.pinCalls).toEqual(["123456"]));
   });
+
+  it("treats autofill and manual typing the same", async () => {
+    const manual = installServer();
+    const first = await openCreatePin();
+    await first.user.type(within(first.dialog).getByLabelText("PIN"), "123456");
+    await first.user.type(within(first.dialog).getByLabelText("Repeat PIN"), "123456");
+    await first.user.click(within(first.dialog).getByRole("button", { name: "Set PIN" }));
+    await waitFor(() => expect(manual.pinCalls).toEqual(["123456"]));
+    cleanup();
+
+    const autofilled = installServer();
+    const second = await openCreatePin();
+    const pin = within(second.dialog).getByLabelText("PIN") as HTMLInputElement;
+    const repeat = within(second.dialog).getByLabelText("Repeat PIN") as HTMLInputElement;
+    pin.value = "123456";
+    repeat.value = "123456";
+    await second.user.click(within(second.dialog).getByRole("button", { name: "Set PIN" }));
+    await waitFor(() => expect(autofilled.pinCalls).toEqual(["123456"]));
+    expect(autofilled.pinCalls).toEqual(manual.pinCalls);
+  });
 });
+
