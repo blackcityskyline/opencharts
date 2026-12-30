@@ -73,7 +73,11 @@ async fn reset_pin_command() -> Result<(), Box<dyn std::error::Error>> {
         .ok()
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "/data/ocd.sqlite".to_owned());
-    let pools = db::open(std::path::Path::new(&db)).await?;
+    let path = std::path::Path::new(&db);
+    if !path.exists() {
+        return Err(format!("database `{db}` does not exist").into());
+    }
+    let pools = db::open(path).await?;
     let user_id = ocd::users::owner_id_by_name(&pools.write, &name)
         .await?
         .ok_or_else(|| format!("no enabled user `{name}`"))?;

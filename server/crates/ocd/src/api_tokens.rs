@@ -538,6 +538,24 @@ pub async fn create(
     })))
 }
 
+/// Delete the rows a revoked token leaves behind. Shared by the HTTP revoke
+/// route and `ocd reset-pin` (74.7); the caller removes the token row and, in
+/// the server process, revokes its live MCP resources.
+pub(crate) async fn revoke_cleanup(pool: &SqlitePool, id: &str) -> Result<(), sqlx::Error> {
+    for statement in [
+        "DELETE FROM agent_modes WHERE token_id = ?",
+        "DELETE FROM order_drafts WHERE token_id = ?",
+        "DELETE FROM agent_acceptances WHERE token_id = ?",
+    ] {
+        sqlx::query(statement).bind(id).execute(pool).await?;
+    }
+    sqlx::query("DELETE FROM script_apply_requests WHERE requested_by = ?")
+        .bind(crate::agents::actor(id))
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 /// `DELETE /api/api-tokens/{id}`: revocation. The row is removed, so any later
 /// use is an unknown token.
 pub async fn revoke(
@@ -565,20 +583,7 @@ pub async fn revoke(
     // drafts cannot be confirmed later by the owner either — the agent that
     // proposed them is gone.
     state.resources.revoke(&id);
-    for statement in [
-        "DELETE FROM agent_modes WHERE token_id = ?",
-        "DELETE FROM order_drafts WHERE token_id = ?",
-        "DELETE FROM agent_acceptances WHERE token_id = ?",
-    ] {
-        sqlx::query(statement)
-            .bind(&id)
-            .execute(&state.pool)
-            .await
-            .map_err(ApiError::internal)?;
-    }
-    sqlx::query("DELETE FROM script_apply_requests WHERE requested_by = ?")
-        .bind(crate::agents::actor(&id))
-        .execute(&state.pool)
+    revoke_cleanup(&state.pool, &id)
         .await
         .map_err(ApiError::internal)?;
     if let Err(error) = audit::record_for(

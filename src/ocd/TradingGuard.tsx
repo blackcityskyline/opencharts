@@ -253,7 +253,8 @@ function PinPrompt({
   const [errorText, setErrorText] = useState<string | null>(null);
   const pinInput = useRef<HTMLInputElement>(null);
   const repeatInput = useRef<HTMLInputElement>(null);
-  const mismatch = !pinSet && repeatPin.length > 0 && pin !== repeatPin;
+  const mismatch =
+    !pinSet && (pin.length > 0 || repeatPin.length > 0) && pin !== repeatPin;
   const shownError = mismatch ? "PINs do not match" : errorText;
 
   async function submit(event: FormEvent) {
@@ -344,7 +345,12 @@ function PinPrompt({
             </>
           )}
           <div className="flex justify-end gap-2">
-            <Button type="submit" size="sm" loading={busy} disabled={busy || mismatch}>
+            <Button
+              type="submit"
+              size="sm"
+              loading={busy}
+              disabled={busy || (pinSet ? pin.length < 6 : mismatch)}
+            >
               {pinSet ? "Unlock" : "Set PIN"}
             </Button>
           </div>

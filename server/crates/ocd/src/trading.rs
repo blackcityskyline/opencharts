@@ -128,13 +128,18 @@ async fn pin_hash(state: &AppState, user_id: Option<i64>) -> Result<Option<Strin
         .map_err(ApiError::internal)
 }
 
-fn pin_failure_key(ip: std::net::IpAddr) -> String {
-    format!("pin_failures:{ip}")
+fn pin_failure_key(user_id: i64, ip: std::net::IpAddr) -> String {
+    format!("pin_failures:{user_id}:{ip}")
 }
 
-async fn pin_locked(state: &AppState, ip: std::net::IpAddr, now: i64) -> Result<bool, ApiError> {
+async fn pin_locked(
+    state: &AppState,
+    user_id: i64,
+    ip: std::net::IpAddr,
+    now: i64,
+) -> Result<bool, ApiError> {
     let row: Option<(String,)> = sqlx::query_as("SELECT value FROM meta WHERE key = ?")
-        .bind(pin_failure_key(ip))
+        .bind(pin_failure_key(user_id, ip))
         .fetch_optional(&state.pool)
         .await
         .map_err(ApiError::internal)?;
@@ -151,13 +156,15 @@ async fn pin_locked(state: &AppState, ip: std::net::IpAddr, now: i64) -> Result<
 
 async fn record_pin_failure(
     state: &AppState,
+    user_id: i64,
     ip: std::net::IpAddr,
     now: i64,
 ) -> Result<(), ApiError> {
-    let key = pin_failure_key(ip);
+    let key = pin_failure_key(user_id, ip);
+    let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
     let previous: Option<(String,)> = sqlx::query_as("SELECT value FROM meta WHERE key = ?")
         .bind(&key)
-        .fetch_optional(&state.pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(ApiError::internal)?;
     let (started, count) = previous
@@ -173,15 +180,20 @@ async fn record_pin_failure(
     )
     .bind(&key)
     .bind(format!("{started}:{}", count + 1))
-    .execute(&state.pool)
+    .execute(&mut *tx)
     .await
     .map_err(ApiError::internal)?;
+    tx.commit().await.map_err(ApiError::internal)?;
     Ok(())
 }
 
-async fn clear_pin_failure(state: &AppState, ip: std::net::IpAddr) -> Result<(), ApiError> {
+async fn clear_pin_failure(
+    state: &AppState,
+    user_id: i64,
+    ip: std::net::IpAddr,
+) -> Result<(), ApiError> {
     sqlx::query("DELETE FROM meta WHERE key = ?")
-        .bind(pin_failure_key(ip))
+        .bind(pin_failure_key(user_id, ip))
         .execute(&state.pool)
         .await
         .map_err(ApiError::internal)?;
@@ -200,7 +212,7 @@ pub(crate) async fn check_pin(
         return Err(bad("no PIN is set yet"));
     };
     let now = now_seconds();
-    if pin_locked(state, ip, now).await? {
+    if pin_locked(state, user_id, ip, now).await? {
         return Err(ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             "too_many_attempts",
@@ -208,10 +220,10 @@ pub(crate) async fn check_pin(
         ));
     }
     if !verify(pin, existing).await? {
-        record_pin_failure(state, ip, now).await?;
+        record_pin_failure(state, user_id, ip, now).await?;
         return Err(forbidden("wrong_pin", "wrong PIN"));
     }
-    clear_pin_failure(state, ip).await?;
+    clear_pin_failure(state, user_id, ip).await?;
     Ok(())
 }
 
@@ -227,7 +239,8 @@ pub async fn reset_pin(pool: &sqlx::SqlitePool, user_id: i64) -> Result<usize, s
         .bind(user_id)
         .execute(pool)
         .await?;
-    sqlx::query("DELETE FROM meta WHERE key LIKE 'pin_failures:%'")
+    sqlx::query("DELETE FROM meta WHERE key LIKE ?")
+        .bind(format!("pin_failures:{user_id}:%"))
         .execute(pool)
         .await?;
 
@@ -257,17 +270,7 @@ pub async fn reset_pin(pool: &sqlx::SqlitePool, user_id: i64) -> Result<usize, s
             .bind(user_id)
             .execute(pool)
             .await?;
-        for statement in [
-            "DELETE FROM agent_modes WHERE token_id = ?",
-            "DELETE FROM order_drafts WHERE token_id = ?",
-            "DELETE FROM agent_acceptances WHERE token_id = ?",
-        ] {
-            sqlx::query(statement).bind(&id).execute(pool).await?;
-        }
-        sqlx::query("DELETE FROM script_apply_requests WHERE requested_by = ?")
-            .bind(crate::agents::actor(&id))
-            .execute(pool)
-            .await?;
+        crate::api_tokens::revoke_cleanup(pool, &id).await?;
         revoked += 1;
     }
     audit::record_for(
