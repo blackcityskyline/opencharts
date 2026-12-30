@@ -194,6 +194,18 @@ describe("trading store", () => {
     expect(rows.every((row) => row.confirmed)).toBe(true);
   });
 
+  it("drops a stored selection whose account no longer exists", async () => {
+    const state = server();
+    vi.stubGlobal("fetch", fakeFetch(state));
+    vi.stubGlobal("WebSocket", FakeSocket);
+    localStorage.setItem("oc_trading_selection", JSON.stringify(["deleted-account"]));
+    store = createTradingStore("");
+    await store.start();
+    await settle();
+    expect(store.getState().selected).toEqual(["acc1"]);
+    expect(JSON.parse(localStorage.getItem("oc_trading_selection")!)).toEqual(["acc1"]);
+  });
+
   it("keeps one, a group or several accounts and persists the choice", async () => {
     await connected(server(), ["acc1"]);
     expect(store!.getState().selected).toEqual(["acc1"]);
