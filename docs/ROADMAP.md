@@ -3835,3 +3835,23 @@ and 73.6. Each step greps current `main` first and does only what is missing.
   over the responses of the new routes); deleting a linked source is refused with the account name; a live account still
   cannot reach the wire from the routes. The reviewer (not the author) reads secret handling. Red test first.
   — `feat(ocd): cTrader account uses the data source credential`
+- [ ] **73.20** GitHub CI must be green on `main`, and a deploy must not run on a red commit (planner's review of the
+  deploy of 2026-12-30). CI has failed on every push to `main` since 73.14: `.github/workflows/ci.yml` runs Node 20 (lines
+  30 and 226, and `package.json` `engines` says `>=20`) while `scripts/smoke.sh` needs a global `WebSocket`, which only
+  Node 22 and newer carry (`smoke.sh:110`), so 6 of the 14 tests in `src/__tests__/deploy-guards.test.ts` (the 73.14
+  fake-server tests) fail in the `Test` step and in the coverage job. Nothing noticed because the local gate runs Node 22
+  and the reports quote only the local gate; the `deploy` workflow also ran green on the red commits. Fix: (1) CI and
+  `engines` use Node 22 (both jobs, the cache key follows), and the smoke script prints the Node version it needs before
+  it fails; (2) the gate list of every agent report gains a line "GitHub CI on the pushed commit: <conclusion of each
+  workflow from `gh run list`>", filled after the push, and a red run is a finding of the step, not a note; write this
+  into `docs/PIPELINE.md`; (3) the `deploy` workflow runs only after the `CI` workflow succeeded on the same commit (a
+  `workflow_run` on success or an equivalent needs-check), so a red commit cannot reach the box; a manual deploy of a red
+  commit stays possible only with an explicit input that is logged; (4) the cTrader trading account stores its trader
+  account login in `accounts.tags` as a hidden label (73.18 leftover): a user who edits or clears tags loses the login and
+  the account stops trading silently. Move it to its own nullable column `accounts.login` (one `ALTER TABLE ... ADD
+  COLUMN`, no table rebuild), migrate the existing hidden labels into it once with a logged count, and stop reading tags
+  for it. Tests: a script-level test that the CI workflow file uses Node 22 and that every `deploy-guards` test passes
+  on it; a test of the report-format line in `PIPELINE.md`; the deploy workflow does not trigger on a failed CI run
+  (workflow file test); clearing the tags of a linked cTrader account does not change its login or its trading; the
+  migration moves an existing hidden label into the column and is idempotent. Reviewer (not the author) reads (3) and
+  (4). Red test first. — `fix(ci): node 22, deploy only on green CI, login in its own column`
