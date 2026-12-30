@@ -8,7 +8,9 @@ import { spawn } from "node:child_process";
 // @ts-expect-error node builtins are untyped in the app tsconfig
 import { createHash } from "node:crypto";
 // @ts-expect-error node builtins are untyped in the app tsconfig
-import { readFileSync, readdirSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+// @ts-expect-error node builtins are untyped in the app tsconfig
+import { tmpdir } from "node:os";
 // @ts-expect-error node builtins are untyped in the app tsconfig
 import { createServer } from "node:http";
 // @ts-expect-error node builtins are untyped in the app tsconfig
@@ -401,4 +403,71 @@ describe("smoke script against a fake server (73.14)", () => {
     expect(result.code).toBe(1);
     expect(result.stdout).toMatch(/FAIL\s+tick binance:BTCUSDT: ask 100 < bid 101/);
   }, 20_000);
+});
+
+
+describe("pipeline guards (73.20)", () => {
+  it("CI runs both jobs on Node 22 and package engines require it", () => {
+    const ci = workflows["ci.yml"] as string;
+    const versions = [...ci.matchAll(/node-version:\s*(\d+)/g)].map((m) => m[1]);
+    expect(versions).toEqual(["22", "22"]);
+    expect(ci).not.toMatch(/node-version:\s*20/);
+    const pkg = JSON.parse(
+      readFileSync(join(runtime.process.cwd(), "package.json"), "utf8"),
+    ) as { engines?: { node?: string } };
+    expect(pkg.engines?.node).toMatch(/^>=\s*22/);
+  });
+
+  it("smoke script prints the required Node version before failing on old Node", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "oc-smoke-node-"));
+    const fake = join(dir, "node");
+    writeFileSync(fake, "#!/bin/sh\necho v20.0.0\n");
+    chmodSync(fake, 0o755);
+    const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>(
+      (resolve) => {
+        const child = spawn(
+          "bash",
+          [join(runtime.process.cwd(), "scripts", "smoke.sh"), "http://127.0.0.1:1"],
+          {
+            cwd: runtime.process.cwd(),
+            env: { ...runtime.process.env, PATH: `${dir}:${runtime.process.env.PATH ?? ""}` },
+          },
+        );
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (chunk: any) => {
+          stdout += chunk;
+        });
+        child.stderr.on("data", (chunk: any) => {
+          stderr += chunk;
+        });
+        child.on("close", (code: number | null) => resolve({ code, stdout, stderr }));
+      },
+    );
+    expect(result.code).toBe(2);
+    expect(result.stderr).toMatch(/node 22 or newer is required/i);
+    expect(result.stderr).toContain("v20.0.0");
+  }, 20_000);
+
+  it("PIPELINE.md records the GitHub CI line for every report", () => {
+    const pipeline = readFileSync(
+      join(runtime.process.cwd(), "docs", "PIPELINE.md"),
+      "utf8",
+    );
+    expect(pipeline).toContain("GitHub CI on the pushed commit:");
+    expect(pipeline).toContain("gh run list");
+    expect(pipeline).toMatch(/red run is a finding/i);
+  });
+
+  it("deploy waits for green CI on the same commit and logs a manual red override", () => {
+    const deploy = workflows["deploy.yml"] as string;
+    expect(deploy, "deploy still triggers directly on push").not.toMatch(/^\s{2}push:/m);
+    expect(deploy).toContain("workflow_run:");
+    expect(deploy).toMatch(/workflows:\s*\[\s*["']CI["']\s*\]/);
+    expect(deploy).toMatch(/conclusion\s*==\s*['"]success['"]/);
+    expect(deploy).toContain("workflow_run.head_sha");
+    expect(deploy).toContain("workflow_dispatch:");
+    expect(deploy).toContain("allow_red");
+    expect(deploy).toMatch(/::warning::/);
+  });
 });

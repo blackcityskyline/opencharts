@@ -6961,3 +6961,49 @@ async fn replacing_a_linked_sources_fields_needs_the_pin_when_the_account_has_a_
     let body: Value = serde_json::from_str(&text(response).await).expect("refusal");
     assert_eq!(body["error"]["code"], json!("pin_required"), "{body}");
 }
+
+#[tokio::test]
+async fn clearing_linked_account_tags_keeps_its_login_and_credentials() {
+    let (state, _store) = state().await;
+    let token = login(&state).await;
+    let source = create_linked_source(&state, &token, "demo").await;
+    let (status, created) =
+        create_linked(&state, &token, &source, "demo", "Pepperstone linked").await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["id"].as_str().expect("id").to_owned();
+
+    let login_col: Option<String> = sqlx::query_scalar("SELECT login FROM accounts WHERE id = ?")
+        .bind(&id)
+        .fetch_one(&state.pool)
+        .await
+        .expect("login column");
+    assert_eq!(login_col.as_deref(), Some("1001"));
+
+    let response = call(
+        &state,
+        request(
+            Method::PATCH,
+            &format!("/api/accounts/{id}"),
+            Some(json!({ "tags": [] })),
+            Some(&token),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let account = serde_json::from_str::<Value>(&text(response).await).expect("account");
+    assert_eq!(account["login"], json!("1001"));
+    assert_eq!(account["tags"], json!([]));
+
+    let (login_col, tags): (Option<String>, String) =
+        sqlx::query_as("SELECT login, tags FROM accounts WHERE id = ?")
+            .bind(&id)
+            .fetch_one(&state.pool)
+            .await
+            .expect("row");
+    assert_eq!(login_col.as_deref(), Some("1001"));
+    assert_eq!(tags, "[]");
+
+    let found = accounts::ctrader_credentials(&state, |_| None).await;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].login.as_deref(), Some("1001"));
+}
