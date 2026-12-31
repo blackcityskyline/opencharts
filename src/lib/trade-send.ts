@@ -93,9 +93,11 @@ export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 export type SendIntent = Omit<OrderIntent, "stop"> & { stop?: number };
 
 /**
- * `POST /api/trading/orders` per leg. The idempotency key is minted once per
- * leg, so a retried request cannot double an order. `client` is the tab that
- * placed it, which the audit row keeps for 42.9.
+ * `POST /api/trading/orders` per leg. The idempotency key stays short enough
+ * for cTrader's 50-character `clientOrderId`: an 8-character client prefix, a
+ * 16-character nonce and the leg index. `sendId` lets a retry of the same send
+ * reuse the same keys; `client` is the tab that placed it, which the audit row
+ * keeps for 42.9.
  */
 export async function sendLegs(
   baseUrl: string,
@@ -105,15 +107,18 @@ export async function sendLegs(
   legs: SizedLeg[],
   fetchImpl: FetchLike = fetch,
   plan?: TradePlan,
+  sendId?: string,
 ): Promise<SendResult[]> {
   const root = baseUrl.replace(/\/+$/, "");
+  const nonce = (sendId ?? uid()).replace(/-/g, "").slice(0, 16);
+  const keyBase = `${client.slice(0, 8)}:${nonce}`;
   return Promise.all(
-    legs.map(async (leg): Promise<SendResult> => {
+    legs.map(async (leg, index): Promise<SendResult> => {
       if (leg.error) {
         return { account: leg.account, label: leg.label, ok: false, message: leg.error };
       }
       const body = {
-        idempotencyKey: `${client}:${uid()}`,
+        idempotencyKey: `${keyBase}:${index}`,
         symbol,
         side: intent.side === "long" ? "buy" : "sell",
         kind: intent.type,
@@ -191,7 +196,17 @@ export async function sendLeg(
   leg: SizedLeg,
   fetchImpl: FetchLike = fetch,
   plan?: TradePlan,
+  sendId?: string,
 ): Promise<SendResult> {
-  const [result] = await sendLegs(baseUrl, client, symbol, intent, [leg], fetchImpl, plan);
+  const [result] = await sendLegs(
+    baseUrl,
+    client,
+    symbol,
+    intent,
+    [leg],
+    fetchImpl,
+    plan,
+    sendId,
+  );
   return result ?? { account: leg.account, label: leg.label, ok: false, message: "order was not sent" };
 }
