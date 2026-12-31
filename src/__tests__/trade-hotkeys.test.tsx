@@ -205,6 +205,47 @@ describe("trade hotkeys", () => {
     expect(String(order.body!.idempotencyKey)).toMatch(/^[^:]+:.+$/);
   });
 
+  it("retries a failed reverse order with the same key without closing twice", async () => {
+    const calls: Call[] = [];
+    let orderCalls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string, init: RequestInit = {}) => {
+        const url = String(input);
+        calls.push({
+          url,
+          method: init.method ?? "GET",
+          body: init.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : null,
+          account: new Headers(init.headers).get("x-ocd-account"),
+        });
+        if (url.endsWith("/api/trading/orders") && init.method === "POST") {
+          orderCalls += 1;
+          if (orderCalls === 1) {
+            return new Response(JSON.stringify({ error: { message: "try again" } }), {
+              status: 503,
+              headers: { "content-type": "application/json" },
+            });
+          }
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }),
+    );
+    renderHotkeys(fakeStore(state({ positions: { paper: [position()] } })));
+
+    await press("r");
+    await press("r");
+
+    const closes = calls.filter((call) => call.url.endsWith("/api/trading/positions/p1/close"));
+    const orders = calls.filter((call) => call.url.endsWith("/api/trading/orders"));
+    expect(closes).toHaveLength(1);
+    expect(orders).toHaveLength(2);
+    expect(String(orders[0]!.body!.idempotencyKey).length).toBeLessThanOrEqual(50);
+    expect(orders[1]!.body!.idempotencyKey).toBe(orders[0]!.body!.idempotencyKey);
+  });
+
   it("warns and offers actions when a reverse fills without protection", async () => {
     vi.stubGlobal(
       "fetch",
