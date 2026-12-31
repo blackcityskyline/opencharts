@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IChartApi, ISeriesApi, SeriesType } from "lightweight-charts";
 
 import { PositionsOverlay } from "@/lib/chart-plugins/magic-entry/positions-overlay";
-import { sendLegs, sizeLegs, type TargetAccount } from "@/lib/trade-send";
+import { sendLeg, sendLegs, sizeLegs, type TargetAccount } from "@/lib/trade-send";
 import type { OrderIntent } from "@/lib/trade-tool";
 import type { InstrumentSpec } from "@/lib/sizing";
 import { DEFAULT_TRADE_PLAN } from "@/lib/trade-plan";
@@ -76,6 +76,38 @@ describe("sending to every leg", () => {
     const managed = await sendLegs("", "client-1", "EURUSD", INTENT, [legs[0]!], fetchImpl, DEFAULT_TRADE_PLAN);
     expect(managed[0]?.ok).toBe(true);
     expect(JSON.parse(calls.at(-1)!.body).plan).toMatchObject({ take: { r: 3 } });
+  });
+
+  it("keeps keys under the broker limit, distinct per leg and stable on retry", async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const fetchImpl = vi.fn(async (_input: string, init: RequestInit = {}) => {
+      bodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+      return new Response(JSON.stringify({ order: { order_id: "o1" } }), { status: 200 });
+    });
+    const longClient = "3f2a9c1e-4b7d-4f2a-9c1e-4b7d4f2a9c1e";
+    const sendId = "6f1d2c3b-4a59-4876-9a0b-1c2d3e4f5a6b";
+    const legs = sizeLegs(INTENT, 1.1, [account("a", 10_000), account("b", 5_000)], { kind: "percent", value: 1, base: "balance" }, SPEC);
+
+    await sendLegs("", longClient, "EURUSD", INTENT, legs, fetchImpl, undefined, sendId);
+    const first = bodies.map((body) => String(body.idempotencyKey));
+    expect(first).toHaveLength(2);
+    for (const key of first) {
+      expect(key.length).toBeGreaterThan(0);
+      expect(key.length).toBeLessThanOrEqual(50);
+    }
+    expect(first[0]).not.toBe(first[1]);
+
+    bodies.length = 0;
+    await sendLegs("", longClient, "EURUSD", INTENT, legs, fetchImpl, undefined, sendId);
+    expect(bodies.map((body) => String(body.idempotencyKey))).toEqual(first);
+
+    bodies.length = 0;
+    await sendLeg("", longClient, "EURUSD", INTENT, legs[0]!, fetchImpl, undefined, sendId);
+    await sendLeg("", longClient, "EURUSD", INTENT, legs[0]!, fetchImpl, undefined, sendId);
+    const single = bodies.map((body) => String(body.idempotencyKey));
+    expect(single).toHaveLength(2);
+    expect(single[0]!.length).toBeLessThanOrEqual(50);
+    expect(single[1]).toBe(single[0]);
   });
 
   it("reports an unprotected fill as success with the position id", async () => {

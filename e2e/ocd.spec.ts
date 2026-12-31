@@ -336,6 +336,51 @@ test("a paper order lands in the journal", async ({ page }) => {
   await expect(page.locator("table").getByText("EURUSD").first()).toBeVisible({ timeout: 30_000 });
 });
 
+test("a UI order request carries a short idempotency key", async ({ page }) => {
+  await login(page);
+  const created = await postJson(page, "/api/accounts", {
+    label: `E2E key ${RUN}`,
+    platform: "paper",
+    mode: "demo",
+    startingBalance: 10_000,
+  });
+  expect(created.status, created.text).toBe(200);
+  const account = JSON.parse(created.text) as { id: string };
+
+  const result = await page.evaluate(async (accountId) => {
+    const mod = await import("/src/lib/trade-send.ts");
+    const keys: string[] = [];
+    const realFetch = window.fetch.bind(window);
+    const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/api/trading/orders")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { idempotencyKey?: unknown };
+        keys.push(String(body.idempotencyKey ?? ""));
+      }
+      return realFetch(input, init);
+    };
+    const client = "e2e-client-00000000-0000-4000-8000-000000000000";
+    const result = await mod.sendLeg(
+      "",
+      client,
+      "EURUSD",
+      { side: "long", type: "market", lots: 0.1 },
+      {
+        account: accountId,
+        label: "paper",
+        lots: 0.1,
+        riskAmount: 0,
+        actualRisk: 0,
+        error: null,
+      },
+      fetchImpl,
+    );
+    return { keys, ok: result.ok, message: result.message };
+  }, account.id);
+  expect(result.ok, result.message).toBe(true);
+  expect(result.keys).toHaveLength(1);
+  expect(result.keys[0]!.length).toBeLessThanOrEqual(50);
+});
+
 test("a drawing alert fires and arrives on /ws", async ({ page }) => {
   await login(page);
 
