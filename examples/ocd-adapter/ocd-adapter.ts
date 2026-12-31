@@ -314,26 +314,15 @@ export function createOcdMarketData(baseUrl = ""): MarketDataSource {
   };
 }
 
-/** Server price feed + the bundled paper-trading engine and ocd storage. */
+/**
+ * Server price feed and ocd storage. There is no browser trading engine in the
+ * ocd build (77.1): broker accounts and orders live only on the server.
+ */
 export async function createOcdPaperAdapter(baseUrl = ""): Promise<OpenChartsAdapter> {
-  const [{ createDemoAdapter }, engine, { createOcdStorage }] = await Promise.all([
-    import("../../src/adapter/demo.ts"),
-    import("../../src/services/demo/engine.ts"),
-    import("./ocd-storage.ts"),
-  ]);
-
-  const marketData = createOcdMarketData(baseUrl);
-  const paper = createDemoAdapter();
-
-  marketData.subscribe((event) => {
-    if (event.type !== "tick") return;
-    engine.mark(event.symbol, (event.bid + event.ask) / 2);
-  });
-
+  const { createOcdStorage } = await import("./ocd-storage.ts");
   return {
-    name: "ocd-paper",
-    marketData,
-    trading: paper.trading,
+    name: "ocd",
+    marketData: createOcdMarketData(baseUrl),
     storage: createOcdStorage(baseUrl),
   };
 }

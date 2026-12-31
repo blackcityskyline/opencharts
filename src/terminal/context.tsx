@@ -1,5 +1,13 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { useIsFeedConnected } from "../components/ConnectionIndicator.tsx";
 import {
   TerminalContext,
@@ -56,6 +64,15 @@ import { getAdapter, hasAdapter } from "../adapter/registry.ts";
 import { isIntervalChartable } from "../pages/trading/interval-resample.ts";
 import { useTradingStore } from "../services/store.tsx";
 import { toast } from "../services/toast.ts";
+import { tradingStore } from "../lib/trading-store.ts";
+import {
+  cancelOrder as cancelBrokerOrder,
+  closePosition as closeBrokerPosition,
+  setProtection,
+} from "../lib/position-actions.ts";
+import { sendLeg, type SendIntent, type SizedLeg } from "../lib/trade-send.ts";
+import { clientId } from "../lib/trade-actions.ts";
+import { uid } from "../lib/uid.ts";
 
 /** Placed indicators survive reloads; templates are the named alternative. */
 const INDICATORS_KEY = "oc_indicators";
@@ -147,6 +164,12 @@ function replayTimeMs(): number {
 
 export function TerminalProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
+  const isOcd = import.meta.env.VITE_OCD === "1";
+  const broker = useSyncExternalStore(
+    tradingStore.subscribe,
+    tradingStore.getState,
+    tradingStore.getState,
+  );
 
   /** Latest revealed replay candle; the paper fill price. Set below. */
   const replayCandlesRef = useRef<{ close: number }[] | null>(null);
@@ -160,6 +183,45 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
     replayVersion,
     isReplaying,
   } = useTradingStore();
+  const effectiveAccountId = isOcd ? (broker.selected[0] ?? null) : activeAccountId;
+  const legacyAccountId = isOcd ? null : activeAccountId;
+
+  // 77.1: keep the legacy account selectors in step with the broker selection
+  // so chart overlays, hotkeys and dialogs act on the same account.
+  useEffect(() => {
+    if (!isOcd) return;
+    if (tradingStore.getState().accounts.length === 0) void tradingStore.start();
+    const sync = () => {
+      const state = tradingStore.getState();
+      const accounts = state.accounts.map((account) => {
+        const balance = state.balances[account.id];
+        return {
+          id: account.id,
+          userId: "local-user",
+          templateId: account.id,
+          label: account.label,
+          status: account.status,
+          balance: balance?.balance ?? 0,
+          equity: balance?.equity ?? balance?.balance ?? 0,
+          margin: balance?.marginUsed ?? 0,
+          freeMargin: balance?.freeMargin ?? 0,
+          phase: "active",
+          startDate: new Date(0).toISOString(),
+          createdAt: new Date(0).toISOString(),
+          updatedAt: new Date(0).toISOString(),
+          isHftMode: false,
+        };
+      });
+      useTradingStore.setState({
+        accounts: accounts as unknown as ReturnType<
+          typeof useTradingStore.getState
+        >["accounts"],
+        activeAccountId: state.selected[0] ?? null,
+      });
+    };
+    sync();
+    return tradingStore.subscribe(sync);
+  }, [isOcd]);
 
   // ── Timeframe, held per symbol so switching reads the stored one in render
   const [timeframeBySymbol, setTimeframeBySymbol] = useState<Partial<Record<string, Timeframe>>>(
@@ -409,27 +471,83 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
   }, [selectedSymbol, updateTick]);
 
   const invalidateTrading = useCallback(() => {
-    if (!activeAccountId) return;
-    queryClient.invalidateQueries({ queryKey: ["orders", activeAccountId] });
-    queryClient.invalidateQueries({ queryKey: ["positions", activeAccountId] });
-  }, [activeAccountId, queryClient]);
+    if (!effectiveAccountId) return;
+    queryClient.invalidateQueries({ queryKey: ["orders", effectiveAccountId] });
+    queryClient.invalidateQueries({ queryKey: ["positions", effectiveAccountId] });
+  }, [effectiveAccountId, queryClient]);
 
   const requireTradingReady = useCallback((): string | null => {
-    if (!activeAccountId) {
-      toast.warning("No Account", "Select an account first");
+    if (!effectiveAccountId) {
+      if (isOcd) toast.warning("No trading account", "Select a trading account first");
+      else toast.warning("No Account", "Select an account first");
       return null;
     }
     if (!isFeedConnected) {
       toast.warning("No Data Feed", "Cannot trade while disconnected from the data feed");
       return null;
     }
-    return activeAccountId;
-  }, [activeAccountId, isFeedConnected]);
+    return effectiveAccountId;
+  }, [effectiveAccountId, isFeedConnected, isOcd]);
 
   // Single submit path for the flows that bypass the usePlaceOrder mutation.
   // Toasts the reason and rethrows so callers can skip their success effects.
   const submitOrderDirect = useCallback(
     async (input: PlaceOrderInput) => {
+      if (isOcd) {
+        const state = tradingStore.getState();
+        const account = state.selected[0] ?? null;
+        if (!account) {
+          toast.warning("No trading account", "Select a trading account first");
+          throw new Error("Trading is not ready");
+        }
+        if (!isFeedConnected) {
+          toast.warning("No Data Feed", "Cannot trade while disconnected from the data feed");
+          throw new Error("Trading is not ready");
+        }
+        if (input.accountId !== account) {
+          const reason = "Order account does not match the selected trading account";
+          toast.error("Order Failed", reason);
+          throw new Error(reason);
+        }
+        const entry =
+          input.type === "LIMIT"
+            ? input.price
+            : input.type === "STOP"
+              ? input.stopPrice
+              : undefined;
+        const intent: SendIntent = {
+          side: input.side === "BUY" ? "long" : "short",
+          type: input.type.toLowerCase() as SendIntent["type"],
+          lots: input.quantity,
+          ...(entry != null ? { entry } : {}),
+          ...(input.stopLoss != null ? { stop: input.stopLoss } : {}),
+          ...(input.takeProfit != null ? { take: input.takeProfit } : {}),
+        };
+        const leg: SizedLeg = {
+          account,
+          label: state.accounts.find((row) => row.id === account)?.label || account,
+          lots: input.quantity,
+          riskAmount: 0,
+          actualRisk: 0,
+          error: null,
+        };
+        const result = await sendLeg(
+          "",
+          clientId(),
+          input.symbol,
+          intent,
+          leg,
+          fetch,
+          undefined,
+          uid(),
+        );
+        if (!result.ok) {
+          toast.error("Order Failed", result.message);
+          throw new Error(result.message);
+        }
+        void tradingStore.resync();
+        return { id: "", accountId: account, symbolName: input.symbol } as unknown as Order;
+      }
       if (useTradingStore.getState().isReplaying) {
         const price = replayCandlesRef.current?.at(-1)?.close;
         const timeMs = useTradingStore.getState().replayCursorTimestamp ?? Date.now();
@@ -462,11 +580,40 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
         throw err;
       }
     },
-    [invalidateTrading, requireTradingReady],
+    [invalidateTrading, isFeedConnected, isOcd, requireTradingReady],
   );
 
   const modifyPositionLevels = useCallback(
     async (positionId: string, mods: { takeProfit?: number | null; stopLoss?: number | null }) => {
+      if (isOcd) {
+        const account = tradingStore.getState().selected[0] ?? null;
+        if (!account) {
+          toast.warning("No trading account", "Select a trading account first");
+          return;
+        }
+        if (!isFeedConnected) {
+          toast.warning(
+            "No Data Feed",
+            "Cannot modify positions while disconnected from the data feed",
+          );
+          return;
+        }
+        try {
+          await setProtection(
+            account,
+            positionId,
+            mods.stopLoss ?? null,
+            mods.takeProfit ?? null,
+          );
+          const field = mods.takeProfit !== undefined ? "TP" : "SL";
+          const price = mods.takeProfit !== undefined ? mods.takeProfit : mods.stopLoss;
+          toast.success(`${field} Updated`, `${field} set to ${price}`);
+          void tradingStore.resync();
+        } catch (err) {
+          toast.error("Modify Failed", getErrorMessage(err));
+        }
+        return;
+      }
       if (useTradingStore.getState().isReplaying) {
         useReplayPaperStore.getState().setLevels(positionId, mods);
         const field = mods.takeProfit !== undefined ? "TP" : "SL";
@@ -492,10 +639,11 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
         invalidateTrading();
       }
     },
-    [invalidateTrading, isFeedConnected],
+    [invalidateTrading, isFeedConnected, isOcd],
   );
 
   const resolveOrderAccount = useCallback((): string | null => {
+    if (isOcd) return requireTradingReady();
     if (useTradingStore.getState().isReplaying) {
       if (!activeAccountId) {
         toast.warning("No Account", "Select an account before placing orders");
@@ -504,7 +652,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
       return activeAccountId;
     }
     return requireTradingReady();
-  }, [activeAccountId, requireTradingReady]);
+  }, [activeAccountId, isOcd, requireTradingReady]);
 
   // Chart context-menu orders always route through the confirm dialog, so a
   // stray right-click can never place one directly.
@@ -574,8 +722,9 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
   const recordConfirmedOrder = useCallback(
     (order: NonNullable<ConfirmOrderState>) => {
       // Replay paper lives only in memory; writing a persistent journal row
-      // under the live account would be a false record.
-      if (useTradingStore.getState().isReplaying) return;
+      // under the live account would be a false record. Broker journals are
+      // written by the server when its events arrive.
+      if (isOcd || useTradingStore.getState().isReplaying) return;
       const quote = ticks[order.symbol];
       const entryPrice =
         order.price ?? order.stopPrice ?? (order.side === "BUY" ? quote?.ask : quote?.bid);
@@ -593,7 +742,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
           // The order is already sent; a journal write failure must not hide it.
         });
     },
-    [queryClient, ticks],
+    [isOcd, queryClient, ticks],
   );
 
   // ── Candles: small first paint, deeper history a beat later
@@ -611,7 +760,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
   }, [chartKey]);
 
   const { data: candles = [] } = useCandles(selectedSymbol, timeframe, candleLimit, replayVersion);
-  const { replayCandles, replayTradeEvents } = useReplayChartData(activeAccountId, timeframe);
+  const { replayCandles, replayTradeEvents } = useReplayChartData(legacyAccountId, timeframe);
   useEffect(() => {
     replayCandlesRef.current = replayCandles;
   }, [replayCandles]);
@@ -619,7 +768,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
   // this is the only hook that advances it, so every mounted chart shows the
   // same moment. The default layouts mount a single chart today; adding a
   // second needs no extra replay wiring.
-  useReplayPlayback(activeAccountId ?? "");
+  useReplayPlayback(isOcd ? "" : (activeAccountId ?? ""));
 
   // ── Replay paper account ───────────────────────────────────
   // Trading inside a replay must not touch the live demo engine, and every
@@ -640,20 +789,78 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
       .mark(selectedSymbol, replayLastClose, replayCursor ?? Date.now());
   }, [isReplaying, replayLastClose, selectedSymbol, replayCursor]);
 
-  const { data: livePositions = [] } = usePositions(activeAccountId);
-  const { data: liveOrders = [] } = useOrders(activeAccountId);
+  const { data: livePositions = [] } = usePositions(legacyAccountId);
+  const { data: liveOrders = [] } = useOrders(legacyAccountId);
+  const brokerPositions = useMemo<Position[]>(() => {
+    if (!isOcd) return [];
+    const rows: Position[] = [];
+    for (const id of broker.selected) {
+      for (const position of broker.positions[id] ?? []) {
+        rows.push({
+          id: position.id,
+          accountId: id,
+          symbolName: position.symbol,
+          side: position.side.toLowerCase() === "sell" ? "SHORT" : "LONG",
+          quantity: position.lots,
+          entryPrice: position.entry,
+          unrealizedPnl: 0,
+          margin: 0,
+          openedAt: new Date(
+            position.openedAt < 1_000_000_000_000 ? position.openedAt * 1000 : position.openedAt,
+          ).toISOString(),
+          takeProfit: position.take,
+          stopLoss: position.stop,
+        });
+      }
+    }
+    return rows;
+  }, [broker, isOcd]);
+  const brokerOrders = useMemo<Order[]>(() => {
+    if (!isOcd) return [];
+    const rows: Order[] = [];
+    for (const id of broker.selected) {
+      for (const order of broker.orders[id] ?? []) {
+        rows.push({
+          id: order.id,
+          accountId: id,
+          symbolName: order.symbol,
+          side: order.side.toUpperCase() === "SELL" ? "SELL" : "BUY",
+          type:
+            order.kind.toUpperCase() === "LIMIT"
+              ? "LIMIT"
+              : order.kind.toUpperCase() === "STOP"
+                ? "STOP"
+                : "MARKET",
+          quantity: order.lots,
+          price: order.price,
+          stopPrice: null,
+          takeProfit: order.take,
+          stopLoss: order.stop,
+          status: order.status.toUpperCase() === "WORKING" ? "PENDING" : order.status.toUpperCase(),
+          filledQuantity: 0,
+          avgFillPrice: null,
+          comment: null,
+          createdAt: new Date(0).toISOString(),
+          updatedAt: new Date(0).toISOString(),
+        });
+      }
+    }
+    return rows;
+  }, [broker, isOcd]);
   const positions = useMemo(
     () =>
-      isReplaying
-        ? paperTrades
-            .filter((trade) => trade.exitPrice == null)
-            .map((trade) => paperPosition(trade, activeAccountId ?? "replay"))
-        : livePositions,
-    [isReplaying, paperTrades, activeAccountId, livePositions],
+      isOcd
+        ? brokerPositions
+        : isReplaying
+          ? paperTrades
+              .filter((trade) => trade.exitPrice == null)
+              .map((trade) => paperPosition(trade, activeAccountId ?? "replay"))
+          : livePositions,
+    [isOcd, brokerPositions, isReplaying, paperTrades, activeAccountId, livePositions],
   );
   const orders = useMemo(
-    () => (isReplaying ? paperOrders(paperTrades) : liveOrders),
-    [isReplaying, paperTrades, liveOrders],
+    () => (isOcd ? brokerOrders : isReplaying ? paperOrders(paperTrades) : liveOrders),
+    [isOcd, brokerOrders, isReplaying, paperTrades, liveOrders],
   );
   const positionPnl = useMemo(
     () => positions.reduce((sum, position) => sum + (position.unrealizedPnl || 0), 0),
@@ -705,6 +912,23 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
 
   const closePosition = useCallback(
     (positionId: string, quantity?: number) => {
+      if (isOcd) {
+        const account = tradingStore.getState().selected[0] ?? null;
+        if (!account) {
+          toast.warning("No trading account", "Select a trading account first");
+          return;
+        }
+        void closeBrokerPosition(account, positionId, quantity ?? null)
+          .then(() => {
+            toast.success(
+              quantity != null ? "Partial Close" : "Position Closed",
+              quantity != null ? `Closed ${quantity} lot(s)` : "Position has been closed",
+            );
+            return tradingStore.resync();
+          })
+          .catch((err: unknown) => toast.error("Close Failed", getErrorMessage(err)));
+        return;
+      }
       if (useTradingStore.getState().isReplaying) {
         useReplayPaperStore.getState().close(positionId, quantity ?? null, replayTimeMs());
         toast.success(
@@ -727,10 +951,26 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
         },
       );
     },
-    [closePositionMutation, requireTradingReady],
+    [closePositionMutation, isOcd, requireTradingReady],
   );
 
   const closeAllPositions = useCallback(() => {
+    if (isOcd) {
+      const state = tradingStore.getState();
+      const account = state.selected[0] ?? null;
+      if (!account) {
+        toast.warning("No trading account", "Select a trading account first");
+        return;
+      }
+      const rows = state.positions[account] ?? [];
+      void Promise.all(rows.map((row) => closeBrokerPosition(account, row.id, null)))
+        .then(() => {
+          toast.success("Positions Closed", "All positions have been closed");
+          return tradingStore.resync();
+        })
+        .catch((err: unknown) => toast.error("Close All Failed", getErrorMessage(err)));
+      return;
+    }
     if (useTradingStore.getState().isReplaying) {
       useReplayPaperStore.getState().closeAll(replayTimeMs());
       toast.success("Paper Positions Closed", "All paper positions have been closed");
@@ -742,10 +982,24 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
       onSuccess: () => toast.success("Positions Closed", "All positions have been closed"),
       onError: (err: unknown) => toast.error("Close All Failed", getErrorMessage(err)),
     });
-  }, [closeAllMutation, requireTradingReady]);
+  }, [closeAllMutation, isOcd, requireTradingReady]);
 
   const cancelOrder = useCallback(
     (orderId: string) => {
+      if (isOcd) {
+        const account = tradingStore.getState().selected[0] ?? null;
+        if (!account) {
+          toast.warning("No trading account", "Select a trading account first");
+          return;
+        }
+        void cancelBrokerOrder(account, orderId)
+          .then(() => {
+            toast.info("Order Cancelled", "Pending order has been cancelled");
+            return tradingStore.resync();
+          })
+          .catch((err: unknown) => toast.error("Cancel Failed", getErrorMessage(err)));
+        return;
+      }
       if (useTradingStore.getState().isReplaying) {
         toast.info("Replay Orders Fill Instantly", "There is no pending order to cancel");
         return;
@@ -760,10 +1014,10 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
         },
       );
     },
-    [cancelOrderMutation, requireTradingReady],
+    [cancelOrderMutation, isOcd, requireTradingReady],
   );
 
-  const account = useTradingStore((s) => s.accounts.find((a) => a.id === activeAccountId));
+  const account = useTradingStore((s) => s.accounts.find((a) => a.id === effectiveAccountId));
   const liveCandleUpdates = useTradingStore((s) => s.liveCandleUpdates);
   const liveCandle = liveCandleUpdates[chartKey];
   const tick = ticks[selectedSymbol];
@@ -825,7 +1079,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
     undoDrawing,
     redoDrawing,
 
-    activeAccountId,
+    activeAccountId: effectiveAccountId,
     account,
     positions,
     orders,

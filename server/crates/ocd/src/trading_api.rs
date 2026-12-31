@@ -96,6 +96,25 @@ async fn log_as(
     }
 }
 
+/// 77.1: every broker write action carries an idempotency key of at most 50
+/// characters, in the JSON body when the route has one, else in the header.
+fn action_key(body: Option<&str>, headers: &HeaderMap) -> Result<Option<String>, ApiError> {
+    let header = headers
+        .get("x-idempotency-key")
+        .and_then(|value| value.to_str().ok());
+    let Some(raw) = body.or(header) else {
+        return Ok(None);
+    };
+    let key = raw.trim();
+    if key.is_empty() {
+        return Err(bad("`idempotencyKey` must not be empty"));
+    }
+    if key.chars().count() > 50 {
+        return Err(bad("`idempotencyKey` must be at most 50 characters"));
+    }
+    Ok(Some(key.to_owned()))
+}
+
 pub(crate) fn header_account(headers: &HeaderMap) -> Result<String, ApiError> {
     headers
         .get("x-ocd-account")
@@ -366,7 +385,7 @@ impl AdapterDesk {
             .remove(id);
     }
 
-    fn unavailable(&self, id: &str) -> Option<String> {
+    pub(crate) fn unavailable(&self, id: &str) -> Option<String> {
         self.unavailable
             .lock()
             .expect("adapter desk lock")
@@ -1190,6 +1209,9 @@ pub struct PatchBody {
     pub take: Option<f64>,
     #[serde(default)]
     pub lots: Option<f64>,
+    /// 77.1: at most 50 characters; logged with the audit row.
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
 }
 
 /// `PATCH /api/trading/orders/{id}`: a price, a stop, a take or the lots of a
@@ -1207,8 +1229,9 @@ pub async fn modify(
     authorize(&state, auth, &headers, None).await?;
     let account = header_account(&headers)?;
     agent_api_gate(&state, auth, &account).await?;
+    let key = action_key(body.idempotency_key.as_deref(), &headers)?;
     if account_platform(&state, &account).await? != "paper" {
-        return modify_adapter(&state, auth, policy, &account, id, body).await;
+        return modify_adapter(&state, auth, policy, &account, id, body, key.as_deref()).await;
     }
 
     let (store, cell) = cell(&state, &account).await?;
@@ -1288,7 +1311,7 @@ pub async fn modify(
             auth,
             "trade.modify",
             &account,
-            json!({ "id": id }),
+            json!({ "id": id, "key": key }),
             "refused",
         )
         .await;
@@ -1304,7 +1327,7 @@ pub async fn modify(
         auth,
         "trade.modify",
         &account,
-        json!({ "id": id, "stop": body.stop, "take": body.take, "lots": body.lots }),
+        json!({ "id": id, "stop": body.stop, "take": body.take, "lots": body.lots, "key": key }),
         "ok",
     )
     .await;
@@ -1324,8 +1347,9 @@ pub async fn cancel(
     authorize(&state, auth, &headers, None).await?;
     let account = header_account(&headers)?;
     agent_api_gate(&state, auth, &account).await?;
+    let key = action_key(None, &headers)?;
     if account_platform(&state, &account).await? != "paper" {
-        return cancel_adapter(&state, auth, policy, &account, id).await;
+        return cancel_adapter(&state, auth, policy, &account, id, key.as_deref()).await;
     }
 
     let (store, cell) = cell(&state, &account).await?;
@@ -1340,7 +1364,7 @@ pub async fn cancel(
             auth,
             "trade.cancel",
             &account,
-            json!({ "id": id }),
+            json!({ "id": id, "key": key }),
             "refused",
         )
         .await;
@@ -1356,7 +1380,7 @@ pub async fn cancel(
         auth,
         "trade.cancel",
         &account,
-        json!({ "id": id }),
+        json!({ "id": id, "key": key }),
         "ok",
     )
     .await;
@@ -1368,6 +1392,9 @@ pub async fn cancel(
 pub struct CloseBody {
     #[serde(default)]
     pub lots: Option<f64>,
+    /// 77.1: at most 50 characters; logged with the audit row.
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
 }
 
 /// `POST /api/trading/positions/{id}/close {lots?}`; without `lots` the whole
@@ -1385,8 +1412,9 @@ pub async fn close(
     authorize(&state, auth, &headers, None).await?;
     let account = header_account(&headers)?;
     agent_api_gate(&state, auth, &account).await?;
+    let key = action_key(body.idempotency_key.as_deref(), &headers)?;
     if account_platform(&state, &account).await? != "paper" {
-        return close_adapter(&state, auth, policy, &account, id, body).await;
+        return close_adapter(&state, auth, policy, &account, id, body, key.as_deref()).await;
     }
 
     let (store, cell) = cell(&state, &account).await?;
@@ -1446,7 +1474,7 @@ pub async fn close(
             auth,
             "trade.close",
             &account,
-            json!({ "id": id, "lots": lots }),
+            json!({ "id": id, "lots": lots, "key": key }),
             "refused",
         )
         .await;
@@ -1462,7 +1490,7 @@ pub async fn close(
         auth,
         "trade.close",
         &account,
-        json!({ "id": id, "lots": lots, "swapFallback": fallback }),
+        json!({ "id": id, "lots": lots, "swapFallback": fallback, "key": key }),
         "ok",
     )
     .await;
@@ -1524,6 +1552,7 @@ async fn modify_adapter(
     account: &str,
     id: String,
     body: PatchBody,
+    key: Option<&str>,
 ) -> Result<Json<Value>, ApiError> {
     for (name, value) in [
         ("price", body.price),
@@ -1564,7 +1593,7 @@ async fn modify_adapter(
             auth,
             "trade.modify",
             account,
-            json!({ "id": id }),
+            json!({ "id": id, "key": key }),
             "refused",
         )
         .await;
@@ -1605,7 +1634,7 @@ async fn modify_adapter(
             auth,
             "trade.modify",
             account,
-            json!({ "id": id }),
+            json!({ "id": id, "key": key }),
             "refused",
         )
         .await;
@@ -1616,7 +1645,7 @@ async fn modify_adapter(
         auth,
         "trade.modify",
         account,
-        json!({ "id": id, "stop": body.stop, "take": body.take, "lots": body.lots }),
+        json!({ "id": id, "stop": body.stop, "take": body.take, "lots": body.lots, "key": key }),
         "ok",
     )
     .await;
@@ -1630,6 +1659,7 @@ async fn cancel_adapter(
     policy: Option<&TokenPolicy>,
     account: &str,
     id: String,
+    key: Option<&str>,
 ) -> Result<Json<Value>, ApiError> {
     let entry = ensure_adapter(state, account).await?;
     ensure_writable(&entry).await?;
@@ -1664,7 +1694,7 @@ async fn cancel_adapter(
             auth,
             "trade.cancel",
             account,
-            json!({ "id": id }),
+            json!({ "id": id, "key": key }),
             "refused",
         )
         .await;
@@ -1675,7 +1705,7 @@ async fn cancel_adapter(
         auth,
         "trade.cancel",
         account,
-        json!({ "id": id }),
+        json!({ "id": id, "key": key }),
         "ok",
     )
     .await;
@@ -1691,6 +1721,7 @@ async fn close_adapter(
     account: &str,
     id: String,
     body: CloseBody,
+    key: Option<&str>,
 ) -> Result<Json<Value>, ApiError> {
     let entry = ensure_adapter(state, account).await?;
     ensure_writable(&entry).await?;
@@ -1726,7 +1757,7 @@ async fn close_adapter(
             auth,
             "trade.close",
             account,
-            json!({ "id": id, "lots": lots }),
+            json!({ "id": id, "lots": lots, "key": key }),
             "refused",
         )
         .await;
@@ -1753,7 +1784,7 @@ async fn close_adapter(
             auth,
             "trade.close",
             account,
-            json!({ "id": id, "lots": lots }),
+            json!({ "id": id, "lots": lots, "key": key }),
             "refused",
         )
         .await;
@@ -1764,7 +1795,7 @@ async fn close_adapter(
         auth,
         "trade.close",
         account,
-        json!({ "id": id, "lots": lots }),
+        json!({ "id": id, "lots": lots, "key": key }),
         "ok",
     )
     .await;

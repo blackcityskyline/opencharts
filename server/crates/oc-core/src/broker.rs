@@ -782,7 +782,7 @@ pub struct PaperBroker {
 }
 
 impl PaperBroker {
-    fn new(mode: AccountingMode, id: &str, label: &str, balance: f64) -> Self {
+    pub fn new(mode: AccountingMode, id: &str, label: &str, balance: f64) -> Self {
         PaperBroker {
             capabilities: Capabilities {
                 mode,

@@ -9,6 +9,7 @@ import { useAuthStore, useTradingStore } from "../services/store.tsx";
 import { wsClient } from "../services/ws.ts";
 import { setAdapter } from "./registry.ts";
 import type { OpenChartsAdapter } from "./types.ts";
+import { tradingStore } from "../lib/trading-store.ts";
 
 /**
  * The OpenCharts runtime.
@@ -97,7 +98,8 @@ function useBoot(adapter: OpenChartsAdapter, attempt: number): BootState {
     const load = async () => {
       const { loadSymbols, loadAccounts } = useTradingStore.getState();
       await loadSymbols();
-      if (adapter.trading) await loadAccounts();
+      if (import.meta.env.VITE_OCD === "1") await tradingStore.start();
+      else if (adapter.trading) await loadAccounts();
     };
 
     load()

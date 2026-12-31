@@ -17,6 +17,8 @@ const SELECTION_KEY = "oc_trading_selection";
 const RECONNECT_MS = 3_000;
 /** One resync per burst of events: a partial close emits several. */
 const RESYNC_MS = 250;
+/** Fallback read while no broker event arrives and the tab is visible. */
+const POLL_MS = 2_500;
 
 export interface TradingAccount {
   id: string;
@@ -26,6 +28,9 @@ export interface TradingAccount {
   groupName: string;
   tags: string[];
   tradingEnabled: boolean;
+  /** 77.1: connected, disabled, unlinked or unavailable. */
+  status?: string;
+  statusReason?: string;
 }
 
 export interface TradingPosition {
@@ -90,6 +95,8 @@ export interface TradingState {
   connected: boolean;
   lastSync: number | null;
   error: string | null;
+  /** Per-account resync failures; one failing account never hides another. */
+  accountErrors?: Record<string, string>;
 }
 
 type Json = Record<string, unknown>;
@@ -106,7 +113,13 @@ function text(value: unknown, fallback = ""): string {
   return typeof value === "string" ? value : fallback;
 }
 
+const BROKER_STATUSES = new Set(["connected", "disabled", "unlinked", "unavailable"]);
+
 function accountOf(row: Json): TradingAccount {
+  // `/api/accounts` carries the lab `status` (active/finished); broker
+  // connection status comes from `/api/trading/state`.
+  const rawStatus = text(row.status);
+  const status = BROKER_STATUSES.has(rawStatus) ? rawStatus : "connected";
   return {
     id: text(row.id),
     label: text(row.label),
@@ -115,6 +128,8 @@ function accountOf(row: Json): TradingAccount {
     groupName: text(row.groupName ?? row.group_name),
     tags: Array.isArray(row.tags) ? row.tags.filter((tag): tag is string => typeof tag === "string") : [],
     tradingEnabled: (row.tradingEnabled ?? row.trading_enabled) === true,
+    status,
+    statusReason: BROKER_STATUSES.has(rawStatus) ? text(row.statusReason ?? row.status_reason) : "",
   };
 }
 
@@ -207,12 +222,15 @@ export function createTradingStore(baseUrl = ""): TradingStore {
     connected: false,
     lastSync: null,
     error: null,
+    accountErrors: {},
   };
   const listeners = new Set<() => void>();
   let socket: WebSocket | null = null;
   let stopped = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let pendingResync: ReturnType<typeof setTimeout> | undefined;
+  let poll: ReturnType<typeof setInterval> | undefined;
+  let watching = false;
 
   function set(patch: Partial<TradingState>): void {
     state = { ...state, ...patch };
@@ -238,19 +256,45 @@ export function createTradingStore(baseUrl = ""): TradingStore {
     return payload as T;
   }
 
+  function isOcdBuild(): boolean {
+    return import.meta.env.VITE_OCD === "1";
+  }
+
   async function loadAccounts(): Promise<TradingAccount[]> {
     const rows = await call<Json[]>("/accounts");
-    return Array.isArray(rows) ? rows.map(accountOf) : [];
+    let accounts = Array.isArray(rows) ? rows.map(accountOf) : [];
+    // 77.1: the Terminal's selector lists broker accounts only. The public
+    // demo build keeps every account it has.
+    if (isOcdBuild()) {
+      accounts = accounts.filter((account) => account.platform !== "paper");
+      const trading = await call<{ accounts?: Json[] }>("/trading/state").catch(() => ({
+        accounts: [] as Json[],
+      }));
+      const statusById = new Map(
+        (trading.accounts ?? []).map((row) => [
+          text(row.id),
+          { status: text(row.status, "connected"), statusReason: text(row.statusReason) },
+        ]),
+      );
+      accounts = accounts.map((account) => {
+        const status = statusById.get(account.id);
+        return status ? { ...account, ...status } : account;
+      });
+    }
+    return accounts;
   }
+
+  type SyncResult =
+    | { id: string; error: string }
+    | { id: string; positions: TradingPosition[]; orders: TradingOrder[]; balance: TradingBalance };
 
   async function resync(): Promise<void> {
     const selected = state.selected;
     if (selected.length === 0) return;
-    try {
-      const [results, managerRows] = await Promise.all([
-        Promise.all(
-          selected.map(async (id) => {
-          const header = { "x-ocd-account": id };
+    const results: SyncResult[] = await Promise.all(
+      selected.map(async (id): Promise<SyncResult> => {
+        const header = { "x-ocd-account": id };
+        try {
           const [positions, orders, balance] = await Promise.all([
             call<{ positions: Json[] }>(`/trading/accounts/${encodeURIComponent(id)}/positions`, {
               headers: header,
@@ -262,42 +306,88 @@ export function createTradingStore(baseUrl = ""): TradingStore {
               headers: header,
             }),
           ]);
-            return {
-              id,
-              positions: (positions.positions ?? []).map((row) => positionOf(row, id)),
-              orders: (orders.orders ?? []).map((row) => orderOf(row, id)),
-              balance: balanceOf(balance.balance ?? {}),
-            };
-          }),
-        ),
-        // A terminal without the manager route still shows positions.
-        call<{ trades: Json[] }>("/trading/manager").catch(() => ({ trades: [] as Json[] })),
-      ]);
-      // A selection change may have landed while the requests were in flight;
-      // the newest selection wins, so drop accounts nobody is looking at.
-      const still = new Set(state.selected);
-      const positions = { ...state.positions };
-      const orders = { ...state.orders };
-      const balances = { ...state.balances };
-      for (const { id, positions: rows, orders: working, balance } of results) {
-        if (!still.has(id)) continue;
-        positions[id] = rows;
-        orders[id] = working;
-        balances[id] = balance;
+          return {
+            id,
+            positions: (positions.positions ?? []).map((row) => positionOf(row, id)),
+            orders: (orders.orders ?? []).map((row) => orderOf(row, id)),
+            balance: balanceOf(balance.balance ?? {}),
+          };
+        } catch (error) {
+          return { id, error: error instanceof Error ? error.message : String(error) };
+        }
+      }),
+    );
+    // A terminal without the manager route still shows positions.
+    const managerRows = await call<{ trades: Json[] }>("/trading/manager").catch(() => ({
+      trades: [] as Json[],
+    }));
+    // A selection change may have landed while the requests were in flight;
+    // the newest selection wins, so drop accounts nobody is looking at.
+    const still = new Set(state.selected);
+    const positions = { ...state.positions };
+    const orders = { ...state.orders };
+    const balances = { ...state.balances };
+    const accountErrors = { ...state.accountErrors };
+    const failures: string[] = [];
+    for (const result of results) {
+      if (!still.has(result.id)) continue;
+      if ("error" in result) {
+        accountErrors[result.id] = result.error;
+        failures.push(result.error);
+        continue;
       }
-      for (const id of Object.keys(positions)) if (!still.has(id)) delete positions[id];
-      for (const id of Object.keys(orders)) if (!still.has(id)) delete orders[id];
-      for (const id of Object.keys(balances)) if (!still.has(id)) delete balances[id];
-      const managed: Record<string, ManagedTrade[]> = {};
-      for (const row of managerRows.trades ?? []) {
-        const trade = managedOf(row);
-        if (!trade || !still.has(trade.accountId)) continue;
-        (managed[trade.accountId] ??= []).push(trade);
-      }
-      set({ positions, orders, balances, managed, lastSync: Date.now(), error: null });
-    } catch (error) {
-      set({ error: error instanceof Error ? error.message : String(error) });
+      delete accountErrors[result.id];
+      positions[result.id] = result.positions;
+      orders[result.id] = result.orders;
+      balances[result.id] = result.balance;
     }
+    for (const id of Object.keys(positions)) if (!still.has(id)) delete positions[id];
+    for (const id of Object.keys(orders)) if (!still.has(id)) delete orders[id];
+    for (const id of Object.keys(balances)) if (!still.has(id)) delete balances[id];
+    for (const id of Object.keys(accountErrors)) if (!still.has(id)) delete accountErrors[id];
+    const managed: Record<string, ManagedTrade[]> = {};
+    for (const row of managerRows.trades ?? []) {
+      const trade = managedOf(row);
+      if (!trade || !still.has(trade.accountId)) continue;
+      (managed[trade.accountId] ??= []).push(trade);
+    }
+    set({
+      positions,
+      orders,
+      balances,
+      managed,
+      accountErrors,
+      lastSync: Date.now(),
+      error: failures.length > 0 && failures.length === results.length ? failures[0]! : null,
+    });
+  }
+
+  function startPolling(): void {
+    if (poll) return;
+    poll = setInterval(() => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        void resync();
+      }
+    }, POLL_MS);
+    if (!watching && typeof document !== "undefined") {
+      watching = true;
+      document.addEventListener("visibilitychange", onVisible);
+      window.addEventListener("focus", onVisible);
+    }
+  }
+
+  function stopPolling(): void {
+    if (poll) clearInterval(poll);
+    poll = undefined;
+    if (watching && typeof document !== "undefined") {
+      watching = false;
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+    }
+  }
+
+  function onVisible(): void {
+    if (document.visibilityState === "visible") void resync();
   }
 
   function scheduleResync(): void {
@@ -408,6 +498,7 @@ export function createTradingStore(baseUrl = ""): TradingStore {
   function restart(): void {
     disconnect();
     if (state.selected.length === 0) {
+      stopPolling();
       set({
         connected: false,
         lastSync: null,
@@ -415,10 +506,12 @@ export function createTradingStore(baseUrl = ""): TradingStore {
         orders: {},
         balances: {},
         managed: {},
+        accountErrors: {},
       });
       return;
     }
     connect();
+    startPolling();
     void resync();
   }
 
@@ -458,6 +551,7 @@ export function createTradingStore(baseUrl = ""): TradingStore {
     stop: () => {
       stopped = true;
       disconnect();
+      stopPolling();
       if (pendingResync) clearTimeout(pendingResync);
       pendingResync = undefined;
       set({ connected: false });

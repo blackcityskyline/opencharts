@@ -20,6 +20,9 @@ export interface TradingAccountSummary {
   freeMargin?: number | null;
   connected: boolean;
   tradingEnabled: boolean;
+  /** 77.1: connected, disabled, unlinked or unavailable. */
+  status?: string;
+  statusReason?: string;
   lastUpdate?: number | null;
 }
 

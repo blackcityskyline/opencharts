@@ -279,6 +279,10 @@ describe("trading store", () => {
   it("77.1 isolates one unreachable account and keeps the other account's rows", async () => {
     vi.stubEnv("VITE_OCD", "1");
     const state = server();
+    state.accounts = state.accounts.map((row) => ({
+      ...(row as Record<string, unknown>),
+      platform: "ctrader",
+    }));
     const base = fakeFetch(state);
     vi.stubGlobal(
       "fetch",
@@ -308,6 +312,10 @@ describe("trading store", () => {
   it("77.1 polls the selected broker account every 2-3 s while visible", async () => {
     vi.stubEnv("VITE_OCD", "1");
     const state = server();
+    state.accounts = state.accounts.map((row) => ({
+      ...(row as Record<string, unknown>),
+      platform: "ctrader",
+    }));
     state.positions.acc1 = [];
     const socket = await connected(state, ["acc1"]);
     expect(socket).toBeTruthy();

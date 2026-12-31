@@ -856,6 +856,40 @@ pub(crate) async fn state_accounts(
                     .map(|account| account.currency);
             }
         }
+        let mut status = "connected";
+        let mut status_reason = String::new();
+        if !view.trading_enabled {
+            status = "disabled";
+            status_reason = format!("Trading is off for {}", view.label);
+        } else {
+            match view.platform.as_str() {
+                "paper" => {}
+                "ctrader" => {
+                    let not_expired = view
+                        .expires_at
+                        .is_none_or(|expires| expires > crate::now_seconds());
+                    if view.connected != Some(true) {
+                        status = "unlinked";
+                        status_reason = "cTrader is not linked".to_owned();
+                    } else if !not_expired {
+                        status = "unlinked";
+                        status_reason = "cTrader session has expired".to_owned();
+                    }
+                }
+                _ => {
+                    if !view.has_secret {
+                        status = "unlinked";
+                        status_reason = "Account is not linked".to_owned();
+                    }
+                }
+            }
+            if status == "connected" {
+                if let Some(reason) = state.broker_adapters().unavailable(&view.id) {
+                    status = "unavailable";
+                    status_reason = reason;
+                }
+            }
+        }
         out.push(json!({
             "id": view.id,
             "label": view.label,
@@ -870,6 +904,8 @@ pub(crate) async fn state_accounts(
             "freeMargin": balance.as_ref().map(|row| row.free_margin),
             "connected": connected,
             "tradingEnabled": view.trading_enabled,
+            "status": status,
+            "statusReason": status_reason,
             "lastUpdate": last_update,
         }));
     }

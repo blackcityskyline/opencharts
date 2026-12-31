@@ -85,7 +85,16 @@ const MarketClosedBanner = lazy(() =>
   })),
 );
 
-type BottomTab = "positions" | "orders" | "history" | "accounts" | "journal" | "lab" | "calendar" | "news";
+type BottomTab =
+  | "positions"
+  | "orders"
+  | "history"
+  | "transactions"
+  | "accounts"
+  | "journal"
+  | "lab"
+  | "calendar"
+  | "news";
 type RightPanelTab = "order" | "dom" | "positions" | "watchlist" | "alerts" | "news" | "tv-analysis";
 
 interface PanelsDoc {
@@ -97,7 +106,17 @@ interface PanelsDoc {
 }
 
 const PANELS_KEY = "oc_terminal_panels";
-const BOTTOM_TABS: BottomTab[] = ["positions", "orders", "history", "accounts", "journal", "lab", "calendar", "news"];
+const BOTTOM_TABS: BottomTab[] = [
+  "positions",
+  "orders",
+  "history",
+  "transactions",
+  "accounts",
+  "journal",
+  "lab",
+  "calendar",
+  "news",
+];
 const RIGHT_PANELS: RightPanelTab[] = ["order", "dom", "positions", "watchlist", "alerts", "news", "tv-analysis"];
 
 /** A panel layout from anywhere (cache, server doc), validated field by field. */

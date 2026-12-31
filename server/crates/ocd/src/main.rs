@@ -179,6 +179,20 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .with_secrets(secrets)
         .with_trading_idle(config.trading_idle_secs)
         .with_conversion_ttl(config.conversion_ttl_secs);
+    let state = if std::env::var("OCD_FIXTURE_BROKER").is_ok_and(|value| value == "1") {
+        let factory: ocd::accounts::AdapterFactory = std::sync::Arc::new(|platform, credential| {
+            if platform == "fixture" {
+                Ok(Box::new(ocd::fixture_broker::FixtureBroker::new(
+                    credential,
+                )))
+            } else {
+                Err(format!("no adapter for platform {platform:?}"))
+            }
+        });
+        state.with_adapters(Some(factory))
+    } else {
+        state
+    };
 
     // 66.2: `ALL_PROXY`/`NO_PROXY` become the global default once; after that
     // the settings screen owns it.

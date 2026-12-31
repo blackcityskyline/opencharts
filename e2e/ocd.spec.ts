@@ -231,6 +231,29 @@ async function clearAccounts(page: Page): Promise<void> {
   }
 }
 
+async function unlockTrading(page: Page): Promise<void> {
+  const state = await page.evaluate(async () => {
+    const response = await fetch("/api/trading/state", { credentials: "same-origin" });
+    return (await response.json()) as { pinSet: boolean; unlocked: boolean };
+  });
+  if (!state.pinSet) {
+    const set = await postJson(page, "/api/trading/pin", { pin: "123456" });
+    expect(set.status, set.text).toBe(200);
+  }
+  if (!state.unlocked) {
+    const unlocked = await page.evaluate(async () => {
+      const response = await fetch("/api/trading/unlock", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ pin: "123456" }),
+        credentials: "same-origin",
+      });
+      return { status: response.status, text: await response.text() };
+    });
+    expect(unlocked.status, unlocked.text).toBe(200);
+  }
+}
+
 test("a server-side broker account order on BTCUSD opens a position", async ({ page }) => {
   await login(page);
   await clearAccounts(page);
@@ -243,6 +266,7 @@ test("a server-side broker account order on BTCUSD opens a position", async ({ p
     credential: "e2e-fixture",
   });
   expect(created.status, created.text).toBe(200);
+  await unlockTrading(page);
   await page.reload();
   await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 60_000 });
 
@@ -254,7 +278,9 @@ test("a server-side broker account order on BTCUSD opens a position", async ({ p
   await picker.getByRole("button", { name: /^BTCUSD\b/ }).click();
   await expect(search).toHaveCount(0);
 
-  await expect(page.getByTestId("order-form").getByText(label)).toBeVisible({ timeout: 30_000 });
+  await expect(
+    page.getByTestId("order-form").locator("p", { hasText: label }),
+  ).toBeVisible({ timeout: 30_000 });
   const buy = page.getByRole("button", { name: /^Buy .* BTCUSD$/i });
   await expect(buy).toBeEnabled({ timeout: 30_000 });
   await buy.click();
@@ -438,6 +464,11 @@ test("a drawing alert fires and arrives on /ws", async ({ page }) => {
 
 test("a wrong PIN stays on the chart and the right PIN unlocks trading", async ({ page }) => {
   await login(page);
+  await page.evaluate(() =>
+    fetch("/api/trading/lock", { method: "POST", credentials: "same-origin" }),
+  );
+  await page.reload();
+  await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 60_000 });
   const state = await page.evaluate(async () => {
     const response = await fetch("/api/trading/state", { credentials: "same-origin" });
     return (await response.json()) as { pinSet: boolean };

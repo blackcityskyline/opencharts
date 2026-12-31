@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, lazy, Suspense } from "react";
+import { useState, useEffect, useRef, lazy, Suspense, useSyncExternalStore } from "react";
 import { BookOpen, Clock, FlaskConical, Globe, History, Newspaper, TrendingUp, Wallet } from "lucide-react";
 import { useAuthStore } from "../../services/store.tsx";
 import { useTradingStore } from "../../services/store.tsx";
@@ -25,6 +25,13 @@ import { computeLivePnl, computeLivePrice } from "../../lib/livePnl.ts";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
 import { useReplayPaperStore } from "./replay-paper.ts";
 import { ScrollHint } from "../../components/ScrollHint.tsx";
+import { tradingStore } from "../../lib/trading-store.ts";
+import {
+  cancelOrder as cancelBrokerOrder,
+  closePosition as closeBrokerPosition,
+} from "../../lib/position-actions.ts";
+import { journalApi, type JournalTrade } from "../../ocd/journal.ts";
+import { OPEN_CHART_SETTINGS } from "./settings-event.ts";
 
 type TradingActionError = {
   error?: { message?: string };
@@ -72,7 +79,8 @@ export interface BottomPanelProps {
     | "journal"
     | "lab"
     | "calendar"
-    | "news";
+    | "news"
+    | "transactions";
   onTabChange: (
     t:
       | "positions"
@@ -82,7 +90,8 @@ export interface BottomPanelProps {
       | "journal"
       | "lab"
       | "calendar"
-      | "news",
+      | "news"
+      | "transactions",
   ) => void;
   positions: Position[];
   orders: Order[];
@@ -120,12 +129,40 @@ export function BottomPanel({
   isFeedConnected = true,
 }: BottomPanelProps) {
   const isDemo = useAuthStore((s) => s.isDemo);
+  const isOcd = import.meta.env.VITE_OCD === "1";
   const isReplaying = useTradingStore((s) => s.isReplaying);
+  const broker = useSyncExternalStore(
+    tradingStore.subscribe,
+    tradingStore.getState,
+    tradingStore.getState,
+  );
   const cancelOrder = useCancelOrder();
   const closePosition = useClosePosition();
   const closeAllPositions = useCloseAllPositions();
   const accounts = useTradingStore((s) => s.accounts as AccountOption[]);
-  const activeAccount = accounts.find((account) => account.id === accountId);
+  const brokerSelectedId = broker.selected[0] ?? null;
+  const brokerAccount = brokerSelectedId
+    ? broker.accounts.find((account) => account.id === brokerSelectedId)
+    : undefined;
+  const brokerNoAccount = isOcd && (broker.accounts.length === 0 || !brokerSelectedId);
+  let brokerBlockReason: string | null = null;
+  if (isOcd && !brokerNoAccount) {
+    if (brokerAccount?.tradingEnabled === false) {
+      brokerBlockReason =
+        brokerAccount.statusReason || `Trading is off for ${brokerAccount.label || brokerSelectedId}`;
+    } else if (brokerAccount?.status && brokerAccount.status !== "connected") {
+      brokerBlockReason = brokerAccount.statusReason || `Account is ${brokerAccount.status}`;
+    } else if (brokerSelectedId) {
+      const error = broker.accountErrors?.[brokerSelectedId];
+      if (error) brokerBlockReason = error;
+    }
+  }
+  const activeAccount = isOcd
+    ? brokerAccount
+      ? { id: brokerAccount.id, label: brokerAccount.label }
+      : undefined
+    : accounts.find((account) => account.id === accountId);
+  const effectiveAccountId = isOcd ? brokerSelectedId : accountId;
 
   // Replay trades live in the paper sandbox: close at the cursor price, never
   // through the broker mutations, and they disappear with the session.
@@ -135,6 +172,21 @@ export function BottomPanel({
   };
 
   const handleCancel = (orderId: string) => {
+    if (isOcd) {
+      const target = brokerSelectedId ?? accountId;
+      if (!target) return;
+      if (!isFeedConnected) {
+        toast.warning("No Data Feed", "Cannot cancel orders while disconnected");
+        return;
+      }
+      void cancelBrokerOrder(target, orderId)
+        .then(() => {
+          toast.info("Order Cancelled", "Pending order has been cancelled");
+          return tradingStore.resync();
+        })
+        .catch((err: unknown) => toast.error("Cancel Failed", getErrorMessage(err)));
+      return;
+    }
     if (isReplaying) {
       toast.info("Replay Orders Fill Instantly", "There is no pending order to cancel");
       return;
@@ -158,6 +210,24 @@ export function BottomPanel({
   };
 
   const handleClosePosition = (positionId: string) => {
+    if (isOcd) {
+      const target =
+        positions.find((row) => row.id === positionId)?.accountId ??
+        brokerSelectedId ??
+        accountId;
+      if (!target) return;
+      if (!isFeedConnected) {
+        toast.warning("No Data Feed", "Cannot close positions while disconnected");
+        return;
+      }
+      void closeBrokerPosition(target, positionId, null)
+        .then(() => {
+          toast.success("Position Closed", "Position has been closed");
+          return tradingStore.resync();
+        })
+        .catch((err: unknown) => toast.error("Close Failed", getErrorMessage(err)));
+      return;
+    }
     if (isReplaying) {
       paperClose(positionId, null);
       toast.success("Paper Position Closed", "Paper position has been closed");
@@ -182,6 +252,24 @@ export function BottomPanel({
   };
 
   const handlePartialClose = (positionId: string, quantity: number) => {
+    if (isOcd) {
+      const target =
+        positions.find((row) => row.id === positionId)?.accountId ??
+        brokerSelectedId ??
+        accountId;
+      if (!target) return;
+      if (!isFeedConnected) {
+        toast.warning("No Data Feed", "Cannot close positions while disconnected");
+        return;
+      }
+      void closeBrokerPosition(target, positionId, quantity)
+        .then(() => {
+          toast.success("Partial Close", `Closed ${quantity} of the position`);
+          return tradingStore.resync();
+        })
+        .catch((err: unknown) => toast.error("Partial Close Failed", getErrorMessage(err)));
+      return;
+    }
     if (isReplaying) {
       paperClose(positionId, quantity);
       toast.success("Paper Partial Close", `Closed ${quantity} of the position`);
@@ -206,6 +294,25 @@ export function BottomPanel({
   };
 
   const handleCloseAll = () => {
+    if (isOcd) {
+      const state = tradingStore.getState();
+      const ids = state.selected;
+      if (ids.length === 0) return;
+      if (!isFeedConnected) {
+        toast.warning("No Data Feed", "Cannot close positions while disconnected");
+        return;
+      }
+      const jobs = ids.flatMap((id) =>
+        (state.positions[id] ?? []).map((row) => closeBrokerPosition(id, row.id, null)),
+      );
+      void Promise.all(jobs)
+        .then(() => {
+          toast.success("All Closed", "All positions have been closed");
+          return tradingStore.resync();
+        })
+        .catch((err: unknown) => toast.error("Close All Failed", getErrorMessage(err)));
+      return;
+    }
     if (isReplaying) {
       const timeMs = useTradingStore.getState().replayCursorTimestamp ?? Date.now();
       useReplayPaperStore.getState().closeAll(timeMs);
@@ -226,8 +333,66 @@ export function BottomPanel({
     });
   };
 
+  const brokerViewPositions: Position[] = (() => {
+    if (!isOcd) return [];
+    const rows: Position[] = [];
+    for (const id of broker.selected) {
+      for (const row of broker.positions[id] ?? []) {
+        rows.push({
+          id: row.id,
+          accountId: id,
+          symbolName: row.symbol,
+          side: row.side.toLowerCase() === "sell" ? "SHORT" : "LONG",
+          quantity: row.lots,
+          entryPrice: row.entry,
+          unrealizedPnl: 0,
+          margin: 0,
+          openedAt: new Date(
+            row.openedAt < 1_000_000_000_000 ? row.openedAt * 1000 : row.openedAt,
+          ).toISOString(),
+          takeProfit: row.take,
+          stopLoss: row.stop,
+        });
+      }
+    }
+    return rows;
+  })();
+  const brokerViewOrders: Order[] = (() => {
+    if (!isOcd) return [];
+    const rows: Order[] = [];
+    for (const id of broker.selected) {
+      for (const row of broker.orders[id] ?? []) {
+        rows.push({
+          id: row.id,
+          accountId: id,
+          symbolName: row.symbol,
+          side: row.side.toUpperCase() === "SELL" ? "SELL" : "BUY",
+          type:
+            row.kind.toUpperCase() === "LIMIT"
+              ? "LIMIT"
+              : row.kind.toUpperCase() === "STOP"
+                ? "STOP"
+                : "MARKET",
+          quantity: row.lots,
+          price: row.price,
+          stopPrice: null,
+          takeProfit: row.take,
+          stopLoss: row.stop,
+          status: row.status.toUpperCase() === "WORKING" ? "PENDING" : row.status.toUpperCase(),
+          filledQuantity: 0,
+          avgFillPrice: null,
+          comment: null,
+          createdAt: new Date(0).toISOString(),
+          updatedAt: new Date(0).toISOString(),
+        });
+      }
+    }
+    return rows;
+  })();
+  const viewPositions = isOcd ? brokerViewPositions : positions;
+  const viewOrders = isOcd ? brokerViewOrders : orders;
   const ticks = useTradingStore((s) => s.ticks);
-  const openPositions = positions
+  const openPositions = viewPositions
     .filter((position) => position.quantity > 0)
     .map((p) => {
       const tick = ticks[p.symbolName];
@@ -238,7 +403,7 @@ export function BottomPanel({
         unrealizedPnl: computeLivePnl(p, tick),
       };
     });
-  const pendingOrders = orders.filter(
+  const pendingOrders = viewOrders.filter(
     (order) => order.status === "PENDING" || order.status === "NEW",
   );
   const totalPnl = openPositions.reduce((sum, position) => sum + (position.unrealizedPnl || 0), 0);
@@ -263,6 +428,7 @@ export function BottomPanel({
     },
     { key: "history", label: "Trade History", icon: History },
     { key: "accounts", label: "Accounts", icon: Wallet },
+    { key: "transactions", label: "Transactions", icon: Wallet },
     {
       key: "journal",
       label: "Journal",
@@ -275,10 +441,10 @@ export function BottomPanel({
   ];
   // The calendar and news tabs are sample data; a live broker must not show it.
   const hyperliquid = isHyperliquidMode();
-  const isOcd = import.meta.env.VITE_OCD === "1";
   const visibleTabs = tabs.filter((t) => {
     if (hyperliquid && (t.key === "calendar" || t.key === "news")) return false;
-    if ((t.key === "lab" || t.key === "accounts") && !isOcd) return false;
+    if ((t.key === "lab" || t.key === "accounts" || t.key === "transactions") && !isOcd)
+      return false;
     return true;
   });
 
@@ -338,10 +504,12 @@ export function BottomPanel({
         )}
 
         {activeAccount &&
-          (tab === "positions" || tab === "orders" || tab === "history") &&
-          !(tab === "positions" && openPositions.length > 0) && (
+          (tab === "positions" ||
+            tab === "orders" ||
+            tab === "history" ||
+            tab === "transactions") && (
             <span className="ml-auto text-[10px] text-muted-foreground font-mono px-2">
-              {activeAccount.label || accountId?.slice(0, 8)}
+              {activeAccount.label || effectiveAccountId?.slice(0, 8)}
             </span>
           )}
         </ScrollHint>
@@ -349,6 +517,37 @@ export function BottomPanel({
 
       {/* Content */}
       <div className="flex-1 min-h-0 overflow-auto">
+        {isOcd &&
+        (tab === "positions" ||
+          tab === "orders" ||
+          tab === "history" ||
+          tab === "transactions") &&
+        (brokerNoAccount || brokerBlockReason) ? (
+          <div className="flex h-full items-center justify-center gap-2 p-2 text-xs text-muted-foreground">
+            {brokerNoAccount ? (
+              <>
+                <span>no trading account</span>
+                <button
+                  type="button"
+                  className="rounded border border-border px-2 py-0.5 text-foreground hover:border-primary"
+                  onClick={() =>
+                    window.dispatchEvent(
+                      new CustomEvent(OPEN_CHART_SETTINGS, {
+                        detail: "accounts",
+                        cancelable: true,
+                      }),
+                    )
+                  }
+                >
+                  Trading accounts
+                </button>
+              </>
+            ) : (
+              <span role="status">{brokerBlockReason}</span>
+            )}
+          </div>
+        ) : (
+          <>
         {tab === "positions" && (
           <PositionsTable
             positions={openPositions}
@@ -366,7 +565,13 @@ export function BottomPanel({
             onSelectSymbol={onSelectOrderSymbol}
           />
         )}
-        {tab === "history" && <TradeHistoryTable accountId={accountId} />}
+        {tab === "history" &&
+          (isOcd ? (
+            <OcdTradeHistory accountIds={broker.selected} />
+          ) : (
+            <TradeHistoryTable accountId={accountId} />
+          ))}
+        {tab === "transactions" && isOcd && <OcdTransactions accountIds={broker.selected} />}
         {tab === "accounts" && import.meta.env.VITE_OCD === "1" && (
           <Suspense fallback={<PanelSkeleton />}>
             <AccountsPanel />
@@ -415,8 +620,172 @@ export function BottomPanel({
           </Suspense>
         )}
         {tab === "news" && <NewsFeed />}
+          </>
+        )}
       </div>
     </div>
+  );
+}
+
+// ── 77.1 Server-backed history and transactions ─────────────
+function OcdTradeHistory({ accountIds }: { accountIds: string[] }) {
+  const [trades, setTrades] = useState<JournalTrade[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const key = accountIds.join(",");
+  useEffect(() => {
+    let cancelled = false;
+    void journalApi
+      .list({ accounts: key, limit: 100 })
+      .then((result) => {
+        if (cancelled) return;
+        setTrades(result.trades);
+      })
+      .catch((problem: unknown) => {
+        if (cancelled) return;
+        setError(problem instanceof Error ? problem.message : "history unavailable");
+        setTrades([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [key]);
+
+  if (error) return <p role="alert" className="p-2 text-xs text-destructive">{error}</p>;
+  if (trades === null)
+    return <p className="p-2 text-xs text-muted-foreground">Loading...</p>;
+  if (trades.length === 0)
+    return <p className="p-2 text-xs text-muted-foreground">No trade history yet</p>;
+  return (
+    <table className="w-full text-[11px]">
+      <thead className="sticky top-0 bg-card z-10">
+        <tr>
+          <th>Closed</th>
+          <th>Symbol</th>
+          <th>Side</th>
+          <th>Lots</th>
+          <th>Entry</th>
+          <th>Exit</th>
+          <th>Net P&amp;L</th>
+        </tr>
+      </thead>
+      <tbody>
+        {trades.map((trade) => (
+          <tr key={trade.id} className="hover:bg-secondary/30">
+            <td className="text-muted-foreground font-mono">
+              {trade.closedAt ? formatDate(new Date(trade.closedAt * 1000).toISOString()) : "--"}
+            </td>
+            <td className="font-semibold">{trade.symbol}</td>
+            <td className={trade.side === "buy" ? "text-buy" : "text-sell"}>{trade.side}</td>
+            <td className="font-mono">{trade.lotsTotal}</td>
+            <td className="font-mono">{formatNumber(trade.entryAvg, 5)}</td>
+            <td className="font-mono">
+              {trade.exitAvg != null ? formatNumber(trade.exitAvg, 5) : "--"}
+            </td>
+            <td className={cn("font-mono font-semibold", pnlClass(trade.net))}>
+              {`${trade.net >= 0 ? "+" : ""}${trade.net.toFixed(2)}`}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function OcdTransactions({ accountIds }: { accountIds: string[] }) {
+  const [rows, setRows] = useState<
+    Array<{
+      id: string;
+      ts: number;
+      kind: string;
+      side: string;
+      symbol: string;
+      lots: number;
+      price: number;
+      gross: number;
+      commission: number;
+      swap: number;
+    }> | null
+  >(null);
+  const [error, setError] = useState<string | null>(null);
+  const key = accountIds.join(",");
+  useEffect(() => {
+    let cancelled = false;
+    void journalApi
+      .list({ accounts: key, limit: 50 })
+      .then(async (result) => {
+        const details = await Promise.all(
+          result.trades.slice(0, 20).map((trade) =>
+            journalApi
+              .detail(trade.id)
+              .then((detail) => ({ trade, detail }))
+              .catch(() => null),
+          ),
+        );
+        if (cancelled) return;
+        const flat = details.flatMap((entry) =>
+          entry
+            ? entry.detail.fills.map((fill, index) => ({
+                id: `${entry.trade.id}:${index}`,
+                ts: fill.ts,
+                kind: fill.kind,
+                side: fill.side,
+                symbol: entry.trade.symbol,
+                lots: fill.lots,
+                price: fill.price,
+                gross: fill.gross,
+                commission: fill.commission,
+                swap: fill.swap,
+              }))
+            : [],
+        );
+        setRows(flat);
+      })
+      .catch((problem: unknown) => {
+        if (cancelled) return;
+        setError(problem instanceof Error ? problem.message : "transactions unavailable");
+        setRows([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [key]);
+
+  if (error) return <p role="alert" className="p-2 text-xs text-destructive">{error}</p>;
+  if (rows === null)
+    return <p className="p-2 text-xs text-muted-foreground">Loading...</p>;
+  if (rows.length === 0)
+    return <p className="p-2 text-xs text-muted-foreground">No transactions yet</p>;
+  return (
+    <table className="w-full text-[11px]">
+      <thead className="sticky top-0 bg-card z-10">
+        <tr>
+          <th>Time</th>
+          <th>Kind</th>
+          <th>Symbol</th>
+          <th>Side</th>
+          <th>Lots</th>
+          <th>Price</th>
+          <th>Commission</th>
+          <th>Swap</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((row) => (
+          <tr key={row.id} className="hover:bg-secondary/30">
+            <td className="text-muted-foreground font-mono">
+              {formatDate(new Date(row.ts * 1000).toISOString())}
+            </td>
+            <td>{row.kind}</td>
+            <td className="font-semibold">{row.symbol}</td>
+            <td className={row.side === "buy" ? "text-buy" : "text-sell"}>{row.side}</td>
+            <td className="font-mono">{row.lots}</td>
+            <td className="font-mono">{formatNumber(row.price, 5)}</td>
+            <td className="font-mono">{row.commission.toFixed(2)}</td>
+            <td className="font-mono">{row.swap.toFixed(2)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }
 

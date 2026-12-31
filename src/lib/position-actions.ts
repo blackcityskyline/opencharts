@@ -6,7 +6,21 @@
  * what tells the server which account the row belongs to.
  */
 
+import { uid } from "./uid.ts";
+
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+
+/** cTrader's clientOrderId limit is 50; keep the same short shape as orders. */
+function actionKey(): string {
+  let client = "client";
+  try {
+    client = sessionStorage.getItem("oc_trading_client") || client;
+  } catch {
+    // storage blocked: the uid alone is still unique enough
+  }
+  const nonce = uid().replace(/-/g, "").slice(0, 16);
+  return `${client.slice(0, 8)}:${nonce}`;
+}
 
 async function call(
   path: string,
@@ -19,6 +33,7 @@ async function call(
     ...init,
     headers: {
       ...(init.body ? { "content-type": "application/json" } : {}),
+      ...((init.headers ?? {}) as Record<string, string>),
       "x-ocd-account": account,
     },
   });
@@ -36,7 +51,10 @@ export function closePosition(
   return call(
     `/positions/${encodeURIComponent(positionId)}/close`,
     account,
-    { method: "POST", body: JSON.stringify(lots == null ? {} : { lots }) },
+    {
+      method: "POST",
+      body: JSON.stringify({ ...(lots == null ? {} : { lots }), idempotencyKey: actionKey() }),
+    },
     fetchImpl,
   );
 }
@@ -49,7 +67,7 @@ export function setProtection(
   take: number | null,
   fetchImpl: FetchLike = fetch,
 ): Promise<void> {
-  const body: Record<string, number> = {};
+  const body: Record<string, number | string> = { idempotencyKey: actionKey() };
   if (stop != null) body.stop = stop;
   if (take != null) body.take = take;
   return call(
@@ -74,7 +92,12 @@ export function cancelOrder(
   orderId: string,
   fetchImpl: FetchLike = fetch,
 ): Promise<void> {
-  return call(`/orders/${encodeURIComponent(orderId)}`, account, { method: "DELETE" }, fetchImpl);
+  return call(
+    `/orders/${encodeURIComponent(orderId)}`,
+    account,
+    { method: "DELETE", headers: { "x-idempotency-key": actionKey() } },
+    fetchImpl,
+  );
 }
 
 const DAY_KEY = "oc_trading_day_start";

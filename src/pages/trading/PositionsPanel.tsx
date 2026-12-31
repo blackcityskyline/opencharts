@@ -26,6 +26,7 @@ import {
 import { nextPlannedAction } from "../../lib/trade-plans.ts";
 import { toast } from "../../services/toast.ts";
 import { useTradingStore } from "../../services/store.tsx";
+import { OPEN_CHART_SETTINGS } from "./settings-event.ts";
 
 interface PriceSpec {
   tickSize: number;
@@ -172,6 +173,28 @@ export function PositionsPanel({
   );
   const dayStart = state.selected.reduce((sum, id) => sum + (days[id] ?? 0), 0);
   const dayPnl = balances.length ? equity - dayStart : null;
+  const accountErrors =
+    (state as TradingState & { accountErrors?: Record<string, string> }).accountErrors ?? {};
+  const noAccount = state.accounts.length === 0 || state.selected.length === 0;
+  let blockReason: string | null = null;
+  if (!noAccount) {
+    for (const id of state.selected) {
+      const meta = state.accounts.find((row) => row.id === id);
+      if (!meta) continue;
+      if (meta.tradingEnabled === false) {
+        blockReason = meta.statusReason || `Trading is off for ${meta.label || id}`;
+        break;
+      }
+      if (meta.status && meta.status !== "connected") {
+        blockReason = meta.statusReason || `Account is ${meta.status}`;
+        break;
+      }
+      if (accountErrors[id]) {
+        blockReason = accountErrors[id]!;
+        break;
+      }
+    }
+  }
 
   // Commands read the latest rows through refs; the render pass never writes
   // them (React Compiler rule).
@@ -415,7 +438,29 @@ export function PositionsPanel({
             {visible.length === 0 && (
               <tr>
                 <td colSpan={10} className="px-2 py-2 text-[11px] text-muted-foreground">
-                  No open positions or working orders.
+                  {noAccount ? (
+                    <span className="flex items-center gap-2">
+                      no trading account
+                      <button
+                        type="button"
+                        className="rounded border border-border px-2 py-0.5 text-[11px] text-foreground hover:border-primary"
+                        onClick={() =>
+                          window.dispatchEvent(
+                            new CustomEvent(OPEN_CHART_SETTINGS, {
+                              detail: "accounts",
+                              cancelable: true,
+                            }),
+                          )
+                        }
+                      >
+                        Trading accounts
+                      </button>
+                    </span>
+                  ) : blockReason ? (
+                    <span role="status">{blockReason}</span>
+                  ) : (
+                    "No open positions or working orders."
+                  )}
                 </td>
               </tr>
             )}

@@ -48,9 +48,11 @@ function Loading() {
 function BinanceOrDemo() {
   const wantsBinance = choice === "binance";
   const wantsOanda = choice === "oanda";
+  const wantsLive = wantsBinance || wantsOanda || wantsOcd;
   const [adapter, setAdapter] = useState<OpenChartsAdapter | null>(() =>
-    wantsBinance || wantsOanda ? null : createDemoAdapter(),
+    wantsLive ? null : createDemoAdapter(),
   );
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // 69.5: in OCD mode the terminal's settings sync to the account; the
   // bootstrap imports legacy local values once and refreshes from the
@@ -63,8 +65,8 @@ function BinanceOrDemo() {
   }, []);
 
   useEffect(() => {
-    if (!wantsBinance && !wantsOanda) return;
-    const loading = wantsOcd && wantsOanda
+    if (!wantsLive) return;
+    const loading = wantsOcd
       ? import("../examples/ocd-adapter/ocd-adapter.ts").then(({ createOcdPaperAdapter }) =>
           createOcdPaperAdapter(ocdBaseUrl),
         )
@@ -78,12 +80,23 @@ function BinanceOrDemo() {
     loading
       .then(setAdapter)
       .catch((err: unknown) => {
-        console.error("[opencharts] failed to load the live adapter; using the demo", err);
+        console.error("[opencharts] failed to load the live adapter", err);
+        // 77.1: the ocd build never falls back to the browser demo engine.
+        if (wantsOcd) {
+          setLoadError(err instanceof Error ? err.message : String(err));
+          return;
+        }
         setAdapter(createDemoAdapter());
       });
-  }, [wantsBinance, wantsOanda]);
+  }, [wantsBinance, wantsOanda, wantsLive]);
 
-  if (!adapter) return null;
+  if (!adapter) {
+    return loadError ? (
+      <div role="alert" className="flex h-full w-full items-center justify-center p-6 text-xs text-destructive">
+        The server-backed adapter failed to load: {loadError}
+      </div>
+    ) : null;
+  }
   return (
     <OpenChartsProvider adapter={adapter}>
       <Terminal />

@@ -6,8 +6,8 @@ use support::{body, call, request};
 
 use axum::http::{header, Method};
 use ocd::{accounts::AdapterFactory, db, secrets::SecretStore, AppState};
-use std::sync::Arc;
 use serde_json::{json, Value};
+use std::sync::Arc;
 
 async fn login(state: &AppState) -> String {
     let response = support::login_response(state).await;
@@ -105,7 +105,6 @@ async fn trading_state_lists_accounts_with_balance_and_no_secrets() {
         );
     }
 }
-
 
 /// 77.1 — a disabled, unlinked or unreachable account has a status and a
 /// reason, so the terminal never paints "No open positions" for it.
@@ -210,9 +209,10 @@ async fn trading_state_reports_account_status_and_reason() {
         None,
         Some(&session),
     );
-    probe
-        .headers_mut()
-        .append(header::COOKIE, format!("ocd_trading={trading}").parse().expect("cookie"));
+    probe.headers_mut().append(
+        header::COOKIE,
+        format!("ocd_trading={trading}").parse().expect("cookie"),
+    );
     probe
         .headers_mut()
         .insert("x-ocd-account", unreachable_id.parse().expect("header"));
@@ -233,14 +233,20 @@ async fn trading_state_reports_account_status_and_reason() {
         .find(|row| row["label"] == "Disabled")
         .expect("disabled row");
     assert_eq!(disabled_row["status"], "disabled");
-    assert!(disabled_row["statusReason"].as_str().unwrap_or("").contains("Trading is off"));
+    assert!(disabled_row["statusReason"]
+        .as_str()
+        .unwrap_or("")
+        .contains("Trading is off"));
 
     let unlinked_row = accounts
         .iter()
         .find(|row| row["label"] == "Unlinked")
         .expect("unlinked row");
     assert_eq!(unlinked_row["status"], "unlinked");
-    assert!(!unlinked_row["statusReason"].as_str().unwrap_or("").is_empty());
+    assert!(!unlinked_row["statusReason"]
+        .as_str()
+        .unwrap_or("")
+        .is_empty());
 
     let unreachable_row = accounts
         .iter()

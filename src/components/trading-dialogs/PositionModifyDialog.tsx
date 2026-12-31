@@ -3,6 +3,11 @@ import { api } from "../../services/api";
 import { toast } from "../../services/toast";
 import { useTradingStore } from "../../services/store.tsx";
 import { useReplayPaperStore } from "../../pages/trading/replay-paper.ts";
+import { tradingStore } from "../../lib/trading-store.ts";
+import {
+  closePosition as closeBrokerPosition,
+  setProtection,
+} from "../../lib/position-actions.ts";
 import { cn, formatCurrency, formatNumber } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { useInstrumentLabels } from "../../hooks/useInstrumentLabels.ts";
@@ -108,6 +113,27 @@ export function PositionModifyDialog({
       toast.info("No Changes", "No modifications to apply");
       return;
     }
+    if (import.meta.env.VITE_OCD === "1") {
+      const account = tradingStore.getState().selected[0] ?? null;
+      if (!account) {
+        toast.warning("No trading account", "Select a trading account first");
+        return;
+      }
+      setSaving(true);
+      try {
+        await setProtection(account, position.id, mods.stopLoss ?? null, mods.takeProfit ?? null);
+        void tradingStore.resync();
+        toast.success("Position Modified", "TP/SL updated successfully");
+        onSaved();
+        onClose();
+      } catch (err: unknown) {
+        const e = err as { code?: string; message?: string };
+        toast.error("Modify Failed", e?.message || "Could not modify position");
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
     if (useTradingStore.getState().isReplaying) {
       useReplayPaperStore.getState().setLevels(position.id, mods);
       toast.success("Paper Position Modified", "TP/SL updated for replay paper");
@@ -144,6 +170,27 @@ export function PositionModifyDialog({
     const qty = parseFloat(partialQty);
     if (isNaN(qty) || qty <= 0 || qty > position.quantity) {
       toast.warning("Invalid Quantity", `Enter a value between 0.01 and ${position.quantity}`);
+      return;
+    }
+    if (import.meta.env.VITE_OCD === "1") {
+      const account = tradingStore.getState().selected[0] ?? null;
+      if (!account) {
+        toast.warning("No trading account", "Select a trading account first");
+        return;
+      }
+      setSaving(true);
+      try {
+        await closeBrokerPosition(account, position.id, qty);
+        void tradingStore.resync();
+        toast.success("Partial Close", `Closed ${formatQty(qty)} of ${formatQty(position.quantity)}`);
+        onSaved();
+        onClose();
+      } catch (err: unknown) {
+        const e = err as { code?: string; message?: string };
+        toast.error("Close Failed", e?.message || "Could not partially close position");
+      } finally {
+        setSaving(false);
+      }
       return;
     }
     if (useTradingStore.getState().isReplaying) {

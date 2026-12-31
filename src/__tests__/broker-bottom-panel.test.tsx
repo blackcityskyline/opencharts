@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -50,12 +51,15 @@ function makeState(overrides: Record<string, unknown> = {}) {
 
 function renderPanel(props: Partial<React.ComponentProps<typeof BottomPanel>> = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
-    <QueryClientProvider client={client}>
+  function Harness() {
+    const [tab, setTab] = useState<React.ComponentProps<typeof BottomPanel>["tab"]>(
+      props.tab ?? "positions",
+    );
+    return (
       <BottomPanel
         symbol="EURUSD"
-        tab="positions"
-        onTabChange={() => {}}
+        tab={tab}
+        onTabChange={setTab}
         positions={[]}
         orders={[]}
         accountId={null}
@@ -66,6 +70,11 @@ function renderPanel(props: Partial<React.ComponentProps<typeof BottomPanel>> = 
         onDeleteJournal={() => {}}
         {...props}
       />
+    );
+  }
+  return render(
+    <QueryClientProvider client={client}>
+      <Harness />
     </QueryClientProvider>,
   );
 }
@@ -124,7 +133,7 @@ describe("77.1 bottom panel reads the selected broker account", () => {
           JSON.stringify({
             id: "t1",
             accountId: "ct1",
-            symbol: "EURUSD",
+            symbol: "GBPUSD",
             side: "buy",
             openedAt: 1_700_000_000,
             closedAt: 1_700_000_600,
@@ -184,7 +193,7 @@ describe("77.1 bottom panel reads the selected broker account", () => {
               {
                 id: "t1",
                 accountId: "ct1",
-                symbol: "EURUSD",
+                symbol: "GBPUSD",
                 side: "buy",
                 openedAt: 1_700_000_000,
                 closedAt: 1_700_000_600,
@@ -232,9 +241,9 @@ describe("77.1 bottom panel reads the selected broker account", () => {
     vi.stubGlobal("fetch", fetchMock);
     renderPanel();
     fireEvent.click(screen.getByRole("button", { name: /Trade History/ }));
-    await waitFor(() => expect(screen.getByText("EURUSD")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("GBPUSD")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: /Transactions/ }));
-    await waitFor(() => expect(screen.getByText(/entry/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("entry")).toBeTruthy());
     expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/api/journal/trades"))).toBe(true);
   });
 });

@@ -28,6 +28,7 @@ import { clientId, report } from "../../lib/trade-actions.ts";
 import { sendLeg, type SendIntent, type SizedLeg } from "../../lib/trade-send.ts";
 import { uid } from "../../lib/uid.ts";
 import { tradingApi, type TradingState } from "../../ocd/trading.ts";
+import { OPEN_CHART_SETTINGS } from "./settings-event.ts";
 
 type ConfirmableOrder = NonNullable<ConfirmOrderState>;
 
@@ -88,6 +89,7 @@ function GenericOrderPanel({
   onOrderSuccess,
 }: OrderPanelProps) {
   const isDemo = useAuthStore((s) => s.isDemo);
+  const isOcd = import.meta.env.VITE_OCD === "1";
   const isReplaying = useTradingStore((s) => s.isReplaying);
   // The banner follows a 2 s debounce; the trade button follows the socket
   // itself, so a blip never paints "Data Feed Disconnected" (28.2).
@@ -114,10 +116,16 @@ function GenericOrderPanel({
     tradingStore.getState,
     tradingStore.getState,
   );
+  const brokerAccounts = isOcd
+    ? trading.accounts.filter((account) => account.platform !== "paper")
+    : trading.accounts;
   const selectedId = trading.selected[0] ?? null;
   const selectedAccount = selectedId
-    ? (trading.accounts.find((account) => account.id === selectedId) ?? null)
+    ? (brokerAccounts.find((account) => account.id === selectedId) ??
+      trading.accounts.find((account) => account.id === selectedId) ??
+      null)
     : null;
+  const noBrokerAccount = isOcd && brokerAccounts.length === 0;
   const serverSelected = selectedId != null;
   const paperAccount = selectedAccount?.platform === "paper";
   const serverRoute =
@@ -153,7 +161,7 @@ function GenericOrderPanel({
       if (document.visibilityState === "visible") refresh();
     };
     refresh();
-    const timer = window.setInterval(refresh, 10_000);
+    const timer = window.setInterval(refresh, 2_500);
     window.addEventListener("focus", refresh);
     document.addEventListener("visibilitychange", onVisible);
     return () => {
@@ -172,7 +180,13 @@ function GenericOrderPanel({
     if (!selectedAccount) disabledReason = "Selected account is not available";
     else if (selectedAccount.tradingEnabled === false) {
       disabledReason = `Trading is off for ${selectedAccount.label || selectedAccount.id}`;
-    } else if (serverRoute) {
+    } else if (selectedAccount.status && selectedAccount.status !== "connected") {
+      disabledReason = selectedAccount.statusReason || `Account is ${selectedAccount.status}`;
+    } else if (selectedId) {
+      const error = trading.accountErrors?.[selectedId];
+      if (error) disabledReason = error;
+    }
+    if (!disabledReason && serverRoute) {
       if (remoteInfo && !remote) disabledReason = "Trading status unavailable";
       else if (!remote) disabledReason = "Checking trading status…";
       else if (remote.killSwitch === true) disabledReason = "Kill switch is on";
@@ -283,6 +297,7 @@ function GenericOrderPanel({
           throw new Error(result.message);
         }
         sendAttempt.current = null;
+        void tradingStore.resync();
         onOrderSuccess?.();
         return result;
       } finally {
@@ -321,7 +336,7 @@ function GenericOrderPanel({
       });
     };
 
-    const doSubmit = serverRoute ? submitServer : submitLocal;
+    const doSubmit = serverRoute || isOcd ? submitServer : submitLocal;
 
     if (oneClick && orderType === "MARKET") {
       doSubmit().catch(() => {});
@@ -350,6 +365,34 @@ function GenericOrderPanel({
   };
 
   const quickQty = [0.01, 0.05, 0.1, 0.5, 1.0];
+
+  if (noBrokerAccount) {
+    return (
+      <div className="flex flex-col h-full" data-testid="order-form">
+        <div className="flex items-center justify-between px-3 py-2 border-b border-border/60 bg-card">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+            New Order
+          </h3>
+          <span className="text-xs font-semibold">{symbol}</span>
+        </div>
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center">
+          <p className="text-xs text-muted-foreground">no trading account</p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() =>
+              window.dispatchEvent(
+                new CustomEvent(OPEN_CHART_SETTINGS, { detail: "accounts", cancelable: true }),
+              )
+            }
+          >
+            Trading accounts
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col h-full" data-testid="order-form">
@@ -388,6 +431,30 @@ function GenericOrderPanel({
       </div>
 
       <div className="flex-1 overflow-y-auto p-3 space-y-3">
+        {isOcd && brokerAccounts.length > 0 && (
+          <div>
+            <label className="text-[10px] text-muted-foreground uppercase tracking-wider">
+              Trading account
+            </label>
+            <select
+              aria-label="Trading account"
+              value={selectedId ?? ""}
+              onChange={(event) => {
+                tradingStore.select([event.target.value]);
+              }}
+              className="mt-1 w-full rounded border border-border bg-transparent px-2 py-1 text-xs"
+            >
+              {brokerAccounts.map((account) => (
+                <option key={account.id} value={account.id}>
+                  {account.label || account.id}
+                </option>
+              ))}
+            </select>
+            <p className="mt-1 truncate text-[11px] font-medium text-foreground">
+              {selectedAccount?.label || selectedId}
+            </p>
+          </div>
+        )}
         {/* Side */}
         <div className="grid grid-cols-2 gap-1">
           <Button
