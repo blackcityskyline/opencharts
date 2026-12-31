@@ -205,8 +205,7 @@ impl CtraderBroker {
                     "unknown" => {
                         unknown.insert(key.clone(), (intent.clone(), created_at));
                         if !snapshot.orders.iter().any(|row| {
-                            (row.idempotency_key == key || row.idempotency_key == broker_key(&key))
-                                && row.status == OrderStatus::Unknown
+                            row.idempotency_key == key && row.status == OrderStatus::Unknown
                         }) {
                             snapshot.orders.push(Order {
                                 id: format!("unknown:{key}"),
@@ -1438,8 +1437,7 @@ impl BrokerAdapter for CtraderBroker {
         self.snapshot = snapshot_of(&body, &self.symbols, "ctrader:");
         for row in pending {
             if !self.snapshot.orders.iter().any(|existing| {
-                (existing.idempotency_key == row.idempotency_key
-                    || existing.idempotency_key == broker_key(&row.idempotency_key))
+                existing.idempotency_key == row.idempotency_key
                     && existing.status == OrderStatus::Unknown
             }) {
                 self.snapshot.orders.push(row);

@@ -59,11 +59,13 @@ pub fn canonical_pair(symbol: &str) -> String {
 /// The venue cap for `clientOrderId` on cTrader.
 pub const BROKER_KEY_MAX: usize = 50;
 
-/// A venue-safe idempotency key: keys within `BROKER_KEY_MAX` pass through,
-/// longer server keys fold to a stable `v1:<32 hex sha256>` value. The original
-/// key stays in the server's ledger and events.
+/// A venue-safe idempotency key: keys within `BROKER_KEY_MAX` and outside the
+/// reserved `v1:` namespace pass through; longer keys and keys already in that
+/// namespace fold to a stable `v1:<32 hex sha256>` value, so a short key that
+/// spells another key's hash cannot collide with it. The original key stays in
+/// the server's ledger and events.
 pub fn broker_key(key: &str) -> String {
-    if key.len() <= BROKER_KEY_MAX {
+    if key.len() <= BROKER_KEY_MAX && !key.starts_with("v1:") {
         return key.to_owned();
     }
     let digest = crate::experiments::sha256_hex(key.as_bytes());

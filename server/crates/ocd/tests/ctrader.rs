@@ -7234,3 +7234,71 @@ async fn a_long_agent_key_stays_short_for_ctrader_and_retries_once() {
             .expect("agent ledger");
     assert_eq!(accepted_key, raw_key);
 }
+
+/// 73.21c: unknown resolution matches the venue by the hashed key and keeps
+/// the full long key in the ledger.
+#[tokio::test]
+async fn a_long_unknown_key_resolves_by_its_venues_hash() {
+    let (fake, url) = Fake::start_stateful(ACCESS, 1).await;
+    let (state, _store) = state().await;
+    state.set_ctrader_url(&url);
+    let session = login(&state).await;
+    let unlock = unlock_trading(&state, &session).await;
+    let account = create_trading(&state, &session, credential(ACCESS), "demo").await;
+    let long_key = format!("unknown-long-{}", "x".repeat(60));
+    assert!(long_key.len() > 50);
+
+    drop_into_unknown(&fake, &state, &session, &unlock, &account, &long_key, true).await;
+    let id = unknown_difference_id(&state, &session, &unlock, &account, &long_key).await;
+
+    let (status, refused) = trading_json(
+        &state,
+        Method::POST,
+        &format!("/api/trading/reconciliation/{id}"),
+        Some(json!({ "choice": "not_delivered" })),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+
+    let (status, adopted) = trading_json(
+        &state,
+        Method::POST,
+        &format!("/api/trading/reconciliation/{id}"),
+        Some(json!({ "choice": "adopt" })),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{adopted}");
+
+    let (status, positions) = trading_json(
+        &state,
+        Method::GET,
+        &format!("/api/trading/accounts/{account}/positions"),
+        None,
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{positions}");
+    let rows = positions["positions"].as_array().expect("positions");
+    assert_eq!(rows.len(), 1, "{positions}");
+    assert_eq!(rows[0]["lots"], json!(0.2), "{positions}");
+
+    let stored: (String, Option<String>) = sqlx::query_as(
+        "SELECT state, ack_json FROM broker_unknown_orders \
+         WHERE account_id = ? AND client_order_id = ?",
+    )
+    .bind(&account)
+    .bind(&long_key)
+    .fetch_one(&state.pool)
+    .await
+    .expect("full key in the ledger");
+    assert_eq!(stored.0, "seen");
+    assert!(stored.1.is_some());
+}
