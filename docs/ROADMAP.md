@@ -3918,3 +3918,95 @@ author) required on 74.3 (the trading sections carry secrets and the PIN gate).
   after reset unlock says "no PIN set", setting a new PIN works, agent tokens are revoked and the audit row exists.
   Reviewer (not the author) required. — `feat(ocd): reset-pin CLI and repeat PIN confirmation`
 
+
+## 75. Top bar rework, order panel width, mode switcher (owner's request, 2026-12-31)
+
+Done after the cTrader demo round (section H) is green. The owner's words: too many buttons in one row, move them into
+dropdowns; the text "Trading unlocked" takes space and is not needed, a glyph with a hover is enough; the trading lock
+moves into the order panel; the order panel gets a draggable width like the bottom panel has a draggable height; the mode
+switcher (Trading, Lab, Journal, Settings; `docs/design/WORKSPACE.md`) lives in the top bar. Each step greps current
+`main` first and does only what is missing. No new unused files, `check:shrink` does not go up, e2e scenarios added to
+`e2e/ocd.spec.ts` for every step.
+
+- [ ] **75.1** Order panel width is draggable. A vertical handle on the panel's left edge (same look and the same
+  hover/focus feel as the bottom panel's row handle in `TradingPage.tsx`: mouse, touch, and keyboard arrows with Home/End),
+  minimum 260 px, maximum 480 px or 40 % of the window, whichever is smaller; double click restores the default
+  (280 px, 320 px from `xl`); the width is remembered per viewer; hidden under `md`, where the panel stays full width.
+  The chart reflows while dragging without a flash and the order form keeps its layout at the minimum. Tests (red first):
+  drag changes the width within the limits, the limits hold, keyboard resizes, the value survives a reload, double click
+  resets. — `feat(ui): order panel width is draggable`
+- [ ] **75.2** The trading lock moves into the order panel. The panel header shows a lock glyph (locked, unlocked, kill
+  switch on = three distinct glyphs and colours, never colour alone), with the state in its hover text and `aria-label`;
+  a click opens the PIN dialog when locked, a small menu when unlocked (Lock now, Kill switch). The word "Trading
+  unlocked/locked" no longer appears as text in the top bar. When the kill switch is on, the top bar keeps one small red
+  glyph that opens the same menu, because a stopped terminal must be visible from any screen. Sign out leaves the top
+  bar for Settings, "Profile and security". The PIN gate, kill switch and sign-out keep their present behaviour and
+  tests. Tests (red first): the three states render their glyph and label; the PIN dialog opens from the panel; the
+  top bar has no lock text; a kill switch shows the red glyph in the top bar. — `refactor(ui): trading lock lives in the
+  order panel`
+- [ ] **75.3** Top bar rework. `ChartToolbar.tsx` (915 lines) puts every action in one row. Group by purpose into
+  dropdowns, keeping the symbol, timeframe, the mode switcher and the three or four most used actions as direct
+  buttons: candidates, **Indicators and templates**, **Drawing and layers**, **Alerts and replay**, **View** (layout,
+  zen, screenshot, fullscreen, theme). Each dropdown opens on click, shows the hotkey beside every item, closes on
+  Escape and on outside click, is operable from the keyboard, and keeps the existing `aria-label`s and test ids
+  where the item is the same action. Narrow windows collapse more groups into an overflow dropdown instead of
+  wrapping. Tests (red first): every action reachable before is reachable now (a table test over the old action
+  list), hotkeys still fire, keyboard navigation, overflow at 900 px. — `refactor(ui): top bar groups its actions
+  into dropdowns`
+- [ ] **75.4** Mode switcher in the top bar: Trading, Lab, Journal, Settings. Trading is today's page. Lab shows the
+  existing Lab content as a mode (backtest runs, Paper Lab accounts, their trade log; no new statistics here, only
+  what exists). Journal is a lazy placeholder mode that opens the existing Journal tab content until 76 replaces it.
+  Settings opens the settings hub. Each mode remembers its last view and layout per viewer; the mode is part of the URL
+  hash so reload and links work; a mode's bundle loads lazily and `check:size` must not grow for the main bundle.
+  Modes talk only through the existing API and the links spine (`docs/design/WORKSPACE.md`). Tests (red first):
+  switching, URL hash, remembered view, lazy loading (the Lab chunk is not in the first-load payload), keyboard
+  shortcut per mode. — `feat(ui): mode switcher in the top bar`
+
+## 76. Journal module (owner's request, 2026-12-31) — blocked on the owner's answers
+
+A full, separate Journal mode (trade log across real, demo and simulated accounts, tags, notes, links, screenshots,
+planning, playbook, reports, dashboard; `docs/design/WORKSPACE.md`). The planner does not cut steps until the owner
+answers the six open questions in that file; the default answers will be proposed in one list. Lab stays basic: a backtest
+with a trade log and several simulated accounts, no heavy statistics until after 76.
+
+## 77. Terminal and Lab are separate workspaces (owner's requirement, 2026-12-31)
+
+The owner wants a hard separation. The **Terminal** is the chart with analysis and drawings plus real trading: broker
+accounts only (cTrader demo/live/prop), their positions, orders, trade history, balance. The **Lab** is its own
+workspace: its own simulated accounts, its own trade history, its own drawings and chart layout, backtests and replay.
+Paper never appears in the Terminal; broker accounts never appear in the Lab. Today they are mixed: the Positions,
+Orders and History tabs and the order panel read the browser demo engine (`src/services/demo/engine.ts`, "Demo
+Account") even when a cTrader account is selected (seen in the owner's test, 2026-12-31), drawings are stored per
+symbol only (`oc_drawings_${symbol}`) and so are shared, and Lab is a bottom tab. Each step greps current `main` first
+and does only what is missing. Reviewer (read-only, not the author) required on 77.1 and 77.2 (money). e2e scenario per step.
+
+- [ ] **77.1** Terminal trading reads and writes the selected **broker** account only. Positions, Orders, Trade History,
+  Transactions and the order panel use `GET /api/trading/accounts/:id/positions|orders|balance`, `POST /api/trading/positions/:id/close`
+  (full and partial), `PATCH`/`DELETE /api/trading/orders/:id`, and SL/TP changes of a position through the server; refresh by broker
+  events when the server pushes them, otherwise a poll every 2–3 s while the tab is visible and right after an order or
+  close. The account name shows in the panel (not "Demo Account"). The account selector lists broker accounts only; with
+  no broker account the Terminal shows "no trading account" and a link to Trading accounts, never a local engine. The
+  browser demo engine stays only in the build without `VITE_OCD` (the public demo). A disabled, unlinked or unreachable
+  account shows its reason, never "No open positions". Tests (red first): with a mocked server account the tabs show
+  server data; close, partial close, SL/TP and cancel hit the server routes with the lock, PIN, kill switch and an
+  idempotency key of at most 50 characters; the local engine is not constructed in the ocd build; no-account state. e2e on
+  a server-side account of the test build. — `fix(ui): terminal trading uses broker accounts only`
+- [ ] **77.2** Lab accounts, trade history and order flow are Lab-only. The Lab workspace (a mode, 75.4) has its own
+  account selector over the server lab accounts (section 52), its own order panel that places into the selected lab
+  account through the lab/paper route, and its own Positions, Orders and History views from the lab ledger; a finished
+  account is read-only. Lab trades never appear in the Terminal's history and the reverse. Journal reads both through
+  the links spine with the `paper` source (`73.15`) and shows the source on every row. Tests (red first): a lab fill
+  is in the Lab history and absent in the Terminal history; a broker fill the reverse; switching mode switches the
+  selector's list; agents' lab tools keep their per-token ownership. — `feat(ui): lab has its own accounts and history`
+- [ ] **77.3** Drawings and analysis are per workspace. Drawings, chart layout, templates and indicator setups carry a
+  `workspace` (`terminal` or `lab`; existing data stays in `terminal`); the Lab chart has its own set, so a drawing
+  made in a replay does not show on the live chart. The key becomes `oc_drawings_${workspace}_${symbol}` (migrated
+  once, idempotent), the server sync of drawings and layouts carries the workspace (one additive column or field,
+  default `terminal`), and exports/imports keep it. Tests (red first): a drawing in the Lab is absent in the Terminal
+  and the reverse; migration of old keys; sync round trip keeps the workspace; replay drawings never leak to live. —
+  `feat(ui): drawings and layouts per workspace`
+- [ ] **77.4** The Lab workspace opens as its own screen from the mode switcher (75.4) with its own top bar content
+  (account selector, run/replay controls, no broker account), and the Terminal top bar shows no Lab controls.
+  Hotkeys that place orders work in the Terminal against the broker account and in the Lab against the lab account,
+  never across. Tests (red first): hotkey routing per mode; the mode URL hash restores the workspace with its drawings
+  and account. — `feat(ui): lab is its own workspace`
