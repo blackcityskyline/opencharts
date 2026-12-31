@@ -7007,3 +7007,200 @@ async fn clearing_linked_account_tags_keeps_its_login_and_credentials() {
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].login.as_deref(), Some("1001"));
 }
+
+/// 73.21c: a long UI key fits the venue's 50-character `clientOrderId` by a
+/// deterministic hash, stays full in the broker ledger, and keeps idempotency.
+#[tokio::test]
+async fn a_long_route_key_is_hashed_for_the_venue_and_kept_in_the_ledger() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    let (state, _store) = state().await;
+    state.set_ctrader_url(&url);
+    let session = login(&state).await;
+    let unlock = unlock_trading(&state, &session).await;
+    let account = create_trading(&state, &session, credential(ACCESS), "demo").await;
+
+    let long_key = format!(
+        "{}:{}",
+        "3f2a9c1e-4b7d-4f2a-9c1e-4b7d4f2a9c1e", "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d"
+    );
+    assert!(long_key.len() > 50, "test key must exceed the venue limit");
+
+    let (status, placed) = trading_json(
+        &state,
+        Method::POST,
+        "/api/trading/orders",
+        Some(trade_body(&long_key, "ctrader:EURUSD", 0.2)),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{placed}");
+    let sent = fake.order_bodies(2106);
+    assert_eq!(sent.len(), 1);
+    let wire = sent[0]["clientOrderId"]
+        .as_str()
+        .expect("wire clientOrderId")
+        .to_owned();
+    assert!(wire.len() <= 50, "venue key is {} characters: {wire}", wire.len());
+    assert!(wire.starts_with("v1:"), "the wire key has a stable prefix: {wire}");
+    assert_ne!(wire, long_key);
+
+    // A retry of the same full key answers the first ack and sends nothing new.
+    let (status, again) = trading_json(
+        &state,
+        Method::POST,
+        "/api/trading/orders",
+        Some(trade_body(&long_key, "ctrader:EURUSD", 0.2)),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["order"], placed["order"]);
+    assert_eq!(
+        fake.order_bodies(2106).len(),
+        1,
+        "the retry sent a second order"
+    );
+
+    // A different long key gets a different venue key and reaches the wire.
+    let other_key = format!(
+        "{}:{}",
+        "0f1e2d3c-4b5a-4697-8879-6a5b4c3d2e1f", "1a2b3c4d-5e6f-4708-8192-3a4b5c6d7e8f"
+    );
+    assert!(other_key.len() > 50);
+    let (status, other) = trading_json(
+        &state,
+        Method::POST,
+        "/api/trading/orders",
+        Some(trade_body(&other_key, "ctrader:EURUSD", 0.2)),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{other}");
+    let sent = fake.order_bodies(2106);
+    assert_eq!(sent.len(), 2);
+    let wire_other = sent[1]["clientOrderId"]
+        .as_str()
+        .expect("second wire key");
+    assert!(wire_other.len() <= 50);
+    assert_ne!(wire_other, wire, "two long keys collided on the wire");
+
+    let stored: Vec<String> = sqlx::query_scalar(
+        "SELECT client_order_id FROM broker_unknown_orders \
+         WHERE account_id = ? AND state = 'seen' ORDER BY rowid",
+    )
+    .bind(&account)
+    .fetch_all(&state.pool)
+    .await
+    .expect("broker ledger");
+    assert!(stored.contains(&long_key), "{stored:?}");
+    assert!(stored.contains(&other_key), "{stored:?}");
+}
+
+/// 73.21c: an agent's raw key is scoped to <=50 before the cTrader broker and
+/// retries still answer the same accepted order.
+#[tokio::test]
+async fn a_long_agent_key_stays_short_for_ctrader_and_retries_once() {
+    let (fake, url) = Fake::start(ACCESS).await;
+    let (state, _store) = state().await;
+    state.set_ctrader_url(&url);
+    let session = login(&state).await;
+    let unlock = unlock_trading(&state, &session).await;
+    let account = create_trading(&state, &session, credential(ACCESS), "demo").await;
+
+    let mut create = request(
+        Method::POST,
+        "/api/api-tokens",
+        Some(json!({
+            "label": "bot",
+            "scopes": ["trade"],
+            "maxLots": 1.0,
+            "symbols": ["EURUSD"]
+        })),
+        Some(&session),
+    );
+    create.headers_mut().append(
+        header::COOKIE,
+        format!("ocd_trading={unlock}").parse().expect("cookie"),
+    );
+    let response = call(&state, create).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let created: Value = serde_json::from_str(&text(response).await).expect("token body");
+    let token = created["token"].as_str().expect("token").to_owned();
+    let token_id = created["tokenInfo"]["id"]
+        .as_str()
+        .expect("token id")
+        .to_owned();
+    sqlx::query(
+        "INSERT INTO agent_modes (token_id, account_id, mode, symbols, created_at, updated_at) \
+         VALUES (?, ?, 'auto', '[]', 0, 0)",
+    )
+    .bind(&token_id)
+    .bind(&account)
+    .execute(&state.pool)
+    .await
+    .expect("mode row");
+
+    let raw_key = format!("agent-order-{}", "k".repeat(70));
+    assert!(raw_key.len() > 50);
+    let execute = |key: &str| {
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "order_execute",
+                "arguments": {
+                    "accountId": account,
+                    "symbol": "EURUSD",
+                    "side": "buy",
+                    "kind": "market",
+                    "lots": 0.2,
+                    "idempotencyKey": key
+                }
+            }
+        });
+        let mut req = request(Method::POST, "/mcp", Some(payload), None);
+        req.headers_mut().insert(
+            header::AUTHORIZATION,
+            format!("Bearer {token}").parse().expect("auth"),
+        );
+        req
+    };
+
+    let response = call(&state, execute(&raw_key)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let first: Value = serde_json::from_str(&text(response).await).expect("mcp reply");
+    assert_ne!(first["result"]["isError"], json!(true), "{first}");
+    let sent = fake.order_bodies(2106);
+    assert_eq!(sent.len(), 1);
+    let wire = sent[0]["clientOrderId"]
+        .as_str()
+        .expect("wire clientOrderId");
+    assert!(wire.len() <= 50, "agent key is {} characters: {wire}", wire.len());
+    assert_ne!(wire, raw_key);
+
+    let response = call(&state, execute(&raw_key)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let retry: Value = serde_json::from_str(&text(response).await).expect("retry reply");
+    assert_eq!(retry, first);
+    assert_eq!(
+        fake.order_bodies(2106).len(),
+        1,
+        "the retry sent a second order"
+    );
+
+    let accepted_key: String = sqlx::query_scalar(
+        "SELECT idempotency_key FROM agent_acceptances WHERE token_id = ?",
+    )
+    .bind(&token_id)
+    .fetch_one(&state.pool)
+    .await
+    .expect("agent ledger");
+    assert_eq!(accepted_key, raw_key);
+}

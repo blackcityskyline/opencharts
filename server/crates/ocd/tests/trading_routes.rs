@@ -1346,3 +1346,63 @@ async fn a_missing_capability_answers_a_named_error_before_the_adapter() {
         "invalid close reached the adapter"
     );
 }
+
+/// 73.21c: paper trading keeps the full key unchanged.
+#[tokio::test]
+async fn a_long_key_is_unchanged_on_paper() {
+    let state = state().await;
+    let session = login(&state).await;
+    let paper = create_paper(&state, &session).await;
+    quote(&state, "EURUSD", 1.1000, 1.1002);
+    let long_key = "p".repeat(73);
+    let body = json!({
+        "idempotencyKey": long_key,
+        "symbol": "EURUSD",
+        "side": "buy",
+        "kind": "limit",
+        "lots": 0.1,
+        "price": 1.09
+    });
+    let place = || {
+        let mut req = request(
+            Method::POST,
+            "/api/trading/orders",
+            Some(body.clone()),
+            Some(&session),
+        );
+        req.headers_mut()
+            .insert("x-ocd-account", paper.parse().expect("header"));
+        req
+    };
+
+    let first = call(&state, place()).await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let first = body_json(first).await;
+    let second = call(&state, place()).await;
+    assert_eq!(second.status(), StatusCode::OK);
+    let second = body_json(second).await;
+    assert_eq!(first["order"]["order_id"], second["order"]["order_id"]);
+
+    let mut listed = request(
+        Method::GET,
+        &format!("/api/trading/accounts/{paper}/orders"),
+        None,
+        Some(&session),
+    );
+    listed
+        .headers_mut()
+        .insert("x-ocd-account", paper.parse().expect("header"));
+    let response = call(&state, listed).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let payload = body_json(response).await;
+    let orders = payload["orders"].as_array().expect("orders");
+    assert_eq!(orders.len(), 1, "{payload}");
+    assert_eq!(orders[0]["idempotency_key"], json!(long_key));
+}
+
+async fn body_json(response: Response) -> Value {
+    let status = response.status();
+    let raw = body(response).await;
+    assert_eq!(status, StatusCode::OK, "{raw}");
+    raw
+}
