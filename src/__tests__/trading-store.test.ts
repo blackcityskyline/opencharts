@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createTradingStore, type TradingStore } from "@/lib/trading-store";
+import { createTradingStore, type TradingState, type TradingStore } from "@/lib/trading-store";
 
 class FakeSocket {
   static created: FakeSocket[] = [];
@@ -242,5 +242,78 @@ describe("trading store", () => {
       event: { type: "filled", position_id: "x", symbol: "EURUSD", side: "buy", price: 1.1, lots: 1, ts: 1 },
     });
     expect(store!.getState().positions.acc2).toBeUndefined();
+  });
+
+  it("77.1 lists broker accounts only in the ocd build and keeps their status", async () => {
+    vi.stubEnv("VITE_OCD", "1");
+    const state = server();
+    state.accounts = [
+      ...state.accounts,
+      {
+        id: "ct1",
+        label: "cTrader demo",
+        platform: "ctrader",
+        mode: "demo",
+        tradingEnabled: true,
+        status: "connected",
+        statusReason: "",
+      },
+      {
+        id: "ct2",
+        label: "cTrader unlinked",
+        platform: "ctrader",
+        mode: "demo",
+        tradingEnabled: true,
+        status: "unlinked",
+        statusReason: "cTrader is not linked",
+      },
+    ];
+    await connected(state, ["ct1"]);
+    const view = store!.getState();
+    expect(view.accounts.map((account) => account.id)).toEqual(["ct1", "ct2"]);
+    expect(view.accounts[0]).toMatchObject({ status: "connected" });
+    const unlinked = view.accounts[1] as unknown as { status?: string; statusReason?: string };
+    expect(unlinked).toMatchObject({ status: "unlinked", statusReason: "cTrader is not linked" });
+  });
+
+  it("77.1 isolates one unreachable account and keeps the other account's rows", async () => {
+    vi.stubEnv("VITE_OCD", "1");
+    const state = server();
+    const base = fakeFetch(state);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/trading/accounts/acc1/positions")) {
+          return new Response(JSON.stringify({ error: { message: "venue down" } }), { status: 503 });
+        }
+        return base(input as never, init);
+      }) as unknown as typeof fetch,
+    );
+    vi.stubGlobal("WebSocket", FakeSocket);
+    store = createTradingStore("");
+    store.select(["acc1", "acc2"]);
+    await store.start();
+    await settle();
+    const socket = FakeSocket.created.at(-1)!;
+    socket.open();
+    await settle();
+    const view = store!.getState() as unknown as TradingState & {
+      accountErrors?: Record<string, string>;
+    };
+    expect(view.positions.acc2).toEqual([]);
+    expect(view.accountErrors?.acc1).toBe("venue down");
+  });
+
+  it("77.1 polls the selected broker account every 2-3 s while visible", async () => {
+    vi.stubEnv("VITE_OCD", "1");
+    const state = server();
+    state.positions.acc1 = [];
+    const socket = await connected(state, ["acc1"]);
+    expect(socket).toBeTruthy();
+    expect(store!.getState().positions.acc1).toEqual([]);
+    state.positions.acc1 = [POSITION];
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(store!.getState().positions.acc1).toHaveLength(1);
   });
 });

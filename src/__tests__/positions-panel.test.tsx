@@ -121,7 +121,13 @@ function fakeStore(): Pick<TradingStore, "getState" | "subscribe" | "resync"> & 
   };
 }
 
-let calls: Array<{ url: string; method: string; body: string; account: string | null }>;
+let calls: Array<{
+  url: string;
+  method: string;
+  body: string;
+  account: string | null;
+  key: string | null;
+}>;
 
 beforeEach(() => {
   calls = [];
@@ -134,6 +140,7 @@ beforeEach(() => {
         method: init.method ?? "GET",
         body: String(init.body ?? ""),
         account: headers["x-ocd-account"] ?? null,
+        key: headers["x-idempotency-key"] ?? null,
       });
       return new Response("{}", { status: 200 });
     }),
@@ -184,13 +191,19 @@ describe("positions panel", () => {
     fireEvent.click(screen.getByLabelText("Close EURUSD"));
     await waitFor(() => expect(calls).toHaveLength(1));
     expect(calls[0]).toMatchObject({ url: "/api/trading/positions/p1/close", method: "POST", account: "a" });
-    expect(JSON.parse(calls[0]!.body || "{}")).toEqual({});
+    const whole = JSON.parse(calls[0]!.body || "{}") as { idempotencyKey?: string };
+    expect(Object.keys(whole)).toEqual(["idempotencyKey"]);
+    expect(whole.idempotencyKey).toBeTruthy();
+    expect(whole.idempotencyKey!.length).toBeLessThanOrEqual(50);
     await waitFor(() => expect(store.resync).toHaveBeenCalled());
 
     calls = [];
     fireEvent.click(screen.getByLabelText("Close EURUSD half"));
     await waitFor(() => expect(calls).toHaveLength(1));
-    expect(JSON.parse(calls[0]!.body)).toEqual({ lots: 0.1 });
+    const part = JSON.parse(calls[0]!.body) as { lots: number; idempotencyKey?: string };
+    expect(part.lots).toBe(0.1);
+    expect(part.idempotencyKey).toBeTruthy();
+    expect(part.idempotencyKey!.length).toBeLessThanOrEqual(50);
   });
 
   it("never runs a ui command against another account's row", () => {
@@ -211,12 +224,17 @@ describe("positions panel", () => {
     fireEvent.click(screen.getByLabelText("Break-even EURUSD"));
     await waitFor(() => expect(calls).toHaveLength(1));
     expect(calls[0]).toMatchObject({ url: "/api/trading/orders/p1", method: "PATCH" });
-    expect(JSON.parse(calls[0]!.body)).toEqual({ stop: 1.1 });
+    const protection = JSON.parse(calls[0]!.body) as { stop: number; idempotencyKey?: string };
+    expect(protection.stop).toBe(1.1);
+    expect(protection.idempotencyKey).toBeTruthy();
+    expect(protection.idempotencyKey!.length).toBeLessThanOrEqual(50);
 
     calls = [];
     fireEvent.click(screen.getByLabelText("Cancel EURUSD"));
     await waitFor(() => expect(calls).toHaveLength(1));
     expect(calls[0]).toMatchObject({ url: "/api/trading/orders/o1", method: "DELETE" });
+    expect(calls[0]!.key).toBeTruthy();
+    expect(calls[0]!.key!.length).toBeLessThanOrEqual(50);
   });
 
   it("filters rows by account, group and symbol", () => {
@@ -263,5 +281,50 @@ describe("positions panel", () => {
     fireEvent.click(screen.getByLabelText("Close EURUSD"));
     await waitFor(() => expect(calls).toHaveLength(0));
     expect(screen.getAllByText("EURUSD").length).toBeGreaterThan(0);
+  });
+
+  it("77.1 shows the account's reason instead of No open positions when it is disabled or unreachable", () => {
+    const broken = state();
+    broken.accounts = [
+      {
+        id: "a",
+        label: "cTrader demo",
+        platform: "ctrader",
+        mode: "demo",
+        groupName: "",
+        tags: [],
+        tradingEnabled: true,
+        status: "unavailable",
+        statusReason: "venue down",
+      } as never,
+    ];
+    broken.selected = ["a"];
+    broken.positions = {};
+    broken.orders = {};
+    const store = {
+      ...fakeStore(),
+      getState: () => broken,
+    };
+    renderPanel(store);
+    expect(screen.getByText(/venue down/)).toBeTruthy();
+    expect(screen.queryByText(/No open positions or working orders/)).toBeNull();
+  });
+
+  it("77.1 shows no trading account with a link to Trading accounts when no broker account exists", () => {
+    const empty = state();
+    empty.accounts = [];
+    empty.selected = [];
+    empty.positions = {};
+    empty.orders = {};
+    const store = { ...fakeStore(), getState: () => empty };
+    renderPanel(store);
+    expect(screen.getByText(/no trading account/i)).toBeTruthy();
+    expect(screen.queryByText(/No open positions or working orders/)).toBeNull();
+    const link = screen.getByRole("button", { name: /Trading accounts/i });
+    const seen = vi.fn();
+    window.addEventListener("oc:open-chart-settings", seen);
+    fireEvent.click(link);
+    window.removeEventListener("oc:open-chart-settings", seen);
+    expect(seen).toHaveBeenCalled();
   });
 });

@@ -146,11 +146,11 @@ describe("trade hotkeys", () => {
     expect(await press("c")).toBe(true);
     expect(calls.map((call) => call.url)).toEqual(["/api/trading/positions/p1/close"]);
     expect(calls[0]!.account).toBe("paper");
-    expect(calls[0]!.body).toEqual({});
+    expect(calls[0]!.body).toEqual({ idempotencyKey: expect.any(String) });
 
     calls.length = 0;
     expect(await press("C", true)).toBe(true);
-    expect(calls[0]!.body).toEqual({ lots: 1 });
+    expect(calls[0]!.body).toEqual({ lots: 1, idempotencyKey: expect.any(String) });
   });
 
   it("moves the stop to break-even and cancels the symbol's working orders", async () => {
@@ -362,7 +362,7 @@ describe("trade hotkeys", () => {
     renderHotkeys(fakeStore(state({ positions: { paper: [position()] } })));
 
     await press("C", true);
-    expect(calls[0]!.body).toEqual({ lots: 1 });
+    expect(calls[0]!.body).toEqual({ lots: 1, idempotencyKey: expect.any(String) });
   });
 
   it("steps the risk value and writes it down", async () => {

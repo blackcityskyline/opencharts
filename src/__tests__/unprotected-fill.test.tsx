@@ -75,7 +75,11 @@ describe("an unprotected fill", () => {
       method: "PATCH",
       account: "a",
     });
-    expect(JSON.parse(calls[0]!.body)).toEqual({ stop: 1.095, take: 1.11 });
+    expect(JSON.parse(calls[0]!.body)).toEqual({
+      stop: 1.095,
+      take: 1.11,
+      idempotencyKey: expect.any(String),
+    });
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
   });
 
@@ -89,7 +93,7 @@ describe("an unprotected fill", () => {
       method: "POST",
       account: "a",
     });
-    expect(JSON.parse(calls[0]!.body)).toEqual({});
+    expect(JSON.parse(calls[0]!.body)).toEqual({ idempotencyKey: expect.any(String) });
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
   });
 });

@@ -53,6 +53,7 @@ export default defineConfig({
         OCD_PASSWORD: PASSWORD,
         OCD_MASTER_KEY_FILE: join(DATA, "master.key"),
         OCD_FIXTURE_FEED: "1",
+        OCD_FIXTURE_BROKER: "1",
         OCD_SYMBOLS: "EUR_USD,GBP_USD,BTC_USD",
         RUST_LOG: "warn",
       },

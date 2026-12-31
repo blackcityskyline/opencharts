@@ -332,4 +332,62 @@ describe("OrderPanel disabled reasons", () => {
     expect(await screen.findByText(/read-only until 57.7/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Buy .* EURUSD/i })).toBeDisabled();
   });
+
+describe("77.1 broker account selection and states", () => {
+  it("lists broker accounts only and never the paper or demo account", () => {
+    vi.stubEnv("VITE_OCD", "1");
+    selectAccount(tradingState({ accounts: [CTRADER, PAPER], selected: ["ctrader-1"] }));
+    stubFetch();
+    renderOrderPanel({ symbol: "EURUSD" });
+    const select = screen.getByLabelText("Trading account") as HTMLSelectElement;
+    const labels = [...select.options].map((option) => option.textContent);
+    expect(labels).toContain("cTrader demo");
+    expect(labels).not.toContain("Paper");
+  });
+
+  it("shows no trading account and a link to Trading accounts when none exists", () => {
+    vi.stubEnv("VITE_OCD", "1");
+    selectAccount(tradingState({ accounts: [], selected: [] }));
+    stubFetch();
+    renderOrderPanel({ symbol: "EURUSD" });
+    expect(screen.getByText(/no trading account/i)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Trading accounts/i })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Buy .* EURUSD/i })).toBeNull();
+  });
+
+  it("shows an unlinked account's reason and disables the ticket", async () => {
+    vi.stubEnv("VITE_OCD", "1");
+    selectAccount(
+      tradingState({
+        accounts: [
+          {
+            ...CTRADER,
+            status: "unlinked",
+            statusReason: "cTrader is not linked",
+          } as never,
+        ],
+      }),
+    );
+    stubFetch();
+    renderOrderPanel({ symbol: "EURUSD" });
+    expect(await screen.findByText(/cTrader is not linked/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Buy .* EURUSD/i })).toBeDisabled();
+  });
+
+  it("refreshes the broker store right after an order succeeds", async () => {
+    vi.stubEnv("VITE_OCD", "1");
+    selectAccount(tradingState());
+    stubFetch({
+      orderResponse: {
+        status: 200,
+        body: { order: { order_id: "o1", status: "filled" } },
+      },
+    });
+    const resync = vi.spyOn(tradingStore, "resync").mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    renderOrderPanel({ symbol: "EURUSD" });
+    await user.click(screen.getByRole("button", { name: /Buy .* EURUSD/i }));
+    await waitFor(() => expect(resync).toHaveBeenCalled());
+  });
+});
 });

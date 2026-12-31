@@ -1400,6 +1400,89 @@ async fn a_long_key_is_unchanged_on_paper() {
     assert_eq!(orders[0]["idempotency_key"], json!(long_key));
 }
 
+
+/// 77.1 — close, partial close, SL/TP and cancel accept an idempotency key of
+/// at most 50 characters and refuse a longer one before touching the broker.
+#[tokio::test]
+async fn broker_action_keys_are_capped_at_fifty_characters() {
+    let state = state().await;
+    let session = login(&state).await;
+    let paper = create_paper(&state, &session).await;
+    let long = "k".repeat(51);
+
+    let close = call(
+        &state,
+        account_patch(
+            &session,
+            &paper,
+            &format!("/api/trading/orders/{long}"),
+            json!({"stop": 1.1, "idempotencyKey": long}),
+        ),
+    )
+    .await;
+    assert_eq!(close.status(), StatusCode::BAD_REQUEST);
+    let payload = body(close).await;
+    assert!(
+        payload["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("50"),
+        "{payload}"
+    );
+
+    let close_position_call = call(
+        &state,
+        {
+            let mut req = request(
+                Method::POST,
+                "/api/trading/positions/p1/close",
+                Some(json!({"lots": 0.1, "idempotencyKey": long})),
+                Some(&session),
+            );
+            req.headers_mut()
+                .insert("x-ocd-account", paper.parse().expect("header"));
+            req
+        },
+    )
+    .await;
+    assert_eq!(close_position_call.status(), StatusCode::BAD_REQUEST);
+    let payload = body(close_position_call).await;
+    assert!(
+        payload["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("50"),
+        "{payload}"
+    );
+
+    let cancel = call(
+        &state,
+        {
+            let mut req = request(
+                Method::DELETE,
+                "/api/trading/orders/o1",
+                None,
+                Some(&session),
+            );
+            req.headers_mut()
+                .insert("x-ocd-account", paper.parse().expect("header"));
+            req.headers_mut()
+                .insert("x-idempotency-key", long.parse().expect("header"));
+            req
+        },
+    )
+    .await;
+    assert_eq!(cancel.status(), StatusCode::BAD_REQUEST);
+    let payload = body(cancel).await;
+    assert!(
+        payload["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("50"),
+        "{payload}"
+    );
+}
+
 async fn body_json(response: Response) -> Value {
     let status = response.status();
     let raw = body(response).await;

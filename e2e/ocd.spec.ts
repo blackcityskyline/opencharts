@@ -231,21 +231,21 @@ async function clearAccounts(page: Page): Promise<void> {
   }
 }
 
-test("a paper account order on BTCUSD opens a position", async ({ page }) => {
+test("a server-side broker account order on BTCUSD opens a position", async ({ page }) => {
   await login(page);
   await clearAccounts(page);
-  const label = `E2E crypto paper ${RUN}`;
+  const label = `E2E broker ${RUN}`;
   const created = await postJson(page, "/api/accounts", {
     label,
-    platform: "paper",
+    platform: "fixture",
     mode: "demo",
-    startingBalance: 10_000,
+    tradingEnabled: true,
+    credential: "e2e-fixture",
   });
   expect(created.status, created.text).toBe(200);
   await page.reload();
   await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 60_000 });
 
-  // Pick the demo engine's crypto symbol through the real symbol search.
   await page.getByRole("button", { name: /^BTCUSD$/ }).click();
   const search = page.getByPlaceholder("Search symbols...");
   await expect(search).toBeVisible();
@@ -254,6 +254,7 @@ test("a paper account order on BTCUSD opens a position", async ({ page }) => {
   await picker.getByRole("button", { name: /^BTCUSD\b/ }).click();
   await expect(search).toHaveCount(0);
 
+  await expect(page.getByTestId("order-form").getByText(label)).toBeVisible({ timeout: 30_000 });
   const buy = page.getByRole("button", { name: /^Buy .* BTCUSD$/i });
   await expect(buy).toBeEnabled({ timeout: 30_000 });
   await buy.click();
@@ -261,6 +262,8 @@ test("a paper account order on BTCUSD opens a position", async ({ page }) => {
 
   const bottom = page.getByTestId("bottom-panel");
   await expect(bottom.getByText("BTCUSD")).toBeVisible({ timeout: 30_000 });
+  await expect(bottom.getByText(label)).toBeVisible({ timeout: 30_000 });
+  await expect(bottom.getByText("Demo Account")).toHaveCount(0);
 });
 
 test("a trading-off account disables the order button with a reason", async ({ page }) => {
@@ -305,10 +308,11 @@ test("a paper order lands in the journal", async ({ page }) => {
   // the server-side account and order are driven through the same endpoints
   // the terminal's server panels read. Same origin, same session cookie.
   const created = await postJson(page, "/api/accounts", {
-    label: `E2E paper ${RUN}`,
-    platform: "paper",
+    label: `E2E broker journal ${RUN}`,
+    platform: "fixture",
     mode: "demo",
-    startingBalance: 10_000,
+    tradingEnabled: true,
+    credential: "e2e-fixture",
   });
   expect(created.status, created.text).toBe(200);
   const account = JSON.parse(created.text) as { id: string };
@@ -340,9 +344,10 @@ test("a UI order request carries a short idempotency key", async ({ page }) => {
   await login(page);
   const created = await postJson(page, "/api/accounts", {
     label: `E2E key ${RUN}`,
-    platform: "paper",
+    platform: "fixture",
     mode: "demo",
-    startingBalance: 10_000,
+    tradingEnabled: true,
+    credential: "e2e-fixture",
   });
   expect(created.status, created.text).toBe(200);
   const account = JSON.parse(created.text) as { id: string };
@@ -366,7 +371,7 @@ test("a UI order request carries a short idempotency key", async ({ page }) => {
       { side: "long", type: "market", lots: 0.1 },
       {
         account: accountId,
-        label: "paper",
+        label: "broker",
         lots: 0.1,
         riskAmount: 0,
         actualRisk: 0,

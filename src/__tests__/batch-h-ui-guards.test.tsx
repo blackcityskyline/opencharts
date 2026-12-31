@@ -37,6 +37,7 @@ import { useAuthStore, useTradingStore } from "@/services/store";
 import { api } from "@/services/api";
 import { safeStorage } from "@/lib/safe-storage";
 import * as replay from "@/services/replay";
+import { tradingStore } from "@/lib/trading-store";
 
 beforeEach(() => {
   ws.handlers.clear();
@@ -243,5 +244,90 @@ describe("journal input validation", () => {
     expect(onCreateEntry).toHaveBeenCalledWith(
       expect.objectContaining({ entryPrice: 1.1, pnl: -25.5 }),
     );
+  });
+});
+
+
+describe("77.1 broker position dialog routes", () => {
+  it("sends SL/TP and partial close to the server routes with an idempotency key", async () => {
+    vi.stubEnv("VITE_OCD", "1");
+    const calls: Array<{ url: string; method: string; body: Record<string, unknown>; account: string | null }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request, init: RequestInit = {}) => {
+        const url = String(input);
+        const headers = new Headers(init.headers);
+        calls.push({
+          url,
+          method: init.method ?? "GET",
+          body: typeof init.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : {},
+          account: headers.get("x-ocd-account"),
+        });
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }),
+    );
+    vi.spyOn(tradingStore, "getState").mockReturnValue({
+      accounts: [
+        {
+          id: "ct1",
+          label: "cTrader demo",
+          platform: "ctrader",
+          mode: "demo",
+          groupName: "",
+          tags: [],
+          tradingEnabled: true,
+        },
+      ],
+      selected: ["ct1"],
+      positions: {},
+      orders: {},
+      balances: {},
+      managed: {},
+      connected: true,
+      lastSync: 1,
+      error: null,
+    });
+    const resync = vi.spyOn(tradingStore, "resync").mockResolvedValue(undefined);
+    const { container } = render(
+      <PositionModifyDialog
+        position={{
+          id: "p1",
+          symbolName: "EURUSD",
+          side: "LONG",
+          quantity: 1,
+          entryPrice: 1.1,
+          stopLoss: null,
+          takeProfit: null,
+          openedAt: "2026-01-01T00:00:00Z",
+        }}
+        onClose={() => {}}
+        onSaved={() => {}}
+      />,
+    );
+    const inputs = container.querySelectorAll('input[type="number"]');
+    fireEvent.change(inputs[0]!, { target: { value: "1.2" } });
+    fireEvent.change(inputs[1]!, { target: { value: "1.05" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save Changes/i }));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toMatchObject({ url: "/api/trading/orders/p1", method: "PATCH", account: "ct1" });
+    expect(calls[0]!.body).toMatchObject({ take: 1.2, stop: 1.05 });
+    expect(String(calls[0]!.body.idempotencyKey).length).toBeLessThanOrEqual(50);
+    await waitFor(() => expect(resync).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByRole("button", { name: /Partial Close/i }));
+    const partialInput = container.querySelector('input[type="number"]')!;
+    fireEvent.change(partialInput, { target: { value: "0.5" } });
+    fireEvent.click(screen.getByRole("button", { name: /Close 0\.5/i }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1]).toMatchObject({
+      url: "/api/trading/positions/p1/close",
+      method: "POST",
+      account: "ct1",
+    });
+    expect(calls[1]!.body.lots).toBe(0.5);
+    expect(String(calls[1]!.body.idempotencyKey).length).toBeLessThanOrEqual(50);
   });
 });
