@@ -2762,9 +2762,7 @@ async fn an_amend_picks_the_order_or_the_position_message() {
                 "7001",
                 &OrderPatch {
                     price: Some(1.19),
-                    stop: None,
-                    take: None,
-                    lots: None,
+                    ..OrderPatch::default()
                 },
             )
             .expect("amend the order");
@@ -2773,10 +2771,9 @@ async fn an_amend_picks_the_order_or_the_position_message() {
                 "4242",
                 "9001",
                 &OrderPatch {
-                    price: None,
                     stop: Some(1.08),
                     take: Some(1.12),
-                    lots: None,
+                    ..OrderPatch::default()
                 },
             )
             .expect("amend the position");
@@ -2798,10 +2795,8 @@ async fn an_amend_picks_the_order_or_the_position_message() {
             "4242",
             "1234",
             &OrderPatch {
-                price: None,
                 stop: Some(1.0),
-                take: None,
-                lots: None,
+                ..OrderPatch::default()
             }
         ))
         .await,
@@ -3185,10 +3180,8 @@ async fn a_live_account_never_reaches_the_wire() {
                 "4343",
                 "7001",
                 &OrderPatch {
-                    price: None,
                     stop: Some(1.0),
-                    take: None,
-                    lots: None,
+                    ..OrderPatch::default()
                 },
             )
         })
@@ -3290,10 +3283,8 @@ async fn an_order_the_adapter_returned_can_be_amended_and_closed() {
             "4242",
             "9100",
             &OrderPatch {
-                price: None,
                 stop: Some(1.08),
-                take: None,
-                lots: None,
+                ..OrderPatch::default()
             },
         )
     })
@@ -3400,9 +3391,8 @@ async fn an_amend_carries_the_volume_and_nothing_sends_nothing() {
             "7001",
             &OrderPatch {
                 price: Some(1.19),
-                stop: None,
-                take: None,
                 lots: Some(0.2),
+                ..OrderPatch::default()
             },
         )
     })

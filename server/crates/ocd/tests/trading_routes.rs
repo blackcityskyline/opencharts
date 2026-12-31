@@ -1476,6 +1476,49 @@ async fn broker_action_keys_are_capped_at_fifty_characters() {
     );
 }
 
+/// 77.1 — an explicit clear removes the stop/take instead of silently
+/// leaving the old level on the position.
+#[tokio::test]
+async fn an_explicit_clear_removes_position_protection() {
+    let state = state().await;
+    let session = login(&state).await;
+    let paper = create_paper(&state, &session).await;
+    quote(&state, "EURUSD", 1.1000, 1.1002);
+    let placed = call(
+        &state,
+        order(Some(&session), "clear-1", &paper, "EURUSD", 0.1),
+    )
+    .await;
+    assert_eq!(placed.status(), StatusCode::OK);
+    let id = position_id(&state, &session, &paper).await;
+    let patched = call(
+        &state,
+        account_patch(
+            &session,
+            &paper,
+            &format!("/api/trading/orders/{id}"),
+            json!({"clearStop": true, "clearTake": true, "idempotencyKey": "clear-2"}),
+        ),
+    )
+    .await;
+    assert_eq!(patched.status(), StatusCode::OK, "{}", body(patched).await);
+    let positions = body(
+        call(
+            &state,
+            account_get(
+                &session,
+                &paper,
+                &format!("/api/trading/accounts/{paper}/positions"),
+            ),
+        )
+        .await,
+    )
+    .await;
+    let row = &positions["positions"][0];
+    assert!(row["stop"].is_null(), "{row}");
+    assert!(row["take"].is_null(), "{row}");
+}
+
 async fn body_json(response: Response) -> Value {
     let status = response.status();
     let raw = body(response).await;

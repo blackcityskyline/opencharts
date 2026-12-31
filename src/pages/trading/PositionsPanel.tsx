@@ -353,6 +353,35 @@ export function PositionsPanel({
         <span>Day {money(dayPnl)}</span>
       </div>
 
+      {(noAccount || blockReason) && (
+        <div
+          role="status"
+          className="flex items-center gap-2 border-b border-border px-2 py-1 text-[11px] text-warning"
+        >
+          {noAccount ? (
+            <>
+              <span>no trading account</span>
+              <button
+                type="button"
+                className="rounded border border-border px-2 py-0.5 text-[11px] text-foreground hover:border-primary"
+                onClick={() =>
+                  window.dispatchEvent(
+                    new CustomEvent(OPEN_CHART_SETTINGS, {
+                      detail: "accounts",
+                      cancelable: true,
+                    }),
+                  )
+                }
+              >
+                Trading accounts
+              </button>
+            </>
+          ) : (
+            <span>{blockReason}</span>
+          )}
+        </div>
+      )}
+
       <div className="flex-1 overflow-auto">
         <table className="w-full border-collapse text-left">
           <thead className="sticky top-0 bg-card text-[10px] text-muted-foreground">
@@ -438,29 +467,7 @@ export function PositionsPanel({
             {visible.length === 0 && (
               <tr>
                 <td colSpan={10} className="px-2 py-2 text-[11px] text-muted-foreground">
-                  {noAccount ? (
-                    <span className="flex items-center gap-2">
-                      no trading account
-                      <button
-                        type="button"
-                        className="rounded border border-border px-2 py-0.5 text-[11px] text-foreground hover:border-primary"
-                        onClick={() =>
-                          window.dispatchEvent(
-                            new CustomEvent(OPEN_CHART_SETTINGS, {
-                              detail: "accounts",
-                              cancelable: true,
-                            }),
-                          )
-                        }
-                      >
-                        Trading accounts
-                      </button>
-                    </span>
-                  ) : blockReason ? (
-                    <span role="status">{blockReason}</span>
-                  ) : (
-                    "No open positions or working orders."
-                  )}
+                  {noAccount || blockReason ? null : "No open positions or working orders."}
                 </td>
               </tr>
             )}

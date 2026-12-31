@@ -1150,21 +1150,35 @@ impl BrokerAdapter for CtraderBroker {
                     "a position is amended at its stop and take only".to_owned(),
                 ));
             }
-            if patch.stop.is_none() && patch.take.is_none() {
+            if patch.stop.is_none()
+                && patch.take.is_none()
+                && !patch.clear_stop
+                && !patch.clear_take
+            {
                 return Err(BrokerError::Rejected(
                     "the amend names no stop and no take".to_owned(),
                 ));
             }
+            let effective_stop = if patch.clear_stop {
+                None
+            } else {
+                patch.stop.or(current.stop)
+            };
+            let effective_take = if patch.clear_take {
+                None
+            } else {
+                patch.take.or(current.take)
+            };
             let op = format!("modify:{id}");
             self.begin_op(&op)?;
             let mut body = json!({ "ctidTraderAccountId": ctid, "positionId": numeric });
             let object = body.as_object_mut().expect("object");
             // 70.26 (1): the venue removes a level the amend leaves out, so
             // always send both, the patch laid over the adapter's values.
-            if let Some(stop) = patch.stop.or(current.stop) {
+            if let Some(stop) = effective_stop {
                 object.insert("stopLoss".to_owned(), json!(stop));
             }
-            if let Some(take) = patch.take.or(current.take) {
+            if let Some(take) = effective_take {
                 object.insert("takeProfit".to_owned(), json!(take));
             }
             let answer = match self.write_request(
@@ -1184,8 +1198,8 @@ impl BrokerAdapter for CtraderBroker {
             }
             self.finish_op(&op, None);
             if let Some(row) = self.snapshot.positions.iter_mut().find(|row| row.id == id) {
-                row.stop = patch.stop.or(row.stop);
-                row.take = patch.take.or(row.take);
+                row.stop = effective_stop;
+                row.take = effective_take;
             }
             return Ok(());
         }
@@ -1200,6 +1214,8 @@ impl BrokerAdapter for CtraderBroker {
             && patch.stop.is_none()
             && patch.take.is_none()
             && patch.lots.is_none()
+            && !patch.clear_stop
+            && !patch.clear_take
         {
             return Err(BrokerError::Rejected(
                 "the amend changes nothing".to_owned(),
@@ -1229,10 +1245,20 @@ impl BrokerAdapter for CtraderBroker {
             };
             object.insert(field.to_owned(), json!(price));
         }
-        if let Some(stop) = patch.stop.or(order.stop) {
+        let effective_stop = if patch.clear_stop {
+            None
+        } else {
+            patch.stop.or(order.stop)
+        };
+        let effective_take = if patch.clear_take {
+            None
+        } else {
+            patch.take.or(order.take)
+        };
+        if let Some(stop) = effective_stop {
             object.insert("stopLoss".to_owned(), json!(stop));
         }
-        if let Some(take) = patch.take.or(order.take) {
+        if let Some(take) = effective_take {
             object.insert("takeProfit".to_owned(), json!(take));
         }
         let op = format!("modify:{id}");
@@ -1251,8 +1277,8 @@ impl BrokerAdapter for CtraderBroker {
         self.finish_op(&op, None);
         if let Some(row) = self.snapshot.orders.iter_mut().find(|row| row.id == id) {
             row.price = patch.price.or(row.price);
-            row.stop = patch.stop.or(row.stop);
-            row.take = patch.take.or(row.take);
+            row.stop = effective_stop;
+            row.take = effective_take;
             if let Some(lots) = patch.lots {
                 row.lots = lots;
             }

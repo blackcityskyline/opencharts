@@ -327,4 +327,26 @@ describe("positions panel", () => {
     window.removeEventListener("oc:open-chart-settings", seen);
     expect(seen).toHaveBeenCalled();
   });
+
+  it("77.1 shows the reason even when stale rows are still on screen", () => {
+    const broken = state();
+    broken.accounts = [
+      {
+        id: "a",
+        label: "cTrader demo",
+        platform: "ctrader",
+        mode: "demo",
+        groupName: "",
+        tags: [],
+        tradingEnabled: true,
+        status: "unavailable",
+        statusReason: "venue down",
+      } as never,
+      broken.accounts[1]!,
+    ];
+    broken.selected = ["a", "b"];
+    const store = { ...fakeStore(), getState: () => broken };
+    renderPanel(store);
+    expect(screen.getByText(/venue down/)).toBeTruthy();
+  });
 });

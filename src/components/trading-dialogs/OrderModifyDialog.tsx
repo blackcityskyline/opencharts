@@ -6,6 +6,9 @@ import { Button } from "@/components/ui/button";
 import { X, SlidersHorizontal } from "lucide-react";
 import { useInstrumentLabels } from "../../hooks/useInstrumentLabels.ts";
 import { parseProtectionLevel } from "./validation.ts";
+import { tradingStore } from "../../lib/trading-store.ts";
+import { modifyOrder } from "../../lib/position-actions.ts";
+import { useTradingStore } from "../../services/store.tsx";
 
 interface OrderModifyDialogProps {
   order: {
@@ -94,7 +97,22 @@ export function OrderModifyDialog({ order, onClose, onSaved, tick }: OrderModify
         return;
       }
 
-      await api.modifyOrder(order.id, modifications);
+      if (import.meta.env.VITE_OCD === "1" && !useTradingStore.getState().isReplaying) {
+        const account = tradingStore.getState().selected[0] ?? null;
+        if (!account) {
+          toast.warning("No trading account", "Select a trading account first");
+          return;
+        }
+        await modifyOrder(account, order.id, {
+          ...(modifications.price != null ? { price: modifications.price } : {}),
+          ...(modifications.quantity != null ? { lots: modifications.quantity } : {}),
+          ...("stopLoss" in modifications ? { stop: modifications.stopLoss } : {}),
+          ...("takeProfit" in modifications ? { take: modifications.takeProfit } : {}),
+        });
+        void tradingStore.resync();
+      } else {
+        await api.modifyOrder(order.id, modifications);
+      }
       toast.success("Order Modified", "Pending order has been updated");
       onSaved();
     } catch (err: unknown) {

@@ -1212,6 +1212,12 @@ pub struct PatchBody {
     /// 77.1: at most 50 characters; logged with the audit row.
     #[serde(default)]
     pub idempotency_key: Option<String>,
+    /// Explicit removal of a stop/take; JSON `null` cannot mean clear with a
+    /// plain Option because absent and null deserialize the same way.
+    #[serde(default)]
+    pub clear_stop: bool,
+    #[serde(default)]
+    pub clear_take: bool,
 }
 
 /// `PATCH /api/trading/orders/{id}`: a price, a stop, a take or the lots of a
@@ -1301,6 +1307,8 @@ pub async fn modify(
             stop: body.stop,
             take: body.take,
             lots: body.lots,
+            clear_stop: body.clear_stop,
+            clear_take: body.clear_take,
         };
         let result = broker.modify(&account, &id, &patch);
         (result, broker.events(), broker.clone())
@@ -1617,6 +1625,8 @@ async fn modify_adapter(
         stop: body.stop,
         take: body.take,
         lots: body.lots,
+        clear_stop: body.clear_stop,
+        clear_take: body.clear_take,
     };
     let call_id = id.clone();
     let (result, events, balance) = adapter_call(&entry, move |entry| {

@@ -632,23 +632,43 @@ function OcdTradeHistory({ accountIds }: { accountIds: string[] }) {
   const [trades, setTrades] = useState<JournalTrade[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const key = accountIds.join(",");
+  const lastSync = useSyncExternalStore(
+    tradingStore.subscribe,
+    () => tradingStore.getState().lastSync,
+    () => tradingStore.getState().lastSync,
+  );
   useEffect(() => {
     let cancelled = false;
-    void journalApi
-      .list({ accounts: key, limit: 100 })
-      .then((result) => {
-        if (cancelled) return;
-        setTrades(result.trades);
-      })
-      .catch((problem: unknown) => {
-        if (cancelled) return;
-        setError(problem instanceof Error ? problem.message : "history unavailable");
-        setTrades([]);
-      });
+    const load = () => {
+      void journalApi
+        .list({ accounts: key, limit: 100 })
+        .then((result) => {
+          if (cancelled) return;
+          setTrades(result.trades);
+          setError(null);
+        })
+        .catch((problem: unknown) => {
+          if (cancelled) return;
+          setError(problem instanceof Error ? problem.message : "history unavailable");
+          setTrades([]);
+        });
+    };
+    load();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") load();
+    }, 2_500);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") load();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
     return () => {
       cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
     };
-  }, [key]);
+  }, [key, lastSync]);
 
   if (error) return <p role="alert" className="p-2 text-xs text-destructive">{error}</p>;
   if (trades === null)
@@ -708,47 +728,67 @@ function OcdTransactions({ accountIds }: { accountIds: string[] }) {
   >(null);
   const [error, setError] = useState<string | null>(null);
   const key = accountIds.join(",");
+  const lastSync = useSyncExternalStore(
+    tradingStore.subscribe,
+    () => tradingStore.getState().lastSync,
+    () => tradingStore.getState().lastSync,
+  );
   useEffect(() => {
     let cancelled = false;
-    void journalApi
-      .list({ accounts: key, limit: 50 })
-      .then(async (result) => {
-        const details = await Promise.all(
-          result.trades.slice(0, 20).map((trade) =>
-            journalApi
-              .detail(trade.id)
-              .then((detail) => ({ trade, detail }))
-              .catch(() => null),
-          ),
-        );
-        if (cancelled) return;
-        const flat = details.flatMap((entry) =>
-          entry
-            ? entry.detail.fills.map((fill, index) => ({
-                id: `${entry.trade.id}:${index}`,
-                ts: fill.ts,
-                kind: fill.kind,
-                side: fill.side,
-                symbol: entry.trade.symbol,
-                lots: fill.lots,
-                price: fill.price,
-                gross: fill.gross,
-                commission: fill.commission,
-                swap: fill.swap,
-              }))
-            : [],
-        );
-        setRows(flat);
-      })
-      .catch((problem: unknown) => {
-        if (cancelled) return;
-        setError(problem instanceof Error ? problem.message : "transactions unavailable");
-        setRows([]);
-      });
+    const load = () => {
+      void journalApi
+        .list({ accounts: key, limit: 50 })
+        .then(async (result) => {
+          const details = await Promise.all(
+            result.trades.slice(0, 20).map((trade) =>
+              journalApi
+                .detail(trade.id)
+                .then((detail) => ({ trade, detail }))
+                .catch(() => null),
+            ),
+          );
+          if (cancelled) return;
+          const flat = details.flatMap((entry) =>
+            entry
+              ? entry.detail.fills.map((fill, index) => ({
+                  id: `${entry.trade.id}:${index}`,
+                  ts: fill.ts,
+                  kind: fill.kind,
+                  side: fill.side,
+                  symbol: entry.trade.symbol,
+                  lots: fill.lots,
+                  price: fill.price,
+                  gross: fill.gross,
+                  commission: fill.commission,
+                  swap: fill.swap,
+                }))
+              : [],
+          );
+          setRows(flat);
+          setError(null);
+        })
+        .catch((problem: unknown) => {
+          if (cancelled) return;
+          setError(problem instanceof Error ? problem.message : "transactions unavailable");
+          setRows([]);
+        });
+    };
+    load();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") load();
+    }, 2_500);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") load();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
     return () => {
       cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
     };
-  }, [key]);
+  }, [key, lastSync]);
 
   if (error) return <p role="alert" className="p-2 text-xs text-destructive">{error}</p>;
   if (rows === null)

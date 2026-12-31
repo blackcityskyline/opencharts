@@ -113,7 +113,7 @@ export function PositionModifyDialog({
       toast.info("No Changes", "No modifications to apply");
       return;
     }
-    if (import.meta.env.VITE_OCD === "1") {
+    if (import.meta.env.VITE_OCD === "1" && !useTradingStore.getState().isReplaying) {
       const account = tradingStore.getState().selected[0] ?? null;
       if (!account) {
         toast.warning("No trading account", "Select a trading account first");
@@ -121,7 +121,7 @@ export function PositionModifyDialog({
       }
       setSaving(true);
       try {
-        await setProtection(account, position.id, mods.stopLoss ?? null, mods.takeProfit ?? null);
+        await setProtection(account, position.id, mods.stopLoss, mods.takeProfit);
         void tradingStore.resync();
         toast.success("Position Modified", "TP/SL updated successfully");
         onSaved();
@@ -172,7 +172,7 @@ export function PositionModifyDialog({
       toast.warning("Invalid Quantity", `Enter a value between 0.01 and ${position.quantity}`);
       return;
     }
-    if (import.meta.env.VITE_OCD === "1") {
+    if (import.meta.env.VITE_OCD === "1" && !useTradingStore.getState().isReplaying) {
       const account = tradingStore.getState().selected[0] ?? null;
       if (!account) {
         toast.warning("No trading account", "Select a trading account first");

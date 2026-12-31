@@ -331,3 +331,160 @@ describe("77.1 broker position dialog routes", () => {
     expect(String(calls[1]!.body.idempotencyKey).length).toBeLessThanOrEqual(50);
   });
 });
+
+
+describe("77.1 review guards", () => {
+  it("clears a removed SL/TP with explicit flags and keeps replay off the broker", async () => {
+    vi.stubEnv("VITE_OCD", "1");
+    const calls: Array<{ url: string; method: string; body: Record<string, unknown>; account: string | null }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request, init: RequestInit = {}) => {
+        calls.push({
+          url: String(input),
+          method: init.method ?? "GET",
+          body: typeof init.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : {},
+          account: new Headers(init.headers).get("x-ocd-account"),
+        });
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }),
+    );
+    vi.spyOn(tradingStore, "getState").mockReturnValue({
+      accounts: [
+        {
+          id: "ct1",
+          label: "cTrader demo",
+          platform: "ctrader",
+          mode: "demo",
+          groupName: "",
+          tags: [],
+          tradingEnabled: true,
+        },
+      ],
+      selected: ["ct1"],
+      positions: {},
+      orders: {},
+      balances: {},
+      managed: {},
+      connected: true,
+      lastSync: 1,
+      error: null,
+    });
+    vi.spyOn(tradingStore, "resync").mockResolvedValue(undefined);
+    const { rerender } = render(
+      <PositionModifyDialog
+        position={{
+          id: "p1",
+          symbolName: "EURUSD",
+          side: "LONG",
+          quantity: 1,
+          entryPrice: 1.1,
+          stopLoss: 1.05,
+          takeProfit: 1.2,
+          openedAt: "2026-01-01T00:00:00Z",
+        }}
+        onClose={() => {}}
+        onSaved={() => {}}
+      />,
+    );
+    const inputs = document.querySelectorAll('input[type="number"]');
+    fireEvent.change(inputs[0]!, { target: { value: "" } });
+    fireEvent.change(inputs[1]!, { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save Changes/i }));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toMatchObject({ method: "PATCH", account: "ct1" });
+    expect(calls[0]!.body).toMatchObject({ clearStop: true, clearTake: true });
+
+    // Same dialog in replay must not call the broker.
+    calls.length = 0;
+    useTradingStore.setState({ isReplaying: true, replayCursorTimestamp: 1_000 });
+    rerender(
+      <PositionModifyDialog
+        key="replay"
+        position={{
+          id: "p1",
+          symbolName: "EURUSD",
+          side: "LONG",
+          quantity: 1,
+          entryPrice: 1.1,
+          stopLoss: null,
+          takeProfit: null,
+          openedAt: "2026-01-01T00:00:00Z",
+        }}
+        onClose={() => {}}
+        onSaved={() => {}}
+      />,
+    );
+    const replayInputs = document.querySelectorAll('input[type="number"]');
+    fireEvent.change(replayInputs[0]!, { target: { value: "1.2" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save Changes/i }));
+    await waitFor(() => expect(calls).toHaveLength(0));
+  });
+
+  it("modifies a working order through the server PATCH with an idempotency key", async () => {
+    vi.stubEnv("VITE_OCD", "1");
+    const calls: Array<{ url: string; method: string; body: Record<string, unknown>; account: string | null }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request, init: RequestInit = {}) => {
+        calls.push({
+          url: String(input),
+          method: init.method ?? "GET",
+          body: typeof init.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : {},
+          account: new Headers(init.headers).get("x-ocd-account"),
+        });
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }),
+    );
+    vi.spyOn(tradingStore, "getState").mockReturnValue({
+      accounts: [
+        {
+          id: "ct1",
+          label: "cTrader demo",
+          platform: "ctrader",
+          mode: "demo",
+          groupName: "",
+          tags: [],
+          tradingEnabled: true,
+        },
+      ],
+      selected: ["ct1"],
+      positions: {},
+      orders: {},
+      balances: {},
+      managed: {},
+      connected: true,
+      lastSync: 1,
+      error: null,
+    });
+    render(
+      <OrderModifyDialog
+        order={{
+          id: "o1",
+          symbolName: "EURUSD",
+          side: "BUY",
+          type: "LIMIT",
+          quantity: 0.2,
+          price: 1.09,
+          takeProfit: null,
+          stopLoss: null,
+        }}
+        onClose={() => {}}
+        onSaved={() => {}}
+      />,
+    );
+    const inputs = document.querySelectorAll('input[type="number"]');
+    fireEvent.change(inputs[0]!, { target: { value: "1.095" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save Changes/i }));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toMatchObject({ url: "/api/trading/orders/o1", method: "PATCH", account: "ct1" });
+    expect(calls[0]!.body.price).toBe(1.095);
+    expect(String(calls[0]!.body.idempotencyKey).length).toBeLessThanOrEqual(50);
+  });
+});

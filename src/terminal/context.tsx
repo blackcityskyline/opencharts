@@ -493,7 +493,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
   // Toasts the reason and rethrows so callers can skip their success effects.
   const submitOrderDirect = useCallback(
     async (input: PlaceOrderInput) => {
-      if (isOcd) {
+      if (isOcd && !useTradingStore.getState().isReplaying) {
         const state = tradingStore.getState();
         const account = state.selected[0] ?? null;
         if (!account) {
@@ -585,7 +585,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
 
   const modifyPositionLevels = useCallback(
     async (positionId: string, mods: { takeProfit?: number | null; stopLoss?: number | null }) => {
-      if (isOcd) {
+      if (isOcd && !useTradingStore.getState().isReplaying) {
         const account = tradingStore.getState().selected[0] ?? null;
         if (!account) {
           toast.warning("No trading account", "Select a trading account first");
@@ -599,12 +599,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
           return;
         }
         try {
-          await setProtection(
-            account,
-            positionId,
-            mods.stopLoss ?? null,
-            mods.takeProfit ?? null,
-          );
+          await setProtection(account, positionId, mods.stopLoss, mods.takeProfit);
           const field = mods.takeProfit !== undefined ? "TP" : "SL";
           const price = mods.takeProfit !== undefined ? mods.takeProfit : mods.stopLoss;
           toast.success(`${field} Updated`, `${field} set to ${price}`);
@@ -912,7 +907,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
 
   const closePosition = useCallback(
     (positionId: string, quantity?: number) => {
-      if (isOcd) {
+      if (isOcd && !useTradingStore.getState().isReplaying) {
         const account = tradingStore.getState().selected[0] ?? null;
         if (!account) {
           toast.warning("No trading account", "Select a trading account first");
@@ -955,7 +950,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
   );
 
   const closeAllPositions = useCallback(() => {
-    if (isOcd) {
+    if (isOcd && !useTradingStore.getState().isReplaying) {
       const state = tradingStore.getState();
       const account = state.selected[0] ?? null;
       if (!account) {
@@ -986,7 +981,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
 
   const cancelOrder = useCallback(
     (orderId: string) => {
-      if (isOcd) {
+      if (isOcd && !useTradingStore.getState().isReplaying) {
         const account = tradingStore.getState().selected[0] ?? null;
         if (!account) {
           toast.warning("No trading account", "Select a trading account first");

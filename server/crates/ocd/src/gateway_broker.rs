@@ -1700,10 +1700,14 @@ impl BrokerAdapter for GatewayBroker {
             if let Some(price) = patch.price {
                 row.price = Some(price);
             }
-            if let Some(stop) = patch.stop {
+            if patch.clear_stop {
+                row.stop = None;
+            } else if let Some(stop) = patch.stop {
                 row.stop = Some(stop);
             }
-            if let Some(take) = patch.take {
+            if patch.clear_take {
+                row.take = None;
+            } else if let Some(take) = patch.take {
                 row.take = Some(take);
             }
             if let Some(lots) = patch.lots {
@@ -1711,10 +1715,14 @@ impl BrokerAdapter for GatewayBroker {
             }
         }
         if let Some(row) = self.positions.iter_mut().find(|row| row.id == id) {
-            if let Some(stop) = patch.stop {
+            if patch.clear_stop {
+                row.stop = None;
+            } else if let Some(stop) = patch.stop {
                 row.stop = Some(stop);
             }
-            if let Some(take) = patch.take {
+            if patch.clear_take {
+                row.take = None;
+            } else if let Some(take) = patch.take {
                 row.take = Some(take);
             }
         }

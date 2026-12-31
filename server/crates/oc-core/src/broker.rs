@@ -376,12 +376,22 @@ pub struct OrderIntent {
 }
 
 /// Only the fields that are set change; the rest stay as they were.
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct OrderPatch {
     pub price: Option<f64>,
     pub stop: Option<f64>,
     pub take: Option<f64>,
     pub lots: Option<f64>,
+    /// Explicit removal of the stop; distinct from an absent `stop`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub clear_stop: bool,
+    /// Explicit removal of the take; distinct from an absent `take`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub clear_take: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2009,13 +2019,20 @@ impl BrokerAdapter for PaperBroker {
                 }
             }
             let reference = patch.price.or(old_price);
+            let effective_stop = if patch.clear_stop {
+                None
+            } else {
+                patch.stop.or(old_stop)
+            };
+            let effective_take = if patch.clear_take {
+                None
+            } else {
+                patch.take.or(old_take)
+            };
             // A price move must re-check the levels already on the order, not
             // only the ones in this patch (reviewer finding on 70.20).
             let levels = if patch.price.is_some() {
-                [
-                    ("stop", patch.stop.or(old_stop)),
-                    ("take", patch.take.or(old_take)),
-                ]
+                [("stop", effective_stop), ("take", effective_take)]
             } else {
                 [("stop", patch.stop), ("take", patch.take)]
             };
@@ -2048,10 +2065,14 @@ impl BrokerAdapter for PaperBroker {
             if let Some(price) = patch.price {
                 order.price = Some(price);
             }
-            if patch.stop.is_some() {
+            if patch.clear_stop {
+                order.stop = None;
+            } else if patch.stop.is_some() {
                 order.stop = patch.stop;
             }
-            if patch.take.is_some() {
+            if patch.clear_take {
+                order.take = None;
+            } else if patch.take.is_some() {
                 order.take = patch.take;
             }
             if let Some(lots) = patch.lots {
@@ -2088,10 +2109,14 @@ impl BrokerAdapter for PaperBroker {
                 }
             }
             let position = &mut self.positions[index];
-            if patch.stop.is_some() {
+            if patch.clear_stop {
+                position.stop = None;
+            } else if patch.stop.is_some() {
                 position.stop = patch.stop;
             }
-            if patch.take.is_some() {
+            if patch.clear_take {
+                position.take = None;
+            } else if patch.take.is_some() {
                 position.take = patch.take;
             }
             return Ok(());

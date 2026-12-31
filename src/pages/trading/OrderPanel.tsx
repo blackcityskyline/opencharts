@@ -336,7 +336,7 @@ function GenericOrderPanel({
       });
     };
 
-    const doSubmit = serverRoute || isOcd ? submitServer : submitLocal;
+    const doSubmit = isReplaying ? submitLocal : serverRoute || isOcd ? submitServer : submitLocal;
 
     if (oneClick && orderType === "MARKET") {
       doSubmit().catch(() => {});

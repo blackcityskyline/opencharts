@@ -63,13 +63,15 @@ export function closePosition(
 export function setProtection(
   account: string,
   positionId: string,
-  stop: number | null,
-  take: number | null,
+  stop: number | null | undefined,
+  take: number | null | undefined,
   fetchImpl: FetchLike = fetch,
 ): Promise<void> {
-  const body: Record<string, number | string> = { idempotencyKey: actionKey() };
-  if (stop != null) body.stop = stop;
-  if (take != null) body.take = take;
+  const body: Record<string, number | string | boolean> = { idempotencyKey: actionKey() };
+  if (stop === null) body.clearStop = true;
+  else if (stop != null) body.stop = stop;
+  if (take === null) body.clearTake = true;
+  else if (take != null) body.take = take;
   return call(
     `/orders/${encodeURIComponent(positionId)}`,
     account,
@@ -84,7 +86,29 @@ export function moveToBreakEven(
   entry: number,
   fetchImpl: FetchLike = fetch,
 ): Promise<void> {
-  return setProtection(account, positionId, entry, null, fetchImpl);
+  return setProtection(account, positionId, entry, undefined, fetchImpl);
+}
+
+/** Amend a working order's price, lots, stop or take through the server. */
+export function modifyOrder(
+  account: string,
+  orderId: string,
+  patch: { price?: number; lots?: number; stop?: number | null; take?: number | null },
+  fetchImpl: FetchLike = fetch,
+): Promise<void> {
+  const body: Record<string, number | string | boolean> = { idempotencyKey: actionKey() };
+  if (patch.price != null) body.price = patch.price;
+  if (patch.lots != null) body.lots = patch.lots;
+  if (patch.stop === null) body.clearStop = true;
+  else if (patch.stop != null) body.stop = patch.stop;
+  if (patch.take === null) body.clearTake = true;
+  else if (patch.take != null) body.take = patch.take;
+  return call(
+    `/orders/${encodeURIComponent(orderId)}`,
+    account,
+    { method: "PATCH", body: JSON.stringify(body) },
+    fetchImpl,
+  );
 }
 
 export function cancelOrder(

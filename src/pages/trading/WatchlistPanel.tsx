@@ -6,6 +6,10 @@ import { toast } from "../../services/toast.ts";
 import { useWatchlistFavorites } from "./watchlist-favorites.ts";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
 import { ScrollHint } from "../../components/ScrollHint.tsx";
+import { tradingStore } from "../../lib/trading-store.ts";
+import { sendLeg } from "../../lib/trade-send.ts";
+import { clientId } from "../../lib/trade-actions.ts";
+import { uid } from "../../lib/uid.ts";
 
 // The Hyperliquid watchlist (categories, search, windowing, risk badges) is
 // loaded on demand so it never reaches the default demo bundle.
@@ -137,6 +141,48 @@ function GenericWatchlistPanel({
           const handleQuickTrade = (side: "BUY" | "SELL") => {
             if (!isFeedConnected) {
               toast.warning("No Data Feed", "Cannot trade while disconnected");
+              return;
+            }
+            if (import.meta.env.VITE_OCD === "1") {
+              const state = tradingStore.getState();
+              const id = state.selected[0] ?? accountId ?? null;
+              if (!id) {
+                toast.warning("No trading account", "Select a trading account first");
+                return;
+              }
+              const meta = state.accounts.find((row) => row.id === id);
+              if (meta && (meta.tradingEnabled === false || (meta.status && meta.status !== "connected"))) {
+                toast.warning(
+                  "Trading Disabled",
+                  meta.statusReason || `Trading is off for ${meta.label || id}`,
+                );
+                return;
+              }
+              const leg = {
+                account: id,
+                label: meta?.label ?? id,
+                lots: 0.1,
+                riskAmount: 0,
+                actualRisk: 0,
+                error: null,
+              };
+              void sendLeg(
+                "",
+                clientId(),
+                s.name,
+                { side: side === "BUY" ? "long" : "short", type: "market", lots: 0.1 },
+                leg,
+                fetch,
+                undefined,
+                uid(),
+              ).then((result) => {
+                if (!result.ok) {
+                  toast.error("Trade Failed", result.message);
+                  return;
+                }
+                toast.success("Quick Trade", `${side} 0.1 ${s.name}`);
+                return tradingStore.resync();
+              });
               return;
             }
             if (!accountId) {
