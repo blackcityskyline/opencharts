@@ -254,6 +254,11 @@ export async function confirmSend(): Promise<void> {
     send.sendId,
   );
   report(results, send.symbol, send.intent);
+  if (results.length > 0 && results.every((result) => !result.ok)) {
+    pending = send;
+    notify();
+    return;
+  }
   const config = getTradeConfig();
   const entryPrice = send.intent.entry ?? config?.lastPrice;
   await Promise.all(

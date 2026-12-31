@@ -54,7 +54,7 @@ export function TradeHotkeys({
   store?: HotkeyStore;
 }) {
   const pending = useSyncExternalStore(subscribeTradeConfirm, getTradeConfirm, getTradeConfirm);
-  const reverseAttempts = useRef(new Map<string, string>());
+  const reverseAttempts = useRef(new Map<string, { sendId: string; closed: boolean }>());
 
   useEffect(() => {
     const onSymbol = (row: TradingPosition) => row.symbol === symbol;
@@ -87,8 +87,11 @@ export function TradeHotkeys({
     const reverseRow = async (row: TradingPosition) => {
       if (row.stop == null) throw new Error(`no stop on ${row.symbol}: a reversal needs one`);
       const attemptKey = `${row.accountId}:${row.id}`;
-      const sendId = reverseAttempts.current.get(attemptKey) ?? uid();
-      reverseAttempts.current.set(attemptKey, sendId);
+      const attempt = reverseAttempts.current.get(attemptKey) ?? {
+        sendId: uid(),
+        closed: false,
+      };
+      reverseAttempts.current.set(attemptKey, attempt);
       const side = row.side.trim().toLowerCase();
       const long = side !== "short" && side !== "sell";
       const stop = long ? row.entry + (row.entry - row.stop) : row.entry - (row.stop - row.entry);
@@ -100,7 +103,10 @@ export function TradeHotkeys({
         actualRisk: 0,
         error: null,
       };
-      await closePosition(row.accountId, row.id, null);
+      if (!attempt.closed) {
+        await closePosition(row.accountId, row.id, null);
+        attempt.closed = true;
+      }
       // The same route an armed trade takes: idempotency key, guards, audit row.
       const intent = {
         side: (long ? "short" : "long") as "short" | "long",
@@ -116,7 +122,7 @@ export function TradeHotkeys({
         leg,
         fetch,
         undefined,
-        sendId,
+        attempt.sendId,
       );
       if (result?.unprotected) {
         trackUnprotected(result, row.symbol, intent);
