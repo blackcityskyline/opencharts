@@ -3918,3 +3918,53 @@ author) required on 74.3 (the trading sections carry secrets and the PIN gate).
   after reset unlock says "no PIN set", setting a new PIN works, agent tokens are revoked and the audit row exists.
   Reviewer (not the author) required. — `feat(ocd): reset-pin CLI and repeat PIN confirmation`
 
+
+## 75. Top bar rework, order panel width, mode switcher (owner's request, 2026-12-31)
+
+Done after the cTrader demo round (section H) is green. The owner's words: too many buttons in one row, move them into
+dropdowns; the text "Trading unlocked" takes space and is not needed, a glyph with a hover is enough; the trading lock
+moves into the order panel; the order panel gets a draggable width like the bottom panel has a draggable height; the mode
+switcher (Trading, Lab, Journal, Settings; `docs/design/WORKSPACE.md`) lives in the top bar. Each step greps current
+`main` first and does only what is missing. No new unused files, `check:shrink` does not go up, e2e scenarios added to
+`e2e/ocd.spec.ts` for every step.
+
+- [ ] **75.1** Order panel width is draggable. A vertical handle on the panel's left edge (same look and the same
+  hover/focus feel as the bottom panel's row handle in `TradingPage.tsx`: mouse, touch, and keyboard arrows with Home/End),
+  minimum 260 px, maximum 480 px or 40 % of the window, whichever is smaller; double click restores the default
+  (280 px, 320 px from `xl`); the width is remembered per viewer; hidden under `md`, where the panel stays full width.
+  The chart reflows while dragging without a flash and the order form keeps its layout at the minimum. Tests (red first):
+  drag changes the width within the limits, the limits hold, keyboard resizes, the value survives a reload, double click
+  resets. — `feat(ui): order panel width is draggable`
+- [ ] **75.2** The trading lock moves into the order panel. The panel header shows a lock glyph (locked, unlocked, kill
+  switch on = three distinct glyphs and colours, never colour alone), with the state in its hover text and `aria-label`;
+  a click opens the PIN dialog when locked, a small menu when unlocked (Lock now, Kill switch). The word "Trading
+  unlocked/locked" no longer appears as text in the top bar. When the kill switch is on, the top bar keeps one small red
+  glyph that opens the same menu, because a stopped terminal must be visible from any screen. Sign out leaves the top
+  bar for Settings, "Profile and security". The PIN gate, kill switch and sign-out keep their present behaviour and
+  tests. Tests (red first): the three states render their glyph and label; the PIN dialog opens from the panel; the
+  top bar has no lock text; a kill switch shows the red glyph in the top bar. — `refactor(ui): trading lock lives in the
+  order panel`
+- [ ] **75.3** Top bar rework. `ChartToolbar.tsx` (915 lines) puts every action in one row. Group by purpose into
+  dropdowns, keeping the symbol, timeframe, the mode switcher and the three or four most used actions as direct
+  buttons: candidates, **Indicators and templates**, **Drawing and layers**, **Alerts and replay**, **View** (layout,
+  zen, screenshot, fullscreen, theme). Each dropdown opens on click, shows the hotkey beside every item, closes on
+  Escape and on outside click, is operable from the keyboard, and keeps the existing `aria-label`s and test ids
+  where the item is the same action. Narrow windows collapse more groups into an overflow dropdown instead of
+  wrapping. Tests (red first): every action reachable before is reachable now (a table test over the old action
+  list), hotkeys still fire, keyboard navigation, overflow at 900 px. — `refactor(ui): top bar groups its actions
+  into dropdowns`
+- [ ] **75.4** Mode switcher in the top bar: Trading, Lab, Journal, Settings. Trading is today's page. Lab shows the
+  existing Lab content as a mode (backtest runs, Paper Lab accounts, their trade log; no new statistics here, only
+  what exists). Journal is a lazy placeholder mode that opens the existing Journal tab content until 76 replaces it.
+  Settings opens the settings hub. Each mode remembers its last view and layout per viewer; the mode is part of the URL
+  hash so reload and links work; a mode's bundle loads lazily and `check:size` must not grow for the main bundle.
+  Modes talk only through the existing API and the links spine (`docs/design/WORKSPACE.md`). Tests (red first):
+  switching, URL hash, remembered view, lazy loading (the Lab chunk is not in the first-load payload), keyboard
+  shortcut per mode. — `feat(ui): mode switcher in the top bar`
+
+## 76. Journal module (owner's request, 2026-12-31) — blocked on the owner's answers
+
+A full, separate Journal mode (trade log across real, demo and simulated accounts, tags, notes, links, screenshots,
+planning, playbook, reports, dashboard; `docs/design/WORKSPACE.md`). The planner does not cut steps until the owner
+answers the six open questions in that file; the default answers will be proposed in one list. Lab stays basic: a backtest
+with a trade log and several simulated accounts, no heavy statistics until after 76.
