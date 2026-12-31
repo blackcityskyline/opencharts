@@ -3968,3 +3968,45 @@ A full, separate Journal mode (trade log across real, demo and simulated account
 planning, playbook, reports, dashboard; `docs/design/WORKSPACE.md`). The planner does not cut steps until the owner
 answers the six open questions in that file; the default answers will be proposed in one list. Lab stays basic: a backtest
 with a trade log and several simulated accounts, no heavy statistics until after 76.
+
+## 77. Terminal and Lab are separate workspaces (owner's requirement, 2026-12-31)
+
+The owner wants a hard separation. The **Terminal** is the chart with analysis and drawings plus real trading: broker
+accounts only (cTrader demo/live/prop), their positions, orders, trade history, balance. The **Lab** is its own
+workspace: its own simulated accounts, its own trade history, its own drawings and chart layout, backtests and replay.
+Paper never appears in the Terminal; broker accounts never appear in the Lab. Today they are mixed: the Positions,
+Orders and History tabs and the order panel read the browser demo engine (`src/services/demo/engine.ts`, "Demo
+Account") even when a cTrader account is selected (seen in the owner's test, 2026-12-31), drawings are stored per
+symbol only (`oc_drawings_${symbol}`) and so are shared, and Lab is a bottom tab. Each step greps current `main` first
+and does only what is missing. Reviewer (read-only, not the author) required on 77.1 and 77.2 (money). e2e scenario per step.
+
+- [ ] **77.1** Terminal trading reads and writes the selected **broker** account only. Positions, Orders, Trade History,
+  Transactions and the order panel use `GET /api/trading/accounts/:id/positions|orders|balance`, `POST /api/trading/positions/:id/close`
+  (full and partial), `PATCH`/`DELETE /api/trading/orders/:id`, and SL/TP changes of a position through the server; refresh by broker
+  events when the server pushes them, otherwise a poll every 2–3 s while the tab is visible and right after an order or
+  close. The account name shows in the panel (not "Demo Account"). The account selector lists broker accounts only; with
+  no broker account the Terminal shows "no trading account" and a link to Trading accounts, never a local engine. The
+  browser demo engine stays only in the build without `VITE_OCD` (the public demo). A disabled, unlinked or unreachable
+  account shows its reason, never "No open positions". Tests (red first): with a mocked server account the tabs show
+  server data; close, partial close, SL/TP and cancel hit the server routes with the lock, PIN, kill switch and an
+  idempotency key of at most 50 characters; the local engine is not constructed in the ocd build; no-account state. e2e on
+  a server-side account of the test build. — `fix(ui): terminal trading uses broker accounts only`
+- [ ] **77.2** Lab accounts, trade history and order flow are Lab-only. The Lab workspace (a mode, 75.4) has its own
+  account selector over the server lab accounts (section 52), its own order panel that places into the selected lab
+  account through the lab/paper route, and its own Positions, Orders and History views from the lab ledger; a finished
+  account is read-only. Lab trades never appear in the Terminal's history and the reverse. Journal reads both through
+  the links spine with the `paper` source (`73.15`) and shows the source on every row. Tests (red first): a lab fill
+  is in the Lab history and absent in the Terminal history; a broker fill the reverse; switching mode switches the
+  selector's list; agents' lab tools keep their per-token ownership. — `feat(ui): lab has its own accounts and history`
+- [ ] **77.3** Drawings and analysis are per workspace. Drawings, chart layout, templates and indicator setups carry a
+  `workspace` (`terminal` or `lab`; existing data stays in `terminal`); the Lab chart has its own set, so a drawing
+  made in a replay does not show on the live chart. The key becomes `oc_drawings_${workspace}_${symbol}` (migrated
+  once, idempotent), the server sync of drawings and layouts carries the workspace (one additive column or field,
+  default `terminal`), and exports/imports keep it. Tests (red first): a drawing in the Lab is absent in the Terminal
+  and the reverse; migration of old keys; sync round trip keeps the workspace; replay drawings never leak to live. —
+  `feat(ui): drawings and layouts per workspace`
+- [ ] **77.4** The Lab workspace opens as its own screen from the mode switcher (75.4) with its own top bar content
+  (account selector, run/replay controls, no broker account), and the Terminal top bar shows no Lab controls.
+  Hotkeys that place orders work in the Terminal against the broker account and in the Lab against the lab account,
+  never across. Tests (red first): hotkey routing per mode; the mode URL hash restores the workspace with its drawings
+  and account. — `feat(ui): lab is its own workspace`
