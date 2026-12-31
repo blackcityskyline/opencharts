@@ -45,6 +45,7 @@ interface PendingSend {
   symbol: string;
   intent: OrderIntent;
   legs: SizedLeg[];
+  sendId: string;
   plan?: TradePlan;
 }
 
@@ -199,7 +200,7 @@ export async function requestTrade(intent: OrderIntent, symbol: string): Promise
   const legs = sizeLegs(intent, config.lastPrice, targets(), state.risk, config.spec, config.accountCurrency);
   const plan = config.plan;
   // 61.15: a chart price click always opens the preview; no click sends alone.
-  pending = { symbol, intent, legs, ...(plan ? { plan } : {}) };
+  pending = { symbol, intent, legs, sendId: uid(), ...(plan ? { plan } : {}) };
   notify();
 }
 
@@ -250,6 +251,7 @@ export async function confirmSend(): Promise<void> {
     send.legs,
     fetch,
     send.plan,
+    send.sendId,
   );
   report(results, send.symbol, send.intent);
   const config = getTradeConfig();

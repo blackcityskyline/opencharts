@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   Minus,
   Plus,
@@ -26,6 +26,7 @@ import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
 import { tradingStore } from "../../lib/trading-store.ts";
 import { clientId, report } from "../../lib/trade-actions.ts";
 import { sendLeg, type SendIntent, type SizedLeg } from "../../lib/trade-send.ts";
+import { uid } from "../../lib/uid.ts";
 import { tradingApi, type TradingState } from "../../ocd/trading.ts";
 
 type ConfirmableOrder = NonNullable<ConfirmOrderState>;
@@ -128,6 +129,7 @@ function GenericOrderPanel({
   } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const sendAttempt = useRef<{ signature: string; sendId: string } | null>(null);
 
   useEffect(() => {
     if (import.meta.env.VITE_OCD !== "1") return;
@@ -259,12 +261,28 @@ function GenericOrderPanel({
           actualRisk: 0,
           error: null,
         };
-        const result = await sendLeg("", clientId(), symbol, intent, leg);
+        const signature = JSON.stringify({ account, symbol, intent });
+        const attempt =
+          sendAttempt.current?.signature === signature
+            ? sendAttempt.current
+            : { signature, sendId: uid() };
+        sendAttempt.current = attempt;
+        const result = await sendLeg(
+          "",
+          clientId(),
+          symbol,
+          intent,
+          leg,
+          fetch,
+          undefined,
+          attempt.sendId,
+        );
         report([result], symbol, intent);
         if (!result.ok) {
           setSubmitError(result.message);
           throw new Error(result.message);
         }
+        sendAttempt.current = null;
         onOrderSuccess?.();
         return result;
       } finally {

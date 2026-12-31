@@ -8,7 +8,7 @@
  * one `flatten` and `reverse` wait for one Enter press that expires in 3 s.
  */
 
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { registerCommand, unregisterCommand } from "../../lib/commands.ts";
 import { closePosition, moveToBreakEven, cancelOrder } from "../../lib/position-actions.ts";
 import { clientId, trackUnprotected } from "../../lib/trade-actions.ts";
@@ -21,6 +21,7 @@ import {
 } from "../../lib/trade-confirm.ts";
 import { dispatchTrade } from "../../lib/trade-session.ts";
 import { sendLeg, type SizedLeg } from "../../lib/trade-send.ts";
+import { uid } from "../../lib/uid.ts";
 import { clampRisk, readTradingPrefs, writeTradingPrefs } from "../../lib/trading-prefs.ts";
 import { tradingStore, type TradingPosition, type TradingStore } from "../../lib/trading-store.ts";
 import { toast } from "../../services/toast.ts";
@@ -53,6 +54,7 @@ export function TradeHotkeys({
   store?: HotkeyStore;
 }) {
   const pending = useSyncExternalStore(subscribeTradeConfirm, getTradeConfirm, getTradeConfirm);
+  const reverseAttempts = useRef(new Map<string, string>());
 
   useEffect(() => {
     const onSymbol = (row: TradingPosition) => row.symbol === symbol;
@@ -84,6 +86,9 @@ export function TradeHotkeys({
     /** Close and flip the same lots, with the old stop mirrored around entry. */
     const reverseRow = async (row: TradingPosition) => {
       if (row.stop == null) throw new Error(`no stop on ${row.symbol}: a reversal needs one`);
+      const attemptKey = `${row.accountId}:${row.id}`;
+      const sendId = reverseAttempts.current.get(attemptKey) ?? uid();
+      reverseAttempts.current.set(attemptKey, sendId);
       const side = row.side.trim().toLowerCase();
       const long = side !== "short" && side !== "sell";
       const stop = long ? row.entry + (row.entry - row.stop) : row.entry - (row.stop - row.entry);
@@ -103,7 +108,16 @@ export function TradeHotkeys({
         stop,
         lots: row.lots,
       };
-      const result = await sendLeg("", clientId(), row.symbol, intent, leg);
+      const result = await sendLeg(
+        "",
+        clientId(),
+        row.symbol,
+        intent,
+        leg,
+        fetch,
+        undefined,
+        sendId,
+      );
       if (result?.unprotected) {
         trackUnprotected(result, row.symbol, intent);
         toast.warning(
@@ -113,6 +127,7 @@ export function TradeHotkeys({
       }
       if (result && !result.ok) throw new Error(result.message);
       if (result?.ok) {
+        reverseAttempts.current.delete(attemptKey);
         void api
           .createJournalEntry({
             accountId: row.accountId,

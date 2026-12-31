@@ -63,8 +63,10 @@ function stubFetch(options: {
   killSwitch?: boolean;
   stateFails?: boolean;
   orderResponse?: { status: number; body: unknown };
+  orderResponses?: Array<{ status: number; body: unknown }>;
 } = {}) {
   const calls: Call[] = [];
+  let orderCalls = 0;
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = String(input);
     const method = init.method ?? "GET";
@@ -94,10 +96,11 @@ function stubFetch(options: {
       );
     }
     if (url.endsWith("/api/trading/orders") && method === "POST") {
-      const response = options.orderResponse ?? {
-        status: 400,
-        body: { error: { code: "bad_request", message: "venue rejected: market closed" } },
-      };
+      const response = options.orderResponses?.[orderCalls++] ??
+        options.orderResponse ?? {
+          status: 400,
+          body: { error: { code: "bad_request", message: "venue rejected: market closed" } },
+        };
       return new Response(JSON.stringify(response.body), {
         status: response.status,
         headers: { "content-type": "application/json" },
@@ -183,6 +186,35 @@ describe("OrderPanel account routing", () => {
     expect(await screen.findByText("venue rejected: market closed")).toBeInTheDocument();
     expect(enginePlace).not.toHaveBeenCalled();
     expect(engine.getPositions()).toHaveLength(0);
+  });
+
+  it("reuses the idempotency key when the same ticket order is retried", async () => {
+    const user = userEvent.setup();
+    selectAccount(tradingState());
+    const { calls } = stubFetch({
+      orderResponses: [
+        { status: 503, body: { error: { code: "unavailable", message: "try again" } } },
+        { status: 200, body: { order: { order_id: "o1", status: "filled" } } },
+        { status: 200, body: { order: { order_id: "o2", status: "filled" } } },
+      ],
+    });
+    renderOrderPanel({ symbol: "EURUSD", accountId: "demo-account" });
+    const buy = screen.getByRole("button", { name: /Buy .* EURUSD/i });
+    const orderKeys = () =>
+      calls
+        .filter((call) => call.url.endsWith("/api/trading/orders"))
+        .map((call) => String(call.body?.idempotencyKey));
+
+    await user.click(buy);
+    await waitFor(() => expect(orderKeys()).toHaveLength(1));
+    await user.click(buy);
+    await waitFor(() => expect(orderKeys()).toHaveLength(2));
+    expect(orderKeys()[0]!.length).toBeLessThanOrEqual(50);
+    expect(orderKeys()[1]).toBe(orderKeys()[0]);
+
+    await user.click(buy);
+    await waitFor(() => expect(orderKeys()).toHaveLength(3));
+    expect(orderKeys()[2]).not.toBe(orderKeys()[1]);
   });
 
   it("keeps the browser paper path for a selected paper account and a demo crypto symbol", async () => {
