@@ -7095,6 +7095,28 @@ async fn a_long_route_key_is_hashed_for_the_venue_and_kept_in_the_ledger() {
     assert!(wire_other.len() <= 50);
     assert_ne!(wire_other, wire, "two long keys collided on the wire");
 
+    // A short key that spells the hashed form is a different key; it must be
+    // hashed again instead of colliding with the long key that produced it.
+    let (status, escaped) = trading_json(
+        &state,
+        Method::POST,
+        "/api/trading/orders",
+        Some(trade_body(&wire, "ctrader:EURUSD", 0.2)),
+        &session,
+        &unlock,
+        &account,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{escaped}");
+    let sent = fake.order_bodies(2106);
+    assert_eq!(sent.len(), 3);
+    let escaped_wire = sent[2]["clientOrderId"].as_str().expect("hashed-form key");
+    assert!(escaped_wire.len() <= 50);
+    assert_ne!(
+        escaped_wire, wire,
+        "a short key collided with the hashed key"
+    );
+
     let stored: Vec<String> = sqlx::query_scalar(
         "SELECT client_order_id FROM broker_unknown_orders \
          WHERE account_id = ? AND state = 'seen' ORDER BY rowid",
