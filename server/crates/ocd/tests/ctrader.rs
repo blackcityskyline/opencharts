@@ -7042,8 +7042,15 @@ async fn a_long_route_key_is_hashed_for_the_venue_and_kept_in_the_ledger() {
         .as_str()
         .expect("wire clientOrderId")
         .to_owned();
-    assert!(wire.len() <= 50, "venue key is {} characters: {wire}", wire.len());
-    assert!(wire.starts_with("v1:"), "the wire key has a stable prefix: {wire}");
+    assert!(
+        wire.len() <= 50,
+        "venue key is {} characters: {wire}",
+        wire.len()
+    );
+    assert!(
+        wire.starts_with("v1:"),
+        "the wire key has a stable prefix: {wire}"
+    );
     assert_ne!(wire, long_key);
 
     // A retry of the same full key answers the first ack and sends nothing new.
@@ -7084,9 +7091,7 @@ async fn a_long_route_key_is_hashed_for_the_venue_and_kept_in_the_ledger() {
     assert_eq!(status, StatusCode::OK, "{other}");
     let sent = fake.order_bodies(2106);
     assert_eq!(sent.len(), 2);
-    let wire_other = sent[1]["clientOrderId"]
-        .as_str()
-        .expect("second wire key");
+    let wire_other = sent[1]["clientOrderId"].as_str().expect("second wire key");
     assert!(wire_other.len() <= 50);
     assert_ne!(wire_other, wire, "two long keys collided on the wire");
 
@@ -7182,7 +7187,11 @@ async fn a_long_agent_key_stays_short_for_ctrader_and_retries_once() {
     let wire = sent[0]["clientOrderId"]
         .as_str()
         .expect("wire clientOrderId");
-    assert!(wire.len() <= 50, "agent key is {} characters: {wire}", wire.len());
+    assert!(
+        wire.len() <= 50,
+        "agent key is {} characters: {wire}",
+        wire.len()
+    );
     assert_ne!(wire, raw_key);
 
     let response = call(&state, execute(&raw_key)).await;
@@ -7195,12 +7204,11 @@ async fn a_long_agent_key_stays_short_for_ctrader_and_retries_once() {
         "the retry sent a second order"
     );
 
-    let accepted_key: String = sqlx::query_scalar(
-        "SELECT idempotency_key FROM agent_acceptances WHERE token_id = ?",
-    )
-    .bind(&token_id)
-    .fetch_one(&state.pool)
-    .await
-    .expect("agent ledger");
+    let accepted_key: String =
+        sqlx::query_scalar("SELECT idempotency_key FROM agent_acceptances WHERE token_id = ?")
+            .bind(&token_id)
+            .fetch_one(&state.pool)
+            .await
+            .expect("agent ledger");
     assert_eq!(accepted_key, raw_key);
 }

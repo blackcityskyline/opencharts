@@ -56,6 +56,20 @@ pub fn canonical_pair(symbol: &str) -> String {
     crate::costs::canonical_symbol(symbol)
 }
 
+/// The venue cap for `clientOrderId` on cTrader.
+pub const BROKER_KEY_MAX: usize = 50;
+
+/// A venue-safe idempotency key: keys within `BROKER_KEY_MAX` pass through,
+/// longer server keys fold to a stable `v1:<32 hex sha256>` value. The original
+/// key stays in the server's ledger and events.
+pub fn broker_key(key: &str) -> String {
+    if key.len() <= BROKER_KEY_MAX {
+        return key.to_owned();
+    }
+    let digest = crate::experiments::sha256_hex(key.as_bytes());
+    format!("v1:{}", &digest[..32])
+}
+
 /// What one fill costs (docs/ROADMAP.md → 52.3). `spread` is `fixed` (the pips
 /// below) or `archive` (the spread of the bar being filled against); the spread
 /// is charged half on each side of the mid, so a round trip pays it once.

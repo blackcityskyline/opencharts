@@ -24,9 +24,9 @@ use std::future::Future;
 use std::sync::{Arc, Mutex as StdMutex};
 
 use oc_core::broker::{
-    Account, AccountingMode, Balance, BrokerAdapter, BrokerError, BrokerEvent, Capabilities,
-    CloseReason, Delivery, Order, OrderIntent, OrderPatch, OrderStatus, OrderType, PartClose,
-    PlaceAck, Position, RateLimits, Side, UnknownResolution, OPEN_WITHOUT_PROTECTION,
+    broker_key, Account, AccountingMode, Balance, BrokerAdapter, BrokerError, BrokerEvent,
+    Capabilities, CloseReason, Delivery, Order, OrderIntent, OrderPatch, OrderStatus, OrderType,
+    PartClose, PlaceAck, Position, RateLimits, Side, UnknownResolution, OPEN_WITHOUT_PROTECTION,
 };
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
@@ -205,7 +205,8 @@ impl CtraderBroker {
                     "unknown" => {
                         unknown.insert(key.clone(), (intent.clone(), created_at));
                         if !snapshot.orders.iter().any(|row| {
-                            row.idempotency_key == key && row.status == OrderStatus::Unknown
+                            (row.idempotency_key == key || row.idempotency_key == broker_key(&key))
+                                && row.status == OrderStatus::Unknown
                         }) {
                             snapshot.orders.push(Order {
                                 id: format!("unknown:{key}"),
@@ -948,14 +949,9 @@ impl BrokerAdapter for CtraderBroker {
                 BrokerError::Rejected("an order needs an idempotency key".to_owned()),
             ));
         }
-        // `clientOrderId` MaxLength is 50; a longer key is refused here rather
-        // than after the handshake.
-        if key.len() > 50 {
-            return Err(self.noted(
-                key,
-                BrokerError::Rejected("an idempotency key is at most 50 characters".to_owned()),
-            ));
-        }
+        // `clientOrderId` MaxLength is 50; the venue receives a stable short key
+        // while the full key stays in `seen`, `unknown`, events and the ledger.
+        let venue_key = broker_key(key);
         if let Some(seen) = self.seen.get(key) {
             if seen.intent != *intent {
                 return Err(BrokerError::IdempotencyReuseMismatch);
@@ -977,7 +973,7 @@ impl BrokerAdapter for CtraderBroker {
                 BrokerError::Rejected(format!("the venue does not list {name}")),
             ));
         };
-        let body = match order_payload(self.ctid(), &info, intent, key) {
+        let body = match order_payload(self.ctid(), &info, intent, &venue_key) {
             Ok(body) => body,
             Err(error) => return Err(self.noted(key, error)),
         };
@@ -989,8 +985,8 @@ impl BrokerAdapter for CtraderBroker {
         // A pending order rests at the venue: its answer is the acceptance, not
         // a fill that may be hours away.
         let expect = match intent.kind {
-            OrderType::Market => Expect::client(key),
-            _ => Expect::resting(key),
+            OrderType::Market => Expect::client(&venue_key),
+            _ => Expect::resting(&venue_key),
         };
         // From here on the order may be on the venue: a lost answer keeps the
         // key, so a retry cannot send a second one. Persist it before the wire
@@ -1442,7 +1438,8 @@ impl BrokerAdapter for CtraderBroker {
         self.snapshot = snapshot_of(&body, &self.symbols, "ctrader:");
         for row in pending {
             if !self.snapshot.orders.iter().any(|existing| {
-                existing.idempotency_key == row.idempotency_key
+                (existing.idempotency_key == row.idempotency_key
+                    || existing.idempotency_key == broker_key(&row.idempotency_key))
                     && existing.status == OrderStatus::Unknown
             }) {
                 self.snapshot.orders.push(row);
@@ -1462,6 +1459,7 @@ impl BrokerAdapter for CtraderBroker {
     ) -> Result<(), BrokerError> {
         self.own(account)?;
         let key = client_order_id.trim().to_owned();
+        let venue_key = broker_key(&key);
         let (intent, created_at) = self.unknown.get(&key).cloned().ok_or_else(|| {
             BrokerError::Rejected(format!("no unknown order with client id {key}"))
         })?;
@@ -1505,9 +1503,9 @@ impl BrokerAdapter for CtraderBroker {
         let key_deals: Vec<&Value> = deals
             .iter()
             .filter(|deal| {
-                ["label", "clientOrderId"]
-                    .iter()
-                    .any(|field| deal.get(*field).and_then(Value::as_str) == Some(key.as_str()))
+                ["label", "clientOrderId"].iter().any(|field| {
+                    deal.get(*field).and_then(Value::as_str) == Some(venue_key.as_str())
+                })
             })
             .collect();
         let mut filled_deals: Vec<&Value> = Vec::new();
@@ -1538,7 +1536,7 @@ impl BrokerAdapter for CtraderBroker {
             .and_then(Value::as_array)
             .and_then(|rows| {
                 rows.iter().find(|row| {
-                    row.get("clientOrderId").and_then(Value::as_str) == Some(key.as_str())
+                    row.get("clientOrderId").and_then(Value::as_str) == Some(venue_key.as_str())
                 })
             })
             .cloned();
@@ -1550,7 +1548,7 @@ impl BrokerAdapter for CtraderBroker {
                     row.get("tradeData")
                         .and_then(|trade| trade.get("clientOrderId").or_else(|| trade.get("label")))
                         .and_then(Value::as_str)
-                        == Some(key.as_str())
+                        == Some(venue_key.as_str())
                 })
             })
             .cloned();
@@ -1578,7 +1576,7 @@ impl BrokerAdapter for CtraderBroker {
                 filled
                     && deal.get("closePositionDetail").is_some()
                     && (["label", "clientOrderId"].iter().any(|field| {
-                        deal.get(*field).and_then(Value::as_str) == Some(key.as_str())
+                        deal.get(*field).and_then(Value::as_str) == Some(venue_key.as_str())
                     }) || position_id.is_some_and(|id| position_ids.contains(&id)))
             })
             .collect();
