@@ -166,6 +166,7 @@ export function resolveEntry(d: DrawingLine, ctx: ResolveCtx, state: EntryState)
   if (d.type === "position") {
     entry.yStop = d.stopPrice != null ? ctx.series.priceToCoordinate(d.stopPrice) : null;
     entry.yTarget = d.targetPrice != null ? ctx.series.priceToCoordinate(d.targetPrice) : null;
+    entry.yExit = d.exitPrice != null ? ctx.series.priceToCoordinate(d.exitPrice) : null;
   }
   if (d.type === "channel") {
     entry.x3 = d.time3 != null ? timeToX(ctx, d.time3) : null;

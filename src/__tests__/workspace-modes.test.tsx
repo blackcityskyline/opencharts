@@ -70,9 +70,12 @@ vi.mock("@/ocd/alerts", () => ({ useAlertLog: () => [] }));
 vi.mock("@/ocd/UiBridge", () => ({ UiBridge: () => null }));
 vi.mock("@/components/trading/TradingOverlays", () => ({ TradingOverlays: () => null }));
 vi.mock("@/pages/trading/ChartPanel.tsx", () => ({ OPEN_CHART_SETTINGS: "oc:open-chart-settings" }));
-vi.mock("@/pages/trading/ChartGrid", () => ({
-  ChartGrid: () => React.createElement("div", { "data-testid": "chart-grid" }),
-}));
+vi.mock("@/pages/trading/ChartGrid", async () => {
+  const React = await import("react");
+  return {
+    ChartGrid: () => React.createElement("div", { "data-testid": "chart-grid" }),
+  };
+});
 vi.mock("@/pages/trading/BottomPanel", () => ({ BottomPanel: () => null }));
 vi.mock("@/pages/trading/WatchlistPanel", () => ({ WatchlistPanel: () => null }));
 vi.mock("@/pages/trading/PositionsPanel", () => ({ PositionsPanel: () => null }));

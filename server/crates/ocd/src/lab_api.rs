@@ -13,6 +13,7 @@ use axum::{
 use oc_core::broker::{AccountingMode, BrokerAdapter};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sqlx::Row;
 
 use crate::{
     accounts::{self, AccountView, CreateBody},
@@ -149,6 +150,23 @@ pub async fn get(
     .fetch_all(&state.pool)
     .await
     .map_err(ApiError::internal)?;
+    let notes: Vec<Value> = sqlx::query(
+        "SELECT id, ts, body FROM lab_journal \
+         WHERE account_id = ? AND user_id = ? AND kind = 'note' ORDER BY ts DESC, id DESC",
+    )
+    .bind(&id)
+    .bind(user_id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::internal)?
+    .into_iter()
+    .map(|row| {
+        let id: i64 = row.get(0);
+        let ts: i64 = row.get(1);
+        let body: String = row.get(2);
+        json!({ "id": id.to_string(), "ts": ts, "body": body })
+    })
+    .collect();
 
     Ok(Json(json!({
         "account": accounts::view(&state, account).await,
@@ -159,6 +177,7 @@ pub async fn get(
         "positions": positions,
         // 77.2: the Lab workspace has its own Orders view from the same book.
         "orders": orders,
+        "notes": notes,
         "curve": curve,
         // 70.16: a book the mark could not convert, named so the card is not
         // read as fully priced.
@@ -349,4 +368,146 @@ pub async fn clone(
     )
     .await;
     Ok(created)
+}
+
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteBody {
+    pub body: String,
+}
+
+/// `POST /api/accounts/{id}/notes`: add a dated note to a lab account.
+pub async fn add_note(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+    Path(id): Path<String>,
+    Json(body): Json<NoteBody>,
+) -> Result<Json<Value>, ApiError> {
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let account = accounts::require(&state.pool, Some(user_id), &id).await?;
+    if account.platform != "paper" {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "only a paper account has lab notes",
+        ));
+    }
+    let text = body.body.trim();
+    if text.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "a note needs a body",
+        ));
+    }
+    let ts = state.clock_now();
+    let result = sqlx::query(
+        "INSERT INTO lab_journal (account_id, ts, kind, body, user_id) VALUES (?, ?, 'note', ?, ?)",
+    )
+    .bind(&id)
+    .bind(ts)
+    .bind(text)
+    .bind(user_id)
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    Ok(Json(json!({
+        "id": result.last_insert_rowid().to_string(),
+        "ts": ts,
+        "body": text,
+    })))
+}
+
+/// `PATCH /api/accounts/{id}/notes/{noteId}`: edit an existing account note.
+pub async fn edit_note(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+    Path((id, note_id)): Path<(String, String)>,
+    Json(body): Json<NoteBody>,
+) -> Result<Json<Value>, ApiError> {
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let account = accounts::require(&state.pool, Some(user_id), &id).await?;
+    if account.platform != "paper" {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "only a paper account has lab notes",
+        ));
+    }
+    let text = body.body.trim();
+    if text.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "a note needs a body",
+        ));
+    }
+    let note_id: i64 = note_id.parse().map_err(|_| {
+        ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such note")
+    })?;
+    let changed = sqlx::query(
+        "UPDATE lab_journal SET body = ? \
+         WHERE id = ? AND account_id = ? AND user_id = ? AND kind = 'note'",
+    )
+    .bind(text)
+    .bind(note_id)
+    .bind(&id)
+    .bind(user_id)
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::internal)?
+    .rows_affected();
+    if changed == 0 {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "no such note",
+        ));
+    }
+    let ts: i64 = sqlx::query_scalar("SELECT ts FROM lab_journal WHERE id = ?")
+        .bind(note_id)
+        .fetch_one(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(Json(json!({ "id": note_id.to_string(), "ts": ts, "body": text })))
+}
+
+/// `DELETE /api/accounts/{id}/notes/{noteId}`: remove an account note.
+pub async fn delete_note(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthInfo>>,
+    Path((id, note_id)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
+    let account = accounts::require(&state.pool, Some(user_id), &id).await?;
+    if account.platform != "paper" {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "only a paper account has lab notes",
+        ));
+    }
+    let note_id: i64 = note_id.parse().map_err(|_| {
+        ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such note")
+    })?;
+    let changed = sqlx::query(
+        "DELETE FROM lab_journal \
+         WHERE id = ? AND account_id = ? AND user_id = ? AND kind = 'note'",
+    )
+    .bind(note_id)
+    .bind(&id)
+    .bind(user_id)
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::internal)?
+    .rows_affected();
+    if changed == 0 {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "no such note",
+        ));
+    }
+    Ok(Json(json!({ "deleted": true })))
 }

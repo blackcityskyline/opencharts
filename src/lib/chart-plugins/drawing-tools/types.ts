@@ -32,9 +32,10 @@ export interface ResolvedEntry {
   fibLevels?: ResolvedFibLevel[];
   /** Trendline Δprice/%/bars readout, present while selected or previewing. */
   stats?: string[];
-  /** Position tool: stop / target price rows resolved to pixel y. */
+  /** Position tool: stop / target / exit price rows resolved to pixel y. */
   yStop?: number | null;
   yTarget?: number | null;
+  yExit?: number | null;
   /** Third anchor (parallel channel offset line). */
   x3?: number | null;
   y3?: number | null;

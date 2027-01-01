@@ -38,7 +38,7 @@ function account(id: string, label: string) {
     platform: "paper",
     mode: "demo",
     groupName: "",
-    tags: [],
+    tags: [] as string[],
     policyNote: "",
     hasSecret: false,
     tradingEnabled: true,
@@ -135,7 +135,7 @@ function install(
           headers: { "Content-Type": "application/json" },
         });
       if (
-        url.pathname.startsWith("/api/accounts/") &&
+        /^\/api\/accounts\/[^/]+$/.test(url.pathname) &&
         (init?.method ?? "GET") === "PATCH"
       ) {
         const id = url.pathname.split("/")[3]!;
@@ -598,7 +598,7 @@ it("shows the replay time and session on a lab trade", async () => {
   render(<LabPanel baseUrl="http://ocd.test" symbol="EURUSD" />);
   const history = await screen.findByRole("table", { name: "Lab history" });
   expect(within(history).getByText(/session-abc/)).toBeInTheDocument();
-  expect(within(history).getByText(/2023-11-14/)).toBeInTheDocument();
+  expect(within(history).getAllByText(/2023-11-14/).length).toBeGreaterThan(0);
 });
 
 
@@ -616,7 +616,7 @@ it("shows the ledger headline numbers, edits tags and keeps dated notes", async 
   render(<LabPanel baseUrl="http://ocd.test" symbol="EURUSD" />);
 
   expect(await screen.findByText("P&L")).toBeInTheDocument();
-  expect(screen.getByText("Trades").closest("span")?.parentElement).toBeTruthy();
+  expect(screen.getAllByText("Trades").length).toBeGreaterThan(0);
   expect(screen.getByText("66.7%")).toBeInTheDocument();
   expect(screen.getByText("$20.00")).toBeInTheDocument();
   expect(screen.getByText(/Avg R/)).toBeInTheDocument();
@@ -642,7 +642,9 @@ it("shows the ledger headline numbers, edits tags and keeps dated notes", async 
     ).toBe(true);
     expect(screen.getByText("first read")).toBeInTheDocument();
   });
-  expect(screen.getByText(/2023-11-14/)).toBeInTheDocument();
+  expect(
+    within(screen.getByRole("region", { name: "Account notes" })).getByText(/2023-11-14/),
+  ).toBeInTheDocument();
 
   await userEvent.click(screen.getByRole("button", { name: "Edit note" }));
   const edit = screen.getByLabelText("Edit account note");

@@ -19,6 +19,7 @@ import {
   labApi,
   type LabDetail,
   type LabEquityPoint,
+  type LabNote,
   type LabOrder,
   type LabRow,
 } from "../../ocd/lab.ts";
@@ -29,6 +30,7 @@ import { ReplayTransport } from "./ReplayTransport.tsx";
 import { useAuthStore, useTradingStore } from "../../services/store.tsx";
 import { readTraderPrefs, writeTraderPrefs } from "../../hooks/useTraderPreferences.ts";
 import { uid } from "../../lib/uid.ts";
+import { focusLabTrade } from "./lab-trade-chart.ts";
 
 const LAB_VIEW_PREF = "workspace_lab_account";
 
@@ -110,6 +112,13 @@ export function LabPanel({
   const [orderStop, setOrderStop] = useState("");
   const [orderTake, setOrderTake] = useState("");
   const [sessions, setSessions] = useState<ReplaySession[]>([]);
+  const [tagDraft, setTagDraft] = useState("");
+  const [newNote, setNewNote] = useState("");
+  const [editingNote, setEditingNote] = useState<string | null>(null);
+  const [editNoteBody, setEditNoteBody] = useState("");
+  const [tradeDetails, setTradeDetails] = useState<
+    Record<string, { note: string; tags: JournalTrade["tags"] }>
+  >({});
 
   // The account list; a trade event bumps `tick` and reloads it.
   useEffect(() => {
@@ -170,6 +179,146 @@ export function LabPanel({
       cancelled = true;
     };
   }, [baseUrl, selected, tick]);
+
+  // 78.3: each trade row shows its latest note and tags from the journal.
+  useEffect(() => {
+    if (!selected || trades.length === 0) return;
+    let cancelled = false;
+    void Promise.all(
+      trades.map((trade) =>
+        journalApi
+          .detail(trade.id, baseUrl)
+          .then((detail) => ({
+            id: trade.id,
+            note: detail.notes[detail.notes.length - 1]?.bodyMd ?? "",
+            tags: detail.tags,
+          }))
+          .catch(() => null),
+      ),
+    ).then((rows) => {
+      if (cancelled) return;
+      const next: Record<string, { note: string; tags: JournalTrade["tags"] }> = {};
+      for (const row of rows) {
+        if (row) next[row.id] = { note: row.note, tags: row.tags };
+      }
+      setTradeDetails(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [trades, baseUrl, selected]);
+
+  const updateDetailAccount = (patch: Partial<LabDetail["account"]>) => {
+    setDetail((current) =>
+      current ? { ...current, account: { ...current.account, ...patch } } : current,
+    );
+    setRows((current) =>
+      current
+        ? current.map((row) =>
+            row.account.id === detail?.account.id
+              ? { ...row, account: { ...row.account, ...patch } }
+              : row,
+          )
+        : current,
+    );
+  };
+
+  const saveTags = async (tags: string[]) => {
+    if (!detail) return;
+    try {
+      await labApi.setTags(detail.account.id, tags, baseUrl);
+      updateDetailAccount({ tags });
+      setError(null);
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "tags could not be saved");
+    }
+  };
+
+  const addTag = () => {
+    const name = tagDraft.trim();
+    if (!detail || !name || detail.account.tags.includes(name)) {
+      setTagDraft("");
+      return;
+    }
+    setTagDraft("");
+    void saveTags([...detail.account.tags, name]);
+  };
+
+  const addNote = async () => {
+    if (!detail || newNote.trim() === "") return;
+    try {
+      const created = await labApi.addNote(detail.account.id, newNote.trim(), baseUrl);
+      setDetail((current) =>
+        current
+          ? { ...current, notes: [created, ...(current.notes ?? [])] }
+          : current,
+      );
+      setNewNote("");
+      setError(null);
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "the note could not be saved");
+    }
+  };
+
+  const saveNoteEdit = async (note: LabNote) => {
+    if (!detail || editNoteBody.trim() === "") return;
+    try {
+      const updated = await labApi.editNote(
+        detail.account.id,
+        note.id,
+        editNoteBody.trim(),
+        baseUrl,
+      );
+      setDetail((current) =>
+        current
+          ? {
+              ...current,
+              notes: (current.notes ?? []).map((one) =>
+                one.id === note.id ? updated : one,
+              ),
+            }
+          : current,
+      );
+      setEditingNote(null);
+      setEditNoteBody("");
+      setError(null);
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "the note could not be saved");
+    }
+  };
+
+  const removeNote = async (note: LabNote) => {
+    if (!detail) return;
+    try {
+      await labApi.deleteNote(detail.account.id, note.id, baseUrl);
+      setDetail((current) =>
+        current
+          ? { ...current, notes: (current.notes ?? []).filter((one) => one.id !== note.id) }
+          : current,
+      );
+      setError(null);
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "the note could not be deleted");
+    }
+  };
+
+  const showTradeOnChart = (trade: JournalTrade) => {
+    const focus = {
+      id: trade.id,
+      accountId: selected ?? undefined,
+      symbol: trade.symbol,
+      side: trade.side === "sell" ? ("short" as const) : ("long" as const),
+      entry: trade.entryAvg,
+      stop: trade.initialStop,
+      take: trade.initialTake,
+      exit: trade.exitAvg,
+      openedAt: trade.openedAt,
+      closedAt: trade.closedAt,
+      sessionId: trade.sessionId ?? null,
+    };
+    useTradingStore.getState().setSelectedSymbol(trade.symbol);
+    focusLabTrade(focus);
+  };
 
   // 78.2: replay sessions of the selected account; ending/discarding or a
   // reveal reloads the list.
@@ -668,6 +817,107 @@ export function LabPanel({
                 </ul>
               </section>
             )}
+            <div className="mt-2 flex flex-wrap items-center gap-1 text-[10px]" aria-label="Account tags">
+              {detail.account.tags.map((tag) => (
+                <span
+                  key={tag}
+                  className="flex items-center gap-1 rounded bg-secondary px-1.5 py-0.5"
+                >
+                  {tag}
+                  <button
+                    type="button"
+                    aria-label={`Remove tag ${tag}`}
+                    onClick={() =>
+                      void saveTags(detail.account.tags.filter((one) => one !== tag))
+                    }
+                    className="text-muted-foreground hover:text-foreground"
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+              <input
+                aria-label="Add account tag"
+                value={tagDraft}
+                onChange={(event) => setTagDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    addTag();
+                  }
+                }}
+                placeholder="add tag"
+                className="w-20 rounded border border-border/60 bg-background px-1 py-0.5"
+              />
+            </div>
+            <section aria-label="Account notes" className="mt-2 text-[10px]">
+              <div className="flex items-center gap-1">
+                <input
+                  aria-label="New account note"
+                  value={newNote}
+                  onChange={(event) => setNewNote(event.target.value)}
+                  placeholder="write a dated note"
+                  className="min-w-0 flex-1 rounded border border-border/60 bg-background px-1.5 py-0.5"
+                />
+                <button
+                  type="button"
+                  disabled={newNote.trim() === ""}
+                  onClick={() => void addNote()}
+                  className="rounded border border-border/60 px-1.5 py-0.5 hover:bg-accent/40 disabled:opacity-50"
+                >
+                  Add note
+                </button>
+              </div>
+              {(detail.notes ?? []).length > 0 && (
+                <ul className="mt-1 space-y-1">
+                  {(detail.notes ?? []).map((note) => (
+                    <li key={note.id} className="rounded border border-border/30 p-1">
+                      <div className="flex items-center gap-1 text-muted-foreground">
+                        <span className="tabular-nums">
+                          {new Date(note.ts * 1000).toISOString().slice(0, 10)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingNote(note.id);
+                            setEditNoteBody(note.body);
+                          }}
+                          className="ml-auto hover:text-foreground"
+                        >
+                          Edit note
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void removeNote(note)}
+                          className="hover:text-red-500"
+                        >
+                          Delete note
+                        </button>
+                      </div>
+                      {editingNote === note.id ? (
+                        <div className="mt-1 flex items-center gap-1">
+                          <input
+                            aria-label="Edit account note"
+                            value={editNoteBody}
+                            onChange={(event) => setEditNoteBody(event.target.value)}
+                            className="min-w-0 flex-1 rounded border border-border/60 bg-background px-1.5 py-0.5"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void saveNoteEdit(note)}
+                            className="rounded border border-border/60 px-1.5 py-0.5 hover:bg-accent/40"
+                          >
+                            Save note
+                          </button>
+                        </div>
+                      ) : (
+                        <p className="whitespace-pre-wrap text-foreground">{note.body}</p>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
             {action === "finish" && (
               <form
                 aria-label="Finish account"
@@ -780,13 +1030,13 @@ export function LabPanel({
                   Expectancy <span className="tabular-nums text-foreground">{money(stats.expectancy)}</span>
                 </span>
                 <span>
-                  PF{" "}
+                  Profit factor{" "}
                   <span className="tabular-nums text-foreground">
                     {stats.profitFactor == null ? "—" : stats.profitFactor.toFixed(2)}
                   </span>
                 </span>
                 <span>
-                  Net{" "}
+                  P&amp;L{" "}
                   <span className={cn("tabular-nums", stats.net >= 0 ? "text-emerald-500" : "text-red-500")}>
                     {money(stats.net)}
                   </span>
@@ -878,29 +1128,59 @@ export function LabPanel({
               <thead>
                 <tr className="text-muted-foreground">
                   <th className="text-left font-normal">Opened</th>
+                  <th className="text-left font-normal">Closed</th>
                   <th className="text-left font-normal">Symbol</th>
                   <th className="text-left font-normal">Side</th>
                   <th className="text-right font-normal">Lots</th>
-                  <th className="text-right font-normal">Net</th>
+                  <th className="text-right font-normal">Entry</th>
+                  <th className="text-right font-normal">Exit</th>
+                  <th className="text-right font-normal">R</th>
+                  <th className="text-right font-normal">Money</th>
                   <th className="text-left font-normal">Session</th>
+                  <th className="text-left font-normal">Tags</th>
+                  <th className="text-left font-normal">Note</th>
                 </tr>
               </thead>
               <tbody>
                 {trades.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="text-muted-foreground">
+                    <td colSpan={12} className="text-muted-foreground">
                       No trades yet.
                     </td>
                   </tr>
                 ) : (
                   trades.map((trade) => (
-                    <tr key={trade.id}>
+                    <tr
+                      key={trade.id}
+                      tabIndex={0}
+                      onClick={() => showTradeOnChart(trade)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.preventDefault();
+                          showTradeOnChart(trade);
+                        }
+                      }}
+                      className="cursor-pointer hover:bg-accent/30 focus-visible:bg-accent/40 focus-visible:outline-none"
+                    >
                       <td className="tabular-nums">
                         {new Date(trade.openedAt * 1000).toISOString().slice(0, 16).replace("T", " ")}
+                      </td>
+                      <td className="tabular-nums">
+                        {trade.closedAt != null
+                          ? new Date(trade.closedAt * 1000)
+                              .toISOString()
+                              .slice(0, 16)
+                              .replace("T", " ")
+                          : "—"}
                       </td>
                       <td>{trade.symbol}</td>
                       <td>{trade.side}</td>
                       <td className="text-right tabular-nums">{trade.lotsTotal}</td>
+                      <td className="text-right tabular-nums">{trade.entryAvg}</td>
+                      <td className="text-right tabular-nums">{trade.exitAvg ?? "—"}</td>
+                      <td className="text-right tabular-nums">
+                        {trade.rMultiple == null ? "—" : trade.rMultiple.toFixed(2)}
+                      </td>
                       <td
                         className={cn(
                           "text-right tabular-nums",
@@ -911,6 +1191,22 @@ export function LabPanel({
                       </td>
                       <td className="max-w-32 truncate font-mono text-muted-foreground">
                         {trade.sessionId ?? "—"}
+                      </td>
+                      <td>
+                        <span className="flex flex-wrap gap-1">
+                          {(tradeDetails[trade.id]?.tags ?? trade.tags ?? []).map((tag) => (
+                            <span
+                              key={tag.id}
+                              className="rounded bg-secondary px-1 text-[10px] text-secondary-foreground"
+                              style={tag.color ? { color: tag.color } : undefined}
+                            >
+                              {tag.name}
+                            </span>
+                          ))}
+                        </span>
+                      </td>
+                      <td className="max-w-40 truncate text-muted-foreground">
+                        {tradeDetails[trade.id]?.note || "—"}
                       </td>
                     </tr>
                   ))

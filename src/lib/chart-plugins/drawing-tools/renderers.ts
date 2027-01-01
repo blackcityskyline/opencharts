@@ -314,15 +314,22 @@ function renderPosition(
   e: ResolvedEntry,
   info: DrawCtxInfo,
 ): void {
-  const { x1, x2, y1, yStop, yTarget } = e;
-  if (x1 === null || x2 === null || y1 === null || yStop == null) return;
+  const { x1, x2, y1, yStop, yTarget, yExit } = e;
+  if (x1 === null || x2 === null || y1 === null) return;
   const xa = Math.min(x1, x2);
   const xb = Math.max(x1, x2);
-  // A trade with no take has one zone only, and no ratio in the readout.
+  // A trade without SL or TP draws only the levels it had; the entry line is
+  // always present.
   if (yTarget != null) posZone(scope, xa, xb, y1, yTarget, POS_GREEN);
-  posZone(scope, xa, xb, y1, yStop, POS_RED);
+  if (yStop != null) posZone(scope, xa, xb, y1, yStop, POS_RED);
   strokeLine(scope, toBitmap(scope, xa, y1), toBitmap(scope, xb, y1), "#d1d4dc", 1.5, [5, 3]);
-  if (showHandles(e)) renderPositionHandles(scope, e, xa, xb, y1);
+  if (yExit != null) {
+    const color = POS_GREEN;
+    strokeLine(scope, toBitmap(scope, xa, yExit), toBitmap(scope, xb, yExit), color, 1.5, [2, 2]);
+    const at = toBitmap(scope, xb + 8, yExit);
+    drawLabelBox(scope, at.x, at.y, [`Exit ${info.priceFormat(e.d.exitPrice as number)}`], color);
+  }
+  if (showHandles(e) && yStop != null) renderPositionHandles(scope, e, xa, xb, y1);
   const lines = positionReadout(e.d, info);
   if (lines.length > 0) {
     const at = toBitmap(scope, xb + 8, y1);
@@ -375,14 +382,15 @@ export function positionRatio(d: DrawingLine): number | null {
 }
 
 export function positionReadout(d: DrawingLine, info: DrawCtxInfo): string[] {
-  if (d.stopPrice == null) return [];
   const ratio = positionRatio(d);
   const side = d.side === "short" ? "Short" : "Long";
   const lines = [`${side}${ratio == null ? "" : `  ${ratio.toFixed(1)}R`}`];
   if (d.targetPrice != null) {
     lines.push(`T ${info.priceFormat(d.targetPrice)}  ${signPct(d.targetPrice, d.price)}`);
   }
-  lines.push(`S ${info.priceFormat(d.stopPrice)}  ${signPct(d.stopPrice, d.price)}`);
+  if (d.stopPrice != null) {
+    lines.push(`S ${info.priceFormat(d.stopPrice)}  ${signPct(d.stopPrice, d.price)}`);
+  }
   if (d.lots != null) {
     const parts = [`${d.lots} lots`];
     if (d.riskMoney != null) parts.push(`Risk $${Math.round(d.riskMoney)}`);

@@ -110,6 +110,12 @@ import {
 } from "./chart-snapshot.ts";
 import type { VolumeSeriesPair } from "./useIndicators.ts";
 import { startReplayAtBar } from "./replay-actions.ts";
+import {
+  LAB_TRADE_EVENT,
+  labTradeDrawing,
+  type LabTradeFocus,
+} from "./lab-trade-chart.ts";
+import { DrawingsPrimitive } from "../../lib/chart-plugins/drawing-tools/drawings-primitive.ts";
 import { barCenterX, barTimeToSec, randomBarTime } from "./replay-start.ts";
 import { followRange, followScrollNeeded } from "./replay-follow.ts";
 import {
@@ -1392,6 +1398,8 @@ export function ChartPanel({
     trades: ReportTrade[];
   }>({ symbol: "", trades: [] });
   const [reportFocus, setReportFocus] = useState(-1);
+  /** 78.3: the lab ledger trade shown as a position tool on this chart. */
+  const [labTrade, setLabTrade] = useState<LabTradeFocus | null>(null);
   const replayArming = useTradingStore((s) => s.replayArming);
   const replayFollowChart = useTradingStore((s) => s.replayFollowChart);
   const replayRandomRequest = useTradingStore((s) => s.replayRandomRequest);
@@ -1946,6 +1954,56 @@ export function ChartPanel({
     volumeData,
     volumeSeriesRef,
   );
+
+  // ── Lab trade click (78.3): jump replay to the entry bar ──
+  useEffect(() => {
+    const onTrade = (event: Event) => {
+      if (!registerSnapshot) return;
+      const detail = (event as CustomEvent<LabTradeFocus>).detail;
+      if (!detail) return;
+      useTradingStore.getState().setSelectedSymbol(detail.symbol);
+      setLabTrade(detail);
+      useTradingStore.setState({ replayCursorTimestamp: detail.openedAt * 1000 });
+    };
+    window.addEventListener(LAB_TRADE_EVENT, onTrade);
+    return () => window.removeEventListener(LAB_TRADE_EVENT, onTrade);
+  }, [registerSnapshot]);
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    const series = candleSeriesRef.current;
+    if (
+      !registerSnapshot ||
+      !chart ||
+      !series ||
+      !labTrade ||
+      !sameSymbol(labTrade.symbol, selectedSymbol)
+    ) {
+      return;
+    }
+    const primitive = new DrawingsPrimitive();
+    const intervalMs = TF_INTERVAL_MS[timeframe] ?? 60_000;
+    primitive.setIntervalSec(intervalMs / 1000);
+    primitive.setDrawings([labTradeDrawing(labTrade)]);
+    series.attachPrimitive(primitive);
+    const end = labTrade.closedAt ?? labTrade.openedAt + 3_600;
+    const pad = Math.max(end - labTrade.openedAt, 3_600);
+    try {
+      chart.timeScale().setVisibleRange({
+        from: (labTrade.openedAt - pad) as Time,
+        to: (end + pad) as Time,
+      });
+    } catch {
+      // A chart without matching bars keeps its range; the overlay still draws.
+    }
+    return () => {
+      try {
+        series.detachPrimitive(primitive);
+      } catch {
+        /* chart already removed */
+      }
+    };
+  }, [chartEpoch, labTrade, selectedSymbol, timeframe, registerSnapshot]);
 
   // ── Run report events (56.9) ───────────────────────────────
   useEffect(() => {
@@ -3028,6 +3086,9 @@ export function ChartPanel({
         ref={containerRef}
         className="w-full h-full"
         data-chart-surface
+        data-lab-trade={
+          labTrade && sameSymbol(labTrade.symbol, selectedSymbol) ? labTrade.id : undefined
+        }
         onContextMenu={handleChartContextMenu}
       />
 

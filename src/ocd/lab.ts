@@ -90,6 +90,13 @@ export interface LabPosition {
   opened_at: number;
 }
 
+/** One dated note on a lab account (78.3). */
+export interface LabNote {
+  id: string;
+  ts: number;
+  body: string;
+}
+
 /** `GET /api/lab/accounts/:id`. */
 export interface LabDetail {
   account: LabAccount;
@@ -99,6 +106,7 @@ export interface LabDetail {
   drawdown: number;
   positions: LabPosition[];
   orders?: LabOrder[];
+  notes?: LabNote[];
   curve: LabEquityPoint[];
   /** Symbols the mark could not convert (70.16); empty when the book is priced. */
   unpriced?: string[];
@@ -110,12 +118,17 @@ async function get<T>(path: string, baseUrl: string): Promise<T> {
   return (await response.json()) as T;
 }
 
-async function post<T>(path: string, body: unknown, baseUrl: string): Promise<T> {
+async function send<T>(
+  path: string,
+  method: string,
+  body: unknown,
+  baseUrl: string,
+): Promise<T> {
   const response = await fetch(`${baseUrl}/api/accounts/${path}`, {
-    method: "POST",
+    method,
     credentials: "include",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
+    headers: body === undefined ? undefined : { "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (!response.ok) {
     const error = (await response.json().catch(() => null)) as
@@ -124,6 +137,10 @@ async function post<T>(path: string, body: unknown, baseUrl: string): Promise<T>
     throw new Error(error?.error?.message ?? `ocd: accounts → ${response.status}`);
   }
   return (await response.json()) as T;
+}
+
+async function post<T>(path: string, body: unknown, baseUrl: string): Promise<T> {
+  return send<T>(path, "POST", body, baseUrl);
 }
 
 export const labApi = {
@@ -136,6 +153,26 @@ export const labApi = {
   /** 52.5: settings into a new account; `goal` carries the goal text over. */
   clone: (id: string, goal: boolean, baseUrl = ocdBaseUrl()) =>
     post<LabAccount>(`${encodeURIComponent(id)}/clone`, { goal }, baseUrl),
+  /** 78.3: dated notes on a lab account. */
+  addNote: (id: string, body: string, baseUrl = ocdBaseUrl()) =>
+    post<LabNote>(`${encodeURIComponent(id)}/notes`, { body }, baseUrl),
+  editNote: (id: string, noteId: string, body: string, baseUrl = ocdBaseUrl()) =>
+    send<LabNote>(
+      `${encodeURIComponent(id)}/notes/${encodeURIComponent(noteId)}`,
+      "PATCH",
+      { body },
+      baseUrl,
+    ),
+  deleteNote: (id: string, noteId: string, baseUrl = ocdBaseUrl()) =>
+    send<{ deleted: true }>(
+      `${encodeURIComponent(id)}/notes/${encodeURIComponent(noteId)}`,
+      "DELETE",
+      undefined,
+      baseUrl,
+    ),
+  /** 78.3: the editable tag list of a lab account. */
+  setTags: (id: string, tags: string[], baseUrl = ocdBaseUrl()) =>
+    send<LabAccount>(`${encodeURIComponent(id)}`, "PATCH", { tags }, baseUrl),
   /** One account's journal as the 42.x export: markdown (obsidian) or CSV. */
   async export(id: string, format: "obsidian" | "csv", baseUrl = ocdBaseUrl()): Promise<Blob> {
     const response = await fetch(`${baseUrl}/api/journal/export`, {

@@ -754,6 +754,58 @@ test("a replay session records paper trades, keeps them on exit and discards the
   await expect(page.getByRole("region", { name: "Replay sessions" })).toHaveCount(0);
 });
 
+test("a lab account screen keeps notes, tags and opens a trade on the chart", async ({ page }) => {
+  await login(page);
+  const labLabel = `E2E lab screen ${RUN}`;
+  const lab = await postJson(page, "/api/accounts", {
+    label: labLabel,
+    platform: "paper",
+    mode: "demo",
+    startingBalance: 10_000,
+    currency: "USD",
+    accounting: "netting",
+  });
+  expect(lab.status, lab.text).toBe(200);
+  const labId = (JSON.parse(lab.text) as { id: string }).id;
+
+  const modes = page.getByTestId("terminal-toolbar");
+  await modes.getByRole("button", { name: "Lab", exact: true }).click();
+  await expect(page).toHaveURL(/#lab$/);
+  const selector = page.getByLabel("Lab account selector");
+  await selector.selectOption(labId);
+  const ticket = page.getByRole("form", { name: "Lab order ticket" });
+  await expect(ticket).toBeVisible({ timeout: 30_000 });
+
+  await page.getByLabel("Add account tag").fill("swing");
+  await page.getByLabel("Add account tag").press("Enter");
+  await expect(page.getByRole("button", { name: "Remove tag swing" })).toBeVisible({
+    timeout: 30_000,
+  });
+
+  await page.getByLabel("New account note").fill("looked at the London open");
+  await page.getByRole("button", { name: "Add note" }).click();
+  await expect(page.getByText("looked at the London open")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText("P&L")).toBeVisible();
+  await expect(page.getByText("Profit factor")).toBeVisible();
+  await expect(page.getByText("Max DD")).toBeVisible();
+
+  await ticket.getByLabel("Lab order lots").fill("0.1");
+  await ticket.getByRole("button", { name: "Place lab order" }).click();
+  const history = page.getByRole("table", { name: "Lab history" });
+  await expect(history.getByText("BTCUSD")).toBeVisible({ timeout: 30_000 });
+  await history.getByText("BTCUSD").click();
+  await expect(page.locator("[data-chart-surface][data-lab-trade]")).toHaveCount(1, {
+    timeout: 30_000,
+  });
+
+  await page.reload();
+  await expect(page.getByLabel("Lab account selector")).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByLabel("Lab account selector")).toHaveValue(labId);
+  await expect(page.getByText("looked at the London open")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole("button", { name: "Remove tag swing" })).toBeVisible();
+  await expect(page.getByRole("table", { name: "Lab history" }).getByText("BTCUSD")).toBeVisible();
+});
+
 test("the kill switch shows a red glyph in the top bar", async ({ page }) => {
   await login(page);
   await unlockTrading(page);

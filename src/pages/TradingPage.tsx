@@ -585,9 +585,60 @@ export function TradingPage() {
         <div className="min-h-0 flex-1 overflow-hidden" data-testid={`workspace-${mode}`}>
           {mode === "lab" ? (
             import.meta.env.VITE_OCD === "1" ? (
-              <Suspense fallback={<PanelSkeleton />}>
-                <LabPanel key={viewerId ?? "anon"} />
-              </Suspense>
+              <div className="flex h-full min-h-0 min-w-0">
+                <div className="relative min-h-0 min-w-0 flex-1">
+                  <ChartGrid
+                    candles={replayCandles ?? candles ?? []}
+                    selectedSymbol={selectedSymbol}
+                    timeframe={timeframe}
+                    isDark={isDark}
+                    chromeHidden={false}
+                    activeIndicators={activeIndicators}
+                    drawingTool={drawingTool}
+                    drawings={drawings}
+                    onAddDrawing={addDrawing}
+                    onUpdateDrawing={updateDrawing}
+                    onUpdateDrawings={updateDrawings}
+                    onRemoveDrawing={removeDrawing}
+                    onRemoveDrawings={removeDrawings}
+                    onDrawingComplete={() => setDrawingTool("none")}
+                    onDrawingToolSelect={setDrawingTool}
+                    onUndoDrawing={undoDrawing}
+                    onRedoDrawing={redoDrawing}
+                    magnetMode={chartPrefs.magnetMode}
+                    stayInDrawingMode={chartPrefs.stayInDrawingMode}
+                    positions={chartPositions}
+                    orders={chartOrders}
+                    tick={replayCandles ? undefined : tick}
+                    liveCandle={replayCandles ? undefined : liveCandle}
+                    pipDigits={pipDigits}
+                    symbolInfo={symbolInfo}
+                    onModifyPosition={handleChartModifyPosition}
+                    replayTradeEvents={replayTradeEvents}
+                    isReplaying={isReplaying}
+                    activePlugins={activePlugins}
+                    onTogglePlugin={handleTogglePlugin}
+                    accountEquity={account?.equity ?? account?.balance ?? 0}
+                    accountId={activeAccountId}
+                    onQuickOrder={handleQuickOrder}
+                    onClearDrawings={clearDrawings}
+                    onClearIndicators={handleClearIndicators}
+                    onUpdateIndicator={updateIndicator}
+                    onRemoveIndicator={removeIndicator}
+                    onAddIndicator={addIndicator}
+                    onDuplicateIndicator={duplicateIndicator}
+                    onReorderIndicator={reorderIndicator}
+                    indicatorSettingsUid={indicatorSettingsUid}
+                    onOpenIndicatorSettings={setIndicatorSettingsUid}
+                    onCloseIndicatorSettings={() => setIndicatorSettingsUid(null)}
+                  />
+                </div>
+                <div className="min-h-0 w-[520px] max-w-[55%] shrink-0 overflow-hidden border-l border-border/40">
+                  <Suspense fallback={<PanelSkeleton />}>
+                    <LabPanel key={viewerId ?? "anon"} symbol={selectedSymbol} />
+                  </Suspense>
+                </div>
+              </div>
             ) : (
               <p role="status" className="p-3 text-xs text-muted-foreground">
                 Lab requires the ocd server.

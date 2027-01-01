@@ -4060,7 +4060,7 @@ accounts (section 77). Reviewer (read-only, not the author) on 78.2. e2e scenari
   ledger with replay time; SL and TP trigger as bars reveal; the trades survive a reload and the end of the session;
   discard removes them; the Terminal history does not show them (77). — `feat(ui): replay paper trades are recorded
   in a lab account`
-- [ ] **78.3** A lab account's screen. Lab accounts already carry name, description, goal, tags, starting balance,
+- [x] **78.3** A lab account's screen. Lab accounts already carry name, description, goal, tags, starting balance,
   currency and the dashboard of 52.4; grep first and add only what is missing: an editable **notes** field and a
   dated notes list per account, tags editable after creation, and the account's headline numbers in one row: P&L, trades,
   win rate, average R, expectancy, profit factor, max drawdown (from the engine of 48.2, no new statistics). The
