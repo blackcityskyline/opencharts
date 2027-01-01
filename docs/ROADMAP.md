@@ -4097,3 +4097,62 @@ accounts (section 77). Reviewer (read-only, not the author) on 78.2. e2e scenari
   winter time (a table over DST changes), weekends are skipped, previous after next returns to the same bar, a custom
   time works, a day without data is named. Reuse `src/lib/sessions.ts` and the replay seek; do not add a second seek
   path. — `feat(ui): jump replay between session opens`
+
+## 80. App shell: two-row top bar, one mode button, workspace tabs, launcher (owner's feedback on the build, 2027-01-02)
+
+The owner's test of the 75.x build: the top bar is wasted space (buttons with long text take half the screen), Settings is
+not a mode, the mode buttons sit in the row, Alerts are grouped under Replay, the Lab is empty and nothing works in it.
+**Rule for every UI step from now on (goes into `docs/PIPELINE.md`):** save space first. Icon buttons with a tooltip and an
+`aria-label` by default; visible text only for the symbol, the timeframe, the mode name and a few primary actions, at most 12
+characters; no row of text buttons; groups live in dropdowns that show the hotkey beside every item. A UI step's e2e opens the
+page at **1360×760** and at **1920×1080** and asserts numbers: number of top-bar rows, height of each, no horizontal overflow,
+no visible button label longer than 12 characters, and takes a screenshot the report names. The owner's reference screenshots
+(another product's terminal) show the **kind** of design wanted: compact icon rails, a search launcher with category chips
+and a preview column, a layouts dropdown, a bottom panel with tabs and an empty state with one action. It is a reference for
+a similar design language, **not** to be copied: no same layout, no same icons, no same wording or branding, and nothing
+from it (text, code, assets) enters the repo. Each step greps current `main` first and does only what is missing. Reviewer
+(read-only, not the author) on 80.1 and 80.5.
+
+- [ ] **80.1** Two-row top bar and one mode button. **Row 1 (about 36 px):** workspace tabs (80.3) on the left, a "+" for a
+  new tab, then on the right the search launcher button (80.2, `Ctrl+K`), the trading-lock/kill glyph (75.2), the
+  notifications glyph, and the **Settings gear as the last item at the right end** (opens the settings hub 74.x; Settings
+  is **not** a mode any more and leaves the mode list). **Row 2 (about 36 px):** the mode button at the far left (an icon
+  and the current mode name, a dropdown with **Trading, Lab, Journal**), the symbol, the timeframe (the last three used as
+  chips, the rest in a dropdown), chart type (icon), then icon-only buttons with tooltips and hotkeys: **Indicators**
+  (indicators, templates, scripts), **Drawing** (tools, objects and layers), **Replay** (transport and, later, session
+  jump 78.5 — **Alerts do not live here**), **Layout and view** (layout grid, zen, screenshot, fullscreen, theme), and on the
+  right a **Sidebar** button that toggles the right sidebar where **Alerts, Watchlist, News and Calendar** live as tabs
+  (alerts belong to the sidebar, not to Replay). Narrow windows move buttons into an overflow dropdown, never a third row.
+  The three long text buttons of 75.3 ("Indicators and templates", "Drawing and layers", "Alerts and replay", "View") go;
+  the table test of 75.3 (every old action still reachable) is kept and updated to the new groups. Tests (red first, on the
+  real component, then e2e at 1360×760 and 1920×1080): two rows, heights, no overflow, no label over 12 characters,
+  Settings is the last control of row 1 and opens the hub, the mode list has exactly three items, Alerts are reachable
+  from the Sidebar and not from Replay, hotkeys still fire, keyboard navigation of every dropdown. —
+  `refactor(ui): two-row top bar with one mode button and a sidebar`
+- [ ] **80.2** Search launcher. `Ctrl+K` (and the top-bar search button) opens a centred palette: one input, category chips
+  (All, Forex, Crypto, Indices, Commodities, Stocks, Futures; only those the connected sources have), a result list with the
+  source and the instrument kind on each row, a preview column for the highlighted row (the same instrument on each
+  connected source, pick one, and add to compare or to the watchlist), and commands (modes, layouts, settings sections, hotkey
+  help) in the same palette; arrows, Enter, Esc, recent items first. It replaces the separate symbol dialog if that exists
+  (delete what becomes unused). Tests (red first): chips filter by kind, the preview lists the sources, keyboard only
+  flow, recents, commands open a mode and a settings section. — `feat(ui): search launcher with categories and preview`
+- [ ] **80.3** Workspace tabs in row 1. Each tab is a saved layout (symbol, timeframe, drawings of that workspace, indicators),
+  with a small icon, a name, a close button; a dropdown at the start of the tabs lists open tabs, recently used layouts, New
+  layout, Open layout (search); tabs reorder by drag, rename by double click, restore on reload, per mode (Terminal tabs are
+  Terminal's, Lab tabs are the Lab's, 77.3). Grep first: reuse the present layouts store. Tests (red first): create,
+  rename, close, reorder, restore after reload, Terminal and Lab tab sets are separate. —
+  `feat(ui): workspace tabs in the top bar`
+- [ ] **80.4** Design language pass on the shell: one icon set and size scale, one height scale for bars and buttons, one
+  spacing scale, consistent hover, focus and active states, the bottom panel tabs and empty states (an empty Positions or Lab
+  list shows one sentence and one primary action, for example "Create lab account"), tooltips with hotkeys. All from the
+  existing tokens; no new colours (`check:tokens`). Tests: the token check, a component test per empty state, and the
+  e2e measurements of 80.1. — `refactor(ui): compact shell design language`
+- [ ] **80.5** Lab first run works. An empty Lab has a visible primary action **New lab account** (name, starting balance,
+  currency, tags, optional description and goal; defaults filled so one click works), the chart opens on a default symbol
+  from the user's connected sources (never an arbitrary instrument like 0001.HK: prefer EURUSD, then the first forex or
+  crypto symbol the sources have, and say which), the replay start control is visible and starts on the last loaded bar
+  or a chosen date, and the order flow of 78.2 and 78.4 works from that screen. Everything the owner tries first must
+  work **in one e2e scenario against the test build**: open Lab → create an account → start replay at a date → open a
+  paper trade by hand → move the cursor until it hits SL or TP → the trade is in the account's history with the result in R →
+  clicking it opens it on the chart. This scenario is a gate (`e2e`). Reviewer required. —
+  `fix(ui): lab works from the first click`
