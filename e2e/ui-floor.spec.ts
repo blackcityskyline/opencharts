@@ -30,7 +30,7 @@ function readFloor(): FloorFile {
 
 /** The toolbar's indicator button; the legend has its own "Collapse indicators". */
 const indicatorsButton = (page: Page) =>
-  page.getByTestId("terminal-toolbar").getByRole("button", { name: "Indicators and templates" });
+  page.getByTestId("terminal-toolbar").getByRole("button", { name: "Indicators", exact: true });
 
 /** Turn one indicator on through the toolbar menu, reopening it when it closed. */
 async function toggleIndicator(page: Page, label: RegExp): Promise<void> {
@@ -98,7 +98,7 @@ async function recordScreens(
   await openSymbolPicker(page);
   await record("03-symbol-search");
   await page.keyboard.press("Escape");
-  await expect(page.getByPlaceholder("Search symbols...").filter({ visible: true })).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "Search launcher" })).toHaveCount(0);
 
   // 06: the watchlist — the side panel on desktop, the drawer on a phone.
   if (viewport.width < 768) {

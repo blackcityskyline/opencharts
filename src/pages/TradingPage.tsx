@@ -575,6 +575,7 @@ export function TradingPage() {
   // One prop bag feeds both toolbar rows so the two never drift apart.
   const toolbarProps: ChartToolbarProps = {
     selectedSymbol,
+    onOpenSearch: openSearch,
     symbols,
     onSymbolChange: setSelectedSymbol,
     timeframe,

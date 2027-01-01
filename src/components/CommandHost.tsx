@@ -4,7 +4,7 @@ import { useEffect } from "react";
 import { installCommandDispatcher, registerCommand, unregisterCommand } from "../lib/commands.ts";
 import { addWatchlistFavorite } from "../pages/trading/watchlist-favorites.ts";
 import { useTradingStore } from "../services/store.tsx";
-import { CommandPalette } from "./CommandPalette.tsx";
+import { SearchLauncher } from "../pages/trading/SearchLauncher.tsx";
 import { HotkeyEditor } from "./HotkeyEditor.tsx";
 
 export function CommandHost() {
@@ -24,7 +24,7 @@ export function CommandHost() {
   }, []);
   return (
     <>
-      <CommandPalette />
+      <SearchLauncher />
       <HotkeyEditor />
     </>
   );

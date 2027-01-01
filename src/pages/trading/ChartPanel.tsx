@@ -1543,6 +1543,18 @@ export function ChartPanel({
   // The alerts panel's gear opens the settings dialog that lives here. The
   // event carries no target, so only the primary chart answers it — a grid
   // would otherwise open one stacked dialog per cell.
+  // 80.2: the launcher's Compare action and A/B ratios hand a compare symbol
+  // to the primary chart. The chart itself still ignores a compare equal to the
+  // selected symbol, and rebases in percent as before.
+  useEffect(() => {
+    if (!registerSnapshot) return;
+    const onCompare = (event: Event) => {
+      const detail = (event as CustomEvent<unknown>).detail;
+      if (typeof detail === "string" && detail) setCompareSymbol(detail);
+    };
+    window.addEventListener("oc-compare-symbol", onCompare);
+    return () => window.removeEventListener("oc-compare-symbol", onCompare);
+  }, [registerSnapshot]);
   useEffect(() => {
     if (!registerSnapshot) return;
     const open = (event: Event) => {

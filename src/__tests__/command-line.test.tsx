@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CommandHost } from "@/components/CommandHost.tsx";
-import { CommandPalette } from "@/components/CommandPalette.tsx";
+import { SearchLauncher } from "@/pages/trading/SearchLauncher.tsx";
 import { __resetCommandDispatcherForTests, resetCommands } from "@/lib/commands.ts";
 import { loadWatchlistFavorites, WATCHLIST_KEY } from "@/pages/trading/watchlist-favorites.ts";
 import { safeStorage } from "@/lib/safe-storage.ts";
@@ -40,6 +40,7 @@ beforeEach(() => {
   useTradingStore.setState({
     symbols: [symbol("EURUSD"), symbol("GBPUSD")],
     selectedSymbol: "EURUSD",
+    ticks: {},
   });
 });
 
@@ -52,15 +53,15 @@ afterEach(() => {
 
 async function openPalette() {
   fireEvent.keyDown(window, { key: "k", ctrlKey: true });
-  return (await screen.findByLabelText("Command")) as HTMLInputElement;
+  return (await screen.findByLabelText("Search markets")) as HTMLInputElement;
 }
 
-describe("61.12 command line search", () => {
+describe("61.12 command line search through the 80.2 launcher", () => {
   it("changes symbol from the keyboard only", async () => {
-    render(<CommandPalette />);
+    render(<SearchLauncher />);
     const input = await openPalette();
     await userEvent.type(input, "gbpusd");
-    expect(screen.getByText(/Symbol: GBPUSD/i)).toBeInTheDocument();
+    expect(await screen.findByRole("option", { name: /GBPUSD/ })).toBeInTheDocument();
     fireEvent.keyDown(input, { key: "Enter" });
     expect(useTradingStore.getState().selectedSymbol).toBe("GBPUSD");
   });
@@ -70,12 +71,12 @@ describe("61.12 command line search", () => {
     const terminal = { addIndicator } as unknown as TerminalContextValue;
     render(
       <TerminalContext.Provider value={terminal}>
-        <CommandPalette />
+        <SearchLauncher />
       </TerminalContext.Provider>,
     );
     const input = await openPalette();
     await userEvent.type(input, "rsi");
-    expect(screen.getByText(/Relative Strength Index/i)).toBeInTheDocument();
+    expect(await screen.findByRole("option", { name: /Relative Strength Index/i })).toBeInTheDocument();
     fireEvent.keyDown(input, { key: "Enter" });
     expect(addIndicator).toHaveBeenCalledWith("RSI");
   });
@@ -84,10 +85,10 @@ describe("61.12 command line search", () => {
     const listener = vi.fn();
     window.addEventListener(OPEN_CHART_SETTINGS, listener);
     try {
-      render(<CommandPalette />);
+      render(<SearchLauncher />);
       const input = await openPalette();
       await userEvent.type(input, "trading");
-      expect(screen.getByText(/Settings: Trading/i)).toBeInTheDocument();
+      expect(await screen.findByRole("option", { name: /Settings: Trading/i })).toBeInTheDocument();
       fireEvent.keyDown(input, { key: "Enter" });
       expect(listener).toHaveBeenCalledTimes(1);
       expect((listener.mock.calls[0]![0] as CustomEvent).detail).toBe("trading");
@@ -99,23 +100,23 @@ describe("61.12 command line search", () => {
   it("opens on typing on the chart but never from an order field", async () => {
     render(
       <>
-        <CommandPalette />
+        <SearchLauncher />
         <input aria-label="Order quantity" data-order-form />
       </>,
     );
     const orderInput = screen.getByLabelText("Order quantity");
     fireEvent.keyDown(orderInput, { key: "e" });
-    expect(screen.queryByLabelText("Command")).toBeNull();
+    expect(screen.queryByLabelText("Search markets")).toBeNull();
 
     fireEvent.keyDown(document.body, { key: "e" });
-    const input = (await screen.findByLabelText("Command")) as HTMLInputElement;
+    const input = (await screen.findByLabelText("Search markets")) as HTMLInputElement;
     expect(input.value).toBe("e");
   });
 
   it("Ctrl+K also stays out of order fields", () => {
     render(
       <>
-        <CommandPalette />
+        <SearchLauncher />
         <input aria-label="Order quantity" data-order-form />
       </>,
     );
@@ -123,13 +124,13 @@ describe("61.12 command line search", () => {
       key: "k",
       ctrlKey: true,
     });
-    expect(screen.queryByLabelText("Command")).toBeNull();
+    expect(screen.queryByLabelText("Search markets")).toBeNull();
   });
 
   it("Alt+W adds the current symbol to the active watchlist", async () => {
     safeStorage.removeItem(WATCHLIST_KEY);
     render(<CommandHost />);
-    await waitFor(() => expect(screen.queryByLabelText("Command")).toBeNull());
+    await waitFor(() => expect(screen.queryByLabelText("Search markets")).toBeNull());
     await act(async () => {
       fireEvent.keyDown(window, { key: "w", altKey: true });
     });

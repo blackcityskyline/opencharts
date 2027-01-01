@@ -12,9 +12,9 @@ const legend = (page: Page) => page.getByTestId("ohlc-change");
 
 async function runCommand(page: Page, title: string): Promise<void> {
   await page.keyboard.press("Control+k");
-  const palette = page.getByRole("dialog", { name: "Command palette" });
+  const palette = page.getByRole("dialog", { name: "Search launcher" });
   await expect(palette).toBeVisible();
-  await palette.getByRole("textbox").fill(title);
+  await palette.getByLabel("Search markets").fill(title);
   await page.keyboard.press("Enter");
   await expect(palette).toHaveCount(0);
 }

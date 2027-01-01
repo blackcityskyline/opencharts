@@ -346,12 +346,12 @@ test("a server-side broker account order on BTCUSD opens a position", async ({ p
   await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 60_000 });
 
   await page.getByRole("button", { name: /^BTCUSD$/ }).click();
-  const search = page.getByPlaceholder("Search symbols...");
-  await expect(search).toBeVisible();
-  await search.fill("BTCUSD");
-  const picker = page.getByRole("dialog", { name: "Symbol search" });
-  await picker.getByRole("button", { name: /^BTCUSD\b/ }).click();
-  await expect(search).toHaveCount(0);
+  const picker = page.getByRole("dialog", { name: "Search launcher" });
+  await expect(picker).toBeVisible();
+  await picker.getByLabel("Search markets").fill("BTCUSD");
+  await picker.getByRole("option", { name: "BTCUSD", exact: true }).click();
+  await picker.getByLabel("Search markets").press("Enter");
+  await expect(picker).toHaveCount(0);
 
   await expect(
     page.getByTestId("order-form").locator("p", { hasText: label }),
@@ -686,6 +686,54 @@ test("the shell is two compact rows at 1360x760 and 1920x1080", async ({ page })
   await page.setViewportSize({ width: 1440, height: 900 });
 });
 
+test("the search launcher browses assets, shows details and opens an instrument", async ({ page }) => {
+  await login(page);
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  const launcher = page.getByRole("dialog", { name: "Search launcher" });
+  await expect(launcher).toBeVisible();
+  const tabs = launcher.getByRole("tablist", { name: "Categories" });
+  await expect(tabs.getByRole("tab", { name: "All" })).toBeVisible();
+  await expect(tabs.getByRole("tab", { name: "Forex" })).toBeVisible();
+  await expect(tabs.getByRole("tab", { name: "Crypto" })).toBeVisible();
+  await expect(tabs.getByRole("tab", { name: "Futures" })).toHaveCount(0);
+  await expect(tabs.getByRole("tab", { name: "Equities" })).toHaveCount(0);
+
+  const assets = launcher.getByRole("region", { name: "Assets" });
+  await tabs.getByRole("tab", { name: "Crypto" }).click();
+  await expect(assets.getByRole("option", { name: "BTCUSD" })).toBeVisible();
+  await expect(assets.getByRole("option", { name: "EURUSD" })).toHaveCount(0);
+
+  await tabs.getByRole("tab", { name: "All" }).click();
+  const input = launcher.getByLabel("Search markets");
+  await input.fill("gbp");
+  await expect(assets.getByRole("option", { name: "GBPUSD" })).toBeVisible();
+  const details = launcher.getByRole("region", { name: "Details" });
+  await expect(details.getByText("GBP/USD")).toBeVisible();
+  await expect(details.getByRole("button", { name: /OANDA/ })).toBeVisible();
+
+  for (const [width, height] of [
+    [1360, 760],
+    [1920, 1080],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await page.screenshot({
+      path: `docs/diagnostics/img/80.2-launcher-${width}x${height}.png`,
+      fullPage: false,
+    });
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  await assets.getByRole("option", { name: "GBPUSD" }).click();
+  await input.press("Enter");
+  await expect(launcher).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^GBPUSD$/ })).toBeVisible();
+
+  await page.keyboard.press("Control+k");
+  await expect(launcher).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(launcher).toHaveCount(0);
+});
+
 test("the account menu opens every section and the sidebar pins a panel", async ({ page }) => {
   await login(page);
   const row1 = page.getByTestId("topbar-row-1");
@@ -808,11 +856,12 @@ test("the Lab workspace has its own accounts, order flow and history", async ({ 
   // Pick a symbol no Terminal fill in this run used yet, so the Terminal
   // history check below is unambiguous.
   await page.getByRole("button", { name: /^BTCUSD$/ }).click();
-  const search = page.getByPlaceholder("Search symbols...");
-  await expect(search).toBeVisible();
-  await search.fill("GBPUSD");
-  await page.getByRole("dialog", { name: "Symbol search" }).getByRole("button", { name: /^GBPUSD\b/ }).click();
-  await expect(search).toHaveCount(0);
+  const picker = page.getByRole("dialog", { name: "Search launcher" });
+  await expect(picker).toBeVisible();
+  await picker.getByLabel("Search markets").fill("GBPUSD");
+  await picker.getByRole("option", { name: "GBPUSD", exact: true }).click();
+  await picker.getByLabel("Search markets").press("Enter");
+  await expect(picker).toHaveCount(0);
 
   await openLabAccount(page, labId);
   const selector = page.getByLabel("Lab account selector");

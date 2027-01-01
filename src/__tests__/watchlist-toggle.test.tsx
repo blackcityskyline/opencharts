@@ -1,21 +1,22 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDemoAdapter } from "../adapter/demo.ts";
 import { setAdapter } from "../adapter/registry.ts";
-import { SymbolSearchDialog } from "../pages/trading/SymbolSearchDialog.tsx";
+import { SearchLauncher } from "../pages/trading/SearchLauncher.tsx";
 import { WatchlistPanel } from "../pages/trading/WatchlistPanel.tsx";
+import { useTradingStore } from "../services/store.tsx";
 
 /**
- * 34.2 — the watchlist is edited from the symbol search too. Both surfaces read
- * the same `watchlist_favorites` key through `userData`, so the star in the
- * dialog and the panel agree without a reload.
+ * 34.2 — the watchlist is edited from the search launcher too. Both surfaces
+ * read the same `watchlist_favorites` key through `userData`, so the star in
+ * the launcher and the panel agree without a reload.
  */
 
 const SYMBOLS = [
-  { name: "EURUSD", displayName: "Euro / Dollar", category: "Forex" },
-  { name: "GBPUSD", displayName: "Pound / Dollar", category: "Forex" },
+  { name: "EURUSD", displayName: "Euro / Dollar", category: "FOREX", source: "oanda", market: "fx" },
+  { name: "GBPUSD", displayName: "Pound / Dollar", category: "FOREX", source: "oanda", market: "fx" },
 ];
 
 function stored(): unknown {
@@ -23,36 +24,35 @@ function stored(): unknown {
   return raw == null ? null : JSON.parse(raw);
 }
 
-function dialog(onClose = vi.fn()) {
-  render(
-    <SymbolSearchDialog
-      open
-      symbols={SYMBOLS}
-      selectedSymbol="EURUSD"
-      onSelect={() => {}}
-      onClose={onClose}
-    />,
-  );
-  return onClose;
+async function launcher() {
+  render(<SearchLauncher />);
+  fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+  await screen.findByRole("dialog", { name: "Search launcher" });
 }
 
 beforeEach(() => {
   localStorage.clear();
+  useTradingStore.setState({
+    symbols: SYMBOLS as never,
+    selectedSymbol: "EURUSD",
+    ticks: {},
+  });
 });
 
 afterEach(() => {
   setAdapter(createDemoAdapter());
   vi.unstubAllEnvs();
+  localStorage.clear();
 });
 
-describe("symbol search adds to the watchlist without closing", () => {
-  it("toggles one row, keeps the dialog open and persists the list", async () => {
+describe("search launcher adds to the watchlist without closing", () => {
+  it("toggles one row, keeps the launcher open and persists the list", async () => {
     const user = userEvent.setup();
-    const onClose = dialog();
+    await launcher();
 
     await user.click(screen.getByRole("button", { name: "Add GBPUSD to watchlist" }));
 
-    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "Search launcher" })).toBeTruthy();
     expect(stored()).toEqual(["GBPUSD"]);
     const remove = screen.getByRole("button", { name: "Remove GBPUSD from watchlist" });
     expect(remove).toBeInTheDocument();
@@ -64,7 +64,7 @@ describe("symbol search adds to the watchlist without closing", () => {
 
   it("adds from the keyboard", async () => {
     const user = userEvent.setup();
-    dialog();
+    await launcher();
 
     screen.getByRole("button", { name: "Add EURUSD to watchlist" }).focus();
     await user.keyboard("{Enter}");
@@ -79,7 +79,7 @@ describe("symbol search adds to the watchlist without closing", () => {
     setAdapter({ ...demo, storage: { get: async () => null, set, remove: async () => {} } });
 
     const user = userEvent.setup();
-    dialog();
+    await launcher();
     await user.click(screen.getByRole("button", { name: "Add GBPUSD to watchlist" }));
 
     await waitFor(() =>
