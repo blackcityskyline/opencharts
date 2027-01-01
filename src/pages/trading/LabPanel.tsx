@@ -23,7 +23,9 @@ import {
   type LabRow,
 } from "../../ocd/lab.ts";
 import { onOcdTrade } from "../../ocd/sync.ts";
+import { replayApi, type ReplaySession } from "../../ocd/replay.ts";
 import { ExperimentsPanel } from "./ExperimentsPanel.tsx";
+import { ReplayTransport } from "./ReplayTransport.tsx";
 import { useAuthStore, useTradingStore } from "../../services/store.tsx";
 import { readTraderPrefs, writeTraderPrefs } from "../../hooks/useTraderPreferences.ts";
 import { uid } from "../../lib/uid.ts";
@@ -107,6 +109,7 @@ export function LabPanel({
   const [orderPrice, setOrderPrice] = useState("");
   const [orderStop, setOrderStop] = useState("");
   const [orderTake, setOrderTake] = useState("");
+  const [sessions, setSessions] = useState<ReplaySession[]>([]);
 
   // The account list; a trade event bumps `tick` and reloads it.
   useEffect(() => {
@@ -167,6 +170,45 @@ export function LabPanel({
       cancelled = true;
     };
   }, [baseUrl, selected, tick]);
+
+  // 78.2: replay sessions of the selected account; ending/discarding or a
+  // reveal reloads the list.
+  useEffect(() => {
+    if (!selected) return;
+    let cancelled = false;
+    const load = () => {
+      void replayApi
+        .list(selected, baseUrl)
+        .then((rows) => {
+          if (!cancelled) setSessions(rows);
+        })
+        .catch(() => {
+          if (!cancelled) setSessions([]);
+        });
+    };
+    load();
+    const onChanged = () => load();
+    window.addEventListener("oc-replay-sessions-changed", onChanged);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("oc-replay-sessions-changed", onChanged);
+    };
+  }, [selected, baseUrl, tick]);
+
+  const discardSession = async (id: string) => {
+    if (!window.confirm("Discard this replay session and remove its trades?")) return;
+    setBusy(true);
+    try {
+      await replayApi.discard(id, baseUrl);
+      setError(null);
+      setTick((value) => value + 1);
+      window.dispatchEvent(new Event("oc-replay-sessions-changed"));
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "the replay session could not be discarded");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   // A fill on any account on screen reloads the page it belongs to.
   useEffect(() => {
@@ -591,6 +633,41 @@ export function LabPanel({
                 </p>
               )}
             </form>
+            {detail.account.status !== "finished" && selected && (
+              <section aria-label="Lab replay" className="mt-2 rounded-md border border-border/40">
+                <ReplayTransport accountId={selected} />
+              </section>
+            )}
+            {sessions.length > 0 && (
+              <section
+                aria-label="Replay sessions"
+                className="mt-2 rounded-md border border-border/40 p-2 text-[10px]"
+              >
+                <h3 className="mb-1 text-[10px] uppercase text-muted-foreground">
+                  Replay sessions
+                </h3>
+                <ul className="space-y-1">
+                  {sessions.map((replay) => (
+                    <li key={replay.id} className="flex flex-wrap items-center gap-2">
+                      <span className="tabular-nums">{replay.sessionDate}</span>
+                      <span className="text-muted-foreground">{replay.symbol}</span>
+                      <span className="uppercase text-muted-foreground">{replay.status}</span>
+                      <span className="text-muted-foreground">
+                        {replay.tradeCount} trade{replay.tradeCount === 1 ? "" : "s"}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void discardSession(replay.id)}
+                        className="ml-auto rounded border border-border/60 px-1.5 py-0.5 text-red-500 hover:bg-destructive/10"
+                      >
+                        Discard session
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
             {action === "finish" && (
               <form
                 aria-label="Finish account"
@@ -805,12 +882,13 @@ export function LabPanel({
                   <th className="text-left font-normal">Side</th>
                   <th className="text-right font-normal">Lots</th>
                   <th className="text-right font-normal">Net</th>
+                  <th className="text-left font-normal">Session</th>
                 </tr>
               </thead>
               <tbody>
                 {trades.length === 0 ? (
                   <tr>
-                    <td colSpan={5} className="text-muted-foreground">
+                    <td colSpan={6} className="text-muted-foreground">
                       No trades yet.
                     </td>
                   </tr>
@@ -830,6 +908,9 @@ export function LabPanel({
                         )}
                       >
                         {money(trade.net)}
+                      </td>
+                      <td className="max-w-32 truncate font-mono text-muted-foreground">
+                        {trade.sessionId ?? "—"}
                       </td>
                     </tr>
                   ))

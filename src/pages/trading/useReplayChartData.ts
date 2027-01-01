@@ -4,6 +4,7 @@ import { useReplaySession } from "../../services/queries.ts";
 import type { Candle } from "../../services/schemas.ts";
 import { useTradingStore } from "../../services/store.tsx";
 import { toast } from "../../services/toast.ts";
+import { activeSession } from "../../services/replay.ts";
 import { anchorForSymbol, type Anchor } from "../../lib/stepper.ts";
 import type { Timeframe } from "./constants.ts";
 import { replayCandles } from "./replay-chart.ts";
@@ -44,8 +45,12 @@ export function useReplayChartData(
   const selectedSymbol = useTradingStore((s) => s.selectedSymbol);
   const symbols = useTradingStore((s) => s.symbols);
 
+  // 78.2: the ocd build keeps replay sessions on a lab account; the active
+  // session remembers which account owns the bars.
+  const replayAccount =
+    accountId ?? (isReplaying ? (activeSession()?.accountId ?? null) : null);
   const { data } = useReplaySession(
-    isReplaying ? accountId : null,
+    isReplaying ? replayAccount : null,
     replaySessionDate,
     selectedSymbol,
   );
@@ -59,12 +64,12 @@ export function useReplayChartData(
   // Empty session — no positions that day, or no 1m history stored. Stop and
   // tell the trader why; the old behavior was an idle loop with a frozen HUD.
   useEffect(() => {
-    if (!isReplaying || !data || !replaySessionDate || !accountId) return;
+    if (!isReplaying || !data || !replaySessionDate || !replayAccount) return;
     if (data.tickBuffer.length > 0) return;
     toast.warning("Replay unavailable", emptySessionReason(data, replaySessionDate));
-    api.replayStop(accountId, replaySessionDate).catch(() => null);
+    api.replayStop(replayAccount, replaySessionDate).catch(() => null);
     useTradingStore.getState().onReplayStateChanged("stopped");
-  }, [isReplaying, data, replaySessionDate, accountId]);
+  }, [isReplaying, data, replaySessionDate, replayAccount]);
 
   // Progressive reveal through the stepping engine: bars up to the cursor,
   // built at the chart interval, so switching timeframes mid-replay keeps the

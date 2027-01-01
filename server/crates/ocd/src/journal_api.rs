@@ -78,6 +78,8 @@ pub struct TradeView {
     pub source: String,
     /// The recorded run a `source=backtest` trade came from (56.8).
     pub run_id: Option<String>,
+    /// 78.2: the replay session a paper trade came from, when linked.
+    pub session_id: Option<String>,
     pub close_time_unknown: bool,
     /// The venue never said when this trade entered (70.26 (5)).
     pub entry_time_unknown: bool,
@@ -201,6 +203,7 @@ fn trade_view(row: &sqlx::sqlite::SqliteRow, tick: f64) -> TradeView {
         starred: row.get::<i64, _>("starred") != 0,
         source: row.get("source"),
         run_id: row.get("run_id"),
+        session_id: row.try_get("replay_session_id").ok().flatten(),
         close_time_unknown: row.get::<i64, _>("close_time_unknown") != 0,
         entry_time_unknown: row.get::<i64, _>("entry_time_unknown") != 0,
         costs_unknown: row.get::<i64, _>("costs_unknown") != 0,
@@ -246,15 +249,17 @@ async fn load(
 ) -> Result<Option<TradeView>, ApiError> {
     let row = match user_id {
         Some(user_id) => sqlx::query(&format!(
-            "SELECT {TRADE_COLUMNS} FROM trades WHERE id = ? AND user_id = ?"
+            "SELECT {TRADE_COLUMNS},              (SELECT rt.session_id FROM replay_session_trades rt WHERE rt.trade_id = trades.id               LIMIT 1) AS replay_session_id              FROM trades WHERE id = ? AND user_id = ?"
         ))
         .bind(id)
         .bind(user_id)
         .fetch_optional(pool)
         .await
         .map_err(ApiError::internal)?,
-        None => sqlx::query(&format!("SELECT {TRADE_COLUMNS} FROM trades WHERE id = ?"))
-            .bind(id)
+        None => sqlx::query(&format!(
+            "SELECT {TRADE_COLUMNS},              (SELECT rt.session_id FROM replay_session_trades rt WHERE rt.trade_id = trades.id               LIMIT 1) AS replay_session_id              FROM trades WHERE id = ?"
+        ))
+        .bind(id)
             .fetch_optional(pool)
             .await
             .map_err(ApiError::internal)?,
@@ -468,7 +473,9 @@ pub async fn list_trades(
         .map_err(ApiError::internal)?;
 
     let list_sql = format!(
-        "SELECT {TRADE_COLUMNS} FROM trades WHERE {where_sql} \
+        "SELECT {TRADE_COLUMNS},          (SELECT rt.session_id FROM replay_session_trades rt WHERE rt.trade_id = trades.id \
+          LIMIT 1) AS replay_session_id \
+         FROM trades WHERE {where_sql} \
          ORDER BY opened_at DESC, id DESC LIMIT ? OFFSET ?"
     );
     let mut list = sqlx::query(&list_sql);

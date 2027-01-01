@@ -4050,7 +4050,7 @@ accounts (section 77). Reviewer (read-only, not the author) on 78.2. e2e scenari
   first, fake provider): a jump to a date 3 years back pages until the window is full; a provider without that depth
   says so; the second jump is served from the store with no provider call; gaps are named. —
   `feat(ui): jump the chart to any date the provider has`
-- [ ] **78.2** Replay paper trades are recorded. A replay session belongs to a **lab account** (choose or create one in
+- [x] **78.2** Replay paper trades are recorded. A replay session belongs to a **lab account** (choose or create one in
   the Lab, section 52); market and pending orders placed during replay fill at the cursor price plus the cost model
   (56.6) and are written to that account's ledger with the **replay time** (not the wall clock), the symbol, side,
   size, SL, TP, and a link to the session (`session_id`, the links spine 73.15). Closing, SL/TP hits while the cursor

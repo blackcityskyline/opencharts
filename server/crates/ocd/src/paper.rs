@@ -236,7 +236,7 @@ pub async fn deliver(
             specs.insert(symbol, spec);
         }
     }
-    deliver_specs(
+    let written = deliver_specs(
         state,
         account,
         &specs,
@@ -244,7 +244,48 @@ pub async fn deliver(
         events,
         "paper",
     )
-    .await
+    .await;
+    // 78.2: keep the order/position's stop and take on the journal trade so
+    // the Lab history and chart can draw the real levels and R.
+    if events
+        .iter()
+        .any(|event| matches!(event, BrokerEvent::Filled { .. }))
+    {
+        let mut journal = JournalService::new(state.pool.clone());
+        for (symbol, spec) in &specs {
+            journal.set_spec(symbol, *spec);
+        }
+        for event in events {
+            let BrokerEvent::Filled {
+                order_id,
+                position_id: Some(position_id),
+                ..
+            } = event
+            else {
+                continue;
+            };
+            let (stop, take) = broker
+                .positions(account)
+                .into_iter()
+                .find(|position| &position.id == position_id)
+                .map(|position| (position.stop, position.take))
+                .or_else(|| {
+                    broker
+                        .orders(account)
+                        .into_iter()
+                        .find(|order| &order.id == order_id)
+                        .map(|order| (order.stop, order.take))
+                })
+                .unwrap_or((None, None));
+            if let Err(error) = journal
+                .set_protection(account, position_id, stop, take)
+                .await
+            {
+                tracing::warn!(%account, %error, "trade protection levels could not be stored");
+            }
+        }
+    }
+    written
 }
 
 /// The same delivery for any adapter (72.1): the caller brings the contract
@@ -399,7 +440,17 @@ pub async fn sample_at(state: &AppState, now: i64) {
             return;
         }
     };
+    let replaying: HashSet<String> =
+        sqlx::query_scalar("SELECT DISTINCT account_id FROM replay_sessions WHERE status = 'active'")
+            .fetch_all(&state.pool)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
     for id in ids {
+        if replaying.contains(&id) {
+            continue;
+        }
         let Ok(cell) = state.paper().broker(&store, &id).await else {
             continue;
         };
@@ -423,7 +474,19 @@ pub async fn sample_at(state: &AppState, now: i64) {
 pub async fn tick(state: &AppState, symbol: &str, bid: f64, ask: f64, ts: i64) {
     let conversion_ttl = crate::liveness::conversion_ttl(state).await;
     let store = BrokerStore::new(state.pool.clone());
+    // 78.2: an account inside a replay session is driven by its revealed bars,
+    // not the live tick bus.
+    let replaying: HashSet<String> =
+        sqlx::query_scalar("SELECT DISTINCT account_id FROM replay_sessions WHERE status = 'active'")
+            .fetch_all(&state.pool)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
     for (id, cell) in state.paper().all().await {
+        if replaying.contains(&id) {
+            continue;
+        }
         let (events, snapshot) = {
             let mut broker = cell.lock().await;
             if let Some(spec) = symbol_spec(state, symbol) {

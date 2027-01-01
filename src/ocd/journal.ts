@@ -45,6 +45,8 @@ export interface JournalTrade {
   rating: number | null;
   starred: boolean;
   source: string;
+  /** 78.2: the replay session a paper trade came from. */
+  sessionId?: string | null;
   closeTimeUnknown: boolean;
   entryTimeUnknown: boolean;
   createdAt: number;

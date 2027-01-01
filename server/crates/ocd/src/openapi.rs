@@ -28,8 +28,8 @@ use crate::{
     accounts, alerts, api_tokens, archive, audit, auth, backtest, backup, calendar, capabilities,
     costs, experiments, history_api, history_jobs, journal_api, journal_attachments,
     journal_export, journal_import, kv, lab_api, links, market, mcp, notifier, oauth, proxies,
-    reconcile, robustness, scripts, settings, sources, stats, trading, trading_api, ui_bridge,
-    webpush, ws, AppState,
+    reconcile, replay_api, robustness, scripts, settings, sources, stats, trading, trading_api,
+    ui_bridge, webpush, ws, AppState,
 };
 
 /// How a route is gated (docs/ROADMAP.md → 51.12).
@@ -184,6 +184,12 @@ const PROTECTED_ROUTES: &[ProtectedRow] = &[
     (Method::POST, "/trading/agents/stop-all", Access::OwnerSession, "trade", || post(crate::agent_trade::stop_all), "Stop every agent of this user and disarm server scripts", &[], false),
     (Method::GET, "/symbols", Access::Admitted, "read", || get(market::symbols), "Tradable symbols", &[], false),
     (Method::GET, "/links", Access::Admitted, "read", || get(links::list_links), "Links between runs, accounts, trades and sessions", &["from", "to"], false),
+    (Method::POST, "/replay/sessions", Access::Admitted, "trade", || post(replay_api::create), "Start a replay session on a lab account", &[], true),
+    (Method::GET, "/replay/sessions", Access::Admitted, "read", || get(replay_api::list), "List replay sessions with their trade counts", &["accountId"], false),
+    (Method::PATCH, "/replay/sessions/{id}", Access::Admitted, "trade", || patch(replay_api::patch), "Update a replay session cursor or state", &[], true),
+    (Method::POST, "/replay/sessions/{id}/bars", Access::Admitted, "trade", || post(replay_api::bars), "Feed revealed replay bars to the lab broker", &[], true),
+    (Method::POST, "/replay/sessions/{id}/end", Access::Admitted, "trade", || post(replay_api::end), "End a replay session and keep its trades", &[], false),
+    (Method::DELETE, "/replay/sessions/{id}", Access::Admitted, "trade", || delete(replay_api::discard), "Discard a replay session and remove its trades", &[], false),
     (Method::GET, "/history/symbols", Access::Admitted, "read", || get(history_api::symbols), "History series with dataset kinds", &[], false),
     (Method::GET, "/history/read", Access::Admitted, "read", || get(history_api::read), "Read history bars in single or composite mode", &["symbol", "tf", "from", "to", "mode", "adjust", "source"], false),
     (Method::GET, "/history/quality", Access::Admitted, "read", || get(history_api::quality), "History quality report: coverage, gaps, jumps and live overlap", &["symbol", "from", "to", "source", "session", "holidays"], false),

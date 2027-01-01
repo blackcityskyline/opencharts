@@ -633,6 +633,31 @@ async fn cell(
     Ok((store, cell))
 }
 
+/// 78.2: the active replay session of a lab account, when it has one. Orders
+/// and closes then use the replay cursor's time and revealed price instead of
+/// the live tick bus.
+struct ActiveReplay {
+    cursor_ts: i64,
+    last_price: Option<f64>,
+}
+
+async fn active_replay(
+    state: &AppState,
+    account: &str,
+) -> Result<Option<ActiveReplay>, ApiError> {
+    let row: Option<(Option<i64>, Option<f64>)> = sqlx::query_as(
+        "SELECT cursor_ts, last_price FROM replay_sessions          WHERE account_id = ? AND status = 'active' ORDER BY created_at DESC, id DESC LIMIT 1",
+    )
+    .bind(account)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    Ok(row.map(|(cursor_ts, last_price)| ActiveReplay {
+        cursor_ts: cursor_ts.unwrap_or_else(crate::now_seconds),
+        last_price,
+    }))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaceBody {
@@ -937,6 +962,10 @@ async fn submit_paper(
         take: body.take,
     };
     let (store, cell) = cell(state, account).await?;
+    let replay = active_replay(state, account).await?;
+    if replay.as_ref().is_some_and(|session| session.last_price.is_none()) {
+        return Err(bad("replay has not revealed a price yet"));
+    }
     if !body.confirm_unknown {
         let wanted = oc_core::broker::canonical_pair(&symbol);
         let pending = {
@@ -968,11 +997,16 @@ async fn submit_paper(
         }
     }
     let conversion_ttl = crate::liveness::conversion_ttl(state).await;
+    let clock = replay
+        .as_ref()
+        .map(|session| session.cursor_ts)
+        .unwrap_or_else(|| state.clock_now());
     let (result, events, snapshot, breach, cost_used) = {
         let mut broker = cell.lock().await;
         // 70.20: a dead feed must not look fresh because no tick moved the
-        // broker's clock; requests measure quote age against wall time.
-        broker.set_freshness_time(state.clock_now());
+        // broker's clock; requests measure quote age against wall time. In a
+        // replay the cursor's own time is the clock.
+        broker.set_freshness_time(clock);
         // 52.1: the lab model's limits are checked once, here, in front of the
         // broker, so every order path (and the web UI) sees the same refusal.
         // The row is read after the lock (52.5), so a finish that holds it
@@ -1020,7 +1054,7 @@ async fn submit_paper(
         let cost_used = if lab.cost_profile.is_empty() {
             serde_json::Value::Null
         } else {
-            let now = state.clock_now();
+            let now = clock;
             let cost =
                 crate::costs::resolve(state, user_id, &lab.cost_profile, &symbol, now).await?;
             broker.set_costs(oc_core::broker::CostModel {
@@ -1045,13 +1079,19 @@ async fn submit_paper(
             })
         };
         // The newest quote is what a market order fills at; the tick bus may
-        // have moved on since this broker last saw it.
-        if let Some(tick) = state.ticks().latest(&symbol) {
+        // have moved on since this broker last saw it. During replay the only
+        // quote that exists is the cursor's revealed price.
+        if let Some(session) = &replay {
+            let price = session.last_price.expect("checked above");
+            broker.set_time(session.cursor_ts);
+            broker.set_freshness_time(session.cursor_ts);
+            broker.on_tick_at(&symbol, price, price, session.cursor_ts);
+        } else if let Some(tick) = state.ticks().latest(&symbol) {
             broker.set_time(tick.ts);
             broker.set_freshness_time(state.clock_now());
             broker.on_tick_at(&symbol, tick.bid, tick.ask, tick.ts);
         }
-        match crate::lab::check(&lab, &broker, &intent, state.clock_now()) {
+        match crate::lab::check(&lab, &broker, &intent, clock) {
             Ok(()) => {
                 let result = broker.place(account, &intent, body.idempotency_key.trim());
                 let events = broker.events();
@@ -1242,9 +1282,14 @@ pub async fn modify(
 
     let (store, cell) = cell(&state, &account).await?;
     let conversion_ttl = crate::liveness::conversion_ttl(&state).await;
+    let replay = active_replay(&state, &account).await?;
+    let clock = replay
+        .as_ref()
+        .map(|session| session.cursor_ts)
+        .unwrap_or_else(|| state.clock_now());
     let (result, events, snapshot) = {
         let mut broker = cell.lock().await;
-        broker.set_freshness_time(state.clock_now());
+        broker.set_freshness_time(clock);
         // Read under the lock for the same reason as `place` (52.5).
         let lab = crate::lab::account(
             &state.pool,
@@ -1299,8 +1344,11 @@ pub async fn modify(
         // that guards `place` runs on the patched size (52.1).
         crate::lab::status(&lab).map_err(|breach| crate::lab::api(&breach))?;
         if let (Some(symbol), Some(lots)) = (&symbol, body.lots) {
-            crate::lab::check_intent(&lab, symbol, lots, state.clock_now())
+            crate::lab::check_intent(&lab, symbol, lots, clock)
                 .map_err(|breach| crate::lab::api(&breach))?;
+        }
+        if let Some(session) = &replay {
+            broker.set_time(session.cursor_ts);
         }
         let patch = OrderPatch {
             price: body.price,
@@ -1361,8 +1409,12 @@ pub async fn cancel(
     }
 
     let (store, cell) = cell(&state, &account).await?;
+    let replay = active_replay(&state, &account).await?;
     let (result, events, snapshot) = {
         let mut broker = cell.lock().await;
+        if let Some(session) = &replay {
+            broker.set_time(session.cursor_ts);
+        }
         let result = broker.cancel(&account, &id);
         (result, broker.events(), broker.clone())
     };
@@ -1427,9 +1479,27 @@ pub async fn close(
 
     let (store, cell) = cell(&state, &account).await?;
     let conversion_ttl = crate::liveness::conversion_ttl(&state).await;
+    let replay = active_replay(&state, &account).await?;
     let (result, events, snapshot, lots, fallback) = {
         let mut broker = cell.lock().await;
-        broker.set_freshness_time(state.clock_now());
+        broker.set_freshness_time(
+            replay
+                .as_ref()
+                .map(|session| session.cursor_ts)
+                .unwrap_or_else(|| state.clock_now()),
+        );
+        if let Some(session) = &replay {
+            if let Some(price) = session.last_price {
+                broker.set_time(session.cursor_ts);
+                if let Some(position) = broker
+                    .positions(&account)
+                    .into_iter()
+                    .find(|position| position.id == id)
+                {
+                    broker.on_tick_at(&position.symbol, price, price, session.cursor_ts);
+                }
+            }
+        }
         let position = broker
             .positions(&account)
             .into_iter()

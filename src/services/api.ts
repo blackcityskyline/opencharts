@@ -12,6 +12,8 @@ import type {
 } from "./api/journal.ts";
 import type { MarketDataCandlesPayload } from "./api/market-data.ts";
 import * as replay from "./replay.ts";
+import { replayApi } from "../ocd/replay.ts";
+import { ocdBaseUrl } from "../ocd/alerts.ts";
 import type { Account, Candle, Order, PlaceOrderInput, Position, Symbol } from "./schemas.ts";
 
 /**
@@ -413,8 +415,23 @@ export const api = {
   // adapter rather than needing one of its own.
   replayGetSession: (accountId: string, sessionDate: string, symbol?: string) =>
     replay.getSession(sessionDate, symbol, accountId),
-  replayStart: (accountId: string, sessionDate: string, speed = 1, symbol?: string) =>
-    replay.start(sessionDate, speed, symbol, accountId),
+  replayStart: async (accountId: string, sessionDate: string, speed = 1, symbol?: string) => {
+    let serverId: string | null = null;
+    if (import.meta.env.VITE_OCD === "1" && accountId) {
+      const created = await replayApi.create(
+        {
+          accountId,
+          ...(symbol ? { symbol } : {}),
+          sessionDate,
+        },
+        ocdBaseUrl(),
+      );
+      serverId = created.id;
+    }
+    const started = await replay.start(sessionDate, speed, symbol, accountId);
+    if (serverId) replay.setServerSessionId(serverId);
+    return started;
+  },
   replayPause: (_accountId: string, _sessionDate: string) => {
     replay.pause();
     return Promise.resolve({ success: true });
@@ -423,19 +440,32 @@ export const api = {
     replay.resume();
     return Promise.resolve({ success: true });
   },
-  replayStop: (_accountId: string, _sessionDate: string) => {
+  replayStop: async (_accountId: string, _sessionDate: string) => {
+    const serverId = replay.getServerSessionId();
     replay.stop();
-    return Promise.resolve({ success: true });
+    if (serverId && import.meta.env.VITE_OCD === "1") {
+      await replayApi.end(serverId, ocdBaseUrl()).catch(() => null);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("oc-replay-sessions-changed"));
+      }
+    }
+    return { success: true };
   },
   replaySetSpeed: (_accountId: string, _sessionDate: string, speed: number) =>
     Promise.resolve(replay.setSpeed(speed)),
   replaySeek: (_accountId: string, _sessionDate: string, timestamp: string) =>
     Promise.resolve(replay.seek(timestamp)),
-  replayPatchSession: (
+  replayPatchSession: async (
     _accountId: string,
     patch: { sessionDate?: string; cursorTimestamp?: number },
   ) => {
     replay.patchSession(patch);
-    return Promise.resolve({ success: true });
+    const serverId = replay.getServerSessionId();
+    if (serverId && import.meta.env.VITE_OCD === "1" && patch.cursorTimestamp != null) {
+      await replayApi
+        .patch(serverId, { cursorTimestamp: patch.cursorTimestamp }, ocdBaseUrl())
+        .catch(() => null);
+    }
+    return { success: true };
   },
 };

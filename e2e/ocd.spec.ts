@@ -679,6 +679,81 @@ test("the Lab workspace has its own accounts, order flow and history", async ({ 
   await expect(bottom).not.toContainText("GBPUSD");
 });
 
+test("a replay session records paper trades, keeps them on exit and discards them", async ({ page }) => {
+  await login(page);
+  const labLabel = `E2E replay lab ${RUN}`;
+  const lab = await postJson(page, "/api/accounts", {
+    label: labLabel,
+    platform: "paper",
+    mode: "demo",
+    startingBalance: 10_000,
+    currency: "USD",
+    accounting: "netting",
+  });
+  expect(lab.status, lab.text).toBe(200);
+  const labId = (JSON.parse(lab.text) as { id: string }).id;
+
+  const modes = page.getByTestId("terminal-toolbar");
+  await modes.getByRole("button", { name: "Lab", exact: true }).click();
+  await expect(page).toHaveURL(/#lab$/);
+  const selector = page.getByLabel("Lab account selector");
+  await selector.selectOption(labId);
+  await expect(page.getByRole("form", { name: "Lab order ticket" })).toBeVisible({ timeout: 30_000 });
+
+  const replay = page.getByRole("region", { name: "Lab replay" });
+  await replay.getByLabel("Replay start date").click();
+  await replay.getByLabel("Session date").fill("2026-01-02");
+  await replay.getByLabel("Start replay").click();
+  await expect(replay.getByLabel("Exit replay")).toBeEnabled({ timeout: 60_000 });
+
+  // The session exists on the server with bars revealed and the order uses
+  // replay time.
+  await expect
+    .poll(
+      () =>
+        page.evaluate(async (account) => {
+          const response = await fetch(`/api/replay/sessions?accountId=${account}`, {
+            credentials: "same-origin",
+          });
+          const rows = (await response.json()) as Array<{
+            status: string;
+            lastPrice: number | null;
+            sessionDate: string;
+          }>;
+          return rows.find((row) => row.status === "active" && row.sessionDate === "2026-01-02")
+            ?.lastPrice ?? null;
+        }, labId),
+      { timeout: 60_000 },
+    )
+    .not.toBeNull();
+
+  const ticket = page.getByRole("form", { name: "Lab order ticket" });
+  await ticket.getByLabel("Lab order lots").fill("0.1");
+  await ticket.getByRole("button", { name: "Place lab order" }).click();
+  const history = page.getByRole("table", { name: "Lab history" });
+  await expect(history.getByText("BTCUSD")).toBeVisible({ timeout: 30_000 });
+  // Replay time is the replayed bar's time, not today's wall clock.
+  await expect(history).toContainText(/2026-01-0[12] \d\d:\d\d/);
+
+  const sessions = page.getByRole("region", { name: "Replay sessions" });
+  await expect(sessions.getByText("2026-01-02")).toBeVisible({ timeout: 30_000 });
+  await replay.getByLabel("Exit replay").click();
+  await expect(replay.getByLabel("Start replay")).toBeVisible({ timeout: 30_000 });
+
+  await page.reload();
+  await expect(page.locator("body")).toContainText("Lab", { timeout: 60_000 });
+  await expect(page.getByRole("table", { name: "Lab history" }).getByText("BTCUSD")).toBeVisible({
+    timeout: 60_000,
+  });
+
+  page.once("dialog", (dialog) => void dialog.accept());
+  await page.getByRole("button", { name: "Discard session" }).click();
+  await expect(page.getByRole("table", { name: "Lab history" }).getByText("BTCUSD")).toHaveCount(0, {
+    timeout: 30_000,
+  });
+  await expect(page.getByRole("region", { name: "Replay sessions" })).toHaveCount(0);
+});
+
 test("the kill switch shows a red glyph in the top bar", async ({ page }) => {
   await login(page);
   await unlockTrading(page);

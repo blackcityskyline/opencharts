@@ -2,7 +2,8 @@ import { useEffect, useRef } from "react";
 import { useTradingStore } from "../../services/store.tsx";
 import { useReplaySession } from "../../services/queries.ts";
 import { api } from "../../services/api.ts";
-import { rememberCursor } from "../../services/replay.ts";
+import { activeSession, getServerSessionId, rememberCursor } from "../../services/replay.ts";
+import { replayApi } from "../../ocd/replay.ts";
 import { replaySteps } from "./replay-start.ts";
 
 /**
@@ -88,8 +89,10 @@ export function useReplayPlayback(accountId: string) {
   const replaySessionDate = useTradingStore((s) => s.replaySessionDate);
 
   const selectedSymbol = useTradingStore((s) => s.selectedSymbol);
+  const replayAccount =
+    accountId || (isReplaying ? (activeSession()?.accountId ?? "") : "");
   const { data: sessionData } = useReplaySession(
-    isReplaying ? accountId : null,
+    isReplaying && replayAccount ? replayAccount : null,
     replaySessionDate,
     selectedSymbol,
   );
@@ -107,6 +110,7 @@ export function useReplayPlayback(accountId: string) {
   const lastServerSyncRef = useRef(0);
   const rafIdRef = useRef<number | null>(null);
   const isActiveRef = useRef(false);
+  const sentBarsRef = useRef<{ id: string; index: number }>({ id: "", index: 0 });
 
   // Keep speed + sessionDate refs current without restarting the loop
   useEffect(() => {
@@ -179,6 +183,39 @@ export function useReplayPlayback(accountId: string) {
       nextTickIdxRef.current = idx;
     }
   }, [replayCursorTimestamp]);
+
+  // 78.2: feed newly revealed bars to the server replay session in order, so
+  // pending orders and SL/TP follow the cursor on the lab account ledger.
+  useEffect(() => {
+    if (import.meta.env.VITE_OCD !== "1" || !isReplaying) return;
+    const serverId = getServerSessionId();
+    const buffer = sessionData?.tickBuffer ?? [];
+    if (!serverId || buffer.length === 0) return;
+    const cursor = replayCursorTimestamp ?? buffer[0]!.t;
+    let end = 0;
+    while (end < buffer.length && buffer[end]!.t <= cursor) end += 1;
+    if (end === 0) return;
+    if (sentBarsRef.current.id !== serverId) {
+      sentBarsRef.current = { id: serverId, index: 0 };
+    }
+    if (end <= sentBarsRef.current.index) return;
+    const bars = buffer.slice(sentBarsRef.current.index, end).map((bar) => ({
+      t: bar.t,
+      o: bar.o,
+      h: bar.h,
+      l: bar.l,
+      c: bar.c,
+    }));
+    sentBarsRef.current.index = end;
+    void replayApi
+      .bars(serverId, bars)
+      .then(() => {
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new Event("oc-replay-sessions-changed"));
+        }
+      })
+      .catch(() => null);
+  }, [isReplaying, replayCursorTimestamp, sessionData]);
 
   // ── rAF playback loop ────────────────────────────────────
   useEffect(() => {

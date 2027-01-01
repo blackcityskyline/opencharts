@@ -448,6 +448,13 @@ impl JournalService {
         } else {
             "broker"
         };
+        let replay_session: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM replay_sessions WHERE account_id = ? AND status = 'active'              ORDER BY created_at DESC, id DESC LIMIT 1",
+        )
+        .bind(account)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| error.to_string())?;
         let mut tx = self.pool.begin().await.map_err(|error| error.to_string())?;
         let inserted = sqlx::query(
             "INSERT INTO trades (id, account_id, external_ref, symbol, side, opened_at, status, \
@@ -482,6 +489,23 @@ impl JournalService {
                 .await
                 .map_err(|error| error.to_string())?;
             }
+            if let Some(session) = replay_session.as_deref() {
+                sqlx::query(
+                    "INSERT OR IGNORE INTO replay_session_trades (session_id, trade_id)                      VALUES (?, ?)",
+                )
+                .bind(session)
+                .bind(&id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|error| error.to_string())?;
+                if let Some(user_id) = user_id {
+                    crate::links::insert_on(
+                        &mut tx, user_id, "session", session, "trade", &id, "trade", "engine",
+                    )
+                    .await
+                    .map_err(|error| error.to_string())?;
+                }
+            }
         }
         tx.commit().await.map_err(|error| error.to_string())?;
         // Another caller may have won the insert; the row is what matters.
@@ -495,6 +519,34 @@ impl JournalService {
         }
         self.notify_capture(&row.id, "entry").await;
         Ok(row)
+    }
+
+    /// 78.2: copy the protective levels of the filled order/position onto its
+    /// trade row, then rebuild so risk and R are derived from the stop.
+    pub async fn set_protection(
+        &self,
+        account: &str,
+        external_ref: &str,
+        stop: Option<f64>,
+        take: Option<f64>,
+    ) -> Result<(), String> {
+        let Some(trade) = self.trade(account, external_ref).await? else {
+            return Ok(());
+        };
+        let spec = self.spec(&trade.symbol)?;
+        let ticks = |price: Option<f64>| price.map(|price| (price / spec.tick_size).round() as i64);
+        sqlx::query(
+            "UPDATE trades SET initial_stop = COALESCE(initial_stop, ?), \
+             initial_take = COALESCE(initial_take, ?), updated_at = ? WHERE id = ?",
+        )
+        .bind(ticks(stop))
+        .bind(ticks(take))
+        .bind(now_seconds())
+        .bind(&trade.id)
+        .execute(&self.pool)
+        .await
+        .map_err(|error| error.to_string())?;
+        self.rebuild(&trade.id, &trade.symbol).await
     }
 
     /// Insert one execution unless this `(trade, ts, kind)` is already stored,

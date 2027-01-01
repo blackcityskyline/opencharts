@@ -57,6 +57,8 @@ type SessionState = {
   sessionDate: string;
   symbol: string;
   accountId?: string;
+  /** 78.2: server replay session id when the account is a lab account. */
+  serverId?: string;
 };
 
 const SESSION_KEY = "oc_replay_session";
@@ -82,6 +84,7 @@ function validSaved(value: unknown): SessionState | null {
     sessionDate: row.sessionDate,
     symbol: row.symbol,
     ...(row.accountId ? { accountId: row.accountId } : {}),
+    ...(typeof row.serverId === "string" && row.serverId ? { serverId: row.serverId } : {}),
   };
 }
 
@@ -293,6 +296,20 @@ export function patchSession(patch: { sessionDate?: string; cursorTimestamp?: nu
   if (patch.cursorTimestamp != null) session.cursorTimestamp = patch.cursorTimestamp;
   if (patch.sessionDate) session.sessionDate = patch.sessionDate;
   saveSession();
+}
+
+/** Attach the server replay session created for a lab account (78.2). */
+export function setServerSessionId(serverId: string | null): void {
+  const current = session ?? loadSavedSession();
+  if (!current) return;
+  if (serverId) current.serverId = serverId;
+  else delete current.serverId;
+  session = current;
+  saveSession();
+}
+
+export function getServerSessionId(): string | null {
+  return (session ?? loadSavedSession())?.serverId ?? null;
 }
 
 /** The live saved session, for restoring the store on app mount. */

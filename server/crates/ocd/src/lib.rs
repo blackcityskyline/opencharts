@@ -56,6 +56,7 @@ pub mod paper;
 pub mod pricing;
 pub mod proxies;
 pub mod reconcile;
+pub mod replay_api;
 pub mod robustness;
 pub mod script_alerts;
 pub mod scripts;
