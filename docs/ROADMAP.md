@@ -4097,3 +4097,27 @@ accounts (section 77). Reviewer (read-only, not the author) on 78.2. e2e scenari
   winter time (a table over DST changes), weekends are skipped, previous after next returns to the same bar, a custom
   time works, a day without data is named. Reuse `src/lib/sessions.ts` and the replay seek; do not add a second seek
   path. — `feat(ui): jump replay between session opens`
+
+## 79. Lab core milestone, then polish and the main indicators (owner's definition, 2027-01-01)
+
+**Lab core = what is enough to work while development goes on.** The owner's list, with the steps that deliver it:
+chart and provider (done), history (provider history, 78.1), rewind (done; session checkpoints 78.5, one time zone
+78.0), opening trades (78.4, position tool; manual orders in the Lab 77.2), recording them (78.2), the paper account
+(77.2, 78.3). Everything else waits: complex statistics, journal module (76), Dukascopy (65.4), copy trading
+(57.x), MT5 (72.x). After the core: a polish pass and the main indicators.
+
+- [ ] **79.1** The main indicators. Built in today: SMA, EMA, RSI, MACD, Bollinger, ATR, Stochastic, VWAP, Volume, and the
+  trading tools (EMA, Keltner, fractals, 3-10, RSI divergence). Add, as definitions written from the public formulas (no
+  copied third-party code), each with golden tests on a fixed candle series (values checked by an independent
+  computation in the test, not by the implementation itself): **ADX with +DI/-DI, Ichimoku, Supertrend, Parabolic SAR,
+  Donchian channel, CCI, Williams %R, OBV, classic pivot points (daily/weekly), anchored VWAP (anchor by click, and from
+  the session open), session high/low/open lines (Asia, Frankfurt, London, New York in the app time zone 78.0 and their
+  own venue zones)**, and a **previous day/week/month high-low** line set. All use the same registry and settings UI as
+  the present ones (inputs, styles, visibility per timeframe), run in replay with no look-ahead (a test per indicator:
+  values at bar N do not change when bars after N are added), and cost no first-load size (lazy as the others).
+  Tests (red first): goldens, no look-ahead, registry and settings round trip. — `feat(ui): main indicators`
+- [ ] **79.2** Polish pass. Start from the open remainders of 75.x (lock/kill menu focus and Escape return, menu clipped
+  under `md`, `Configure news overlay…` from Settings, Lab compare selection persisted, journal prefs debounced) and the
+  owner's list from testing the build (the planner collects it in one message and the step is filled from it
+  before it is started). Every fixed item gets an e2e scenario or a component test that fails before the fix. —
+  `fix(ui): polish pass`
