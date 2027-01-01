@@ -10,7 +10,7 @@ import { useTerminal } from "../terminal/use-terminal.ts";
 import { BottomPanel } from "./trading/BottomPanel.tsx";
 import { OPEN_CHART_SETTINGS } from "./trading/ChartPanel.tsx";
 import { ChartGrid } from "./trading/ChartGrid.tsx";
-import { ChartToolbar, ChartToolbarTools, type ChartToolbarProps } from "./trading/ChartToolbar.tsx";
+import { ChartToolbar, type ChartToolbarProps } from "./trading/ChartToolbar.tsx";
 import { clampPanelSize, PanelResizeHandle } from "./trading/PanelResizeHandle.tsx";
 import { UiBridge } from "../ocd/UiBridge.tsx";
 import { TradingOverlays } from "../components/trading/TradingOverlays.tsx";
@@ -401,11 +401,25 @@ export function TradingPage() {
 
   // ── Horizontal resize: chart vs right panel (75.1) ──
   const viewerId = useAuthStore((s) => s.user?.id);
-  const [orderPanelWidth, setOrderPanelWidth] = useState(() => readOrderPanelWidth(viewerId));
+  const [orderSize, setOrderSize] = useState(() => ({
+    viewer: viewerId,
+    width: readOrderPanelWidth(viewerId),
+  }));
+  const orderPanelWidth =
+    orderSize.viewer === viewerId ? orderSize.width : readOrderPanelWidth(viewerId);
   const maxOrderPanelWidth = orderPanelMaxWidth();
-  useEffect(() => {
-    setOrderPanelWidth(readOrderPanelWidth(viewerId));
-  }, [viewerId]);
+  const setOrderPanelWidth = useCallback(
+    (next: number | ((current: number) => number)) => {
+      setOrderSize((current) => {
+        const base = current.viewer === viewerId ? current.width : readOrderPanelWidth(viewerId);
+        return {
+          viewer: viewerId,
+          width: typeof next === "function" ? next(base) : next,
+        };
+      });
+    },
+    [viewerId],
+  );
   useEffect(() => {
     const onResize = () =>
       setOrderPanelWidth((current) =>
@@ -413,7 +427,7 @@ export function TradingPage() {
       );
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
-  }, []);
+  }, [setOrderPanelWidth]);
   const commitOrderPanelWidth = useCallback(
     (next: number) => {
       const clamped = clampPanelSize(next, MIN_ORDER_PANEL_WIDTH, orderPanelMaxWidth());
@@ -421,7 +435,7 @@ export function TradingPage() {
       const prefs = readTraderPrefs(viewerId);
       writeTraderPrefs({ ...prefs, [ORDER_PANEL_WIDTH_PREF]: String(clamped) }, viewerId);
     },
-    [viewerId],
+    [setOrderPanelWidth, viewerId],
   );
   const resetOrderPanelWidth = useCallback(
     () => commitOrderPanelWidth(orderPanelDefaultWidth()),
@@ -472,6 +486,8 @@ export function TradingPage() {
     stayInDrawingMode: chartPrefs.stayInDrawingMode,
     onToggleStayInDrawingMode: () =>
       updateChartPreferences({ stayInDrawingMode: !chartPrefs.stayInDrawingMode }),
+    zen,
+    onToggleZen: () => setZen((value) => !value),
   };
 
   return (
@@ -507,7 +523,7 @@ export function TradingPage() {
       {/* ── Top Toolbar ──────────────────────────────────── */}
       {!zen && chartPrefs.showHeader && (
         <div className="shrink-0" data-testid="terminal-toolbar">
-          <ChartToolbar {...toolbarProps} tools={<ChartToolbarTools {...toolbarProps} />} />
+          <ChartToolbar {...toolbarProps} />
         </div>
       )}
 

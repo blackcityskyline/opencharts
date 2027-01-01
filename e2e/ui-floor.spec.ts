@@ -30,7 +30,7 @@ function readFloor(): FloorFile {
 
 /** The toolbar's indicator button; the legend has its own "Collapse indicators". */
 const indicatorsButton = (page: Page) =>
-  page.getByTestId("terminal-toolbar").getByRole("button", { name: "Indicators" });
+  page.getByTestId("terminal-toolbar").getByRole("button", { name: "Indicators and templates" });
 
 /** Turn one indicator on through the toolbar menu, reopening it when it closed. */
 async function toggleIndicator(page: Page, label: RegExp): Promise<void> {

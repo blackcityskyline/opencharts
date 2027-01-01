@@ -31,6 +31,8 @@ export interface IndicatorMenuProps {
   placement?: "down" | "up";
   /** Replace the chart's indicators after applying a set. */
   onSetIndicators?: (instances: IndicatorInstance[]) => void;
+  /** Render as a block inside a grouped toolbar dropdown, not as a popover. */
+  inline?: boolean;
 }
 
 export function ParamInput({
@@ -142,18 +144,23 @@ export function IndicatorMenu({
   onOpenSettings,
   placement = "down",
   onSetIndicators,
+  inline = false,
 }: IndicatorMenuProps) {
   const templates = useIndicatorTemplates();
   const [setName, setSetName] = useState("");
   return (
     <div
-      className={cn(
-        "absolute z-50 w-72 overflow-y-auto bg-card border border-border rounded-lg shadow-xl p-2 space-y-0.5",
-        // Upward menus must fit the space above the bottom bar.
-        placement === "up"
-          ? "bottom-full right-0 mb-1 max-h-[60vh]"
-          : "top-full left-0 mt-1 max-h-[70vh]",
-      )}
+      className={
+        inline
+          ? "space-y-0.5 p-1"
+          : cn(
+              "absolute z-50 w-72 overflow-y-auto bg-card border border-border rounded-lg shadow-xl p-2 space-y-0.5",
+              // Upward menus must fit the space above the bottom bar.
+              placement === "up"
+                ? "bottom-full right-0 mb-1 max-h-[60vh]"
+                : "top-full left-0 mt-1 max-h-[70vh]",
+            )
+      }
     >
       <p className="px-2 pb-1 text-[10px] uppercase tracking-wide text-muted-foreground">Add</p>
       {INDICATOR_REGISTRY.map((ind) => {
@@ -161,6 +168,8 @@ export function IndicatorMenu({
         return (
           <button
             key={ind.type}
+            type="button"
+            role="menuitem"
             onClick={() => onToggle(ind.type)}
             className={cn(
               "w-full flex items-center gap-2 px-2 py-1.5 rounded text-sm hover:bg-secondary text-left",

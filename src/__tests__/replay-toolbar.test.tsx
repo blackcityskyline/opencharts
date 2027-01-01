@@ -1,10 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
-import {
-  ChartToolbar,
-  ChartToolbarTools,
-  type ChartToolbarProps,
-} from "../pages/trading/ChartToolbar.tsx";
+import { ChartToolbar, type ChartToolbarProps } from "../pages/trading/ChartToolbar.tsx";
 import { spreadInPips } from "../pages/trading/utils.ts";
 
 function props(patch: Partial<ChartToolbarProps> = {}): ChartToolbarProps {
@@ -36,11 +33,21 @@ function props(patch: Partial<ChartToolbarProps> = {}): ChartToolbarProps {
   };
 }
 
+function renderToolbar(patch: Partial<ChartToolbarProps> = {}) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={client}>
+      <ChartToolbar {...props(patch)} />
+    </QueryClientProvider>,
+  );
+}
+
 describe("replay in the top bar", () => {
   it("is one glyph that toggles the setup panel", () => {
     const onToggleReplaySetup = vi.fn();
-    render(<ChartToolbar {...props({ onToggleReplaySetup })} />);
+    renderToolbar({ onToggleReplaySetup });
 
+    fireEvent.click(screen.getByRole("button", { name: "Alerts and replay" }));
     const glyph = screen.getByRole("button", { name: "Replay" });
     expect(glyph.getAttribute("aria-pressed")).toBe("false");
     fireEvent.click(glyph);
@@ -51,13 +58,15 @@ describe("replay in the top bar", () => {
   });
 
   it("accents the glyph only while replay is active", () => {
-    const { unmount } = render(<ChartToolbar {...props({ isReplaying: false })} />);
+    const { unmount } = renderToolbar({ isReplaying: false });
+    fireEvent.click(screen.getByRole("button", { name: "Alerts and replay" }));
     expect(screen.getByRole("button", { name: "Replay" }).className).toContain(
       "text-muted-foreground",
     );
     unmount();
 
-    render(<ChartToolbar {...props({ isReplaying: true })} />);
+    renderToolbar({ isReplaying: true });
+    fireEvent.click(screen.getByRole("button", { name: "Alerts and replay" }));
     const active = screen.getByRole("button", { name: "Replay" });
     expect(active.className).toContain("text-primary");
     expect(active.className).not.toContain("text-muted-foreground");
@@ -69,7 +78,7 @@ describe("intervals and chart tools", () => {
   it("selecting an interval row switches the chart but does not favourite it", () => {
     localStorage.removeItem("oc_favorite_timeframes");
     const onTimeframeChange = vi.fn();
-    render(<ChartToolbar {...props({ onTimeframeChange })} />);
+    renderToolbar({ onTimeframeChange });
 
     fireEvent.click(screen.getByTitle("Chart interval"));
     fireEvent.click(screen.getByText("3 minutes"));
@@ -81,7 +90,7 @@ describe("intervals and chart tools", () => {
 
   it("the star removes a favourite on the second click, even the active interval", () => {
     localStorage.removeItem("oc_favorite_timeframes");
-    render(<ChartToolbar {...props()} />);
+    renderToolbar();
     fireEvent.click(screen.getByTitle("Chart interval"));
 
     // 15m is the active interval and a default favourite: removing it must work.
@@ -93,40 +102,29 @@ describe("intervals and chart tools", () => {
     expect(JSON.parse(localStorage.getItem("oc_favorite_timeframes")!)).toContain("15m");
   });
 
-  it("renders the moved chart tools in the top bar", () => {
-    render(
-      <ChartToolbar
-        {...props()}
-        tools={<button type="button" aria-label="Chart tools" />}
-      />,
-    );
-    expect(screen.getByRole("button", { name: "Chart tools" })).toBeInTheDocument();
+  it("renders the grouped toolbar actions in the top bar", () => {
+    renderToolbar();
+    for (const name of ["Indicators and templates", "Drawing and layers", "Alerts and replay", "View"]) {
+      expect(screen.getByRole("button", { name })).toBeInTheDocument();
+    }
   });
 });
 
 describe("spread readout", () => {
   it("shows a 1.0 pip spread on a five-digit FX quote", () => {
-    render(
-      <ChartToolbar
-        {...props({
-          tick: { bid: 1.10000, ask: 1.10010, timestamp: 1 },
-          symbolInfo: { tickSize: 0.0001 },
-        })}
-      />,
-    );
+    renderToolbar({
+      tick: { bid: 1.10000, ask: 1.10010, timestamp: 1 },
+      symbolInfo: { tickSize: 0.0001 },
+    });
     expect(screen.getByText(/Sprd:/).textContent).toContain("1.0");
   });
 
   it("formats tiny-quote prices from a scientific-notation tick size", () => {
-    render(
-      <ChartToolbar
-        {...props({
-          selectedSymbol: "PEPE",
-          tick: { bid: 1.2345678e-7, ask: 1.2345688e-7, timestamp: 1 },
-          symbolInfo: { tickSize: 1e-7 },
-        })}
-      />,
-    );
+    renderToolbar({
+      selectedSymbol: "PEPE",
+      tick: { bid: 1.2345678e-7, ask: 1.2345688e-7, timestamp: 1 },
+      symbolInfo: { tickSize: 1e-7 },
+    });
     expect(screen.getAllByText("0.0000001")).toHaveLength(2);
   });
 
@@ -141,7 +139,7 @@ describe("spread readout", () => {
 describe("right-panel buttons", () => {
   it("selects the panel each button names", () => {
     const onRightPanel = vi.fn();
-    render(<ChartToolbarTools {...props({ onRightPanel })} />);
+    renderToolbar({ onRightPanel });
 
     const expected: Array<[string, string]> = [
       ["Order Panel", "order"],
@@ -151,6 +149,7 @@ describe("right-panel buttons", () => {
       ["TradingView Analysis", "tv-analysis"],
     ];
     for (const [title, panel] of expected) {
+      fireEvent.click(screen.getByRole("button", { name: "View" }));
       fireEvent.click(screen.getByTitle(title));
       expect(onRightPanel).toHaveBeenLastCalledWith(panel);
     }
@@ -159,11 +158,8 @@ describe("right-panel buttons", () => {
   it("reveals the side panel when it is hidden", () => {
     const onRightPanel = vi.fn();
     const onToggleRightPanel = vi.fn();
-    render(
-      <ChartToolbarTools
-        {...props({ onRightPanel, onToggleRightPanel, showRightPanel: false })}
-      />,
-    );
+    renderToolbar({ onRightPanel, onToggleRightPanel, showRightPanel: false });
+    fireEvent.click(screen.getByRole("button", { name: "View" }));
     fireEvent.click(screen.getByTitle("Depth of Market"));
     expect(onRightPanel).toHaveBeenCalledWith("dom");
     expect(onToggleRightPanel).toHaveBeenCalledTimes(1);
@@ -171,10 +167,12 @@ describe("right-panel buttons", () => {
 
   it("leaves a visible panel alone and toggles it from its own button", () => {
     const onToggleRightPanel = vi.fn();
-    render(<ChartToolbarTools {...props({ onToggleRightPanel, showRightPanel: true })} />);
+    renderToolbar({ onToggleRightPanel, showRightPanel: true });
+    fireEvent.click(screen.getByRole("button", { name: "View" }));
     fireEvent.click(screen.getByTitle("Watchlist"));
     expect(onToggleRightPanel).not.toHaveBeenCalled();
 
+    fireEvent.click(screen.getByRole("button", { name: "View" }));
     fireEvent.click(screen.getByTitle("Hide side panel"));
     expect(onToggleRightPanel).toHaveBeenCalledTimes(1);
   });

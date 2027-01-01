@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChartToolbar, type ChartToolbarProps } from "@/pages/trading/ChartToolbar";
@@ -140,6 +140,8 @@ function props(patch: Partial<ChartToolbarProps> = {}): ChartToolbarProps {
     onToggleRightPanel: () => undefined,
     replayAccountId: "acc-1",
     onToggleReplaySetup: () => undefined,
+    onSetIndicators: () => undefined,
+    onSetPlugins: () => undefined,
     ...patch,
   };
 }
@@ -183,13 +185,16 @@ describe("top bar dropdown groups (75.3)", () => {
     // Direct row controls keep their own dropdowns.
     const direct = renderToolbar();
     await user.click(screen.getByTitle("Chart interval"));
-    expect(screen.getByText("Add this interval")).toBeTruthy();
+    expect(screen.getByTitle("Add this interval")).toBeTruthy();
     expect(screen.getByLabelText("Custom interval size")).toBeTruthy();
     expect(screen.getByLabelText("Custom interval unit")).toBeTruthy();
     direct.unmount();
 
     const indicators = renderToolbar({ activeIndicators: [indicator] });
     await user.click(screen.getByRole("button", { name: "Indicators and templates" }));
+    await screen.findByTitle("Chart layout templates");
+    await screen.findByTitle("Settings");
+    await screen.findByTitle("Remove");
     for (const label of OLD_CHART_TOOLBAR_ACTIONS.filter((a) => SURFACE[a] === "indicators")) {
       if (label === "Indicators") {
         expect(screen.getByRole("button", { name: "Indicators and templates" })).toBeTruthy();
@@ -224,11 +229,12 @@ describe("top bar dropdown groups (75.3)", () => {
     for (const label of ["Order Panel", "Depth of Market", "Positions", "Watchlist", "News", "TradingView Analysis"]) {
       expect(screen.getByTitle(label)).toBeTruthy();
     }
-    expect(screen.getByRole("button", { name: "Chart snapshot" })).toBeTruthy();
+    const snapshot = await screen.findByRole("button", { name: "Chart snapshot" });
+    expect(snapshot).toBeTruthy();
     expect(screen.getByText("Zen")).toBeTruthy();
     expect(screen.getByText("Fullscreen")).toBeTruthy();
     expect(screen.getByText("Theme")).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "Chart snapshot" }));
+    await user.click(snapshot);
     for (const label of OLD_CHART_TOOLBAR_ACTIONS.filter((a) => SURFACE[a] === "snapshot")) {
       expect(screen.getByText(label)).toBeTruthy();
     }
@@ -249,8 +255,7 @@ describe("top bar dropdown groups (75.3)", () => {
     expect(screen.queryByRole("menu", { name: "Drawing" })).toBeNull();
   });
 
-  it("is keyboard operable: open, move, activate and close", async () => {
-    const user = userEvent.setup();
+  it("is keyboard operable: open, move, activate and close", () => {
     const onDrawingTool = vi.fn();
     renderToolbar({ onDrawingTool });
     const trigger = screen.getByRole("button", { name: "Drawing and layers" });

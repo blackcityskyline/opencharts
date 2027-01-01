@@ -269,7 +269,7 @@ export function ChartTemplatesMenu({
   };
 
   return (
-    <div className="relative hidden md:block">
+    <div className="relative">
       <button
         onClick={() => setOpen((v) => !v)}
         title="Chart layout templates"
