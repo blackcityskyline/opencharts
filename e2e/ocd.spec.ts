@@ -462,6 +462,37 @@ test("a drawing alert fires and arrives on /ws", async ({ page }) => {
   expect(alert?.symbol).toBe("EURUSD");
 });
 
+test("the order panel resizes by drag, remembers the width and resets on double click", async ({
+  page,
+}) => {
+  await login(page);
+  const panel = page.getByTestId("right-panel");
+  const handle = page.getByRole("separator", { name: "Resize order panel" });
+  await expect(handle).toBeVisible();
+  const width = () => panel.evaluate((el) => el.getBoundingClientRect().width);
+  expect(await width()).toBeGreaterThanOrEqual(310);
+
+  const box = await handle.boundingBox();
+  expect(box).not.toBeNull();
+  const startX = box!.x + box!.width / 2;
+  const startY = box!.y + box!.height / 2;
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await page.mouse.move(startX - 60, startY, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(width).toBeGreaterThan(360);
+  const dragged = await width();
+  expect(dragged).toBeLessThanOrEqual(481);
+
+  await page.reload();
+  await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 60_000 });
+  await expect.poll(width).toBeCloseTo(dragged, 0);
+
+  await page.getByRole("separator", { name: "Resize order panel" }).dblclick();
+  await expect.poll(width).toBeGreaterThanOrEqual(310);
+  expect(await width()).toBeLessThan(330);
+});
+
 test("a wrong PIN stays on the chart and the right PIN unlocks trading", async ({ page }) => {
   await login(page);
   await page.evaluate(() =>
