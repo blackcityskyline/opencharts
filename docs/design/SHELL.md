@@ -1,9 +1,14 @@
 # App shell: what it is (spec for section 80)
 
-The owner's reference screenshots (another product's terminal) show **which functions** he wants and the **general feel**,
-nothing more. **We keep our own theme:** the existing dark and light themes, colours, borders, radius, fonts and tokens do
-not change (`check:tokens`); no grey-scale or border style taken from the reference; no pixel sizes copied; no layout,
-icons, wording or branding copied, and nothing from it enters the repo. Sizes follow the existing scale of the app.
+The owner's reference screenshots (another product's terminal) show **which functions** he wants and the **general feel**.
+Two things are to be matched closely, as a look: **corner rounding and outlines**. Controls (buttons, fields, selects, tabs)
+have clearly rounded corners, menus, cards and the launcher have larger rounded corners, chips and tags are pills; outlines are
+thin, low in contrast and present on fields, buttons, chips, menus and cards (a quiet outline, not a heavy frame), with a
+soft filled hover and a tinted active state. **Colours stay ours:** the existing dark and light themes and their colour
+tokens do not change (no grey-scale taken from the reference). The rounding and outline style is applied **once, centrally**,
+through the radius, border and control tokens of the theme (no per-component values), so every screen, dialog and menu
+picks it up; the token check (`check:tokens`) is updated for the new radius and border tokens and nothing else. No pixel
+sizes are copied, no layout, icons, wording or branding, and nothing from the reference (text, code, assets) enters the repo.
 
 ## 1. Principles
 
@@ -65,5 +70,5 @@ A UI step's e2e opens the page at 1360×760 and 1920×1080 and asserts: exactly 
 last focusable control of row 1; there is no Settings gear and no Settings mode; the mode dropdown has exactly three items;
 no visible button label longer than 12 characters; no horizontal page overflow; every icon button has a tooltip and an
 `aria-label`; dropdown items with a hotkey show it; the launcher opens on Ctrl+K and closes on Esc; Alerts are reachable from
-the Sidebar menu and not from Replay; the theme tokens are unchanged (`check:tokens`). The report names the screenshot file
+the Sidebar menu and not from Replay; controls, menus, cards and chips take their radius and outline from the central tokens (a test fails on a component that sets its own radius or border colour inside the shell) and the colour tokens are unchanged (`check:tokens`). The report names the screenshot file
 it saved and the planner looks at it.

@@ -4109,7 +4109,7 @@ page at **1360×760** and at **1920×1080** and asserts: number of top-bar rows,
 no visible button label longer than 12 characters, and takes a screenshot the report names. The full spec is **`docs/design/SHELL.md`** (wireframe, sizes, states, launcher, tabs, bottom panel); steps 80.1-80.5 follow it. The owner's reference screenshots
 (another product's terminal) show the **kind** of design wanted: compact icon rails, a search launcher with category chips
 and a preview column, a layouts dropdown, a bottom panel with tabs and an empty state with one action. It is a reference for
-a similar design language, **not** to be copied: no same layout, no same icons, no same colours or borders (our theme stays), no same wording or branding, no pixel
+a similar design language, **not** to be copied: no same layout, no same icons, no same colours (our colours stay; the corner rounding and thin outline style is the part to match), no same wording or branding, no pixel
 sizes, and nothing from it (text, code, assets) enters the repo. Only the functions it shows are wanted: workspace tabs with
 a workspace dropdown, a panels menu, an account menu, a search launcher. Each step greps current `main` first and does only what is missing. Reviewer
 (read-only, not the author) on 80.1 and 80.5.
@@ -4122,8 +4122,8 @@ a workspace dropdown, a panels menu, an account menu, a search launcher. Each st
   Settings gear and Settings leaves the mode list.** **Row 2:** the mode button (a dropdown with exactly **Trading, Lab,
   Journal**), symbol, timeframe, chart type, icon dropdowns Indicators, Drawing, Replay, Layout and view, and the
   **Sidebar** button, a panels dropdown in sections (Tools, Lists, News, Yours with **Alerts**, Trading) where each item
-  has its icon, name, hotkey and a pin that docks the panel in the right sidebar. **Alerts are not under Replay.** The
-  theme, colours, borders and tokens stay as they are. Narrow windows use an overflow dropdown, never a third row. The four
+  has its icon, name, hotkey and a pin that docks the panel in the right sidebar. **Alerts are not under Replay.** Colours
+  stay ours; the corner rounding and thin outlines of `docs/design/SHELL.md` apply (centrally in 80.4). Narrow windows use an overflow dropdown, never a third row. The four
   long text buttons of 75.3 go; the table test of 75.3 (every old action still reachable) is kept and updated. Tests
   (red first, on the real component, then e2e at 1360×760 and 1920×1080): two rows, no overflow, no label over 12
   characters, the account menu is the last control of row 1 and each of its items opens its hub section or action, no
@@ -4142,11 +4142,16 @@ a workspace dropdown, a panels menu, an account menu, a search launcher. Each st
   Terminal's, Lab tabs are the Lab's, 77.3). Grep first: reuse the present layouts store. Tests (red first): create,
   rename, close, reorder, restore after reload, Terminal and Lab tab sets are separate. —
   `feat(ui): workspace tabs in the top bar`
-- [ ] **80.4** Design language pass on the shell: one icon set and size scale, one height scale for bars and buttons, one
-  spacing scale, consistent hover, focus and active states, the bottom panel tabs and empty states (an empty Positions or Lab
-  list shows one sentence and one primary action, for example "Create lab account"), tooltips with hotkeys. All from the
-  existing tokens; no new colours (`check:tokens`). Tests: the token check, a component test per empty state, and the
-  e2e measurements of 80.1. — `refactor(ui): compact shell design language`
+- [ ] **80.4** Corner rounding, outlines and one design language for the whole app. Central tokens first: a radius scale
+  (controls, panels and menus, pills), a border width and an outline colour per theme (low contrast, derived from the
+  existing colour tokens), control height/spacing scales, and the hover, active, focus and disabled states; then **every**
+  screen, dialog, menu, form field, button, tab, chip, table and card takes them through those tokens (the chart canvas
+  keeps its own rendering). Remove per-component radius and border overrides the step makes redundant. One icon set and
+  size scale; the bottom panel tabs and empty states (one sentence, one primary action, for example "Create lab
+  account"). Colours do not change. Tests: `check:tokens` extended (no component inside `src` sets its own radius or border
+  colour outside an allow-list that only goes down), a component test per empty state, e2e screenshots at 1360×760 and
+  1920×1080 of the shell, Settings hub, Lab and a dialog, named in the report. —
+  `refactor(ui): rounded controls and quiet outlines from central tokens`
 - [ ] **80.5** Lab first run works. An empty Lab has a visible primary action **New lab account** (name, starting balance,
   currency, tags, optional description and goal; defaults filled so one click works), the chart opens on a default symbol
   from the user's connected sources (never an arbitrary instrument like 0001.HK: prefer EURUSD, then the first forex or
