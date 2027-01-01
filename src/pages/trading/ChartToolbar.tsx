@@ -571,7 +571,7 @@ export function ChartToolbar({
       )}
       <div className="ml-auto flex shrink-0 items-center gap-1">
         <Suspense fallback={null}>
-          <TradingLockControl baseUrl="" variant="topbar" />
+          <TradingLockControl variant="topbar" />
         </Suspense>
       </div>
     </ScrollHint>

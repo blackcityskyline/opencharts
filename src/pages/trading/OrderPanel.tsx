@@ -374,7 +374,7 @@ function GenericOrderPanel({
       <div className="flex flex-col h-full" data-testid="order-form">
         <div className="flex items-center justify-between px-3 py-2 border-b border-border/60 bg-card">
           <div className="flex items-center gap-1.5">
-            <TradingLockControl baseUrl="" variant="panel" />
+            <TradingLockControl variant="panel" />
             <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
               New Order
             </h3>
@@ -404,7 +404,7 @@ function GenericOrderPanel({
     <div className="flex flex-col h-full" data-testid="order-form">
       <div className="flex items-center justify-between px-3 py-2 border-b border-border/60 bg-card">
         <div className="flex items-center gap-1.5">
-          <TradingLockControl baseUrl="" variant="panel" />
+          <TradingLockControl variant="panel" />
           <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
             New Order
           </h3>

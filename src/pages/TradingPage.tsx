@@ -578,7 +578,7 @@ export function TradingPage() {
           <div className="flex items-center justify-between gap-2 border-b border-border/40 bg-card px-2 py-1 text-xs">
             {modeSwitcher}
             <Suspense fallback={null}>
-              <TradingLockControl baseUrl="" variant="topbar" />
+              <TradingLockControl variant="topbar" />
             </Suspense>
           </div>
         </div>

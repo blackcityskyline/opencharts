@@ -16,6 +16,25 @@ export function TradingLockControl({
   variant,
   onOpenSettings,
 }: {
+  baseUrl?: string;
+  variant: TradingLockVariant;
+  onOpenSettings?: () => void;
+}) {
+  if (import.meta.env.VITE_OCD !== "1") return null;
+  return (
+    <LockControl
+      baseUrl={baseUrl ?? import.meta.env.VITE_OCD_URL?.trim() ?? ""}
+      variant={variant}
+      onOpenSettings={onOpenSettings}
+    />
+  );
+}
+
+function LockControl({
+  baseUrl,
+  variant,
+  onOpenSettings,
+}: {
   baseUrl: string;
   variant: TradingLockVariant;
   onOpenSettings?: () => void;
@@ -30,7 +49,7 @@ export function TradingLockControl({
     try {
       setState(await tradingApi.state(baseUrl));
     } catch {
-      setState(null);
+      // Keep the last known state through a transient failure.
     }
   }, [baseUrl]);
 
