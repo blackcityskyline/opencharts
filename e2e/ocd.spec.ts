@@ -512,7 +512,8 @@ test("a wrong PIN stays on the chart and the right PIN unlocks trading", async (
     await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 60_000 });
   }
 
-  const locked = page.getByRole("button", { name: "Trading locked" });
+  const orderForm = page.getByTestId("order-form");
+  const locked = orderForm.getByRole("button", { name: "Trading locked" });
   await expect(locked).toBeVisible({ timeout: 30_000 });
   await locked.click();
   const dialog = page.getByRole("dialog").last();
@@ -526,5 +527,22 @@ test("a wrong PIN stays on the chart and the right PIN unlocks trading", async (
 
   await dialog.getByLabel("PIN").fill("123456");
   await dialog.getByRole("button", { name: "Unlock" }).click();
-  await expect(page.getByRole("button", { name: "Trading unlocked" })).toBeVisible();
+  await expect(orderForm.getByRole("button", { name: "Trading unlocked" })).toBeVisible();
+});
+
+test("the kill switch shows a red glyph in the top bar", async ({ page }) => {
+  await login(page);
+  const orderForm = page.getByTestId("order-form");
+  await expect(orderForm.getByRole("button", { name: "Trading unlocked" })).toBeVisible({
+    timeout: 30_000,
+  });
+  await orderForm.getByRole("button", { name: "Trading unlocked" }).click();
+  await page.getByRole("menuitem", { name: "Kill switch" }).click();
+  await expect(orderForm.getByRole("button", { name: "Kill switch on" })).toBeVisible({
+    timeout: 30_000,
+  });
+  const toolbar = page.getByTestId("terminal-toolbar");
+  await expect(toolbar.getByRole("button", { name: "Kill switch on" })).toBeVisible();
+  await expect(toolbar).not.toContainText("Trading unlocked");
+  await expect(toolbar).not.toContainText("Trading locked");
 });
