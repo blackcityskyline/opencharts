@@ -806,6 +806,93 @@ test("a lab account screen keeps notes, tags and opens a trade on the chart", as
   await expect(page.getByRole("table", { name: "Lab history" }).getByText("BTCUSD")).toBeVisible();
 });
 
+test("the lab position tool opens a paper trade and stays off a broker account", async ({ page }) => {
+  await login(page);
+  const labLabel = `E2E pos lab ${RUN}`;
+  const lab = await postJson(page, "/api/accounts", {
+    label: labLabel,
+    platform: "paper",
+    mode: "demo",
+    startingBalance: 10_000,
+    currency: "USD",
+    accounting: "netting",
+  });
+  expect(lab.status, lab.text).toBe(200);
+  const labId = (JSON.parse(lab.text) as { id: string }).id;
+  const broker = await postJson(page, "/api/accounts", {
+    label: `E2E pos broker ${RUN}`,
+    platform: "fixture",
+    mode: "demo",
+    tradingEnabled: true,
+    credential: "e2e-fixture",
+  });
+  expect(broker.status, broker.text).toBe(200);
+  const brokerId = (JSON.parse(broker.text) as { id: string }).id;
+
+  const drawing = JSON.stringify([
+    {
+      id: "e2e-lab-position",
+      type: "position",
+      side: "long",
+      color: "#089981",
+      price: 48_000,
+      stopPrice: 47_000,
+      targetPrice: 52_000,
+      riskPct: 1,
+    },
+  ]);
+  const put = await page.evaluate(async (value) => {
+    const response = await fetch("/api/kv/oc_drawings_BTCUSD", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ value }),
+      credentials: "same-origin",
+    });
+    return { status: response.status, text: await response.text() };
+  }, drawing);
+  expect(put.status, put.text).toBe(200);
+  await page.reload();
+  await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 60_000 });
+
+  const modes = page.getByTestId("terminal-toolbar");
+  await modes.getByRole("button", { name: "Lab", exact: true }).click();
+  await expect(page).toHaveURL(/#lab$/);
+  const selector = page.getByLabel("Lab account selector");
+  await selector.selectOption(labId);
+  await expect(page.getByRole("form", { name: "Lab order ticket" })).toBeVisible({ timeout: 30_000 });
+
+  // Use as trade arms a working limit at the tool's entry.
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new CustomEvent("oc-lab-position-action", {
+        detail: { drawingId: "e2e-lab-position", mode: "arm" },
+      }),
+    );
+  });
+  const orders = page.getByRole("table", { name: "Orders" });
+  await expect(orders.getByText("BTCUSD")).toBeVisible({ timeout: 30_000 });
+  await expect(orders.getByText("limit")).toBeVisible();
+
+  // Fill now sends a market order into the lab account and opens a position.
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new CustomEvent("oc-lab-position-action", {
+        detail: { drawingId: "e2e-lab-position", mode: "fillNow" },
+      }),
+    );
+  });
+  const positions = page.getByRole("table", { name: "Open positions" });
+  await expect(positions.getByText("BTCUSD")).toBeVisible({ timeout: 30_000 });
+
+  const brokerTrades = await page.evaluate(async (account) => {
+    const response = await fetch(`/api/journal/trades?accounts=${account}`, {
+      credentials: "same-origin",
+    });
+    return (await response.json()) as { total: number };
+  }, brokerId);
+  expect(brokerTrades.total).toBe(0);
+});
+
 test("the kill switch shows a red glyph in the top bar", async ({ page }) => {
   await login(page);
   await unlockTrading(page);

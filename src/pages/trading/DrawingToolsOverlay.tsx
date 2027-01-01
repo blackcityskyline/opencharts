@@ -10,6 +10,7 @@ import {
   type LucideIcon,
   Settings2,
   Trash2,
+  TrendingUp,
   X,
 } from "lucide-react";
 import { useState } from "react";
@@ -33,6 +34,7 @@ import {
   saveTemplate,
   setTypeDefault,
 } from "./drawingStyles.ts";
+import { labPositionStateLabel } from "../../lib/lab-position-trade.ts";
 
 // ── Floating toolbar (TradingView-style) shown while a drawing is selected ──
 
@@ -42,6 +44,9 @@ export interface DrawingToolbarProps {
   onClone: () => void;
   onRemove: () => void;
   onOpenSettings: () => void;
+  /** 78.4: lab position tool actions, absent outside the Lab. */
+  onUseAsTrade?: () => void;
+  onFillNow?: () => void;
 }
 
 const ALERTABLE = new Set(["horizontal", "trendline", "channel", "rectangle"]);
@@ -166,10 +171,39 @@ export function DrawingFloatingToolbar({
   onClone,
   onRemove,
   onOpenSettings,
+  onUseAsTrade,
+  onFillNow,
 }: DrawingToolbarProps) {
   const patch = (p: Partial<DrawingLine>) => onUpdate({ ...drawing, ...p });
   return (
     <div className="absolute top-2 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 px-2 py-1 rounded-lg bg-card border border-border shadow-xl">
+      {drawing.type === "position" && onUseAsTrade && (
+        <div
+          className="flex items-center gap-1 pr-1 border-r border-border"
+          data-trade-state={drawing.tradeState ?? "drawn"}
+          title={drawing.tradeError ?? undefined}
+        >
+          <span className="text-[10px] text-muted-foreground">
+            {labPositionStateLabel(drawing)}
+          </span>
+          <button
+            type="button"
+            onClick={onUseAsTrade}
+            className="rounded border border-border px-1.5 py-0.5 text-[10px] text-foreground hover:bg-secondary"
+          >
+            Use as trade
+          </button>
+          {onFillNow && (
+            <button
+              type="button"
+              onClick={onFillNow}
+              className="rounded border border-border px-1.5 py-0.5 text-[10px] text-foreground hover:bg-secondary"
+            >
+              Fill now
+            </button>
+          )}
+        </div>
+      )}
       <ColorSwatches current={drawing.color} onPick={(color) => patch({ color })} />
       <Divider />
       <WidthButtons current={drawing.width ?? 2} onPick={(width) => patch({ width })} />
@@ -886,6 +920,8 @@ export interface DrawingContextMenuProps {
   onToggleLock: () => void;
   onToggleAlert: () => void;
   onRemove: () => void;
+  onUseAsTrade?: () => void;
+  onFillNow?: () => void;
 }
 
 function MenuItem({
@@ -925,6 +961,8 @@ export function DrawingContextMenu({
   onToggleLock,
   onToggleAlert,
   onRemove,
+  onUseAsTrade,
+  onFillNow,
 }: DrawingContextMenuProps) {
   const canAlert = ALERTABLE.has(drawing.type);
   const act = (fn: () => void) => () => {
@@ -943,6 +981,12 @@ export function DrawingContextMenu({
         className="fixed z-40 w-44 rounded-md bg-card border border-border shadow-2xl py-1"
         style={{ left: x, top: y }}
       >
+        {drawing.type === "position" && onUseAsTrade && (
+          <MenuItem icon={TrendingUp} label="Use as trade" onClick={act(onUseAsTrade)} />
+        )}
+        {drawing.type === "position" && onFillNow && (
+          <MenuItem icon={TrendingUp} label="Fill now" onClick={act(onFillNow)} />
+        )}
         <MenuItem icon={Settings2} label="Settings" onClick={act(onSettings)} />
         <MenuItem icon={Copy} label="Duplicate" onClick={act(onDuplicate)} />
         <MenuItem

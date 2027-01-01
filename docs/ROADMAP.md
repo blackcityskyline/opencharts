@@ -4072,7 +4072,7 @@ accounts (section 77). Reviewer (read-only, not the author) on 78.2. e2e scenari
   notes and tags persist; a click on a trade jumps the cursor and draws the position tool with the ledger's levels
   (long and short, with and without SL/TP); a discarded session's trades are gone. — `feat(ui): lab account screen and
   trade to chart`
-- [ ] **78.4** The long/short position tool opens **paper** trades. In the Lab, a position tool stretched on the chart
+- [x] **78.4** The long/short position tool opens **paper** trades. In the Lab, a position tool stretched on the chart
   (entry, stop, take-profit; risk and lot shown by the existing magic-entry maths, `docs/TRADE_TOOL.md`) has a small
   menu on click: **Use as trade**. It then arms: the order fills at the entry line when the price (replay cursor or
   live) crosses it, as a pending order of the right type (limit or stop by the entry's place against the market) into

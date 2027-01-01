@@ -25,6 +25,7 @@ import { registerCommand, unregisterCommand } from "../lib/commands.ts";
 import { settingsSync, SETTINGS_BOOTSTRAP } from "../lib/settings-sync.ts";
 import { ListTree, X } from "lucide-react";
 import { ModeSwitcher, useWorkspaceMode, type WorkspaceMode } from "./trading/WorkspaceMode.tsx";
+import { LabPositionTradeController } from "./trading/LabPositionTradeController.tsx";
 
 /**
  * The default terminal layout.
@@ -364,6 +365,12 @@ export function TradingPage() {
   /** 61.2 `ui.zen`: hide every panel without touching the saved layout. */
   const [zen, setZen] = useState(() => readPanelsCache().zen ?? false);
   const { mode, setMode } = useWorkspaceMode();
+  const [labAccountId, setLabAccountId] = useState<string | null>(
+    () => readTraderPrefs(viewerId).workspace_lab_account || null,
+  );
+  const marketPrice =
+    replayCandles?.at(-1)?.close ??
+    (tick ? (tick.bid + tick.ask) / 2 : (candles?.at(-1)?.close ?? null));
   const previousModeRef = useRef<WorkspaceMode>(
     (() => {
       const saved = readTraderPrefs(viewerId).workspace_mode;
@@ -620,6 +627,7 @@ export function TradingPage() {
                     onTogglePlugin={handleTogglePlugin}
                     accountEquity={account?.equity ?? account?.balance ?? 0}
                     accountId={activeAccountId}
+                    labAccountId={labAccountId}
                     onQuickOrder={handleQuickOrder}
                     onClearDrawings={clearDrawings}
                     onClearIndicators={handleClearIndicators}
@@ -635,9 +643,21 @@ export function TradingPage() {
                 </div>
                 <div className="min-h-0 w-[520px] max-w-[55%] shrink-0 overflow-hidden border-l border-border/40">
                   <Suspense fallback={<PanelSkeleton />}>
-                    <LabPanel key={viewerId ?? "anon"} symbol={selectedSymbol} />
+                    <LabPanel
+                      key={viewerId ?? "anon"}
+                      symbol={selectedSymbol}
+                      onSelectedChange={setLabAccountId}
+                    />
                   </Suspense>
                 </div>
+                <LabPositionTradeController
+                  accountId={labAccountId}
+                  symbol={selectedSymbol}
+                  marketPrice={marketPrice}
+                  symbolInfo={symbolInfo}
+                  drawings={drawings}
+                  onUpdateDrawing={updateDrawing}
+                />
               </div>
             ) : (
               <p role="status" className="p-3 text-xs text-muted-foreground">

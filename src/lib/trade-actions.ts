@@ -13,6 +13,7 @@ import { useTradingStore } from "../services/store.tsx";
 import { useReplayPaperStore } from "../pages/trading/replay-paper.ts";
 import { closePosition, setProtection, type FetchLike } from "./position-actions.ts";
 import { tradingStore } from "./trading-store.ts";
+import { getLabTradeTarget } from "./lab-trading-store.ts";
 import { getTradeConfig, getTradeState } from "./trade-session.ts";
 import {
   sendLegs,
@@ -66,6 +67,18 @@ export function getPendingSend(): PendingSend | null {
 }
 
 function targets(): TargetAccount[] {
+  // 78.4: inside the Lab the magic entry always targets the lab account.
+  const lab = getLabTradeTarget();
+  if (lab) {
+    return [
+      {
+        id: lab.id,
+        label: lab.label,
+        balance: lab.balance,
+        equity: lab.equity,
+      },
+    ];
+  }
   const state = tradingStore.getState();
   return state.selected.map((id) => {
     const account = state.accounts.find((row) => row.id === id);
@@ -209,6 +222,21 @@ export async function confirmSend(): Promise<void> {
   pending = null;
   notify();
   if (!send) return;
+  const lab = getLabTradeTarget();
+  if (lab) {
+    const results = await sendLegs(
+      "",
+      clientId(),
+      send.symbol,
+      send.intent,
+      send.legs,
+      fetch,
+      send.plan,
+      send.sendId,
+    );
+    report(results, send.symbol, send.intent);
+    return;
+  }
   if (useTradingStore.getState().isReplaying) {
     const price = getTradeConfig()?.lastPrice;
     const timeMs = useTradingStore.getState().replayCursorTimestamp ?? Date.now();

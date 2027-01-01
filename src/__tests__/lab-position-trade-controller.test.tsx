@@ -1,12 +1,11 @@
 import { act, render, waitFor } from "@testing-library/react";
 import { useState, type Dispatch, type SetStateAction } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DrawingLine } from "@/pages/trading/constants";
 import {
   LabPositionTradeController,
 } from "@/pages/trading/LabPositionTradeController";
 import {
-  LAB_POSITION_ACTION_EVENT,
   LAB_POSITION_REFRESH_EVENT,
   activateLabPosition,
 } from "@/lib/lab-position-trade";
@@ -49,6 +48,15 @@ interface Server {
   trades: Array<Record<string, unknown>>;
   calls: Array<{ method: string; path: string; body?: string; account?: string }>;
 }
+
+beforeEach(() => {
+  vi.stubEnv("VITE_OCD", "1");
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
 
 function install(server: Server) {
   vi.stubGlobal(
@@ -300,6 +308,10 @@ describe("the lab position tool controller (78.4)", () => {
     const body = JSON.parse(post?.body ?? "{}") as Record<string, unknown>;
     expect(body.kind).toBe("market");
     expect(body).not.toHaveProperty("price");
-    expect(server.calls.every((call) => call.account === "a1")).toBe(true);
+    expect(
+      server.calls
+        .filter((call) => call.method !== "GET")
+        .every((call) => call.account === "a1"),
+    ).toBe(true);
   });
 });

@@ -115,6 +115,7 @@ import {
   labTradeDrawing,
   type LabTradeFocus,
 } from "./lab-trade-chart.ts";
+import { activateLabPosition } from "../../lib/lab-position-trade.ts";
 import { DrawingsPrimitive } from "../../lib/chart-plugins/drawing-tools/drawings-primitive.ts";
 import { barCenterX, barTimeToSec, randomBarTime } from "./replay-start.ts";
 import { followRange, followScrollNeeded } from "./replay-follow.ts";
@@ -364,6 +365,8 @@ export interface ChartPanelProps {
   onTogglePlugin?: (id: string) => void;
   /** Account equity — feeds the position tool's $-risk / size readout. */
   accountEquity?: number;
+  /** 78.4: the selected lab account when this chart is in the Lab workspace. */
+  labAccountId?: string | null;
   /** Active account — enables the challenge-aware level overlay. */
   accountId?: string | null;
   /** Context-menu quick order at the clicked price (opens the confirm dialog). */
@@ -1197,6 +1200,8 @@ function DrawingOverlays({
   onRemove,
   onOpenSettings,
   onCloseSettings,
+  onUseAsTrade,
+  onFillNow,
 }: {
   drawing: DrawingLine | null;
   showSettings: boolean;
@@ -1207,6 +1212,8 @@ function DrawingOverlays({
   onRemove: () => void;
   onOpenSettings: () => void;
   onCloseSettings: () => void;
+  onUseAsTrade?: () => void;
+  onFillNow?: () => void;
 }) {
   if (!drawing) return null;
   if (showSettings) {
@@ -1228,6 +1235,8 @@ function DrawingOverlays({
       onClone={onClone}
       onRemove={onRemove}
       onOpenSettings={onOpenSettings}
+      onUseAsTrade={onUseAsTrade}
+      onFillNow={onFillNow}
     />
   );
 }
@@ -1331,6 +1340,7 @@ export function ChartPanel({
   activePlugins = [],
   onTogglePlugin,
   accountEquity = 0,
+  labAccountId,
   accountId,
   onQuickOrder,
   onClearDrawings,
@@ -2891,6 +2901,7 @@ export function ChartPanel({
             symbol={selectedSymbol}
             lastPrice={tick ? (tick.bid + tick.ask) / 2 : (candles.at(-1)?.close ?? null)}
             symbolInfo={symbolInfo}
+            labAccountId={labAccountId}
           />
         </Suspense>
       )}
@@ -2961,6 +2972,16 @@ export function ChartPanel({
         onRemove={() => selectedDrawing && requestRemoveDrawing(selectedDrawing.id)}
         onOpenSettings={() => setShowDrawingSettings(true)}
         onCloseSettings={() => setShowDrawingSettings(false)}
+        onUseAsTrade={
+          labAccountId && selectedDrawing?.type === "position"
+            ? () => activateLabPosition(selectedDrawing.id, "arm")
+            : undefined
+        }
+        onFillNow={
+          labAccountId && selectedDrawing?.type === "position"
+            ? () => activateLabPosition(selectedDrawing.id, "fillNow")
+            : undefined
+        }
       />
 
       {pendingAlertDelete && pendingAlertDelete.armed[0] && (
@@ -2988,6 +3009,16 @@ export function ChartPanel({
             onUpdateDrawing?.({ ...selectedDrawing, alertEnabled: !selectedDrawing.alertEnabled })
           }
           onRemove={() => selectedDrawing && requestRemoveDrawing(selectedDrawing.id)}
+          onUseAsTrade={
+            labAccountId && selectedDrawing.type === "position"
+              ? () => activateLabPosition(selectedDrawing.id, "arm")
+              : undefined
+          }
+          onFillNow={
+            labAccountId && selectedDrawing.type === "position"
+              ? () => activateLabPosition(selectedDrawing.id, "fillNow")
+              : undefined
+          }
         />
       )}
 

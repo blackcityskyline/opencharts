@@ -31,6 +31,7 @@ import { useAuthStore, useTradingStore } from "../../services/store.tsx";
 import { readTraderPrefs, writeTraderPrefs } from "../../hooks/useTraderPreferences.ts";
 import { uid } from "../../lib/uid.ts";
 import { focusLabTrade } from "./lab-trade-chart.ts";
+import { LAB_POSITION_REFRESH_EVENT } from "../../lib/lab-position-trade.ts";
 
 const LAB_VIEW_PREF = "workspace_lab_account";
 
@@ -67,9 +68,11 @@ type GroupKey = (typeof GROUPS)[number];
 export function LabPanel({
   baseUrl = ocdBaseUrl(),
   symbol,
+  onSelectedChange,
 }: {
   baseUrl?: string;
   symbol?: string;
+  onSelectedChange?: (id: string | null) => void;
 }) {
   const userId = useAuthStore((s) => s.user?.id);
   const storeSymbol = useTradingStore((s) => s.selectedSymbol);
@@ -86,6 +89,9 @@ export function LabPanel({
       writeTraderPrefs({ ...prefs, [LAB_VIEW_PREF]: selected }, userId);
     }
   }, [selected, userId]);
+  useEffect(() => {
+    onSelectedChange?.(selected);
+  }, [selected, onSelectedChange]);
   const [detail, setDetail] = useState<LabDetail | null>(null);
   const [stats, setStats] = useState<JournalStats | null>(null);
   const [groups, setGroups] = useState<Record<GroupKey, GroupRow[]>>({
@@ -337,10 +343,13 @@ export function LabPanel({
     };
     load();
     const onChanged = () => load();
+    const onPosition = () => setTick((value) => value + 1);
     window.addEventListener("oc-replay-sessions-changed", onChanged);
+    window.addEventListener(LAB_POSITION_REFRESH_EVENT, onPosition);
     return () => {
       cancelled = true;
       window.removeEventListener("oc-replay-sessions-changed", onChanged);
+      window.removeEventListener(LAB_POSITION_REFRESH_EVENT, onPosition);
     };
   }, [selected, baseUrl, tick]);
 

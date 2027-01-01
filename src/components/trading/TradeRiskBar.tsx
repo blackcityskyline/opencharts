@@ -1,7 +1,10 @@
 /** The risk bar of the terminal, over the chart (docs/ROADMAP.md → 44.5). */
 
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { tradingStore } from "../../lib/trading-store.ts";
+import { labTradingStore, setLabTradeTarget } from "../../lib/lab-trading-store.ts";
+import { labApi } from "../../ocd/lab.ts";
+import { onOcdTrade } from "../../ocd/sync.ts";
 import type { Symbol } from "../../services/schemas.ts";
 import { RiskBar } from "./RiskBar.tsx";
 import { SendTradePrompt } from "./SendTradePrompt.tsx";
@@ -10,13 +13,53 @@ export interface TradeRiskBarProps {
   symbol: string;
   lastPrice: number | null;
   symbolInfo?: Symbol;
+  /** 78.4: when set, the magic entry trades this lab account, never a broker. */
+  labAccountId?: string | null;
 }
 
-export function TradeRiskBar({ symbol, lastPrice, symbolInfo }: TradeRiskBarProps) {
+export function TradeRiskBar({
+  symbol,
+  lastPrice,
+  symbolInfo,
+  labAccountId,
+}: TradeRiskBarProps) {
+  const [labRefresh, setLabRefresh] = useState(0);
   useEffect(() => {
+    if (labAccountId) return;
     void tradingStore.start();
     return () => tradingStore.stop();
-  }, []);
+  }, [labAccountId]);
+
+  useEffect(() => {
+    if (!labAccountId) return;
+    let cancelled = false;
+    const load = () => {
+      void labApi
+        .get(labAccountId)
+        .then((detail) => {
+          if (cancelled) return;
+          setLabTradeTarget({
+            id: detail.account.id,
+            label: detail.account.label,
+            balance: detail.balance,
+            equity: detail.equity,
+          });
+          setLabRefresh((value) => value + 1);
+        })
+        .catch(() => undefined);
+    };
+    load();
+    const timer = window.setInterval(load, 2_000);
+    const offTrade = onOcdTrade((trade) => {
+      if (trade.account === labAccountId) load();
+    });
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      offTrade();
+      setLabTradeTarget(null);
+    };
+  }, [labAccountId]);
 
   const spec = useMemo(
     () =>
@@ -35,8 +78,14 @@ export function TradeRiskBar({ symbol, lastPrice, symbolInfo }: TradeRiskBarProp
   );
 
   return (
-    <div className="absolute left-2 top-9 z-30">
-      <RiskBar store={tradingStore} symbol={symbol} lastPrice={lastPrice} spec={spec} />
+    <div className="absolute left-2 top-9 z-30" data-lab-risk-refresh={labRefresh}>
+      <RiskBar
+        store={labAccountId ? labTradingStore : tradingStore}
+        symbol={symbol}
+        lastPrice={lastPrice}
+        spec={spec}
+        accountCurrency="USD"
+      />
       <SendTradePrompt />
     </div>
   );

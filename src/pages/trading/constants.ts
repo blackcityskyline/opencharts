@@ -536,6 +536,14 @@ export interface DrawingLine {
   rewardMoney?: number;
   /** A closed trade's exit price, marked on the captured image. */
   exitPrice?: number;
+  // ── Lab position-tool trade state (78.4) ──
+  tradeState?: "drawn" | "armed" | "filled" | "closed";
+  tradeOrderId?: string;
+  tradePositionId?: string;
+  tradeAccountId?: string;
+  tradeResultR?: number;
+  tradePlacedAt?: number;
+  tradeError?: string;
   // ── Price alerts on lines ──
   /** When set, the platform alerts when price crosses this line. */
   alertEnabled?: boolean;
