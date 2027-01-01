@@ -4041,8 +4041,40 @@ accounts (section 77). Reviewer (read-only, not the author) on 78.2. e2e scenari
   ledger with replay time; SL and TP trigger as bars reveal; the trades survive a reload and the end of the session;
   discard removes them; the Terminal history does not show them (77). — `feat(ui): replay paper trades are recorded
   in a lab account`
-- [ ] **78.3** A lab account's history screen. In the Lab: the account's trades with entry/exit time (replay time),
-  price, result in R and money, the session they came from, a note field and tags per trade, a chart jump to the trade's
-  moment, and a simple equity line. No heavy statistics (owner: later). The same trades are readable through the
-  journal API with the `paper` source. Tests (red first): list, note and tag persist, "open on chart" jumps the replay
-  to the trade's time, equity matches the ledger. — `feat(ui): lab account trade history`
+- [ ] **78.3** A lab account's screen. Lab accounts already carry name, description, goal, tags, starting balance,
+  currency and the dashboard of 52.4; grep first and add only what is missing: an editable **notes** field and a
+  dated notes list per account, tags editable after creation, and the account's headline numbers in one row: P&L, trades,
+  win rate, average R, expectancy, profit factor, max drawdown (from the engine of 48.2, no new statistics). The
+  account's trades list shows entry and exit time (replay time), price, result in R and money, the session they came
+  from, a note and tags per trade. **A click on a trade opens it on the chart**: the chart jumps to the trade's moment
+  (replay cursor to the entry bar) and draws the position tool (long or short) with entry, stop and take-profit at the
+  trade's real levels from the ledger, exit marked; a trade without SL or TP draws only what it had. The same trades are
+  readable through the journal API with the `paper` source. Tests (red first): headline numbers equal the ledger;
+  notes and tags persist; a click on a trade jumps the cursor and draws the position tool with the ledger's levels
+  (long and short, with and without SL/TP); a discarded session's trades are gone. — `feat(ui): lab account screen and
+  trade to chart`
+- [ ] **78.4** The long/short position tool opens **paper** trades. In the Lab, a position tool stretched on the chart
+  (entry, stop, take-profit; risk and lot shown by the existing magic-entry maths, `docs/TRADE_TOOL.md`) has a small
+  menu on click: **Use as trade**. It then arms: the order fills at the entry line when the price (replay cursor or
+  live) crosses it, as a pending order of the right type (limit or stop by the entry's place against the market) into
+  the selected lab account with the tool's stop and take-profit; "Fill now" fills at market. The lot is calculated
+  from the chosen risk in % or money and the stop distance. The tool shows its state (drawn, armed, filled, closed with
+  result in R), the lines stay draggable while armed (pending order modified) and after the fill (levels only). Only
+  lab accounts, the Terminal and broker accounts are untouched until a later step. Magic entry (`docs/TRADE_TOOL.md`:
+  risk in % or $, the stop line, then the take line, lot calculated, several parts, partial close, lines as the
+  management surface) works against the lab account in the Lab with the same flow; update `docs/TRADE_TOOL.md` with a
+  "Lab" section that says which parts work where (documented, as the owner asked). Tests (red first): armed tool fills
+  only when the price crosses entry (both directions, limit and stop), lot from risk equals the formula, moved lines
+  modify the pending order, a filled tool closes at SL and TP with the result in R, nothing reaches a broker account.
+  Reviewer (read-only, not the author). — `feat(ui): position tool opens lab paper trades`
+- [ ] **78.5** Session jump for replay: a small module (built as the first user of the plugin surface if that is
+  cheap, otherwise built-in with the same settings shape). Presets of session opens — **Frankfurt, London, New York,
+  NYSE open** — defined in a time zone with daylight saving (London 08:00 Europe/London, Frankfurt 08:00
+  Europe/Berlin, New York 08:00 America/New_York, NYSE open 09:30 America/New_York) and **custom** (name, time, time
+  zone, weekdays). The owner picks one marker; two buttons, **Previous session** and **Next session**, move the replay
+  cursor exactly to that time on the previous or next trading day (skipping weekends and closed days, and saying
+  when the provider has no data for that day), one click per open, forward and back, with hotkeys. The marker and the
+  custom list are stored per viewer in settings. Tests (red first): each preset lands on the right bar in summer and
+  winter time (a table over DST changes), weekends are skipped, previous after next returns to the same bar, a custom
+  time works, a day without data is named. Reuse `src/lib/sessions.ts` and the replay seek; do not add a second seek
+  path. — `feat(ui): jump replay between session opens`
