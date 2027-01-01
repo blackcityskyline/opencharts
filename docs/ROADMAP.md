@@ -4105,48 +4105,59 @@ not a mode, the mode buttons sit in the row, Alerts are grouped under Replay, th
 **Rule for every UI step from now on (goes into `docs/PIPELINE.md`):** save space first. Icon buttons with a tooltip and an
 `aria-label` by default; visible text only for the symbol, the timeframe, the mode name and a few primary actions, at most 12
 characters; no row of text buttons; groups live in dropdowns that show the hotkey beside every item. A UI step's e2e opens the
-page at **1360×760** and at **1920×1080** and asserts numbers: number of top-bar rows, height of each, no horizontal overflow,
-no visible button label longer than 12 characters, and takes a screenshot the report names. The owner's reference screenshots
+page at **1360×760** and at **1920×1080** and asserts: number of top-bar rows, no horizontal overflow,
+no visible button label longer than 12 characters, and takes a screenshot the report names. The full spec is **`docs/design/SHELL.md`** (wireframe, sizes, states, launcher, tabs, bottom panel); steps 80.1-80.5 follow it. The owner's reference screenshots
 (another product's terminal) show the **kind** of design wanted: compact icon rails, a search launcher with category chips
 and a preview column, a layouts dropdown, a bottom panel with tabs and an empty state with one action. It is a reference for
-a similar design language, **not** to be copied: no same layout, no same icons, no same wording or branding, and nothing
-from it (text, code, assets) enters the repo. Each step greps current `main` first and does only what is missing. Reviewer
+a similar design language, **not** to be copied: no same layout, no same icons, no same colours (our colours stay; the corner rounding and thin outline style is the part to match), no same wording or branding, no pixel
+sizes, and nothing from it (text, code, assets) enters the repo. Only the functions it shows are wanted: workspace tabs with
+a workspace dropdown, a panels menu, an account menu, a search launcher. Each step greps current `main` first and does only what is missing. Reviewer
 (read-only, not the author) on 80.1 and 80.5.
 
-- [ ] **80.1** Two-row top bar and one mode button. **Row 1 (about 36 px):** workspace tabs (80.3) on the left, a "+" for a
-  new tab, then on the right the search launcher button (80.2, `Ctrl+K`), the trading-lock/kill glyph (75.2), the
-  notifications glyph, and the **Settings gear as the last item at the right end** (opens the settings hub 74.x; Settings
-  is **not** a mode any more and leaves the mode list). **Row 2 (about 36 px):** the mode button at the far left (an icon
-  and the current mode name, a dropdown with **Trading, Lab, Journal**), the symbol, the timeframe (the last three used as
-  chips, the rest in a dropdown), chart type (icon), then icon-only buttons with tooltips and hotkeys: **Indicators**
-  (indicators, templates, scripts), **Drawing** (tools, objects and layers), **Replay** (transport and, later, session
-  jump 78.5 — **Alerts do not live here**), **Layout and view** (layout grid, zen, screenshot, fullscreen, theme), and on the
-  right a **Sidebar** button that toggles the right sidebar where **Alerts, Watchlist, News and Calendar** live as tabs
-  (alerts belong to the sidebar, not to Replay). Narrow windows move buttons into an overflow dropdown, never a third row.
-  The three long text buttons of 75.3 ("Indicators and templates", "Drawing and layers", "Alerts and replay", "View") go;
-  the table test of 75.3 (every old action still reachable) is kept and updated to the new groups. Tests (red first, on the
-  real component, then e2e at 1360×760 and 1920×1080): two rows, heights, no overflow, no label over 12 characters,
-  Settings is the last control of row 1 and opens the hub, the mode list has exactly three items, Alerts are reachable
-  from the Sidebar and not from Replay, hotkeys still fire, keyboard navigation of every dropdown. —
-  `refactor(ui): two-row top bar with one mode button and a sidebar`
-- [ ] **80.2** Search launcher. `Ctrl+K` (and the top-bar search button) opens a centred palette: one input, category chips
-  (All, Forex, Crypto, Indices, Commodities, Stocks, Futures; only those the connected sources have), a result list with the
-  source and the instrument kind on each row, a preview column for the highlighted row (the same instrument on each
-  connected source, pick one, and add to compare or to the watchlist), and commands (modes, layouts, settings sections, hotkey
-  help) in the same palette; arrows, Enter, Esc, recent items first. It replaces the separate symbol dialog if that exists
-  (delete what becomes unused). Tests (red first): chips filter by kind, the preview lists the sources, keyboard only
-  flow, recents, commands open a mode and a settings section. — `feat(ui): search launcher with categories and preview`
+- [ ] **80.1** Two-row top bar, one mode button, the Sidebar menu and the account menu, as in `docs/design/SHELL.md`.
+  **Row 1:** the workspace dropdown, the tabs (80.3), "+", the search launcher button (80.2), the lock/kill glyph (75.2),
+  notifications, and **the account menu button as the last item at the right end** (its dropdown: Account settings,
+  Trading accounts, Data sources, Connections and tokens, Scripts and agent requests, Keyboard shortcuts, Release notes if
+  they exist, an Appearance group with Mode and Color theme, Sign out; it opens the settings hub 74.x). **There is no
+  Settings gear and Settings leaves the mode list.** **Row 2:** the mode button (a dropdown with exactly **Trading, Lab,
+  Journal**), symbol, timeframe, chart type, icon dropdowns Indicators, Drawing, Replay, Layout and view, and the
+  **Sidebar** button, a panels dropdown in sections (Tools, Lists, News, Yours with **Alerts**, Trading) where each item
+  has its icon, name, hotkey and a pin that docks the panel in the right sidebar. **Alerts are not under Replay.** Colours
+  stay ours; the corner rounding and thin outlines of `docs/design/SHELL.md` apply (centrally in 80.4). Narrow windows use an overflow dropdown, never a third row. The four
+  long text buttons of 75.3 go; the table test of 75.3 (every old action still reachable) is kept and updated. Tests
+  (red first, on the real component, then e2e at 1360×760 and 1920×1080): two rows, no overflow, no label over 12
+  characters, the account menu is the last control of row 1 and each of its items opens its hub section or action, no
+  Settings gear, three modes, Alerts reachable from the Sidebar menu and not from Replay, pin docks and undocks a panel,
+  hotkeys still fire, keyboard navigation of every dropdown. — `refactor(ui): two-row top bar, panels menu and account menu`
+- [ ] **80.2** Search launcher, a close match in structure to the one described in `docs/design/SHELL.md` section 6: a large layer
+  over the dimmed chart, a wide input bar with the chosen instrument as a chip and the "Ctrl+K from anywhere" hint,
+  a pill row of categories (only the ones with data), and a **three-column body**: Browse (quick filters, Exchanges = the
+  venues of the connected sources, Compare on chart), Assets (star, symbol, name, category, mini sparkline, last price, day
+  change %), and Details of the highlighted row (one row per venue/variant the sources offer, each with source, kind,
+  sparkline, price and change; pick one; Compare, Add to watchlist; what the provider gives: live, delayed, history depth).
+  Footer with key hints. Commands (modes, workspaces, settings sections, hotkey help) with ">" or when nothing matches;
+  recent first when empty; a ratio typed as A/B makes a compare. Opens from Ctrl+K, the search button and a click on the
+  symbol; it replaces the separate symbol dialog (delete what becomes unused). Price, change and sparkline come from the
+  existing quote stream and archive, a missing value is a dash. Tests (red first, real component with a fake server):
+  categories only for sources that have data, filters narrow the list, the details column lists every variant, keyboard-only
+  flow, the three openings, recents, commands, A/B compare, dash for missing data; e2e at both window sizes with a
+  screenshot named in the report. — `feat(ui): search launcher with browse, assets and details`
 - [ ] **80.3** Workspace tabs in row 1. Each tab is a saved layout (symbol, timeframe, drawings of that workspace, indicators),
   with a small icon, a name, a close button; a dropdown at the start of the tabs lists open tabs, recently used layouts, New
   layout, Open layout (search); tabs reorder by drag, rename by double click, restore on reload, per mode (Terminal tabs are
   Terminal's, Lab tabs are the Lab's, 77.3). Grep first: reuse the present layouts store. Tests (red first): create,
   rename, close, reorder, restore after reload, Terminal and Lab tab sets are separate. —
   `feat(ui): workspace tabs in the top bar`
-- [ ] **80.4** Design language pass on the shell: one icon set and size scale, one height scale for bars and buttons, one
-  spacing scale, consistent hover, focus and active states, the bottom panel tabs and empty states (an empty Positions or Lab
-  list shows one sentence and one primary action, for example "Create lab account"), tooltips with hotkeys. All from the
-  existing tokens; no new colours (`check:tokens`). Tests: the token check, a component test per empty state, and the
-  e2e measurements of 80.1. — `refactor(ui): compact shell design language`
+- [ ] **80.4** Corner rounding, outlines and one design language for the whole app. Central tokens first: a radius scale
+  (controls, panels and menus, pills), a border width and an outline colour per theme (low contrast, derived from the
+  existing colour tokens), control height/spacing scales, and the hover, active, focus and disabled states; then **every**
+  screen, dialog, menu, form field, button, tab, chip, table and card takes them through those tokens (the chart canvas
+  keeps its own rendering). Remove per-component radius and border overrides the step makes redundant. One icon set and
+  size scale; the bottom panel tabs and empty states (one sentence, one primary action, for example "Create lab
+  account"). Colours do not change. Tests: `check:tokens` extended (no component inside `src` sets its own radius or border
+  colour outside an allow-list that only goes down), a component test per empty state, e2e screenshots at 1360×760 and
+  1920×1080 of the shell, Settings hub, Lab and a dialog, named in the report. —
+  `refactor(ui): rounded controls and quiet outlines from central tokens`
 - [ ] **80.5** Lab first run works. An empty Lab has a visible primary action **New lab account** (name, starting balance,
   currency, tags, optional description and goal; defaults filled so one click works), the chart opens on a default symbol
   from the user's connected sources (never an arbitrary instrument like 0001.HK: prefer EURUSD, then the first forex or
