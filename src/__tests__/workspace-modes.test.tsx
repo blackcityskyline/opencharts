@@ -70,7 +70,9 @@ vi.mock("@/ocd/alerts", () => ({ useAlertLog: () => [] }));
 vi.mock("@/ocd/UiBridge", () => ({ UiBridge: () => null }));
 vi.mock("@/components/trading/TradingOverlays", () => ({ TradingOverlays: () => null }));
 vi.mock("@/pages/trading/ChartPanel.tsx", () => ({ OPEN_CHART_SETTINGS: "oc:open-chart-settings" }));
-vi.mock("@/pages/trading/ChartGrid", () => ({ ChartGrid: () => null }));
+vi.mock("@/pages/trading/ChartGrid", () => ({
+  ChartGrid: () => React.createElement("div", { "data-testid": "chart-grid" }),
+}));
 vi.mock("@/pages/trading/BottomPanel", () => ({ BottomPanel: () => null }));
 vi.mock("@/pages/trading/WatchlistPanel", () => ({ WatchlistPanel: () => null }));
 vi.mock("@/pages/trading/PositionsPanel", () => ({ PositionsPanel: () => null }));
@@ -244,4 +246,12 @@ describe("workspace mode switcher (75.4)", () => {
     expect(activeMode()).toBe("Trading");
     input.remove();
   });
+});
+
+
+it("mounts a chart in the Lab workspace", async () => {
+  window.history.replaceState(null, "", "/#lab");
+  renderPage();
+  expect(await screen.findByText("Lab accounts")).toBeTruthy();
+  expect(await screen.findByTestId("chart-grid")).toBeTruthy();
 });

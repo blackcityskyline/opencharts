@@ -114,6 +114,7 @@ function install(
     sessions?: unknown[];
     trades?: unknown[];
     confirm?: boolean;
+    notes?: Array<{ id: string; accountId: string; ts: number; body: string }>;
   },
   detailGate?: Promise<void>,
 ): Recorded[] {
@@ -133,6 +134,53 @@ function install(
           status,
           headers: { "Content-Type": "application/json" },
         });
+      if (
+        url.pathname.startsWith("/api/accounts/") &&
+        (init?.method ?? "GET") === "PATCH"
+      ) {
+        const id = url.pathname.split("/")[3]!;
+        const payload = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        const row = current.rows.find((one) => one.account?.id === id);
+        if (row?.account && Array.isArray(payload.tags)) {
+          row.account = { ...row.account, tags: payload.tags as string[] };
+          return json(row.account);
+        }
+        return json(row?.account ?? account(id, "Lab"), 200);
+      }
+      if (
+        url.pathname.startsWith("/api/accounts/") &&
+        url.pathname.endsWith("/notes") &&
+        (init?.method ?? "GET") === "POST"
+      ) {
+        const id = url.pathname.split("/")[3]!;
+        const payload = JSON.parse(String(init?.body ?? "{}")) as { body?: string };
+        const note = {
+          id: `note-${(current.notes?.length ?? 0) + 1}`,
+          accountId: id,
+          ts: 1_700_000_123,
+          body: String(payload.body ?? ""),
+        };
+        current.notes = [...(current.notes ?? []), note];
+        return json({ id: note.id, ts: note.ts, body: note.body });
+      }
+      if (
+        url.pathname.includes("/notes/") &&
+        (init?.method ?? "GET") === "PATCH"
+      ) {
+        const parts = url.pathname.split("/");
+        const id = parts[3]!;
+        const noteId = parts[5]!;
+        const payload = JSON.parse(String(init?.body ?? "{}")) as { body?: string };
+        const note = (current.notes ?? []).find((one) => one.id === noteId);
+        if (note) note.body = String(payload.body ?? note.body);
+        return json({ id: noteId, accountId: id, ts: note?.ts ?? 1, body: note?.body ?? "" });
+      }
+      if (url.pathname.includes("/notes/") && init?.method === "DELETE") {
+        const parts = url.pathname.split("/");
+        const noteId = parts[5]!;
+        current.notes = (current.notes ?? []).filter((one) => one.id !== noteId);
+        return json({ deleted: true });
+      }
       if (url.pathname === "/api/replay/sessions") {
         if ((init?.method ?? "GET") === "DELETE") {
           const id = url.pathname.split("/").pop() ?? "";
@@ -197,6 +245,9 @@ function install(
           drawdown: 10_000 - (row?.equity ?? 10_000),
           positions: row?.positions ?? [],
           orders: row?.orders ?? [],
+          notes: (current.notes ?? [])
+            .filter((note) => note.accountId === id)
+            .map((note) => ({ id: note.id, ts: note.ts, body: note.body })),
           unpriced: row?.unpriced ?? [],
           curve: row?.curve ?? [
             { ts: 1, period: 0, kind: "deposit", balance: 10_000, equity: 10_000 },
@@ -548,4 +599,106 @@ it("shows the replay time and session on a lab trade", async () => {
   const history = await screen.findByRole("table", { name: "Lab history" });
   expect(within(history).getByText(/session-abc/)).toBeInTheDocument();
   expect(within(history).getByText(/2023-11-14/)).toBeInTheDocument();
+});
+
+
+it("shows the ledger headline numbers, edits tags and keeps dated notes", async () => {
+  cleanup();
+  localStorage.clear();
+  const current = {
+    rows: [
+      {
+        account: { ...account("a1", "First"), tags: ["idea"] },
+      },
+    ],
+  };
+  const calls = install(current);
+  render(<LabPanel baseUrl="http://ocd.test" symbol="EURUSD" />);
+
+  expect(await screen.findByText("P&L")).toBeInTheDocument();
+  expect(screen.getByText("Trades").closest("span")?.parentElement).toBeTruthy();
+  expect(screen.getByText("66.7%")).toBeInTheDocument();
+  expect(screen.getByText("$20.00")).toBeInTheDocument();
+  expect(screen.getByText(/Avg R/)).toBeInTheDocument();
+
+  const tagInput = screen.getByLabelText("Add account tag");
+  await userEvent.type(tagInput, "swing{enter}");
+  await waitFor(() => {
+    const patched = calls.find(
+      (call) => call.method === "PATCH" && call.path === "/api/accounts/a1",
+    );
+    expect(patched?.body).toBe(JSON.stringify({ tags: ["idea", "swing"] }));
+  });
+  expect(await screen.findByText("swing")).toBeInTheDocument();
+
+  const noteInput = screen.getByLabelText("New account note");
+  await userEvent.type(noteInput, "first read");
+  await userEvent.click(screen.getByRole("button", { name: "Add note" }));
+  await waitFor(() => {
+    expect(
+      calls.some(
+        (call) => call.method === "POST" && call.path === "/api/accounts/a1/notes",
+      ),
+    ).toBe(true);
+    expect(screen.getByText("first read")).toBeInTheDocument();
+  });
+  expect(screen.getByText(/2023-11-14/)).toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole("button", { name: "Edit note" }));
+  const edit = screen.getByLabelText("Edit account note");
+  await userEvent.clear(edit);
+  await userEvent.type(edit, "second read");
+  await userEvent.click(screen.getByRole("button", { name: "Save note" }));
+  await waitFor(() => {
+    expect(
+      calls.some(
+        (call) =>
+          call.method === "PATCH" && call.path.startsWith("/api/accounts/a1/notes/"),
+      ),
+    ).toBe(true);
+    expect(screen.getByText("second read")).toBeInTheDocument();
+  });
+});
+
+it("a click on a trade tells the chart which ledger trade to show", async () => {
+  cleanup();
+  localStorage.clear();
+  install({
+    rows: [{ account: account("a1", "First") }],
+    trades: [
+      {
+        ...TRADE,
+        id: "t-chart",
+        openedAt: 1_700_000_000,
+        closedAt: 1_700_000_060,
+        status: "closed",
+        exitAvg: 1.102,
+        initialStop: 1.09,
+        initialTake: 1.11,
+        rMultiple: 1.5,
+        net: 20,
+        sessionId: "session-abc",
+      },
+    ],
+  });
+  const heard = vi.fn();
+  window.addEventListener("oc-lab-trade", heard);
+  render(<LabPanel baseUrl="http://ocd.test" symbol="EURUSD" />);
+  const history = await screen.findByRole("table", { name: "Lab history" });
+  await userEvent.click(within(history).getByText("EURUSD"));
+  expect(heard).toHaveBeenCalledTimes(1);
+  const detail = (heard.mock.calls[0]![0] as CustomEvent).detail as Record<string, unknown>;
+  expect(detail).toMatchObject({
+    id: "t-chart",
+    symbol: "EURUSD",
+    side: "long",
+    entry: 1.101,
+    stop: 1.09,
+    take: 1.11,
+    exit: 1.102,
+    openedAt: 1_700_000_000,
+    closedAt: 1_700_000_060,
+    sessionId: "session-abc",
+  });
+  window.removeEventListener("oc-lab-trade", heard);
 });
