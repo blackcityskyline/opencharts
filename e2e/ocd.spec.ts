@@ -560,6 +560,37 @@ test("the top bar groups its actions into dropdowns", async ({ page }) => {
   await expect(page.getByRole("button", { name: "View", exact: true })).toBeVisible();
 });
 
+test("the mode switcher changes workspace, hash and survives reload", async ({ page }) => {
+  await login(page);
+  for (const name of ["Trading", "Lab", "Journal", "Settings"]) {
+    await expect(page.getByRole("button", { name, exact: true })).toBeVisible();
+  }
+  await page.getByRole("button", { name: "Lab", exact: true }).click();
+  await expect(page).toHaveURL(/#lab$/);
+  await expect(page.getByText(/No lab accounts yet/)).toBeVisible({ timeout: 30_000 });
+  await page.reload();
+  await expect(page.getByText(/No lab accounts yet/)).toBeVisible({ timeout: 60_000 });
+  await expect(page).toHaveURL(/#lab$/);
+
+  await page.getByRole("button", { name: "Journal", exact: true }).click();
+  await expect(page).toHaveURL(/#journal$/);
+  await expect(page.getByLabel("Account")).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await expect(settings).toBeVisible();
+  await expect(page).toHaveURL(/#settings$/);
+  await settings.getByRole("button", { name: "Close" }).click();
+  await expect(page).toHaveURL(/#journal$/);
+
+  await page.getByRole("button", { name: "Trading", exact: true }).click();
+  await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 30_000 });
+  await expect(page).toHaveURL(/#trading$/);
+  await page.keyboard.press("Alt+2");
+  await expect(page).toHaveURL(/#lab$/);
+  await page.getByRole("button", { name: "Trading", exact: true }).click();
+  await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 30_000 });
+});
+
 test("the kill switch shows a red glyph in the top bar", async ({ page }) => {
   await login(page);
   const orderForm = page.getByTestId("order-form");

@@ -13,6 +13,7 @@ vi.mock("@/ocd/sync", () => ({
 }));
 
 import { LabPanel } from "@/pages/trading/LabPanel";
+import { useAuthStore } from "@/services/store";
 
 const COST = {
   spread: "fixed",
@@ -330,4 +331,38 @@ it("finishing asks for the note and posts it", async () => {
     expect(posted?.path).toBe("/api/accounts/a1/finish");
     expect(posted?.body).toBe(JSON.stringify({ note: "the range did not hold" }));
   });
+});
+
+it("remembers the selected lab account per viewer", async () => {
+  localStorage.clear();
+  useAuthStore.setState({ user: { id: "lab-u1" } as never });
+  const rows: Row[] = [
+    { account: account("a1", "First") },
+    { account: account("a2", "Second") },
+  ];
+  const first = install({ rows });
+  const view = render(<LabPanel baseUrl="http://ocd.test" />);
+  const list = await screen.findByRole("list", { name: "Lab accounts" });
+  await userEvent.click(within(list).getByText("Second"));
+  await waitFor(() =>
+    expect(first.some((call) => call.path === "/api/lab/accounts/a2")).toBe(true),
+  );
+  view.unmount();
+
+  const second = install({ rows });
+  const again = render(<LabPanel baseUrl="http://ocd.test" />);
+  await waitFor(() =>
+    expect(second.some((call) => call.path === "/api/lab/accounts/a2")).toBe(true),
+  );
+  again.unmount();
+
+  useAuthStore.setState({ user: { id: "lab-u2" } as never });
+  const other = install({ rows });
+  render(<LabPanel baseUrl="http://ocd.test" />);
+  await waitFor(() =>
+    expect(other.some((call) => call.path === "/api/lab/accounts/a1")).toBe(true),
+  );
+  expect(other.some((call) => call.path === "/api/lab/accounts/a2")).toBe(false);
+  useAuthStore.setState({ user: null });
+  localStorage.clear();
 });

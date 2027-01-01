@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { OcdJournalPanel } from "@/pages/trading/OcdJournalPanel";
+import { useAuthStore } from "@/services/store";
 
 const STATS = {
   count: 2,
@@ -215,4 +216,27 @@ it("shows the server's error", async () => {
   render(<OcdJournalPanel baseUrl="http://ocd.test" />);
 
   expect(await screen.findByRole("alert")).toHaveTextContent("journal is down");
+});
+
+it("remembers the account filter per viewer", async () => {
+  localStorage.clear();
+  useAuthStore.setState({ user: { id: "journal-u1" } as never });
+  install({});
+  const first = render(<OcdJournalPanel baseUrl="http://ocd.test" />);
+  await screen.findByText("EURUSD");
+  fireEvent.change(screen.getByLabelText("Account"), { target: { value: "group:Prop" } });
+  await waitFor(() => expect((screen.getByLabelText("Account") as HTMLSelectElement).value).toBe("group:Prop"));
+  first.unmount();
+
+  const recorded = install({});
+  render(<OcdJournalPanel baseUrl="http://ocd.test" />);
+  expect((await screen.findByLabelText("Account") as HTMLSelectElement).value).toBe("group:Prop");
+  await waitFor(() => expect(recorded.some((row) => row.url.searchParams.get("group") === "Prop")).toBe(true));
+
+  useAuthStore.setState({ user: { id: "journal-u2" } as never });
+  install({});
+  render(<OcdJournalPanel baseUrl="http://ocd.test" />);
+  expect((await screen.findByLabelText("Account") as HTMLSelectElement).value).toBe("all");
+  useAuthStore.setState({ user: null });
+  localStorage.clear();
 });
