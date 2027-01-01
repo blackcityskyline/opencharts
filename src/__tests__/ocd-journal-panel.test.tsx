@@ -241,3 +241,29 @@ it("remembers the account filter per viewer", async () => {
   useAuthStore.setState({ user: null });
   localStorage.clear();
 });
+
+
+it("reads paper and broker trades together and shows the source on each row", async () => {
+  const recorded = install({
+    trades: [
+      TRADE,
+      { ...TRADE, id: "t2", source: "paper", accountId: "lab-1", symbol: "GBPUSD" },
+    ],
+  });
+  render(<OcdJournalPanel baseUrl="http://ocd.test" />);
+
+  await screen.findByText("GBPUSD");
+  expect(last(recorded, "/api/journal/trades")?.searchParams.get("includePaper")).toBe("true");
+  const table = screen.getByRole("table");
+  expect(within(table).getByText("Source")).toBeTruthy();
+  expect(within(table).getAllByText("paper").length).toBeGreaterThan(0);
+  expect(within(table).getAllByText("broker").length).toBeGreaterThan(0);
+});
+
+it("offers the paper source in the source filter", async () => {
+  install({});
+  render(<OcdJournalPanel baseUrl="http://ocd.test" />);
+  await screen.findByText("EURUSD");
+  const filter = screen.getByLabelText("Source filter") as HTMLSelectElement;
+  expect([...filter.options].map((option) => option.value)).toContain("paper");
+});

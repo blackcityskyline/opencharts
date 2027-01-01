@@ -94,6 +94,7 @@ interface Row {
   equity?: number;
   openPositions?: number;
   positions?: unknown[];
+  orders?: unknown[];
   curve?: unknown[];
   unpriced?: string[];
 }
@@ -102,7 +103,10 @@ interface Recorded {
   method: string;
   path: string;
   body?: string;
+  headers?: Record<string, string>;
 }
+
+const ORDERS: Array<{ id: string; symbol: string; side: string; kind: string; lots: number; price: number | null; stop: number | null; take: number | null; status: string }> = [];
 
 function install(current: { rows: Row[] }, detailGate?: Promise<void>): Recorded[] {
   const calls: Recorded[] = [];
@@ -114,6 +118,7 @@ function install(current: { rows: Row[] }, detailGate?: Promise<void>): Recorded
         method: init?.method ?? "GET",
         path: url.pathname,
         body: init?.body as string | undefined,
+        headers: (init?.headers as Record<string, string> | undefined) ?? undefined,
       });
       const json = (body: unknown, status = 200) =>
         new Response(JSON.stringify(body), {
@@ -128,6 +133,21 @@ function install(current: { rows: Row[] }, detailGate?: Promise<void>): Recorded
       if (url.pathname.endsWith("/finish")) {
         const owner = current.rows.find((one) => url.pathname.includes(one.account?.id ?? "?"));
         return json({ ...(owner?.account ?? account("a1", "First")), status: "finished" });
+      }
+      if (url.pathname === "/api/trading/orders") {
+        const order = {
+          id: "o-new",
+          symbol: "EURUSD",
+          side: "buy",
+          kind: "market",
+          lots: 0.1,
+          price: null,
+          stop: null,
+          take: null,
+          status: "filled",
+        };
+        ORDERS.push(order);
+        return json({ order: { order_id: "o-new", status: "filled" } });
       }
       if (url.pathname === "/api/lab/accounts") {
         return json(
@@ -151,6 +171,7 @@ function install(current: { rows: Row[] }, detailGate?: Promise<void>): Recorded
           initialBalance: 10_000,
           drawdown: 10_000 - (row?.equity ?? 10_000),
           positions: row?.positions ?? [],
+          orders: row?.orders ?? [],
           unpriced: row?.unpriced ?? [],
           curve: row?.curve ?? [
             { ts: 1, period: 0, kind: "deposit", balance: 10_000, equity: 10_000 },
@@ -365,4 +386,74 @@ it("remembers the selected lab account per viewer", async () => {
   expect(other.some((call) => call.path === "/api/lab/accounts/a2")).toBe(false);
   useAuthStore.setState({ user: null });
   localStorage.clear();
+});
+
+
+it("places an order into the selected lab account from its own ticket", async () => {
+  const calls = install({
+    rows: [
+      {
+        account: account("a1", "First"),
+        orders: [
+          {
+            id: "o1",
+            symbol: "EURUSD",
+            side: "buy",
+            kind: "limit",
+            lots: 0.2,
+            price: 1.095,
+            stop: null,
+            take: null,
+            status: "working",
+          },
+        ],
+      },
+    ],
+  });
+  render(<LabPanel baseUrl="http://ocd.test" symbol="EURUSD" />);
+
+  const ticket = await screen.findByRole("form", { name: "Lab order ticket" });
+  const orders = await screen.findByRole("table", { name: "Orders" });
+  expect(within(orders).getByText("EURUSD")).toBeInTheDocument();
+  expect(screen.getByLabelText("Lab account selector")).toHaveValue("a1");
+
+  await userEvent.selectOptions(within(ticket).getByLabelText("Lab order side"), "sell");
+  await userEvent.selectOptions(within(ticket).getByLabelText("Lab order type"), "limit");
+  await userEvent.clear(within(ticket).getByLabelText("Lab order lots"));
+  await userEvent.type(within(ticket).getByLabelText("Lab order lots"), "0.25");
+  await userEvent.type(within(ticket).getByLabelText("Lab order price"), "1.105");
+  await userEvent.type(within(ticket).getByLabelText("Lab order stop"), "1.11");
+  await userEvent.type(within(ticket).getByLabelText("Lab order take"), "1.09");
+  await userEvent.click(within(ticket).getByRole("button", { name: "Place lab order" }));
+
+  await waitFor(() => {
+    const posted = calls.find((call) => call.method === "POST" && call.path === "/api/trading/orders");
+    expect(posted).toBeTruthy();
+    expect(posted!.headers?.["x-ocd-account"]).toBe("a1");
+    const body = JSON.parse(posted!.body ?? "{}") as Record<string, unknown>;
+    expect(body.symbol).toBe("EURUSD");
+    expect(body.side).toBe("sell");
+    expect(body.kind).toBe("limit");
+    expect(body.lots).toBe(0.25);
+    expect(body.price).toBe(1.105);
+    expect(body.stop).toBe(1.11);
+    expect(body.take).toBe(1.09);
+    expect(typeof body.idempotencyKey).toBe("string");
+    expect(String(body.idempotencyKey).length).toBeLessThanOrEqual(50);
+  });
+});
+
+it("shows a finished lab account read-only", async () => {
+  install({
+    rows: [
+      {
+        account: { ...account("a2", "Done"), status: "finished", statusReason: "done" },
+      },
+    ],
+  });
+  render(<LabPanel baseUrl="http://ocd.test" symbol="EURUSD" />);
+
+  const ticket = await screen.findByRole("form", { name: "Lab order ticket" });
+  expect(within(ticket).getByRole("button", { name: "Place lab order" })).toBeDisabled();
+  expect(screen.getByText(/read-only/i)).toBeInTheDocument();
 });
