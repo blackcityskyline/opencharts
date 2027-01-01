@@ -63,6 +63,8 @@ export interface JournalFilters {
   side?: string;
   result?: "win" | "loss" | "be" | string;
   source?: string;
+  /** 77.2: join paper and broker rows in the Journal view. */
+  includePaper?: boolean;
   setup?: string;
   starred?: boolean;
   limit?: number;

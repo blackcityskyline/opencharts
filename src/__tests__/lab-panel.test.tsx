@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -444,6 +444,8 @@ it("places an order into the selected lab account from its own ticket", async ()
 });
 
 it("shows a finished lab account read-only", async () => {
+  cleanup();
+  localStorage.clear();
   install({
     rows: [
       {

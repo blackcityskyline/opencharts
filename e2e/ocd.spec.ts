@@ -618,6 +618,67 @@ test("the mode switcher changes workspace, hash and survives reload", async ({ p
   await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 30_000 });
 });
 
+test("the Lab workspace has its own accounts, order flow and history", async ({ page }) => {
+  await login(page);
+  const labLabel = `E2E lab ${RUN}`;
+  const brokerLabel = `E2E broker lab ${RUN}`;
+  const lab = await postJson(page, "/api/accounts", {
+    label: labLabel,
+    platform: "paper",
+    mode: "demo",
+    startingBalance: 10_000,
+    currency: "USD",
+    accounting: "netting",
+  });
+  expect(lab.status, lab.text).toBe(200);
+  const labId = (JSON.parse(lab.text) as { id: string }).id;
+  const broker = await postJson(page, "/api/accounts", {
+    label: brokerLabel,
+    platform: "fixture",
+    mode: "demo",
+    tradingEnabled: true,
+    credential: "e2e-fixture",
+  });
+  expect(broker.status, broker.text).toBe(200);
+
+  // Pick a symbol no Terminal fill in this run used yet, so the Terminal
+  // history check below is unambiguous.
+  await page.getByRole("button", { name: /^BTCUSD$/ }).click();
+  const search = page.getByPlaceholder("Search symbols...");
+  await expect(search).toBeVisible();
+  await search.fill("GBPUSD");
+  await page.getByRole("dialog", { name: "Symbol search" }).getByRole("button", { name: /^GBPUSD\b/ }).click();
+  await expect(search).toHaveCount(0);
+
+  const modes = page.getByTestId("terminal-toolbar");
+  await modes.getByRole("button", { name: "Lab", exact: true }).click();
+  await expect(page).toHaveURL(/#lab$/);
+  const selector = page.getByLabel("Lab account selector");
+  await expect(selector).toBeVisible({ timeout: 30_000 });
+  await selector.selectOption(labId);
+  const options = await selector.locator("option").allTextContents();
+  expect(options).toContain(labLabel);
+  expect(options.join(" ")).not.toContain(brokerLabel);
+
+  const ticket = page.getByRole("form", { name: "Lab order ticket" });
+  await expect(ticket).toBeVisible({ timeout: 30_000 });
+  await ticket.getByLabel("Lab order lots").fill("0.1");
+  await ticket.getByRole("button", { name: "Place lab order" }).click();
+  await expect(page.getByRole("table", { name: "Lab history" }).getByText("GBPUSD")).toBeVisible({
+    timeout: 30_000,
+  });
+  await expect(page.getByRole("table", { name: "Open positions" }).getByText("GBPUSD")).toBeVisible({
+    timeout: 30_000,
+  });
+
+  await modes.getByRole("button", { name: "Trading", exact: true }).click();
+  await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByTestId("order-form")).not.toContainText(labLabel);
+  const bottom = page.getByTestId("bottom-panel");
+  await bottom.getByRole("button", { name: "Trade History" }).click();
+  await expect(bottom).not.toContainText("GBPUSD");
+});
+
 test("the kill switch shows a red glyph in the top bar", async ({ page }) => {
   await login(page);
   await unlockTrading(page);

@@ -3994,7 +3994,7 @@ and does only what is missing. Reviewer (read-only, not the author) required on 
   server data; close, partial close, SL/TP and cancel hit the server routes with the lock, PIN, kill switch and an
   idempotency key of at most 50 characters; the local engine is not constructed in the ocd build; no-account state. e2e on
   a server-side account of the test build. — `fix(ui): terminal trading uses broker accounts only`
-- [ ] **77.2** Lab accounts, trade history and order flow are Lab-only. The Lab workspace (a mode, 75.4) has its own
+- [x] **77.2** Lab accounts, trade history and order flow are Lab-only. The Lab workspace (a mode, 75.4) has its own
   account selector over the server lab accounts (section 52), its own order panel that places into the selected lab
   account through the lab/paper route, and its own Positions, Orders and History views from the lab ledger; a finished
   account is read-only. Lab trades never appear in the Terminal's history and the reverse. Journal reads both through

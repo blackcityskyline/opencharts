@@ -10,7 +10,7 @@
  */
 
 import { TOKENS } from "../../styles/tokens.ts";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { cn } from "../../lib/utils.ts";
 import { ocdBaseUrl } from "../../ocd/alerts.ts";
 import { journalApi, type JournalStats, type JournalTrade } from "../../ocd/journal.ts";
@@ -19,12 +19,14 @@ import {
   labApi,
   type LabDetail,
   type LabEquityPoint,
+  type LabOrder,
   type LabRow,
 } from "../../ocd/lab.ts";
 import { onOcdTrade } from "../../ocd/sync.ts";
 import { ExperimentsPanel } from "./ExperimentsPanel.tsx";
-import { useAuthStore } from "../../services/store.tsx";
+import { useAuthStore, useTradingStore } from "../../services/store.tsx";
 import { readTraderPrefs, writeTraderPrefs } from "../../hooks/useTraderPreferences.ts";
+import { uid } from "../../lib/uid.ts";
 
 const LAB_VIEW_PREF = "workspace_lab_account";
 
@@ -58,8 +60,16 @@ interface GroupAnswer {
 const GROUPS = ["session", "hour", "symbol"] as const;
 type GroupKey = (typeof GROUPS)[number];
 
-export function LabPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }) {
+export function LabPanel({
+  baseUrl = ocdBaseUrl(),
+  symbol,
+}: {
+  baseUrl?: string;
+  symbol?: string;
+}) {
   const userId = useAuthStore((s) => s.user?.id);
+  const storeSymbol = useTradingStore((s) => s.selectedSymbol);
+  const activeSymbol = (symbol ?? storeSymbol ?? "EURUSD").trim().toUpperCase();
   const [rows, setRows] = useState<LabRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(
@@ -89,6 +99,14 @@ export function LabPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }) {
   const [curveById, setCurveById] = useState<Record<string, LabEquityPoint[]>>({});
   const [initialById, setInitialById] = useState<Record<string, number>>({});
   const [tick, setTick] = useState(0);
+  // 77.2: the Lab's own order ticket. It posts to the paper route with the
+  // selected lab account, never the Terminal's broker account.
+  const [orderSide, setOrderSide] = useState<"buy" | "sell">("buy");
+  const [orderKind, setOrderKind] = useState<"market" | "limit" | "stop">("market");
+  const [orderLots, setOrderLots] = useState("0.1");
+  const [orderPrice, setOrderPrice] = useState("");
+  const [orderStop, setOrderStop] = useState("");
+  const [orderTake, setOrderTake] = useState("");
 
   // The account list; a trade event bumps `tick` and reloads it.
   useEffect(() => {
@@ -173,6 +191,54 @@ export function LabPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }) {
       setTick((value) => value + 1);
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : "the lab could not be written");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const placeLabOrder = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!selected || busy || detail?.account.status === "finished") return;
+    const lots = Number(orderLots);
+    const price = orderPrice.trim() === "" ? undefined : Number(orderPrice);
+    const stop = orderStop.trim() === "" ? undefined : Number(orderStop);
+    const take = orderTake.trim() === "" ? undefined : Number(orderTake);
+    if (!Number.isFinite(lots) || lots <= 0) {
+      setError("lots must be a positive number");
+      return;
+    }
+    setBusy(true);
+    try {
+      const response = await fetch(`${baseUrl}/api/trading/orders`, {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "content-type": "application/json",
+          "x-ocd-account": selected,
+        },
+        body: JSON.stringify({
+          idempotencyKey: `lab:${uid().replace(/-/g, "").slice(0, 24)}`,
+          symbol: activeSymbol,
+          side: orderSide,
+          kind: orderKind,
+          lots,
+          ...(orderKind !== "market" && price != null && Number.isFinite(price)
+            ? { price }
+            : {}),
+          ...(stop != null && Number.isFinite(stop) ? { stop } : {}),
+          ...(take != null && Number.isFinite(take) ? { take } : {}),
+        }),
+      });
+      const payload = (await response.json().catch(() => null)) as
+        | { error?: { message?: string } }
+        | null;
+      if (!response.ok) {
+        throw new Error(payload?.error?.message ?? `order failed (${response.status})`);
+      }
+      setError(null);
+      setTick((value) => value + 1);
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "the order was refused");
     } finally {
       setBusy(false);
     }
@@ -266,6 +332,7 @@ export function LabPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }) {
   }
 
   const cost = detail?.account.costModel;
+  const readOnly = detail?.account.status === "finished";
   const active = rows.filter((row) => row.account.status !== "finished");
   const history = rows.filter((row) => row.account.status === "finished");
 
@@ -336,6 +403,22 @@ export function LabPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }) {
       </ul>
 
       <div className="min-w-0 flex-1 overflow-y-auto p-2">
+        <label className="mb-2 flex items-center gap-1 text-[10px] text-muted-foreground">
+          <span>Lab account</span>
+          <select
+            aria-label="Lab account selector"
+            value={selected ?? ""}
+            onChange={(event) => setSelected(event.target.value)}
+            className="min-w-0 flex-1 rounded border border-border/60 bg-background px-1.5 py-0.5 text-[10px] text-foreground"
+          >
+            {rows.map((row) => (
+              <option key={row.account.id} value={row.account.id}>
+                {row.account.label}
+                {row.account.status === "finished" ? " (finished)" : ""}
+              </option>
+            ))}
+          </select>
+        </label>
         {compare.length > 0 && (
           <section aria-label="Equity compare" className="mb-2 rounded-md border border-border/40 p-2">
             <span className="text-[10px] text-muted-foreground">
@@ -412,6 +495,102 @@ export function LabPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }) {
                 Export CSV
               </button>
             </div>
+            <form
+              aria-label="Lab order ticket"
+              className="mt-2 rounded-md border border-border/40 p-2"
+              onSubmit={(event) => void placeLabOrder(event)}
+            >
+              <div className="flex flex-wrap items-end gap-1 text-[10px]">
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-muted-foreground">Side</span>
+                  <select
+                    aria-label="Lab order side"
+                    value={orderSide}
+                    disabled={readOnly}
+                    onChange={(event) => setOrderSide(event.target.value as "buy" | "sell")}
+                    className="rounded border border-border/60 bg-background px-1 py-0.5"
+                  >
+                    <option value="buy">Buy</option>
+                    <option value="sell">Sell</option>
+                  </select>
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-muted-foreground">Type</span>
+                  <select
+                    aria-label="Lab order type"
+                    value={orderKind}
+                    disabled={readOnly}
+                    onChange={(event) =>
+                      setOrderKind(event.target.value as "market" | "limit" | "stop")
+                    }
+                    className="rounded border border-border/60 bg-background px-1 py-0.5"
+                  >
+                    <option value="market">Market</option>
+                    <option value="limit">Limit</option>
+                    <option value="stop">Stop</option>
+                  </select>
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-muted-foreground">Lots</span>
+                  <input
+                    aria-label="Lab order lots"
+                    value={orderLots}
+                    disabled={readOnly}
+                    onChange={(event) => setOrderLots(event.target.value)}
+                    inputMode="decimal"
+                    className="w-16 rounded border border-border/60 bg-background px-1 py-0.5"
+                  />
+                </label>
+                {orderKind !== "market" && (
+                  <label className="flex flex-col gap-0.5">
+                    <span className="text-muted-foreground">Price</span>
+                    <input
+                      aria-label="Lab order price"
+                      value={orderPrice}
+                      disabled={readOnly}
+                      onChange={(event) => setOrderPrice(event.target.value)}
+                      inputMode="decimal"
+                      className="w-20 rounded border border-border/60 bg-background px-1 py-0.5"
+                    />
+                  </label>
+                )}
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-muted-foreground">Stop</span>
+                  <input
+                    aria-label="Lab order stop"
+                    value={orderStop}
+                    disabled={readOnly}
+                    onChange={(event) => setOrderStop(event.target.value)}
+                    inputMode="decimal"
+                    className="w-20 rounded border border-border/60 bg-background px-1 py-0.5"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-muted-foreground">Take</span>
+                  <input
+                    aria-label="Lab order take"
+                    value={orderTake}
+                    disabled={readOnly}
+                    onChange={(event) => setOrderTake(event.target.value)}
+                    inputMode="decimal"
+                    className="w-20 rounded border border-border/60 bg-background px-1 py-0.5"
+                  />
+                </label>
+                <button
+                  type="submit"
+                  disabled={readOnly || busy}
+                  className="rounded border border-border/60 px-2 py-1 hover:bg-accent/40 disabled:opacity-50"
+                >
+                  Place lab order
+                </button>
+                <span className="text-muted-foreground">{activeSymbol}</span>
+              </div>
+              {readOnly && (
+                <p className="mt-1 text-[10px] text-muted-foreground">
+                  This lab account is finished and read-only.
+                </p>
+              )}
+            </form>
             {action === "finish" && (
               <form
                 aria-label="Finish account"
@@ -559,6 +738,40 @@ export function LabPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }) {
               ))}
             </div>
 
+            <table className="mt-2 w-full text-[10px]" aria-label="Orders">
+              <caption className="text-left text-muted-foreground">Orders</caption>
+              <thead>
+                <tr className="text-muted-foreground">
+                  <th className="text-left font-normal">Symbol</th>
+                  <th className="text-left font-normal">Side</th>
+                  <th className="text-left font-normal">Type</th>
+                  <th className="text-right font-normal">Lots</th>
+                  <th className="text-right font-normal">Price</th>
+                  <th className="text-left font-normal">Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(detail.orders ?? []).length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="text-muted-foreground">
+                      No orders yet.
+                    </td>
+                  </tr>
+                ) : (
+                  (detail.orders ?? []).map((order: LabOrder) => (
+                    <tr key={order.id}>
+                      <td>{order.symbol}</td>
+                      <td>{order.side}</td>
+                      <td>{order.kind}</td>
+                      <td className="text-right tabular-nums">{order.lots}</td>
+                      <td className="text-right tabular-nums">{order.price ?? "—"}</td>
+                      <td>{order.status}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+
             {detail.positions.length > 0 && (
               <table className="mt-2 w-full text-[10px]">
                 <caption className="text-left text-muted-foreground">Open positions</caption>
@@ -583,7 +796,7 @@ export function LabPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }) {
               </table>
             )}
 
-            <table className="mt-2 w-full text-[10px]">
+            <table className="mt-2 w-full text-[10px]" aria-label="Lab history">
               <caption className="text-left text-muted-foreground">Trades</caption>
               <thead>
                 <tr className="text-muted-foreground">

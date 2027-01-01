@@ -230,7 +230,9 @@ export function OcdJournalPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }
   );
 
   const filters = useMemo<JournalFilters>(() => {
-    const next: JournalFilters = { limit: 100 };
+    // 77.2: the Journal reads both broker and paper trades; each row names its
+    // source. A selected source still narrows the list server-side.
+    const next: JournalFilters = { limit: 100, includePaper: true };
     if (account.startsWith("group:")) next.group = account.slice("group:".length);
     else if (account !== "all") next.accounts = account;
     if (symbol.trim()) next.symbol = symbol.trim().toUpperCase();
@@ -340,7 +342,7 @@ export function OcdJournalPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }
         </select>
         <select aria-label="Source filter" value={source} onChange={(event) => setSource(event.target.value)} className={selectClass}>
           <option value="">Source</option>
-          {["broker", "manual", "import", "backtest"].map((name) => (
+          {["broker", "paper", "manual", "import", "backtest"].map((name) => (
             <option key={name} value={name}>
               {name}
             </option>
@@ -450,6 +452,7 @@ export function OcdJournalPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }
                 <th className="py-1 pl-3 pr-2 font-medium">Time</th>
                 <th className="py-1 pr-2 font-medium">Hold</th>
                 <th className="py-1 pr-2 font-medium">Account</th>
+                <th className="py-1 pr-2 font-medium">Source</th>
                 <th className="py-1 pr-2 font-medium">Symbol</th>
                 <th className="py-1 pr-2 font-medium">Side</th>
                 <th className="py-1 pr-2 text-right font-medium">Lots</th>
@@ -481,6 +484,7 @@ export function OcdJournalPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }
                   </td>
                   <td className="py-0.5 pr-2 tabular-nums">{hold(trade)}</td>
                   <td className="py-0.5 pr-2">{labels.get(trade.accountId ?? "") ?? "—"}</td>
+                  <td className="py-0.5 pr-2">{trade.source}</td>
                   <td className="py-0.5 pr-2">{trade.symbol}</td>
                   <td className={cn("py-0.5 pr-2 capitalize", trade.side === "buy" ? "text-emerald-500" : "text-red-500")}>
                     {trade.side}

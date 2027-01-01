@@ -281,6 +281,9 @@ pub struct TradeQuery {
     /// `win`, `loss` or `be`.
     pub result: Option<String>,
     pub source: Option<String>,
+    /// 77.2: join paper and broker rows in the Journal view. Absent keeps the
+    /// pre-77.2 default of broker-only all-accounts statistics.
+    pub include_paper: Option<bool>,
     /// One recorded run's trades (56.8), `?run=run1700000000`.
     pub run: Option<String>,
     pub setup: Option<String>,
@@ -411,9 +414,10 @@ pub(crate) fn where_of(query: &TradeQuery) -> Result<(String, Vec<String>), ApiE
         }
         clauses.push("source = ?".to_owned());
         binds.push(source.clone());
-    } else if query.accounts.is_none() {
+    } else if query.accounts.is_none() && !query.include_paper.unwrap_or(false) {
         // 73.15: paper fills stay out of the default (real) journal view;
-        // `?source=paper` or an explicit paper account asks for them.
+        // `?source=paper`, `?includePaper=true` or an explicit paper account
+        // asks for them.
         clauses.push("source <> 'paper'".to_owned());
     }
     if let Some(setup) = &query.setup {

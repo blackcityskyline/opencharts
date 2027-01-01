@@ -64,6 +64,20 @@ export interface LabEquityPoint {
   equity: number;
 }
 
+/** One working order, as the broker serialises it. */
+export interface LabOrder {
+  id: string;
+  symbol: string;
+  side: "buy" | "sell";
+  kind: string;
+  lots: number;
+  price: number | null;
+  stop: number | null;
+  take: number | null;
+  status: string;
+  created_at?: number;
+}
+
 /** One open position, as the broker serialises it (snake_case fields). */
 export interface LabPosition {
   id: string;
@@ -84,6 +98,7 @@ export interface LabDetail {
   initialBalance: number;
   drawdown: number;
   positions: LabPosition[];
+  orders?: LabOrder[];
   curve: LabEquityPoint[];
   /** Symbols the mark could not convert (70.16); empty when the book is priced. */
   unpriced?: string[];

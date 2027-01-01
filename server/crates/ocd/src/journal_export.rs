@@ -208,6 +208,7 @@ pub async fn export(
         side: None,
         result: None,
         source: None,
+        include_paper: None,
         run: None,
         setup: None,
         starred: None,

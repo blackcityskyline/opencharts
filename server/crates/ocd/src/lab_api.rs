@@ -121,7 +121,7 @@ pub async fn get(
     }
     let store = BrokerStore::new(state.pool.clone());
     let cell = state.paper().broker(&store, &id).await?;
-    let (balance, equity, initial, positions, unpriced) = {
+    let (balance, equity, initial, positions, orders, unpriced) = {
         let broker = cell.lock().await;
         let (balance, equity, unpriced) = broker
             .balance(&id)
@@ -132,6 +132,7 @@ pub async fn get(
             equity,
             broker.initial_balance(),
             broker.positions(&id),
+            broker.orders(&id),
             unpriced,
         )
     };
@@ -156,6 +157,8 @@ pub async fn get(
         "initialBalance": initial,
         "drawdown": initial - equity,
         "positions": positions,
+        // 77.2: the Lab workspace has its own Orders view from the same book.
+        "orders": orders,
         "curve": curve,
         // 70.16: a book the mark could not convert, named so the card is not
         // read as fully priced.
