@@ -4013,3 +4013,87 @@ and does only what is missing. Reviewer (read-only, not the author) required on 
   Hotkeys that place orders work in the Terminal against the broker account and in the Lab against the lab account,
   never across. Tests (red first): hotkey routing per mode; the mode URL hash restores the workspace with its drawings
   and account. — `feat(ui): lab is its own workspace`
+
+## 78. Manual backtest: rewind anywhere, trade on paper, keep the trades (owner's request, 2027-01-01)
+
+The owner's baseline: rewind the chart to **any place in history** and open paper trades by hand, and those trades are
+**recorded**. History may come from the providers already connected (OANDA, cTrader/Pepperstone); Dukascopy (65.4) is not
+needed for this. Today replay exists (56.4, 61.14), but its paper sandbox is in memory and "everything vanishes when the
+session ends" (`replay-paper.ts`), and how far back the chart can go is limited by what the provider returns per
+request. Each step greps current `main` first and does only what is missing. Lab-only: nothing here touches broker
+accounts (section 77). Reviewer (read-only, not the author) on 78.2. e2e scenario per step.
+
+- [ ] **78.0** One time zone everywhere (first step of this section). Today the chart's zone lives in
+  `pages/trading/chart-timezone.ts` (`local`, `utc`, `exchange` or an IANA id) and its picker is the clock at the bottom of
+  the chart, while at least thirty other files format times on their own (`toLocale*`, `Intl.DateTimeFormat`: positions
+  and history tables, calendar, news, alerts, journal, captures, replay, sessions, account panels). The owner's rule: **one
+  setting**, changed in **Settings** (Chart → Appearance, "Time zone") and from the bottom-chart clock, both writing the
+  same preference, and **every** place that shows or accepts a time uses it. Data stays UTC in the store, the API and the
+  ledger; the zone is only how a person reads and types time. Build: one module (`src/lib/time-zone.ts`, built on the
+  existing `chart-timezone.ts`, no second resolver) with `appZone()`, `formatTime(ms, style)` (date, time, date-time,
+  relative, with the zone abbreviation shown where ambiguous), `parseLocalInput(text, date)` that reads a typed time **in
+  the app zone**, DST-correct (a missing hour is refused with a message, an ambiguous hour takes the first occurrence
+  and says so), and a React hook so components re-render when the zone changes. Replace every direct formatter in
+  `src` with it (the list comes from a grep, shown in the report), keep the time-axis and crosshair behaviour that
+  exists. A guard test (like `check:identifiers`) fails when a file outside the module calls `toLocaleTimeString`,
+  `toLocaleString`, `toLocaleDateString` or `Intl.DateTimeFormat` with a time option, so the rule stays true. Exports
+  (CSV, journal, reports) carry UTC and the zone's name in a header column, never a bare local time. Tests (red first): changing the
+  zone in Settings changes the bottom clock, the axis, the positions and history tables, the calendar, news, alerts,
+  replay cursor label and the journal in one go; the clock and Settings stay in sync both ways; `parseLocalInput`
+  across both DST changes of New York and Europe/Berlin; the guard test; a stored invalid zone falls back to local
+  with a visible notice. — `refactor(ui): one time zone setting for every screen`
+- [ ] **78.1** Deep history from the connected providers. The chart and replay can start at any past date the provider
+  has: paged backward requests for OANDA and cTrader (the pagination each API allows, rate limits respected, no
+  hammering), stored in the history store (65.2) as `backtest_only` or `live_extendable` per 65.7a, so the second visit
+  is instant and offline. The jump control takes a date and time and shows what the provider can serve ("from
+  2019-03-04 for EURUSD M1") before the request; a gap or a closed market at that moment is said in words. Tests (red
+  first, fake provider): a jump to a date 3 years back pages until the window is full; a provider without that depth
+  says so; the second jump is served from the store with no provider call; gaps are named. —
+  `feat(ui): jump the chart to any date the provider has`
+- [ ] **78.2** Replay paper trades are recorded. A replay session belongs to a **lab account** (choose or create one in
+  the Lab, section 52); market and pending orders placed during replay fill at the cursor price plus the cost model
+  (56.6) and are written to that account's ledger with the **replay time** (not the wall clock), the symbol, side,
+  size, SL, TP, and a link to the session (`session_id`, the links spine 73.15). Closing, SL/TP hits while the cursor
+  moves, partial close and modify work as on a live lab account. Ending the session keeps the trades; a "Discard
+  session" action removes them after a confirmation. Nothing in the in-memory `replay-paper` store is the source of
+  truth any more (delete what becomes unused). Tests (red first): an order placed at a replay cursor appears in the lab
+  ledger with replay time; SL and TP trigger as bars reveal; the trades survive a reload and the end of the session;
+  discard removes them; the Terminal history does not show them (77). — `feat(ui): replay paper trades are recorded
+  in a lab account`
+- [ ] **78.3** A lab account's screen. Lab accounts already carry name, description, goal, tags, starting balance,
+  currency and the dashboard of 52.4; grep first and add only what is missing: an editable **notes** field and a
+  dated notes list per account, tags editable after creation, and the account's headline numbers in one row: P&L, trades,
+  win rate, average R, expectancy, profit factor, max drawdown (from the engine of 48.2, no new statistics). The
+  account's trades list shows entry and exit time (replay time), price, result in R and money, the session they came
+  from, a note and tags per trade. **A click on a trade opens it on the chart**: the chart jumps to the trade's moment
+  (replay cursor to the entry bar) and draws the position tool (long or short) with entry, stop and take-profit at the
+  trade's real levels from the ledger, exit marked; a trade without SL or TP draws only what it had. The same trades are
+  readable through the journal API with the `paper` source. Tests (red first): headline numbers equal the ledger;
+  notes and tags persist; a click on a trade jumps the cursor and draws the position tool with the ledger's levels
+  (long and short, with and without SL/TP); a discarded session's trades are gone. — `feat(ui): lab account screen and
+  trade to chart`
+- [ ] **78.4** The long/short position tool opens **paper** trades. In the Lab, a position tool stretched on the chart
+  (entry, stop, take-profit; risk and lot shown by the existing magic-entry maths, `docs/TRADE_TOOL.md`) has a small
+  menu on click: **Use as trade**. It then arms: the order fills at the entry line when the price (replay cursor or
+  live) crosses it, as a pending order of the right type (limit or stop by the entry's place against the market) into
+  the selected lab account with the tool's stop and take-profit; "Fill now" fills at market. The lot is calculated
+  from the chosen risk in % or money and the stop distance. The tool shows its state (drawn, armed, filled, closed with
+  result in R), the lines stay draggable while armed (pending order modified) and after the fill (levels only). Only
+  lab accounts, the Terminal and broker accounts are untouched until a later step. Magic entry (`docs/TRADE_TOOL.md`:
+  risk in % or $, the stop line, then the take line, lot calculated, several parts, partial close, lines as the
+  management surface) works against the lab account in the Lab with the same flow; update `docs/TRADE_TOOL.md` with a
+  "Lab" section that says which parts work where (documented, as the owner asked). Tests (red first): armed tool fills
+  only when the price crosses entry (both directions, limit and stop), lot from risk equals the formula, moved lines
+  modify the pending order, a filled tool closes at SL and TP with the result in R, nothing reaches a broker account.
+  Reviewer (read-only, not the author). — `feat(ui): position tool opens lab paper trades`
+- [ ] **78.5** Session jump for replay: a small module (built as the first user of the plugin surface if that is
+  cheap, otherwise built-in with the same settings shape). Presets of session opens — **Frankfurt, London, New York,
+  NYSE open** — defined in a time zone with daylight saving (London 08:00 Europe/London, Frankfurt 08:00
+  Europe/Berlin, New York 08:00 America/New_York, NYSE open 09:30 America/New_York) and **custom** (name, weekdays and a time typed **in the app time zone**, 78.0; the custom entry has no zone of its
+  own, and if the app zone changes the custom time keeps meaning the same wall-clock time in the new zone, shown with it). The owner picks one marker; two buttons, **Previous session** and **Next session**, move the replay
+  cursor exactly to that time on the previous or next trading day (skipping weekends and closed days, and saying
+  when the provider has no data for that day), one click per open, forward and back, with hotkeys. The marker and the
+  custom list are stored per viewer in settings. Presets keep their own fixed venue zone whatever the app zone is (London open is London's open), but are shown in the app zone. Tests (red first): each preset lands on the right bar in summer and
+  winter time (a table over DST changes), weekends are skipped, previous after next returns to the same bar, a custom
+  time works, a day without data is named. Reuse `src/lib/sessions.ts` and the replay seek; do not add a second seek
+  path. — `feat(ui): jump replay between session opens`
